@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
+use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Ground3D, GroundPart3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, block_tree};
 use horizon::graphics::Card;
 use horizon::core::threading::WorkScheduler;
@@ -485,7 +485,7 @@ fn join(boxes: impl Iterator<Item = (Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
 }
 
 impl Viewport3D {
-    fn new(root: &Path, path: &Path) -> Self {
+    pub(super) fn new(root: &Path, path: &Path) -> Self {
         // Two for the files, and what the machine has to spare for the meshes.
         let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
         let library = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
@@ -669,7 +669,7 @@ impl Viewport3D {
         };
         let grows = !self.extractor.grass().is_empty()
             || self.extractor.needs_ground()
-            || self.scene.world.resources.contains::<Grass3D>();
+            || self.scene.world.resources.contains::<Plants3D>();
         if grows || painting {
             let changed = !self.ground_known;
             if painting {
@@ -1329,7 +1329,7 @@ impl EngineWorkspaceView {
                         "The base lies everywhere. Add another GroundLayer3D to paint it on.".into()
                     }
                     None if !on_ground && !layer => {
-                        "Grass grows on what has a collider, and there is nothing like that here.".into()
+                        "Plants grow on what has a collider, and there is nothing like that here.".into()
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
                 };
@@ -1819,6 +1819,11 @@ impl EngineWorkspaceView {
         let relative = self.reference(path);
         match Category::path(path) {
             Some(Category::Prefabs) => self.create_3d(parent, None, Some(("prefab", &relative)), at),
+            // While the brush is out over a field, a model is one more kind of plant for it.
+            Some(Category::Models) if at.is_some() && self.field_to_paint().is_some() => {
+                let field = self.field_to_paint().expect("just seen");
+                self.add_plants(field, Some(&relative));
+            }
             Some(Category::Models) => self.create_3d(parent, Some("NaniteMesh3D"), Some(("asset", &relative)), at),
             // A picture or a sound is nothing by itself there.
             _ => self.push_console(format!("{relative} is nothing a 3D scene can show by itself"), true),
@@ -3239,7 +3244,7 @@ mod tests {
 
     #[test]
     fn grass_grows_in_the_view_and_a_stroke_is_one_step() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  PlantField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
@@ -3303,7 +3308,7 @@ mod tests {
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-4,1,-4],"max":[4,1,4]}]}"#;
         std::fs::write(root.join("models/hill.gltf"), text).unwrap();
         let hill = "scene 3d\nentity Hill {\n    NaniteMesh3D mesh { asset: \"models/hill.gltf\" },\n    Ground3D ground {},\n    \
-                    GrassField3D grass { size: (8, 8, 8) },\n";
+                    PlantField3D grass { size: (8, 8, 8) },\n";
         let rest = "}\nentity Crate { at: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
         let mut view = view();
         *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(&root, Path::new("Test.scene.hor"))));
@@ -3364,7 +3369,7 @@ mod tests {
     /// The sliders over the view change what the next stroke paints, and a click on them paints nothing.
     #[test]
     fn the_brush_has_sliders() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\nentity Meadow {\n  GrassField3D grass { size: (16, 4, 16) },\n}\n";
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\nentity Meadow {\n  PlantField3D grass { size: (16, 4, 16) },\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
@@ -3394,9 +3399,9 @@ mod tests {
         dab(&mut view, area.center());
         let paint = |view: &EngineWorkspaceView| {
             let document = view.document.as_ref().unwrap();
-            let fields = &document.entities[1].component("GrassField3D").unwrap().fields;
+            let fields = &document.entities[1].component("PlantField3D").unwrap().fields;
             let text = document::unquote(document::field_value(fields, &document.source, &["painted"]).unwrap());
-            horizon::components3d::GrassPaint::read(&text).unwrap()
+            horizon::components3d::PlantPaint::read(&text).unwrap()
         };
         let middle = paint(&view).at(Vec2::ZERO).unwrap();
         assert!((0.45..0.56).contains(&middle), "{middle}");

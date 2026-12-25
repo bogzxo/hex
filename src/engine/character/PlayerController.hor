@@ -172,7 +172,7 @@ behaviour {{script}}(
             let in_step = made_for > 0.0 && (this.clip == "walk" || this.clip == "run");
             this.clip = clip;
             animator.loop = clip != "jump";
-            animator.play(clip, 0.15, in_step);
+            animator.play(clip, 150ms, in_step);
         }
         animator.blend = blend;
         animator.blend_share = share;

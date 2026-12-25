@@ -155,7 +155,7 @@ behaviour MarioController(
 
     func on_stomp_enemy() {
         let scores: list<int> = [100, 200, 400, 800];
-        let idx = clamp(this.stomp_combo, 0, scores.len() - 1);
+        let idx = clamp(this.stomp_combo, 0, scores.length - 1);
         me.stats.score += scores[idx];
         this.stomp_combo += 1;
         me.body.velocity = (me.body.velocity.x, this.jump_velocity * 0.72);

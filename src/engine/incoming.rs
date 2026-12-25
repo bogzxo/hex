@@ -2,7 +2,7 @@
 //! others of their kind are, beside the window, and whatever a model needs comes along with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -60,52 +60,142 @@ fn plain(address: &str) -> String {
     String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// The files that a model names, as they are written in it. A `.glb` has everything in itself.
-fn named_by(model: &Path) -> Vec<String> {
+/// How far into an `.obj` it is enough to look while somebody waits. It may be large, and most programs name what
+/// belongs to it at its top.
+const TOP: u64 = 1 << 16;
+
+/// What stands behind `mtllib` in the first `most` bytes of an `.obj`.
+fn libraries(model: &Path, most: u64) -> Vec<String> {
+    let Ok(file) = std::fs::File::open(model) else { return vec![] };
+    let mut file = BufReader::new(file.take(most));
+    let (mut line, mut found) = (Vec::new(), Vec::new());
+    while file.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
+        // The next line belongs to it.
+        if let Some(start) = line.trim_ascii_end().strip_suffix(b"\\") {
+            line.truncate(start.len());
+            line.push(b' ');
+            continue;
+        }
+        if let Some(rest) = line.trim_ascii_start().strip_prefix(b"mtllib")
+            && rest.first().is_some_and(u8::is_ascii_whitespace)
+        {
+            found.push(String::from_utf8_lossy(rest).trim().replace('\\', "/"));
+        }
+        line.clear();
+    }
+    found
+}
+
+/// The name of a picture in a line of an `.mtl`, without the options before it. It can have spaces, and so can they.
+fn without_options(line: &str) -> String {
+    let mut words = line.split_whitespace().peekable();
+    while let Some(option) =
+        words.next_if(|word| word.starts_with('-') && word[1..].starts_with(|c: char| c.is_ascii_alphabetic()))
+    {
+        // How many words can follow, and whether all of them are there.
+        let (most, fixed) = match option {
+            "-o" | "-s" | "-t" => (3, false),
+            "-mm" => (2, true),
+            _ => (1, true),
+        };
+        for _ in 0..most {
+            if words.next_if(|word| fixed || word.parse::<f32>().is_ok()).is_none() {
+                break;
+            }
+        }
+    }
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// The JSON of a glTF file, which stands before everything else in one that is binary.
+fn json_of(model: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(model)?;
+    let mut json = Vec::new();
+    file.by_ref().take(20).read_to_end(&mut json)?;
+    if !json.starts_with(b"glTF") {
+        file.read_to_end(&mut json)?;
+        return Ok(json.strip_prefix(b"\xef\xbb\xbf").map(<[u8]>::to_vec).unwrap_or(json));
+    }
+    let length = match json.get(12..) {
+        Some(&[a, b, c, d, b'J', b'S', b'O', b'N']) => u32::from_le_bytes([a, b, c, d]),
+        _ => 0,
+    };
+    json.clear();
+    file.take(length.into()).read_to_end(&mut json)?;
+    Ok(json)
+}
+
+/// Whether other files can belong to it.
+pub(super) fn is_model(file: &Path) -> bool {
+    matches!(&*ending(file), "gltf" | "glb" | "obj")
+}
+
+/// The files that a model names, by their paths from its folder, also those that are not there. Of an `.obj` only the
+/// first `most` bytes are looked at.
+pub(super) fn named_by(model: &Path, most: u64) -> Vec<String> {
     let folder = model.parent().unwrap_or(Path::new(""));
+    let is_there = |name: &String| folder.join(name).is_file();
+    let mut named = Vec::new();
     match &*ending(model) {
-        "gltf" => {
-            let text = std::fs::read(model).unwrap_or_default();
-            let Ok(document) = serde_json::from_slice::<serde_json::Value>(&text) else { return vec![] };
+        "gltf" | "glb" => {
+            let json = json_of(model).unwrap_or_default();
+            let Ok(document) = serde_json::from_slice::<serde_json::Value>(&json) else { return vec![] };
             let lists = ["buffers", "images"].into_iter().filter_map(|list| document[list].as_array());
             let addresses = lists.flatten().filter_map(|item| item["uri"].as_str());
-            addresses.filter(|address| !address.starts_with("data:")).map(plain).collect()
+            let is_inside = |uri: &str| uri.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:"));
+            named.extend(addresses.filter(|uri| !is_inside(uri)).map(plain));
         }
         "obj" => {
-            // It may be large, and only the lines at its top name others.
-            let mut top = Vec::new();
-            if let Ok(file) = std::fs::File::open(model) {
-                let _ = file.take(1 << 16).read_to_end(&mut top);
-            }
-            let top = String::from_utf8_lossy(&top).into_owned();
-            let mut named = Vec::new();
-            for library in top.lines().filter_map(|line| line.trim().strip_prefix("mtllib ")) {
-                let library = library.trim().to_owned();
-                let text = std::fs::read(folder.join(&library)).unwrap_or_default();
-                for line in String::from_utf8_lossy(&text).lines() {
-                    let line = line.trim();
-                    let is_map = ["map_", "bump ", "disp ", "norm "].iter().any(|start| line.starts_with(start));
-                    // Options stand before the name.
-                    if is_map && let Some(name) = line.split_whitespace().last() {
-                        named.push(name.replace('\\', "/"));
+            for line in libraries(model, most) {
+                // One line can name several libraries, but most programs also write a name with spaces as it is.
+                let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                let several = !is_there(&line) && words.iter().any(is_there);
+                for library in if several { words } else { vec![line] } {
+                    let text = std::fs::read(folder.join(&library)).unwrap_or_default();
+                    let text = String::from_utf8_lossy(&text).replace("\\\r\n", " ").replace("\\\n", " ");
+                    for line in text.lines() {
+                        let Some((word, rest)) = line.trim().split_once(char::is_whitespace) else { continue };
+                        let is_shown = matches!(
+                            word,
+                            "map_Kd" | "map_Bump" | "map_bump" | "bump" | "norm" | "map_Ke" | "map_Pr" | "map_Pm"
+                        );
+                        if is_shown || word.starts_with("map_") || word == "disp" {
+                            let name = without_options(rest).replace('\\', "/");
+                            // Nobody misses one that the engine doesn't show.
+                            if is_shown || is_there(&name) {
+                                named.push(name);
+                            }
+                        }
                     }
+                    named.push(library);
                 }
-                named.push(library);
             }
-            named
         }
-        _ => vec![],
+        _ => {}
     }
+    named.retain(|name| !name.is_empty());
+    named
+}
+
+/// A binary glTF file with nothing but its JSON.
+#[cfg(test)]
+pub(super) fn glb(json: &str) -> String {
+    let json = format!("{json:<width$}", width = json.len().next_multiple_of(4));
+    let word = |number: usize| {
+        assert!(number < 128, "more would be no text");
+        format!("{}\0\0\0", char::from(number as u8))
+    };
+    format!("glTF{}{}{}JSON{json}", word(2), word(20 + json.len()), word(json.len()))
 }
 
 /// The files a model comes with, those that are there. An error if they can't keep their place beside it.
 fn companions(model: &Path) -> Result<BTreeSet<String>, String> {
     let folder = model.parent().unwrap_or(Path::new(""));
-    let named: BTreeSet<String> = named_by(model).into_iter().filter(|name| folder.join(name).is_file()).collect();
+    let named: BTreeSet<String> = named_by(model, TOP).into_iter().filter(|name| folder.join(name).is_file()).collect();
     let inside = |name: &&String| Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
     match named.iter().find(|name| !inside(name)) {
         Some(name) => Err(format!(
-            "{} needs {name}, which is not in its folder. Save it as one .glb file and drop that",
+            "{} needs {name}, which is not in its folder. Save it as one .glb file with everything in it and drop that",
             model.file_name().unwrap_or_default().to_string_lossy()
         )),
         None => Ok(named),
@@ -214,7 +304,7 @@ impl EngineWorkspaceView {
         // What a model brings along itself, when the whole folder was dropped.
         let brought: BTreeSet<PathBuf> = files
             .iter()
-            .flat_map(|file| named_by(file).into_iter().map(|name| file.parent().unwrap_or(Path::new("")).join(name)))
+            .flat_map(|file| named_by(file, TOP).into_iter().map(|name| file.parent().unwrap_or(Path::new("")).join(name)))
             .collect();
         files.retain(|file| !brought.contains(file));
         let mut jobs = Vec::new();
@@ -339,10 +429,21 @@ mod tests {
         assert_eq!(take_in(&home, &chair).unwrap(), home.join("chair/chair.obj"));
         assert!(home.join("chair/seat.png").is_file() && home.join("chair/chair.mtl").is_file());
 
+        outside.write("old lamp.mtl", "newmtl a\nmap_Kd -s 1 1 1 green glass.png\n");
+        outside.write("green glass.png", "glass");
+        let lamp = outside.write("lamp.obj", "mtllib old lamp.mtl\nv 0 0 0\n");
+        take_in(&home, &lamp).unwrap();
+        assert!(home.join("lamp/green glass.png").is_file() && home.join("lamp/old lamp.mtl").is_file());
+
+        outside.write("dark sky.png", "sky");
+        let dome = outside.write("dome.glb", &glb(r#"{"images":[{"uri":"dark%20sky.png"},{"bufferView":0}]}"#));
+        assert_eq!(take_in(&home, &dome).unwrap(), home.join("dome/dome.glb"));
+        assert_eq!(std::fs::read_to_string(home.join("dome/dark sky.png")).unwrap(), "sky");
+
         let up = outside.write("deep/hall.gltf", r#"{"images":[{"uri":"../seat.png"}]}"#);
         assert!(take_in(&home, &up).unwrap_err().contains("../seat.png"));
         let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|file| file.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
     }
 
     #[test]

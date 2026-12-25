@@ -577,6 +577,8 @@ pub(crate) struct EngineWorkspaceView {
     pub(crate) running: bool,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
+    /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
+    pub(crate) refused: Option<(&'static str, crate::bridge::DiagnosticItem)>,
     play_document: Option<Document>,
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
@@ -653,6 +655,7 @@ impl EngineWorkspaceView {
             running: false,
             paused: false,
             frame_ms: 0.0,
+            refused: None,
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
@@ -1793,6 +1796,19 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Says over the running game that something is wrong with its newest scripts. A click goes to the reason.
+    fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
+        let Some((text, refused)) = self.refused.as_ref().filter(|_| self.running) else { return };
+        let wide = ctx.font.measure(text, 13.0).x + 33.0;
+        // Above the line with the time and the counts of the renderer.
+        let rect = Rect::new(view.x + 8.0, view.bottom() - 66.0, wide, 24.0);
+        let over = self.hover.is_some_and(|point| rect.contains(point));
+        icon_button(ctx, rect, Some(("warning", "!")), text, Button::Stop, over);
+        let file = refused.path.file_name().unwrap_or_default().to_string_lossy();
+        let hint = format!("{file}:{}: {}. Click to go there", refused.line + 1, refused.message);
+        hits.push(Region::new(rect, Hit::Toolbar("refused"), hint));
+    }
+
     fn options(&self, popup: &Popup) -> Vec<(String, Hit)> {
         match popup {
             Popup::Scenes => {
@@ -2262,6 +2278,9 @@ impl EngineWorkspaceView {
             }
             return;
         }
+        if kind == grass3d::KIND {
+            return self.add_plants(id, None);
+        }
         // The inspector shows what a script declares, so the document holds only what somebody changes.
         let result = doc.add_component_with_fields(id, kind, &[]);
         self.result(result);
@@ -2279,6 +2298,7 @@ impl EngineWorkspaceView {
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
             Some(layer @ "GroundLayer3D") if has("Ground3D") => self.add_component(layer),
+            Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
             _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
         }
     }
@@ -2340,6 +2360,10 @@ impl EngineWorkspaceView {
                         Some(_) => None,
                         None => Some(1.0),
                     }
+                }
+                "refused" => {
+                    let place = self.refused.as_ref().map(|(_, why)| (why.path.clone(), Some((why.line, why.column))));
+                    self.files_to_open.extend(place);
                 }
                 "eject" => {
                     self.eject = !self.eject;
@@ -2758,7 +2782,9 @@ impl EngineWorkspaceView {
         if inspector::is_picture(&property.key, value) {
             return Some((Category::Sprites, "a picture"));
         }
-        if self.is_field_of(id, property, "NaniteMesh3D") {
+        if self.is_field_of(id, property, "NaniteMesh3D")
+            || &*property.key == "asset" && self.is_field_of(id, property, grass3d::KIND)
+        {
             return Some((Category::Models, "a model"));
         }
         match property.key.rsplit('.').next()? {
@@ -3314,6 +3340,7 @@ impl Widget for EngineWorkspaceView {
             self.paint_view_tools(ctx, layout.view, &mut hits);
             self.paint_timeline(ctx, layout.view, &mut hits);
         }
+        self.paint_refused(ctx, layout.view, &mut hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
         self.inspector.paint(
@@ -4068,6 +4095,36 @@ mod script_saved_tests {
     }
 
     #[test]
+    fn a_game_with_old_scripts_says_so_and_leads_to_the_reason() {
+        for scene in ["scene 2d\nentity A {\n  at: (1, 2)\n}\n", "scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n"] {
+            let mut shown = Shown::new(scene);
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            let why = crate::bridge::DiagnosticItem {
+                path: "scripts/A.hor".into(),
+                line: 11,
+                column: 0,
+                length: 0,
+                message: "Unknown name 'x' (E001)".into(),
+                severity: crate::bridge::Severity::Error,
+            };
+            view.refused = Some(("Still runs the old scripts", why));
+            let is_sign = |region: &Region| region.hit == Hit::Toolbar("refused");
+            shown.frame();
+            assert!(!shown.view().hits.borrow().iter().any(is_sign), "no game runs");
+            shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().set_runtime(true, false);
+            shown.frame();
+            let sign = shown.area(|hit| *hit == Hit::Toolbar("refused"));
+            assert!(shown.view().layout(Shown::BOUNDS).view.contains(sign.center()));
+            shown.click(sign.center());
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            assert_eq!(view.drain_open(), [(PathBuf::from("scripts/A.hor"), Some((11, 0)))]);
+            view.refused = None;
+            shown.frame();
+            assert!(!shown.view().hits.borrow().iter().any(is_sign));
+        }
+    }
+
+    #[test]
     fn a_number_is_typed_where_it_stands() {
         let mut shown = Shown::new("scene 2d\nentity A {\n  at: (1, 2)\n  tag: hero\n}\n");
         let position = shown.field("at");
@@ -4406,7 +4463,16 @@ mod script_saved_tests {
         assert_eq!(view.document.as_ref().unwrap().entities[lamp].parent, named(view, "Hall"));
         view.select(named(view, "Ground"));
         view.create_beside(Some("GroundLayer3D"));
+        // A kind of plant goes to the field it grows in, and none stand there until somebody paints them.
+        let ground = named(view, "Ground").unwrap();
+        view.document.as_mut().unwrap().add_component(ground, "PlantField3D").unwrap();
+        view.create_beside(Some("PlantKind3D"));
+        view.create_beside(Some("PlantKind3D"));
         let document = view.document.as_ref().unwrap();
+        let ground = &document.entities[ground];
+        assert_eq!(ground.components.iter().filter(|component| component.kind == "PlantKind3D").count(), 2);
+        let kind = ground.component("PlantKind3D").unwrap();
+        assert_eq!(document::field_value(&kind.fields, &document.source, &["density"]), Some("0"));
         assert!(document.entities[named(view, "Ground").unwrap()].component("GroundLayer3D").is_some());
         assert_eq!(document.entities.len(), 5);
     }

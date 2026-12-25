@@ -109,56 +109,48 @@ fn is_same((now, words): Now<'_>, wanted: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// The list is shared with the check of the language, so that both read a condition in the same way.
     #[test]
     fn a_condition_is_worked_out_as_the_language_does() {
-        let cases = ["melee".to_owned(), "ranged".to_owned()];
-        let value = |name: &str| -> Option<Now<'_>> {
-            Some(match name {
-                "jumps" => ("true", None),
-                "flies" => ("false", None),
-                "kind" => ("ranged", Some(&cases[..])),
-                "says" => ("\"a \\\" b\"", None),
-                "turn" => ("90deg", None),
-                "count" => ("-2", None),
-                "wait" => ("0.3s", None),
-                _ => return None,
-            })
+        let list = include_str!("../../../hidl/rust/crates/hidl-compiler/tests/conditions.tsv");
+        let rows = list.lines().filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let rows: Vec<Vec<&str>> = rows.map(|line| line.split('\t').collect()).collect();
+        let cases = |kind: &str| -> Option<Vec<String>> {
+            let (_, cases) = kind.strip_suffix('}')?.split_once('{')?;
+            Some(cases.split(',').map(|case| case.trim().to_owned()).collect())
         };
+        let mut values = vec![("wait", None, "0.3s")];
+        let mut conditions = 0;
+        for row in &rows {
+            match row[..] {
+                ["value", name, kind, now] => values.push((name, cases(kind), now)),
+                [condition, wanted] => {
+                    let wanted = match wanted {
+                        "yes" => Some(true),
+                        "no" => Some(false),
+                        "wrong" => None,
+                        _ => panic!("{wanted:?} is no answer to {condition}"),
+                    };
+                    assert_eq!(holds(condition, &|name| value(&values, name)), wanted, "{condition}");
+                    conditions += 1;
+                }
+                _ => panic!("a row of another form: {row:?}"),
+            }
+        }
+        assert!(conditions > 0 && values.iter().any(|(_, cases, _)| cases.is_some()), "the list has all of it");
+
+        // The list has no durations, and an empty condition would be no row.
         for (condition, wanted) in [
-            ("jumps", Some(true)),
-            ("!jumps", Some(false)),
-            ("!!jumps", Some(true)),
-            ("flies || jumps && flies", Some(false)),
-            ("(jumps || flies) && !flies", Some(true)),
-            ("!(jumps && flies)", Some(true)),
-            ("kind == ranged && jumps", Some(true)),
-            ("kind==melee||flies", Some(false)),
-            ("kind != melee", Some(true)),
-            ("jumps == false", Some(false)),
-            ("says == \"a \\\" b\"", Some(true)),
-            ("turn == 90deg && turn != 45deg", Some(true)),
-            ("count == -2.0", Some(true)),
             ("wait == 300ms && wait != 301ms", Some(true)),
             ("wait == 0.3s", Some(true)),
-            // What can't be told
-            ("kind == rangd", None),
-            ("kind == Kind.ranged", None),
-            ("!kind == ranged", None),
-            ("turn == 90", None),
-            ("jumps == flies", None),
-            ("true == jumps", None),
-            ("count == \"2\"", None),
-            ("count > 2", None),
-            ("jumps || walks", None),
-            ("says", None),
-            ("count == ranged", None),
-            ("!jumps == flies", None),
-            ("jumps flies", None),
-            ("(jumps", None),
-            ("jumps &&", None),
+            ("wait == 0.3", None),
             ("", None),
         ] {
-            assert_eq!(holds(condition, &value), wanted, "{condition}");
+            assert_eq!(holds(condition, &|name| value(&values, name)), wanted, "{condition}");
         }
+    }
+
+    fn value<'a>(values: &'a [(&str, Option<Vec<String>>, &'a str)], name: &str) -> Option<Now<'a>> {
+        values.iter().find(|(known, ..)| *known == name).map(|(_, cases, now)| (*now, cases.as_deref()))
     }
 }
