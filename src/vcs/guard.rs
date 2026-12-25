@@ -16,7 +16,7 @@ use super::trust::{self, About, Verdict};
 
 /// Commands that only tell something. Hex runs them without being asked.
 const READS: &[&str] =
-    &["blame", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
+    &["blame", "diff", "for-each-ref", "log", "ls-files", "ls-tree", "remote", "rev-parse", "show", "status"];
 /// A hook is looked for in a folder that can't be there.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";
@@ -79,9 +79,16 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
         if !before.windows(2).any(|pair| pair == NO_HOOKS) {
             hooks(git, folder, rest.first() == Some(&"push"))?;
         }
+        if let ["switch", .., "--", target] = rest {
+            trust::before_switch(folder, target)?;
+        }
+        // These go into every submodule that the commits name, and before a fetch nobody knows which those are.
+        let is_far = matches!(rest, ["fetch" | "pull" | "push", ..]);
+        if is_far {
+            git.args(["-c", "submodule.recurse=false"]);
+        }
         git.args(before).args(rest.first());
-        // A submodule would run its own hooks.
-        if WITHOUT_HOOKS.get() && matches!(rest, ["fetch" | "pull", ..]) {
+        if is_far {
             git.arg("--no-recurse-submodules");
         }
         git.args(rest.iter().skip(1));
@@ -141,6 +148,9 @@ fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
     let asked = trust::before_writing(folder, pushes, false);
     if let Some(asked) = asked.iter().find(|asked| !(without && asked.about == About::Hooks && asked.is_of(folder))) {
         return Err(asked.told());
+    }
+    if without && pushes && trust::may_push_to_itself(folder) {
+        return Err("This push can end in the project itself, where its hooks can't be left out.".to_owned());
     }
     if without {
         git.args(NO_HOOKS).args(["-c", "submodule.recurse=false"]);

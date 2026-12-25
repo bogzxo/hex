@@ -486,6 +486,7 @@ fn a_submodule_that_isnt_checked_out_is_asked_about() {
     git(&root, &["submodule", "--quiet", "deinit", "-f", "libs/x"]);
     let module = root.join(".git/modules/libs/x");
     assert!(module.join("HEAD").is_file() && !root.join("libs/x/.git").exists());
+    git(&root, &["config", "submodule.recurse", "true"]);
     let asks = before_writing(&root, false, true);
     assert!(asks.is_empty(), "{asks:?}");
 
@@ -503,8 +504,120 @@ fn a_submodule_that_isnt_checked_out_is_asked_about() {
     fs::write(module.join("hooks/post-checkout"), "#!/bin/sh\n").unwrap();
     let asks = before_writing(&root, false, true);
     assert!(asks.len() == 1 && asks[0].about == About::Hooks && asks[0].is_of(&root.join("libs/x")), "{asks:?}");
+    // Without this setting nothing of Hex goes there.
+    git(&root, &["config", "submodule.recurse", "false"]);
+    assert!(before_writing(&root, false, true).is_empty());
+    git(&root, &["config", "submodule.recurse", "true"]);
     give(&asks[0]).unwrap();
     assert!(before_writing(&root, false, true).is_empty());
+
+    // What only says to go on elsewhere can't be trusted.
+    fs::write(module.join("commondir"), ".\n").unwrap();
+    let asks = before_writing(&root, false, true);
+    assert!(asks.len() == 1 && !asks[0].can_be_trusted(), "{asks:?}");
+    fs::remove_file(module.join("commondir")).unwrap();
+    fs::write(root.join(".git/modules/y"), "gitdir: ../../elsewhere\n").unwrap();
+    let asks = before_writing(&root, false, true);
+    assert!(asks.len() == 1 && !asks[0].can_be_trusted(), "{asks:?}");
+    fs::remove_file(root.join(".git/modules/y")).unwrap();
+
+    // A linked work tree has its own.
+    let tree = scratch.at("tree");
+    git(&root, &["-c", "submodule.recurse=false", "worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
+    assert!(before_writing(&tree, false, true).is_empty());
+    let own = root.join(".git/worktrees/tree/modules/z");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    git(&scratch.folder, &["init", "-q", "--bare", own.to_str().unwrap()]);
+    git(&root, &["config", "-f", own.join("config").to_str().unwrap(), "core.sshCommand", "x"]);
+    let asks = before_writing(&tree, false, true);
+    assert!(asks.len() == 1 && asks[0].shown == ["core.sshcommand = x"], "{asks:?}");
+}
+
+#[test]
+fn what_goes_over_the_network_stays_out_of_the_submodules() {
+    let scratch = Scratch::new("network");
+    let root = scratch.repository("a");
+    for verb in ["fetch", "pull", "push"] {
+        let mut git = Command::new("git");
+        guard::give(&mut git, &root, &[verb, "--quiet"]).unwrap();
+        let given: Vec<&str> = git.get_args().filter_map(|argument| argument.to_str()).collect();
+        assert!(given.windows(2).any(|pair| pair == ["-c", "submodule.recurse=false"]), "{given:?}");
+        assert!(given.ends_with(&[verb, "--no-recurse-submodules", "--quiet"]), "{given:?}");
+    }
+}
+
+#[test]
+fn a_switch_doesnt_go_into_a_repository_that_nobody_was_asked_about() {
+    let scratch = Scratch::new("switch");
+    let root = scratch.repository("a");
+    git(&root, &["config", "submodule.recurse", "true"]);
+    let head = git(&root, &["rev-parse", "HEAD"]);
+    git(&root, &["switch", "-qc", "other"]);
+    git(&root, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},p")]);
+    git(&root, &["commit", "-qm", "A submodule"]);
+    git(&root, &["-c", "submodule.recurse=false", "switch", "-q", "main"]);
+    let switch = || crate::vcs::process::run(&root, &["switch", "--", "other"], None, DEFAULT_TIMEOUT);
+    let _ = fs::remove_dir_all(root.join("p"));
+    scratch.repository("a/p");
+    let said = switch();
+    assert!(!said.ok() && said.said().contains("Move that one away"), "{}", said.said());
+    assert_eq!(git(&root, &["branch", "--show-current"]), "main");
+    git(&root, &["config", "submodule.recurse", "false"]);
+    let said = switch();
+    assert!(!said.said().contains("Move that one away"), "{}", said.said());
+}
+
+#[test]
+fn leaving_the_hooks_out_isnt_promised_for_a_push_into_the_project() {
+    let scratch = Scratch::new("home");
+    let root = scratch.repository("a");
+    scratch.hook(&root, "post-receive");
+    let push = || {
+        guard::leave_hooks_out(true);
+        let said = crate::vcs::process::run(&root, &["push", "--quiet"], None, DEFAULT_TIMEOUT);
+        guard::leave_hooks_out(false);
+        said
+    };
+    git(&root, &["config", "remote.origin.push", "main:refs/heads/copy"]);
+    for address in [".", "./", ".git", "../a"] {
+        git(&root, &["config", "remote.origin.url", address]);
+        let said = push();
+        assert!(said.said().contains("can't be left out"), "{address}: {}", said.said());
+    }
+    git(&root, &["config", "remote.origin.url", "https://example.invalid/a.git"]);
+    assert!(!may_push_to_itself(&root));
+    git(&root, &["config", "branch.main.remote", "."]);
+    assert!(may_push_to_itself(&root));
+    assert!(!scratch.has_run());
+}
+
+#[test]
+fn a_link_to_another_computer_is_found_anywhere_in_the_refs() {
+    let scratch = Scratch::new("links");
+    let root = scratch.repository("a");
+    let below = root.join(".git/refs/heads/x/y");
+    fs::create_dir_all(&below).unwrap();
+    assert_eq!(look(&root), Verdict::Harmless);
+    #[cfg(windows)]
+    let (near, far) = {
+        use std::os::windows::fs::symlink_dir as link;
+        (link(&scratch.folder, below.join("near")), link(r"\\host.invalid\share", below.join("far")))
+    };
+    #[cfg(unix)]
+    let (near, far) = {
+        use std::os::unix::fs::symlink as link;
+        (link(&scratch.folder, below.join("near")), link("/nowhere", below.join("far")))
+    };
+    if near.is_err() || far.is_err() {
+        // Windows only lets some users make links.
+        return eprintln!("no links here, so this wasn't tested");
+    }
+    if cfg!(windows) {
+        assert!(!asked(&root).can_be_trusted());
+        fs::remove_dir(below.join("far")).unwrap();
+    }
+    let first = asked(&root);
+    assert!(first.shown.iter().any(|line| line.starts_with("refs/heads/x/y/near leads to ")), "{:?}", first.shown);
 }
 
 #[test]
@@ -551,6 +664,17 @@ fn a_push_to_what_only_leads_on_asks() {
         assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("Hex doesn't run git"));
     }
     assert!(!scratch.has_run());
+
+    // A file that leads on, and the end that git adds behind a slash.
+    fs::write(scratch.at("plain"), "gitdir: b/.git\n").unwrap();
+    let bare = scratch.at("bare.git");
+    git(&scratch.folder, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    fs::write(bare.join("hooks/post-receive"), "#!/bin/sh\n").unwrap();
+    for (address, to) in [("../plain", scratch.at("plain")), ("../bare/", bare.clone()), ("../bare//", bare)] {
+        git(&root, &["config", "remote.origin.url", address]);
+        let asks = before_writing(&root, true, true);
+        assert!(asks.len() == 1 && asks[0].is_of(&to), "{address}: {asks:?}");
+    }
 }
 
 #[test]

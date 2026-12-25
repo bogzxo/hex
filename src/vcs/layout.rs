@@ -35,6 +35,7 @@ const FILES: &[&str] = &[
     "description",
     "index",
     "packed-refs",
+    "packed-refs.new",
     "shallow",
     "gc.log",
     "gc.pid",
@@ -42,6 +43,10 @@ const FILES: &[&str] = &[
     "addp-hunk-edit.diff",
     "fsmonitor--daemon.ipc",
     "gitk.cache",
+    // Vim, while somebody writes a message
+    ".commit_editmsg.swp",
+    ".merge_msg.swp",
+    ".tag_editmsg.swp",
     // Sourcetree
     "sourcetreeconfig",
     // git-machete
@@ -66,6 +71,7 @@ const FOLDERS: &[&str] = &[
     "rebase-apply",
     "sequencer",
     "notes_merge_worktree",
+    "lost-found",
     "fsmonitor--daemon",
     // git svn
     "svn",
@@ -80,8 +86,8 @@ const FOLDERS: &[&str] = &[
     // T3 Code
     "t3-checkpoint-indexes",
 ];
-/// An index for one command and the shared part of a split one.
-const INDEXES: &[&str] = &["index.", "sharedindex."];
+/// An index for one command, that of a commit of a few files and the shared part of a split one.
+const INDEXES: &[&str] = &["index.", "next-index-", "sharedindex."];
 /// What is left of a file that was being written or put aside.
 const ENDS: &[&str] = &[".lock", ".bak", ".orig", ".old", "~"];
 /// Only the folder of a linked work tree has these, and git goes on where they say.
@@ -89,8 +95,10 @@ const OF_A_TREE: &[&str] = &["commondir", "gitdir"];
 /// Git still takes the address of a remote from there if the config has none.
 const OLD_REMOTES: &[&str] = &["remotes", "branches"];
 /// Where git reads what it finds without a name in any list.
-const LOOKED_INTO: &[&str] =
-    &["info", "objects", "objects/info", "objects/pack", "refs", "refs/heads", "refs/remotes", "refs/tags", "logs", "worktrees"];
+const LOOKED_INTO: &[&str] = &["info", "objects", "objects/info", "objects/pack", "worktrees"];
+/// The same with every folder below.
+const LOOKED_THROUGH: &[&str] = &["refs", "logs"];
+const MOST_LOOKED_THROUGH: usize = 20_000;
 /// What git reads and an ordinary repository can have. By itself it starts nothing, but it can decide where a program
 /// that somebody has said yes to is used, so the yes holds for its content too.
 const READ_BY_GIT: &[&str] = &["info/attributes", "info/grafts", "objects/info/alternates"];
@@ -128,10 +136,21 @@ impl Layout {
                 layout.parts.push(Part::new(name.to_owned(), b""));
             }
         }
-        for inner in LOOKED_INTO {
-            for entry in entries_in(&folder.join(inner))? {
+        let mut open: Vec<(String, bool)> = LOOKED_INTO.iter().map(|inner| ((*inner).to_owned(), false)).collect();
+        open.extend(LOOKED_THROUGH.iter().map(|inner| ((*inner).to_owned(), true)));
+        let mut looked_at = 0;
+        while let Some((inner, goes_on)) = open.pop() {
+            looked_at += 1;
+            if looked_at > MOST_LOOKED_THROUGH {
+                layout.parts.push(Part::new("refs has too many folders to look at".to_owned(), b""));
+                break;
+            }
+            for entry in entries_in(&folder.join(&inner))? {
+                let name = format!("{inner}/{}", entry.name);
                 if let Some(to) = entry.leads_to(folder)? {
-                    layout.parts.push(Part::new(format!("{inner}/{} leads to {to}", entry.name), b""));
+                    layout.parts.push(Part::new(format!("{name} leads to {to}"), b""));
+                } else if goes_on && entry.is_folder {
+                    open.push((name, true));
                 }
             }
         }
@@ -197,7 +216,8 @@ fn is_ordinary(name: &str, small: &str, is_folder: bool) -> bool {
     // `ORIG_HEAD` and `MERGE_MSG`, which are commits and texts.
     let is_state = |name: &str| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_uppercase() || byte == b'_');
     let is_known = FILES.contains(&whole) || INDEXES.iter().any(|start| whole.starts_with(start));
-    is_known || !OF_A_TREE.contains(&whole) && name.get(..whole.len()).is_some_and(is_state)
+    let is_new_shallow = whole.strip_prefix("shallow_").is_some_and(|rest| rest.len() == 6);
+    is_known || is_new_shallow || !OF_A_TREE.contains(&whole) && name.get(..whole.len()).is_some_and(is_state)
 }
 
 struct Entry {
@@ -238,11 +258,16 @@ fn entries_in(folder: &Path) -> Result<Vec<Entry>, String> {
     entries.map(entry).collect()
 }
 
-/// The paths of what is in a folder, without following links.
+/// The folders in a folder. An error if there is a link, or a file that git follows like one.
 pub(super) fn folders_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = entries_in(folder)?;
     if let Some(link) = entries.iter().find(|entry| entry.is_link) {
         return Err(not_followed(&link.path));
+    }
+    for file in entries.iter().filter(|entry| !entry.is_folder) {
+        if read(&file.path)?.starts_with(b"gitdir:") {
+            return Err(not_followed(&file.path));
+        }
     }
     Ok(entries.into_iter().filter(|entry| entry.is_folder).map(|entry| entry.path).collect())
 }
@@ -286,15 +311,19 @@ mod tests {
             "config.lock",
             "config.bak",
             "packed-refs",
+            "packed-refs.new",
             "shallow",
+            "shallow_a1B2c3",
+            "next-index-1234.lock",
+            ".COMMIT_EDITMSG.swp",
         ] {
             assert!(is_file(name), "{name}");
         }
-        for name in ["commondir", "gitdir", "COMMONDIR", "commondir.bak", "somethingnew", "Head", "refs", "config.d", ""] {
+        for name in ["commondir", "gitdir", "COMMONDIR", "commondir.bak", "somethingnew", "Head", "refs", "config.d", "shallow_x", ".commondir.swp", ""] {
             assert!(!is_file(name), "{name}");
         }
         let is_folder = |name: &str| is_ordinary(name, name, true);
-        assert!(is_folder("modules") && is_folder("lfs") && is_folder("gk") && is_folder("t3-checkpoint-indexes"));
+        assert!(is_folder("modules") && is_folder("lfs") && is_folder("lost-found") && is_folder("gk") && is_folder("t3-checkpoint-indexes"));
         assert!(!is_folder("plugins") && !is_folder("gk2") && !is_file("t3-checkpoint-index-1"));
     }
 

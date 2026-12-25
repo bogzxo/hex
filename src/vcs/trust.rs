@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use super::harmless::{
     Around, Setting, has_an_address, is_harmless, is_of_the_network, is_same_folder, leads_elsewhere, local_path,
 };
-use super::layout::{Layout, Part, folders_in, is_missing, read_by_git};
+use super::layout::{Layout, Part, folders_in, is_link_elsewhere, is_missing, read_by_git};
 use super::process::{DEFAULT_TIMEOUT, finish, run_bytes};
 use super::refs::{LINE_ENDS, git_folders, is_whole};
 use crate::modules::sha256_hex;
@@ -224,13 +224,70 @@ pub(super) fn before_writing(folder: &Path, pushes: bool, is_first: bool) -> Vec
     }
     let mut gathered = Gathered { pushes, asked: Vec::new(), looked_at: Vec::new(), modules: Vec::new() };
     gathered.repository(folder, !is_first, 0);
-    // A fetch goes into the submodules that aren't checked out as well.
     for (module, outer) in std::mem::take(&mut gathered.modules) {
         if !gathered.looked_at.contains(&module) {
             gathered.hidden(&module, &outer);
+            gathered.looked_at.push(module);
         }
     }
     gathered.asked
+}
+
+/// An error if a switch to `target` would go into a repository that lies where `target` has a submodule. That one isn't
+/// in the index, so nobody was asked about it.
+pub(super) fn before_switch(folder: &Path, target: &str) -> Result<(), String> {
+    if IS_OFF.get() {
+        return Ok(());
+    }
+    let found = found(folder, true).map_err(|asked| asked.told())?;
+    if !found.recurses || found.place.is_bare {
+        return Ok(());
+    }
+    if target.starts_with('-') {
+        return Err(format!("Hex can't look into {target}."));
+    }
+    let known = found.submodules()?;
+    let listed = run_bytes(&found.place.root, &["ls-tree", "-r", "-z", "--full-tree", target], DEFAULT_TIMEOUT)?;
+    for path in links_in(&listed) {
+        let at = found.place.submodule_at(path)?;
+        if at.is_some_and(|at| !known.contains(&at)) {
+            let path = String::from_utf8_lossy(path);
+            return Err(format!("{target} has a submodule in {path}, where another repository lies. Move that one away first."));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a push can end in the repository itself. The git at the other end doesn't know what this one was told.
+pub(super) fn may_push_to_itself(folder: &Path) -> bool {
+    if IS_OFF.get() {
+        return false;
+    }
+    let Ok(found) = found(folder, true) else { return true };
+    let Place { root, own, common, .. } = &found.place;
+    let head = fs::read_to_string(own.join("HEAD")).unwrap_or_default();
+    let branch = head.trim_end().strip_prefix("ref: refs/heads/");
+    let is_home = |to: &PathBuf| Place::at(to).is_ok_and(|place| real(&place.common) == real(common));
+    let mut addresses = found.addresses.iter();
+    branch.is_some_and(|branch| found.at_home.iter().any(|name| name == branch))
+        || addresses.any(|address| targets(root, address).iter().any(is_home))
+}
+
+/// The folders that git tries for an address on this computer.
+fn targets(root: &Path, address: &str) -> Vec<PathBuf> {
+    let Some(to) = local_path(address).map(|to| root.join(to)) else { return Vec::new() };
+    let text = to.to_string_lossy().into_owned();
+    // Git takes these off before it tries another name.
+    match text.trim_end_matches(['/', '\\']) {
+        "" => vec![to],
+        whole => vec![PathBuf::from(whole), PathBuf::from(format!("{whole}.git"))],
+    }
+}
+
+/// The paths of the submodules in a list of `ls-files -s` or `ls-tree`.
+fn links_in(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let links = listed.split(|byte| *byte == 0).filter(|entry| entry.starts_with(b"160000 "));
+    links.filter_map(|entry| entry.iter().position(|byte| *byte == b'\t').map(|at| &entry[at + 1..]))
 }
 
 /// The hooks that the repository's own settings name.
@@ -284,6 +341,17 @@ impl Place {
         let place = Self::of(folder)?;
         let is_here = real(&place.root).is_some_and(|root| Some(root) == real(folder));
         is_here.then_some(place).ok_or_else(|| format!("{} isn't a whole repository.", folder.display()))
+    }
+
+    /// The folder of the submodule at `path` if there is a repository.
+    fn submodule_at(&self, path: &[u8]) -> Result<Option<PathBuf>, String> {
+        let path = std::str::from_utf8(path).map_err(|_| "One of its submodules has a name that isn't text.")?;
+        let path = Path::new(path);
+        if !path.components().all(|part| matches!(part, Component::Normal(_))) {
+            return Err(format!("One of its submodules is outside of it ({}).", path.display()));
+        }
+        let folder = self.root.join(path);
+        Ok(fs::symlink_metadata(folder.join(".git")).is_ok().then_some(folder))
     }
 
     /// Whether the git folder shares the settings of another one, as that of a linked work tree does.
@@ -433,6 +501,10 @@ struct Found {
     hooks_path: Option<HooksPath>,
     own_hooks: Vec<String>,
     addresses: Vec<String>,
+    /// The branches whose remote is the repository itself.
+    at_home: Vec<String>,
+    /// Whether a switch goes into the submodules.
+    recurses: bool,
 }
 
 impl Found {
@@ -535,24 +607,14 @@ impl Found {
             Some(links) => links,
             None => {
                 let listed = run_bytes(root, &["ls-files", "-s", "-z"], DEFAULT_TIMEOUT)?;
-                let links = listed.split(|byte| *byte == 0).filter(|entry| entry.starts_with(b"160000 "));
-                let path = |entry: &[u8]| entry.iter().position(|byte| *byte == b'\t').map(|at| entry[at + 1..].to_vec());
-                let links: Vec<Vec<u8>> = links.filter_map(path).collect();
+                let links: Vec<Vec<u8>> = links_in(&listed).map(<[u8]>::to_vec).collect();
                 held(&LINKS).insert(root.clone(), (stamp, links.clone()));
                 links
             }
         };
         let mut folders = Vec::new();
         for link in links {
-            let path = String::from_utf8(link).map_err(|_| "One of its submodules has a name that isn't text.")?;
-            let path = Path::new(&path);
-            if !path.components().all(|part| matches!(part, Component::Normal(_))) {
-                return Err(format!("One of its submodules is outside of it ({}).", path.display()));
-            }
-            let folder = root.join(path);
-            if fs::symlink_metadata(folder.join(".git")).is_ok() {
-                folders.push(folder);
-            }
+            folders.extend(self.place.submodule_at(&link)?);
         }
         Ok(folders)
     }
@@ -573,14 +635,17 @@ impl Gathered {
             Ok(found) => found,
             Err(why) => return self.asked.push(why),
         };
-        let Place { root, own, common, .. } = &found.place;
+        let Place { root, own, .. } = &found.place;
         self.looked_at.extend(real(own));
         if let Verdict::Unknown(why) = found.verdict() {
             return self.asked.push(why);
         }
         self.asked.extend(found.hooks());
         let submodules = found.submodules().and_then(|folders| {
-            modules_in(&common.join("modules"), root, 0, &mut self.modules)?;
+            // A switch can check out one that isn't there yet, with the settings that git has kept for it.
+            if found.recurses {
+                modules_in(&own.join("modules"), root, 0, &mut self.modules)?;
+            }
             Ok(folders)
         });
         match submodules {
@@ -610,9 +675,12 @@ impl Gathered {
 
     /// Looks at what a push to `address` goes to, if that is on this computer.
     fn target(&mut self, root: &Path, address: &str, depth: usize) {
-        let Some(to) = local_path(address).map(|to| root.join(to)) else { return };
-        let with_end = PathBuf::from(format!("{}.git", to.display()));
-        for to in [to, with_end] {
+        for to in targets(root, address) {
+            if is_link_elsewhere(root, &to) || fs::metadata(&to).is_ok_and(|to| to.is_file()) {
+                let why = "It isn't a folder, and Hex doesn't follow where it leads.".to_owned();
+                self.asked.push(Asked::refused(&to, About::Settings, why));
+                continue;
+            }
             let is_there = |name: &str| fs::symlink_metadata(to.join(name)).is_ok();
             // A push to the repository itself has its answer already.
             if !(is_there(".git") || is_there("HEAD")) || real(&to) == real(root) {
@@ -657,6 +725,9 @@ fn modules_in(folder: &Path, outer: &Path, depth: usize, found: &mut Vec<(PathBu
 fn hidden(module: &Path, outer: &Path) -> Result<Found, String> {
     let outer = real(outer).ok_or("The repository around it can't be found.")?;
     let mut place = Place { root: module.to_path_buf(), own: module.to_path_buf(), common: module.to_path_buf(), is_bare: true };
+    if fs::symlink_metadata(module.join("commondir")).is_ok() {
+        return Err("It is a submodule that takes its settings from elsewhere.".to_owned());
+    }
     let seen = Seen::of(&place)?;
     let files = [module.join("config"), module.join("config.worktree")];
     let taken_in = taken_in(&place, &files)?;
@@ -823,7 +894,15 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
     own_hooks.dedup();
     let addresses = own.iter().filter(|line| line.setting.key.starts_with("remote.") && has_an_address(&line.setting.key));
     let addresses = addresses.map(|line| value(line)).chain(seen.addresses.iter().cloned()).collect();
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses })
+    let at_home = settings.iter().filter(|setting| setting.value.as_deref() == Some(".")).filter_map(|setting| {
+        let name = setting.key.strip_prefix("branch.")?;
+        name.strip_suffix(".remote").or_else(|| name.strip_suffix(".pushremote")).map(str::to_owned)
+    });
+    let at_home = at_home.collect();
+    let recurses = lines.iter().rfind(|line| line.setting.key == "submodule.recurse");
+    let is_no = |value: &str| ["", "false", "no", "off", "0"].iter().any(|no| no.eq_ignore_ascii_case(value));
+    let recurses = recurses.is_some_and(|line| !line.setting.value.as_deref().is_some_and(is_no));
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.
