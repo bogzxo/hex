@@ -276,12 +276,12 @@ fn write_list(root: &Path, model: &str, list: &ClipList) -> Result<PathBuf, Stri
 }
 
 /// Brings the file into the project and writes the clip into the list of the model, with what was said of the bones. `own` are
-/// the clips that the model has by itself.
+/// the clips that the model has by itself, and `which` is the number of the clip that the file calls `from`.
 fn take(
     root: &Path,
     file: &Path,
     (model, own): (&str, &[String]),
-    from: &str,
+    (which, from): (usize, &str),
     how: Carry,
     said: &[Matched],
 ) -> Result<Taken, String> {
@@ -290,8 +290,15 @@ fn take(
     let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(&home(root), file)? };
     let inside = there.strip_prefix(root).map_err(|_| "the file is outside of the project".to_owned())?;
     let inside = inside.to_string_lossy().replace('\\', "/");
-    let name = free_name(&list, own, &called(from, file), &inside, from);
-    let clip = TakenClip { name: name.clone(), file: inside, from: from.to_owned(), how };
+    // A clip whose name says nothing is called like its file, and the copy is called otherwise if there was such a file already.
+    let there_from = if there.file_stem() == file.file_stem() {
+        from.to_owned()
+    } else {
+        let copy = read_motion(&there)?;
+        copy.rig.clips.get(which).ok_or_else(|| format!("{} has no clip {from}", name_of(&there)))?.name.clone()
+    };
+    let name = free_name(&list, own, &called(from, file), &inside, &there_from);
+    let clip = TakenClip { name: name.clone(), file: inside, from: there_from, how };
     match list.clips.iter_mut().find(|other| other.name == name) {
         Some(other) => *other = clip,
         None => list.clips.push(clip),
@@ -554,7 +561,7 @@ impl Trial {
         let Some(from) = clips.get(which).map(|clip| clip.name.clone()).filter(|_| self.can_be_taken()) else { return };
         let (root, file, model, how) = (self.root.clone(), self.file.clone(), self.model.clone(), self.how);
         let (said, own) = self.pair.as_ref().map_or((vec![], vec![]), |pair| (pair.said(&self.hand), pair.own()));
-        self.takes = Some(work(move || take(&root, &file, (&model, &own), &from, how, &said)));
+        self.takes = Some(work(move || take(&root, &file, (&model, &own), (which, &from), how, &said)));
     }
 
     fn remove(&mut self) {
@@ -780,19 +787,25 @@ mod tests {
     fn a_clip_that_is_taken_twice_is_there_once_and_another_one_gets_its_own_name() {
         let (outside, project) = project("twice");
         let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
-        let names = |how| take(&project.0, &file, (model, &[]), "wave", how, &[]).unwrap().name;
+        let names = |how| take(&project.0, &file, (model, &[]), (0, "wave"), how, &[]).unwrap().name;
         assert_eq!([names(Carry::default()), names(Carry { feet: false, ..Carry::default() })], ["wave", "wave"]);
         let list = read_list(&project.0, model).unwrap();
         assert_eq!((list.clips.len(), list.clips[0].how.feet), (1, false));
         // Another file of the same name.
         std::fs::write(&file, wave().replace("Frames: 31", "Frames: 31 ")).unwrap();
-        assert_eq!(names(Carry::default()), "wave_2");
-        assert_eq!(read_list(&project.0, model).unwrap().clips.len(), 2);
+        assert_eq!([names(Carry::default()), names(Carry::default())], ["wave_2", "wave_2"]);
+        let list = read_list(&project.0, model).unwrap();
+        assert_eq!(list.clips.len(), 2);
+        // Whoever cooks the model finds each of them in its file.
+        for clip in &list.clips {
+            let motion = read_motion(&project.0.join(&clip.file)).unwrap();
+            assert!(motion.rig.clips.iter().any(|there| there.name == clip.from), "{} has no clip {}", clip.file, clip.from);
+        }
         // The clips that the model was made with stay.
         let file = outside.0.join("idle.bvh");
         std::fs::write(&file, wave()).unwrap();
         let own = ["idle".to_owned()];
-        assert_eq!(take(&project.0, &file, (model, &own), "idle", Carry::default(), &[]).unwrap().name, "idle_2");
+        assert_eq!(take(&project.0, &file, (model, &own), (0, "idle"), Carry::default(), &[]).unwrap().name, "idle_2");
     }
 
     #[test]
@@ -909,7 +922,7 @@ mod tests {
         // Whoever made a mistake in the list doesn't lose it.
         let list = project.0.join("assets/models/figure.clips.hor");
         std::fs::write(&list, "let clips = { clips: [ };").unwrap();
-        let error = take(&project.0, &outside.0.join("wave.bvh"), (model, &[]), "wave", Carry::default(), &[]).unwrap_err();
+        let error = take(&project.0, &outside.0.join("wave.bvh"), (model, &[]), (0, "wave"), Carry::default(), &[]).unwrap_err();
         assert!(error.contains("figure.clips.hor"), "{error}");
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "let clips = { clips: [ };");
         assert!(!project.0.join("assets/animations").exists());
