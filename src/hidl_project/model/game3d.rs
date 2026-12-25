@@ -227,7 +227,7 @@ pub(super) fn scaffold(
     put(root, "prefabs/player.prefab.hor", prefab)?;
     put(root, "scripts/PlayerController.hor", script)?;
     put(root, character::FIGURE_PLACE, character::FIGURE)?;
-    for (place, file) in character::STEPS {
+    for (place, file) in character::CLIPS.into_iter().chain(character::STEPS) {
         put(root, place, file)?;
     }
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;

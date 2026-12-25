@@ -152,13 +152,14 @@ The player is `models/figure.glb`, a woman dressed for an adventure, with bones 
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Motion** above the view is on, the figure you choose plays its clip there.
+- A clip can come from another file as well. Choose the figure and drop an `.fbx`, `.bvh` or `.glb` with clips on the view: it plays on your figure at once, and **Take it** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
 - In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_share` says, and keeps both in step. `animator.play_on("Chest", "wave", 0.2)` moves only one part of the figure while the rest walks on.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
 - `animator.look_at("Head", place)` turns a head to something, and `animator.reach("RightHand", place)` puts a hand there. `animator.release("Head")` ends it.
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
 
-- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies.
+- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
 To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.

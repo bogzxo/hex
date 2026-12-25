@@ -60,10 +60,13 @@ entity {{entity}} {
         Animator3D animator { clip: "idle" },
         // Each foot stands on its own step, and flat on a slope.
         FootPlacement3D feet {},
-        // `limp = true` from any script lets it fall, and `false` lets it get up again.
+        // `limp = true` from any script lets it fall, and `false` lets it get up again, with the clip for the side it lies on.
+        // These two come from other files, which `models/figure.clips.hor` lists.
         Ragdoll3D ragdoll {
             layer: actors,
             mass: 60,
+            up_from_back: "up_from_back",
+            up_from_front: "up_from_front",
         },
     },
     entity Pivot {
