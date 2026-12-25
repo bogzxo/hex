@@ -319,6 +319,9 @@ impl ReplaceConfirmation {
 pub const SEARCH_HINT: &str =
     "Search workspace files. Find All References (Shift+F12) also displays results here.";
 
+/// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
+const MOST_ARRIVING: usize = 2_000;
+
 /// Headless workspace Find & Replace controller matching C# `DawnScene.SearchView` and
 /// `DawnScene.SearchReplace`.
 ///
@@ -339,6 +342,8 @@ pub struct SearchState {
     /// What the running search has found by the place of its file. Empty before it found anything, while the results
     /// of the last one are still listed.
     arriving: BTreeMap<usize, Vec<SearchResult>>,
+    /// The matches and files somebody took out since the search began. It still tells of them.
+    dismissed: HashSet<(String, Option<(usize, usize)>)>,
     groups: Vec<FileGroup>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
@@ -377,6 +382,7 @@ impl SearchState {
             runner: SearchRunner::new(),
             results: Vec::new(),
             arriving: BTreeMap::new(),
+            dismissed: HashSet::new(),
             groups: Vec::new(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
@@ -681,6 +687,7 @@ impl SearchState {
             None
         };
         self.arriving.clear();
+        self.dismissed.clear();
         self.where_label = where_label(roots);
         self.scan_started_at = Some(SystemTime::now());
     }
@@ -773,7 +780,7 @@ impl SearchState {
             Some(SearchSaid::Found(found)) => {
                 self.arriving.extend(found);
                 self.error = None;
-                self.show(self.arriving.values().flatten().take(MOST_FOUND).cloned().collect());
+                self.show(self.arriving.values().flatten().take(MOST_ARRIVING).cloned().collect());
             }
             None => return false,
         }
@@ -781,7 +788,14 @@ impl SearchState {
     }
 
     /// Lists other results. What is selected stays selected when it is still among them.
-    fn show(&mut self, results: Vec<SearchResult>) {
+    fn show(&mut self, mut results: Vec<SearchResult>) {
+        if !self.dismissed.is_empty() {
+            results.retain(|result| {
+                let file = normalize_path_key(&result.path);
+                let place = (file.clone(), Some((result.line, result.column)));
+                !self.dismissed.contains(&place) && !self.dismissed.contains(&(file, None))
+            });
+        }
         let place = |result: &SearchResult| (result.path.clone(), result.line, result.column);
         let selected = self.selected_index.and_then(|at| self.results.get(at)).map(place);
         self.results = results;
@@ -830,6 +844,7 @@ impl SearchState {
         if self.results.len() == before {
             return false;
         }
+        self.dismissed.insert((key, Some((line, column))));
         self.pending_confirm = None;
         self.rebuild_groups();
         self.clamp_selection();
@@ -844,6 +859,7 @@ impl SearchState {
         if self.results.len() == before {
             return false;
         }
+        self.dismissed.insert((key, None));
         self.pending_confirm = None;
         self.rebuild_groups();
         self.clamp_selection();
@@ -1162,6 +1178,10 @@ impl SearchState {
             return format!("Invalid regular expression: {err}");
         }
         if self.is_scanning() {
+            if self.results.len() >= MOST_ARRIVING {
+                let matches = self.arriving.values().map(Vec::len).sum();
+                return format!("{} in {} so far...", matches_said(matches), files_said(self.arriving.len()));
+            }
             if !self.arriving.is_empty() {
                 return format!("{} in {} so far...", matches_said(self.results.len()), files_said(self.groups.len()));
             }
@@ -2905,5 +2925,30 @@ mod arriving_tests {
         assert!(state.poll_results());
         assert!(!state.is_scanning());
         assert_eq!((state.results().len(), state.selected_index()), (4, Some(3)));
+    }
+
+    #[test]
+    fn what_was_dismissed_doesnt_come_back_while_the_search_goes_on() {
+        let (tell, runner) = SearchRunner::told();
+        let mut state = SearchState { runner, ..SearchState::new() };
+        let places = |state: &SearchState| -> Vec<_> {
+            state.results().iter().map(|hit| (hit.relative.clone(), hit.line)).collect()
+        };
+        tell.send(SearchSaid::Found(vec![(1, vec![hit("a.rs", 1), hit("a.rs", 2)]), (2, vec![hit("b.rs", 1)])])).unwrap();
+        assert!(state.poll_results());
+        assert!(state.dismiss_result(Path::new("a.rs"), 1, 0) && state.dismiss_file(Path::new("b.rs")));
+        tell.send(SearchSaid::Found(vec![(3, vec![hit("c.rs", 5)])])).unwrap();
+        assert!(state.poll_results());
+        let left = [("a.rs".to_owned(), 2), ("c.rs".to_owned(), 5)];
+        assert_eq!(places(&state), left);
+        let results = vec![hit("a.rs", 1), hit("a.rs", 2), hit("b.rs", 1), hit("c.rs", 5)];
+        tell.send(SearchSaid::Done(SearchOutcome { results, ..SearchOutcome::default() })).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(places(&state), left);
+
+        // The next search finds them again.
+        state.remember_search(&[]);
+        state.show(vec![hit("a.rs", 1)]);
+        assert_eq!(state.results().len(), 1);
     }
 }
