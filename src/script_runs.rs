@@ -355,20 +355,19 @@ pub struct Measured {
 }
 
 impl Measured {
-    /// Two lines, the second with why it holds less than it was asked for.
-    fn lines(&self, wanted: u32) -> [String; 2] {
+    /// What it holds, what that costs, and why it is less than it was asked for.
+    fn lines(&self, wanted: u32) -> [String; 3] {
         let megabytes = |bytes: u64| bytes as f64 / 1_048_576.0;
         let holds = format!(
-            "Holds {:.1} s in {:.0} of {:.0} MB. A tick takes {:.2} ms for it, {:.2} at most.",
+            "Holds {:.1} s in {:.0} of {:.0} MB.",
             self.seconds,
             megabytes(self.bytes),
-            megabytes(self.limit),
-            self.mean_ms,
-            self.longest_ms
+            megabytes(self.limit)
         );
+        let costs = format!("A tick takes {:.2} ms for it, {:.2} at most.", self.mean_ms, self.longest_ms);
         let is_full = self.bytes as f64 > self.limit as f64 * 0.95;
         let is_less = is_full && self.seconds + 1.0 < wanted as f32;
-        [holds, if is_less { format!("The memory is full before {wanted} s are reached.") } else { String::new() }]
+        [holds, costs, if is_less { format!("The memory is full before {wanted} s are reached.") } else { String::new() }]
     }
 }
 
@@ -728,7 +727,7 @@ impl ScriptRunsWindow {
                 let wanted = if let Value::Number(seconds) = row.value { seconds } else { 0 };
                 let lines = match &self.measured {
                     Some(measured) => measured.lines(wanted),
-                    None => ["The running game has no history. The variables of a mistake may be missing.".to_owned(), String::new()],
+                    None => ["The running game has no history.".to_owned(), "The variables of a mistake may be missing.".to_owned(), String::new()],
                 };
                 for line in lines.iter().filter(|line| !line.is_empty()) {
                     canvas.text(&font, line, Vec2::new(at.x, y), 11.5, theme.text);
@@ -1091,11 +1090,12 @@ mod tests {
     fn a_full_history_says_why_it_holds_less() {
         let megabytes = 1_048_576;
         let mut measured = Measured { bytes: 255 * megabytes, limit: 256 * megabytes, seconds: 12.4, mean_ms: 0.31, longest_ms: 1.2 };
-        let [holds, why] = measured.lines(20);
-        assert_eq!(holds, "Holds 12.4 s in 255 of 256 MB. A tick takes 0.31 ms for it, 1.20 at most.");
+        let [holds, costs, why] = measured.lines(20);
+        assert_eq!(holds, "Holds 12.4 s in 255 of 256 MB.");
+        assert_eq!(costs, "A tick takes 0.31 ms for it, 1.20 at most.");
         assert_eq!(why, "The memory is full before 20 s are reached.");
         measured.bytes = 90 * megabytes;
-        assert_eq!(measured.lines(20)[1], "", "the game hasn't run that long yet");
+        assert_eq!(measured.lines(20)[2], "", "the game hasn't run that long yet");
     }
 
     /// In two columns at the smallest width that has them.
@@ -1108,6 +1108,7 @@ mod tests {
             let wide: f32 = presets.map(|preset| font.measure(preset.label, 12.5).x + 30.0).sum();
             assert!(wide - 6.0 <= column, "{wide}");
         }
+        assert!(font.measure(WITHOUT_HISTORY, 11.0).x <= column);
         for preset in PRESETS {
             assert!(font.measure(preset.what, 11.5).x <= column, "{}", preset.what);
         }
