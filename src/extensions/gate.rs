@@ -328,12 +328,15 @@ fn is_of_git_or_hex(name: &OsStr) -> bool {
 fn is_config_of_git(path: &Path) -> bool {
     let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
     let (file, folder) = (name(path), path.parent().map(name).unwrap_or_default());
-    file.starts_with(".gitconfig") || file.starts_with("gitconfig") || file == "config" && folder == "git"
+    file.starts_with(".gitconfig") || file == "gitconfig" || file == "config" && folder == "git"
 }
 
 /// Whether a folder over it is one that git keeps a repository in, whatever it is called, or would be one with this
-/// file in it.
+/// file in it. A `commondir` says that the other half of one lies elsewhere.
 fn would_be_a_repository(real: &Path) -> bool {
+    if real.file_name().is_some_and(|name| name.eq_ignore_ascii_case("commondir")) {
+        return true;
+    }
     let mut below = real;
     real.ancestors().skip(1).any(|folder| {
         let added = below.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -486,7 +489,7 @@ mod tests {
             assert!(gate.may_type().is_err(), "{name}");
         }
         gate.on_screen = None;
-        for name in ["config", ".config/other/config", "git/config.txt", "git/config/a.txt", ".gitattributes"] {
+        for name in ["config", ".config/other/config", "git/config.txt", "git/config/a.txt", ".gitattributes", "GitConfig.cs", "gitconfig_reader.py"] {
             assert_eq!(writes(&gate, &at(&format!("open/{name}"))), Ok(()), "{name}");
         }
     }
@@ -510,6 +513,10 @@ mod tests {
             assert!(!folder.path().join(&name).join(last).exists());
         }
         assert_eq!(writes(&gate, &at("open/head")), Ok(()));
+        for name in ["commondir", "x/CommonDir"] {
+            assert!(writes(&gate, &at(&format!("open/{name}"))).is_err(), "{name}");
+        }
+        assert_eq!(writes(&gate, &at("open/commondir.txt")), Ok(()));
     }
 
     #[test]
