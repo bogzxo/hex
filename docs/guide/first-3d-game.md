@@ -135,6 +135,12 @@ Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. H
 
 - Its waves come from the wind of the `Weather` and from its size, so a large lake has higher ones than a pond. `waves` makes them higher or lower, and 0 leaves it still.
 - `visibility` is how many metres one can see into it, and `color` that of deep water.
+- Whoever has the camera or the `AudioListener3D` below the surface hears everything dull, except what is on the bus `interface`. A sound on the other side of the surface is quiet.
+
+**Brook** makes a `River3D`, a line of points that the water flows along from the first to the last. Pull a point to move it, pull between two points to get a new one, and pull a bank to make the river wider or narrower there.
+
+- `speed` is how fast it flows in the middle, in metres a second. It is slower at the banks and carries along whatever floats.
+- `rise` is how many metres it rises after five minutes of the strongest rain.
 
 ## Put in a model
 
