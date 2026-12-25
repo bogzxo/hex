@@ -204,30 +204,42 @@ impl HexApp {
             return self.vcs_do(SourceControlAction::ContinueOperation { repo, operation });
         }
         let abort = (operation.abort_label().to_owned(), SourceControlAction::AbortOperation { repo, operation });
-        self.vcs_offer(&format!("{}?", operation.abort_label()), operation.abort_warning(), vec![abort]);
+        self.vcs_offer(&format!("{}?", operation.abort_label()), operation.abort_warning(), vec![abort], CANCEL);
     }
 
-    /// Git refused what the user wanted from a list or a command, and there is something to do about it.
+    /// Git refused what the user wanted from a list or a command, and there is something to do about it. If changes are
+    /// in a stash after it, the card comes wherever it was started from.
     pub(super) fn vcs_offer_when_refused(&mut self) {
-        let Some(before) = self.vcs_state.failures_before else { return };
-        let failure = {
-            let vcs = self.vcs.borrow();
-            if vcs.failures() == before {
-                return;
-            }
-            vcs.last_failure().cloned()
-        };
-        self.vcs_state.failures_before = None;
+        if self.vcs_state.offer.is_some() {
+            return;
+        }
+        let vcs = self.vcs.borrow();
+        let count = vcs.failures();
+        if count == self.vcs_state.failures_seen {
+            return;
+        }
+        let failure = vcs.last_failure().cloned();
+        drop(vcs);
+        self.vcs_state.failures_seen = count;
+        let was_asked = self.vcs_state.failures_before.take_if(|before| *before != count).is_some();
         let Some(failure) = failure.filter(|failure| !failure.actions.is_empty()) else { return };
+        if !was_asked && !failure.keeps_a_stash {
+            return;
+        }
         let mut said: Vec<&str> = failure.details.lines().take(MOST_LINES).collect();
         if failure.details.lines().count() > MOST_LINES {
             said.push("…");
         }
         let ways = failure.actions.iter().map(|way| (way.label.clone(), way.action.clone())).collect();
-        self.vcs_offer(&format!("\"{}\" was refused", failure.doing), &said.join("\n"), ways);
+        let (heading, no) = if failure.keeps_a_stash {
+            ("Your changes are in a stash".to_owned(), "Close")
+        } else {
+            (format!("\"{}\" was refused", failure.doing), CANCEL)
+        };
+        self.vcs_offer(&heading, &said.join("\n"), ways, no);
     }
 
-    fn vcs_offer(&mut self, heading: &str, message: &str, ways: Vec<(String, SourceControlAction)>) {
+    fn vcs_offer(&mut self, heading: &str, message: &str, ways: Vec<(String, SourceControlAction)>, no: &str) {
         if self.vcs_state.offer.is_some() {
             return;
         }
@@ -235,7 +247,7 @@ impl HexApp {
             matches!(action, SourceControlAction::DeleteBranch { .. } | SourceControlAction::AbortOperation { .. })
         };
         let mut choices: Vec<_> = ways.iter().map(|(label, action)| DialogChoice::new(label.clone()).risky(loses(action))).collect();
-        choices.push(DialogChoice::new(CANCEL));
+        choices.push(DialogChoice::new(no));
         let previous = self.ui.focused();
         let widget = self.ui.add(Dialog::new(heading.to_owned(), message.to_owned(), choices).with_card_width(WIDTH));
         let z = self.popup_next_z();

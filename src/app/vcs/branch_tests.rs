@@ -123,6 +123,55 @@ fn what_git_refuses_comes_with_a_way_to_go_on() {
 }
 
 #[test]
+fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
+    let (mut window, folder, project) = with_branches("along");
+    fs::write(project.join("new.rs"), "new\n").unwrap();
+    fs::write(project.join("main.rs"), "mine\n").unwrap();
+    picks(&mut window, "vcs.switch_branch", "other");
+    answers(&mut window, "Take Changes Along");
+    // The line is another one there, so they don't fit.
+    until(&mut window, |app| app.vcs_state.offer.is_some());
+    let failure = app(&mut window).vcs.borrow().last_failure().cloned().unwrap();
+    assert!(failure.why.starts_with("Your changes are in stash@{0} \"Stashed by Hex to switch to other\""), "{}", failure.why);
+    assert_eq!(failure.actions.len(), 1, "a second stash is not offered, {:?}", failure.actions);
+    assert_eq!(git(&project, &["show", "stash@{0}:main.rs"]), "mine");
+    assert_eq!(git(&project, &["show", "stash@{0}^3:new.rs"]), "new");
+    answers(&mut window, "Show the Stash");
+    let end = Instant::now() + Duration::from_secs(60);
+    while !window.text().contains("# stash@{0}") {
+        assert!(Instant::now() < end, "the stash is not shown");
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+
+    // Started from the panel, the card comes too.
+    git(&project, &["reset", "-q", "--hard"]);
+    git(&project, &["clean", "-q", "-f"]);
+    fs::write(project.join("main.rs"), "mine again\n").unwrap();
+    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "main".to_owned(), remote: false, brings: true };
+    app(&mut window).vcs.borrow_mut().dispatch(action);
+    answers(&mut window, "Close");
+    assert_eq!(git(&project, &["stash", "list"]).lines().count(), 2);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn changes_that_fit_come_along() {
+    let (mut window, folder, project) = with_branches("fits");
+    fs::write(project.join("other.rs"), "one\n").unwrap();
+    git(&project, &["add", "-A"]);
+    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "other".to_owned(), remote: false, brings: true };
+    app(&mut window).vcs_do(action);
+    is_on(&mut window, "other");
+    until(&mut window, |app| app.status_info().message.contains("came along"));
+    assert_eq!(git(&project, &["status", "--short"]), "A  other.rs");
+    assert_eq!(git(&project, &["stash", "list"]), "");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_merge_that_stops_can_be_aborted_and_finished() {
     let (mut window, folder, project) = with_branches("stopped");
     let merging = |app: &mut HexApp| state(app, |repo| repo.operation == GitOperation::Merging);

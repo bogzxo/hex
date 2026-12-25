@@ -256,11 +256,13 @@ pub enum VcsRequest {
         message: String,
         generation: u64,
     },
-    /// Stash everything (untracked too), switch, and pop the stash back if the switch fails.
+    /// Stash everything (untracked too) and switch. The changes come back if the switch fails, or on the other branch
+    /// if `brings` says so.
     StashAndSwitch {
         repo: PathBuf,
         name: String,
         remote: bool,
+        brings: bool,
         message: String,
         generation: u64,
     },
@@ -1763,6 +1765,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             repo,
             name,
             remote,
+            brings,
             message,
             generation,
         } => {
@@ -1774,21 +1777,12 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 "git stash, git switch",
                 "Stashing your changes and switching...",
             );
-            let result = match git.stash_push(Some(message.as_str()), true) {
-                Err(error) => Err(error),
-                Ok(Some(nothing)) => Err(format!(
-                    "{nothing} The switch was refused for another reason; try switching again."
-                )),
-                Ok(None) => match git.switch_branch(&name, remote) {
-                    Ok(()) => Ok(()),
-                    Err(error) => {
-                        // A switch that still goes wrong has the changes popped back.
-                        let _ = git.stash_pop(0);
-                        Err(error)
-                    }
-                },
+            let result = stash_around(&git, &message, brings, || git.switch_branch(&name, remote));
+            let summary = if brings {
+                format!("Switched to {name}, and your changes came along.")
+            } else {
+                format!("Switched to {name}. Your changes are in stash@{{0}}.")
             };
-            let summary = format!("Switched to {name}. Your changes are in stash@{{0}}.");
             finish_action(
                 tx,
                 wake,
@@ -2025,31 +2019,27 @@ fn require_remote(git: &GitRepository) -> Result<(), String> {
     }
 }
 
-/// Stashes everything, runs `work`, and brings the stash back. A failed `work` still pops the
-/// stash, so nothing is left stashed for a step that never happened; changes that do not come
-/// back cleanly stay in the stash and the error says so.
+/// Stashes everything and runs `work`. The stash comes back if `brings` says so, and always if `work` fails, so that
+/// nothing is left stashed for a step that never happened. What doesn't come back stays in the stash, and the error
+/// says so first.
 fn stash_around(
     git: &GitRepository,
     message: &str,
-    include_untracked: bool,
+    brings: bool,
     work: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    match git.stash_push(Some(message), include_untracked) {
-        Err(error) => return Err(error),
-        Ok(Some(_nothing_to_stash)) => return work(),
-        Ok(None) => {}
+    if git.stash_push(Some(message), true)?.is_some() {
+        // There was nothing to stash.
+        return work();
     }
     let worked = work();
-    let popped = git.stash_pop(0);
-    match (worked, popped) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(format!(
-            "Your changes are still in stash@{{0}}: they did not come back cleanly. {error}"
-        )),
-        (Err(first), Err(second)) => Err(format!(
-            "{first}\n\nYour changes are still in stash@{{0}}: {second}"
-        )),
+    if worked.is_ok() && !brings {
+        return worked;
+    }
+    match (git.stash_bring_back(message), worked) {
+        (Ok(()), worked) => worked,
+        (Err(kept), Ok(())) => Err(kept),
+        (Err(kept), Err(first)) => Err(format!("{kept}\n\n{first}")),
     }
 }
 
@@ -2229,5 +2219,86 @@ mod tests {
             }
             .must_finish()
         );
+    }
+
+    /// A scratch repository with a tracked and an untracked change.
+    fn with_changes(name: &str) -> (PathBuf, GitRepository, impl Fn(&[&str]) -> String) {
+        let folder = std::env::temp_dir().join(format!("hex-stash-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let at = folder.clone();
+        let git = move |arguments: &[&str]| {
+            let done = std::process::Command::new("git").arg("-C").arg(&at).args(arguments).output().unwrap();
+            assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim_end().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+            git(&["config", key, value]);
+        }
+        std::fs::write(folder.join("a"), "1\n2\n3\n4\n5\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        std::fs::write(folder.join("a"), "1\n2\n3\n4\nfive\n").unwrap();
+        std::fs::write(folder.join("new"), "mine\n").unwrap();
+        let repository = GitRepository::new(&folder);
+        (folder, repository, git)
+    }
+
+    #[test]
+    fn changes_that_do_not_come_back_stay_in_the_stash_and_the_error_names_it() {
+        let (folder, repository, git) = with_changes("kept");
+        // A step that fails has everything back as it was, the staged part too.
+        git(&["add", "a"]);
+        let said = stash_around(&repository, "Set aside", false, || Err("no".to_owned())).unwrap_err();
+        assert_eq!(said, "no");
+        assert_eq!(git(&["status", "--short"]), "M  a\n?? new");
+        assert_eq!(git(&["stash", "list"]), "");
+
+        let in_the_way = || {
+            std::fs::write(folder.join("new"), "somebody else's\n").unwrap();
+            // Another stash that came on top isn't taken for ours.
+            std::fs::write(folder.join("a"), "other\n").unwrap();
+            git(&["stash", "push", "-q", "-m", "another"]);
+            Err("The switch was refused".to_owned())
+        };
+        let said = stash_around(&repository, "Set aside", false, in_the_way).unwrap_err();
+        assert!(said.starts_with("Your changes are in stash@{1} \"Set aside\", since"), "{said}");
+        assert!(said.ends_with("The switch was refused"), "{said}");
+        assert_eq!(git(&["stash", "list", "--format=%s"]), "On main: another\nOn main: Set aside");
+        assert_eq!(git(&["show", "stash@{1}:a"]), "1\n2\n3\n4\nfive");
+        assert_eq!(git(&["show", "stash@{1}^3:new"]), "mine");
+        assert_eq!(std::fs::read_to_string(folder.join("new")).unwrap(), "somebody else's\n");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_staged_version_that_is_nowhere_else_is_not_dropped() {
+        let (folder, repository, git) = with_changes("staged");
+        let near = || {
+            std::fs::write(folder.join("a"), "1\n2\n3\nfour\n5\n").unwrap();
+            git(&["commit", "-q", "-a", "-m", "near"]);
+            Ok(())
+        };
+        git(&["add", "a"]);
+        std::fs::write(folder.join("a"), "one\n2\n3\n4\n5\n").unwrap();
+        let said = stash_around(&repository, "Set aside", true, near).unwrap_err();
+        assert!(said.starts_with("Your changes are in stash@{0} \"Set aside\""), "{said}");
+        assert_eq!(git(&["show", "stash@{0}^2:a"]), "1\n2\n3\n4\nfive");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stash_that_a_held_file_stops_is_named() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (folder, repository, git) = with_changes("held");
+        // Others may read and write it, but not delete it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(folder.join("new")).unwrap();
+        let said = stash_around(&repository, "Set aside", false, || panic!("nothing goes on after that")).unwrap_err();
+        assert!(said.starts_with("Your changes are in stash@{0}, but git could not finish."), "{said}");
+        assert_eq!(git(&["show", "stash@{0}^3:new"]), "mine");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

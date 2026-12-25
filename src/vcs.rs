@@ -1067,8 +1067,9 @@ impl SourceControl {
         });
     }
 
-    /// A switch refused for changes in the way: stash them (untracked too) and switch.
-    pub fn stash_and_switch(&mut self, repo: PathBuf, name: String, remote: bool) {
+    /// A switch refused for changes in the way: stash them (untracked too) and switch. They stay in the stash, or come
+    /// along to the other branch.
+    pub fn stash_and_switch(&mut self, repo: PathBuf, name: String, remote: bool, brings: bool) {
         if !self.enabled {
             return;
         }
@@ -1079,6 +1080,7 @@ impl SourceControl {
             repo,
             name,
             remote,
+            brings,
             message,
             generation,
         });
@@ -1214,7 +1216,13 @@ impl SourceControl {
         self.failures += 1;
         let why = error.lines().next().unwrap_or(error).trim().to_owned();
         let mut actions = Vec::new();
-        if action.contains("git pull") && local_changes_in_the_way(error) {
+        let stash = error.strip_prefix(repository::IN_THE_STASH).and_then(|rest| rest.strip_prefix("stash@{"));
+        let stash: Option<usize> = stash.and_then(|rest| rest.split('}').next()?.parse().ok());
+        if let Some(index) = stash {
+            // The same again would only make a second stash.
+            let action = SourceControlAction::StashShow { repo: repo.to_path_buf(), index };
+            actions.push(FailureAction { label: "Show the Stash".to_owned(), action });
+        } else if action.contains("git pull") && local_changes_in_the_way(error) {
             actions.push(FailureAction {
                 label: "Stash and Pull".to_owned(),
                 action: SourceControlAction::StashAndPull {
@@ -1233,14 +1241,11 @@ impl SourceControl {
         }
         if action.starts_with("git switch") && local_changes_in_the_way(error) {
             if let Some((root, name, remote)) = self.last_switch.clone() {
-                actions.push(FailureAction {
-                    label: "Stash and Switch".to_owned(),
-                    action: SourceControlAction::StashAndSwitch {
-                        repo: root,
-                        name,
-                        remote,
-                    },
-                });
+                for (label, brings) in [("Stash and Switch", false), ("Take Changes Along", true)] {
+                    let (repo, name) = (root.clone(), name.clone());
+                    let action = SourceControlAction::StashAndSwitch { repo, name, remote, brings };
+                    actions.push(FailureAction { label: label.to_owned(), action });
+                }
             }
         }
         if action == "git branch -d"
@@ -1255,6 +1260,7 @@ impl SourceControl {
             why,
             details: error.to_owned(),
             actions,
+            keeps_a_stash: stash.is_some(),
         });
     }
 
@@ -1793,8 +1799,8 @@ impl SourceControl {
             SourceControlAction::Push { repo } => self.push(repo),
             SourceControlAction::Sync { repo } => self.sync(repo),
             SourceControlAction::StashAndPull { repo } => self.stash_and_pull(repo),
-            SourceControlAction::StashAndSwitch { repo, name, remote } => {
-                self.stash_and_switch(repo, name, remote);
+            SourceControlAction::StashAndSwitch { repo, name, remote, brings } => {
+                self.stash_and_switch(repo, name, remote, brings);
             }
             SourceControlAction::MergeBranch { repo, name } => self.merge_branch(repo, name),
             SourceControlAction::RebaseOnto { repo, name } => self.rebase_onto(repo, name),
@@ -2182,11 +2188,9 @@ impl SourceControl {
                 repo: _,
                 index,
                 patch,
-                generation,
+                generation: _,
             } => {
-                if generation < self.generation {
-                    return false;
-                }
+                // The user asked for it, so a request that came after it doesn't take it away.
                 self.detail_previews.push(DetailPreview {
                     heading: format!("stash@{{{index}}}"),
                     body: patch,
@@ -2381,6 +2385,10 @@ impl SourceControl {
                     is_error: true,
                 });
                 self.record_failure(&repo, action, &error);
+                if self.last_failure.as_ref().is_some_and(|failure| failure.keeps_a_stash) {
+                    self.request_stashes(repo.clone());
+                    self.request_refresh(repo);
+                }
                 self.history.loading = false;
                 self.diff.loading = false;
                 self.blame.loading = false;
@@ -2595,6 +2603,10 @@ fn never_stale(action: &str) -> bool {
                 | "git tag -d"
                 | "git update-index"
                 | "git stash, git switch"
+                | "git stash"
+                | "git stash apply"
+                | "git stash pop"
+                | "git stash drop"
                 | "git switch"
                 | "git switch -c"
                 | "git branch -d"

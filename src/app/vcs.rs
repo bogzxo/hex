@@ -211,6 +211,8 @@ pub(super) struct VcsState {
     offer: Option<branches::Offer>,
     /// How often git had refused something before what the user last wanted from a list or a command.
     failures_before: Option<u64>,
+    /// The failures that were looked at for one that leaves changes in a stash.
+    failures_seen: u64,
 }
 
 /// A merge save in progress: verify (index + file) -> write -> optional stage.

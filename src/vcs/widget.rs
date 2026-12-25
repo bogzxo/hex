@@ -271,64 +271,14 @@ impl SourceControlView {
 
     /// Dispatches an explicit user action, intercepting destructive operations for confirmation.
     pub fn trigger_action(&mut self, action: SourceControlAction, ctx: &mut EventCtx) {
+        if let Some((message, confirm_label)) = question_before(&action) {
+            self.pending_confirm = Some(PendingConfirm { message, confirm_label, action });
+            ctx.redraw();
+            return;
+        }
         match action {
-            SourceControlAction::Discard { repo, paths } => {
-                let what = if paths.len() == 1 {
-                    paths[0]
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "file".to_owned())
-                } else {
-                    format!("{} files", paths.len())
-                };
-                self.pending_confirm = Some(PendingConfirm {
-                    title: "Discard Changes".to_owned(),
-                    message: format!("Discard changes in {what}? This cannot be undone."),
-                    confirm_label: "Discard".to_owned(),
-                    action: SourceControlAction::Discard { repo, paths },
-                });
-                ctx.redraw();
-            }
-            SourceControlAction::DiscardLines {
-                repo,
-                path,
-                start_line,
-                end_line,
-            } => {
-                self.pending_confirm = Some(PendingConfirm {
-                    title: "Discard Lines".to_owned(),
-                    message: "Discard the selected changed lines in the working tree? This cannot be undone."
-                        .to_owned(),
-                    confirm_label: "Discard".to_owned(),
-                    action: SourceControlAction::DiscardLines {
-                        repo,
-                        path,
-                        start_line,
-                        end_line,
-                    },
-                });
-                ctx.redraw();
-            }
             SourceControlAction::ShowFailureDetails => {
                 self.controller.borrow_mut().show_failure_details();
-                ctx.redraw();
-            }
-            SourceControlAction::AbortOperation { repo, operation } => {
-                self.pending_confirm = Some(PendingConfirm {
-                    title: operation.abort_label().to_owned(),
-                    message: format!("{}? What you have resolved is lost.", operation.abort_label()),
-                    confirm_label: "Abort".to_owned(),
-                    action: SourceControlAction::AbortOperation { repo, operation },
-                });
-                ctx.redraw();
-            }
-            SourceControlAction::StashDrop { repo, index } => {
-                self.pending_confirm = Some(PendingConfirm {
-                    title: "Drop Stash".to_owned(),
-                    message: format!("Drop stash@{{{index}}}? This cannot be undone."),
-                    confirm_label: "Drop".to_owned(),
-                    action: SourceControlAction::StashDrop { repo, index },
-                });
                 ctx.redraw();
             }
             SourceControlAction::LoadGraph {
@@ -833,7 +783,7 @@ impl SourceControlView {
             .map(|offered| ContextMenuItem {
                 label: offered.label.clone(),
                 icon: "refresh",
-                destructive: false,
+                destructive: matches!(offered.action, SourceControlAction::DeleteBranch { force: true, .. }),
                 separator_before: false,
                 action: offered.action.clone(),
             })
@@ -3288,6 +3238,51 @@ fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
         }
     }
     format!("{}{ellipsis}", text[..ends[lo]].trim_end())
+}
+
+/// What the panel asks before something that can lose work, and what its button says.
+fn question_before(action: &SourceControlAction) -> Option<(String, String)> {
+    let (message, button) = match action {
+        SourceControlAction::Discard { paths, .. } => {
+            let what = match paths.as_slice() {
+                [path] => path.file_name().map_or_else(|| "file".to_owned(), |name| name.to_string_lossy().into_owned()),
+                _ => format!("{} files", paths.len()),
+            };
+            (format!("Discard changes in {what}? This cannot be undone."), "Discard")
+        }
+        SourceControlAction::DiscardLines { .. } => {
+            ("Discard the selected changed lines in the working tree? This cannot be undone.".to_owned(), "Discard")
+        }
+        SourceControlAction::StashDrop { index, .. } => (format!("Drop stash@{{{index}}}? This cannot be undone."), "Drop"),
+        SourceControlAction::AbortOperation { .. } => ("Resolved conflicts and changes since then are lost.".to_owned(), "Abort"),
+        SourceControlAction::DeleteBranch { name, force: true, .. } => {
+            (format!("Commits that are only on {name} are lost."), "Delete")
+        }
+        _ => return None,
+    };
+    Some((message, button.to_owned()))
+}
+
+#[cfg(test)]
+mod question_tests {
+    use super::*;
+    use crate::vcs::GitOperation;
+
+    #[test]
+    fn nothing_that_loses_work_goes_without_a_question() {
+        let repo = PathBuf::from("no-such-repository");
+        let delete = |force| SourceControlAction::DeleteBranch { repo: repo.clone(), name: "topic".to_owned(), force };
+        let abort = SourceControlAction::AbortOperation { repo: repo.clone(), operation: GitOperation::Rebasing };
+        for action in [delete(true), abort, SourceControlAction::StashDrop { repo: repo.clone(), index: 0 }] {
+            let mut view = SourceControlView::new_owned();
+            let bounds = Rect::new(0.0, 0.0, 400.0, 600.0);
+            let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::default());
+            view.trigger_action(action.clone(), &mut ctx);
+            assert_eq!(view.pending_confirm.as_ref().map(|asked| &asked.action), Some(&action));
+        }
+        // Git itself refuses that one if it would lose something.
+        assert_eq!(question_before(&delete(false)), None);
+    }
 }
 
 #[cfg(test)]

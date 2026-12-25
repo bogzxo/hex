@@ -78,10 +78,10 @@ impl GitOperation {
     #[must_use]
     pub const fn abort_warning(self) -> &'static str {
         match self {
-            Self::Merging => "The files go back to how they were before the merge. Conflicts that you have resolved are lost.",
-            Self::Rebasing => "The branch goes back to how it was before the rebase. Conflicts that you have resolved are lost.",
-            Self::CherryPicking => "The files go back to how they were before the cherry-pick. Conflicts that you have resolved are lost.",
-            Self::Reverting => "The files go back to how they were before the revert. Conflicts that you have resolved are lost.",
+            Self::Merging => "The files go back to how they were before the merge. Conflicts that you have resolved and what you have staged since then are lost.",
+            Self::Rebasing => "The branch goes back to how it was before the rebase. Conflicts that you have resolved and every change to its files since then are lost.",
+            Self::CherryPicking => "The files go back to how they were before the cherry-pick. Conflicts that you have resolved and what you have staged since then are lost.",
+            Self::Reverting => "The files go back to how they were before the revert. Conflicts that you have resolved and what you have staged since then are lost.",
             Self::None => "",
         }
     }

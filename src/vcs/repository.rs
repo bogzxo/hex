@@ -25,6 +25,9 @@ use super::status::{
 
 const MAX_PATHS_PER_CALL: usize = 200;
 
+/// How an error starts when changes were put into a stash and are still there. The stash's name follows.
+pub const IN_THE_STASH: &str = "Your changes are in ";
+
 /// `GIT_EDITOR` outranks `-c core.editor`, so work that would open an editor for a message git
 /// already has (continue, rebase, cherry-pick, revert) says `true` there.
 const EDITOR_ACCEPTS: [(&str, &str); 2] = [("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true")];
@@ -335,6 +338,7 @@ impl GitRepository {
         message: Option<&str>,
         include_untracked: bool,
     ) -> Result<Option<String>, String> {
+        let before = self.stash_list()?.len();
         let mut args = vec!["stash", "push"];
         if include_untracked {
             args.push("--include-untracked");
@@ -346,6 +350,10 @@ impl GitRepository {
         }
         let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
         if !res.ok() {
+            // A file that another program holds stops git after the stash is made, with a part of the files gone.
+            if self.stash_list().is_ok_and(|now| now.len() > before) {
+                return Err(format!("{IN_THE_STASH}stash@{{0}}, but git could not finish.\n\n{}", res.said()));
+            }
             return Err(res.said());
         }
         if res.output.contains("No local changes to save") {
@@ -363,6 +371,41 @@ impl GitRepository {
     /// Pops `stash@{index}` (Git keeps it if conflicts prevent a clean apply).
     pub fn stash_pop(&self, index: usize) -> Result<(), String> {
         self.run_stash_verb("pop", index)
+    }
+
+    /// Brings the newest stash with this message back and drops it. If anything of it doesn't fit any more, all of it
+    /// stays in the stash and the error names it.
+    pub fn stash_bring_back(&self, message: &str) -> Result<(), String> {
+        let entries = self.stash_list().map_err(|error| {
+            format!("{IN_THE_STASH}stash@{{0}} \"{message}\", since git could not list the stashes.\n\n{error}")
+        })?;
+        let Some(entry) = entries.iter().find(|entry| entry.short_message() == message.trim()) else {
+            return Err(format!("The stash \"{message}\" is not in the list any more, something else has taken it."));
+        };
+        let name = format!("stash@{{{}}}", entry.index);
+        let mut res = process::run(&self.root, &["stash", "pop", "--index", "--quiet", &name], None, DEFAULT_TIMEOUT);
+        // What was staged fits less often than the files. A pop without it is fine, unless a staged version is only there.
+        if !res.ok() && res.said().contains("onflicts in index") && !self.stash_has_more_staged(&name) {
+            res = process::run(&self.root, &["stash", "pop", "--quiet", &name], None, DEFAULT_TIMEOUT);
+        }
+        if res.ok() {
+            return Ok(());
+        }
+        Err(format!("{IN_THE_STASH}{name} \"{message}\", since they did not come back cleanly.\n\n{}", res.said()))
+    }
+
+    /// Whether a file in this stash was staged in a version that is neither the committed one nor the one on disk.
+    /// Also yes if git doesn't say.
+    fn stash_has_more_staged(&self, name: &str) -> bool {
+        let changed = |from: &str, to: &str| {
+            let res = process::run(&self.root, &["diff", "--name-only", "-z", from, to, "--"], None, DEFAULT_TIMEOUT);
+            res.ok().then_some(res.output)
+        };
+        let index = format!("{name}^2");
+        let (Some(staged), Some(on_disk)) = (changed(&format!("{name}^1"), &index), changed(&index, name)) else {
+            return true;
+        };
+        staged.split('\0').any(|path| !path.is_empty() && on_disk.split('\0').any(|other| other == path))
     }
 
     /// Drops `stash@{index}`.

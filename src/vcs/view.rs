@@ -176,8 +176,8 @@ pub enum SourceControlAction {
     Sync { repo: PathBuf },
     /// A pull refused for changes in the way: stash them, pull, bring them back.
     StashAndPull { repo: PathBuf },
-    /// A switch refused for changes in the way: stash them, switch, keep the stash.
-    StashAndSwitch { repo: PathBuf, name: String, remote: bool },
+    /// A switch refused for changes in the way: stash them, switch, and keep the stash or bring them back there.
+    StashAndSwitch { repo: PathBuf, name: String, remote: bool, brings: bool },
     /// Commit with what is typed in the commit box, then push or sync.
     CommitThen { repo: PathBuf, then: CommitThen, no_verify: bool, sign_off: bool },
     MergeBranch { repo: PathBuf, name: String },
@@ -239,7 +239,6 @@ pub struct ContextMenuItem {
 /// Pending destructive action awaiting explicit user confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingConfirm {
-    pub title: String,
     pub message: String,
     pub confirm_label: String,
     pub action: SourceControlAction,
@@ -336,6 +335,8 @@ pub struct Failure {
     /// Everything git said.
     pub details: String,
     pub actions: Vec<FailureAction>,
+    /// Changes of the user are in a stash now, which `why` names.
+    pub keeps_a_stash: bool,
 }
 
 /// What a list of branches is picked from for (C# `PickBranch` and the Switch Branch list).
