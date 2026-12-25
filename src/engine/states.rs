@@ -81,7 +81,13 @@ impl EngineWorkspaceView {
         let one = |(at, state): (usize, &GameState)| {
             (state.told(scene), if state.is_pending { Hit::Note } else { Hit::State(at, StateDo::Load) })
         };
-        self.play.states.iter().enumerate().rev().map(one).collect()
+        let note = ("After loading, the game writes no saves until it is started again".to_owned(), Hit::Note);
+        self.play.states.iter().enumerate().rev().map(one).chain([note]).collect()
+    }
+
+    /// Whether nothing is known that keeps a state from being loaded.
+    pub(crate) fn state_fits(&self, name: &str) -> bool {
+        self.play.states.iter().any(|state| state.name == name && state.why.is_none())
     }
 
     /// The buttons at the end of a line of the list.

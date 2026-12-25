@@ -58,7 +58,7 @@ use crate::script_runs::Place;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::{PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
 /// How long after files were let go the pointer is asked for its place.
@@ -749,14 +749,36 @@ impl super::HexApp {
         let Some((op, name)) = action.strip_prefix("engine:").and_then(|action| action.split_once(':')) else {
             return false;
         };
-        let args = match op {
-            "save_state" | "delete_state" => json!({ "name": name }),
+        match op {
+            "save_state" | "delete_state" => self.engine_ask_state(op, json!({ "name": name })),
             // What was going on is never lost by a click on the wrong one.
-            "load_state" => json!({ "name": name, "keepAs": BEFORE_LOADING }),
+            "load_state" => self.engine_load_state(name, Some(BEFORE_LOADING)),
             _ => return false,
-        };
-        self.engine_ask_state(op, args);
+        }
         true
+    }
+
+    fn engine_load_state(&mut self, name: &str, keep_as: Option<&str>) {
+        let runtime = self.engine_state.runtime.as_mut();
+        if !runtime.is_some_and(|runtime| runtime.load_state(name, keep_as)) {
+            self.set_status("The game isn't there yet or has ended", true);
+        }
+    }
+
+    /// The game loaded nothing, which may be because it can't keep what is going on. Then the user decides.
+    fn engine_state_not_loaded(&mut self, name: &str, why: String) {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        if !view.is_some_and(|view| view.state_fits(name)) {
+            self.set_status(why, true);
+            return;
+        }
+        let text = format!("{why}\n\nLoad it without keeping the game as it is now? What is going on in it is lost then.");
+        let request = ConfirmAlertRequest::new(format!("\u{201c}{name}\u{201d} was not loaded"), text)
+            .with_labels("Load Anyway", "Cancel")
+            .critical(true);
+        if PlatformDialogs::confirm_alert(&request) {
+            self.engine_load_state(name, None);
+        }
     }
 
     fn engine_ask_state(&mut self, op: &str, args: serde_json::Value) {
@@ -2080,9 +2102,16 @@ impl super::HexApp {
         if let Some((text, refused)) = sample.as_mut().and_then(|sample| sample.told.take()) {
             self.set_status(text, refused);
         }
+        if let Some((name, why)) = sample.as_mut().and_then(|sample| sample.not_loaded.take()) {
+            self.engine_state_not_loaded(&name, why);
+        }
         let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
         if let Some((name, new)) = view.and_then(EngineWorkspaceView::take_renamed_state) {
-            self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
+            if new == BEFORE_LOADING {
+                self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a state is loaded. Take another name."), true);
+            } else {
+                self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
+            }
         }
         // The editor's gutter and the Engine view both show how hot the lines are.
         if let Some(heat) = sample.as_ref().and_then(|sample| sample.heat.clone()) {

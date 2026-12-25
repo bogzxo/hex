@@ -73,6 +73,8 @@ pub(crate) struct Sample {
     pub states: Option<Vec<GameState>>,
     /// What the game says to something the user asked for, and whether it refused.
     pub told: Option<(String, bool)>,
+    /// A state that wasn't loaded while the present game was to be kept, and why.
+    pub not_loaded: Option<(String, String)>,
     /// What differs now from when the preview was first seen, as the bridge lists it.
     pub changes: Option<Value>,
     /// Which entity of the scene each id of the game is, `None` for one made while it ran.
@@ -106,8 +108,16 @@ enum Ask {
     Ribbon,
     /// Asked by the user, to do something with a state.
     State,
+    /// Asked by the user, to load a state.
+    Load,
     States,
 }
+
+/// How often the states are asked for. Going back or another scene also changes which of them fit.
+const STATES_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the longest time that a tick took for the history is shown. The dear ticks come once in up to five seconds.
+const LONGEST_KEPT: Duration = Duration::from_secs(5);
 
 /// How often the key presses and pinned values are asked for while the game records.
 const RIBBON_EVERY: Duration = Duration::from_millis(250);
@@ -162,6 +172,11 @@ pub(crate) struct Runtime {
     asked: VecDeque<Ask>,
     /// When the entities are asked for next.
     entities_due: Instant,
+    states_due: Instant,
+    /// The longest time a tick took for the history, as the last answers said it.
+    longest: VecDeque<(Instant, f32)>,
+    /// The state that is being loaded while the present game is kept.
+    loading: Option<String>,
     ribbon_due: Instant,
     /// The newest tick whose key presses were told.
     ribbon_after: u64,
@@ -190,9 +205,12 @@ impl Runtime {
             status_due: Instant::now(),
             history: None,
             measured: None,
+            longest: VecDeque::new(),
+            loading: None,
             rewound: false,
             asked: VecDeque::with_capacity(64),
             entities_due: Instant::now(),
+            states_due: Instant::now(),
             ribbon_due: Instant::now(),
             ribbon_after: 0,
             pinned: Vec::new(),
@@ -289,6 +307,16 @@ impl Runtime {
     /// Saves, loads, renames or deletes a state of the game. What it says to that comes with a later look.
     pub fn with_state(&mut self, op: &str, args: Value) -> bool {
         self.connected && self.travel(op, args, Ask::State) && self.travel("states", Value::Null, Ask::States)
+    }
+
+    /// Loads a state. With `keep_as` the present game becomes the state of that name, or nothing is loaded.
+    pub fn load_state(&mut self, name: &str, keep_as: Option<&str>) -> bool {
+        let mut args = json!({ "name": name });
+        if let Some(keep_as) = keep_as {
+            args["keepAs"] = keep_as.into();
+        }
+        self.loading = keep_as.map(|_| name.to_owned());
+        self.connected && self.travel("load_state", args, Ask::Load) && self.travel("states", Value::Null, Ask::States)
     }
 
     /// What the history of the running game takes, when it keeps one.
@@ -454,6 +482,8 @@ impl Runtime {
                 self.checkpoints.clear();
                 self.history = None;
                 self.measured = None;
+                self.longest.clear();
+                self.loading = None;
                 self.rewound = false;
                 self.asked.clear();
                 sample.rows = Some(Vec::new());
@@ -505,9 +535,12 @@ impl Runtime {
                         continue;
                     }
                     // An older game knows no states, which nobody has to hear.
-                    if !ok && matches!(asked, Ask::State | Ask::States) {
-                        if asked == Ask::State {
-                            sample.told = Some((error.unwrap_or_else(|| "The game refused it".into()), true));
+                    if !ok && matches!(asked, Ask::State | Ask::Load | Ask::States) {
+                        let why = error.unwrap_or_else(|| "The game refused it".into());
+                        match self.loading.take_if(|_| asked == Ask::Load) {
+                            Some(name) => sample.not_loaded = Some((name, why)),
+                            None if asked != Ask::States => sample.told = Some((why, true)),
+                            None => {}
                         }
                         continue;
                     }
@@ -520,15 +553,15 @@ impl Runtime {
                             sample.ribbon = Some(ribbon);
                         }
                         Ask::Entities if ok => sample.entities = Some(parse_entities(&state)),
-Ask::States => sample.states = parse_states(&state).or(sample.states),
-                        Ask::State => sample.told = state["note"].as_str().map(|note| (note.to_owned(), false)),
+                        Ask::States => sample.states = parse_states(&state).or(sample.states),
+                        Ask::State | Ask::Load => sample.told = state["note"].as_str().map(|note| (note.to_owned(), false)),
                         Ask::Replay if ok => sample.replay = Some(parse_trail(&state["after"])),
                         // An older game answers with an error: an empty pick then falls back to the text.
                         Ask::Pick => sample.picked = Some(parse_picked(&state).unwrap_or_default()),
                         _ => {}
                     }
                     if let Some(measured) = parse_measured(&state) {
-                        self.measured = measured;
+                        self.measured = measured.map(|now| with_longest(&mut self.longest, now, Instant::now()));
                     }
                     if let Some(history) = parse_history(&state)
                         && self.history != Some(history)
@@ -636,7 +669,9 @@ Ask::States => sample.states = parse_states(&state).or(sample.states),
         if self.connected && Instant::now() >= self.entities_due {
             self.entities_due = Instant::now() + ENTITIES_EVERY;
             self.travel("entities", Value::Null, Ask::Entities);
-            // Going back or a changed scene also changes which of them fit.
+        }
+        if self.connected && Instant::now() >= self.states_due {
+            self.states_due = Instant::now() + STATES_EVERY;
             self.travel("states", Value::Null, Ask::States);
         }
         if let Some(history) = self.history
@@ -693,6 +728,17 @@ fn parse_measured(state: &Value) -> Option<Option<Measured>> {
         })
     };
     Some(measured())
+}
+
+/// `measured` with the longest time of the last seconds, which `known` keeps.
+fn with_longest(known: &mut VecDeque<(Instant, f32)>, measured: Measured, now: Instant) -> Measured {
+    known.retain(|(at, _)| now.duration_since(*at) < LONGEST_KEPT);
+    // Only those can still become the longest that nothing longer came after.
+    while known.back().is_some_and(|(_, ms)| *ms <= measured.longest_ms) {
+        known.pop_back();
+    }
+    known.push_back((now, measured.longest_ms));
+    Measured { longest_ms: known[0].1, ..measured }
 }
 
 /// A `ribbon` answer: `{ "status": {..}, "pressed": [tick], "values": { name: text } }`.
@@ -911,13 +957,15 @@ mod tests {
                     "ribbon" => {
                         json!({ "status": status, "pressed": [3], "values": { "hp": "4" } })
                     }
+                    "load_state" => json!({ "status": status, "note": "It writes no saves now" }),
                     _ => json!({ "status": status }),
                 };
+                let is_refused = op == "load_state" && !args["keepAs"].is_null();
                 asked.push(json!({ "op": op, "args": args }));
                 let reply = BridgeMessage::TimeTravelState {
-                    ok: true,
+                    ok: !is_refused,
                     state,
-                    error: None,
+                    error: is_refused.then(|| "It can't be kept".into()),
                 };
                 if game.send(&reply).is_err() {
                     break;
@@ -946,6 +994,44 @@ mod tests {
         assert_eq!(history.share_of_whole_ticks(), 0.0, "that has left the history");
         history.differs_at = Some(812);
         assert_eq!(history.share_of_whole_ticks(), 1.0, "no tick can be played again for sure");
+    }
+
+    #[test]
+    fn the_longest_tick_of_the_last_seconds_is_shown() {
+        let (mut known, begin) = (VecDeque::new(), Instant::now());
+        let mut shown = |after: u64, ms: f32| {
+            let measured = Measured { longest_ms: ms, ..Measured::default() };
+            with_longest(&mut known, measured, begin + Duration::from_secs(after)).longest_ms
+        };
+        assert_eq!([(0, 0.2), (1, 3.0), (2, 0.3), (4, 0.2), (5, 0.1)].map(|(at, ms)| shown(at, ms)), [0.2, 3.0, 3.0, 3.0, 3.0]);
+        assert_eq!([(6, 0.1), (7, 0.1), (9, 0.1)].map(|(at, ms)| shown(at, ms)), [0.3, 0.2, 0.1]);
+    }
+
+    /// The game can't keep what is going on, so it loads nothing, until it is asked not to keep it.
+    #[test]
+    fn a_state_that_was_not_loaded_can_be_asked_for_again() {
+        let mut runtime = Runtime::listen().expect("a local port");
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Sample, &Runtime) -> bool| {
+            while Instant::now() < deadline {
+                let sample = runtime.poll();
+                if is_it(&sample, runtime) {
+                    return sample;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the game doesn't answer");
+        };
+        until(&mut runtime, &|_, runtime| runtime.history().is_some());
+        assert!(runtime.load_state("State 1", Some("Before loading")));
+        let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
+        assert_eq!((sample.not_loaded, sample.told), (Some(("State 1".into(), "It can't be kept".into())), None));
+        assert!(runtime.load_state("State 1", None));
+        let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
+        assert_eq!((sample.not_loaded, sample.told), (None, Some(("It writes no saves now".into(), false))));
+        drop(runtime);
+        let _ = game.join();
     }
 
     /// It was asked for tick 5 and can only show the whole one before that.
