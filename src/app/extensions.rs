@@ -1402,6 +1402,7 @@ mod tests {
             assert!(!app.extensions_state.title_notes.contains_key(id), "{id}");
             assert!(app.notices_for_extension(id).is_empty(), "{id}: {:?}", app.notices_for_extension(id));
         }
+        // They do listen to their settings, and the loop above has seen that nothing comes of it.
         for event in ["on_open", "on_save", "on_change", "on_tab"] {
             for id in AGENTS {
                 app.extensions.deactivate(id);

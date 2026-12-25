@@ -123,6 +123,7 @@ func ask_commands(hex) {
 
 // Tells the harness who Claude Code is and how to run it, again whenever its settings change
 func say_who(hex) {
+    if (hex.agent == null) return;
     hex.agent({
         id: "claude_code",
         name: "Claude Code",
