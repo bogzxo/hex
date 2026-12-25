@@ -104,7 +104,7 @@ pub(super) const WEATHERS: &[(&str, &str)] = &[
 /// Waters to begin with, by name and with their fields.
 pub(super) const WATERS: &[(&str, &str)] = &[
     ("Lake", "size: (40, 4, 30)\nshape: disc"),
-    ("Pool", "size: (8, 1.5, 4)\nvisibility: 20\ncolor: (0.05, 0.25, 0.3)\nfoam: 0"),
+    ("Pool", "size: (8, 1.5, 4)\nvisibility: 20\ncolor: (0.25, 0.54, 0.58)\nfoam: 0"),
 ];
 
 impl Effect {
