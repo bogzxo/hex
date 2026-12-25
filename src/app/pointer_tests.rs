@@ -281,6 +281,26 @@ fn a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up() {
     }
 }
 
+/// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
+#[test]
+fn a_row_waits_while_a_menu_hangs_at_the_caret() {
+    for row in &ROWS {
+        let (mut window, folder) = before_a_row(&format!("menu-{}", row.name));
+        let below = place(&mut window, 110, 0);
+        super::caret_tests::offer_here(app(&mut window), Path::new("main.rs"));
+        for _ in 0..3 {
+            window.frame();
+        }
+        assert!(app(&mut window).shell_tab_menu_open(), "{}", row.name);
+        open_while_held(&mut window, row);
+        super::tab_tests::tap(&mut window, horizon_input::Key::Escape);
+        assert!(!app(&mut window).shell_tab_menu_open(), "{}", row.name);
+        comes_afterwards(&mut window, row, below);
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
 #[test]
 fn hints_that_come_during_a_drag_wait_until_the_button_is_up() {
     let (mut window, folder) = before_a_row("hints");

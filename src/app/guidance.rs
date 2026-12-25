@@ -360,7 +360,7 @@ impl HexApp {
         if shown == self.guidance.bar_shown && (!shown || y == self.guidance.bar_y) {
             return;
         }
-        if self.documents_code_is_held() {
+        if self.documents_text_stays() {
             return;
         }
         self.guidance.bar_shown = shown;

@@ -692,8 +692,13 @@ impl super::HexApp {
         self.documents_state.diff_slot
     }
 
-    /// Whether the mouse button is held on the code, to choose text or to carry it somewhere. Nothing may open a row
-    /// above or between the lines until it is let go, or the pointer is suddenly over another line.
+    /// Whether nothing may open a row above or between the lines now. The pointer would suddenly be over another line,
+    /// or a menu that belongs to a word would stand beside another one.
+    pub(super) fn documents_text_stays(&self) -> bool {
+        self.documents_code_is_held() || self.shell_tab_menu_open()
+    }
+
+    /// Whether the mouse button is held on the code, to choose text or to carry it somewhere.
     pub(super) fn documents_code_is_held(&self) -> bool {
         if self.mode_covers_workbench() {
             return false;

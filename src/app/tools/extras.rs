@@ -608,7 +608,7 @@ impl super::super::HexApp {
         };
         #[cfg(test)]
         let engine_range = engine_range.or(ids.test_history);
-        let held = self.documents_code_is_held();
+        let held = self.documents_text_stays();
         let engine_moved = engine_range != ids.engine_range;
         self.tools_state.panel_ids.engine_range = engine_range;
         let should_sync = dirty || self.tools.debug.is_debugging() || engine_moved || ids.timeline_waits;

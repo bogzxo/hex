@@ -1076,7 +1076,7 @@ impl super::HexApp {
         let revision = preview.icons_revision();
         let pending = preview.icons_pending();
         // The first ones make the margin wider, which waits until no button is held on the code.
-        let fresh = (self.engine_state.side_pictures != Some((tab, revision)) && !self.documents_code_is_held())
+        let fresh = (self.engine_state.side_pictures != Some((tab, revision)) && !self.documents_text_stays())
             .then(|| icons.to_vec());
         drop(icons);
         if let Some(pictures) = fresh {

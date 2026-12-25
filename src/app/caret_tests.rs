@@ -56,17 +56,22 @@ fn offer(window: &mut Window, folder: &Path) {
     app.open_file_at(file.clone(), Some(2), Some(5));
     at_rest(window);
     let app = self::app(window);
-    let mark = app.tools_request_origin(None).expect("a caret");
-    let actions = vec![
-        action("Extract into a function", "refactor.extract", &file, "ten"),
-        action("Borrow with `&mut`", "quickfix", &file, "six"),
-        action("Change to `two`", "quickfix", &file, "two"),
-    ];
-    app.tools_state.intelligence.code_actions = Some(CodeActionsSession { mark, actions });
-    app.mount_active_editor();
+    offer_here(app, &file);
     for _ in 0..3 {
         window.frame();
     }
+}
+
+/// The same at the caret, wherever that is.
+pub(super) fn offer_here(app: &mut crate::HexApp, file: &Path) {
+    let mark = app.tools_request_origin(None).expect("a caret");
+    let actions = vec![
+        action("Extract into a function", "refactor.extract", file, "ten"),
+        action("Borrow with `&mut`", "quickfix", file, "six"),
+        action("Change to `two`", "quickfix", file, "two"),
+    ];
+    app.tools_state.intelligence.code_actions = Some(CodeActionsSession { mark, actions });
+    app.mount_active_editor();
 }
 
 #[test]

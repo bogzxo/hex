@@ -2306,7 +2306,7 @@ impl super::HexApp {
 
         self.intelligence_sync_semantic(snap, rested);
         if self.intelligence_state.extras.inlays_held.is_some()
-            && !self.documents_code_is_held()
+            && !self.documents_text_stays()
             && let Some((done, tab, version)) = self.intelligence_state.extras.inlays_held.take()
         {
             self.intelligence_take_inlays(&done, tab, version);
@@ -2351,7 +2351,7 @@ impl super::HexApp {
         if self.editor.active_tab().map(|t| t.id()) != Some(tab) {
             return;
         }
-        if self.documents_code_is_held() {
+        if self.documents_text_stays() {
             self.intelligence_state.extras.inlays_held = Some((done.clone(), tab, version));
             return;
         }
@@ -2497,7 +2497,7 @@ impl super::HexApp {
 
     fn intelligence_apply_lenses(&mut self, snap: &Snap) {
         // A lens takes a row of its own above its line.
-        if !self.intelligence_state.extras.lenses_dirty || self.documents_code_is_held() {
+        if !self.intelligence_state.extras.lenses_dirty || self.documents_text_stays() {
             return;
         }
         self.intelligence_state.extras.lenses_dirty = false;
