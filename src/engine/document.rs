@@ -1091,6 +1091,8 @@ impl Document {
         let children: Vec<_> = self.children_of(id).filter(|child| self.entities[*child].base.is_none()).collect();
         for child in children {
             let name = &self.entities[child].name;
+            // One in the place of a removed one has nothing of that.
+            let parts = parts.filter(|_| !self.entities[id].removed_names().any(|removed| removed == name));
             let of_prefab = parts.and_then(|parts| parts.children.iter().find(|(other, _)| other == name));
             is_news |= self.give_pose(child, of_prefab.map(|(_, parts)| parts));
         }
@@ -2838,6 +2840,26 @@ entity Three: prefabs.thing {{}}
         prefab(45);
         assert!(document.follow_prefabs() && document.revision() != before);
         assert_eq!((shown(&document, 0).1, shown(&document, 2).1), (45.0, 20.0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_child_in_the_place_of_a_removed_one_has_a_place_of_its_own() {
+        let root = std::env::temp_dir().join(format!("hex-instead-{}", std::process::id()));
+        fs::create_dir_all(root.join("prefabs")).unwrap();
+        for (kind, at) in [("2d", "(5, 0)"), ("3d", "(5, 0, 0)")] {
+            let lamp = format!("prefab {kind}\n\nentity Lamp {{\n    entity Arm {{\n        at: {at},\n    }},\n}}\n");
+            fs::write(root.join(format!("prefabs/lamp{kind}.prefab.hor")), lamp).unwrap();
+            let place = |first: &str| {
+                let text = format!("scene {kind}\n\nentity A: prefabs.lamp{kind} {{\n{first}    entity Arm {{}},\n}}\n");
+                let document = Document::parse(root.join(format!("Main{kind}.scene.hor")), text).unwrap();
+                let arm = &document.entities[1];
+                (arm.transform(&document.source).position.x, arm.place(&document.source).position.x)
+            };
+            let there = if kind == "2d" { (5.0, 0.0) } else { (0.0, 5.0) };
+            assert_eq!(place(""), there, "{kind}");
+            assert_eq!(place("    remove Arm,\n"), (0.0, 0.0), "{kind}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
