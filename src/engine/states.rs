@@ -172,7 +172,8 @@ mod tests {
     /// One from before the game went back isn't on the line, even if there is a tick of its number.
     #[test]
     fn only_states_of_this_history_are_marked() {
-        let mut play = PlayState { states: parse_states(&answer()).expect("states"), ..PlayState::default() };
+        let mut play = PlayState::default();
+        play.states = parse_states(&answer()).expect("states");
         assert_eq!(play.state_marks().count(), 0, "no time line, no marks");
         play.set_history(History { tick: 400, oldest: 200, newest: 400, ..History::default() });
         assert_eq!(play.state_marks().collect::<Vec<_>>(), [(0.5, "State 1")]);

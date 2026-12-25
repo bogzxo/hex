@@ -285,7 +285,7 @@ impl super::HexApp {
         dir.join(format!("{stem}{ext}")).display().to_string()
     }
 
-    fn hidl_build_start(&mut self) {
+    pub(super) fn hidl_build_start(&mut self) {
         if self.hidl_build_state.worker.is_some() {
             return;
         }

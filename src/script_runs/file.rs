@@ -1,7 +1,6 @@
 //! What `project.hor` says of how its scripts are compiled and run, and the changes that the window makes in it.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use hidl_compiler::Module;
 use hidl_compiler::build::{Data, OptionSpec};
