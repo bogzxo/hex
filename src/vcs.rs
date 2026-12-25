@@ -13,6 +13,7 @@ pub mod diff;
 pub mod graph;
 pub mod guard;
 mod harmless;
+mod layout;
 pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;

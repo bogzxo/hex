@@ -308,7 +308,8 @@ fn fits(kind: &Kind, value: Option<&str>, around: &Around) -> bool {
         }
         Word | Refs => !is_option && !value.contains(|c: char| c.is_whitespace() || "\"'`$;&|<>\\!".contains(c)),
         Text => !is_option,
-        File => !is_option && !is_elsewhere(Path::new(value)),
+        // Git gives a meaning of its own to `:(`.
+        File => !is_option && !value.starts_with(":(") && !is_elsewhere(Path::new(value)),
         Address => value.is_empty() || is_address(value),
         Remote => value == "." || is_a_name(value) && around.remotes.contains(value),
     }
@@ -331,7 +332,8 @@ fn is_address(address: &str) -> bool {
                 let computer = rest.split('/').next().unwrap_or_default().rsplit('@').next().unwrap_or_default();
                 !computer.is_empty() && !computer.starts_with('-') && !rest.starts_with('-')
             }
-            "file" => rest.starts_with('/') && !is_elsewhere(Path::new(rest)),
+            // With a `%` it is another path for git than the one that stands there.
+            "file" => rest.starts_with('/') && !rest.contains('%') && !is_elsewhere(Path::new(rest)),
             _ => false,
         };
     }
@@ -355,12 +357,34 @@ pub(super) fn local_path(address: &str) -> Option<PathBuf> {
         return None;
     }
     if let Some((scheme, rest)) = address.split_once("://") {
-        let has_drive = cfg!(windows) && rest.as_bytes().get(2) == Some(&b':');
-        return scheme.eq_ignore_ascii_case("file").then(|| PathBuf::from(if has_drive { &rest[1..] } else { rest }));
+        let path = decoded(rest);
+        let has_drive = cfg!(windows) && path.starts_with('/') && path.as_bytes().get(2) == Some(&b':');
+        return scheme.eq_ignore_ascii_case("file").then(|| PathBuf::from(if has_drive { &path[1..] } else { &path }));
     }
     let first = address.split(['/', '\\']).next().unwrap_or_default();
     let is_far = first.split_once(':').is_some_and(|(computer, _)| !cfg!(windows) || computer.len() != 1);
     (!is_far).then(|| PathBuf::from(address))
+}
+
+/// An address with what stands for `%2F` and the like.
+fn decoded(address: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut rest = address.as_bytes();
+    while let [first, after @ ..] = rest {
+        let digits = after.get(..2).and_then(|digits| std::str::from_utf8(digits).ok());
+        let digits = digits.filter(|digits| digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        match digits.and_then(|digits| u8::from_str_radix(digits, 16).ok()) {
+            Some(byte) if *first == b'%' => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(*first);
+                rest = after;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Whether a path in `from` leads to another computer. One that is on another computer itself may stay there.
@@ -396,7 +420,7 @@ pub(super) fn is_elsewhere(path: &Path) -> bool {
     is_far || is_double && !matches!(path.components().next(), Some(Component::Prefix(_)))
 }
 
-fn is_same_folder(one: &Path, other: &Path) -> bool {
+pub(super) fn is_same_folder(one: &Path, other: &Path) -> bool {
     let real = |path: &Path| -> Option<PathBuf> { dunce::canonicalize(path).ok() };
     !is_elsewhere(one) && real(one).is_some_and(|one| Some(one) == real(other))
 }
@@ -521,6 +545,9 @@ mod tests {
             "trailer.x.command=x",
             "user.name=-x",
             "core.eol",
+            "core.excludesfile=:(optional)ignored",
+            "core.attributesfile=:(optional)//host/share/x",
+            "blame.ignorerevsfile=:(optional)x",
         ];
         for at in 0..lines.len() {
             assert!(!harmless(&lines, at), "{}", lines[at]);
@@ -566,6 +593,9 @@ mod tests {
             "file://example.com/a",
             "a b:c",
             "~/a",
+            "file:///%2Fhost/share/a",
+            "file:///%5C%5Chost/share",
+            "file:///C%3A/a",
         ];
         for address in wrong {
             assert!(!is_address(address), "{address}");
@@ -594,12 +624,14 @@ mod tests {
         let of = |address| local_path(address).map(|path| path.to_string_lossy().into_owned());
         assert_eq!(of("../a").as_deref(), Some("../a"));
         assert_eq!(of("file:///home/a").as_deref(), Some("/home/a"));
+        assert_eq!(of("file:///home/a%20b%2Fc%").as_deref(), Some("/home/a b/c%"));
         for far in ["https://example.com/a", "git@example.com:a", "example.com:a", "ext::x", ""] {
             assert_eq!(of(far), None, "{far}");
         }
         if cfg!(windows) {
             assert_eq!(of("C:/a").as_deref(), Some("C:/a"));
             assert_eq!(of("file:///C:/a").as_deref(), Some("C:/a"));
+            assert_eq!(of("file:///C%3A/a").as_deref(), Some("C:/a"));
         }
     }
 

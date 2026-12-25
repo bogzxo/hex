@@ -1371,7 +1371,7 @@ fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow>
     if let Some(why) = &asked.why {
         say(why, RowTone::Normal);
     } else {
-        say("This repository has settings that Hex doesn't know as harmless. Such settings can start programs.", RowTone::Normal);
+        say("This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.", RowTone::Normal);
     }
     for (at, setting) in asked.shown.iter().take(MOST_ASKED).enumerate() {
         let mut row = note_row(&id(&format!("setting:{at}")), setting);
@@ -1393,7 +1393,7 @@ fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow>
         for line in lines_of("If you trust it, programs of this project may run.") {
             rows.push(note_row(&id(&format!("then:{line}")), &line));
         }
-        let holds = "It holds until these settings change.";
+        let holds = "It holds until one of these changes.";
         let action = SourceControlAction::TrustRepository { repo: repo.root.clone() };
         rows.push(button("yes", "Trust This Repository", holds, RowTone::Normal, action));
     } else {

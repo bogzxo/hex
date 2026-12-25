@@ -352,6 +352,219 @@ fn the_git_folder_of_another_project_brings_no_trust_along() {
         assert_eq!(look(&tree), Verdict::Trusted);
     }
     assert_eq!(fs::read(&way_back).unwrap(), before);
+
+    // A git folder of its own that only says to go on in the trusted one.
+    let other = scratch.at("d");
+    leads_on(&other.join(".git"), &root.join(".git"));
+    let first = asked(&other);
+    assert!(first.shown.iter().any(|line| line.starts_with("commondir = ")), "{:?}", first.shown);
+    assert!(GitRepository::new(&other).status().is_err());
+    give(&first).unwrap();
+    assert!(GitRepository::new(&other).status().is_ok());
+    let hooks = before_writing(&other, false, true);
+    assert!(hooks.len() == 1 && hooks[0].about == About::Hooks, "{hooks:?}");
+    assert_eq!(look(&root), Verdict::Trusted);
+}
+
+/// Makes a git folder that has nothing but the way to another one.
+fn leads_on(folder: &Path, to: &Path) {
+    fs::create_dir_all(folder).unwrap();
+    fs::copy(to.join("HEAD"), folder.join("HEAD")).unwrap();
+    fs::write(folder.join("commondir"), format!("{}\n", to.display())).unwrap();
+}
+
+#[test]
+fn a_git_folder_of_somebody_elses_with_harmless_settings_asks_too() {
+    let scratch = Scratch::new("lent");
+    let root = scratch.repository("a");
+    let other = scratch.at("b");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join(".git"), format!("gitdir: {}\n", root.join(".git").display())).unwrap();
+    let first = asked(&other);
+    assert!(first.can_be_trusted() && first.shown[0].starts_with(".git leads to "), "{:?}", first.shown);
+    give(&first).unwrap();
+    assert_eq!(look(&other), Verdict::Trusted);
+    assert_eq!(look(&root), Verdict::Harmless);
+}
+
+#[test]
+fn a_remote_in_an_old_form_is_shown() {
+    let scratch = Scratch::new("old");
+    let root = scratch.repository("a");
+    let target = scratch.at("target.git");
+    git(&scratch.folder, &["init", "-q", "--bare", target.to_str().unwrap()]);
+    fs::write(target.join("hooks/post-receive"), "#!/bin/sh\n").unwrap();
+    // Older versions of git made this one for every repository.
+    fs::create_dir_all(root.join(".git/branches")).unwrap();
+    assert_eq!(look(&root), Verdict::Harmless);
+    for (folder, text) in [("remotes", "URL: ../target.git\n"), ("remotes/more", "URL: ../target.git\n"), ("branches", "../target.git#main\n")] {
+        let file = root.join(".git").join(folder).join("origin");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, text).unwrap();
+        let first = asked(&root);
+        assert_eq!(first.shown, [format!("{folder}/origin = {}", text.trim_end())]);
+        assert!(GitRepository::new(&root).fetch_unasked().is_err());
+        give(&first).unwrap();
+        // A push to there is asked about like one to an address in the config.
+        assert!(before_writing(&root, false, true).is_empty());
+        let asks = before_writing(&root, true, true);
+        assert!(asks.len() == 1 && asks[0].is_of(&target), "{folder}: {asks:?}");
+        fs::write(&file, "URL: ../other.git\n").unwrap();
+        asked(&root);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(look(&root), Verdict::Harmless);
+    }
+}
+
+#[test]
+fn a_name_that_git_folders_dont_have_asks_once() {
+    let scratch = Scratch::new("names");
+    let root = scratch.repository("a");
+    fs::write(root.join(".git/index.lock.bak"), "").unwrap();
+    fs::create_dir_all(root.join(".git/lfs/tmp")).unwrap();
+    assert_eq!(look(&root), Verdict::Harmless);
+    fs::write(root.join(".git/something-new"), "a").unwrap();
+    let first = asked(&root);
+    assert_eq!(first.shown, ["something-new"]);
+    give(&first).unwrap();
+    // Git doesn't read it, and the program that it belongs to may go on writing.
+    fs::write(root.join(".git/something-new"), "b").unwrap();
+    assert_eq!(look(&root), Verdict::Trusted);
+}
+
+#[test]
+fn a_yes_holds_for_the_content_of_what_git_reads() {
+    let scratch = Scratch::new("content");
+    let root = scratch.repository("a");
+    let write = |name: &str, text: &str| {
+        let file = root.join(".git").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    // By itself this one says nothing that starts a program.
+    write("info/attributes", "*.a text\n");
+    assert_eq!(look(&root), Verdict::Harmless);
+    git(&root, &["config", "filter.x.clean", "cat"]);
+    let first = asked(&root);
+    assert_eq!(first.shown, ["filter.x.clean = cat", "info/attributes"]);
+    give(&first).unwrap();
+    assert_eq!(look(&root), Verdict::Trusted);
+    write("info/attributes", "*.a filter=x\n");
+    give(&asked(&root)).unwrap();
+    assert_eq!(look(&root), Verdict::Trusted);
+
+    // Windows opens each of them whatever the size of its letters.
+    for (name, before, after) in [
+        ("commondir", ".\n", "./\n"),
+        ("CommonDir", ".\n", "./\n"),
+        ("GitDir", "a\n", "b\n"),
+        ("Remotes/origin", "URL: ../a\n", "URL: ../a\nPush: main\n"),
+        ("BRANCHES/origin", "../a\n", "../a\n\n"),
+    ] {
+        write(name, before);
+        let first = asked(&root);
+        assert!(first.shown.iter().any(|line| line.starts_with(name)), "{name}: {:?}", first.shown);
+        give(&first).unwrap();
+        assert_eq!(look(&root), Verdict::Trusted, "{name}");
+        write(name, after);
+        asked(&root);
+        fs::remove_file(root.join(".git").join(name)).unwrap();
+        // Another size of the letters would only be another name for the same folder.
+        if let Some((folder, _)) = name.split_once('/') {
+            fs::remove_dir(root.join(".git").join(folder)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_submodule_that_isnt_checked_out_is_asked_about() {
+    let scratch = Scratch::new("deinit");
+    let root = scratch.repository("a");
+    let from = scratch.repository("b");
+    git(&root, &["submodule", "--quiet", "add", from.to_str().unwrap(), "libs/x"]);
+    git(&root, &["commit", "-qm", "A submodule"]);
+    git(&root, &["submodule", "--quiet", "deinit", "-f", "libs/x"]);
+    let module = root.join(".git/modules/libs/x");
+    assert!(module.join("HEAD").is_file() && !root.join("libs/x/.git").exists());
+    let asks = before_writing(&root, false, true);
+    assert!(asks.is_empty(), "{asks:?}");
+
+    git(&root, &["config", "-f", module.join("config").to_str().unwrap(), "core.sshCommand", "x"]);
+    let asks = before_writing(&root, false, true);
+    assert!(asks.len() == 1 && asks[0].is_of(&root.join("libs/x")), "{asks:?}");
+    assert_eq!(asks[0].shown, ["core.sshcommand = x"]);
+    assert!(commit(&root).is_err());
+    // The outer one can still be looked at.
+    assert!(GitRepository::new(&root).status().is_ok());
+    give(&asks[0]).unwrap();
+    assert!(before_writing(&root, false, true).is_empty());
+
+    fs::create_dir_all(module.join("hooks")).unwrap();
+    fs::write(module.join("hooks/post-checkout"), "#!/bin/sh\n").unwrap();
+    let asks = before_writing(&root, false, true);
+    assert!(asks.len() == 1 && asks[0].about == About::Hooks && asks[0].is_of(&root.join("libs/x")), "{asks:?}");
+    give(&asks[0]).unwrap();
+    assert!(before_writing(&root, false, true).is_empty());
+}
+
+#[test]
+fn every_other_way_to_write_a_path_asks() {
+    let scratch = Scratch::new("written");
+    let root = scratch.repository("a");
+    let clean = fs::read(root.join(".git/config")).unwrap();
+    for (key, value) in [
+        ("core.excludesFile", ":(optional)//host.invalid/share/x"),
+        ("core.attributesFile", ":(optional)more"),
+        ("blame.ignoreRevsFile", ":(optional)more"),
+        ("remote.origin.url", "file:///%2Fhost.invalid/share/a"),
+        ("remote.origin.url", "file:///%5C%5Chost.invalid/share"),
+        ("remote.origin.url", "file:///C%3A/a"),
+    ] {
+        git(&root, &["config", "-f", ".git/config", key, value]);
+        assert_eq!(asked(&root).shown, [format!("{} = {value}", key.to_lowercase())]);
+        assert!(GitRepository::new(&root).status().is_err());
+        fs::write(root.join(".git/config"), &clean).unwrap();
+    }
+    // The hooks are asked about where git finds them.
+    fs::create_dir_all(root.join(".more")).unwrap();
+    fs::write(root.join(".more/pre-commit"), "#!/bin/sh\n").unwrap();
+    git(&root, &["config", "core.hooksPath", ":(optional).more"]);
+    give(&asked(&root)).unwrap();
+    let asks = before_writing(&root, false, true);
+    assert!(asks.len() == 1 && asks[0].about == About::Hooks && asks[0].shown == ["pre-commit"], "{asks:?}");
+}
+
+#[test]
+fn a_push_to_what_only_leads_on_asks() {
+    let scratch = Scratch::new("target");
+    let root = scratch.repository("a");
+    let real_one = scratch.repository("b");
+    scratch.hook(&real_one, "post-receive");
+    leads_on(&scratch.at("x"), &real_one.join(".git"));
+    leads_on(&scratch.at("y/.git"), &real_one.join(".git"));
+    for name in ["x", "y"] {
+        git(&root, &["config", "remote.origin.url", &format!("../{name}")]);
+        assert_eq!(look(&root), Verdict::Harmless);
+        assert!(before_writing(&root, false, true).is_empty());
+        let asks = before_writing(&root, true, true);
+        assert!(asks.len() == 1 && asks[0].is_of(&scratch.at(name)), "{name}: {asks:?}");
+        assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("Hex doesn't run git"));
+    }
+    assert!(!scratch.has_run());
+}
+
+#[test]
+fn a_rebase_with_commands_goes_on_in_the_terminal() {
+    let scratch = Scratch::new("steps");
+    let root = scratch.repository("a");
+    let run = |arguments: &[&str]| crate::vcs::process::run(&root, arguments, None, DEFAULT_TIMEOUT);
+    fs::create_dir_all(root.join(".git/rebase-merge")).unwrap();
+    for step in ["exec x", " x x", "pick 1234567 A\nexec x"] {
+        fs::write(root.join(".git/rebase-merge/git-rebase-todo"), step).unwrap();
+        let said = run(&["-c", "core.editor=true", "rebase", "--continue"]);
+        assert!(said.said().contains("in the terminal"), "{step}: {}", said.said());
+    }
+    assert!(run(&["status"]).ok());
 }
 
 fn before_hooks(scratch: &Scratch, root: &Path) -> Arc<Asked> {

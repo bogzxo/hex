@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::harmless::leads_elsewhere;
+use super::layout::is_link_elsewhere;
 
 /// What the files behind HEAD, the branch it is on, the packed refs and the stash looked like. Two
 /// equal stamps mean that no commit, checkout, pull or stash happened in between.
@@ -52,6 +53,9 @@ pub(super) const LINE_ENDS: [char; 2] = ['\r', '\n'];
 /// the stash and the config. `None` also if one of them is on another computer, which nobody should ask without need.
 pub(super) fn git_folders(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let git = git_folder(root)?;
+    if is_link_elsewhere(root, &git.join("commondir")) {
+        return None;
+    }
     let common = match fs::read(git.join("commondir")) {
         // `None` if it isn't text, since git reads it all the same and would then know a folder that Hex doesn't.
         Ok(shared) => git.join(String::from_utf8(shared).ok()?.trim_end_matches(LINE_ENDS)),
@@ -63,6 +67,10 @@ pub(super) fn git_folders(root: &Path) -> Option<(PathBuf, PathBuf)> {
 
 /// Whether git takes it for a repository and doesn't go on looking further up.
 pub(super) fn is_whole(own: &Path, common: &Path) -> bool {
+    let has_link = |folder: &Path, name: &str| is_link_elsewhere(folder, &folder.join(name));
+    if has_link(own, "HEAD") || has_link(common, "objects") || has_link(common, "refs") {
+        return false;
+    }
     let head = fs::read_to_string(own.join("HEAD")).unwrap_or_default();
     let head = head.trim_end();
     // Git doesn't follow a link as HEAD to what stands in it, and takes a folder that it can't enter for none.
@@ -76,6 +84,9 @@ pub(super) fn is_whole(own: &Path, common: &Path) -> bool {
 /// or a submodule).
 fn git_folder(root: &Path) -> Option<PathBuf> {
     let git = root.join(".git");
+    if is_link_elsewhere(root, &git) {
+        return None;
+    }
     if git.is_dir() {
         return Some(git);
     }

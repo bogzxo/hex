@@ -140,7 +140,7 @@ fn text_of(question: &Question) -> (String, String) {
         let what = match (&asked.why, asked.about) {
             (Some(why), _) => why.clone(),
             (None, About::Hooks) => format!("Git runs these files as hooks when something changes there.\n{names}"),
-            (None, About::Settings) => format!("Git would use its settings, and some of them can start programs.\n{names}"),
+            (None, About::Settings) => format!("Git would go by these settings and files, and some of them can start programs.\n{names}"),
         };
         message += &format!("{}\n{what}\n\n", asked.folder.display());
     }

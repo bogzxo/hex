@@ -72,11 +72,19 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
         [] => false,
     };
     if !reads {
+        if rest.starts_with(&["rebase", "--continue"]) {
+            goes_on_without_commands(folder)?;
+        }
         // A fetch that nobody asked for has them off already.
         if !before.windows(2).any(|pair| pair == NO_HOOKS) {
             hooks(git, folder, rest.first() == Some(&"push"))?;
         }
-        git.args(arguments);
+        git.args(before).args(rest.first());
+        // A submodule would run its own hooks.
+        if WITHOUT_HOOKS.get() && matches!(rest, ["fetch" | "pull", ..]) {
+            git.arg("--no-recurse-submodules");
+        }
+        git.args(rest.iter().skip(1));
         return Ok(());
     }
     git.args(NO_HOOKS).args(["-c", "log.showSignature=false"]).args(before);
@@ -109,6 +117,24 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
     Ok(())
 }
 
+/// An error if a rebase that waits has commands among its steps. They lie in the git folder and aren't in any list.
+fn goes_on_without_commands(folder: &Path) -> Result<(), String> {
+    let (own, _) = git_folders(folder).ok_or("The rebase can't be found.")?;
+    let steps = match fs::read(own.join("rebase-merge/git-rebase-todo")) {
+        Ok(steps) => steps,
+        Err(error) if super::layout::is_missing(&error) => return Ok(()),
+        Err(error) => return Err(format!("Hex can't read the steps of the rebase. {error}")),
+    };
+    let steps = String::from_utf8_lossy(&steps);
+    let mut words = steps.lines().filter_map(|step| step.split_whitespace().next());
+    if words.any(|word| ["exec", "x"].iter().any(|command| word.eq_ignore_ascii_case(command))) {
+        return Err("This rebase has commands among its steps, which Hex doesn't run. \
+                    Go on with `git rebase --continue` in the terminal."
+            .to_owned());
+    }
+    Ok(())
+}
+
 /// An error if something that writes would run a hook that nobody has said yes to.
 fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
     let without = WITHOUT_HOOKS.get();
@@ -117,7 +143,6 @@ fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
         return Err(asked.told());
     }
     if without {
-        // A submodule would run its own.
         git.args(NO_HOOKS).args(["-c", "submodule.recurse=false"]);
         let off: Vec<String> = trust::own_hooks(folder).iter().map(|hook| format!("{hook}.enabled")).collect();
         switch_off(git, &off);
@@ -333,6 +358,7 @@ struct Entry {
 fn own_config(folder: &Path, wanted: &str) -> Result<Vec<Entry>, String> {
     let ask = |scope: &[&str]| {
         let mut git = horizon_tooling::process::hidden("git");
+        trust::is_of_another_git(&mut git);
         // In this language `.` fits every byte.
         git.current_dir(folder).env("LC_ALL", "C");
         git.arg("config").args(scope).args(["-z", "--get-regexp", wanted]);
