@@ -354,6 +354,7 @@ impl Runtime {
         self.heat_due = Instant::now();
         let sent = self.travel("rewind_to_tick", json!({ "tick": tick }), Ask::User);
         if sent {
+            self.states_due = Instant::now();
             // Shown at once; the next status corrects it when the game refused.
             self.history = Some(History { tick, ..history });
         }
