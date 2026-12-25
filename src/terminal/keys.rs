@@ -3,15 +3,13 @@
 //!
 //! Hex's dock matches key presses against [`TerminalCommands`], so every command a key can
 //! name is registered here with a no-op body; `Terminal::run_command` is what runs them by name.
-//! The default key layer is plain text read by Horizon's own `keys.hor` reader: no file, shell or
-//! plugin is touched. A program's or user's `keys.hor` goes over it (`Terminal::set_keys_files`).
+//! The default key layer is plain text read by Horizon's own `keys.hor` reader: no file or shell
+//! is touched. A program's or user's `keys.hor` goes over it (`Terminal::set_keys_files`).
 
 use horizon_terminal::commands::TerminalCommands;
 
 /// The keys the terminal's own commands come on, verbatim from C# `keys.hor`.
 pub(super) const DEFAULT_KEYS_HOR: &str = r#"// The keys the terminal's own commands come on, in Dusk and in Hex's terminal page alike.
-#define dusk
-
 let keys = {
     new_tab: "Ctrl+Shift+T",
     new_tab_with: "Ctrl+Shift+N",
@@ -37,11 +35,6 @@ let keys = {
     swap_pane_up: "Ctrl+Alt+Shift+Up",
     swap_pane_down: "Ctrl+Alt+Shift+Down",
     rename_pane: "",
-    tui_files: "Ctrl+Shift+O",
-    tui_git: "Ctrl+Shift+G",
-    tui_processes: "",
-    tui_settings: "",
-    tui_repl: "",
     focus_left: "Ctrl+Shift+Left",
     focus_right: "Ctrl+Shift+Right",
     focus_up: "Ctrl+Shift+Up",
@@ -71,7 +64,6 @@ let keys = {
     zoom_out: "Ctrl+Shift+-",
     zoom_reset: "Ctrl+Shift+0",
     keys: "Ctrl+Shift+K",
-    plugins: "",
     open_settings: "Ctrl+Shift+,",
     open_keys: ""
 };
@@ -79,7 +71,7 @@ let keys = {
 
 /// Over the default keys on macOS, where Ctrl is written for Command and the shell has Control. Command, Shift and Q
 /// logs the user out there.
-pub(super) const MAC_KEYS_HOR: &str = "#define dusk\n\nlet keys = {\n    clear: \"Ctrl+K\",\n    close_pane: \"Ctrl+W\"\n};\n";
+pub(super) const MAC_KEYS_HOR: &str = "let keys = {\n    clear: \"Ctrl+K\",\n    close_pane: \"Ctrl+W\"\n};\n";
 
 /// Every command of the terminal's own: `(name, title)` as Horizon's host names them, plus the
 /// aliases Hex's `run_command` also answers (`rename_tab` for `ask_rename`).
@@ -134,14 +126,8 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("zoom_out", "Smaller text"),
     ("zoom_reset", "Text as it comes"),
     ("keys", "Keys"),
-    ("plugins", "Plugins"),
     ("open_settings", "Settings"),
     ("open_keys", "Edit keys"),
-    ("tui_files", "TUI \u{b7} Files, a file picker"),
-    ("tui_git", "TUI \u{b7} Git, the status and the log"),
-    ("tui_processes", "TUI \u{b7} Processes"),
-    ("tui_settings", "TUI \u{b7} Settings in the terminal"),
-    ("tui_repl", "TUI \u{b7} HIDL with a list of names"),
     ("run_in_split", "Run the line in a split"),
     ("broadcast", "Type into every pane"),
 ];

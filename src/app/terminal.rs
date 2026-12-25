@@ -13,7 +13,7 @@
 //! - `terminal_run_command(id)` for the palette, `terminal_find()`, `terminal_kill_active()`,
 //!   `terminal_run_named("next_tab" | "previous_tab" | "rename_tab" | "previous_command" |
 //!   "next_command" | ...)` for menu items and palette entries.
-//! - `terminal_reload_keys()` after the user's terminal `keys.hor` was saved.
+//! - `terminal_file_saved(path)` after a save, for the user's `keys.hor`.
 //!
 //! # Safety rules this module enforces
 //! - No shell, WSL probe or child process exists until the user explicitly shows the terminal,
@@ -23,6 +23,8 @@
 //!   Plans from an untrusted workspace need a separate modal confirmation each time.
 //! - Task commands run as one argv element of the chosen shell (`build_task_command`), with the
 //!   task's own working folder; nothing project-supplied runs when a folder is merely opened.
+
+mod old_plugins;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -37,7 +39,6 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_terminal::problems::links::TerminalLink;
-use horizon_terminal::settings::NameSet;
 use horizon_terminal::split_tree::SplitOrientation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
@@ -45,13 +46,12 @@ use super::panels::route_terminal_event;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
 use crate::terminal::{
-    ASK_AGENT_ACTION, PluginTrustPolicy, Terminal, TerminalEvent, TerminalTabId, shell_kind_of,
+    ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
 };
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
-use horizon_terminal::hidl::TerminalHostOptions;
 
 /// What the palette offers for the terminal in front, beside opening and splitting one.
 pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
@@ -97,10 +97,6 @@ fn one_line(text: &str) -> String {
 pub(super) enum PromptPurpose {
     /// Rename a terminal tab (empty text resets to the automatic title).
     Rename(TerminalTabId),
-    /// A terminal plugin's `ask_text` request (host id).
-    PluginText(u64),
-    /// A terminal plugin's `ask_choice` request (host id).
-    PluginChoice(u64),
     /// Pick a shell profile; entries are profile ids in list order.
     Shell(Vec<String>),
     /// The tab menu (C# `OnTabMenu`): rename, split right, kill.
@@ -155,12 +151,12 @@ pub(super) struct TerminalState {
     prompt_queue: VecDeque<PromptRequest>,
     /// Tasks started by the host keyed by `HexTask::tab_id()`.
     pub(super) running_tasks: HashMap<String, TaskRun>,
-    /// Font size to return to when a plugin asks for zoom 0.
+    /// Font size to return to at zoom 0.
     base_font_px: Option<f32>,
     /// Links are only opened by an explicit click; remembers the last refused one for the status line.
     last_refused_url: Option<String>,
-    /// The optional terminal plugin host was looked for (once, on the first explicit show).
-    plugins_ready: bool,
+    /// Plugins of the terminal, which Hex doesn't load any more, were looked for (once a start).
+    looked_for_plugins: bool,
 }
 
 impl TerminalState {
@@ -190,16 +186,8 @@ impl super::HexApp {
     /// One-time wiring right after `build_ui` mounts the terminal: file lookups for links and
     /// compiler diagnostics. Side-effect free (no shell, no probe).
     pub(super) fn terminal_after_build(&mut self) {
-        let keys = self
-            .terminal_user_folder()
-            .map(|folder| folder.join("keys.hor"));
-        self.terminal_with(|term| {
-            term.set_file_exists(|path| Path::new(path).is_file());
-            // Hex's default keys, then the user's `keys.hor` over them (a missing file is skipped).
-            if let Some(keys) = keys {
-                term.set_keys_files(vec![keys]);
-            }
-        });
+        self.terminal_with(|term| term.set_file_exists(|path| Path::new(path).is_file()));
+        self.terminal_use_keys();
         // A folder that was opened before the panel existed has not reached it.
         self.terminal_sync_workspace();
     }
@@ -217,7 +205,7 @@ impl super::HexApp {
         true
     }
 
-    /// The folder of the terminal's own user files (`keys.hor`, `plugins/`), next to Hex's data.
+    /// The folder of the terminal's own user files (`keys.hor`), next to Hex's data.
     fn terminal_user_folder(&self) -> Option<PathBuf> {
         super::session::rust_hex_data_dir().map(|dir| dir.join("terminal"))
     }
@@ -229,140 +217,63 @@ impl super::HexApp {
         if !path.exists() {
             const STARTER: &str = "// Keys over the terminal's own: a command by its name and the key it is on\n\
 // (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.\n\
-#define dusk\n\nlet keys = {\n    find: \"Ctrl+F\"\n};\n";
+\nlet keys = {\n    find: \"Ctrl+F\"\n};\n";
             std::fs::create_dir_all(&folder).ok()?;
             std::fs::write(&path, STARTER).ok()?;
         }
         Some(path)
     }
 
-    /// Reads the default keys and the user's `keys.hor` again (call after `keys.hor` was saved).
-    pub(super) fn terminal_reload_keys(&mut self) {
-        self.terminal_with(Terminal::reload_keys);
-    }
-
-    /// Loads Dusk's built-in `.hor` plugins (`themes`, `window`) from `plugins_dir` into the
-    /// terminal plugin host (marked as built-in so they load without user opt-in).
-    pub(super) fn terminal_load_dusk_builtin_plugins(&mut self, plugins_dir: &Path) {
-        if !plugins_dir.is_dir() {
-            return;
+    /// Reads Hex's default keys and the user's `keys.hor` over them. In Dusk the keys that are for
+    /// Dusk alone come last. A file that isn't there is skipped.
+    pub(super) fn terminal_use_keys(&mut self) {
+        let mut files: Vec<PathBuf> =
+            self.terminal_user_folder().map(|folder| folder.join("keys.hor")).into_iter().collect();
+        if self.dusk_active() {
+            files.extend(Self::dusk_keys_file());
         }
-        let keys = Self::dusk_keys_file();
-        let disabled: Vec<String> = self
-            .settings
-            .borrow()
-            .terminal
-            .disabled_plugins
-            .iter()
-            .map(str::to_owned)
-            .collect();
-        let trusted = self.tools.policy.workspace_trusted;
-        let open_roots = self.workspace_folders();
-        let dir = plugins_dir.to_path_buf();
-        self.terminal_with(move |term| {
-            if term.plugins_mut().is_none() {
-                let options = TerminalHostOptions {
-                    name: "dusk".to_owned(),
-                    version: env!("CARGO_PKG_VERSION").to_owned(),
-                    keys_files: keys.into_iter().collect(),
-                    plugin_folders: vec![(dir.clone(), true)],
-                    ..TerminalHostOptions::default()
-                };
-                let trust = PluginTrustPolicy {
-                    workspace_trusted: trusted,
-                    allow_user_plugins: false,
-                    disabled_plugins: disabled,
-                    trusted_folders: vec![dir.clone()],
-                    open_roots,
-                };
-                term.enable_plugins(options, trust);
-            }
-            if let Some(host) = term.plugins_mut() {
-                host.load_keys();
-                host.load_plugins_if_allowed(&dir, true);
-                host.started();
-            }
-        });
-    }
-
-    /// Starts the optional terminal plugin host the first time the terminal is explicitly shown,
-    /// and only when the user made a `plugins` folder next to their `keys.hor` (opt-in: nothing
-    /// is created or run otherwise). Plugins there are the user's own; the workspace's trust and
-    /// the terminal's `disabled_plugins` setting still apply.
-    fn terminal_enable_plugins(&mut self) {
-        if self.terminal_state.plugins_ready {
-            return;
-        }
-        self.terminal_state.plugins_ready = true;
-        let Some(folder) = self.terminal_user_folder() else {
-            return;
-        };
-        let plugins = folder.join("plugins");
-        if !plugins.is_dir() {
-            return;
-        }
-        let keys = folder.join("keys.hor");
-        let disabled: Vec<String> = self
-            .settings
-            .borrow()
-            .terminal
-            .disabled_plugins
-            .iter()
-            .map(str::to_owned)
-            .collect();
-        let trusted = self.tools.policy.workspace_trusted;
-        let open_roots = self.workspace_folders();
-        self.terminal_with(move |term| {
-            let options = TerminalHostOptions {
-                name: "hex".to_owned(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                keys_files: vec![keys],
-                plugin_folders: vec![(plugins.clone(), false)],
-                ..TerminalHostOptions::default()
-            };
-            let trust = PluginTrustPolicy {
-                workspace_trusted: trusted,
-                allow_user_plugins: true,
-                disabled_plugins: disabled,
-                trusted_folders: vec![plugins.clone()],
-                open_roots,
-            };
-            term.enable_plugins(options, trust);
-            if let Some(host) = term.plugins_mut() {
-                host.load_keys();
-                host.load_plugins_if_allowed(&plugins, false);
-                host.started();
-            }
-        });
-    }
-
-    /// Mirrors the workspace folders into the terminal (start directory, `workspace_root()`
-    /// plugin API) — replaces the inline `set_workspace_root` blocks after a folder opens.
-    pub(super) fn terminal_sync_workspace(&mut self) {
-        let roots: Vec<String> = self
-            .workspace_folders()
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let primary = roots.first().cloned();
         self.terminal_with(|term| {
-            term.set_workspace_root(primary);
-            term.set_workspace_folders(roots);
+            if term.keys_files() != files {
+                term.set_keys_files(files);
+            }
         });
     }
 
-    /// Tells the terminal which file the editor shows (start-in-file directory, plugin API).
+    /// A save wrote `path`: when it is a file of the terminal's keys, they are read again.
+    pub(super) fn terminal_file_saved(&mut self, path: &Path) {
+        self.terminal_with(|term| {
+            if term.keys_files().iter().any(|file| same_path(&file.to_string_lossy(), &path.to_string_lossy())) {
+                term.reload_keys();
+            }
+        });
+    }
+
+    /// Says once that plugins of the terminal, which somebody has in their folder, don't run any
+    /// more. The folder stays as it is.
+    fn terminal_tell_about_plugins(&mut self) {
+        if std::mem::replace(&mut self.terminal_state.looked_for_plugins, true) {
+            return;
+        }
+        let news = super::session::rust_hex_data_dir().and_then(|data| old_plugins::news(&data));
+        if let Some(news) = news {
+            self.shell_notify(super::shell::NoticeSeverity::Warning, news, Vec::new());
+        }
+    }
+
+    /// Tells the terminal the folder that is open (where a shell starts) — replaces the inline `set_workspace_root` blocks after a folder opens.
+    pub(super) fn terminal_sync_workspace(&mut self) {
+        let first = self.workspace_folders().first().map(|p| p.to_string_lossy().into_owned());
+        self.terminal_with(|term| term.set_workspace_root(first));
+    }
+
+    /// Tells the terminal which file the editor shows (where a shell can start).
     pub(super) fn terminal_sync_active_file(&mut self) {
-        let active = self.editor.active_path().map(Path::to_path_buf);
-        let dir = active
-            .as_deref()
+        let dir = self
+            .editor
+            .active_path()
             .and_then(Path::parent)
             .map(|p| p.to_string_lossy().into_owned());
-        let file = active.map(|p| p.to_string_lossy().into_owned());
-        self.terminal_with(|term| {
-            term.set_active_file(file);
-            term.set_active_file_dir(dir);
-        });
+        self.terminal_with(|term| term.set_active_file_dir(dir));
     }
 
     /// Discovers installed shells once (read-only; the only process is a bounded `wsl.exe -l -q`
@@ -443,7 +354,7 @@ impl super::HexApp {
     pub(super) fn terminal_show(&mut self) {
         self.terminal_state.user_shown = true;
         self.terminal_ensure_profiles();
-        self.terminal_enable_plugins();
+        self.terminal_tell_about_plugins();
         self.terminal_sync_active_file();
         self.terminal_reveal();
         let empty = self
@@ -1077,28 +988,6 @@ impl super::HexApp {
                         kind: PromptKind::Text { initial: current },
                     });
                 }
-                TerminalEvent::PluginChoiceRequested {
-                    id,
-                    title,
-                    message,
-                    items,
-                } => self.terminal_open_prompt(PromptRequest {
-                    purpose: PromptPurpose::PluginChoice(id),
-                    title,
-                    message,
-                    kind: PromptKind::Choice { items },
-                }),
-                TerminalEvent::PluginTextRequested {
-                    id,
-                    title,
-                    message,
-                    initial,
-                } => self.terminal_open_prompt(PromptRequest {
-                    purpose: PromptPurpose::PluginText(id),
-                    title,
-                    message,
-                    kind: PromptKind::Text { initial },
-                }),
                 TerminalEvent::CommandTriggered { name } => {
                     self.terminal_host_command(&name, &mut routed);
                 }
@@ -1151,14 +1040,6 @@ impl super::HexApp {
                             message: "Put on the prompt:".to_owned(),
                             kind: PromptKind::Choice { items },
                         });
-                    }
-                }
-                TerminalEvent::PluginsToggled { disabled } => {
-                    // Kept as the terminal's `disabled_plugins` setting; the settings owner saves it.
-                    let names = NameSet::from_names(disabled);
-                    let mut settings = self.settings.borrow_mut();
-                    if settings.terminal.disabled_plugins != names {
-                        settings.terminal.disabled_plugins = names;
                     }
                 }
                 TerminalEvent::OpenKeysRequested => {
@@ -1333,7 +1214,7 @@ impl super::HexApp {
         }
     }
 
-    /// Plugin zoom: `steps` of 0 resets, otherwise grows/shrinks by `steps` pixels.
+    /// `steps` of 0 resets, otherwise grows/shrinks by `steps` pixels.
     fn terminal_zoom(&mut self, steps: f32) {
         let base = self.terminal_state.base_font_px;
         let applied = self.terminal_with(|term| {
@@ -1421,21 +1302,6 @@ impl super::HexApp {
                     let title = (!title.is_empty()).then(|| title.to_owned());
                     self.terminal_with(|term| term.rename_tab(tab, title));
                 }
-            }
-            PromptPurpose::PluginText(id) => {
-                self.terminal_with(|term| {
-                    if let Some(plugins) = term.plugins_mut() {
-                        plugins.answer_text(id, answer);
-                    }
-                });
-            }
-            PromptPurpose::PluginChoice(id) => {
-                let picked = answer.and_then(|a| a.parse::<usize>().ok());
-                self.terminal_with(|term| {
-                    if let Some(plugins) = term.plugins_mut() {
-                        plugins.answer_choice(id, picked);
-                    }
-                });
             }
             PromptPurpose::TabMenu(tab) => {
                 let picked = answer.and_then(|a| a.parse::<usize>().ok());
@@ -2128,5 +1994,29 @@ impl Widget for PromptWidget {
             Vec2::new(bounds.x + Self::PAD, bounds.bottom() - Self::PAD - 12.0),
             theme.muted,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::shortcut_tests::{app, with_a_file};
+
+    #[test]
+    fn the_keys_of_the_terminal_are_read_again_when_their_file_is_saved() {
+        let (mut window, folder) = with_a_file("terminal-keys");
+        let keys = folder.join("keys.hor");
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        let find = |hex: &mut crate::HexApp| {
+            hex.terminal_with(|term| term.key_of("find").to_owned()).expect("a terminal")
+        };
+        std::fs::write(&keys, "let keys = { find: \"Ctrl+L\" };\n").expect("the keys");
+        hex.terminal_with(|term| term.set_keys_files(vec![keys.clone()]));
+        assert_eq!(find(hex), "Ctrl+L");
+        std::fs::write(&keys, "let keys = { find: \"Ctrl+K\" };\n").expect("the keys");
+        hex.terminal_file_saved(&folder.join("project").join("main.rs"));
+        assert_eq!(find(hex), "Ctrl+L", "another file was saved");
+        hex.terminal_file_saved(&keys);
+        assert_eq!(find(hex), "Ctrl+K");
     }
 }

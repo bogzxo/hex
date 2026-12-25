@@ -19,7 +19,6 @@
 
 mod hooks;
 mod keys;
-mod plugins;
 mod summary;
 mod tab;
 mod tasks;
@@ -32,14 +31,12 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
-use horizon_terminal::commands::{CommandOwner, KeyPress, TerminalCommands};
-use horizon_terminal::hidl::TerminalHostOptions;
+use horizon_terminal::commands::{KeyPress, TerminalCommands};
 use horizon_terminal::history::HistoryStore;
 use horizon_terminal::problems::ProblemReader;
 use horizon_terminal::profiles::{
-    Platform, Probes, ProfileCache, ProfileKind, ProfileSet, TerminalProfile, WslAnswer,
+    Platform, Probes, ProfileCache, ProfileSet, TerminalProfile, WslAnswer,
 };
-use horizon_terminal::program::TerminalProgram;
 use horizon_terminal::sessions::{Session, SessionPane};
 use horizon_terminal::settings::TerminalSettings;
 use horizon_terminal::split_tree::{NodeId, SplitDirection, SplitOrientation};
@@ -55,9 +52,6 @@ pub use hooks::{
     TerminalBellMode, TerminalEvent, TerminalOptions, TerminalStartIn, TerminalStatusSnapshot,
     TerminalStatusTexts,
 };
-pub use plugins::{
-    HEX_API_FUNCTIONS, HexApiContext, HexPluginHost, PluginSummary, PluginTrustPolicy,
-};
 pub use tab::{TerminalTab, TerminalTabId, title_says_nothing};
 pub use tasks::{
     PROCESS_EXIT, PendingTask, TASK_SHELL_STARTUP_SECS, TaskRoute, TaskWatch, TerminalProblem,
@@ -66,9 +60,6 @@ pub use tasks::{
 };
 
 use summary::{BlockSummary, Finished, STRIP_H, StripButton, Summaries};
-
-/// Command owner reserved for Hex's own terminal commands so plugins cannot remove them.
-pub const HEX_COMMAND_OWNER: CommandOwner = CommandOwner(0x4845_585F_5445_524D);
 
 /// The most of a command's output handed to an agent, in bytes from its end.
 const MOST_REPORT_BYTES: usize = 6000;
@@ -86,9 +77,6 @@ const SESSION_DEBOUNCE_SECS: f32 = 3.0;
 const TAB_DOUBLE_CLICK_SECS: f64 = 0.4;
 /// Lines of history offered by `history_search`.
 const HISTORY_SEARCH_LINES: usize = 500;
-
-/// Factory callback producing an embedded [`TerminalProgram`] for embedded profiles (e.g. HIDL REPL).
-pub type ProgramFactory = Box<dyn FnMut(&TerminalProfile) -> Option<Box<dyn TerminalProgram>>>;
 
 /// File-existence lookup callback used for resolving compiler diagnostics and clickable links.
 pub type FileExistsFn = Rc<dyn Fn(&str) -> bool>;
@@ -137,11 +125,7 @@ pub struct Terminal {
 
     workspace_root: Option<String>,
     active_file_dir: Option<String>,
-    active_file: Rc<RefCell<Option<String>>>,
-    workspace_folders: Rc<RefCell<Vec<String>>>,
-    plugins: Option<HexPluginHost>,
     file_exists: Option<FileExistsFn>,
-    program_factory: Option<ProgramFactory>,
 
     events: Rc<RefCell<Vec<TerminalEvent>>>,
     problems: Rc<RefCell<Vec<TerminalProblem>>>,
@@ -208,12 +192,8 @@ impl Terminal {
             animations_enabled,
             workspace_root: None,
             active_file_dir: None,
-            active_file: Rc::new(RefCell::new(None)),
-            workspace_folders: Rc::new(RefCell::new(Vec::new())),
-            plugins: None,
             file_exists: None,
             blocks: Summaries::default(),
-            program_factory: None,
             events: Rc::new(RefCell::new(events)),
             problems: Rc::new(RefCell::new(Vec::new())),
             pending_exits: Rc::new(RefCell::new(Vec::new())),
@@ -252,71 +232,10 @@ impl Terminal {
 
     pub fn set_workspace_root(&mut self, root: Option<String>) {
         self.workspace_root = root.filter(|s| !s.is_empty());
-        let mut folders = self.workspace_folders.borrow_mut();
-        folders.clear();
-        if let Some(root) = &self.workspace_root {
-            folders.push(root.clone());
-        }
-    }
-
-    /// Replaces the full list of workspace folders exposed to optional terminal plugins.
-    pub fn set_workspace_folders(&mut self, folders: Vec<String>) {
-        *self.workspace_folders.borrow_mut() = folders;
-    }
-
-    /// Sets the active editor file path exposed to optional terminal plugins and updates
-    /// [`Self::set_active_file_dir`] from its parent directory.
-    pub fn set_active_file(&mut self, path: Option<String>) {
-        let path = path.filter(|s| !s.is_empty());
-        self.active_file_dir = path
-            .as_deref()
-            .and_then(|p| Path::new(p).parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty());
-        *self.active_file.borrow_mut() = path;
     }
 
     pub fn set_active_file_dir(&mut self, dir: Option<String>) {
         self.active_file_dir = dir.filter(|s| !s.is_empty());
-    }
-
-    /// Explicitly opts into Hex's optional terminal plugin host without loading disk plugins
-    /// or launching shells. Call `plugins_mut()` to load allowed plugins under `trust`.
-    pub fn enable_plugins(&mut self, options: TerminalHostOptions, trust: PluginTrustPolicy) {
-        self.plugins = Some(HexPluginHost::new(
-            options,
-            trust,
-            self.profiles.clone(),
-            Rc::clone(&self.events),
-            Rc::clone(&self.problems),
-            Rc::clone(&self.active_file),
-            Rc::clone(&self.workspace_folders),
-            self.options.initial_cols,
-            self.options.initial_rows,
-        ));
-    }
-
-    /// Disables and drops the optional terminal plugin host.
-    pub fn disable_plugins(&mut self) {
-        self.plugins = None;
-    }
-
-    /// Borrowed access to the optional terminal plugin host, if explicitly enabled.
-    #[must_use]
-    pub fn plugins(&self) -> Option<&HexPluginHost> {
-        self.plugins.as_ref()
-    }
-
-    /// Mutable access to the optional terminal plugin host, if explicitly enabled.
-    pub fn plugins_mut(&mut self) -> Option<&mut HexPluginHost> {
-        self.plugins.as_mut()
-    }
-
-    /// Grants or revokes explicit workspace trust on the active plugin host, if enabled.
-    pub fn set_workspace_trusted(&mut self, trusted: bool) {
-        if let Some(plugins) = &mut self.plugins {
-            plugins.set_workspace_trusted(trusted);
-        }
     }
 
     /// Supplies a host file-existence check used when resolving compiler problems and file links.
@@ -331,11 +250,6 @@ impl Terminal {
             }
         }
         self.file_exists = Some(shared);
-    }
-
-    /// Supplies a factory for embedded profiles (e.g. Hex's HIDL console). Never called on startup.
-    pub fn set_program_factory(&mut self, factory: ProgramFactory) {
-        self.program_factory = Some(factory);
     }
 
     /// Configures the history file lazily (does not touch disk until `ensure_loaded()` or `save()`).
@@ -359,7 +273,7 @@ impl Terminal {
     }
 
     /// Sets the `keys.hor` files layered over Hex's default keys (C# `KeysFiles`: the program's,
-    /// then the user's), reads them again and, when plugins are on, rebinds the plugin host.
+    /// then the user's) and reads them again.
     /// A file that is not there is skipped; one that does not read is said as a status message.
     pub fn set_keys_files(&mut self, files: Vec<PathBuf>) {
         self.keys_files = files;
@@ -380,9 +294,6 @@ impl Terminal {
                 .borrow_mut()
                 .push(TerminalEvent::StatusMessage { text, error: true });
         }
-        if let Some(plugins) = &mut self.plugins {
-            plugins.load_keys();
-        }
     }
 
     /// The key a terminal command is on, written like `Ctrl+Shift+T`, `""` for none.
@@ -398,14 +309,6 @@ impl Terminal {
         self.profiles
             .set_default(self.options.default_profile.as_deref());
         self.history.set_limit(self.options.history_limit.max(10));
-        if let Some(plugins) = &mut self.plugins {
-            let wanted: Vec<String> = settings
-                .disabled_plugins
-                .iter()
-                .map(str::to_owned)
-                .collect();
-            plugins.set_disabled_plugins(&wanted);
-        }
         for tab in &mut self.tabs {
             tab.splits.set_animated(self.animations_enabled);
             for id in tab.splits.panes() {
@@ -431,15 +334,6 @@ impl Terminal {
     /// Derives and applies the terminal palette from Hex's UI [`Theme`].
     pub fn set_theme(&mut self, theme: &Theme) {
         self.set_palette(TerminalPalette::from_theme(theme));
-    }
-
-    /// Derives and applies the terminal palette from Hex's UI [`Theme`] and notifies optional
-    /// terminal plugins of the theme name.
-    pub fn set_theme_named(&mut self, name: &str, theme: &Theme) {
-        self.set_palette(TerminalPalette::from_theme(theme));
-        if let Some(plugins) = &mut self.plugins {
-            plugins.theme_changed(name);
-        }
     }
 
     /// Sets the terminal monospace font across all open panes.
@@ -532,16 +426,6 @@ impl Terminal {
 
     pub fn profiles_mut(&mut self) -> &mut ProfileSet {
         &mut self.profiles
-    }
-
-    /// Adds an embedded profile (such as Hex's HIDL console) if not already present.
-    pub fn add_embedded_profile(&mut self, profile: TerminalProfile) -> bool {
-        self.profiles.add(profile)
-    }
-
-    /// Ensures the standard embedded HIDL profile exists (mirrors `ProfileSet::ensure_hidl`).
-    pub fn ensure_hidl_profile(&mut self) -> bool {
-        self.profiles.ensure_hidl()
     }
 
     /// Selects the default shell profile by id or name.
@@ -688,9 +572,6 @@ impl Terminal {
             self.active_tab = Some(id);
         }
         self.mark_session_dirty();
-        if let Some(plugins) = &mut self.plugins {
-            plugins.tabs_changed();
-        }
         id
     }
 
@@ -734,27 +615,6 @@ impl Terminal {
         profile: &TerminalProfile,
         cwd: Option<&str>,
     ) -> std::io::Result<()> {
-        if profile.kind == ProfileKind::Embedded {
-            let program = self
-                .program_factory
-                .as_mut()
-                .and_then(|make| make(profile))
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
-                        "no embedded program registered for profile",
-                    )
-                })?;
-            let pane = self
-                .tab_mut(tab_id)
-                .and_then(TerminalTab::active_pane_mut)
-                .ok_or_else(|| {
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "terminal tab not found")
-                })?;
-            pane.set_profile(Some(profile), cwd);
-            pane.attach_program(program);
-            return Ok(());
-        }
         let pane = self
             .tab_mut(tab_id)
             .and_then(TerminalTab::active_pane_mut)
@@ -955,10 +815,6 @@ impl Terminal {
             tab.acknowledge_bell();
         }
         self.mark_session_dirty();
-        if let Some(plugins) = &mut self.plugins {
-            plugins.tabs_changed();
-            plugins.focus_changed();
-        }
         true
     }
 
@@ -1010,9 +866,6 @@ impl Terminal {
         let tab = self.tabs.remove(from);
         self.tabs.insert(to as usize, tab);
         self.mark_session_dirty();
-        if let Some(plugins) = &mut self.plugins {
-            plugins.tabs_changed();
-        }
         true
     }
 
@@ -1048,9 +901,6 @@ impl Terminal {
             .borrow_mut()
             .push(TerminalEvent::TabClosed { tab: id });
         self.mark_session_dirty();
-        if let Some(plugins) = &mut self.plugins {
-            plugins.tabs_changed();
-        }
         true
     }
 
@@ -1083,9 +933,6 @@ impl Terminal {
         let added = self.tab_mut(active_id)?.splits.split(orientation, pane);
         if added.is_some() {
             self.mark_session_dirty();
-            if let Some(plugins) = &mut self.plugins {
-                plugins.tabs_changed();
-            }
         }
         added
     }
@@ -1102,9 +949,6 @@ impl Terminal {
             self.close_tab(active_id);
         } else if result == Closed::Pane {
             self.mark_session_dirty();
-            if let Some(plugins) = &mut self.plugins {
-                plugins.tabs_changed();
-            }
         }
         result
     }
@@ -1822,12 +1666,8 @@ impl Terminal {
         if belongs_to_the_program(key, mods) && self.program_has_the_screen() {
             return None;
         }
-        if let Some(command) = self.commands.match_press(press) {
-            return Some(command.name().to_owned());
-        }
-        self.plugins
-            .as_ref()
-            .and_then(|plugins| plugins.match_plugin_shortcut(press))
+        let command = self.commands.match_press(press)?;
+        Some(command.name().to_owned())
     }
 
     /// Whether a program such as an editor or a pager has the screen of the pane in front.
@@ -1839,8 +1679,7 @@ impl Terminal {
     /// Every command of the terminal as `(name, "title   key")`, for the command list.
     #[must_use]
     pub fn command_entries(&self) -> Vec<(String, String)> {
-        let mut entries: Vec<(String, String)> = self
-            .commands
+        self.commands
             .all()
             .iter()
             .filter(|c| !c.name().starts_with("hex_") && c.name() != "ask_rename")
@@ -1853,15 +1692,7 @@ impl Terminal {
                 };
                 (c.name().to_owned(), label)
             })
-            .collect();
-        if let Some(plugins) = &self.plugins {
-            for command in plugins.inner().core().commands().all() {
-                if command.owner().is_some() {
-                    entries.push((command.name().to_owned(), command.title().to_owned()));
-                }
-            }
-        }
-        entries
+            .collect()
     }
 
     /// The history, newest first, for `history_search`.
@@ -1876,9 +1707,9 @@ impl Terminal {
             .collect()
     }
 
-    /// Runs a terminal command by name (the names of C# `keys.hor`, Hex's own `hex_*` ones and
-    /// plugin-registered ones). Dock-local commands run here; the ones that need Hex (a prompt,
-    /// the palette, settings) emit a typed [`TerminalEvent`]. `false` when nothing ran.
+    /// Runs a terminal command by name (the names of C# `keys.hor` and Hex's own `hex_*` ones).
+    /// Dock-local commands run here; the ones that need Hex (a prompt, the palette, settings)
+    /// emit a typed [`TerminalEvent`]. `false` when nothing ran.
     pub fn run_command(&mut self, name: &str) -> bool {
         match name {
             "hex_new_terminal" | "new_tab" => {
@@ -1972,20 +1803,10 @@ impl Terminal {
             "zoom_in" => self.say(TerminalEvent::ZoomRequested { steps: 1.0 }),
             "zoom_out" => self.say(TerminalEvent::ZoomRequested { steps: -1.0 }),
             "zoom_reset" => self.say(TerminalEvent::ZoomRequested { steps: 0.0 }),
-            "plugins" => match &mut self.plugins {
-                Some(plugins) => plugins.run_command("plugins"),
-                None => self.say(TerminalEvent::StatusMessage {
-                    text: "Terminal plugins are off: make a `plugins` folder next to the \
-                           terminal's keys.hor and show the terminal again"
-                        .to_owned(),
-                    error: false,
-                }),
-            },
             "open_keys" => self.say(TerminalEvent::OpenKeysRequested),
             "hex_palette" | "palette" => self.say(TerminalEvent::PaletteRequested),
             "open_settings" => self.say(TerminalEvent::SettingsRequested),
-            "history_toggle" | "run_in_split" | "broadcast" | "tui_files" | "tui_git"
-            | "tui_processes" | "tui_settings" | "tui_repl" => {
+            "history_toggle" | "run_in_split" | "broadcast" => {
                 self.say(TerminalEvent::Unavailable {
                     command: name.to_owned(),
                 })
@@ -1993,10 +1814,7 @@ impl Terminal {
             other if self.commands.contains(other) => self.say(TerminalEvent::CommandTriggered {
                 name: other.to_owned(),
             }),
-            other => self
-                .plugins
-                .as_mut()
-                .is_some_and(|plugins| plugins.run_command(other)),
+            _ => false,
         }
     }
 
@@ -2020,22 +1838,17 @@ impl Terminal {
         );
         self.wire_pane(&mut pane, tab_id, profile, cwd);
 
-        if let Some(prof) = profile {
-            if prof.kind == ProfileKind::Embedded {
-                if let Some(program) = self.program_factory.as_mut().and_then(|f| f(prof)) {
-                    pane.attach_program(program);
-                }
-            } else if self.options.spawn_on_open {
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Err(error) = pane.spawn_profile(prof, cwd) {
-                    self.events
-                        .borrow_mut()
-                        .push(TerminalEvent::TransportError {
-                            tab: tab_id,
-                            message: error.to_string(),
-                        });
-                }
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(prof) = profile
+            && self.options.spawn_on_open
+            && let Err(error) = pane.spawn_profile(prof, cwd)
+        {
+            self.events
+                .borrow_mut()
+                .push(TerminalEvent::TransportError {
+                    tab: tab_id,
+                    message: error.to_string(),
+                });
         }
         pane
     }
@@ -2155,9 +1968,6 @@ impl Terminal {
             }
             if !keep && self.options.close_on_exit && exit_code == 0 {
                 self.close_tab(tab_id);
-            }
-            if let Some(plugins) = &mut self.plugins {
-                plugins.shell_exited(exit_code);
             }
         }
     }
@@ -2835,9 +2645,6 @@ impl Widget for Terminal {
         if self.note_finished_commands() {
             ctx.redraw();
         }
-        if let Some(plugins) = &mut self.plugins {
-            plugins.update(dt);
-        }
 
         if self.session_dirty_timer > 0.0 {
             self.session_dirty_timer -= dt;
@@ -2986,28 +2793,27 @@ fn register_hex_commands(commands: &mut TerminalCommands) {
     // `previous_command`, ...) are registered by `keys::register_terminal_commands` and get their
     // keys from C# `keys.hor`'s defaults plus any `keys.hor` files (`Terminal::set_keys_files`);
     // `Terminal::run_command` runs them by name.
-    let owner = Some(HEX_COMMAND_OWNER);
-    commands.register("hex_panel", "Toggle Panel", || {}, "Ctrl+J", owner);
-    commands.register("hex_terminal", "Toggle Terminal", || {}, "F6", owner);
+    commands.register("hex_panel", "Toggle Panel", || {}, "Ctrl+J", None);
+    commands.register("hex_terminal", "Toggle Terminal", || {}, "F6", None);
     commands.register(
         "hex_terminal_focus",
         "Focus Terminal",
         || {},
         "Ctrl+`",
-        owner,
+        None,
     );
     commands.register(
         "hex_new_terminal",
         "New Terminal",
         || {},
         "Ctrl+Shift+`",
-        owner,
+        None,
     );
-    commands.register("hex_run", "Run", || {}, "F5", owner);
-    commands.register("hex_stop", "Stop Debugging", || {}, "Shift+F5", owner);
-    commands.register("hex_palette", "Command Palette", || {}, "F1", owner);
-    commands.register("hex_run_to_terminal", "Run in Terminal", || {}, "", owner);
-    commands.register("select_all", "Select All", || {}, "", owner);
+    commands.register("hex_run", "Run", || {}, "F5", None);
+    commands.register("hex_stop", "Stop Debugging", || {}, "Shift+F5", None);
+    commands.register("hex_palette", "Command Palette", || {}, "F1", None);
+    commands.register("hex_run_to_terminal", "Run in Terminal", || {}, "", None);
+    commands.register("select_all", "Select All", || {}, "", None);
 }
 
 /// Whether a full screen program expects a key the terminal has a shortcut on: Control and a letter or
