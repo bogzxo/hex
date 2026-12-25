@@ -852,6 +852,9 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         for path in m.stripped_paths.iter().take(30) {
             emit(Event::Log(format!("  - {path}")));
         }
+        for (model, file) in &m.missing {
+            emit(Event::Log(format!("{model} names {file}, which is not there. The game will miss it")));
+        }
         Ok(Some(plan))
     })?
     .ok_or("No plan")?;

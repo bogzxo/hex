@@ -12,12 +12,10 @@ use horizon::scene3d::{cook_game, finish_light};
 
 use super::package::{Entries, Files, is_3d_document};
 use super::{Event, reach};
-use crate::engine::incoming::plain;
+use crate::engine::incoming::{is_model, named_by};
 
 /// The fields of 3D components whose files are cooked. Whatever is named anywhere else is read as it is.
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
-/// Files that name other files of a model.
-const NAMING: [&str; 3] = [".gltf", ".obj", ".mtl"];
 
 fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -38,7 +36,8 @@ fn named_otherwise(text: &str, file: &str) -> bool {
 }
 
 /// The files that nobody asks for once `replaced` are cooked: these themselves, and what only they name, such as the
-/// buffers of a glTF file. Of the entries only documents and files that name others are read.
+/// buffers of a glTF file. Of the entries only documents and models are read, and a model stands there as the names of
+/// its files, one in each line.
 fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let documents: Vec<String> =
@@ -49,20 +48,19 @@ fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> 
     loop {
         let naming = |gone: bool| {
             let out = &out;
-            let files = entries.iter().filter(|(path, _)| NAMING.iter().any(|end| path.to_lowercase().ends_with(end)));
-            // A glTF file writes a space in the name of another as `%20`.
-            let named = |(path, bytes): (&String, &Vec<u8>)| {
-                let text = text(bytes);
-                if path.to_lowercase().ends_with(".gltf") { plain(&text) } else { text }
-            };
-            files.filter(move |(path, _)| out.contains(*path) == gone).map(named).collect::<Vec<_>>()
+            let models = entries.iter().filter(|(path, _)| is_model(Path::new(path)));
+            models.filter(move |(path, _)| out.contains(*path) == gone).map(|(_, names)| text(names)).collect::<Vec<_>>()
         };
         let (gone, stay) = (naming(true), naming(false));
-        let names = |files: &[String], path: &str| files.iter().any(|file| file.contains(name_of(path)));
+        let names = |models: &[String], path: &str| {
+            let mut names = models.iter().flat_map(|names| names.lines());
+            names.any(|name| name_of(name).eq_ignore_ascii_case(name_of(path)))
+        };
+        let is_in_documents = |path: &str| documents.iter().any(|document| document.contains(name_of(path)));
         let more: Vec<String> = entries
             .keys()
             .filter(|path| !path.ends_with(".hor") && !out.contains(*path))
-            .filter(|path| names(&gone, path) && !names(&stay, path) && !names(&documents, path))
+            .filter(|path| names(&gone, path) && !names(&stay, path) && !is_in_documents(path))
             .cloned()
             .collect();
         if more.is_empty() {
@@ -126,9 +124,9 @@ pub(super) fn cook(
     let size: u64 = game.files.values().filter_map(|file| std::fs::metadata(file).ok()).map(|file| file.len()).sum();
     let mut named = entries.clone();
     for path in assets {
-        let names = NAMING.iter().any(|end| path.to_lowercase().ends_with(end));
-        let text = if names { std::fs::read(root.join(path)).map_err(|error| format!("{path}: {error}"))? } else { Vec::new() };
-        named.insert((*path).to_owned(), text);
+        // The others stand there empty, so that not all pictures and sounds of a game are in memory.
+        let names = if is_model(Path::new(path)) { named_by(&root.join(path), u64::MAX) } else { Vec::new() };
+        named.insert((*path).to_owned(), names.join("\n").into_bytes());
     }
     let left = left_out(&named, &game.replaced);
     let home = left.iter().filter_map(|path| std::fs::metadata(root.join(path)).ok()).map(|file| file.len()).sum();
@@ -199,8 +197,8 @@ mod tests {
         let mut entries = Entries::new();
         for (path, text) in [
             ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" }, AudioSource3D hum { audio: \"m/hum.ogg\" } }"),
-            ("m/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"both.png"},{"uri":"old%20wood.png"},{"uri":"in%20both.png"}]}"#),
-            ("m/other.gltf", r#"{"images":[{"uri":"both.png"},{"uri":"in%20both.png"}]}"#),
+            ("m/room.gltf", "room.bin\nboth.png\nold wood.png\nin both.png"),
+            ("m/other.glb", "Both.png\n../m/in both.png\nvery old wood.png"),
             ("m/room.bin", "12345"),
             ("m/both.png", "x"),
             ("m/old wood.png", "x"),

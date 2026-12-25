@@ -40,7 +40,7 @@ pub(crate) fn is_for_the_project(file: &Path) -> bool {
 }
 
 /// `%20` and the like in the address of a file.
-pub(super) fn plain(address: &str) -> String {
+fn plain(address: &str) -> String {
     let bytes = address.as_bytes();
     let mut plain = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -80,49 +80,105 @@ fn libraries(model: &Path, most: u64) -> Vec<String> {
     found
 }
 
-/// The files that a model names, by their paths from its folder. A `.glb` has everything in itself. Of an `.obj` only
-/// the first `most` bytes are looked at.
+/// The name of a picture in a line of an `.mtl`, without the options before it. It can have spaces, and so can they.
+fn without_options(line: &str) -> String {
+    let mut words = line.split_whitespace().peekable();
+    while let Some(option) =
+        words.next_if(|word| word.starts_with('-') && word[1..].starts_with(|c: char| c.is_ascii_alphabetic()))
+    {
+        // How many words can follow, and whether all of them are there.
+        let (most, fixed) = match option {
+            "-o" | "-s" | "-t" => (3, false),
+            "-mm" => (2, true),
+            _ => (1, true),
+        };
+        for _ in 0..most {
+            if words.next_if(|word| fixed || word.parse::<f32>().is_ok()).is_none() {
+                break;
+            }
+        }
+    }
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// The JSON of a glTF file, which stands before everything else in one that is binary.
+fn json_of(model: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(model)?;
+    let mut json = Vec::new();
+    file.by_ref().take(20).read_to_end(&mut json)?;
+    if !json.starts_with(b"glTF") {
+        file.read_to_end(&mut json)?;
+        return Ok(json.strip_prefix(b"\xef\xbb\xbf").map(<[u8]>::to_vec).unwrap_or(json));
+    }
+    let length = match json.get(12..) {
+        Some(&[a, b, c, d, b'J', b'S', b'O', b'N']) => u32::from_le_bytes([a, b, c, d]),
+        _ => 0,
+    };
+    json.clear();
+    file.take(length.into()).read_to_end(&mut json)?;
+    Ok(json)
+}
+
+/// Whether other files can belong to it.
+pub(super) fn is_model(file: &Path) -> bool {
+    matches!(&*ending(file), "gltf" | "glb" | "obj")
+}
+
+/// The files that a model names, by their paths from its folder, also those that are not there. Of an `.obj` only the
+/// first `most` bytes are looked at.
 pub(super) fn named_by(model: &Path, most: u64) -> Vec<String> {
     let folder = model.parent().unwrap_or(Path::new(""));
     let is_there = |name: &String| folder.join(name).is_file();
+    let mut named = Vec::new();
     match &*ending(model) {
-        "gltf" => {
-            let text = std::fs::read(model).unwrap_or_default();
-            let Ok(document) = serde_json::from_slice::<serde_json::Value>(&text) else { return vec![] };
+        "gltf" | "glb" => {
+            let json = json_of(model).unwrap_or_default();
+            let Ok(document) = serde_json::from_slice::<serde_json::Value>(&json) else { return vec![] };
             let lists = ["buffers", "images"].into_iter().filter_map(|list| document[list].as_array());
             let addresses = lists.flatten().filter_map(|item| item["uri"].as_str());
-            addresses.filter(|address| !address.starts_with("data:")).map(plain).collect()
+            let is_inside = |uri: &str| uri.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("data:"));
+            named.extend(addresses.filter(|uri| !is_inside(uri)).map(plain));
         }
         "obj" => {
-            let mut named = Vec::new();
             for line in libraries(model, most) {
                 // One line can name several libraries, but most programs also write a name with spaces as it is.
-                let libraries: Vec<String> = if is_there(&line) {
-                    vec![line]
-                } else {
-                    line.split_whitespace().map(str::to_owned).filter(is_there).collect()
-                };
-                for library in libraries {
+                let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                let several = !is_there(&line) && words.iter().any(is_there);
+                for library in if several { words } else { vec![line] } {
                     let text = std::fs::read(folder.join(&library)).unwrap_or_default();
                     for line in String::from_utf8_lossy(&text).lines() {
                         let Some((word, rest)) = line.trim().split_once(char::is_whitespace) else { continue };
-                        let is_map = word.starts_with("map_") || matches!(word, "bump" | "disp" | "norm");
-                        if !is_map || rest.len() > 1024 {
-                            continue;
+                        let is_shown = matches!(
+                            word,
+                            "map_Kd" | "map_Bump" | "map_bump" | "bump" | "norm" | "map_Ke" | "map_Pr" | "map_Pm"
+                        );
+                        if is_shown || word.starts_with("map_") || word == "disp" {
+                            let name = without_options(rest).replace('\\', "/");
+                            // Nobody misses one that the engine doesn't show.
+                            if is_shown || is_there(&name) {
+                                named.push(name);
+                            }
                         }
-                        // Options stand before the name and there can be spaces in it, so nothing says where it
-                        // begins. Every end of the line that is a file counts.
-                        let words: Vec<&str> = rest.split_whitespace().collect();
-                        let ends = (0..words.len()).map(|from| words[from..].join(" ").replace('\\', "/"));
-                        named.extend(ends.filter(is_there));
                     }
                     named.push(library);
                 }
             }
-            named
         }
-        _ => vec![],
+        _ => {}
     }
+    named.retain(|name| !name.is_empty());
+    named
+}
+
+/// A binary glTF file with nothing but its JSON.
+#[cfg(test)]
+pub(super) fn glb(json: &str) -> String {
+    let json = format!("{json:<width$}", width = json.len().next_multiple_of(4));
+    let word = |number: usize| {
+        assert!(number < 128, "more would be no text");
+        format!("{}\0\0\0", char::from(number as u8))
+    };
+    format!("glTF{}{}{}JSON{json}", word(2), word(20 + json.len()), word(json.len()))
 }
 
 /// The files a model comes with, those that are there. An error if they can't keep their place beside it.
@@ -132,7 +188,7 @@ fn companions(model: &Path) -> Result<BTreeSet<String>, String> {
     let inside = |name: &&String| Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
     match named.iter().find(|name| !inside(name)) {
         Some(name) => Err(format!(
-            "{} needs {name}, which is not in its folder. Save it as one .glb file and drop that",
+            "{} needs {name}, which is not in its folder. Save it as one .glb file with everything in it and drop that",
             model.file_name().unwrap_or_default().to_string_lossy()
         )),
         None => Ok(named),
@@ -372,10 +428,15 @@ mod tests {
         take_in(&home, &lamp).unwrap();
         assert!(home.join("lamp/green glass.png").is_file() && home.join("lamp/old lamp.mtl").is_file());
 
+        outside.write("dark sky.png", "sky");
+        let dome = outside.write("dome.glb", &glb(r#"{"images":[{"uri":"dark%20sky.png"},{"bufferView":0}]}"#));
+        assert_eq!(take_in(&home, &dome).unwrap(), home.join("dome/dome.glb"));
+        assert_eq!(std::fs::read_to_string(home.join("dome/dark sky.png")).unwrap(), "sky");
+
         let up = outside.write("deep/hall.gltf", r#"{"images":[{"uri":"../seat.png"}]}"#);
         assert!(take_in(&home, &up).unwrap_err().contains("../seat.png"));
         let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|file| file.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 4, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hidl_syntax::files as script_files;
 
-use crate::engine::incoming::named_by;
+use crate::engine::incoming::{is_model, named_by};
 
 /// Most project files looked at, and the most bytes read from one text file.
 const MOST_FILES: usize = 50_000;
@@ -371,6 +371,12 @@ impl<'a> Index<'a> {
         }
         found
     }
+
+    /// The file that a model names. The engine looks for it from the folder of the model and nowhere else.
+    fn beside(&self, model: &str, name: &str) -> Option<&'a File> {
+        let place = script_files::places(model, name).into_iter().next()?;
+        self.by_path.get(&place.to_ascii_lowercase()).copied()
+    }
 }
 
 /// What a document, script or data file refers to.
@@ -412,6 +418,8 @@ pub(crate) struct Manifest {
     pub stripped_bytes: u64,
     /// What stays out, for the preview and the log.
     pub stripped_paths: Vec<String>,
+    /// The models that name a file which is not there, and the names of these files.
+    pub missing: BTreeSet<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -461,6 +469,7 @@ pub(crate) fn plan(
 
     let mut kept: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<&File> = VecDeque::new();
+    let mut missing = BTreeSet::new();
     let entry_path = entry.path.clone();
     add(entry, &mut kept, &mut queue);
     for file in files {
@@ -477,11 +486,12 @@ pub(crate) fn plan(
         }
         let ending = file.path.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase());
         let ending = ending.unwrap_or_default();
-        if matches!(&*ending, "gltf" | "obj") {
+        if is_model(Path::new(&file.path)) {
             // A model has its own way to write the names of its files, and it may be larger than any other text.
             for name in named_by(&root.join(&file.path), u64::MAX) {
-                for next in index.text(&file.path, &name) {
-                    add(next, &mut kept, &mut queue);
+                match index.beside(&file.path, &name) {
+                    Some(next) => add(next, &mut kept, &mut queue),
+                    None => _ = missing.insert((file.path.clone(), name)),
                 }
             }
             continue;
@@ -507,6 +517,7 @@ pub(crate) fn plan(
 
     let mut manifest = Manifest {
         entry_scene: entry_path,
+        missing,
         ..Manifest::default()
     };
     for file in files {
@@ -600,6 +611,7 @@ pub(crate) fn strip_comments(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::incoming::glb;
 
     #[test]
     fn globs_cross_folders_only_with_two_stars() {
@@ -612,6 +624,10 @@ mod tests {
 
     /// The files `plan` keeps of a project with these.
     fn kept(name: &str, files: &[(&str, &str)]) -> BTreeSet<String> {
+        planned(name, files).kept
+    }
+
+    fn planned(name: &str, files: &[(&str, &str)]) -> Plan {
         let root = std::env::temp_dir().join(format!("hex-reach-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (path, text) in files {
@@ -621,7 +637,7 @@ mod tests {
         }
         let plan = plan(&root, &Inventory::scan(&root, &[]).unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&root);
-        plan.kept
+        plan
     }
 
     #[test]
@@ -739,6 +755,49 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
             "models/my maps/dark wood.png",
             "models/old chair.mtl",
         ]);
+    }
+
+    /// Most have everything in themselves, but the pictures can also lie beside one.
+    #[test]
+    fn a_glb_ships_with_the_pictures_outside_of_it() {
+        let kept = kept("glb-outside", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            ("Main.scene.hor", "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/dome.glb\" } }\n"),
+            ("models/dome.glb", &glb(r#"{"images":[{"uri":"../sky/dark%20sky.png"},{"bufferView":0}]}"#)),
+            ("sky/dark sky.png", ""),
+            ("sky/other.png", ""),
+        ]);
+        let of: Vec<_> = kept.iter().filter(|path| !path.ends_with(".hor")).collect();
+        assert_eq!(of, ["models/dome.glb", "sky/dark sky.png"]);
+    }
+
+    #[test]
+    fn models_that_name_files_which_are_not_there_are_told() {
+        let plan = planned("missing", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            (
+                "Main.scene.hor",
+                "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"m/a.gltf\" } }\nentity B { NaniteMesh3D mesh { asset: \"m/b.glb\" } }\nentity C { NaniteMesh3D mesh { asset: \"m/c.obj\" } }\nentity D { NaniteMesh3D mesh { asset: \"m/d.obj\" } }\n",
+            ),
+            ("m/a.gltf", r#"{"buffers":[{"uri":"a.bin"},{"uri":"data:,x"}],"images":[{"uri":"dark%20wood.png"},{"uri":"dark%20wood.png"}]}"#),
+            ("m/a.bin", ""),
+            ("m/b.glb", &glb(r#"{"images":[{"uri":"far.png"},{"uri":"../../up.png"}]}"#)),
+            // The engine would not look here.
+            ("far.png", ""),
+            ("m/c.obj", "mtllib c.mtl\n"),
+            ("m/c.mtl", "newmtl c\nmap_Kd -bm 1 -o 0 0 old wood.png\ndisp nobody shows it.png\n"),
+            ("m/d.obj", "mtllib old d.mtl\n"),
+            ("m/lonely.gltf", r#"{"images":[{"uri":"nobody.png"}]}"#),
+        ]);
+        let missing: Vec<_> = plan.manifest.missing.iter().map(|(model, file)| (&**model, &**file)).collect();
+        assert_eq!(missing, [
+            ("m/a.gltf", "dark wood.png"),
+            ("m/b.glb", "../../up.png"),
+            ("m/b.glb", "far.png"),
+            ("m/c.obj", "old wood.png"),
+            ("m/d.obj", "old d.mtl"),
+        ]);
+        assert!(!plan.kept.contains("far.png"));
     }
 
     #[test]
