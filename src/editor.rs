@@ -262,6 +262,10 @@ pub struct EditorTab {
     /// is never read as UTF-8, saved, reloaded or watched, and it is never dirty.
     placeholder: bool,
     widget: CodeEditor,
+    /// The editor is in a pane of the window, and `widget` only stands in for it: its text is not that of the file.
+    widget_is_out: bool,
+    /// The same for `diff`.
+    diff_is_out: bool,
     /// Whether the text differs from the saved one, and which two texts that was said of. It is asked for every tab
     /// in every frame.
     compared: RefCell<Option<Compared>>,
@@ -718,6 +722,7 @@ impl Editor {
             return false;
         };
         std::mem::swap(&mut tab.widget, slot);
+        tab.widget_is_out = !tab.widget_is_out;
         true
     }
 
@@ -731,6 +736,7 @@ impl Editor {
             return false;
         };
         std::mem::swap(diff, slot);
+        tab.diff_is_out = !tab.diff_is_out;
         true
     }
 
@@ -788,6 +794,8 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            widget_is_out: false,
+            diff_is_out: false,
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
@@ -868,6 +876,8 @@ impl Editor {
             diff: None,
             placeholder: true,
             widget,
+            widget_is_out: false,
+            diff_is_out: false,
             compared: RefCell::default(),
         });
         let index = self.tabs.len() - 1;
@@ -1365,7 +1375,9 @@ impl Editor {
                 diff: Some(Box::new(diff_view)),
                 placeholder: false,
                 widget: placeholder,
-                compared: RefCell::default(),
+                widget_is_out: false,
+            diff_is_out: false,
+            compared: RefCell::default(),
             });
             self.tabs.len() - 1
         };
@@ -2765,6 +2777,8 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            widget_is_out: false,
+            diff_is_out: false,
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
@@ -3005,6 +3019,11 @@ impl Editor {
         if tab.placeholder {
             return Ok(SaveOutcome::ReadOnly);
         }
+        // What stands in for an editor in a pane has another text, so there is nothing here to save.
+        let is_out = if tab.diff.is_some() { tab.diff_is_out } else { tab.widget_is_out };
+        if is_out {
+            return Err(EditorError::TextIsOut(tab.name.clone()));
+        }
         if let Some(diff) = tab.diff.as_deref_mut() {
             if !diff.is_editable() {
                 return Ok(SaveOutcome::ReadOnly);
@@ -3028,6 +3047,9 @@ impl Editor {
                 return Ok(SaveOutcome::ExternalConflict(target));
             }
             let working_text = diff.right_editor().document().text();
+            if !force && same_path && nobody_emptied(diff.right_editor().document(), &target) {
+                return Err(EditorError::NobodyEmptied(target));
+            }
             let on_disk = with_line_endings(
                 &working_text,
                 tab.disk_text.as_deref(),
@@ -3081,6 +3103,8 @@ impl Editor {
             return Ok(SaveOutcome::ExternalConflict(target));
         }
 
+        // Asked before the text is tidied, which is an edit as well.
+        let nobody_emptied = !force && same_path && nobody_emptied(tab.widget.document(), &target);
         // Tidied after the conflict check and before the unchanged one, as a save in C# is: a clean file
         // with trailing spaces is tidied and so written. One step to undo, the caret goes where its text goes.
         if tidy {
@@ -3108,6 +3132,9 @@ impl Editor {
         if unchanged {
             tab.external_change = ExternalChangeState::Clean;
             return Ok(SaveOutcome::Unchanged(target));
+        }
+        if nobody_emptied {
+            return Err(EditorError::NobodyEmptied(target));
         }
 
         let on_disk = with_line_endings(
@@ -3168,6 +3195,16 @@ impl Editor {
         });
         Ok(SaveOutcome::Saved(target))
     }
+}
+
+/// Whether `document` is empty without an edit that made it so, while the file has a text. Then it isn't what somebody
+/// wants in the file, whatever went wrong before. Where the person was asked and chose this text, it isn't looked at.
+fn nobody_emptied(document: &TextDocument, file: &Path) -> bool {
+    let is_empty = document.line_count() <= 1 && document.line_at(0).is_empty();
+    is_empty
+        && !document.can_undo()
+        && !document.can_redo()
+        && std::fs::metadata(file).is_ok_and(|file| file.len() > 0)
 }
 
 /// The text of a file as the editor holds it and as the disk does: one copy when they are the same.

@@ -19,7 +19,7 @@ use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
 use super::HexApp;
 use super::engine_mode::{position, replacement};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::{SaveOutcome, TabId};
+use crate::editor::TabId;
 
 /// Lines kept in sight above a definition, and lines a definition's room asks for.
 const BEFORE: usize = 2;
@@ -711,15 +711,12 @@ impl HexApp {
         {
             return false;
         }
-        let Some(index) = self.editor.index_of_path(&path) else {
-            return true;
-        };
-        match self.editor.save_tab_aside(index, true) {
-            Ok(SaveOutcome::Writing(path)) => self.set_status(super::saving_words(&path), false),
-            Ok(_) => self.set_status(format!("Saved {}", path.display()), false),
-            Err(error) => self.set_status(error.to_string(), true),
+        let index = self.editor.index_of_path(&path);
+        if let Some(tab) = index.and_then(|index| self.editor.tab(index)) {
+            // The file may be in the second pane, whose editor has to be back in its tab for this.
+            self.documents_finish_format_save(tab.id());
+            self.tabs_dirty = true;
         }
-        self.tabs_dirty = true;
         true
     }
 }
@@ -867,6 +864,46 @@ mod tests {
                 .any(|action| matches!(action, AppAction::OpenFileAt { line: 0, .. })),
             "and goes to the place"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_room_saves_the_file_that_is_open_in_the_second_pane() {
+        let dir = std::env::temp_dir().join(format!("hex-side-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        let front = dir.join("front.txt");
+        let other = dir.join("other.txt");
+        std::fs::write(&front, "one\n").expect("front written");
+        std::fs::write(&other, "alpha\nbeta\n").expect("other written");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(other.clone(), None, None);
+        app.open_file_at(front.clone(), None, None);
+        app.sync_editor_tabs();
+        let index = app.editor.index_of_path(&other).expect("a tab");
+        app.documents_open_to_side(index);
+        let index = app.editor.index_of_path(&front).expect("a tab");
+        app.select_tab(index);
+        app.mount_active_editor();
+        assert_eq!(app.editor.active_path(), Some(front.as_path()));
+        assert!(app.documents_split_tab().is_some(), "both are in view");
+
+        app.rooms_await_peek();
+        assert!(app.rooms_take_definition(&other, 1));
+        type_in_room(&mut app, 1, "// ");
+        assert!(app.rooms_save(), "the room takes the save");
+        app.editor.finish_saves();
+        let saved = std::fs::read_to_string(&other).expect("still there");
+        assert_eq!(saved, "alpha\n// beta\n");
+
+        // Another program changed it since: nothing is written over that, and Hex asks.
+        std::fs::write(&other, "from outside, and longer\n").expect("other written");
+        type_in_room(&mut app, 0, "0 ");
+        assert!(app.rooms_save());
+        app.editor.finish_saves();
+        let kept = std::fs::read_to_string(&other).expect("still there");
+        assert_eq!(kept, "from outside, and longer\n");
+        assert!(app.documents_question().is_some(), "Hex asks which counts");
         let _ = std::fs::remove_dir_all(dir);
     }
 
