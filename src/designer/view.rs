@@ -731,7 +731,6 @@ impl DesignerView {
         if self.live_is_current(&cache) {
             let place = cache.live.as_ref().and_then(|live| live.place_under(point));
             return place.and_then(|place| self.name_written_at(place));
-            return None;
         }
         cache.stat.name_at(point).map(str::to_owned)
     }

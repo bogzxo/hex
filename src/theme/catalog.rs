@@ -5,10 +5,9 @@
 use horizon_core::Color;
 use horizon_ui::skin::{AssetResolver, SkinLoadError, SkinPack};
 
-/// Default skin, theme, terminal theme, and look name (C# `HexSettings.cs:26`).
+/// Default skin, theme and look name (C# `HexSettings.cs:26`).
 pub const USUAL_SKIN: &str = "flat";
 pub const USUAL_THEME: &str = "solstice";
-pub const USUAL_TERMINAL_THEME: &str = "solstice_dusk";
 pub const USUAL_LOOK: &str = "Solstice";
 
 /// Window clear/boot color before the first frame paints (C# `HexIdentity.LOADING_COLOR`).
@@ -309,20 +308,6 @@ pub fn variant_of(family: &str, light: bool) -> Option<&'static str> {
         ("classic", false) => Some("dark"),
         ("classic", true) => Some("light"),
         _ => None,
-    }
-}
-
-/// Matching Dusk terminal theme name for a given editor theme variant (C# `HexSettings.MatchingTerminalTheme`).
-#[must_use]
-pub fn matching_terminal_theme(skin: &str, variant: &str) -> String {
-    if skin != USUAL_SKIN {
-        return USUAL_TERMINAL_THEME.to_owned();
-    }
-    match variant {
-        "solstice" => "solstice_dusk".to_owned(),
-        "solstice_day" => "solstice_day_dusk".to_owned(),
-        "" => USUAL_TERMINAL_THEME.to_owned(),
-        other => other.to_owned(),
     }
 }
 
