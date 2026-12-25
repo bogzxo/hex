@@ -1,13 +1,14 @@
 //! What a published game ships (D16): everything reachable from its entry scene, its scripts and
 //! its `keep` globs. A file nothing names stays out of the package.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use hidl_syntax::files as script_files;
 
+use super::package::is_3d_document;
 use crate::engine::incoming::{is_model, named_by};
 
 /// Most project files looked at, and the most bytes read from one text file.
@@ -379,13 +380,60 @@ impl<'a> Index<'a> {
     }
 }
 
-/// What a document, script or data file refers to.
-fn references<'a>(index: &Index<'a>, owner: &str, source: &str) -> Vec<&'a File> {
+/// The 3D components whose files are cooked, and the fields that name them. Whatever is named anywhere else is read as
+/// it is.
+const COOKED: [&str; 4] = ["NaniteMesh3D", "Material3D", "ParticleEmitter3D", "GroundLayer3D"];
+const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
+
+/// How a document or a script names a file.
+#[derive(Clone, Debug, PartialEq)]
+enum Way {
+    /// In a field of a component whose files are cooked.
+    Cooked,
+    /// In a field of the component with this name, which another document has: `mesh.asset: "models/chair.glb"`.
+    Of(String),
+    Other,
+}
+
+/// What a document, script or data file refers to, and how. Only what stands `in_3d` is cooked. `components` learns of
+/// the names that components have there whether each that is called so is a cooked one.
+fn references<'a>(
+    index: &Index<'a>,
+    owner: &str,
+    source: &str,
+    in_3d: bool,
+    components: &mut HashMap<String, bool>,
+) -> Vec<(&'a File, Way)> {
+    let tokens = tokens(source);
     let mut found = Vec::new();
-    for token in tokens(source) {
+    // Whether each open brace belongs to a cooked component.
+    let mut open = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let before = |steps: usize| at.checked_sub(steps).map(|at| &tokens[at]);
         match token {
-            Token::Name(name) => found.extend(index.dotted(&name)),
-            Token::Text(text) => found.extend(index.text(owner, &text)),
+            Token::Mark('{') => {
+                let mut is_cooked = false;
+                if let (Some(Token::Name(kind)), Some(Token::Name(name))) = (before(2), before(1)) {
+                    is_cooked = COOKED.contains(&&**kind);
+                    *components.entry(name.clone()).or_insert(true) &= is_cooked;
+                }
+                open.push(is_cooked);
+            }
+            Token::Mark('}') => _ = open.pop(),
+            Token::Name(name) => found.extend(index.dotted(name).map(|file| (file, Way::Other))),
+            Token::Text(text) => {
+                let way = match (before(2), before(1)) {
+                    (Some(Token::Name(field)), Some(Token::Mark(':'))) if in_3d => match field.rsplit_once('.') {
+                        None if open.last() == Some(&true) && COOKED_FIELDS.contains(&&**field) => Way::Cooked,
+                        Some((path, last)) if COOKED_FIELDS.contains(&last) => {
+                            Way::Of(path.rsplit('.').next().unwrap_or(path).to_owned())
+                        }
+                        _ => Way::Other,
+                    },
+                    _ => Way::Other,
+                };
+                found.extend(index.text(owner, text).into_iter().map(|file| (file, way.clone())));
+            }
             Token::Number(_) | Token::Mark(_) => {}
         }
     }
@@ -422,15 +470,77 @@ pub(crate) struct Manifest {
     pub missing: BTreeSet<(String, String)>,
 }
 
+/// Why a file ships.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Asker {
+    /// Something that reads the file itself while the game runs, such as a script or a sprite.
+    Game,
+    /// `keep` in `project.hor`.
+    Keep,
+    /// A 3D component, which takes the cooked file where there is one.
+    Cooked,
+    /// Another file, by its path: a model, a list, or the picture that a surface map is for.
+    File(String),
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     pub kept: BTreeSet<String>,
     pub manifest: Manifest,
+    /// Who asked for each of the kept files. The entry scene, the scripts and `project.hor` need nobody.
+    asked: BTreeMap<String, BTreeSet<Asker>>,
 }
 
-fn add<'a>(file: &'a File, kept: &mut BTreeSet<String>, queue: &mut VecDeque<&'a File>) {
-    if kept.insert(file.path.clone()) {
-        queue.push_back(file);
+impl Plan {
+    /// The files that nobody reads once those in `cooked` are cooked: these themselves, and what only they name, such as
+    /// the buffers of a glTF file. When in doubt a file ships, since one too many costs only space.
+    pub(super) fn at_home(&self, cooked: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut home = BTreeSet::new();
+        loop {
+            let nobody_reads = |file: &String, askers: &BTreeSet<Asker>| {
+                askers.iter().all(|asker| match asker {
+                    Asker::Game | Asker::Keep => false,
+                    Asker::Cooked => cooked.contains(file),
+                    Asker::File(by) => home.contains(by),
+                })
+            };
+            let more: Vec<String> = self
+                .asked
+                .iter()
+                .filter(|(file, askers)| !home.contains(*file) && nobody_reads(file, askers))
+                .map(|(file, _)| file.clone())
+                .collect();
+            if more.is_empty() {
+                return home;
+            }
+            home.extend(more);
+        }
+    }
+
+    /// Whether a document or a script reads the file itself, wherever a cooked one may stand for it.
+    pub(super) fn is_read(&self, file: &str) -> bool {
+        self.asked.get(file).is_some_and(|askers| askers.contains(&Asker::Game))
+    }
+}
+
+/// What `plan` has found so far.
+#[derive(Default)]
+struct Found<'a> {
+    kept: BTreeSet<String>,
+    asked: BTreeMap<String, BTreeSet<Asker>>,
+    queue: VecDeque<&'a File>,
+}
+
+impl<'a> Found<'a> {
+    fn add(&mut self, file: &'a File) {
+        if self.kept.insert(file.path.clone()) {
+            self.queue.push_back(file);
+        }
+    }
+
+    fn ask(&mut self, file: &'a File, asker: Asker) {
+        self.asked.entry(file.path.clone()).or_default().insert(asker);
+        self.add(file);
     }
 }
 
@@ -467,22 +577,25 @@ pub(crate) fn plan(
         .or_else(|| scenes.first().copied())
         .ok_or("The project has no .scene.hor to publish")?;
 
-    let mut kept: BTreeSet<String> = BTreeSet::new();
-    let mut queue: VecDeque<&File> = VecDeque::new();
+    let mut found = Found::default();
     let mut missing = BTreeSet::new();
+    let mut components = HashMap::new();
+    // What a document changes in a component of another one, which may not have been read yet.
+    let mut changes: Vec<(&File, String)> = Vec::new();
     let entry_path = entry.path.clone();
-    add(entry, &mut kept, &mut queue);
+    found.add(entry);
     for file in files {
         if matches!(file.kind, Kind::Project | Kind::Script) {
-            add(file, &mut kept, &mut queue);
+            found.add(file);
         }
         if keep.iter().any(|pattern| glob(pattern, &file.path)) {
-            add(file, &mut kept, &mut queue);
+            found.ask(file, Asker::Keep);
         }
     }
-    while let Some(file) = queue.pop_front() {
+    while let Some(file) = found.queue.pop_front() {
+        let itself = || Asker::File(file.path.clone());
         for map in index.maps(file) {
-            add(map, &mut kept, &mut queue);
+            found.ask(map, itself());
         }
         let ending = file.path.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase());
         let ending = ending.unwrap_or_default();
@@ -490,7 +603,7 @@ pub(crate) fn plan(
             // A model has its own way to write the names of its files, and it may be larger than any other text.
             for name in named_by(&root.join(&file.path), u64::MAX) {
                 match index.beside(&file.path, &name) {
-                    Some(next) => add(next, &mut kept, &mut queue),
+                    Some(next) => found.ask(next, itself()),
                     None => _ = missing.insert((file.path.clone(), name)),
                 }
             }
@@ -502,18 +615,29 @@ pub(crate) fn plan(
         let Some(source) = read(file) else {
             continue;
         };
-        let linked: Vec<&File> = if file.kind == Kind::Asset && !file.path.ends_with(".hor") {
-            quoted_values(&source)
-                .iter()
-                .flat_map(|text| index.text(&file.path, text))
-                .collect()
-        } else {
-            references(&index, &file.path, &source)
-        };
-        for next in linked {
-            add(next, &mut kept, &mut queue);
+        if file.kind == Kind::Asset && !file.path.ends_with(".hor") {
+            for next in quoted_values(&source).iter().flat_map(|text| index.text(&file.path, text)) {
+                found.ask(next, itself());
+            }
+            continue;
+        }
+        let in_3d = matches!(file.kind, Kind::Scene | Kind::Prefab) && is_3d_document(source.as_bytes());
+        for (next, way) in references(&index, &file.path, &source, in_3d, &mut components) {
+            match way {
+                Way::Cooked => found.ask(next, Asker::Cooked),
+                Way::Other => found.ask(next, Asker::Game),
+                Way::Of(component) => {
+                    found.add(next);
+                    changes.push((next, component));
+                }
+            }
         }
     }
+    for (file, component) in changes {
+        let is_cooked = components.get(&component) == Some(&true);
+        found.ask(file, if is_cooked { Asker::Cooked } else { Asker::Game });
+    }
+    let Found { kept, asked, .. } = found;
 
     let mut manifest = Manifest {
         entry_scene: entry_path,
@@ -541,7 +665,7 @@ pub(crate) fn plan(
             manifest.stripped_paths.push(file.path.clone());
         }
     }
-    Ok(Plan { kept, manifest })
+    Ok(Plan { kept, manifest, asked })
 }
 
 /// A short size for the log and the preview.
@@ -731,8 +855,8 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
                 "Main.scene.hor",
                 "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/chair.obj\" } }\nentity B { NaniteMesh3D mesh { asset: \"models/far.obj\" } }\n",
             ),
-            ("models/chair.obj", "# a chair\nmtllib old chair.mtl\nv 0 0 0\n"),
-            ("models/old chair.mtl", "newmtl seat\nmap_Kd -s 1 1 1 my maps\\dark wood.png\nnorm bumps.png\n"),
+            ("models/chair.obj", "# a chair\nmtllib \\\r\n old chair.mtl\nv 0 0 0\n"),
+            ("models/old chair.mtl", "newmtl seat\nmap_Kd -s 1 1 1 \\\nmy maps\\dark wood.png\nnorm bumps.png\n"),
             ("models/my maps/dark wood.png", ""),
             ("models/bumps.png", ""),
             ("models/far.obj", &far_down),
@@ -798,6 +922,78 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
             ("m/d.obj", "old d.mtl"),
         ]);
         assert!(!plan.kept.contains("far.png"));
+    }
+
+    /// What only cooked models and materials ask for stays at home. Whatever anybody else reads ships.
+    #[test]
+    fn a_file_stays_at_home_only_if_all_who_asked_for_it_are_cooked() {
+        let plan = planned("home", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\", keep: [\"m/wo*.png\", \"kept/*.obj\"] }"),
+            (
+                "Main.scene.hor",
+                r#"scene 3d
+entity Room { NaniteMesh3D mesh { asset: "m/room.gltf#Chair" }, Material3D paint { base_color_map: "m/paint.png" } }
+entity Kept { NaniteMesh3D mesh { asset: "kept/box.obj" } }
+entity Table : prefabs.table { mesh.asset: "m/round.obj", paint.base_color_map: "m/red.png", door.asset: "m/door.obj" }
+entity Broken { NaniteMesh3D mesh { asset: "m/broken.gltf" } }
+entity Swap { Swapper swap { asset: "m/swap.obj" }, NaniteMesh3D mesh { asset: "m/swap.obj" } }
+"#,
+            ),
+            (
+                "prefabs/table.prefab.hor",
+                "prefab 3d\nentity Table { NaniteMesh3D mesh { asset: \"m/table.obj\" }, Material3D paint { }, Door door { } }\n",
+            ),
+            ("Show.hor", "func show(name: text) { sprite.asset = $\"m/{name}.png\"; sprite.asset = \"m/hero.png\"; }\nlet maps = [\"maps/a.tmx\", \"maps/list.json\"];"),
+            (
+                "m/room.gltf",
+                r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"wood.png"},{"uri":"stone.png"},{"uri":"leaf.png"},{"uri":"hero_n.png"},{"uri":"grass.png"},{"uri":"both.png"}]}"#,
+            ),
+            ("m/room.bin", ""),
+            // A glob keeps it, for the path that the script puts together.
+            ("m/wood.png", ""),
+            // Of two with one name only the other one is in the map.
+            ("maps/a.tmx", "<image source=\"../tiles/stone.png\"/>"),
+            ("m/stone.png", ""),
+            ("tiles/stone.png", ""),
+            ("maps/list.json", "[\"m/leaf.png\", \"m/grass_orm.png\"]"),
+            ("m/leaf.png", ""),
+            // The script shows the picture, and nobody but the model names its surface map.
+            ("m/hero.png", ""),
+            ("m/hero_n.png", ""),
+            ("m/grass.png", ""),
+            // The map of a picture that stays at home does as well.
+            ("m/grass_n.png", ""),
+            // Unless somebody else asks for it, here the list.
+            ("m/grass_orm.png", ""),
+            ("m/paint.png", ""),
+            ("m/red.png", ""),
+            ("m/table.obj", ""),
+            ("m/round.obj", ""),
+            ("m/door.obj", ""),
+            ("m/swap.obj", ""),
+            // What can't be cooked ships with its files, also with those that a cooked one names.
+            ("m/broken.gltf", r#"{"buffers":[{"uri":"broken.bin"}],"images":[{"uri":"both.png"}]}"#),
+            ("m/broken.bin", ""),
+            ("m/both.png", ""),
+            ("kept/box.obj", "mtllib box.mtl\n"),
+            ("kept/box.mtl", "newmtl a\n"),
+        ]);
+        let cooked = ["m/room.gltf", "m/paint.png", "m/red.png", "m/table.obj", "m/round.obj", "m/door.obj", "m/swap.obj", "kept/box.obj"];
+        let home = plan.at_home(&cooked.map(str::to_owned).into());
+        assert_eq!(home.iter().collect::<Vec<_>>(), [
+            "m/grass.png",
+            "m/grass_n.png",
+            "m/paint.png",
+            "m/red.png",
+            "m/room.bin",
+            "m/room.gltf",
+            "m/round.obj",
+            "m/stone.png",
+            "m/table.obj",
+        ]);
+        assert!(home.is_subset(&plan.kept));
+        assert!(plan.kept.contains("m/grass_orm.png"));
+        assert!(plan.at_home(&BTreeSet::new()).is_empty());
     }
 
     #[test]

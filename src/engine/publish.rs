@@ -868,15 +868,15 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
         let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
-        let left = cook3d::cook(root, &mut entries, &mut files, &paths, options.light, options.cancel.as_deref(), emit)?;
+        let cooked = cook3d::cook(root, &mut entries, &mut files, &plan, options.light, options.cancel.as_deref(), emit)?;
         if options.target == Target::Web {
             // A page fetches of these what the picture needs, in parts.
             let all = std::mem::take(&mut entries);
             (beside, entries) = all.into_iter().partition(|(path, _)| path.starts_with(CACHE_DIRECTORY));
             files_beside = std::mem::take(&mut files);
-            cook3d::can_run_in_a_browser(&entries, &paths, &left)?;
+            cook3d::can_run_in_a_browser(&entries, &paths, &plan, &cooked)?;
         }
-        let assets = assets.filter(|f| !left.contains(&f.path));
+        let assets = assets.filter(|f| !cooked.home.contains(&f.path));
         files.extend(assets.map(|file| (file.path.clone(), root.join(&file.path))));
         let sizes = files.values().filter_map(|path| fs::metadata(path).ok()).map(|file| file.len());
         let total: u64 = entries.values().map(|b| b.len() as u64).chain(sizes).sum();
@@ -1166,6 +1166,55 @@ mod tests {
         let cooked = |end: &str| pack.keys().filter(|path| path.starts_with(".hex/cache/nanite/") && path.ends_with(end)).count();
         assert_eq!((cooked("/packed.json"), cooked(".hmesh")), (1, 2), "{:?}", pack.keys());
         assert!(!pack.contains_key("models/chair.obj"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The model names five pictures. Four of them somebody else reads as well, each in another way.
+    #[test]
+    fn a_cooked_model_leaves_the_pictures_that_others_read() {
+        let root = project();
+        let put = |path: &str, bytes: &[u8]| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        let picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x04\0\0\0\x04\x08\x02\0\0\0\x26\x93\x09\x29\0\0\0\x10IDAT\x78\xda\x63\x68\x68\xf8\x0f\x47\x0c\xc4\x71\x00\x36\xd1\x1f\xf1\x02\xd7\x21\x2b\0\0\0\0IEND\xae\x42\x60\x82";
+        let mut room = "mtllib room.mtl\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n".to_owned();
+        let mut paints = String::new();
+        for (z, name) in ["wood", "stone", "leaf", "hero_n", "grass"].into_iter().enumerate() {
+            put(&format!("models/{name}.png"), picture);
+            room += &format!("v 0 0 {z}\nv 1 0 {z}\nv 1 1 {z}\nv 0 1 {z}\nusemtl {name}\nf -4/1 -3/2 -2/3 -1/4\n");
+            paints += &format!("newmtl {name}\nmap_Kd {name}.png\n");
+        }
+        put("models/room.obj", room.as_bytes());
+        put("models/room.mtl", paints.as_bytes());
+        put("models/hero.png", picture);
+        put("tiles/stone.png", picture);
+        put("maps/a.tmx", b"<image source=\"../tiles/stone.png\"/>");
+        put("maps/list.json", b"[\"models/leaf.png\"]");
+        put(
+            "project.hor",
+            b"project { name: \"Dash\", namespace: Dash, version: 1.2.3, entry_scene: \"scenes/Main.scene.hor\", keep: [\"models/wo*.png\"] }\n",
+        );
+        put("scenes/Main.scene.hor", b"scene 3d\nentity Room {\n  NaniteMesh3D mesh { asset: \"models/room.obj\" }\n}\n");
+        put(
+            "scripts/Show.hor",
+            b"namespace Dash;\n\nfunc shown(name: text): text => $\"models/{name}.png\";\nfunc hero(): text => \"models/hero.png\";\nfunc tiles(): text => \"maps/a.tmx\";\nfunc list(): text => \"maps/list.json\";\n",
+        );
+        let mut log = String::new();
+        let report = publish(&options(&root, Target::PackOnly), &mut |event| {
+            if let Event::Log(line) = event {
+                log += &(line + "\n");
+            }
+        })
+        .unwrap();
+        let pack = package::read_pack(&fs::read(&report.output).unwrap()).unwrap();
+        for path in ["models/wood.png", "tiles/stone.png", "models/leaf.png", "models/hero.png", "models/hero_n.png"] {
+            assert!(pack.contains_key(path), "{path}\n{log}");
+        }
+        for path in ["models/room.obj", "models/room.mtl", "models/stone.png", "models/grass.png"] {
+            assert!(!pack.contains_key(path), "{path}\n{log}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
