@@ -577,6 +577,8 @@ pub(crate) struct EngineWorkspaceView {
     pub(crate) running: bool,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
+    /// What is wrong with the scripts that the running game was sent last, so that it still runs the ones from before.
+    pub(crate) refused: Option<crate::bridge::DiagnosticItem>,
     play_document: Option<Document>,
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
@@ -653,6 +655,7 @@ impl EngineWorkspaceView {
             running: false,
             paused: false,
             frame_ms: 0.0,
+            refused: None,
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
@@ -1789,6 +1792,20 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Says over the running game that its scripts aren't the newest ones. A click goes to the reason.
+    fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
+        let Some(refused) = self.refused.as_ref().filter(|_| self.running) else { return };
+        let text = "Still runs the old scripts";
+        let wide = ctx.font.measure(text, 13.0).x + 33.0;
+        // Above the line with the time and the counts of the renderer.
+        let rect = Rect::new(view.x + 8.0, view.bottom() - 66.0, wide, 24.0);
+        let over = self.hover.is_some_and(|point| rect.contains(point));
+        icon_button(ctx, rect, Some(("warning", "!")), text, Button::Stop, over);
+        let file = refused.path.file_name().unwrap_or_default().to_string_lossy();
+        let hint = format!("{file}:{}: {}. Click to go there", refused.line + 1, refused.message);
+        hits.push(Region::new(rect, Hit::Toolbar("refused"), hint));
+    }
+
     fn options(&self, popup: &Popup) -> Vec<(String, Hit)> {
         match popup {
             Popup::Scenes => {
@@ -2336,6 +2353,10 @@ impl EngineWorkspaceView {
                         Some(_) => None,
                         None => Some(1.0),
                     }
+                }
+                "refused" => {
+                    let place = |refused: &crate::bridge::DiagnosticItem| (refused.path.clone(), Some((refused.line, refused.column)));
+                    self.files_to_open.extend(self.refused.as_ref().map(place));
                 }
                 "eject" => {
                     self.eject = !self.eject;
@@ -3339,6 +3360,7 @@ impl Widget for EngineWorkspaceView {
             self.paint_view_tools(ctx, layout.view, &mut hits);
             self.paint_timeline(ctx, layout.view, &mut hits);
         }
+        self.paint_refused(ctx, layout.view, &mut hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
         self.inspector.paint(
@@ -4089,6 +4111,35 @@ mod script_saved_tests {
 
         pub(super) fn source(&self) -> String {
             self.view().document.as_ref().unwrap().source.clone()
+        }
+    }
+
+    #[test]
+    fn a_game_with_old_scripts_says_so_and_leads_to_the_reason() {
+        for scene in ["scene 2d\nentity A {\n  at: (1, 2)\n}\n", "scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n"] {
+            let mut shown = Shown::new(scene);
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            view.refused = Some(crate::bridge::DiagnosticItem {
+                path: "scripts/A.hor".into(),
+                line: 11,
+                column: 0,
+                length: 0,
+                message: "Unknown name 'x' (E001)".into(),
+                severity: crate::bridge::Severity::Error,
+            });
+            let is_sign = |region: &Region| region.hit == Hit::Toolbar("refused");
+            shown.frame();
+            assert!(!shown.view().hits.borrow().iter().any(is_sign), "no game runs");
+            shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().set_runtime(true, false);
+            shown.frame();
+            let sign = shown.area(|hit| *hit == Hit::Toolbar("refused"));
+            assert!(shown.view().layout(Shown::BOUNDS).view.contains(sign.center()));
+            shown.click(sign.center());
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            assert_eq!(view.drain_open(), [(PathBuf::from("scripts/A.hor"), Some((11, 0)))]);
+            view.refused = None;
+            shown.frame();
+            assert!(!shown.view().hits.borrow().iter().any(is_sign));
         }
     }
 

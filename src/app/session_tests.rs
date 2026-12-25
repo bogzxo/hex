@@ -997,6 +997,52 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
 }
 
 #[test]
+fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
+    alone(
+        "a_script_that_the_running_game_refuses_is_said_until_it_is_right",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let project = folder.join("game");
+            copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice"), &project);
+            let script = project.join("scripts/MarioController.hor");
+            let right = fs::read_to_string(&script).expect("the script");
+            let wrong = format!("{right}\nfunc never_right() {{\n    nobody_knows_this();\n}}\n");
+            let line = wrong.lines().position(|line| line.contains("nobody_knows_this")).expect("the line");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(project.join("scenes/World1_1.scene.hor")));
+            window.frame();
+            app(&mut window).engine_enter();
+            window.frame();
+            let listed = |app: &mut HexApp| {
+                let problems = app.editor.shared_diagnostics();
+                problems.iter().any(|problem| problem.path == script && problem.line == line && problem.is_error())
+            };
+            for _ in 0..2 {
+                keys(&mut window, "F5");
+                wait(&mut window, "the game", |app| app.engine_script_name(&script).is_some());
+                // Another program writes it.
+                fs::write(&script, &wrong).expect("a script");
+                wait(&mut window, "the reason", |app| app.engine_state.refused.iter().any(|problem| problem.line == line));
+                assert!(app(&mut window).shell_said().contains("still runs the old scripts"));
+                wait(&mut window, "it in the list", listed);
+                assert!(app(&mut window).engine_has_child(), "the game goes on");
+                fs::write(&script, &right).expect("a script");
+                wait(&mut window, "the new scripts", |app| app.engine_state.refused.is_empty());
+                wait(&mut window, "an empty list", |app| !listed(app));
+
+                // The end of the game takes it away as well.
+                fs::write(&script, &wrong).expect("a script");
+                wait(&mut window, "the reason again", |app| !app.engine_state.refused.is_empty());
+                fs::write(&script, &right).expect("a script");
+                keys(&mut window, "Shift+F5");
+                wait(&mut window, "the end", |app| !app.engine_has_child() && app.engine_state.refused.is_empty());
+            }
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
     alone(
         "a_game_stops_where_a_script_fails_without_a_breakpoint",

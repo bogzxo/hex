@@ -15,7 +15,7 @@ The switch is at the top of the window.
 | **Agentic** | Work with agents |
 | **Dusk** | The terminal |
 
-All of them show the same project, so a script you save in Dawn is in the game you play in Engine. A scene opened in Dawn is shown as text with its picture beside it.
+All of them show the same project, so a script you save in Dawn is in the game you play in Engine. If there is a mistake in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Dawn is shown as text with its picture beside it.
 
 ## Go somewhere
 

@@ -29,18 +29,16 @@ pub fn code_after(message: &str) -> String {
     let Some((code, said)) = message.split_once(": ") else {
         return message.to_owned();
     };
-    let looks_like_code = !code.is_empty()
-        && code.chars().take_while(|c| c.is_ascii_uppercase()).count() >= 1
-        && code
-            .chars()
-            .skip_while(|c| c.is_ascii_uppercase())
-            .all(|c| c.is_ascii_digit())
-        && code.chars().any(|c| c.is_ascii_digit());
-    if looks_like_code && !said.is_empty() {
+    if looks_like_code(code) && !said.is_empty() {
         format!("{said} ({code})")
     } else {
         message.to_owned()
     }
+}
+
+fn looks_like_code(code: &str) -> bool {
+    let digits = code.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    digits.len() < code.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The code a problem is known by, what is in brackets at the end of what it says (`CS0029`), empty
@@ -384,6 +382,45 @@ pub fn without_package<'a>(file: &'a str, root: &Path) -> &'a str {
     }
 }
 
+/// What a running game of the project at `root` has against new scripts: `path:line: E001 message` for each problem, or a
+/// reason without a place, which goes to `script`. The first line may say what it was about to do.
+pub fn refused_scripts(why: &str, script: &str, root: &Path) -> Vec<DiagnosticItem> {
+    let mut out: Vec<DiagnosticItem> = Vec::new();
+    let error = |script: &str, line: usize, message: String| DiagnosticItem {
+        path: root.join(without_package(script, root)),
+        line,
+        column: 0,
+        length: 0,
+        message,
+        severity: Severity::Error,
+    };
+    let why = why.strip_prefix("scripts did not compile:").unwrap_or(why);
+    for line in why.lines().filter(|line| !line.trim().is_empty()) {
+        let line = line.strip_prefix("reload: ").unwrap_or(line);
+        let place = line.split_once(".hor:").map(|(path, said)| (&line[..path.len() + 4], said));
+        // It may also name a script in the middle of a sentence.
+        match place.filter(|(path, _)| !path.contains(' ') || root.join(path).is_file()) {
+            Some((path, said)) => {
+                let numbered = said.split_once(": ").and_then(|(line, said)| Some((line.parse::<usize>().ok()?, said)));
+                let (line, said) = numbered.unwrap_or((1, said));
+                let message = match said.trim().split_once(' ') {
+                    Some((code, said)) if looks_like_code(code) => format!("{said} ({code})"),
+                    _ => said.trim().to_owned(),
+                };
+                out.push(error(path, line.saturating_sub(1), message));
+            }
+            None => match out.last_mut() {
+                Some(last) => last.message = format!("{}\n{}", last.message, line.trim_end()),
+                None => out.push(error(script, 0, line.trim().to_owned())),
+            },
+        }
+    }
+    if out.is_empty() {
+        out.push(error(script, 0, "The game refused it".into()));
+    }
+    out
+}
+
 /// `path:line:col: V001 integer division by zero`, `path:line: warning[P005]: ...`, the JSON form
 /// and the notes of `--perf-report`, as `hidl` writes them.
 fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
@@ -509,6 +546,34 @@ mod tests {
         );
         assert!(found.iter().all(DiagnosticItem::is_perf));
         assert_eq!(found[3].path, PathBuf::from("scripts/b.hor"));
+    }
+
+    #[test]
+    fn what_a_game_has_against_scripts_gets_its_places() {
+        let root = Path::new("game");
+        let found = |why: &str| -> Vec<(PathBuf, usize, String)> {
+            let items = refused_scripts(why, "scripts/Sent.hor", root);
+            items.into_iter().map(|item| (item.path, item.line, item.message)).collect()
+        };
+        let at = |path: &str, line: usize, message: &str| (root.join(path), line, message.to_owned());
+        assert_eq!(
+            found("scripts did not compile:\nscripts/A.hor:12: E001 Unknown name 'x'\n  did you mean 'y'?\nscripts/B.hor:1: nothing has this name"),
+            [
+                at("scripts/A.hor", 11, "Unknown name 'x' (E001)\n  did you mean 'y'?"),
+                at("scripts/B.hor", 0, "nothing has this name"),
+            ]
+        );
+        assert_eq!(
+            found("reload: scripts/A.hor: a function inside 'jump' uses other variables"),
+            [at("scripts/A.hor", 0, "a function inside 'jump' uses other variables")]
+        );
+        // Without a place it stands in the script that was sent.
+        assert_eq!(found("scripts did not compile:\nthe program is too large"), [at("scripts/Sent.hor", 0, "the program is too large")]);
+        assert_eq!(
+            found("script failed: Hero in scripts/A.hor:3: no"),
+            [at("scripts/Sent.hor", 0, "script failed: Hero in scripts/A.hor:3: no")]
+        );
+        assert_eq!(found("scripts did not compile:\n"), [at("scripts/Sent.hor", 0, "The game refused it")]);
     }
 
     #[test]

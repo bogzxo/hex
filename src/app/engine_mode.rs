@@ -28,7 +28,7 @@ use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
-use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::Runtime};
+use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::{Refusal, Runtime}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -52,6 +52,7 @@ fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Dur
 }
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
@@ -131,6 +132,9 @@ pub(super) struct EngineState {
     morph: Option<morph::Morph>,
     /// What of the document on show can't be read, as it was last put into the list of problems.
     pub(super) unreadable: Vec<DiagnosticItem>,
+    /// Why the game still runs its old scripts, and the places of that in the list of problems.
+    refusal: Option<Refusal>,
+    pub(super) refused: Vec<DiagnosticItem>,
     /// Files that were let go over the window, and when the last one was.
     dropped: Vec<PathBuf>,
     dropped_at: Option<Instant>,
@@ -1973,6 +1977,30 @@ impl super::HexApp {
         }
     }
 
+    /// Shows why the game still runs its old scripts. With the next save that it takes, or when it ends, that goes again.
+    fn engine_follow_refusal(&mut self) {
+        let runtime = self.engine_state.runtime.as_ref();
+        let refusal = runtime.and_then(Runtime::refusal);
+        if refusal == self.engine_state.refusal.as_ref() {
+            return;
+        }
+        let (refusal, still_runs) = (refusal.cloned(), runtime.is_some_and(Runtime::connected));
+        let root = self.engine_root().unwrap_or_default();
+        let places = |refusal: &Refusal| refused_scripts(&refusal.why, &refusal.script, &root);
+        let refused = refusal.as_ref().map_or_else(Vec::new, places);
+        if let Some(first) = refused.first() {
+            let name = first.path.file_name().unwrap_or_default().to_string_lossy();
+            let what = first.message.lines().next().unwrap_or_default();
+            let said = format!("The game still runs the old scripts. {name}:{}: {what}", first.line + 1);
+            self.set_status(said, true);
+        } else if still_runs {
+            self.set_status("The game runs the new scripts", false);
+        }
+        (self.engine_state.refusal, self.engine_state.refused) = (refusal, refused);
+        self.diagnostics_dirty = true;
+        self.ui.request_redraw();
+    }
+
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
     /// frame time is updated, and the end of the game is noticed.
     pub(super) fn engine_tick(&mut self) {
@@ -1991,6 +2019,7 @@ impl super::HexApp {
         if self.engine_state.play_waiting && !self.engine_closing() {
             self.engine_run_again();
         }
+        self.engine_follow_refusal();
         if !self.engine_state.active && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
             return;
@@ -2031,6 +2060,7 @@ impl super::HexApp {
             runtime.set_pinned(pins.iter().map(|pin| pin.name()));
         }
         let mut sample = self.engine_state.runtime.as_mut().map(Runtime::poll);
+        self.engine_follow_refusal();
         if let Some(ribbon) = sample.as_mut().and_then(|sample| sample.ribbon.take()) {
             self.engine_take_ribbon(ribbon);
         }
@@ -2088,6 +2118,10 @@ impl super::HexApp {
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
+            if view.refused.as_ref() != self.engine_state.refused.first() {
+                view.refused = self.engine_state.refused.first().cloned();
+                wrote = true;
+            }
             if let Some(bounds) = bounds {
                 wrote |= view.follow_incoming(bounds);
             }
@@ -2177,6 +2211,7 @@ impl super::HexApp {
             self.engine_state.paused = false;
             self.engine_clear_pause_file();
             self.engine_sync_view();
+            self.engine_follow_refusal();
             let was_asked = self.engine_state.ends_since.take().is_some();
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
                 None if was_asked && status.success() => "Game preview stopped".to_owned(),
