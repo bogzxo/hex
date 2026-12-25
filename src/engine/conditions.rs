@@ -99,8 +99,10 @@ fn is_same((now, words): Now<'_>, wanted: &str) -> Option<bool> {
     if let (Some(now), Some(wanted)) = (is_true(now), is_true(wanted)) {
         return Some(now == wanted);
     }
-    let ((now, unit), (wanted, other)) = (measure(now)?, measure(wanted)?);
-    (unit == other).then_some(now == wanted)
+    // A duration is written in seconds or in thousandths of one.
+    let in_ms = |(number, unit)| if unit == "s" { (number * 1000.0, "ms") } else { (number, unit) };
+    let ((now, unit), (wanted, other)) = (in_ms(measure(now)?), in_ms(measure(wanted)?));
+    (unit == other).then_some((now - wanted).abs() <= f32::EPSILON * now.abs())
 }
 
 #[cfg(test)]
@@ -118,6 +120,7 @@ mod tests {
                 "says" => ("\"a \\\" b\"", None),
                 "turn" => ("90deg", None),
                 "count" => ("-2", None),
+                "wait" => ("0.3s", None),
                 _ => return None,
             })
         };
@@ -135,6 +138,8 @@ mod tests {
             ("says == \"a \\\" b\"", Some(true)),
             ("turn == 90deg && turn != 45deg", Some(true)),
             ("count == -2.0", Some(true)),
+            ("wait == 300ms && wait != 301ms", Some(true)),
+            ("wait == 0.3s", Some(true)),
             // What can't be told
             ("kind == rangd", None),
             ("kind == Kind.ranged", None),
