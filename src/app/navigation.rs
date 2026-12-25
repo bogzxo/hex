@@ -1732,12 +1732,16 @@ impl super::HexApp {
     /// Lets the answers of the picker's jobs come from nowhere, like a disk that does not answer.
     #[cfg(test)]
     pub(super) fn nav_hold_the_list_back(&mut self, hold: bool) {
-        let Some(picker) = self.navigation_state.picker.as_mut() else {
+        let state = &mut self.navigation_state;
+        let Some(picker) = state.picker.as_mut() else {
             return;
         };
         if hold {
             picker.generation += 1;
             picker.cancel.store(true, Ordering::Relaxed);
+            // An index that is read to its end meanwhile would look for the rows again.
+            state.files.building = None;
+            state.symbols.building = None;
         } else {
             self.nav_refresh_picker();
         }
