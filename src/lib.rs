@@ -81,6 +81,8 @@ mod tests {
             ("engine/publish.rs", 2),
             // Only on a Mac, where no program opens a window for that.
             ("finder_start.rs", 1),
+            // Only where it isn't Windows, to end a program with everything it started.
+            ("tools/programs.rs", 1),
         ];
         let mut found = BTreeMap::new();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -594,10 +594,18 @@ impl super::HexApp {
         self.extensions.set_editor_snapshot(snapshot);
     }
 
+    /// Whether the extensions are still to be started, or not all of them are.
+    fn extensions_still_start(&self) -> bool {
+        !self.extensions_started || self.extensions_state.starting.is_some()
+    }
+
     pub(super) fn notify_extension_open(&mut self, path: &Path) {
-        // With the next frame: a long file has filled the one it opens in, and they get a copy of it.
-        if self.extensions.listens_to("on_open") {
-            self.extensions_state.opened.push(path.to_path_buf());
+        // With the next frame: a long file has filled the one it opens in, and they get a copy of it. As long as
+        // not all of them run, nobody knows yet whether one listens.
+        if self.extensions_still_start() || self.extensions.listens_to("on_open") {
+            if !self.extensions_state.opened.iter().any(|opened| opened == path) {
+                self.extensions_state.opened.push(path.to_path_buf());
+            }
             self.ui.request_redraw();
         }
     }
@@ -1067,9 +1075,9 @@ impl super::HexApp {
         self.handle_extension_widget_actions();
         self.extensions_start_next();
         // Files opened before all of them run are told to them afterwards.
-        let opened = match self.extensions_state.starting {
-            Some(_) => Vec::new(),
-            None => std::mem::take(&mut self.extensions_state.opened),
+        let opened = match self.extensions_still_start() {
+            true => Vec::new(),
+            false => std::mem::take(&mut self.extensions_state.opened),
         };
         for path in opened {
             self.sync_extensions_snapshot();

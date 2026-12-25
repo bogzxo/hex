@@ -304,6 +304,35 @@ fn a_setting_goes_both_ways_and_is_kept() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// The list of what is to do starts last, some frames after the file is on screen.
+#[test]
+fn a_file_opened_before_the_extensions_run_is_told_to_them_afterwards() {
+    let folder = std::env::temp_dir().join(format!("hex-ext-early-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("early.txt");
+    fs::write(&file, "one\nTODO: two\n").unwrap();
+    let mut hex = HexApp::new(Default::default());
+    hex.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(horizon::GameEngine::new(Default::default()));
+    window.0.set_scene(hex);
+    window.frame();
+    let app_ = app(&mut window);
+    let own = [("in_problems".to_owned(), Value::Bool(true))].into();
+    app_.settings.borrow_mut().extension_settings.insert("todo".to_owned(), own);
+    app_.open_file_at(file, None, None);
+    assert!(app_.extensions.get("todo").is_none_or(|it| !it.is_active()), "it runs, and this test says nothing");
+    let runs = |app: &mut HexApp| app.extensions_state.starting.is_none() && app.extensions.get("todo").is_some();
+    until(&mut window, runs);
+    for _ in 0..3 {
+        window.frame();
+    }
+    let found = app(&mut window).extension_diagnostics();
+    assert_eq!(found.len(), 1, "without a key and without a save, {found:?}");
+    assert!(found[0].message.contains("TODO: two") && found[0].path.ends_with("early.txt"), "{found:?}");
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn an_extension_that_is_switched_off_stays_off() {
     let (mut window, folder) = with_extensions("ext-off", "a.txt", "");

@@ -709,7 +709,12 @@ fn the_palette_runs_the_commands_of_the_terminal() {
     run(&mut window, "terminal.split_down");
     assert_eq!(panes(&mut window), Some(2));
     run(&mut window, "terminal.close_pane");
-    assert_eq!(panes(&mut window), Some(1));
+    // It slides shut first.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while panes(&mut window) != Some(1) {
+        assert!(std::time::Instant::now() < end, "it stays open");
+        window.frame();
+    }
     run(&mut window, "terminal.next_tab");
     assert_eq!(app(&mut window).status.message, "There is only this one terminal");
     run(&mut window, "terminal.close_tab");

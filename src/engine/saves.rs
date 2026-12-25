@@ -826,7 +826,7 @@ entity Two: prefabs.lamp {
         let arm = "    entity Arm {\n        at: (1, 0),\n";
         for (name, own, gone) in [
             ("whole", format!("    remove Arm,\n{arm}"), true),
-            ("inside", format!("    remove Arm.hand,\n{arm}        entity hand {{\n            at: (7, 7),\n        }},\n"), false),
+            ("inside", format!("{arm}        remove hand,\n        entity hand {{\n            at: (7, 7),\n        }},\n"), false),
         ] {
             let (_project, path, mut view) = lamps(&format!("apply-instead-{name}"));
             let source = LAMPS.replace(arm, &own);
