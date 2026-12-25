@@ -113,6 +113,9 @@ fn located_in(
     fetched().or_else(known).or_else(|| locate_on_path(&spec.command)).map(at)
 }
 
+/// How long a download may stand still.
+const STANDS_STILL_SECONDS: u32 = 30;
+
 /// Fetches and unpacks it on a thread of its own, then calls `done`. What comes is the program, or why it isn't there.
 pub fn fetch(
     download: DebuggerDownload,
@@ -127,13 +130,7 @@ pub fn fetch(
                 "https://github.com/{}/releases/latest/download/{}",
                 download.repository, download.file
             );
-            let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-            run(curl, |cmd| {
-                // A connection that stands still ends, so that it can be tried again.
-                cmd.args(["-sSL", "--fail", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "-o"])
-                    .arg(&file)
-                    .arg(&address)
-            })?;
+            download_to(&file, &address, STANDS_STILL_SECONDS)?;
             let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
             let _ = fs::remove_file(&file);
             unpacked
@@ -143,6 +140,19 @@ pub fn fetch(
     // Without a thread the sender is gone, which the host takes for a failure.
     let _ = thread::Builder::new().name("debugger-download".to_owned()).spawn(work);
     rx
+}
+
+/// Downloads `address` into `file`. A connection that stands still for `patience` seconds ends, so that it can be tried
+/// again.
+fn download_to(file: &Path, address: &str, patience: u32) -> Result<(), String> {
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    run(curl, |cmd| {
+        cmd.args(["-sSL", "--fail", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time"])
+            .arg(patience.to_string())
+            .arg("-o")
+            .arg(file)
+            .arg(address)
+    })
 }
 
 /// Runs a program of the system without a window, to its end.
@@ -224,5 +234,28 @@ mod tests {
         fs::write(&packed, "no archive").unwrap();
         assert!(unpack(&packed, &to, "program").is_err());
         assert!(to.join("old").exists());
+    }
+
+    #[test]
+    fn a_download_that_stands_still_ends() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/debugger.zip", server.local_addr().unwrap());
+        let (over, waits) = channel::<()>();
+        let sends = thread::spawn(move || {
+            let (mut asked, _) = server.accept().unwrap();
+            let _ = asked.read(&mut [0; 1024]).unwrap();
+            asked.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nthe first bytes").unwrap();
+            // Nothing more comes, and the connection stays open until the test is over.
+            let _ = waits.recv_timeout(std::time::Duration::from_secs(60));
+        });
+        let folder = tempfile::tempdir().unwrap();
+        let began = std::time::Instant::now();
+        let ended = download_to(&folder.path().join("debugger.zip"), &address, 1);
+        let took = began.elapsed().as_secs_f32();
+        drop(over);
+        sends.join().unwrap();
+        assert!(ended.is_err());
+        assert!(took < 20.0, "it took {took} seconds");
     }
 }

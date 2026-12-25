@@ -1473,11 +1473,11 @@ fn default_task_shell() -> horizon_terminal::profiles::TerminalProfile {
     }
 }
 
-/// A program for a tab, with the variables it gets beside those of Hex.
+/// A program for a tab, with the variables it gets beside those of Hex. It doesn't get those without a value.
 #[derive(Debug, Clone)]
 pub(super) struct ProgramRun {
     pub call: ProgramCall,
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, Option<String>)>,
 }
 
 /// What runs the commands of a task.
