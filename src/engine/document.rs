@@ -56,6 +56,12 @@ pub(super) struct Field {
     pub value: Range<usize>,
 }
 
+impl Field {
+    pub fn name_place(&self) -> Range<usize> {
+        self.start..self.start + self.name.len()
+    }
+}
+
 /// What is written into an entity when several get something at once, see [`Document::write_all`].
 #[derive(Clone, Debug)]
 pub(super) enum Write {
@@ -66,6 +72,8 @@ pub(super) enum Write {
     /// A new component with these fields. An entity that has one of the kind keeps it.
     Component(String, Vec<(String, String)>),
     NoComponent(usize),
+    /// Takes a field of the entity itself away.
+    NoField(String),
 }
 
 /// The components and the children that a prefab gives its copies, with what it has from prefabs of its own.
@@ -242,6 +250,13 @@ pub(super) struct Entity {
     range: Range<usize>,
     name_range: Range<usize>,
     block: Block,
+}
+
+impl Component {
+    /// Where its kind stands.
+    pub fn kind_place(&self) -> Range<usize> {
+        self.range.start..self.range.start + self.kind.len()
+    }
 }
 
 impl Entity {
@@ -966,13 +981,13 @@ struct Step {
     chosen: Vec<usize>,
     /// The stroke on a mask that lies between here and there.
     painted: Option<Arc<Painted>>,
-    /// What was written into the file of a prefab together with this step.
-    prefab: Option<Arc<PrefabChange>>,
+    /// What was written into other files together with this step.
+    files: Option<Arc<[FileChange]>>,
 }
 
-/// The text of a prefab's file before and after something was applied to it.
-#[derive(Debug)]
-pub(super) struct PrefabChange {
+/// The text of another file before and after a step, as when something is applied to a prefab.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FileChange {
     pub path: PathBuf,
     pub before: String,
     pub after: String,
@@ -1033,7 +1048,7 @@ impl Document {
     }
 
     /// The same without what the prefabs of its entities say.
-    fn parse_alone(path: PathBuf, source: String) -> Result<Self, String> {
+    pub fn parse_alone(path: PathBuf, source: String) -> Result<Self, String> {
         let (format, solid, entities) = Parser::new(&source)?.parse()?;
         Ok(Self {
             path,
@@ -1254,7 +1269,7 @@ impl Document {
 
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
-        Step { source, chosen: self.chosen.clone(), painted, prefab: None }
+        Step { source, chosen: self.chosen.clone(), painted, files: None }
     }
 
     fn add_step(&mut self, step: Step) {
@@ -1270,20 +1285,20 @@ impl Document {
         }
     }
 
-    /// The change since `before` belongs together with that of a prefab's file, as one step.
-    pub fn add_prefab_change(&mut self, before: &str, change: PrefabChange) {
+    /// The change since `before` belongs together with those of other files, as one step.
+    pub fn add_file_changes(&mut self, before: &str, changes: Vec<FileChange>) {
         if before == self.source {
             let step = self.step(before.to_owned(), None);
             self.add_step(step);
         }
         if let Some(step) = self.undo.last_mut() {
-            step.prefab = Some(Arc::new(change));
+            step.files = Some(changes.into());
         }
     }
 
-    /// What the next step back or forth has to write into the file of a prefab.
-    pub fn next_prefab_change(&self, redo: bool) -> Option<Arc<PrefabChange>> {
-        if redo { &self.redo } else { &self.undo }.last()?.prefab.clone()
+    /// What the next step back or forth has to write into other files.
+    pub fn next_file_changes(&self, redo: bool) -> Option<Arc<[FileChange]>> {
+        if redo { &self.redo } else { &self.undo }.last()?.files.clone()
     }
 
     /// A stroke on a mask is one step, together with what it changed in the text.
@@ -1363,7 +1378,7 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, chosen, painted, prefab }: Step, back: bool) -> Step {
+    fn go_to(&mut self, Step { source, chosen, painted, files }: Step, back: bool) -> Step {
         if let Some(painted) = &painted {
             self.masks.step(painted, back, next_revision());
         }
@@ -1371,7 +1386,7 @@ impl Document {
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted, prefab }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted, files }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1635,6 +1650,15 @@ impl Document {
             Write::NoComponent(component) => {
                 vec![(self.removal(&self.entities[index].components[*component].range), String::new())]
             }
+            Write::NoField(key) => {
+                let (fields, block) = self.fields_of(index, None);
+                let gone = fields.iter().filter(|field| field.name.eq_ignore_ascii_case(key));
+                let gone: Vec<_> = gone.map(|field| field.start..field.value.end).collect();
+                if gone.is_empty() {
+                    return Ok(vec![]);
+                }
+                self.removals(block, gone).into_iter().map(|range| (range, String::new())).collect()
+            }
         })
     }
 
@@ -1751,6 +1775,21 @@ impl Document {
         self.create_at(None, name, Some(component), place, None)
     }
 
+    /// A new entity at the top of a 3D document with these components, each with its fields as lines.
+    pub fn create_with(
+        &mut self,
+        name: &str,
+        at: Vec3,
+        turn: Option<Vec3>,
+        parts: &[(&str, Vec<String>)],
+    ) -> Result<(), String> {
+        let mut entries = vec![format!("at: {}", triple(at))];
+        entries.extend(turn.map(|turn| format!("rotation: {}", triple(turn))));
+        entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
+        let text = block_text(&entity_head(&self.free_name(None, name), None), &entries);
+        self.patch(self.insertion(None, &text), true)
+    }
+
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
     pub fn create_group(&mut self, name: &str, position: Vec3, children: Vec<String>) -> Result<(), String> {
         let head = entity_head(&self.free_name(None, name), None);
@@ -1844,7 +1883,7 @@ impl Document {
     }
 
     /// The entity that the names from the root down lead to.
-    fn at_path(&self, path: &[String]) -> Option<usize> {
+    pub(super) fn at_path(&self, path: &[String]) -> Option<usize> {
         let mut found = None;
         for name in path {
             let child = |node: &Entity| node.parent == found && node.name == *name;
@@ -2948,8 +2987,8 @@ entity Three: prefabs.thing {{}}
         };
         assert_eq!(reverted(" zone.radius: 3 "), "");
         assert_eq!(reverted(" at: (1, 2), zone.radius: 3 "), " at: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, at: (1, 2), zone.radius: 3, layer: actors "), " at: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, layer: actors, at: (1, 2) "), " at: (1, 2) ");
+        assert_eq!(reverted(" tags: [hero, night], at: (1, 2), zone.radius: 3, layer: actors "), " at: (1, 2) ");
+        assert_eq!(reverted(" tags: [hero, night], layer: actors, at: (1, 2) "), " at: (1, 2) ");
         assert_eq!(reverted(" at: (1, 2), Sprite2D look { tint: 0xffffff }, wall.x: 1 "), " at: (1, 2) ");
         assert_eq!(reverted(" at: (1, 2) "), " at: (1, 2) ");
     }
@@ -3132,34 +3171,34 @@ entity "My Crate": "props/crate.prefab.hor" {
 
     #[test]
     fn every_entry_has_its_comma_wherever_something_is_added() {
-        // The text, and what it is with the field `tag: a` and the component `Mover mover` added.
+        // The text, and what it is with the field `tags: [a]` and the component `Mover mover` added.
         let cases = [
             (
                 "entity A { at: (0, 0) }",
-                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    at: (0, 0),\n    tags: [a],\n    Mover mover {},\n}",
             ),
             (
                 "entity A { at: (0, 0), }",
-                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    at: (0, 0),\n    tags: [a],\n    Mover mover {},\n}",
             ),
-            ("entity A {}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
-            ("entity A {\n}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
+            ("entity A {}", "entity A {\n    tags: [a],\n    Mover mover {},\n}"),
+            ("entity A {\n}", "entity A {\n    tags: [a],\n    Mover mover {},\n}"),
             (
                 "entity A {\n    at: (0, 0) // here\n}",
-                "entity A {\n    at: (0, 0), // here\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    at: (0, 0), // here\n    tags: [a],\n    Mover mover {},\n}",
             ),
             (
                 "entity A {\n    Sprite2D look {}\n    // more\n}",
-                "entity A {\n    tag: a,\n    Sprite2D look {},\n    // more\n    Mover mover {},\n}",
+                "entity A {\n    tags: [a],\n    Sprite2D look {},\n    // more\n    Mover mover {},\n}",
             ),
             (
                 "entity A {\n    at: (0, 0),\n    size: (1, 1) }",
-                "entity A {\n    at: (0, 0),\n    size: (1, 1),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    at: (0, 0),\n    size: (1, 1),\n    tags: [a],\n    Mover mover {},\n}",
             ),
         ];
         for (source, wanted) in cases {
             let mut document = doc(&format!("scene 2d\n{source}\n"));
-            document.write_field(0, None, "tag", "a".into()).unwrap();
+            document.write_field(0, None, "tags", "[a]".into()).unwrap();
             document.add_component(0, "Mover").unwrap();
             assert_eq!(document.source, format!("scene 2d\n{wanted}\n"), "from {source}");
         }

@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::document::{
-    Component, Document, Entity, Parts, PrefabChange, Write, as_document, field_value, is_place, measure, quoted, unquote,
+    Component, Document, Entity, FileChange, Parts, Write, as_document, field_value, is_place, measure, quoted, unquote,
 };
+use super::assets_dock::Category;
 use super::inspector::{self, Kind, Property, parts};
 use super::{EngineWorkspaceView, document, place_write, prefabs};
 
@@ -97,7 +98,7 @@ fn differing(kind: Kind, a: &str, b: &str) -> u8 {
 }
 
 /// A field as the document has it, or as the prefab does, or as it is when nobody says it.
-fn shown(doc: &Document, id: usize, property: &Property, prefab: Option<&Document>) -> String {
+pub(super) fn shown(doc: &Document, id: usize, property: &Property, prefab: Option<&Document>) -> String {
     let own = || field_value(&doc.entities[id].fields, &doc.source, &[&*property.key]).is_some();
     if let Some(prefab) = prefab.filter(|_| property.component.is_none() && !matches!(&*property.key, "at" | "name"))
         && !own()
@@ -289,7 +290,6 @@ impl EngineWorkspaceView {
         let raw = match property.kind {
             // Whoever knows the script types `Mood.calm`, which is `calm` in a scene.
             _ if inspector::is_name(property, &now) => match as_document(unquote(raw).trim()) {
-                "" if &*property.key == "tag" => "untagged".to_owned(),
                 "" if now.is_empty() => return Ok(None),
                 "" => now,
                 name => name.to_owned(),
@@ -503,7 +503,7 @@ impl EngineWorkspaceView {
         match changed {
             Ok(now) => {
                 if after != before {
-                    doc.add_prefab_change(&scene, PrefabChange { path, before, after });
+                    doc.add_file_changes(&scene, vec![FileChange { path, before, after }]);
                 }
                 self.choose(now);
                 Ok(())
@@ -517,10 +517,15 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Writes the file of a prefab that belongs to the next step back or forth. What is to be said of it, or why the
-    /// step can't be done.
-    pub(super) fn step_prefab(&mut self, redo: bool) -> Result<Option<String>, String> {
-        let Some(change) = self.document.as_ref().and_then(|doc| doc.next_prefab_change(redo)) else { return Ok(None) };
+    /// Writes the other files that belong to the next step back or forth. What is to be said of them, or why the step
+    /// can't be done.
+    pub(super) fn step_files(&mut self, redo: bool) -> Result<Option<String>, String> {
+        let Some(changes) = self.document.as_ref().and_then(|doc| doc.next_file_changes(redo)) else { return Ok(None) };
+        let change = match &*changes {
+            [change] if Category::path(&change.path) == Some(Category::Prefabs) => change,
+            // A name that has another one in every file goes back in all of them or in none.
+            all => return self.write_files(all, redo).map(|()| None),
+        };
         let (from, to) = if redo { (&change.before, &change.after) } else { (&change.after, &change.before) };
         if let Err(why) = self.write_prefab(&change.path, from, to) {
             let is_as_it_was = std::fs::read_to_string(&change.path).is_ok_and(|text| text == *from);

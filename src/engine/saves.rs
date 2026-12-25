@@ -13,9 +13,9 @@ use horizon::components3d::GroundPaint;
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::document::{Document, Parts, next_revision};
+use super::document::{Document, FileChange, Parts, next_revision};
 use super::masks::{MaskFiles, without_notes};
-use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay};
+use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay, write_atomic};
 
 /// The text of a document on its way to its file.
 pub(super) struct Save {
@@ -54,6 +54,19 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
         }
         EditorError::Io { source, .. } => format!("{name} is not saved: {source}"),
         other => format!("{name} is not saved: {other}"),
+    }
+}
+
+/// Gives the file at `path` this text. A step that made a file has nothing before it, so with no text the file goes again.
+fn put(path: &Path, text: &str) -> Result<(), EditorError> {
+    if !text.is_empty() {
+        return write_atomic(path, text.as_bytes());
+    }
+    match std::fs::remove_file(path) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+            Err(EditorError::Io { path: path.to_owned(), source })
+        }
+        _ => Ok(()),
     }
 }
 
@@ -423,6 +436,56 @@ impl EngineWorkspaceView {
         self.ended_with(errors, (!is_written).then_some(&*name))
     }
 
+    /// Writes the texts of several files that belong to one step, or none of them. With `forth` each gets what it has
+    /// after the step, else what it had before. A file that has something else by now, or unsaved changes here, stops it.
+    pub(super) fn write_files(&mut self, changes: &[FileChange], forth: bool) -> Result<(), String> {
+        self.finish_saves();
+        let texts = |change: &FileChange| {
+            if forth { (change.before.clone(), change.after.clone()) } else { (change.after.clone(), change.before.clone()) }
+        };
+        for change in changes {
+            self.is_free(&change.path)?;
+            let name = change.path.file_name().unwrap_or_default().to_string_lossy();
+            let now = match std::fs::read_to_string(&change.path) {
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound && texts(change).0.is_empty() => String::new(),
+                now => now.map_err(|why| format!("{name} can't be read, {why}"))?,
+            };
+            if now != texts(change).0 {
+                return Err(format!("{name} has changed in the meantime."));
+            }
+        }
+        for (at, change) in changes.iter().enumerate() {
+            let (_, to) = texts(change);
+            let Err(error) = put(&change.path, &to) else { continue };
+            let mut why = why_not_saved(&change.path, &error);
+            for done in &changes[..at] {
+                if let Err(error) = put(&done.path, &texts(done).0) {
+                    why = format!("{why} {}", why_not_saved(&done.path, &error));
+                }
+            }
+            return Err(why);
+        }
+        Parts::forget_known();
+        for change in changes {
+            let (_, to) = texts(change);
+            self.script_saved(&change.path, &to);
+            self.saves.written.insert(change.path.clone(), to);
+        }
+        Ok(())
+    }
+
+    /// Whether a file can be written without anything being lost that is open here or as a tab.
+    pub(super) fn is_free(&self, path: &Path) -> Result<(), String> {
+        let mut open = self.document.iter().chain(&self.play_document).chain(self.open_documents.values());
+        let is_held = open.any(|document| document.dirty() && super::same_file(&document.path, path))
+            || self.unsaved_tabs.iter().any(|tab| super::same_file(tab, path));
+        if !is_held {
+            return Ok(());
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        Err(format!("{name} is open and has changes that aren't saved. Save it first."))
+    }
+
     /// Saves what was painted in the shown scene and stands in `prefab`, the text of one that is written next. Once only
     /// the prefab names such a picture, the scene can't know any more that it isn't saved.
     fn save_masks_of(&mut self, prefab: &str) -> Result<(), String> {
@@ -721,7 +784,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
         });
         is_busy.recv().expect("busy");
-        for (field, value) in [("tag", "one"), ("layer", "two")] {
+        for (field, value) in [("tags", "[one]"), ("layer", "two")] {
             view.change_prefab(&post, |_, prefab| prefab.write_field(0, None, field, value.into())).expect("changed");
         }
         view.finish_saves();
