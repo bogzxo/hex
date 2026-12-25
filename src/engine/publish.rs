@@ -1501,7 +1501,7 @@ mod tests {
             ),
             (
                 "assets/maps/cave.tiles.hor",
-                "tiles {\n    size: (8, 8),\n    sets: { cave: { image: \"cave.png\", kinds: { \"#\": { tile: (0, 0) } } } },\n    layers: { ground: { rows: [\"###\"] } },\n}\n",
+                "tiles {\n    size: (8, 8),\n    sets: { cave: { image: \"assets/maps/cave.png\", kinds: { \"#\": { tile: (0, 0) } } } },\n    layers: { ground: { rows: [\"###\"] } },\n}\n",
             ),
             ("assets/maps/room.tmx", "<map><tileset><image source=\"room.png\"/></tileset></map>"),
             ("assets/maps/cave.png", "cave"),
