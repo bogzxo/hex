@@ -448,10 +448,12 @@ impl DesignerView {
     /// Checks the layout against the screens of the preset menu: every top-level component must lie inside each
     /// screen, either where it is or with the design centred on it. The result is said in the status bar.
     pub fn screen_check(&mut self) {
-        let Some((dw, dh)) = self.session.screen() else {
+        let made_for = self.cache.borrow().made_for;
+        if made_for.is_none() && self.session.screen().is_none() {
             self.say("Choose the screen to check from first, with Screen.", false);
             return;
-        };
+        }
+        let (dw, dh) = self.cache.borrow().design;
         let rects: Vec<(String, Rect)> = self
             .session
             .shape()
@@ -468,6 +470,7 @@ impl DesignerView {
             .iter()
             .map(|(n, size)| (*n, *size))
         {
+            let (w, h) = crate::designer::preview::room_on(made_for, (w, h));
             let (dx, dy) = ((w - dw) * 0.5, (h - dh) * 0.5);
             let outside: Vec<&str> = rects
                 .iter()
@@ -482,7 +485,7 @@ impl DesignerView {
                 .map(|(n, _)| n.as_str())
                 .collect();
             if !outside.is_empty() {
-                report.push(format!("{name} {w:.0}x{h:.0}: {}", outside.join(", ")));
+                report.push(format!("{name}: {}", outside.join(", ")));
             }
         }
         if report.is_empty() {
@@ -793,6 +796,25 @@ mod tests {
             .flatten()
             .map(|operation| operation.to_json())
             .collect()
+    }
+
+    #[test]
+    fn a_layout_is_shown_on_the_screen_it_is_made_for_until_another_is_chosen() {
+        let text = "layout\n@design { size: (1280, 720), fit: stretch }\npanel all { anchor: fill }\n";
+        let mut view = DesignerView::new(DesignerSession::open(text, None, Trust::Trusted));
+        let shown = |view: &DesignerView| {
+            view.ensure_static(&Font::ui());
+            view.ensure_live();
+            let cache = view.cache.borrow();
+            assert!(view.live_is_current(&cache), "{:?}", cache.live_error);
+            cache.live.as_ref().map(|live| live.size())
+        };
+        assert_eq!(shown(&view), Some((1280.0, 720.0)));
+        // The picture itself follows the screen that is chosen, without a change of the code.
+        view.run_menu(MenuAction::Screen { width: 2560.0, height: 720.0 });
+        assert_eq!(shown(&view), Some((2560.0, 720.0)));
+        view.run_menu(MenuAction::OwnScreen);
+        assert_eq!(shown(&view), Some((1280.0, 720.0)));
     }
 
     #[test]
