@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::ops::Range;
@@ -5,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 
@@ -71,7 +74,14 @@ pub(super) struct Parts {
     /// Their kinds and names.
     components: Vec<(String, String)>,
     children: Vec<(String, Parts)>,
+    pose: Pose,
 }
+
+/// The fields that say where something is, how it is turned and how large.
+const POSE: [&str; 3] = ["at", "rotation", "scale"];
+
+/// What a prefab says of each of [`POSE`].
+type Pose = [Option<String>; POSE.len()];
 
 /// How many prefabs may stand behind each other.
 const MOST_BASES: usize = 32;
@@ -113,6 +123,11 @@ impl Parts {
             *self = Self::default();
             self.inherit(base, load, depth)?;
         }
+        for (key, value) in POSE.iter().zip(&mut self.pose) {
+            if let Some(own) = field_value(&node.fields, &doc.source, &[key]) {
+                *value = Some(own.to_owned());
+            }
+        }
         for (_, name) in &node.removed {
             self.components.retain(|(_, other)| other != name);
             self.children.retain(|(other, _)| other != name);
@@ -137,6 +152,46 @@ impl Parts {
     pub fn has(&self, component: &Component) -> bool {
         self.components.iter().any(|(kind, name)| *name == component.name && kind.eq_ignore_ascii_case(&component.kind))
     }
+
+    /// The same as [`of`](Self::of) for a prefab of the project in `root`. It is read once, and again when one of its
+    /// files changed. Nothing if it can't be read.
+    fn known(root: &Path, base: &str) -> Option<Rc<Self>> {
+        /// How long the files aren't looked at again. While something is dragged this is asked for in every frame.
+        const LOOK_AGAIN: Duration = Duration::from_millis(500);
+        struct Known {
+            looked: Instant,
+            files: Vec<(PathBuf, Option<SystemTime>)>,
+            parts: Option<Rc<Parts>>,
+        }
+        thread_local! {
+            static KNOWN: RefCell<HashMap<(PathBuf, String), Known>> = RefCell::default();
+        }
+        let modified = |path: &Path| fs::metadata(path).and_then(|file| file.modified()).ok();
+        KNOWN.with_borrow_mut(|known| {
+            let key = (root.to_owned(), base.to_owned());
+            if let Some(known) = known.get_mut(&key) {
+                let is_new = known.looked.elapsed() < LOOK_AGAIN;
+                if is_new || known.parts.is_some() && known.files.iter().all(|(path, time)| modified(path) == *time) {
+                    if !is_new {
+                        known.looked = Instant::now();
+                    }
+                    return known.parts.clone();
+                }
+            }
+            let mut files = vec![];
+            let parts = Self::of(base, &mut |name| {
+                let path = super::prefabs::locate(root, name)?;
+                files.push((path.clone(), modified(&path)));
+                Document::load_alone(&path).map(Rc::new)
+            });
+            let parts = parts.ok().map(Rc::new);
+            if known.len() > 512 {
+                known.clear();
+            }
+            known.insert(key, Known { looked: Instant::now(), files, parts: parts.clone() });
+            parts
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +211,8 @@ pub(super) struct Entity {
     pub base: Option<String>,
     pub fields: Vec<Field>,
     pub components: Vec<Component>,
+    /// What its prefab says of its place, which counts where it says nothing itself.
+    given: Option<Arc<Pose>>,
     /// Each `remove` of something that the prefab gives, with its name.
     removed: Vec<(Range<usize>, String)>,
     range: Range<usize>,
@@ -170,8 +227,15 @@ impl Entity {
             .find(|c| c.kind.eq_ignore_ascii_case(name))
     }
 
+    fn pose<'a>(&'a self, source: &'a str, key: &str) -> Option<&'a str> {
+        field_value(&self.fields, source, &[key]).or_else(|| {
+            let at = POSE.iter().position(|known| *known == key)?;
+            self.given.as_ref()?[at].as_deref()
+        })
+    }
+
     pub fn transform(&self, source: &str) -> Transform {
-        let value = |key: &str| field_value(&self.fields, source, &[key]);
+        let value = |key: &str| self.pose(source, key);
         Transform {
             position: value("at").and_then(vector).unwrap_or(Vec2::ZERO),
             rotation: value("rotation").and_then(angle).unwrap_or(0.0),
@@ -186,7 +250,7 @@ impl Entity {
     }
 
     pub fn place(&self, source: &str) -> Place3 {
-        let value = |key: &str| field_value(&self.fields, source, &[key]).and_then(vector3);
+        let value = |key: &str| self.pose(source, key).and_then(vector3);
         let none = Place3::default();
         Place3 {
             position: value("at").unwrap_or(none.position),
@@ -705,6 +769,7 @@ impl<'a> Parser<'a> {
                 base,
                 fields: self.fields(body),
                 components,
+                given: None,
                 removed,
                 range: self.tokens[i].range.start..self.tokens[body_end].range.end,
                 name_range: self.tokens[name_at].range.clone(),
@@ -841,6 +906,8 @@ pub(super) struct Document {
     /// A place has three numbers.
     solid: bool,
     saved: String,
+    /// The project it is in, once an entity has a prefab.
+    root: Option<PathBuf>,
     /// The pictures of its grounds that were painted.
     pub masks: Masks,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
@@ -909,6 +976,13 @@ impl Document {
     }
 
     pub fn parse(path: PathBuf, source: String) -> Result<Self, String> {
+        let mut document = Self::parse_alone(path, source)?;
+        document.take_poses();
+        Ok(document)
+    }
+
+    /// The same without what the prefabs of its entities say.
+    fn parse_alone(path: PathBuf, source: String) -> Result<Self, String> {
         let (format, solid, entities) = Parser::new(&source)?.parse()?;
         Ok(Self {
             path,
@@ -919,6 +993,7 @@ impl Document {
             revision: next_revision(),
             kept: 0,
             solid,
+            root: None,
             masks: Masks::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
@@ -929,6 +1004,55 @@ impl Document {
     pub fn load(path: &Path) -> Result<Self, String> {
         let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
         Self::parse(path.to_owned(), source)
+    }
+
+    pub fn load_alone(path: &Path) -> Result<Self, String> {
+        let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::parse_alone(path.to_owned(), source)
+    }
+
+    /// Takes over what the prefabs say of the places of their copies and of what is in these. Whether that is news.
+    fn take_poses(&mut self) -> bool {
+        if self.entities.iter().all(|node| node.base.is_none()) {
+            return false;
+        }
+        if self.root.is_none() {
+            self.root = super::prefabs::base_dir(None, &self.path);
+        }
+        let Some(root) = self.root.clone() else { return false };
+        let mut is_news = false;
+        for id in 0..self.entities.len() {
+            if let Some(base) = &self.entities[id].base {
+                let parts = Parts::known(&root, base);
+                is_news |= self.give_pose(id, parts.as_deref());
+            }
+        }
+        is_news
+    }
+
+    fn give_pose(&mut self, id: usize, parts: Option<&Parts>) -> bool {
+        let pose = parts.map(|parts| &parts.pose).filter(|pose| pose.iter().any(Option::is_some));
+        let node = &mut self.entities[id];
+        let mut is_news = node.given.as_deref() != pose;
+        if is_news {
+            node.given = pose.cloned().map(Arc::new);
+        }
+        let children: Vec<_> = self.children_of(id).filter(|child| self.entities[*child].base.is_none()).collect();
+        for child in children {
+            let name = &self.entities[child].name;
+            let of_prefab = parts.and_then(|parts| parts.children.iter().find(|(other, _)| other == name));
+            is_news |= self.give_pose(child, of_prefab.map(|(_, parts)| parts));
+        }
+        is_news
+    }
+
+    /// Looks whether a prefab was changed. Whether the entities stand elsewhere by it.
+    pub fn follow_prefabs(&mut self) -> bool {
+        let is_news = self.take_poses();
+        if is_news {
+            self.revision = next_revision();
+        }
+        is_news
     }
 
     /// Where a project keeps its scenes or prefabs, if it has a place for them.
@@ -1023,6 +1147,7 @@ impl Document {
         self.revision = next_revision();
         self.format = format;
         self.entities = entities;
+        self.take_poses();
         Ok(())
     }
 
@@ -1134,6 +1259,7 @@ impl Document {
     pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
         let painted: Vec<String> = self.unsaved_masks().map(|(mask, _)| mask.to_owned()).collect();
         self.path = path;
+        self.root = None;
         for old in painted {
             let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
             let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
@@ -2471,6 +2597,42 @@ entity Three: prefabs.thing {{}}
         assert_eq!(now, names.map(|name| at(&document, name)), "the same ones stay chosen");
         document.undo();
         assert_eq!(document.source, source, "it is one step");
+    }
+
+    #[test]
+    fn a_copy_stands_as_its_prefab_says_until_it_says_so_itself() {
+        let root = std::env::temp_dir().join(format!("hex-poses-{}", std::process::id()));
+        fs::create_dir_all(root.join("prefabs")).unwrap();
+        let prefab = |turn: u32| {
+            let text = format!("prefab 2d\n\nentity Sign {{\n    rotation: {turn}deg,\n    scale: (2, 3),\n    entity Arm {{\n        at: (7, 8),\n    }},\n}}\n");
+            fs::write(root.join("prefabs/sign.prefab.hor"), text).unwrap();
+        };
+        prefab(10);
+        fs::write(root.join("prefabs/tall.prefab.hor"), "prefab 2d\n\nentity Tall: prefabs.sign {\n    scale: (2, 9),\n}\n").unwrap();
+        let source = "scene 2d\n\nentity A: prefabs.sign {\n    at: (1, 2),\n    entity Arm {\n        rotation: 5deg,\n    },\n}\n\nentity B: prefabs.tall {\n    at: (3, 4),\n    rotation: 20deg,\n}\n\nentity Arm {}\n";
+        let mut document = Document::parse(root.join("Main.scene.hor"), source.into()).unwrap();
+        let shown = |document: &Document, id: usize| {
+            let place = document.entities[id].transform(&document.source);
+            (place.position, place.rotation, place.scale)
+        };
+        assert_eq!(shown(&document, 0), (Vec2::new(1.0, 2.0), 10.0, Vec2::new(2.0, 3.0)));
+        assert_eq!(shown(&document, 1), (Vec2::new(7.0, 8.0), 5.0, Vec2::ONE));
+        assert_eq!(shown(&document, 2), (Vec2::new(3.0, 4.0), 20.0, Vec2::new(2.0, 9.0)));
+        assert_eq!(shown(&document, 3), (Vec2::ZERO, 0.0, Vec2::ONE), "it only has the same name");
+
+        // Moving it writes nothing that the prefab says.
+        let place = document.entities[0].transform(&document.source);
+        document.transform(0, Transform { position: Vec2::new(5.0, 6.0), ..place }, true).unwrap();
+        assert_eq!(document.source, source.replace("(1, 2)", "(5, 6)"));
+
+        // Another program changes the prefab.
+        assert!(!document.follow_prefabs());
+        let before = document.revision();
+        std::thread::sleep(Duration::from_millis(600));
+        prefab(45);
+        assert!(document.follow_prefabs() && document.revision() != before);
+        assert_eq!((shown(&document, 0).1, shown(&document, 2).1), (45.0, 20.0));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

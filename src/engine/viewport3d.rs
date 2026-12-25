@@ -1166,6 +1166,11 @@ impl EngineWorkspaceView {
         self.document.as_ref().is_some_and(Document::is_3d)
     }
 
+    /// Whether a 3D scene is open that isn't on show yet.
+    pub(crate) fn is_preparing_3d(&self) -> bool {
+        self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.extractor.was_drawn())
+    }
+
     /// Shows the layer that [`draw_3d`](Self::draw_3d) has filled by the time the canvas is drawn.
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         ctx.canvas.fill_rect(area, ctx.theme.sunken());

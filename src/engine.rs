@@ -1007,7 +1007,7 @@ impl EngineWorkspaceView {
                 changed.push((path.clone(), stamp));
             }
         }
-        let mut redraw = false;
+        let mut redraw = self.document.as_mut().is_some_and(document::Document::follow_prefabs);
         for (path, stamp) in changed {
             if stamp.0.is_none() {
                 self.files_seen.1.insert(path.clone(), stamp);

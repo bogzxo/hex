@@ -501,7 +501,7 @@ impl Origins {
                 return Ok(Rc::clone(prefab));
             }
             let path = prefabs::locate(root.as_deref().ok_or("No workspace")?, name)?;
-            let prefab = Rc::new(Document::load(&path).map_err(|why| format!("The prefab {name} can't be read, {why}"))?);
+            let prefab = Rc::new(Document::load_alone(&path).map_err(|why| format!("The prefab {name} can't be read, {why}"))?);
             read.insert(name.to_owned(), Rc::clone(&prefab));
             Ok(prefab)
         })?;

@@ -34,6 +34,11 @@ impl HexApp {
         let Some(path) = self.engine_state.carried.clone() else {
             return;
         };
+        // Until a 3D view is ready there is nothing the picture could become, and it would stand still over nothing.
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        if to_engine && view.is_some_and(EngineWorkspaceView::is_preparing_3d) {
+            return;
+        }
         let viewport = self.engine_morph_target();
         // Coming back, the view has been on show, so its place is known or there is no trip.
         if !to_engine
@@ -185,5 +190,23 @@ mod tests {
         assert!(app.engine_state.morph.is_none(), "the picture is home");
         let _ = std::fs::remove_file(dir.join("player.prefab.hor"));
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn no_picture_flies_to_a_3d_view_that_is_not_ready() {
+        let dir = std::env::temp_dir().join(format!("hex-morph-3d-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        let scene = dir.join("Main.scene.hor");
+        std::fs::write(&scene, "scene 3d\n\nentity A {\n    at: (0, 0, 0),\n}\n").expect("scene written");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(scene.clone(), None, None);
+        app.sync_editor_tabs();
+        let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
+        app.ui.update(&InputState::default(), view, 1.0 / 60.0);
+        app.dispatch(AppAction::RunCommand("shell.mode.engine".to_owned()));
+        assert_eq!(app.engine_state.carried.as_ref(), Some(&scene), "the scene is what the Engine shows");
+        assert!(app.engine_state.morph.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
