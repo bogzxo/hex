@@ -28,6 +28,7 @@ pub(crate) use play::movement_override;
 pub(crate) use saves::SaveNews;
 mod prefabs;
 pub(crate) mod publish;
+mod river3d;
 pub(crate) mod runtime;
 mod saves;
 mod schema3d;

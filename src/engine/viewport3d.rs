@@ -34,6 +34,7 @@ use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
+use super::river3d::Bend;
 use super::publish::dialog::wrap;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
@@ -351,7 +352,7 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
-const ABOVE_GROUND: f32 = 0.2;
+pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
 const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Weather in the scene whose Wind is above 0";
@@ -402,6 +403,8 @@ pub(super) struct Viewport3D {
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
+    /// The river whose handle is held.
+    pub(super) bend: Option<Bend>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
@@ -412,7 +415,7 @@ pub(super) struct Viewport3D {
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
-    grid: Option<f32>,
+    pub(super) grid: Option<f32>,
     /// Whether handles follow the axes of the entity and not the world's.
     own_axes: bool,
     /// The selection that has its line, and the text it was found in.
@@ -517,6 +520,7 @@ impl Viewport3D {
             clicked: None,
             followed: None,
             dragged: None,
+            bend: None,
             dropped: None,
             carried: None,
             landing: None,
@@ -606,6 +610,7 @@ impl Viewport3D {
         self.kept.insert(before_path, before);
         (self.pick, self.marked) = (None, None);
         (self.dragged, self.dropped, self.landing, self.carried) = (None, None, None, None);
+        self.bend = None;
         self.copied = None;
         self.extractor.mark([]);
         self.let_go();
@@ -673,7 +678,8 @@ impl Viewport3D {
         let grows = !self.extractor.grass().is_empty()
             || self.extractor.needs_ground()
             || self.scene.world.resources.contains::<Grass3D>();
-        if grows || painting {
+        // A point of a river goes over the ground.
+        if grows || painting || self.bend.is_some() {
             let changed = !self.ground_known;
             if painting {
                 let one = chosen.first().filter(|_| chosen.len() == 1).and_then(|index| self.scene.id_of(*index));
@@ -1135,6 +1141,11 @@ impl Viewport3D {
         }
     }
 
+    /// Whether a handle is held.
+    const fn drags(&self) -> bool {
+        self.dragged.is_some() || self.bend.is_some()
+    }
+
     fn let_go(&mut self) {
         (self.hold, self.flight) = (None, Flight::default());
     }
@@ -1274,11 +1285,22 @@ impl EngineWorkspaceView {
             if let Some(at) = corner.and_then(|corner| eye.on_screen(corner, area.size())) {
                 ctx.canvas.clipped(area, |canvas| canvas.circle(area.min() + at, 5.0, ctx.theme.accent));
             }
-            if let (Some(dragged), Some(point)) = (&view.dragged, self.hover) {
-                let width = ctx.font.measure(&dragged.says, 13.0).x + 16.0;
+            if let Some((_, line)) = self.chosen_river() {
+                let hot = match &view.bend {
+                    Some(bend) => Some(bend.held),
+                    None => self
+                        .hover
+                        .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
+                        .and_then(|point| line.pick(&view.eye, area.size(), point - area.min())),
+                };
+                ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.eye, area, hot));
+            }
+            let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
+            if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
+                let width = ctx.font.measure(says, 13.0).x + 16.0;
                 let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
-                label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
         // Over the handles, which stand where the picture is missing.
@@ -1642,7 +1664,7 @@ impl EngineWorkspaceView {
 
     /// Whether a handle is held, or a brush is painting.
     pub(super) fn drags_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.dragged.is_some() || view.brush.is_painting())
+        self.view3d.borrow().as_ref().is_some_and(|view| view.drags() || view.brush.is_painting())
     }
 
     /// What the menu for new entities offers in a 3D document: blocks, and starting points made of them.
@@ -1654,7 +1676,7 @@ impl EngineWorkspaceView {
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| makes("Block", name));
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
-        let waters = particles3d::WATERS.iter().map(|(name, _)| makes("Water", name));
+        let waters = particles3d::WATERS.iter().map(|(name, ..)| makes("Water", name));
         let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
@@ -1701,8 +1723,8 @@ impl EngineWorkspaceView {
                 None => document.create_group(name, at, effect.children()),
             }
         } else if what == "Water" {
-            let Some((_, fields)) = particles3d::WATERS.iter().find(|(known, _)| *known == name) else { return false };
-            document.create_3d(None, name, Some((WATER, fields)), place + Vec3::Y * ABOVE_GROUND, None)
+            let Some((_, kind, fields)) = particles3d::WATERS.iter().find(|(known, ..)| *known == name) else { return false };
+            document.create_3d(None, name, Some((kind, fields)), place + Vec3::Y * ABOVE_GROUND, None)
         } else if what == particles3d::WEATHER {
             let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
             // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
@@ -1846,6 +1868,9 @@ impl EngineWorkspaceView {
     /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
+        if !copy && self.grab_river(point, area) {
+            return true;
+        }
         let Some(mut index) = self.selected() else { return false };
         let mut chosen = self.chosen();
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
@@ -1931,6 +1956,9 @@ impl EngineWorkspaceView {
     }
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
+        if self.bend_river(point, area, free, both) {
+            return;
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         if view.dragged.as_ref().is_some_and(|dragged| dragged.revision != document.revision()) {
             view.forget_drag();
@@ -1994,7 +2022,7 @@ impl EngineWorkspaceView {
     pub(super) fn set_down_3d(&mut self) {
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
-        if view.dragged.is_some() {
+        if view.drags() {
             return;
         }
         if !view.scene.is_up_to_date(document) {
@@ -2034,7 +2062,7 @@ impl EngineWorkspaceView {
     fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_stroke(keep) {
+        if self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2286,7 +2314,7 @@ impl EngineWorkspaceView {
                     }
                     self.pull_3d(event.mouse, area, false, event.modifiers.shift);
                     true
-                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && view.dragged.is_some() {
+                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && view.drags() {
                     self.release_3d(true);
                     ctx.release();
                     true
@@ -2295,21 +2323,21 @@ impl EngineWorkspaceView {
                     && event.modifiers.primary()
                     && event.modifiers.shift
                     && !open
-                    && view.dragged.is_none()
+                    && !view.drags()
                 {
                     self.copy_again();
                     true
-                } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
+                } else if *key == Key::Escape && *down && (view.drags() || view.brush.is_painting()) {
                     self.release_3d(false);
                     ctx.release();
                     true
-                } else if *down && view.dragged.is_some() && *key == Key::Z && event.modifiers.primary() {
+                } else if *down && view.drags() && *key == Key::Z && event.modifiers.primary() {
                     // What it would take back is the drag, which is no step yet.
                     self.release_3d(false);
                     ctx.release();
                     true
                 } else if *down
-                    && view.dragged.is_some()
+                    && view.drags()
                     && (matches!(key, Key::Delete | Key::F2) || event.modifiers.primary() && !matches!(key, Key::S))
                 {
                     // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
