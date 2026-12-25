@@ -245,21 +245,7 @@ pub enum TerminalEvent {
     TransportError { tab: TerminalTabId, message: String },
     /// A pane requested a restart after exiting (pressed Enter on ended bar).
     RestartRequested { tab: TerminalTabId },
-    /// A terminal plugin asked the user to choose one item from a list.
-    PluginChoiceRequested {
-        id: u64,
-        title: String,
-        message: String,
-        items: Vec<String>,
-    },
-    /// A terminal plugin asked the user for a line of text.
-    PluginTextRequested {
-        id: u64,
-        title: String,
-        message: String,
-        initial: String,
-    },
-    /// A terminal plugin requested zooming terminal text by `steps` (0 resets).
+    /// A terminal command asked for bigger or smaller text by `steps` (0 resets).
     ZoomRequested { steps: f32 },
     /// The user right-clicked a tab (C# `TerminalPanel.OnTabMenu`: rename, split right, kill).
     /// `at` is the pointer position in window space.
@@ -272,12 +258,9 @@ pub enum TerminalEvent {
     CommandListRequested { entries: Vec<(String, String)> },
     /// `history_search`: the history, newest first, to pick a line from for the prompt.
     HistorySearchRequested { lines: Vec<String> },
-    /// A plugin was switched on or off; the settings owner keeps `disabled` as the terminal's
-    /// `disabled_plugins` setting.
-    PluginsToggled { disabled: Vec<String> },
     /// `open_keys`: the user wants to edit the terminal's `keys.hor`.
     OpenKeysRequested,
-    /// A command of the terminal that Hex does not host yet (`tui_*`, `run_in_split`,
+    /// A command of the terminal that Hex does not host yet (`history_toggle`, `run_in_split`,
     /// `broadcast`), by name, for a status message.
     Unavailable { command: String },
 }

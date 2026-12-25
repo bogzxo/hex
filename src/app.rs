@@ -2074,6 +2074,7 @@ impl HexApp {
             None => (None, String::new()),
         };
         self.dawn_on_saved(p, text.as_deref());
+        self.terminal_file_saved(p);
         self.testing_file_saved(p);
         self.engine_script_saved(p, text.as_deref());
         // A running game goes on with the script as it was saved.
@@ -3686,9 +3687,6 @@ impl HexApp {
             if self.dawn_core_mounted && !self.extensions_started {
                 self.extensions_started = true;
                 self.extensions_startup();
-            }
-            if self.dusk_active() {
-                self.dusk_ensure_builtin_plugins();
             }
         }
         self.windows_update();
