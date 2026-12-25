@@ -1107,7 +1107,7 @@ impl Viewport {
                         canvas.stroke_rect(srect, 0.0, 1.5 / view_zoom, t.accent);
                     } else if self.gizmos
                         && !resolved.has_camera
-                        && resolved.light.is_none()
+                        && resolved.lights.is_empty()
                         && !resolved.has_particle
                         && resolved.children.is_empty()
                     {
@@ -1181,9 +1181,9 @@ impl Viewport {
                     }
                 });
 
-                if let Some(light) = &resolved.light {
+                for (_, light) in &resolved.lights {
                     let at = Self::to_screen_with(area, world.transform_point2(light.offset), view_pan, view_zoom);
-                    paint_light(canvas, light, at, wrot, view_zoom, t.warning());
+                    paint_light(canvas, light, at, turn_of(doc, id, overlay.live), view_zoom, t.warning());
                 }
 
                 // Only draw selection outline and name badge for the selected entity so sprites
@@ -1301,6 +1301,17 @@ impl Viewport {
     }
 }
 
+/// How far an entity is turned for its light, in radians. The game adds up the turns of it and its parents, and takes no
+/// scale into it, not even one that mirrors.
+fn turn_of(doc: &Document, id: usize, live: Option<&HashMap<usize, Affine2>>) -> f32 {
+    let node = &doc.entities[id];
+    let own = match live.and_then(|live| live.get(&id)) {
+        Some(pose) => pose.to_scale_angle_translation().1,
+        None => node.transform(&doc.source).rotation.to_radians(),
+    };
+    own + node.parent.map_or(0.0, |parent| turn_of(doc, parent, live))
+}
+
 /// How far a light shines. A spot light shows where it points, the sun has no place and only shows its direction.
 fn paint_light(canvas: &mut Canvas, light: &Light, at: Vec2, turn: f32, zoom: f32, color: Color) {
     let (fill, line) = (color.with_alpha(0.05), color.with_alpha(0.55));
@@ -1351,17 +1362,49 @@ mod tests {
         let body = |size: f32| ("Collider".to_owned(), Vec2::splat(size), Vec2::new(1.0, 2.0));
 
         let plain = look("");
-        assert_eq!(plain.light, Some(Light { kind: "spot".into(), radius: 30.0, ..Light::default() }));
+        assert_eq!(plain.lights, [("glow".to_owned(), Light { kind: "spot".into(), radius: 30.0, ..Light::default() })]);
         assert_eq!(shapes(&plain), [body(16.0)]);
         let own = look("    glow.radius: 80,\n    glow.direction: 90deg,\n    Collider2D body {\n        size: (9, 9),\n    },\n");
-        let light = own.light.as_ref().unwrap();
+        let light = &own.lights[0].1;
         assert!(light.radius == 80.0 && light.kind == "spot" && (light.direction - PI / 2.0).abs() < 1e-6);
         assert_eq!(shapes(&own), [body(9.0)], "it is the same one, not a second");
 
         // One is taken away, and another gets the place of the other.
         let other = look("    remove glow,\n    remove body,\n    Hitbox2D body {\n        size: (4, 4),\n    },\n    body.offset: (5, 5),\n");
-        assert_eq!(other.light, None);
+        assert!(other.lights.is_empty());
         assert_eq!(shapes(&other), [("Hitbox".to_owned(), Vec2::splat(4.0), Vec2::splat(5.0))]);
+    }
+
+    #[test]
+    fn what_a_copy_takes_away_leaves_nothing_of_it() {
+        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n    },\n    Light2D shine {\n        radius: 9,\n    },\n    Sprite2D look {\n        asset: \"a.png\",\n        tint: 0xff0000,\n        flip_x: true,\n    },\n    entity Arm {\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n";
+        let prefab = Rc::new(Document::parse("lamp.prefab.hor".into(), prefab.into()).unwrap());
+        let look = |inside: &str| {
+            let document = Document::parse("Main.scene.hor".into(), format!("scene 2d\n\nentity A: prefabs.lamp {{\n{inside}}}\n")).unwrap();
+            prefabs::look(&document, 0, &mut |_| Some(Rc::clone(&prefab)))
+        };
+        // The game shines with both, and the second has nothing from the first.
+        let lights = look("").lights;
+        assert!(lights[0].1.kind == "spot" && lights[1].1.kind == "point" && lights[1].1.radius == 9.0);
+        let left = look("    remove glow,\n").lights;
+        assert!(left.len() == 1 && left[0].0 == "shine");
+
+        let own = look("    remove look,\n    Sprite2D other {\n        asset: \"d.png\",\n    },\n");
+        assert!(own.asset_path.as_deref() == Some("d.png") && own.tint == Color::WHITE && !own.flip_x);
+
+        let pictures = |inside: &str| look(inside).children.into_iter().map(|child| child.asset).collect::<Vec<_>>();
+        assert_eq!(pictures(""), ["b.png", "c.png"]);
+        assert_eq!(pictures("    remove Arm,\n"), [""; 0]);
+        assert_eq!(pictures("    remove Arm.Ring,\n"), ["b.png"]);
+        assert_eq!(pictures("    remove Arm.hand,\n"), ["c.png"]);
+    }
+
+    #[test]
+    fn a_light_turns_with_its_parents_and_not_with_a_mirrored_scale() {
+        let source = "scene 2d\n\nentity A {\n    scale: (-1, 1),\n    rotation: 20deg,\n    entity B {\n        rotation: 30deg,\n    },\n}\n\nentity C {\n    scale: (1, -1),\n}\n";
+        let document = Document::parse("Main.scene.hor".into(), source.into()).unwrap();
+        let turn = |id| turn_of(&document, id, None).to_degrees();
+        assert!((turn(1) - 50.0).abs() < 1e-3 && turn(2) == 0.0, "{} {}", turn(1), turn(2));
     }
 
     #[test]

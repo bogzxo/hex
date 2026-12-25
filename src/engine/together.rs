@@ -6,7 +6,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::document::{Component, Document, Entity, Parts, Write, as_document, field_value, measure, quoted, unquote};
+use super::document::{
+    Component, Document, Entity, Parts, PrefabChange, Write, as_document, field_value, is_place, measure, quoted, unquote,
+};
 use super::inspector::{self, Kind, Property, parts};
 use super::{EngineWorkspaceView, document, place_write, prefabs};
 
@@ -456,6 +458,78 @@ impl EngineWorkspaceView {
             gone.push((*at, field.component, &*field.key));
         }
         self.document.as_mut().ok_or("No scene")?.take_fields_out(&gone)
+    }
+
+    /// Writes what a copy changes into its prefab, or only one field of it, and takes it out of the copy, which has it
+    /// from the prefab from then on. The copy changes only once the prefab is written. One step back undoes both.
+    pub(super) fn apply_changes(&mut self, id: usize, only: Option<&Property>) -> Result<(), String> {
+        self.wait_for_bases();
+        let chosen = self.chosen();
+        let doc = self.document.as_ref().ok_or("No scene")?;
+        let base = doc.entities[id].base.clone().ok_or("No prefab instance")?;
+        let root = self.project.clone().ok_or("No workspace")?;
+        let path = prefabs::locate(&root, &base)?;
+        Parts::forget_known();
+        let mut prefab = Document::load(&path)?;
+        if !prefab.format.prefab() || prefab.entities.is_empty() {
+            return Err("The prefab has no editable root".into());
+        }
+        let before = prefab.source.clone();
+        match only {
+            None => doc.apply_to_prefab(id, &mut prefab)?,
+            Some(field) => {
+                let parts = Origins::new(Some(root.clone())).of(&base)?;
+                let value = inspector::value(doc, id, field);
+                doc.apply_field(id, (field.component, &field.key), value, &mut prefab, &parts)?;
+            }
+        }
+        // Read as it will be, so that a prefab that would hold a copy of itself is never written.
+        let after = prefab.source.clone();
+        let mut origins = Origins::new(Some(root));
+        origins.read.insert(base.clone(), Rc::new(prefab));
+        let parts = origins.of(&base)?;
+        if after != before {
+            self.write_prefab(&path, &before, &after)?;
+        }
+
+        let doc = self.document.as_mut().ok_or("No scene")?;
+        let scene = doc.source.clone();
+        let changed = match only {
+            None => doc.revert_copies(&[(id, parts)], &chosen),
+            Some(field) if field.component.is_none() && is_place(&field.key) => Ok(chosen),
+            Some(field) => doc.take_fields_out(&[(id, field.component, &*field.key)]).map(|()| chosen),
+        };
+        match changed {
+            Ok(now) => {
+                if after != before {
+                    doc.add_prefab_change(&scene, PrefabChange { path, before, after });
+                }
+                self.choose(now);
+                Ok(())
+            }
+            Err(why) => {
+                if after != before {
+                    self.write_prefab(&path, &after, &before)?;
+                }
+                Err(why)
+            }
+        }
+    }
+
+    /// Writes the file of a prefab that belongs to the next step back or forth. What is to be said of it, or why the
+    /// step can't be done.
+    pub(super) fn step_prefab(&mut self, redo: bool) -> Result<Option<String>, String> {
+        let Some(change) = self.document.as_ref().and_then(|doc| doc.next_prefab_change(redo)) else { return Ok(None) };
+        let (from, to) = if redo { (&change.before, &change.after) } else { (&change.after, &change.before) };
+        if let Err(why) = self.write_prefab(&change.path, from, to) {
+            let is_as_it_was = std::fs::read_to_string(&change.path).is_ok_and(|text| text == *from);
+            if redo || is_as_it_was {
+                return Err(why);
+            }
+            // The copy gets its values back, so nothing is lost by leaving the newer file alone.
+            return Ok(Some(format!("{why} Only the copy went a step back.")));
+        }
+        Ok(None)
     }
 
     /// Lets all that are chosen follow their prefabs again, as one step.

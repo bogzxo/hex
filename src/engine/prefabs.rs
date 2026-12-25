@@ -12,6 +12,8 @@ use super::document::{Document, Field, angle, field_value, number, pivot_of, unq
 
 /// How many prefabs deep a `base` chain or a nest of prefab children is followed.
 pub(super) const MAX_PREFAB_DEPTH: usize = 8;
+/// What a camera shows that doesn't say how much.
+const CAMERA_SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 /// The most sprites a prefab's children add to one entity.
 const MAX_CHILDREN: usize = 64;
 
@@ -39,7 +41,8 @@ pub(super) struct Look {
     pub has_tilemap: bool,
     pub has_camera: bool,
     pub camera_size: Vec2,
-    pub light: Option<Light>,
+    /// Each with the name of its component.
+    pub lights: Vec<(String, Light)>,
     pub has_particle: bool,
     pub colliders: Vec<Collider>,
     /// The sprites of the prefab's child entities, back to front.
@@ -272,15 +275,7 @@ fn apply_layer(out: &mut Look, d: &Document, idx: usize, parts: &mut Vec<(String
     }
     // What a copy takes away is gone before it adds something of its own.
     for name in node.removed_names() {
-        let Some(at) = parts.iter().position(|(_, part)| part == name) else { continue };
-        match parts.remove(at).0.as_str() {
-            "Tilemap2D" => out.has_tilemap = false,
-            "Camera2D" => out.has_camera = false,
-            "Light2D" => out.light = None,
-            "ParticleEmitter2D" => out.has_particle = false,
-            "Sprite2D" => (out.has_sprite_comp, out.asset_path) = (false, None),
-            _ => out.colliders.retain(|collider| collider.name != name),
-        }
+        take_away(out, parts, name);
     }
     for c in &node.components {
         if !parts.iter().any(|(_, name)| *name == c.name) {
@@ -294,6 +289,23 @@ fn apply_layer(out: &mut Look, d: &Document, idx: usize, parts: &mut Vec<(String
         if node.fields.iter().any(is_said) {
             apply_component(out, kind, name, |key| own(&format!("{name}.{key}")));
         }
+    }
+}
+
+/// Takes the component `name` away, with all that `out` has of it.
+fn take_away(out: &mut Look, parts: &mut Vec<(String, String)>, name: &str) {
+    let Some(at) = parts.iter().position(|(_, part)| part == name) else { return };
+    match parts.remove(at).0.as_str() {
+        "Tilemap2D" => out.has_tilemap = false,
+        "Camera2D" => (out.has_camera, out.camera_size) = (false, CAMERA_SIZE),
+        "Light2D" => out.lights.retain(|(light, _)| light != name),
+        "ParticleEmitter2D" => out.has_particle = false,
+        "Sprite2D" => {
+            (out.has_sprite_comp, out.asset_path, out.tint) = (false, None, Color::WHITE);
+            (out.tiled, out.flip_x, out.flip_y) = (false, false, false);
+            (out.sorting_layer, out.order_in_layer) = (None, 0.0);
+        }
+        _ => out.colliders.retain(|collider| collider.name != name),
     }
 }
 
@@ -312,7 +324,11 @@ fn apply_component<'a>(out: &mut Look, kind: &str, name: &str, value: impl Fn(&s
             }
         }
         "Light2D" => {
-            let light = out.light.get_or_insert_default();
+            let at = out.lights.iter().position(|(light, _)| light == name).unwrap_or_else(|| {
+                out.lights.push((name.to_owned(), Light::default()));
+                out.lights.len() - 1
+            });
+            let light = &mut out.lights[at].1;
             if let Some(kind) = value("type") {
                 light.kind = kind.trim().to_ascii_lowercase();
             }
@@ -338,15 +354,17 @@ fn apply_component<'a>(out: &mut Look, kind: &str, name: &str, value: impl Fn(&s
 
 /// What entity `id` of `doc` looks like, its prefabs and their child sprites included.
 pub(super) fn look(doc: &Document, id: usize, load: &mut Load<'_>) -> Look {
-    look_at(doc, id, load, &mut HashSet::new(), 0)
+    look_at(doc, id, load, &mut HashSet::new(), 0, &[])
 }
 
+/// `removed` is what a copy around it takes away of the entity, by names such as `look` or `Arm.look`.
 fn look_at(
     doc: &Document,
     id: usize,
     load: &mut Load<'_>,
     nesting: &mut HashSet<PathBuf>,
     depth: usize,
+    removed: &[&str],
 ) -> Look {
     let mut chain: Vec<Rc<Document>> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -370,7 +388,7 @@ fn look_at(
     let mut out = Look {
         pivot: Vec2::splat(0.5),
         tint: Color::WHITE,
-        camera_size: Vec2::new(1280.0, 720.0),
+        camera_size: CAMERA_SIZE,
         ..Default::default()
     };
 
@@ -384,6 +402,9 @@ fn look_at(
     for (d, idx) in layers {
         apply_layer(&mut out, d, idx, &mut parts);
     }
+    for name in removed {
+        take_away(&mut out, &mut parts, name);
+    }
     if out.sorting_layer.is_some() {
         out.layer = out.sorting_layer.take();
     }
@@ -392,17 +413,29 @@ fn look_at(
 
     // The children of the nearest prefab in the chain that has any come with the instance.
     if depth + 1 < MAX_PREFAB_DEPTH
-        && let Some(prefab) = chain.iter().find(|prefab| prefab.entities.len() > 1)
+        && let Some(at) = chain.iter().position(|prefab| prefab.entities.len() > 1)
+        && let prefab = &chain[at]
         && nesting.insert(prefab.path.clone())
     {
+        // What stands between that prefab and here can take some of them away.
+        let nearer = chain[..at].iter().filter_map(|prefab| prefab.entities.first()).chain(doc.entities.get(id));
+        let removed: Vec<_> = removed.iter().copied().chain(nearer.flat_map(|node| node.removed_names())).collect();
         for child in 1..prefab.entities.len() {
             if out.children.len() >= MAX_CHILDREN {
                 break;
             }
+            let path = path_of(prefab, child);
+            let is_gone = |name: &&str| path.strip_prefix(*name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+            if removed.iter().any(is_gone) {
+                continue;
+            }
+            let inside = |name: &&'_ str| name.strip_prefix(path.as_str()).and_then(|rest| rest.strip_prefix('.')).map(str::to_owned);
+            let below: Vec<String> = removed.iter().filter_map(inside).collect();
+            let below: Vec<_> = below.iter().map(String::as_str).collect();
             let Some(world) = relative(prefab, child) else {
                 continue;
             };
-            let mut look = look_at(prefab, child, load, nesting, depth + 1);
+            let mut look = look_at(prefab, child, load, nesting, depth + 1, &below);
             let flip = Affine2::from_scale(Vec2::new(
                 if look.flip_x { -1.0 } else { 1.0 },
                 if look.flip_y { -1.0 } else { 1.0 },
@@ -437,6 +470,15 @@ fn look_at(
         nesting.remove(&prefab.path);
     }
     out
+}
+
+/// The names from the root of a prefab down to entity `id`, such as `Arm.Ring`. The root itself has none.
+fn path_of(prefab: &Document, id: usize) -> String {
+    let node = &prefab.entities[id];
+    match node.parent {
+        Some(parent) if parent != 0 => format!("{}.{}", path_of(prefab, parent), node.name),
+        _ => node.name.clone(),
+    }
 }
 
 /// Where entity `id` of a prefab is relative to the prefab's root, through its parents. None if

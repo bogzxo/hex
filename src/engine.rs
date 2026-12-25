@@ -1363,6 +1363,10 @@ impl EngineWorkspaceView {
 
     pub(crate) fn history(&mut self, redo: bool) {
         self.remember_choice();
+        let said = match self.step_prefab(redo) {
+            Ok(said) => said,
+            Err(why) => return self.result(Err(why)),
+        };
         if let Some(doc) = &mut self.document {
             if redo {
                 doc.redo();
@@ -1370,7 +1374,7 @@ impl EngineWorkspaceView {
                 doc.undo();
             }
         }
-        self.result(Ok(()));
+        self.result(said.map_or(Ok(()), Err));
         let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
         if chosen != self.chosen() {
             self.choose(chosen);
@@ -2858,8 +2862,8 @@ impl EngineWorkspaceView {
 
     fn prefab_command(&mut self, action: &str) {
         let Some(id) = self.selected() else { return };
-        if action == "revert" {
-            let result = self.revert_chosen();
+        if matches!(action, "revert" | "apply") {
+            let result = if action == "revert" { self.revert_chosen() } else { self.apply_changes(id, None) };
             return self.result(result);
         }
         let result = (|| -> Result<(), String> {
@@ -2876,7 +2880,6 @@ impl EngineWorkspaceView {
                     return Err("The prefab has no editable root".into());
                 }
                 match action {
-                    "apply" => doc.apply_to_prefab(id, prefab),
                     "unpack" => doc.unpack_from(id, prefab),
                     _ => Ok(()),
                 }
@@ -2915,7 +2918,7 @@ impl EngineWorkspaceView {
                 && matches!(id, "property-revert" | "property-apply")
             {
                 let result = match id {
-                    "property-apply" => self.apply_property(index, &property),
+                    "property-apply" => self.apply_changes(index, Some(&property)),
                     _ => self.revert_property(index, &property),
                 };
                 self.result(result);
@@ -2959,30 +2962,6 @@ impl EngineWorkspaceView {
     }
 
     /// Gives the prefab of a copy the value the copy has in a field.
-    fn apply_property(&mut self, index: usize, property: &Property) -> Result<(), String> {
-        let doc = self.document.as_ref().ok_or("No scene")?;
-        let base = doc.entities[index]
-            .base
-            .as_ref()
-            .ok_or("No prefab instance")?;
-        let root = self.project.as_deref().ok_or("No workspace")?;
-        let base = prefabs::locate(root, base)?;
-        self.change_prefab(&base, |doc, prefab| {
-            let root_entity = prefab.entities.first().ok_or("No prefab root")?;
-            let component = property.component.and_then(|i| {
-                root_entity
-                    .components
-                    .iter()
-                    .position(|c| c.kind == doc.entities[index].components[i].kind)
-            });
-            if property.component.is_some() && component.is_none() {
-                return Err("The prefab lacks this component".into());
-            }
-            let value = inspector::value(doc, index, property);
-            prefab.write_field(0, component, &property.key, value)
-        })
-    }
-
     fn save_as_prefab(&mut self, id: usize) -> Result<(), String> {
         use std::io::Write;
         let doc = self.document.as_ref().ok_or("No scene")?;
