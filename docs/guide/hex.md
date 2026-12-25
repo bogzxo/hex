@@ -64,6 +64,12 @@ While the program stands still, the values are beside the lines of the code.
 
 **Ctrl+`** opens a terminal in the project's folder.
 
+## Several things in a scene
+
+A click with Ctrl adds something to what is chosen, or takes it out again. A frame drawn from an empty spot of a 2D scene chooses all that it touches, and in 3D you hold Shift for that. In the tree Shift takes everything up to the one you click, and Ctrl+A everything beside it.
+
+What is chosen moves, turns and is deleted together. The Inspector then changes all of it at once and shows a dash where the values differ.
+
 ## Your text is safe
 
 Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.

@@ -191,7 +191,7 @@ impl EngineWorkspaceView {
 
     /// Says how a save went that began with `handed_over`, waiting no longer than nobody notices or, for who needs the
     /// file, until it is there. Whether nothing failed so far.
-    fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
+    pub(super) fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
         let (_, mut errors) = self.collect_saves((!wait).then(|| Instant::now() + NOT_NOTICED));
         if let Err(error) = handed_over {
             self.saves.news.push(SaveNews::Failed(error.clone()));

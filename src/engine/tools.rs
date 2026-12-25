@@ -75,16 +75,9 @@ impl EngineWorkspaceView {
 
     /// Writes what the popover holds, as part of a drag or as a step of its own.
     pub(super) fn write_popover(&mut self, record: bool) {
-        let (Some(popover), Some(doc)) = (&self.popover, &mut self.document) else {
-            return;
-        };
-        let value = popover.value();
-        let (id, component) = (popover.id, popover.property.component);
-        let result = if record {
-            doc.write_field(id, component, &popover.property.key, value)
-        } else {
-            doc.preview_field(id, component, &popover.property.key, value)
-        };
+        let Some(popover) = &self.popover else { return };
+        let (id, property, value) = (popover.id, popover.property.clone(), popover.value());
+        let result = self.write_everywhere(id, &property, &value, record);
         self.result(result);
     }
 
@@ -107,9 +100,7 @@ impl EngineWorkspaceView {
             1000.0
         };
         let value = ((minimum + at * (maximum - minimum)) * steps).round() / steps;
-        if let Some(doc) = &mut self.document {
-            let _ = doc.preview_field(id, property.component, &property.key, value.to_string());
-        }
+        let _ = self.write_everywhere(id, &property, &value.to_string(), false);
     }
 
     /// The name of a dropped asset's entity: its file's, with a number if that is taken.

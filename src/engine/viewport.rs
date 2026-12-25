@@ -517,6 +517,18 @@ impl Viewport {
         })
     }
 
+    /// What lies in a frame on the screen, however little of it. What is locked or covers the whole frame, as a
+    /// background does, isn't meant by it.
+    pub fn within(&self, area: Rect, doc: &Document, frame: Rect) -> Vec<usize> {
+        let meant = |id: &usize| {
+            let node = &doc.entities[*id];
+            let rect = self.screen_rect(area, doc, *id);
+            let covers = rect.contains(frame.min()) && rect.contains(frame.max());
+            node.visible(&doc.source) && !node.locked(&doc.source) && rect.intersects(frame) && !covers
+        };
+        (0..doc.entities.len()).filter(meant).collect()
+    }
+
     /// Works out where every entity is, taking the place the game gives over the document's.
     fn pose(&self, scene: &ResolvedScene, doc: &Document, live: Option<&HashMap<usize, Affine2>>) {
         let mut worlds = self.worlds.borrow_mut();
@@ -715,6 +727,7 @@ impl Viewport {
         &mut self,
         doc: &Document,
         selected: usize,
+        along: &[usize],
         mut world: Vec2,
         invert: bool,
         zoom: f32,
@@ -731,7 +744,7 @@ impl Viewport {
             let raw = world;
             let mut distances = [6.0 / zoom; 2];
             for (id, node) in doc.entities.iter().enumerate() {
-                if id == selected || node.parent != parent || !node.visible(&doc.source) {
+                if id == selected || along.contains(&id) || node.parent != parent || !node.visible(&doc.source) {
                     continue;
                 }
                 let other = doc.world(id).translation;
@@ -821,6 +834,7 @@ impl Viewport {
         root: Option<&Path>,
         unread: Option<&Unread>,
         selected: Option<usize>,
+        also: &[usize],
         eject: bool,
         overlay: &Overlay<'_>,
         hits: &mut Vec<Region>,
@@ -1039,7 +1053,7 @@ impl Viewport {
                 let entity = &scene.entities[id];
                 let resolved = &entity.look;
                 let node = &doc.entities[id];
-                let is_selected = selected == Some(id);
+                let is_selected = selected == Some(id) || also.contains(&id);
                 let rect = self.local_rect(entity);
                 let srect = y_up_to_screen_rect(rect);
                 let world = worlds[id];

@@ -4,6 +4,7 @@ mod anim_editor;
 mod assets_dock;
 mod camera3d;
 mod color_popover;
+mod conditions;
 mod document;
 mod blockout;
 pub(crate) mod character;
@@ -35,6 +36,7 @@ mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
 pub(crate) mod thumbs;
+mod together;
 mod tools;
 mod trails;
 mod viewport;
@@ -57,13 +59,15 @@ use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
-use document::{COMPONENTS, Document, Transform, quoted, unquote, vector};
+use document::{COMPONENTS, Document, Transform, Write, quoted, unquote, vector};
 use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
 use listing::{Lister, Listing};
 use play::PlayState;
 use scene_tree::{ROW, SceneTree};
+use selection::AlongFlat;
 use thumbs::ThumbCache;
+use together::Bases;
 use viewport::{Ghost, Overlay, Viewport};
 
 /// The smallest an entity can be on screen for the travelling picture to land on it.
@@ -214,13 +218,8 @@ impl Region {
     }
 }
 
-fn write_transform(
-    doc: &mut Document,
-    id: usize,
-    key: &str,
-    input: &str,
-    record: bool,
-) -> Result<(), String> {
+/// What puts `input` into one of the fields that say where an entity is.
+fn place_write(doc: &Document, id: usize, key: &str, input: &str) -> Result<Write, String> {
     if doc.is_3d() {
         let mut place = doc.entities[id].place(&doc.source);
         let value = document::vector3(input).ok_or("Enter three numbers as (x, y, z)")?;
@@ -230,7 +229,7 @@ fn write_transform(
             "scale" => place.scale = value,
             _ => return Err("A 3D entity has no such field".into()),
         }
-        return doc.set_place(id, place, record);
+        return Ok(Write::Place(place));
     }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
@@ -247,7 +246,7 @@ fn write_transform(
             _ => return Err("Unknown transform field".into()),
         }
     }
-    doc.transform(id, transform, record)
+    Ok(Write::Transform(transform))
 }
 
 fn label(canvas: &mut Canvas, font: &Font, value: &str, x: f32, y: f32, ink: Color) {
@@ -434,6 +433,8 @@ struct Editor {
     axis: Option<(usize, String)>,
     /// Why the document didn't take the text.
     fault: Option<String>,
+    /// Those that are chosen have different values there. Nothing is written until somebody types one.
+    differs: bool,
 }
 
 impl Editor {
@@ -504,14 +505,20 @@ enum Drag {
         handle: Handle,
         point: Vec2,
         initial: Transform,
+        /// The others that are chosen and go with it.
+        along: AlongFlat,
         before: String,
     },
+    /// A frame that chooses what is in it.
+    Frame(Vec2),
     Scrub {
         id: usize,
         property: Property,
         axis: usize,
         point: Vec2,
         raw: String,
+        /// The others that are chosen, with what they had.
+        others: Vec<(usize, Property, String)>,
         before: String,
     },
     /// The slider of a bounded field, where `bar` was painted.
@@ -549,7 +556,7 @@ pub(crate) struct EngineWorkspaceView {
     open_documents: HashMap<PathBuf, Document>,
     scenes: Vec<PathBuf>,
     selected: Option<usize>,
-    /// What is chosen beside it in a 3D document, and how many entities that had then.
+    /// What is chosen beside it, and how many entities the document had then.
     also: (Vec<usize>, usize),
     tree: SceneTree,
     viewport: Viewport,
@@ -2026,6 +2033,7 @@ impl EngineWorkspaceView {
             all: true,
             axis: None,
             fault: None,
+            differs: false,
         });
     }
 
@@ -2034,9 +2042,11 @@ impl EngineWorkspaceView {
         self.popup = None;
         let part = axis.and_then(|axis| inspector::parts(value).nth(axis)).map(str::to_owned);
         let axis = axis.filter(|_| property.kind.axes().is_some());
+        let differs = self.differs(id, &property) & axis.map_or(u8::MAX, |axis| 1 << axis) != 0;
         let text = part.filter(|_| axis.is_some()).unwrap_or_else(|| unquote(value));
-        self.begin_edit(Edit::Field(id, property), text);
+        self.begin_edit(Edit::Field(id, property), if differs { String::new() } else { text });
         if let Some(editor) = &mut self.edit {
+            editor.differs = differs;
             editor.axis = axis.map(|axis| (axis, value.to_owned()));
         }
     }
@@ -2060,18 +2070,7 @@ impl EngineWorkspaceView {
 
     /// What a field has, or would have if nothing is written.
     fn shown_value(&self, id: usize, property: &Property) -> Option<String> {
-        let doc = self.document.as_ref()?;
-        let plain_size = (property.component.is_none() && &*property.key == "size")
-            .then(|| self.viewport.plain_size(doc, id))
-            .flatten();
-        let value = inspector::inherited(doc, id, property, self.project.as_deref())
-            .or_else(|| plain_size.map(|size| format!("({}, {})", size.x, size.y)))
-            .unwrap_or_else(|| inspector::value(doc, id, property));
-        // Numbers that stand in quotes are none to go on from.
-        Some(match &property.plain {
-            Some(plain) if property.kind.axes().is_some() && value.starts_with('"') => plain.to_string(),
-            _ => value,
-        })
+        self.value_of(id, property, &mut Bases::default())
     }
 
     /// Something else was pressed. What was typed counts, as after Enter.
@@ -2110,14 +2109,17 @@ impl EngineWorkspaceView {
                             .map_or(Ok(()), |doc| doc.rename(id, &editor.text));
                         self.result(result);
                     }
+                    Edit::Field(..) if editor.differs && editor.text.is_empty() => {}
                     Edit::Field(id, ref property) => {
+                        let part = editor.axis.as_ref().filter(|_| !editor.text.contains(['(', ',']));
+                        let part = part.map(|(axis, _)| *axis);
                         let value = editor.value(property.kind.axes().unwrap_or(1));
                         let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
                         let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
                         editor.fault = if wrong {
                             Some(format!("{} is no number", editor.text.trim()))
                         } else {
-                            self.write_property(id, property, &value)
+                            self.write_part(id, property, &value, part)
                         };
                         // It stays open with what was typed, and says what is wrong with it.
                         if editor.fault.is_some() {
@@ -2195,6 +2197,11 @@ impl EngineWorkspaceView {
 
     /// Writes a field. Returns why it can't be written.
     fn write_property(&mut self, id: usize, property: &Property, raw: &str) -> Option<String> {
+        self.write_part(id, property, raw, None)
+    }
+
+    /// The same, when only the number `part` of it was typed. The others that are chosen keep the rest of theirs.
+    fn write_part(&mut self, id: usize, property: &Property, raw: &str, part: Option<usize>) -> Option<String> {
         if &*property.key == "preset"
             && self
                 .document
@@ -2204,56 +2211,18 @@ impl EngineWorkspaceView {
             self.set_preset(&unquote(raw));
             return None;
         }
-        let doc = self.document.as_mut()?;
-        let result = match (property.component, &*property.key) {
-            (None, "name") => doc.rename(id, &unquote(raw)),
-            (None, "at" | "rotation" | "scale" | "size" | "origin") => {
-                write_transform(doc, id, &property.key, raw, true)
-            }
-            _ => {
-                let now = inspector::inherited(doc, id, property, self.project.as_deref())
-                    .unwrap_or_else(|| inspector::value(doc, id, property));
-                let raw = match property.kind {
-                    // Whoever knows the script types `Mood.calm`, which is `calm` in a scene.
-                    _ if inspector::is_name(property, &now) => match document::as_document(unquote(raw).trim()) {
-                        "" if &*property.key == "tag" => "untagged".to_owned(),
-                        "" if now.is_empty() => return None,
-                        "" => now,
-                        name => name.to_owned(),
-                    },
-                    Kind::Text | Kind::Reference => quoted(&unquote(raw)),
-                    // Who types `60` for `90deg` means degrees.
-                    Kind::Number | Kind::Bounded => {
-                        // A script says the unit too, where the scene has none or no number at all.
-                        let known = [Some(&*now), property.plain.as_deref()].into_iter().flatten();
-                        let unit = known.filter_map(document::measure).map(|(_, unit)| unit).find(|unit| !unit.is_empty());
-                        match (document::measure(raw), unit) {
-                            (Some((_, "")), Some(unit)) => format!("{}{unit}", raw.trim()),
-                            _ => raw.to_owned(),
-                        }
-                    }
-                    _ => raw.to_owned(),
-                };
-                let part = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
-                let color = part.and_then(|part| document::field_value(&part.fields, &doc.source, &["base_color"]));
-                if &*property.key == "base_color_map"
-                    && part.is_some_and(|part| part.kind == "GroundLayer3D")
-                    && color.is_some_and(|color| document::GROUND_COLORS.contains(&color.trim()))
-                {
-                    let fields = vec![("base_color_map".into(), raw), ("base_color".into(), "0xffffff".into())];
-                    doc.write_fields(id, property.component, fields)
-                } else {
-                    doc.write_field(id, property.component, &property.key, raw)
-                }
-            }
-        };
-        let fault = result.as_ref().err().cloned();
-        self.result(result);
-        fault
+        if property.component.is_none() && &*property.key == "name" {
+            let result = self.document.as_mut()?.rename(id, &unquote(raw));
+            let fault = result.as_ref().err().cloned();
+            self.result(result);
+            return fault;
+        }
+        self.write_typed(id, property, raw, part)
     }
 
     fn add_component(&mut self, kind: &str) {
         let Some(id) = self.selected() else { return };
+        let also = self.also();
         // A model doesn't turn white by it: its own material is what one goes on from.
         let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
         match &mut self.document {
@@ -2262,6 +2231,7 @@ impl EngineWorkspaceView {
                 let result = document.add_ground(id, lies);
                 self.result(result);
             }
+            _ if !also.is_empty() => self.add_everywhere(kind),
             _ => self.write_component(id, kind, own),
         }
         // It comes after all the others, which is often below what there is room for.
@@ -2269,7 +2239,7 @@ impl EngineWorkspaceView {
             && let Some(node) = doc.entities.get(id)
             && let Some(added) = node.components.iter().rposition(|component| component.kind == kind)
         {
-            self.inspector.show_component(doc, id, added, self.project.as_deref());
+            self.inspector.show_component(doc, id, &also, added, self.project.as_deref());
         }
     }
 
@@ -2442,7 +2412,7 @@ impl EngineWorkspaceView {
                 self.popup = None;
                 self.edit = None;
             }
-            Hit::Entity(id) if self.is_3d() && (self.shift || self.primary) => {
+            Hit::Entity(id) if self.shift || self.primary => {
                 if self.shift {
                     self.choose_up_to(id);
                 } else {
@@ -2504,12 +2474,7 @@ impl EngineWorkspaceView {
                     self.inspector.collapsed.insert(i);
                 }
             }
-            Hit::RemoveComponent(i) => {
-                if let (Some(id), Some(doc)) = (self.selected, self.document.as_mut()) {
-                    let result = doc.remove_component(id, i);
-                    self.result(result);
-                }
-            }
+            Hit::RemoveComponent(i) => self.remove_everywhere(i),
             Hit::Property(property) => self.edit_property(property, point, bounds, double),
             Hit::Choice(property, value) => {
                 if let Some(id) = self.selected() {
@@ -2665,11 +2630,8 @@ impl EngineWorkspaceView {
                 words.iter().map(|word| (word.clone(), word.clone())).collect()
             }
             Kind::Toggle => {
-                self.write_property(
-                    id,
-                    &property,
-                    if value == "true" { "false" } else { "true" },
-                );
+                let on = value == "true" && self.differs(id, &property) == 0;
+                self.write_property(id, &property, if on { "false" } else { "true" });
                 return;
             }
             Kind::Choice if let Some(words) = self.words_of(id, &property) => words
@@ -2739,10 +2701,11 @@ impl EngineWorkspaceView {
                 let axis = self.axis_at(&property, point, bounds).unwrap_or(0);
                 self.drag = Some(Drag::Scrub {
                     id,
-                    property,
                     axis,
                     point,
                     raw: value,
+                    others: self.others_have(id, &property),
+                    property,
                     before: doc.source.clone(),
                 });
                 self.play.arc_before = arc;
@@ -2839,6 +2802,10 @@ impl EngineWorkspaceView {
 
     fn prefab_command(&mut self, action: &str) {
         let Some(id) = self.selected() else { return };
+        if action == "revert" && !self.also().is_empty() {
+            let result = self.revert_chosen();
+            return self.result(result);
+        }
         let result = (|| -> Result<(), String> {
             let doc = self.document.as_ref().ok_or("No scene")?;
             let base = doc.entities[id].base.as_ref().ok_or("No prefab instance")?;
@@ -2854,7 +2821,10 @@ impl EngineWorkspaceView {
                 }
                 match action {
                     "apply" => doc.apply_to_prefab(id, prefab),
-                    "revert" => doc.revert_from_prefab(id, prefab),
+                    "revert" => {
+                        let writes = doc.reverted(id, prefab).into_iter().map(|write| (id, write)).collect();
+                        doc.write_all(writes, true)
+                    }
                     "unpack" => doc.unpack_from(id, prefab),
                     _ => Ok(()),
                 }
@@ -2892,7 +2862,10 @@ impl EngineWorkspaceView {
             if let Some(index) = self.selected()
                 && matches!(id, "property-revert" | "property-apply")
             {
-                let result = self.copy_prefab_property(index, &property, id == "property-apply");
+                let result = match id {
+                    "property-apply" => self.apply_property(index, &property),
+                    _ => self.revert_property(index, &property),
+                };
                 self.result(result);
                 return true;
             }
@@ -2923,21 +2896,8 @@ impl EngineWorkspaceView {
             "ungroup" => self.arrange(viewport3d::Arrange::Ungroup),
             "to-view" => self.arrange(viewport3d::Arrange::ToView),
             "from-view" => self.arrange(viewport3d::Arrange::FromView),
-            "duplicate" if self.is_3d() => self.duplicate_chosen(),
-            "delete" if self.is_3d() => self.delete_chosen(),
-            "duplicate" | "delete" => {
-                if let (Some(index), Some(doc)) = (self.selected, self.document.as_mut()) {
-                    let result = if id == "duplicate" {
-                        doc.duplicate(index)
-                    } else {
-                        doc.delete(index)
-                    };
-                    if id == "delete" && result.is_ok() {
-                        self.select(None);
-                    }
-                    self.result(result);
-                }
-            }
+            "duplicate" => self.duplicate_chosen(),
+            "delete" => self.delete_chosen(),
             kind if self.component_kinds().iter().any(|known| known == kind) => {
                 self.create_beside(Some(kind));
             }
@@ -2946,12 +2906,8 @@ impl EngineWorkspaceView {
         true
     }
 
-    fn copy_prefab_property(
-        &mut self,
-        index: usize,
-        property: &Property,
-        apply: bool,
-    ) -> Result<(), String> {
+    /// Gives the prefab of a copy the value the copy has in a field.
+    fn apply_property(&mut self, index: usize, property: &Property) -> Result<(), String> {
         let doc = self.document.as_ref().ok_or("No scene")?;
         let base = doc.entities[index]
             .base
@@ -2970,15 +2926,8 @@ impl EngineWorkspaceView {
             if property.component.is_some() && component.is_none() {
                 return Err("The prefab lacks this component".into());
             }
-            if apply {
-                let value = inspector::value(doc, index, property);
-                prefab.write_field(0, component, &property.key, value)
-            } else {
-                let mut target = property.clone();
-                target.component = component;
-                let value = inspector::value(prefab, 0, &target);
-                doc.write_field(index, property.component, &property.key, value)
-            }
+            let value = inspector::value(doc, index, property);
+            prefab.write_field(0, component, &property.key, value)
         })
     }
 
@@ -3078,6 +3027,7 @@ impl EngineWorkspaceView {
                 handle,
                 point,
                 initial,
+                along,
                 ..
             } => {
                 let Some(doc) = self.document.as_mut() else {
@@ -3100,9 +3050,11 @@ impl EngineWorkspaceView {
                     steps: modifiers.shift,
                 };
                 let t = pull.pose(|wanted| {
-                    self.viewport.adjusted(doc, *id, wanted, modifiers.primary(), self.viewport.zoom)
+                    self.viewport.adjusted(doc, *id, along.ids(), wanted, modifiers.primary(), self.viewport.zoom)
                 });
-                let _ = doc.transform(*id, t, false);
+                let own = std::iter::once((*id, Write::Transform(t)));
+                let others = along.places(*handle, parent * t.affine(), &t);
+                let _ = doc.write_all(own.chain(others).collect(), false);
             }
             Drag::Scrub {
                 id,
@@ -3110,81 +3062,23 @@ impl EngineWorkspaceView {
                 axis,
                 point,
                 raw,
+                others,
                 ..
             } => {
                 let delta = at.x - point.x;
                 if delta.abs() < 1.0 {
                     return;
                 }
-                let Some(doc) = self.document.as_mut() else {
-                    return;
+                let solid = self.is_3d();
+                let Some(by) = together::pull(property, raw, delta, modifiers.shift, solid) else { return };
+                // The same difference for each, so that they keep their steps.
+                let own = (*id, property, raw);
+                let all = std::iter::once(own).chain(others.iter().map(|(id, property, raw)| (*id, property, raw)));
+                let next = |(id, property, raw): (usize, &Property, &String)| {
+                    Some((id, property.clone(), together::raised(property, raw, *axis, by, solid)?))
                 };
-                // Metres are far larger than the pixels of a 2D scene, and degrees lie between.
-                let solid = doc.is_3d();
-                let unit = match &*property.key {
-                    _ if !solid => 1.0,
-                    "rotation" => 0.5,
-                    _ => 0.01,
-                };
-                if property.kind.axes().is_some() {
-                    let mut values: Vec<f32> = raw
-                        .trim_matches(['(', ')', '[', ']'])
-                        .split(',')
-                        .filter_map(document::number)
-                        .collect();
-                    let Some(value) = values.get_mut(*axis) else {
-                        return;
-                    };
-                    *value += delta * unit * if modifiers.shift { 0.1 } else { 1.0 };
-                    if solid {
-                        *value = (*value * 1000.0).round() / 1000.0;
-                    }
-                    let value = format!(
-                        "({})",
-                        values
-                            .iter()
-                            .map(f32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                    if property.component.is_none()
-                        && matches!(
-                            &*property.key,
-                            "at" | "rotation" | "scale" | "size"
-                        )
-                    {
-                        let _ = write_transform(doc, *id, &property.key, &value, false);
-                    } else {
-                        let _ = doc.preview_field(*id, property.component, &property.key, value);
-                    }
-                } else if let Some((value, unit)) = document::measure(raw) {
-                    let next = if let Some((minimum, maximum)) = property.range {
-                        let next = value + delta * (maximum - minimum) * 0.01;
-                        let steps = if inspector::whole(&property.key) {
-                            1.0
-                        } else {
-                            1000.0
-                        };
-                        ((next * steps).round() / steps).clamp(minimum, maximum)
-                    } else if solid {
-                        // A lamp has thousands and a roughness has less than one.
-                        let step = (value.abs() * 0.01).max(0.01);
-                        let next = value + delta * step * if modifiers.shift { 0.1 } else { 1.0 };
-                        (next * 1000.0).round() / 1000.0
-                    } else {
-                        value + delta * if modifiers.shift { 0.025 } else { 0.25 }
-                    };
-                    if !solid && property.component.is_none() && &*property.key == "rotation" {
-                        let _ = write_transform(doc, *id, "rotation", &next.to_string(), false);
-                    } else {
-                        let _ = doc.preview_field(
-                            *id,
-                            property.component,
-                            &property.key,
-                            format!("{next}{unit}"),
-                        );
-                    }
-                }
+                let all = all.filter_map(next).collect();
+                let _ = self.write_each(all, false);
             }
             _ => {}
         }
@@ -3222,6 +3116,15 @@ impl EngineWorkspaceView {
                         doc.finish_edit(before);
                     }
                 }
+            }
+            Some(Drag::Frame(from)) if !cancel && from.distance(at) > 4.0 => {
+                let view = self.layout(bounds).view;
+                let found = self.document.as_ref().map(|doc| self.viewport.within(view, doc, selection::frame(from, at)));
+                let found = found.unwrap_or_default();
+                let mut chosen = self.chosen();
+                chosen.retain(|id| !found.contains(id));
+                chosen.extend(found);
+                self.choose(chosen);
             }
             Some(Drag::Tree { id, start }) if !cancel && start.distance(at) > 6.0 => {
                 let target = self
@@ -3365,10 +3268,18 @@ impl Widget for EngineWorkspaceView {
                 self.project.as_deref(),
                 self.unread.as_ref(),
                 selected,
+                &self.also(),
                 self.eject,
                 &overlay,
                 &mut hits,
             );
+            if let (Some(Drag::Frame(from)), Some(to)) = (&self.drag, self.hover) {
+                let frame = selection::frame(*from, to);
+                ctx.canvas.clipped(layout.view, |canvas| {
+                    canvas.fill_rect(frame, ctx.theme.accent.with_alpha(0.12));
+                    canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
+                });
+            }
             self.paint_view_tools(ctx, layout.view, &mut hits);
             self.paint_timeline(ctx, layout.view, &mut hits);
         }
@@ -3379,6 +3290,7 @@ impl Widget for EngineWorkspaceView {
             layout.inspect,
             doc,
             selected,
+            &self.also(),
             self.project.as_deref(),
             &self.thumbs,
             &mut hits,
@@ -3818,7 +3730,9 @@ impl Widget for EngineWorkspaceView {
                             {
                                 initial.size = size;
                             }
+                            let along = AlongFlat::new(doc, id, &self.also(), initial);
                             self.drag = Some(Drag::Gizmo {
+                                along,
                                 id,
                                 handle,
                                 point: p.position,
@@ -3831,8 +3745,18 @@ impl Widget for EngineWorkspaceView {
                             return;
                         }
                     }
-                    let selected = self.viewport.pick(layout.view, doc, p.position);
-                    self.select(selected);
+                    match self.viewport.pick(layout.view, doc, p.position) {
+                        Some(found) if self.shift || self.primary => self.choose_also(found),
+                        Some(found) => self.select(Some(found)),
+                        // Over bare ground a frame is drawn, and with a key what is chosen stays chosen.
+                        None => {
+                            if !(self.shift || self.primary) {
+                                self.select(None);
+                            }
+                            self.drag = Some(Drag::Frame(p.position));
+                            ctx.capture();
+                        }
+                    }
                     ctx.redraw();
                     ctx.consume();
                 }
@@ -3924,7 +3848,7 @@ impl Widget for EngineWorkspaceView {
                         }
                     }
                     Key::F9 if self.edit_curve() => {}
-                    Key::A if primary && self.is_3d() => self.choose_all(),
+                    Key::A if primary => self.choose_all(),
                     Key::S if primary => ctx.emit(Action::Custom("engine:shortcut-save".into())),
                     Key::Z if primary => ctx.emit(Action::Custom(
                         if event.modifiers.shift {
@@ -4053,16 +3977,16 @@ mod script_saved_tests {
     }
 
     /// The view in a window that nobody sees.
-    struct Shown {
-        ui: Ui,
-        id: WidgetId,
+    pub(super) struct Shown {
+        pub(super) ui: Ui,
+        pub(super) id: WidgetId,
         input: InputState,
     }
 
     impl Shown {
-        const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
+        pub(super) const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
 
-        fn new(source: &str) -> Self {
+        pub(super) fn new(source: &str) -> Self {
             let mut view = EngineWorkspaceView::new();
             view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
             view.select(Some(0));
@@ -4074,40 +3998,40 @@ mod script_saved_tests {
             shown
         }
 
-        fn frame(&mut self) {
+        pub(super) fn frame(&mut self) {
             self.ui.update(&self.input, Self::BOUNDS, 0.6);
             self.input.end_frame();
             self.ui.draw(&mut Canvas::new(), 1.0);
         }
 
-        fn send(&mut self, event: InputEvent) {
+        pub(super) fn send(&mut self, event: InputEvent) {
             self.input.push(event);
             self.frame();
         }
 
-        fn click(&mut self, at: Vec2) {
+        pub(super) fn click(&mut self, at: Vec2) {
             for down in [true, false] {
                 self.send(InputEvent::mouse(MouseButton::Left, down, at));
             }
         }
 
-        fn type_in(&mut self, text: &str) {
+        pub(super) fn type_in(&mut self, text: &str) {
             self.send(InputEvent::Text(text.into()));
         }
 
-        fn view(&self) -> &EngineWorkspaceView {
+        pub(super) fn view(&self) -> &EngineWorkspaceView {
             self.ui.get(self.id).unwrap()
         }
 
-        fn area(&self, wanted: impl Fn(&Hit) -> bool) -> Rect {
+        pub(super) fn area(&self, wanted: impl Fn(&Hit) -> bool) -> Rect {
             self.view().hits.borrow().iter().rfind(|region| wanted(&region.hit)).expect("it is on show").area
         }
 
-        fn field(&self, key: &str) -> Rect {
+        pub(super) fn field(&self, key: &str) -> Rect {
             self.area(|hit| matches!(hit, Hit::Property(property) if &*property.key == key))
         }
 
-        fn source(&self) -> String {
+        pub(super) fn source(&self) -> String {
             self.view().document.as_ref().unwrap().source.clone()
         }
     }
@@ -4316,6 +4240,55 @@ mod script_saved_tests {
         assert_eq!(offered, ["small", "large"]);
         assert_eq!(view.write_property(0, &field, "small"), None);
         assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
+    }
+
+    #[test]
+    fn parameters_stand_in_their_groups_and_hide_behind_their_conditions() {
+        let script = "enum Kind { melee, ranged }\n\
+                      behaviour Slime(way: f32 = 60, kind: Kind = Kind.melee, @group(\"Jump\") jumps: bool = false, \
+                      @when(jumps) jump_speed: f32 = 300, @group(\"Shot\") @when(kind == ranged) reach: f32 = 9, \
+                      @when(walks) odd: f32 = 1) {}\n";
+        // What has a value in the scene keeps its place in the script.
+        let entity = |name: &str| {
+            format!("entity {name} {{\n    at: (0, 0),\n    Slime slime {{\n        reach: 5,\n        way: 7,\n    }},\n}}\n")
+        };
+        let mut shown = Shown::new(&format!("scene 2d\n{}{}", entity("A"), entity("B")));
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.read_script(Path::new("scripts/Slime.hor"), script);
+        view.inspector.invalidate();
+        shown.frame();
+        let fields = |shown: &Shown| -> Vec<String> {
+            let hits = shown.view().hits.borrow();
+            let mut fields: Vec<_> = hits
+                .iter()
+                .filter_map(|region| match &region.hit {
+                    Hit::Property(property) if property.component.is_some() => Some((region.area.y, property.key.to_string())),
+                    _ => None,
+                })
+                .collect();
+            fields.sort_by(|a, b| a.0.total_cmp(&b.0));
+            fields.into_iter().map(|(_, key)| key).collect()
+        };
+        // Nobody knows `walks`, so `odd` stays.
+        assert_eq!(fields(&shown), ["way", "kind", "jumps", "odd"]);
+        let write = |shown: &mut Shown, id: usize, key: &str, value: &str| {
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            view.document.as_mut().unwrap().write_field(id, Some(0), key, value.into()).unwrap();
+            shown.frame();
+        };
+        write(&mut shown, 0, "jumps", "true");
+        assert_eq!(fields(&shown), ["way", "kind", "jumps", "jump_speed", "odd"]);
+        write(&mut shown, 0, "kind", "ranged");
+        assert_eq!(fields(&shown), ["way", "kind", "jumps", "jump_speed", "reach", "odd"]);
+        write(&mut shown, 0, "kind", "melee");
+        assert!(shown.source().contains("reach: 5,"), "what is hidden stays in the file");
+
+        // With two that differ in what a condition asks about it is shown.
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().choose(vec![0, 1]);
+        shown.frame();
+        assert_eq!(fields(&shown), ["way", "kind", "jumps", "jump_speed", "odd"]);
+        write(&mut shown, 0, "jumps", "false");
+        assert_eq!(fields(&shown), ["way", "kind", "jumps", "odd"]);
     }
 
     #[test]

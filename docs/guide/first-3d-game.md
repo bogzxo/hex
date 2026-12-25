@@ -63,6 +63,8 @@ To give something a surface, drag a picture from the assets onto it. The picture
 
 Every number can also be typed into the Inspector on the right. Ctrl+Z takes back whatever you did.
 
+With several things chosen the Inspector shows the fields that all of them have. What you type goes into every one. A number you pull changes by the same amount in each, so lamps at different heights keep their steps. A dash means that their values differ, and it stays that way until you type one.
+
 ## Build a room
 
 1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It appears where the view looks.
@@ -190,6 +192,9 @@ A parameter without a default has to get a value. The Inspector marks it with **
 - `me` is the entity, `this` is the behaviour itself.
 - `fixed_tick` runs 60 times a second, `dt` is the time since the last one.
 - `@range` gives a field its limits in the Inspector.
+- A `///` line above a parameter explains it. The Inspector shows it when the pointer rests on the field.
+- `@group("Jump")` gives the parameters from there on a heading, until the next `@group`.
+- `@when(jumps)` shows a parameter only while `jumps` is true. `@when(kind == ranged && !jumps)` works too. What is hidden keeps its value, and the game uses it.
 
 `scripts/Coin.hor` and `scripts/Gate.hor` show two more things: how to notice that something is touched, and how to count what is left.
 

@@ -360,6 +360,7 @@ impl Widget for SidePreview {
             self.project.as_deref(),
             None,
             self.selected,
+            &[],
             true,
             &Overlay::default(),
             &mut hits,
