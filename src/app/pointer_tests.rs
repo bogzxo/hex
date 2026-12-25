@@ -1,5 +1,7 @@
 //! What the mouse and the trackpad do in the code and in the scenes, sent through the window like the real thing.
 
+use std::time::{Duration, Instant};
+
 use horizon_core::Vec2;
 use horizon_input::{InputEvent, Modifiers, MouseButton, Phase, Pointer, Scroll};
 use horizon_text::TextPosition;
@@ -68,6 +70,22 @@ fn scrolled(window: &mut Window) -> f32 {
     app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
 }
 
+/// Goes on until a line has stood still for a tenth of a second. How many frames that takes depends on the computer,
+/// since the text glides to its place by the clock, and something can still open above it.
+fn at_rest(window: &mut Window, line: usize) {
+    let end = Instant::now() + Duration::from_secs(20);
+    let (mut since, mut at) = (Instant::now(), place(window, line, 0));
+    while since.elapsed() < Duration::from_millis(100) {
+        assert!(Instant::now() < end, "the text never comes to rest");
+        std::thread::sleep(Duration::from_millis(4));
+        window.frame();
+        let now = place(window, line, 0);
+        if now != at {
+            (since, at) = (Instant::now(), now);
+        }
+    }
+}
+
 /// Brings a line to the middle and presses beside or on it, then moves by so many rows with the button held.
 fn drag(window: &mut Window, line: usize, x: f32, rows: f32, steps: usize, each: usize) -> f32 {
     let hex = app(window);
@@ -76,6 +94,7 @@ fn drag(window: &mut Window, line: usize, x: f32, rows: f32, steps: usize, each:
     for _ in 0..60 {
         window.frame();
     }
+    at_rest(window, line);
     let row = place(window, line + 1, 0).y - place(window, line, 0).y;
     let from = place(window, line, 0) + Vec2::new(x, 0.0);
     let to = from + Vec2::new(-10.0, rows * row);
