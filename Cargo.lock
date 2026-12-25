@@ -1503,6 +1503,7 @@ dependencies = [
  "png",
  "pollster",
  "rayon",
+ "scoped-tls",
  "serde",
  "serde_json",
  "sha2",
@@ -1774,6 +1775,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.3",
+ "half",
  "horizon-core",
  "horizon-graphics",
  "horizon-nanite",
@@ -1805,7 +1807,6 @@ dependencies = [
  "glam 0.34.3",
  "horizon-core",
  "horizon-hidl",
- "horizon-syntax",
  "horizon-tooling",
  "portable-pty",
 ]
