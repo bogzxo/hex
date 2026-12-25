@@ -905,7 +905,7 @@ const SEVERAL: [&str; 3] = ["Material3D", "GroundLayer3D", "PlantKind3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
-fn instance_name(kind: &str, taken: &[Component]) -> String {
+pub(super) fn instance_name(kind: &str, taken: &[Component]) -> String {
     let last = kind.rsplit('.').next().unwrap_or(kind);
     let mut chars = last.chars();
     let base: String = chars

@@ -47,6 +47,14 @@ pub(super) struct KindOf {
     pub file: PathBuf,
 }
 
+/// A behaviour that belongs to a kind of marker: all that it expects is what such a marker has.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Rule {
+    pub name: String,
+    /// What each part of the entity has to be called, and what it is.
+    pub expects: Vec<(String, String)>,
+}
+
 /// What one file of the project names.
 #[derive(Debug, Default)]
 pub(super) struct FileNames {
@@ -63,6 +71,8 @@ pub(super) struct Index {
     /// The tags that `project.hor` declares, in its order.
     pub tags: Vec<String>,
     pub kinds: Vec<KindOf>,
+    /// The behaviours that a scene can give to any entity which has the parts that they expect.
+    pub rules: Vec<Rule>,
     pub files: BTreeMap<PathBuf, Arc<FileNames>>,
     stamps: HashMap<PathBuf, Stamp>,
     /// What the scripts declared when the scenes were read with them.
@@ -145,6 +155,7 @@ impl Index {
             }
             let kinds = markers::kinds(&ast, &declared.enums).into_iter();
             new.kinds.extend(kinds.map(|kind| KindOf { kind, file: path.clone() }));
+            new.rules.extend(rules(&ast));
         }
         new.kinds.sort_by(|a, b| a.kind.name.cmp(&b.kind.name));
         new.declared = Arc::new((declared, types));
@@ -215,6 +226,28 @@ fn tags_in_document(ast: &Ast, (declared, types): &(Declared, BTreeMap<String, g
     let around = Surroundings { declared, types, entity: &|_| None, missing: &|_| None };
     let named = world::names_in_document(ast, &around).into_iter().filter(|named| named.of == "tag");
     named.map(|named| (named.span.start..named.span.end, named.name)).collect()
+}
+
+/// The behaviours of a script that expect something, and need nothing else said when they are given to an entity.
+fn rules(ast: &Ast) -> Vec<Rule> {
+    let text = |span: Option<hidl_syntax::Span>| span?.text(ast.source());
+    let below = |id: usize, kind: NodeKind| ast.nodes[id].children.iter().copied().filter(move |&id| ast.nodes[id].kind == kind);
+    let is_behaviour = |&id: &usize| ast.nodes[id].kind == NodeKind::Class && text(ast.nodes[id].operator) == Some("behaviour");
+    let rule = |id: usize| {
+        let has_default = |id: usize| ast.nodes[id].children.iter().any(|&id| !matches!(ast.nodes[id].kind, NodeKind::Annotation | NodeKind::Type));
+        // One for a prefab is that prefab's own.
+        if below(id, NodeKind::Reference).next().is_some() || !below(id, NodeKind::Parameter).all(has_default) {
+            return None;
+        }
+        let fields = below(id, NodeKind::Contract).flat_map(|id| below(id, NodeKind::Field));
+        let part = |id: usize| {
+            let ty = below(id, NodeKind::Type).next()?;
+            Some((text(ast.nodes[id].name)?.to_owned(), ast.nodes[ty].span.text(ast.source())?.trim().to_owned()))
+        };
+        let expects = fields.map(part).collect::<Option<Vec<_>>>()?;
+        (!expects.is_empty()).then_some(Rule { name: text(ast.nodes[id].name)?.to_owned(), expects })
+    };
+    ast.nodes[ast.root].children.iter().copied().filter(is_behaviour).filter_map(rule).collect()
 }
 
 fn of_script(ast: &Ast) -> FileNames {
@@ -870,6 +903,16 @@ mod tests {
         assert!(after(&field, "Rules.hor").is_empty());
         assert!(field.left.iter().any(|path| path.ends_with("Rules.hor")));
         assert!(after(&field, "Markers.hor").contains("component Flag {\n    team: Team"));
+    }
+
+    #[test]
+    fn a_behaviour_belongs_to_a_kind_if_it_needs_nothing_else_said() {
+        let script = "behaviour Goes(speed: f32 = 1) { expects { zone: Zone, hull: Collider3D } }\n\
+            behaviour Asks(speed: f32) { expects { zone: Zone } }\n\
+            behaviour Hers() for prefabs.hero { expects { zone: Zone } }\n\
+            behaviour Alone() { }\n";
+        let expects = [("zone", "Zone"), ("hull", "Collider3D")].map(|(name, ty)| (name.to_owned(), ty.to_owned()));
+        assert_eq!(rules(&parsed(script)), [Rule { name: "Goes".into(), expects: expects.into() }]);
     }
 
     #[test]

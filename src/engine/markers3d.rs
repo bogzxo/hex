@@ -17,8 +17,8 @@ use horizon_ui::{EventCtx, Paint};
 use hidl_compiler::markers::{PICTURES, Shape};
 
 use super::camera3d::Eye;
-use super::document::{Document, Place3};
-use super::project_names::{Index, ProjectNames};
+use super::document::{Document, Place3, instance_name};
+use super::project_names::{Index, ProjectNames, Rule};
 use super::world3d::DocumentWorld3D;
 use super::{Button, EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label};
 
@@ -609,7 +609,8 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// A new entity with a component of a kind, and with a box for a volume.
+    /// A new entity with a component of a kind, with a box for a volume, and with the behaviours that belong to such a
+    /// marker.
     pub(super) fn put_mark(&mut self, kind: &str, at: Vec3, turn: Option<Quat>) {
         let shape = self.names.index.kind(kind).map(|kind| kind.kind.marker.shape);
         let Some(document) = &mut self.document else { return };
@@ -619,6 +620,9 @@ impl EngineWorkspaceView {
             let fields = ["shape: box", "size: (4, 2, 4)", "offset: (0, 1, 0)", "sensor: true"];
             parts.push(("Collider3D", fields.map(str::to_owned).into()));
         }
+        let there: Vec<_> = parts.iter().map(|(kind, _)| (instance_name(kind, &[]), (*kind).to_owned())).collect();
+        let belongs = |rule: &&Rule| rule.expects.iter().any(|(_, ty)| ty == kind) && rule.expects.iter().all(|part| there.contains(part));
+        parts.extend(self.names.index.rules.iter().filter(belongs).map(|rule| (&*rule.name, vec![])));
         // Whole centimetres and degrees are as fine as one wants to see in the text.
         let at = (at * 100.0).round() / 100.0;
         let turn = turn.map(|turn| Place3::angles(turn).round()).filter(|turn| *turn != Vec3::ZERO);

@@ -1,0 +1,11 @@
+/// From now on whoever plays goes on here after losing. One that comes before the last doesn't count any more.
+behaviour {{Kind}}Rule() {
+    expects { {{kind}}: {{Kind}} }
+
+    func on_contact(contact) {
+        if !contact.began || !(player in contact.entity.tags) { return; }
+        let last = last_checkpoint;
+        if last != null && last.enabled && last.{{kind}}.{{order}} > me.{{kind}}.{{order}} { return; }
+        last_checkpoint = me;
+    }
+}

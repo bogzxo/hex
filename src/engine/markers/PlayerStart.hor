@@ -1,0 +1,15 @@
+/// Lets whoever starts here begin at the place, looking the way that it looks.
+behaviour {{Kind}}Rule() {
+    expects { {{kind}}: {{Kind}} }
+
+    on ready {
+        if me.{{kind}}.{{who}} == "" { return; }
+        spawn(me.{{kind}}.{{who}}, at: me.world_position);
+        await 1fr;
+        let ahead = me.transform.forward;
+        for one in world.query(player) {
+            if distance(one.world_position, me.world_position) > 0.5 { continue; }
+            one.transform.orientation = quat.look_at(vec3(0, 0, 0), vec3(ahead.x, 0, ahead.z));
+        }
+    }
+}

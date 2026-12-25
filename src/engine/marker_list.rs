@@ -1098,6 +1098,40 @@ mod tests {
     }
 
     #[test]
+    fn a_ready_kind_comes_with_what_it_does() {
+        use glam::Vec3;
+
+        use super::super::marker_kinds::Press as Kinds;
+        let mut project = Project::new("ready");
+        let script = project.root.join("scripts/Markers.hor");
+        // The project has no tag for who plays yet, and the behaviour asks for it.
+        std::fs::write(project.root.join("project.hor"), MANIFEST.replace("player, ", "")).unwrap();
+        let files = project.on_disk();
+        project.view().new_kind();
+        project.view().press_kind(Kinds::Ready(1));
+        project.view().press_kind(Kinds::Write);
+        assert!(project.view().kind_dialog.is_none(), "it is written");
+        project.settle();
+        assert!(std::fs::read_to_string(&script).unwrap().contains("behaviour KillZoneRule()"));
+        assert!(project.on_disk()[0].contains("night, player]"));
+        // It goes along with one that is placed, and with no other kind.
+        let end = |project: &Project| project.shown.source().split("entity ").last().unwrap().to_owned();
+        project.view().put_mark("KillZone", Vec3::new(4.0, 0.0, 9.0), None);
+        let placed = end(&project);
+        for part in ["KillZone killZone", "Collider3D collider3D", "KillZoneRule killZoneRule"] {
+            assert!(placed.contains(part), "{placed}");
+        }
+        project.view().put_mark("SpawnPoint", Vec3::new(-4.0, 0.0, 9.0), None);
+        assert!(!end(&project).contains("Rule"), "{}", end(&project));
+        for _ in 0..3 {
+            project.view().history(false);
+        }
+        project.settle();
+        assert_eq!(project.on_disk(), files, "each step goes back");
+        assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
     fn tags_come_and_go_with_one_undo_each() {
         let mut project = Project::new("declared");
         project.press(Press::DeclareTag);

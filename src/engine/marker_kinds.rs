@@ -1,6 +1,6 @@
 //! The dialog that makes a kind of marker or changes one: its name, its picture and colour, and the values that each place
 //! has. It writes a `component` with a `@marker` into a script, and shows what it writes. In a script that somebody wrote
-//! by hand it touches only what was changed.
+//! by hand it touches only what was changed. The kinds that most games need come with a behaviour that makes them work.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -14,15 +14,29 @@ use horizon_core::Rect;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{EventCtx, Paint};
 
-use super::document::{FileChange, script_enums};
+use super::document::{FileChange, instance_name, script_enums};
 use super::markers3d::{COLORS, color_of, paint_disc};
-use super::project_names::{What, why_no_name};
+use super::project_names::{What, why_no_name, with_tag};
 use super::{Button, EngineWorkspaceView, Hit, Region, icon, icon_button, label, pill};
 
 /// The script that new kinds go into.
 const FILE: &str = "scripts/Markers.hor";
 const PANEL: Vec2 = Vec2::new(880.0, 640.0);
 const LINE: f32 = 27.0;
+/// How high a line of the script is in the dialog.
+const CODE: f32 = 17.0;
+
+/// What makes the ready kinds work. A name in double braces is what the dialog calls the kind or one of its values.
+const RULES: [&str; 4] = [
+    include_str!("markers/PlayerStart.hor"),
+    include_str!("markers/KillZone.hor"),
+    include_str!("markers/SoundPlace.hor"),
+    include_str!("markers/Checkpoint.hor"),
+];
+/// What two of them have in common. It stands in the script once.
+const SHARED: &str = "/// The checkpoint that whoever plays has passed last.\nvar last_checkpoint: Entity? = null;\n\n";
+/// The tag of whoever plays, which these scripts ask for.
+const PLAYER: &str = "player";
 
 /// What a value is, as the dialog says it.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +107,8 @@ struct Value {
     hint: String,
     /// The annotations that the dialog has no place for.
     notes: Vec<String>,
+    /// What the script of a ready kind asks for with it. Nothing for any other.
+    role: &'static str,
 }
 
 impl Value {
@@ -108,6 +124,7 @@ impl Value {
             of: String::new(),
             hint: hint.into(),
             notes: vec![],
+            role: "",
         }
     }
 
@@ -192,22 +209,20 @@ impl Kind {
         };
         match which {
             0 => {
-                let values = vec![one_of("team", "red, blue", "Who starts here.")];
+                let who = Value::new("who", Type::File("prefab"), "", "What begins here with the scene. Empty if a script decides.");
+                let values = vec![one_of("team", "red, blue", "Whose place it is."), Value { role: "who", ..who }];
                 Self { each: Some(0), ..kind("PlayerStart", "Where somebody starts, and which way they look.", "person", 0, Shape::Figure, values) }
             }
-            1 => {
-                let values = vec![Value::new("reason", Type::Text, "", "What the player is told.")];
-                kind("KillZone", "Whoever comes in here is out.", "danger", 2, Shape::Volume, values)
-            }
+            1 => kind("KillZone", "Whoever comes in here is out.", "danger", 2, Shape::Volume, vec![]),
             2 => {
-                let values = vec![
-                    Value::new("file", Type::File("sound"), "", "What is heard here."),
-                    ranged("reach", Type::Number, "12", ("1", "200"), "How many metres away it can still be heard."),
-                ];
-                kind("SoundPlace", "Where a sound comes from.", "sound", 6, Shape::Point, values)
+                let every = ranged("every", Type::Number, "8", ("1", "600"), "About how many seconds until it is heard again.");
+                let file = Value::new("file", Type::File("sound"), "", "What is heard here.");
+                let values = vec![Value { role: "file", ..file }, Value { role: "every", ..every }];
+                kind("SoundPlace", "Where a sound is heard now and then.", "sound", 6, Shape::Point, values)
             }
             _ => {
-                let values = vec![ranged("order", Type::Whole, "1", ("1", "99"), "They are passed in this order.")];
+                let order = ranged("order", Type::Whole, "1", ("1", "99"), "They are passed in this order.");
+                let values = vec![Value { role: "order", ..order }];
                 kind("Checkpoint", "Where one goes on after losing.", "signpost", 3, Shape::Volume, values)
             }
         }
@@ -513,6 +528,8 @@ pub(super) enum Press {
     Nothing,
     Close,
     Ready(usize),
+    /// Whether the behaviour of a ready kind goes along.
+    Rule,
     Type(Spot),
     Picture(usize),
     Color(usize),
@@ -533,6 +550,8 @@ pub(super) struct KindDialog {
     kind: Kind,
     /// The enums of the project, and those that a file other than the kind's own declares.
     enums: BTreeMap<String, Vec<String>>,
+    /// The ready kind it began with, and whether the script of that one goes along.
+    ready: Option<(usize, bool)>,
     typing: Option<Spot>,
     /// The first letter takes the place of all that is there.
     all: bool,
@@ -541,6 +560,10 @@ pub(super) struct KindDialog {
     scroll: f32,
     over: Cell<f32>,
     list: Cell<Rect>,
+    /// The same three for the script that is shown.
+    code_scroll: f32,
+    code_over: Cell<f32>,
+    code: Cell<Rect>,
 }
 
 impl KindDialog {
@@ -549,6 +572,7 @@ impl KindDialog {
             old,
             kind,
             enums,
+            ready: None,
             typing: Some(Spot::Name),
             all: true,
             types: None,
@@ -556,7 +580,38 @@ impl KindDialog {
             scroll: 0.0,
             over: Cell::new(0.0),
             list: Cell::new(Rect::ZERO),
+            code_scroll: 0.0,
+            code_over: Cell::new(0.0),
+            code: Cell::new(Rect::ZERO),
         }
+    }
+
+    /// Takes one of the ready kinds in the place of what is there.
+    fn begin_with(&mut self, which: usize) {
+        self.kind = Kind::ready(which);
+        self.ready = Some((which, true));
+        (self.typing, self.all, self.fault) = (Some(Spot::Name), true, None);
+        self.name_enums();
+    }
+
+    /// The behaviour that goes along, with the names that the kind and its values have by now. There is none if a value
+    /// that it asks for is gone.
+    fn rule(&self) -> Option<String> {
+        let (which, _) = self.ready.filter(|(_, goes_along)| *goes_along)?;
+        let name = &self.kind.name;
+        let mut text = RULES[which].replace("{{Kind}}", name).replace("{{kind}}", &instance_name(name, &[]));
+        for value in self.kind.values.iter().filter(|value| !value.role.is_empty()) {
+            text = text.replace(&format!("{{{{{}}}}}", value.role), &value.name);
+        }
+        (!text.contains("{{")).then_some(text)
+    }
+
+    /// The declaration of a new kind with the behaviour that goes along, for a script that has `before` already.
+    fn declared(&self, before: &str, enums: &BTreeMap<String, Vec<String>>) -> String {
+        let kind = self.kind.declared(enums);
+        let Some(rule) = self.rule() else { return kind };
+        let shared = if rule.contains("last_checkpoint") && !before.contains("var last_checkpoint") { SHARED } else { "" };
+        format!("{shared}{kind}\n{rule}")
     }
 
     fn text(&mut self, spot: Spot) -> Option<&mut String> {
@@ -694,18 +749,21 @@ impl KindDialog {
             None => {
                 let gap = if before.trim().is_empty() { "" } else if before.ends_with('\n') { "\n" } else { "\n\n" };
                 let kept = if gap.is_empty() { "" } else { before };
-                Ok(as_formatted(kept, format!("{kept}{gap}{}", self.kind.declared(&self.enums))))
+                Ok(as_formatted(kept, format!("{kept}{gap}{}", self.declared(before, &self.enums))))
             }
         }
     }
 
     /// What is shown of it while somebody still types.
     fn shown(&self) -> String {
+        // The words that are there already are shown as well.
+        if self.old.is_none() {
+            return self.declared("", &BTreeMap::new());
+        }
         let mut new = self.kind.clone();
         for value in &mut new.values {
             value.was = None;
         }
-        // The words that are there already are shown as well.
         new.declared(&BTreeMap::new())
     }
 
@@ -797,7 +855,11 @@ impl EngineWorkspaceView {
             InputEvent::Scroll(scroll) => {
                 if let Some(dialog) = &mut self.kind_dialog {
                     let by = if scroll.unit == horizon_input::ScrollUnit::Lines { scroll.delta.y * LINE } else { scroll.delta.y };
-                    dialog.scroll = (dialog.scroll - by).clamp(0.0, dialog.over.get());
+                    if self.hover.is_some_and(|at| dialog.code.get().contains(at)) {
+                        dialog.code_scroll = (dialog.code_scroll - by).clamp(0.0, dialog.code_over.get());
+                    } else {
+                        dialog.scroll = (dialog.scroll - by).clamp(0.0, dialog.over.get());
+                    }
                 }
             }
             InputEvent::Key { key: Key::Escape, down: true, .. } => {
@@ -834,11 +896,8 @@ impl EngineWorkspaceView {
         match press {
             Press::Nothing => dialog.typing = None,
             Press::Close => self.kind_dialog = None,
-            Press::Ready(which) => {
-                dialog.kind = Kind::ready(which);
-                (dialog.typing, dialog.all, dialog.fault) = (Some(Spot::Name), true, None);
-                dialog.name_enums();
-            }
+            Press::Ready(which) => dialog.begin_with(which),
+            Press::Rule => dialog.ready = dialog.ready.map(|(which, goes_along)| (which, !goes_along)),
             Press::Type(spot) => (dialog.typing, dialog.all) = (Some(spot), dialog.typing != Some(spot)),
             Press::Picture(at) => dialog.kind.picture = at,
             Press::Color(at) => dialog.kind.color = COLORS[at].1,
@@ -850,6 +909,9 @@ impl EngineWorkspaceView {
                     if !ty.is_number() || !value.ty.is_number() {
                         value.usual = ty.begins().into();
                         (value.low, value.high) = (String::new(), String::new());
+                    }
+                    if value.ty != ty {
+                        value.role = "";
                     }
                     value.ty = ty;
                     if value.ty == Type::OneOf && value.choices.is_empty() {
@@ -922,6 +984,10 @@ impl EngineWorkspaceView {
         if is_other && is_there {
             return Err(format!("There is something called {name} already."));
         }
+        let rule = dialog.rule();
+        if rule.is_some() && self.inspector.scripts.contains_key(&format!("{name}Rule")) {
+            return Err(format!("There is something called {name}Rule already. Take another name, or leave the script out."));
+        }
         let path = dialog.old.as_ref().map_or_else(|| root.join(FILE), |(_, path, _)| path.clone());
         let before = match std::fs::read_to_string(&path) {
             Err(why) if is_new && why.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -950,7 +1016,16 @@ impl EngineWorkspaceView {
         self.is_free(&path)?;
         let script = FileChange { path, before, after };
         if names.is_empty() {
-            self.write_with_files(vec![script], |_| Ok(()))?;
+            let mut changes = vec![script];
+            // The behaviour asks for who plays, so the project has to know that tag.
+            if rule.is_some_and(|rule| rule.contains("(player")) && let Some((path, before)) = self.project_manifest() {
+                let after = with_tag(&before, PLAYER)?;
+                if after != before {
+                    self.is_free(&path)?;
+                    changes.push(FileChange { path, before, after });
+                }
+            }
+            self.write_with_files(changes, |_| Ok(()))?;
         } else {
             if self.is_preview() {
                 return Err("Keep Changes or stop the preview first.".into());
@@ -1060,7 +1135,7 @@ impl EngineWorkspaceView {
         let foot = panel.bottom() - 52.0;
         let shown = dialog.shown();
         let wide = right - x;
-        let code_height = (shown.lines().count() as f32 * 17.0 + 34.0).min((foot - y) * 0.45);
+        let code_height = (shown.lines().count() as f32 * CODE + 34.0).min((foot - y) * 0.45);
         let list = Rect::new(x, y + 22.0, wide, (foot - code_height - y - 30.0).max(LINE));
         let columns = [0.0, 0.17, 0.315, 0.45, 0.65].map(|share| x + share * wide);
         for (title, at) in ["Value", "What it is", "Usually", "From, to or words", "Says"].into_iter().zip(columns) {
@@ -1133,11 +1208,25 @@ impl EngineWorkspaceView {
         ctx.canvas.rounded_rect(code, 6.0, t.sunken());
         let file = dialog.old.as_ref().map_or(FILE.to_owned(), |(_, path, _)| self.short_path(path));
         label(ctx.canvas, font, &format!("What Hex writes into {file}"), code.x + 10.0, code.y + 5.0, muted);
-        let lines = Rect::new(code.x, code.y + 24.0, code.width, code.height - 27.0);
+        if let Some((_, goes_along)) = dialog.ready {
+            let says = "With what it does";
+            let wide = font.measure(says, 13.0).x + 16.0;
+            let rect = Rect::new(code.right() - wide - 5.0, code.y + 3.0, wide, 21.0);
+            pill(ctx, rect, says, goes_along);
+            press(hits, rect, Press::Rule, "A behaviour that makes it work goes along with every one that is placed".into());
+        }
+        let lines = Rect::new(code.x, code.y + 26.0, code.width, code.height - 29.0);
+        dialog.code.set(code);
+        dialog.code_over.set((shown.lines().count() as f32 * CODE - lines.height).max(0.0));
+        let from = dialog.code_scroll.min(dialog.code_over.get());
         ctx.canvas.clipped(lines, |canvas| {
             for (at, line) in shown.lines().enumerate() {
+                let y = lines.y + at as f32 * CODE - from;
+                if y + CODE < lines.y || y > lines.bottom() {
+                    continue;
+                }
                 let line = line.replace("    ", "      ");
-                label(canvas, font, &line, lines.x + 10.0, lines.y + at as f32 * 17.0, t.text.with_alpha(0.85));
+                label(canvas, font, &line, lines.x + 10.0, y, t.text.with_alpha(0.85));
             }
         });
         // The foot: what is wrong, and the two buttons.
@@ -1207,10 +1296,12 @@ mod tests {
     #[test]
     fn every_ready_kind_is_a_script_that_the_compiler_takes() {
         for which in 0..4 {
-            let mut dialog = KindDialog::new(Kind::ready(which), None, BTreeMap::new());
-            dialog.name_enums();
+            let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
+            dialog.begin_with(which);
             assert_eq!(dialog.wrong(), None);
             let text = dialog.script("").unwrap();
+            assert_eq!(text, dialog.shown(), "what is shown is what is written");
+            assert!(text.contains(&format!("behaviour {}Rule() {{", dialog.kind.name)), "{text}");
             let parsed = hidl_syntax::parse(&text, Default::default());
             assert!(parsed.errors.is_empty(), "{text}\n{:?}", parsed.errors);
             assert_eq!(as_formatted("", text.clone()), text);
@@ -1219,7 +1310,9 @@ mod tests {
             assert_eq!(kinds[0].needs.is_some(), which == 0);
             // What was written is what the dialog shows when it is opened again.
             let mut again = read(&text, &dialog.kind.name, &enums(&text)).unwrap();
-            again.values.iter_mut().for_each(|value| value.was = None);
+            for (value, written) in again.values.iter_mut().zip(&dialog.kind.values) {
+                (value.was, value.role) = (None, written.role);
+            }
             if which == 0 {
                 again.values[0].usual.clear();
             }
@@ -1227,6 +1320,41 @@ mod tests {
             // A second one goes below it.
             let both = KindDialog::new(Kind { name: "Other".into(), ..Kind::empty() }, None, enums(&text)).script(&text).unwrap();
             assert!(both.starts_with(&text) && both.contains("component Other"), "{both}");
+        }
+    }
+
+    /// All four, one after the other, as a project has them that uses every one.
+    fn all_ready() -> String {
+        (0..4).fold(String::new(), |before, which| {
+            let mut dialog = KindDialog::new(Kind::empty(), None, enums(&before));
+            dialog.begin_with(which);
+            dialog.script(&before).unwrap()
+        })
+    }
+
+    /// The engine has a test of its own that plays a level with this script.
+    #[test]
+    fn the_engine_plays_what_is_written_here() {
+        let played = include_str!("../../../horizon/rust/tests/markers3d_fixture/scripts/Markers.hor");
+        assert_eq!(all_ready(), played, "copy the left side into that file");
+    }
+
+    #[test]
+    fn the_script_of_a_ready_kind_goes_by_the_names_that_were_typed() {
+        let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
+        dialog.begin_with(3);
+        (dialog.kind.name, dialog.kind.values[0].name) = ("Flag".into(), "number".into());
+        let text = dialog.script("").unwrap();
+        assert!(text.contains("behaviour FlagRule()") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
+        assert!(!text.contains("Checkpoint") && !text.contains("order"), "{text}");
+        assert_eq!(all_ready().matches("var last_checkpoint").count(), 1);
+        // Without the value that it asks for, or if nobody wants it, only the kind is written.
+        for change in [|dialog: &mut KindDialog| drop(dialog.kind.values.remove(0)), |dialog: &mut KindDialog| dialog.ready = Some((3, false))] {
+            let mut dialog = KindDialog::new(Kind::empty(), None, BTreeMap::new());
+            dialog.begin_with(3);
+            change(&mut dialog);
+            let text = dialog.script("").unwrap();
+            assert!(text.contains("component Checkpoint") && !text.contains("behaviour") && !text.contains("var "), "{text}");
         }
     }
 
@@ -1286,8 +1414,8 @@ mod tests {
     #[test]
     fn words_that_others_have_already_get_an_enum_of_their_own() {
         let there: BTreeMap<_, _> = [("Team".to_owned(), vec!["cats".to_owned(), "dogs".to_owned()])].into();
-        let mut dialog = KindDialog::new(Kind::ready(0), None, there.clone());
-        dialog.name_enums();
+        let mut dialog = KindDialog::new(Kind::empty(), None, there.clone());
+        dialog.begin_with(0);
         assert_eq!(dialog.kind.values[0].of, "PlayerStartTeam");
         dialog.kind.values[0].choices = "cats, dogs".into();
         dialog.name_enums();
