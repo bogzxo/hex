@@ -361,3 +361,22 @@ fn the_settings_open_as_text() {
     let tabs = open.tabs();
     assert!(tabs.iter().any(|tab| tab.0 == "settings.hor"), "{tabs:?}: {}", app(&mut open.window).shell_said());
 }
+
+#[test]
+fn configuring_the_tasks_writes_a_file_once_and_opens_it_after_that() {
+    let mut open = Open::new("lost-tasks");
+    let root = app(&mut open.window).primary_root().expect("a folder is open");
+    fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
+    open.command("tasks.configure_tasks");
+    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    let file = root.join(".hex/tasks.hor");
+    let text = fs::read_to_string(&file).expect("the file with the tasks");
+    assert!(text.contains("command: \"go build ./...\""), "the card of the project was chosen: {text}");
+    assert!(open.tabs().iter().any(|tab| tab.0 == "tasks.hor"), "{:?}", open.tabs());
+
+    let mine = text.replace("go test ./...", "go test -race ./...");
+    fs::write(&file, &mine).expect("written");
+    open.command("tasks.configure_tasks");
+    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
+}
