@@ -43,12 +43,19 @@ impl RefsStamp {
     }
 }
 
+/// What git takes off the end of a path in a file. A space belongs to the name.
+const LINE_ENDS: [char; 2] = ['\r', '\n'];
+
 /// The git folder of a work tree and the one it shares. A linked work tree has its own HEAD, and shares the branches,
 /// the stash and the config.
 pub(super) fn git_folders(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let git = git_folder(root)?;
-    let common = fs::read_to_string(git.join("commondir"))
-        .map_or_else(|_| git.clone(), |shared| git.join(shared.trim()));
+    let common = match fs::read(git.join("commondir")) {
+        // `None` if it isn't text, since git reads it all the same and would then know a folder that Hex doesn't.
+        Ok(shared) => git.join(String::from_utf8(shared).ok()?.trim_end_matches(LINE_ENDS)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => git.clone(),
+        Err(_) => return None,
+    };
     Some((git, common))
 }
 
@@ -60,7 +67,7 @@ fn git_folder(root: &Path) -> Option<PathBuf> {
         return Some(git);
     }
     let text = fs::read_to_string(&git).ok()?;
-    Some(root.join(text.strip_prefix("gitdir:")?.trim()))
+    Some(root.join(text.strip_prefix("gitdir: ")?.trim_end_matches(LINE_ENDS)))
 }
 
 #[cfg(test)]

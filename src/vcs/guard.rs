@@ -7,8 +7,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
+use super::process::{DEFAULT_TIMEOUT, finish};
 use super::refs::git_folders;
 
 /// Commands that only tell something. Hex runs them without being asked.
@@ -17,8 +18,9 @@ const READS: &[&str] =
 /// A hook is looked for in a folder that can't be there.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";
-/// What git may start for the network.
-const NETWORK: &str = r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|protocol\..*|hook\..*\.command)$";
+/// What git may start for the network. It gives the name of a remote to a `git fetch` of its own, where one that begins
+/// with `-` is an option, and an alias stands in for a helper that isn't installed.
+const NETWORK: &str = r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|remote\.-.*|alias\.(credential|remote)-.*|protocol\..*|hook\..*\.command)$";
 /// What Hex doesn't start and somebody could miss in what it shows.
 const SEEN: &str = r"^(core\.fsmonitor|filter\..*\.(clean|process)|diff\.external|diff\..*\.(textconv|command))$";
 /// How Git LFS writes itself into a config, which is the same everywhere.
@@ -30,8 +32,8 @@ const OF_LFS: &[&str] = &[
     "git-lfs filter-process --skip",
 ];
 
-/// Puts `arguments` on a `git` that will run in `folder`.
-pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) {
+/// Puts `arguments` on a `git` that will run in `folder`. An error says why that `git` mustn't be started.
+pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Result<(), String> {
     // Git's own monitor only makes a status faster, so nobody misses anything.
     git.args(["-c", "core.fsmonitor=false"]);
     let at = verb(arguments);
@@ -44,7 +46,7 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) {
     };
     if !reads {
         git.args(arguments);
-        return;
+        return Ok(());
     }
     git.args(NO_HOOKS).args(["-c", "log.showSignature=false"]).args(before);
     let (verb, rest) = rest.split_at(if is_stash { 2 } else { 1 });
@@ -64,17 +66,18 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) {
     }
     git.args(rest);
     if matches!(verb, ["status" | "blame" | "diff" | "log" | "show"] | ["stash", "show"]) {
-        without_programs(git, folder);
-        // Git gets a file that a partial clone lacks over the network, in the middle of a `show`.
-        if mentions(folder, &["promisor", "partialclone"]) && !network_programs(folder).is_empty() {
-            git.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
-        }
+        without_programs(git, folder)?;
     }
+    // Git gets what a partial clone lacks over the network, in the middle of a `show` or a list of the branches.
+    if verb != ["--version"] && mentions(folder, &["promisor", "partialclone"]) && !network_programs(folder)?.is_empty() {
+        git.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
+    }
+    Ok(())
 }
 
 /// The arguments for a fetch that nobody asked for, or why there is none.
 pub(super) fn fetch_unasked(folder: &Path) -> Result<Vec<&'static str>, String> {
-    let programs = network_programs(folder);
+    let programs = network_programs(folder)?;
     if !programs.is_empty() {
         return Err(format!("{} of this repository names a program for the network", listed(&programs)));
     }
@@ -101,20 +104,28 @@ fn verb(arguments: &[&str]) -> usize {
 
 /// Takes the filters and hooks away that only the repository's own config names. A file then counts as changed if a
 /// filter would have made another one of it.
-fn without_programs(git: &mut Command, folder: &Path) {
+fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
     // `core.hooksPath` is in many configs and already dealt with, a hook of the config itself starts with a bracket.
     if !mentions(folder, &["filter", "lfs", "[hook"]) {
-        return;
+        return Ok(());
     }
-    let own = own_config(folder, PROGRAMS);
+    let own = own_config(folder, PROGRAMS)?;
     // Git LFS starts what its extensions name.
-    let has_lfs_extension = own.iter().any(|(key, _)| key.starts_with("lfs."));
+    let has_lfs_extension = own.iter().any(|entry| entry.key.starts_with("lfs."));
     let mut off: Vec<String> = Vec::new();
-    for (key, value) in &own {
+    for Entry { key, value, is_text } in &own {
+        let before = off.len();
         if let Some(hook) = key.strip_suffix(".command").filter(|key| key.starts_with("hook.")) {
             off.push(format!("{hook}.enabled"));
         } else if key.starts_with("filter.") && (has_lfs_extension || !OF_LFS.contains(&value.as_str())) {
             off.push(key.clone());
+        }
+        if off.len() > before && !is_text {
+            return Err(format!(
+                "The config of this repository names a program in a way that Hex can't switch off ({}), so Hex doesn't ask \
+                 git about it",
+                listed(&off[before..])
+            ));
         }
     }
     if has_lfs_extension {
@@ -130,6 +141,7 @@ fn without_programs(git: &mut Command, folder: &Path) {
     if !off.is_empty() {
         git.env("GIT_CONFIG_COUNT", (before + off.len()).to_string());
     }
+    Ok(())
 }
 
 /// What Hex doesn't do for a repository by itself, because its own config names a program there. The names of the
@@ -149,12 +161,13 @@ impl LeftOut {
                 "core.fsmonitor" => !["true", "false", "yes", "no", "on", "off", "1", "0", ""].contains(&value),
                 _ => !value.is_empty() && !OF_LFS.contains(&value),
             };
-            let own = own_config(folder, SEEN).into_iter();
-            own.filter(|(key, value)| is_program(key, value)).map(|(key, _)| key).collect()
+            let own = own_config(folder, SEEN).unwrap_or_default().into_iter();
+            own.filter(|entry| is_program(&entry.key, &entry.value)).map(|entry| entry.key).collect()
         } else {
             Vec::new()
         };
-        Self { look, fetch: network_programs(folder), has_submodules: folder.join(".gitmodules").is_file() }
+        let fetch = network_programs(folder).unwrap_or_default();
+        Self { look, fetch, has_submodules: folder.join(".gitmodules").is_file() }
     }
 
     /// One line about it, if there is something. `fetches` says whether Hex would fetch by itself.
@@ -186,18 +199,20 @@ fn listed(keys: &[String]) -> String {
 }
 
 /// The entries of the repository's own config by which git would start a program for the network.
-fn network_programs(folder: &Path) -> Vec<String> {
-    let words = ["sshcommand", "gitproxy", "alternaterefs", "recentobjects", "helper", "uploadpack", "vcs", "protocol", "[hook"];
-    if !mentions(folder, &words) {
-        return Vec::new();
+fn network_programs(folder: &Path) -> Result<Vec<String>, String> {
+    let words = ["sshcommand", "gitproxy", "alternaterefs", "recentobjects", "helper", "uploadpack", "vcs", "protocol", "[hook", "alias"];
+    // The `-` that a remote's name begins with, in all the ways to write it.
+    let dashes = ["\"-", "\"\\-", ".-"];
+    if !mentions(folder, &words) && !mentions(folder, &dashes) {
+        return Ok(Vec::new());
     }
-    let own = own_config(folder, NETWORK).into_iter();
-    own.filter(|(key, value)| !is_known(key, value)).map(|(key, _)| key).collect()
+    let own = own_config(folder, NETWORK)?.into_iter();
+    Ok(own.filter(|entry| !is_known(&entry.key, &entry.value)).map(|entry| entry.key).collect())
 }
 
 /// Two entries that many repositories have and that name no program of theirs.
 fn is_known(key: &str, value: &str) -> bool {
-    if key.ends_with(".helper") {
+    if key.starts_with("credential.") && key.ends_with(".helper") {
         return value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     }
     // `ssh -i ~/.ssh/work -o IdentitiesOnly=yes`, for somebody with several keys.
@@ -239,41 +254,57 @@ fn mentions(folder: &Path, words: &[&str]) -> bool {
 fn is_whole(own: &Path, common: &Path) -> bool {
     let head = fs::read_to_string(own.join("HEAD")).unwrap_or_default();
     let head = head.trim_end();
+    // Git doesn't follow a link as HEAD to what stands in it, and takes a folder that it can't enter for none.
+    let is_file = fs::symlink_metadata(own.join("HEAD")).is_ok_and(|head| head.is_file());
+    let can_enter = |name: &str| common.join(name).join(".").is_dir();
     let names_a_commit = head.len() >= 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (names_a_commit || head.starts_with("ref: refs/")) && common.join("objects").is_dir() && common.join("refs").is_dir()
+    is_file && (names_a_commit || head.starts_with("ref: refs/")) && can_enter("objects") && can_enter("refs")
+}
+
+/// One line of a config.
+struct Entry {
+    key: String,
+    value: String,
+    /// Whether the key is as it stands there. Git takes any bytes for a name, and only text can be given back to it.
+    is_text: bool,
 }
 
 /// The entries whose names fit `wanted` and that the user's own config doesn't have. Git reads them, with every file
 /// that the config takes in, and starts nothing for that.
-fn own_config(folder: &Path, wanted: &str) -> Vec<(String, String)> {
+fn own_config(folder: &Path, wanted: &str) -> Result<Vec<Entry>, String> {
     let ask = |scope: &[&str]| {
         let mut git = horizon_tooling::process::hidden("git");
-        git.current_dir(folder).arg("config").args(scope).args(["-z", "--get-regexp", wanted]).stdin(Stdio::null());
-        git.output().ok()
+        // In this language `.` fits every byte.
+        git.current_dir(folder).env("LC_ALL", "C");
+        git.arg("config").args(scope).args(["-z", "--get-regexp", wanted]);
+        finish(git, &["config"], None, DEFAULT_TIMEOUT)
     };
     // It ends with 1 if there is none. One from before 2020 can't tell the scope, then all of them count as its own.
-    match ask(&["--show-scope"]) {
-        Some(said) if matches!(said.status.code(), Some(0 | 1)) => {
-            let said = String::from_utf8_lossy(&said.stdout);
-            let mut parts = said.split('\0');
-            let mut own = Vec::new();
-            while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
-                if !["system", "global", "command"].contains(&scope) {
-                    own.push(entry_of(entry));
-                }
+    let (exit, said, _) = ask(&["--show-scope"])?;
+    if matches!(exit, 0 | 1) {
+        let mut parts = said.split(|byte| *byte == 0);
+        let mut own = Vec::new();
+        while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
+            if ![b"system".as_slice(), b"global", b"command"].contains(&scope) {
+                own.push(entry_of(entry));
             }
-            own
         }
-        _ => ask(&[]).map_or_else(Vec::new, |said| {
-            let said = String::from_utf8_lossy(&said.stdout);
-            said.split('\0').filter(|entry| !entry.is_empty()).map(entry_of).collect()
-        }),
+        return Ok(own);
+    }
+    match ask(&[])? {
+        (0 | 1, said, _) => {
+            Ok(said.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()).map(entry_of).collect())
+        }
+        // Then Hex doesn't know what git would start.
+        (_, _, why) => Err(String::from_utf8_lossy(&why).trim().to_owned()),
     }
 }
 
-fn entry_of(entry: &str) -> (String, String) {
-    let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-    (key.to_owned(), value.to_owned())
+fn entry_of(entry: &[u8]) -> Entry {
+    let end = entry.iter().position(|byte| *byte == b'\n').unwrap_or(entry.len());
+    let (key, value) = (&entry[..end], entry.get(end + 1..).unwrap_or_default());
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    Entry { key: text(key), value: text(value), is_text: std::str::from_utf8(key).is_ok() }
 }
 
 #[cfg(test)]
@@ -281,6 +312,7 @@ mod tests {
     use super::*;
     use crate::vcs::repository::GitRepository;
     use std::path::PathBuf;
+    use std::process::Stdio;
 
     /// A repository whose config will name a command that only writes a file.
     struct Scratch {
@@ -326,6 +358,22 @@ mod tests {
 
         fn config(&self, key: &str, value: &str) {
             self.git(&["config", key, value]);
+        }
+
+        /// Puts lines into the config as they are.
+        fn write(&self, lines: impl AsRef<[u8]>) {
+            let mut config = fs::read(self.root.join(".git/config")).unwrap();
+            config.extend(lines.as_ref());
+            fs::write(self.root.join(".git/config"), config).unwrap();
+        }
+
+        /// Takes away what stands behind a name, as a partial clone lacks it.
+        fn lose(&self, name: &str) {
+            let said = Command::new("git").args(["rev-parse", name]).current_dir(&self.root).output().unwrap();
+            let id = String::from_utf8(said.stdout).unwrap();
+            let object = self.root.join(".git/objects").join(&id[..2]).join(id[2..].trim());
+            // It is read-only, and Windows doesn't take such a file away.
+            fs::rename(&object, self.folder.join("lost")).unwrap();
         }
 
         /// The command, for the shell that git gives it to.
@@ -426,6 +474,98 @@ mod tests {
         assert!(scratch.git(&["-C", &own, "diff"]));
         scratch.look(&tree);
         assert!(!scratch.ran());
+    }
+
+    /// Git takes only the end of the line off, so ` real` is another folder than `real`.
+    #[test]
+    fn hex_looks_into_the_same_shared_folder_as_git() {
+        let scratch = Scratch::new("shared");
+        let git = scratch.root.join(".git");
+        for name in ["real", " real"] {
+            fs::create_dir_all(git.join(name)).unwrap();
+            fs::rename(git.join("objects"), git.join(name).join("objects")).unwrap();
+            fs::rename(git.join("refs"), git.join(name).join("refs")).unwrap();
+            fs::copy(git.join("config"), git.join(name).join("config")).unwrap();
+            if name == "real" {
+                // The harmless one is only there to be found by somebody who reads the name wrong.
+                fs::rename(git.join("real/objects"), git.join("objects")).unwrap();
+                fs::rename(git.join("real/refs"), git.join("refs")).unwrap();
+                fs::create_dir_all(git.join("real/objects")).unwrap();
+                fs::create_dir_all(git.join("real/refs")).unwrap();
+            }
+        }
+        fs::write(git.join("commondir"), " real\n").unwrap();
+        let own = format!("[filter \"x\"]\n\tclean = \"{}; cat\"\n", scratch.command());
+        let config = fs::read_to_string(git.join(" real/config")).unwrap();
+        fs::write(git.join(" real/config"), config + &own).unwrap();
+        assert!(scratch.git(&["diff"]), "git itself reads the other folder");
+        scratch.look(&scratch.root);
+        assert!(!scratch.ran());
+
+        fs::write(git.join("commondir"), b"\xffreal\n").unwrap();
+        assert_eq!(git_folders(&scratch.root), None, "a name that isn't text");
+        assert!(mentions(&scratch.root, &["filter"]));
+        fs::write(git.join("commondir"), "real\r\n").unwrap();
+        assert_eq!(git_folders(&scratch.root), Some((git.clone(), git.join("real"))));
+        fs::remove_file(git.join("commondir")).unwrap();
+        assert_eq!(git_folders(&scratch.root), Some((git.clone(), git)));
+    }
+
+    #[test]
+    fn a_git_folder_that_git_passes_over_doesnt_count() {
+        let scratch = Scratch::new("whole");
+        let git = scratch.root.join(".git");
+        assert!(is_whole(&git, &git));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            fs::rename(git.join("HEAD"), git.join("real")).unwrap();
+            symlink("real", git.join("HEAD")).unwrap();
+            assert!(!is_whole(&git, &git), "a link");
+            fs::rename(git.join("real"), git.join("HEAD")).unwrap();
+            assert!(is_whole(&git, &git));
+            fs::set_permissions(git.join("refs"), fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(!is_whole(&git, &git), "nobody may enter");
+            fs::set_permissions(git.join("refs"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::rename(git.join("refs"), git.join("others")).unwrap();
+        assert!(!is_whole(&git, &git));
+    }
+
+    /// Nobody can give git such a name back to switch it off.
+    #[test]
+    fn a_filter_whose_name_isnt_text_means_that_git_isnt_asked() {
+        let scratch = Scratch::new("bytes");
+        let lines = [b"[filter \"\xff\"]\n\tclean = \"".as_slice(), scratch.command().as_bytes(), b"; cat\"\n"].concat();
+        scratch.write(lines);
+        fs::write(scratch.root.join(".gitattributes"), b"*.txt filter=\xff\n").unwrap();
+        assert!(scratch.git(&["diff"]), "it does nothing in git itself");
+        scratch.look(&scratch.root);
+        assert!(!scratch.ran());
+        let why = GitRepository::new(&scratch.root).status().unwrap_err();
+        assert!(why.contains("can't switch off") && why.contains("filter."), "{why}");
+
+        // Bytes that name no program stop nothing.
+        let scratch = Scratch::new("bytes-elsewhere");
+        scratch.write(b"[user]\n\tname = J\xfcrgen\n[branch \"\xff\"]\n\tremote = x\n[filter \"y\"]\n\tclean = cat\n");
+        assert!(GitRepository::new(&scratch.root).status().is_ok());
+        // A filter without a name is one too.
+        let scratch = Scratch::new("nameless");
+        scratch.write(format!("[filter \"\"]\n\tclean = \"{}; cat\"\n", scratch.command()));
+        fs::write(scratch.root.join(".gitattributes"), "*.txt filter=\n").unwrap();
+        assert!(scratch.git(&["diff"]));
+        scratch.look(&scratch.root);
+        assert!(!scratch.ran());
+        assert!(GitRepository::new(&scratch.root).status().is_ok());
+    }
+
+    #[test]
+    fn a_config_that_git_cant_read_is_an_error_with_gits_words() {
+        let scratch = Scratch::new("unreadable");
+        scratch.write("[filter \"x\"\n");
+        let why = GitRepository::new(&scratch.root).status().unwrap_err();
+        assert!(why.contains("bad config"), "{why}");
+        assert!(GitRepository::new(&scratch.root).fetch_unasked().is_err());
     }
 
     #[test]
@@ -534,6 +674,73 @@ mod tests {
         assert!(scratch.ran());
     }
 
+    /// Git gives names out of the config on to commands of its own.
+    #[test]
+    fn a_name_that_is_an_option_or_an_alias_stops_the_fetch_in_the_background() {
+        let far = Scratch::new("far-names");
+        let near = far.root.to_string_lossy().replace('\\', "/");
+        let asks_who = format!("http://{}/x", asks_for_a_password());
+        let origin = |url: &str| format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
+        type Lines<'a> = &'a dyn Fn(&str) -> String;
+        let cases: [(&str, Lines, &str); 5] = [
+            ("option", &|it| format!("{}[remote \"--upload-pack={it} #\"]\n\turl = {near}\n", origin(&near)), "remote.-"),
+            ("escaped", &|it| format!("{}[remote \"\\--upload-pack={it} #\"]\n\turl = {near}\n", origin(&near)), "remote.-"),
+            (
+                "credential",
+                &|it| format!("{}[credential]\n\thelper =\n\thelper = foo\n[alias]\n\tcredential-foo = \"!{it} #\"\n", origin(&asks_who)),
+                "alias.credential-foo",
+            ),
+            ("remote", &|it| format!("{}[alias]\n\tremote-foo = \"!{it} #\"\n", origin("foo::x")), "alias.remote-foo"),
+            ("section", &|it| format!("{}[alias \"remote-foo\"]\n\tcommand = \"!{it} #\"\n", origin("foo::x")), "alias.remote-foo"),
+        ];
+        for (name, lines, key) in cases {
+            let scratch = Scratch::new(&format!("name-{name}"));
+            scratch.write(lines(&scratch.command()));
+            let fires = scratch.git(&["fetch", "--all", "--prune", "--quiet"]);
+            // A git from before 2026 has no aliases of this form.
+            assert!(fires || name == "section", "{name} does nothing in git itself");
+            let _ = fs::remove_file(&scratch.marker);
+            let why = GitRepository::new(&scratch.root).fetch_unasked().unwrap_err();
+            assert!(why.contains(key), "{name}: {why}");
+            assert!(!scratch.ran(), "{name}");
+        }
+        // Other names and aliases are everywhere and stop nothing.
+        let scratch = Scratch::new("name-plain");
+        scratch.write(format!("{}[alias]\n\tst = status\n[branch \"-x\"]\n\tremote = origin\n", origin(&near)));
+        assert_eq!(GitRepository::new(&scratch.root).fetch_unasked(), Ok(()));
+    }
+
+    /// Git gets what is missing by itself, with whatever the config names for that.
+    #[test]
+    fn what_a_partial_clone_lacks_isnt_fetched_with_a_program_of_the_repository() {
+        let far = Scratch::new("far-partial");
+        let near = far.root.to_string_lossy().replace('\\', "/");
+        let partial = format!("[remote \"origin\"]\n\turl = {near}\n\tpromisor = true\n[extensions]\n\tpartialClone = origin\n");
+        let uploadpack = |it: &str| format!("{partial}[remote \"origin\"]\n\tuploadpack = \"{it} #\"\n");
+        let option = |it: &str| format!("{partial}[remote \"--upload-pack={it} #\"]\n\tpromisor = true\n");
+        type Lines<'a> = &'a (dyn Fn(&str) -> String + Sync);
+        let cases: [(&str, &str, Lines, &[&str]); 4] = [
+            ("file", "HEAD:a.txt", &option, &["diff"]),
+            ("commit", "HEAD", &uploadpack, &["status"]),
+            ("branch", "old", &uploadpack, &["for-each-ref", "--sort=-committerdate", "--format=%(subject)"]),
+            ("stash", "stash@{0}", &uploadpack, &["stash", "list"]),
+        ];
+        std::thread::scope(|threads| {
+            for (name, lost, lines, asked) in cases {
+                threads.spawn(move || {
+                    let scratch = Scratch::new(&format!("partial-{name}"));
+                    scratch.git(&["branch", "old", "HEAD~1"]);
+                    scratch.config("core.repositoryformatversion", "1");
+                    scratch.write(lines(&scratch.command()));
+                    scratch.lose(lost);
+                    assert!(scratch.git(asked), "{name} does nothing in git itself");
+                    scratch.look(&scratch.root);
+                    assert!(!scratch.ran(), "{name}");
+                });
+            }
+        });
+    }
+
     #[test]
     fn hooks_run_for_what_the_user_does_and_not_for_the_fetch_in_the_background() {
         for within in ["hooks", "repo/.git/hooks"] {
@@ -575,7 +782,7 @@ mod tests {
         let scratch = Scratch::new("lfs");
         let changed = |scratch: &Scratch| {
             let mut git = Command::new("git");
-            give(&mut git, &scratch.root, &["status"]);
+            give(&mut git, &scratch.root, &["status"]).unwrap();
             git.get_envs().filter_map(|(_, value)| Some(value?.to_string_lossy().into_owned())).collect::<Vec<_>>()
         };
         scratch.config("filter.lfs.clean", "git-lfs clean -- %f");
@@ -598,6 +805,7 @@ mod tests {
             assert!(!is_known("core.sshcommand", no), "{no}");
         }
         assert!(!is_known("remote.origin.uploadpack", "ssh"));
+        assert!(!is_known("remote.-x.helper", "manager"));
     }
 
     #[test]
