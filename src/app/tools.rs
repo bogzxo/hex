@@ -753,7 +753,8 @@ impl super::HexApp {
             };
             (line as usize, kind)
         });
-        let heatmap_dirty = self.tools_state.extras.heatmap.dirty;
+        // The first heat makes the margin wider, which waits until no button is held on the code.
+        let heatmap_dirty = self.tools_state.extras.heatmap.dirty && !self.documents_code_is_held();
         if self.tools_state.last_gutter_path.as_deref() == Some(active_path.as_path())
             && self.tools_state.last_exec_line == Some(exec_line)
             && !heatmap_dirty

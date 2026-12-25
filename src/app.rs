@@ -876,6 +876,11 @@ impl HexApp {
                         if self.gutter_tab != Some(tab_id) {
                             self.gutter_tab = Some(tab_id);
                             self.tools_state.last_gutter_path = None;
+                            // A drag ends with the text it began in, and one that was left behind in this tab too.
+                            slot.end_drag();
+                            if center_ui.captured() == Some(slot_id) {
+                                center_ui.cancel_capture();
+                            }
                         }
                     }
                 }

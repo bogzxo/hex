@@ -223,6 +223,8 @@ struct ExtrasTrack {
     /// The (tab, version) the editor-side decorations were last asked for.
     asked: Option<(TabId, u64)>,
     inlay_pending: Option<(RequestId, TabId, u64)>,
+    /// Inlay hints that came while a button was held on the code. They move the words.
+    inlays_held: Option<(LspCompleted, TabId, u64)>,
     lens_pending: Option<(RequestId, TabId, u64)>,
     semantic_for: Option<u64>,
     hidl_semantic_pending: Option<(RequestId, u64)>,
@@ -2303,6 +2305,12 @@ impl super::HexApp {
         }
 
         self.intelligence_sync_semantic(snap, rested);
+        if self.intelligence_state.extras.inlays_held.is_some()
+            && !self.documents_code_is_held()
+            && let Some((done, tab, version)) = self.intelligence_state.extras.inlays_held.take()
+        {
+            self.intelligence_take_inlays(&done, tab, version);
+        }
         self.intelligence_apply_lens_titles();
         self.intelligence_apply_lenses(snap);
         self.intelligence_apply_inline_values(snap);
@@ -2341,6 +2349,10 @@ impl super::HexApp {
             return;
         };
         if self.editor.active_tab().map(|t| t.id()) != Some(tab) {
+            return;
+        }
+        if self.documents_code_is_held() {
+            self.intelligence_state.extras.inlays_held = Some((done.clone(), tab, version));
             return;
         }
         let path = done.path.clone();
@@ -2443,16 +2455,44 @@ impl super::HexApp {
         track.lenses_dirty |= changed;
     }
 
-    /// As when the server answers with a lens above a line of the active file.
+    /// As when the server answers with lenses above some lines of the active file.
     #[cfg(test)]
-    pub(super) fn intelligence_answer_lens(&mut self, line: u32) {
-        let title = "2 references".to_owned();
+    pub(super) fn intelligence_answer_lenses(&mut self, lines: &[u32]) {
+        let lens = |line: &u32| horizon_tooling::CodeLens {
+            line: *line,
+            character: 0,
+            title: "2 references".to_owned(),
+            raw: serde_json::Value::Null,
+        };
         self.tools_state.extras.lenses = Some(super::tools::FileAnswer {
             path: self.editor.active_path().map(Path::to_path_buf),
             stale: false,
-            items: vec![horizon_tooling::CodeLens { line, character: 0, title, raw: serde_json::Value::Null }],
+            items: lines.iter().map(lens).collect(),
         });
         self.intelligence_state.extras.lenses_dirty = true;
+    }
+
+    /// As when the server answers with a hint in a line of the active file.
+    #[cfg(test)]
+    pub(super) fn intelligence_answer_hint(&mut self, line: u32, character: u32) {
+        let hint = horizon_tooling::InlayHint {
+            line,
+            character,
+            text: "name:".to_owned(),
+            pad_left: false,
+            pad_right: true,
+            kind: None,
+        };
+        let version = self.with_mounted_editor(|code| code.document().version()).expect("code");
+        let done = LspCompleted {
+            id: 0,
+            server_key: String::new(),
+            path: self.editor.active_path().map(Path::to_path_buf),
+            kind: LspRequestKind::InlayHints,
+            answer: Answer::InlayHints(vec![hint]),
+        };
+        let tab = self.editor.active_tab().expect("a tab").id();
+        self.intelligence_take_inlays(&done, tab, version);
     }
 
     fn intelligence_apply_lenses(&mut self, snap: &Snap) {

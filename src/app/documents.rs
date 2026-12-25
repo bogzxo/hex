@@ -123,6 +123,8 @@ pub(super) struct DocumentsState {
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
     mounted_secondary: Option<TabId>,
+    /// The tab that was in the second pane last, also while its editor is back in it.
+    seen_secondary: Option<TabId>,
     /// The second pane shows the active file once more.
     mounted_twin: bool,
     /// Stands in the second pane while its editor is looked at beside the first.
@@ -567,6 +569,12 @@ impl super::HexApp {
                 && editor.swap_tab_widget(id, slot)
             {
                 state.mounted_secondary = Some(id);
+                if state.seen_secondary.replace(id) != Some(id) {
+                    slot.end_drag();
+                    if center.captured() == Some(slot_id) {
+                        center.cancel_capture();
+                    }
+                }
             }
         }
         if want_twin

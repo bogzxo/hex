@@ -885,7 +885,12 @@ impl DockWorkbenchHost {
         self.tab_drag_active = false;
         self.tab_press = None;
         self.tabs_captured = false;
-        self.center_captured = false;
+        // What holds the pointer in the document hears of it too, or it goes on with its drag without a button.
+        if std::mem::take(&mut self.center_captured)
+            && let Some(center) = self.center_ui.get_mut()
+        {
+            center.cancel_capture();
+        }
         self.capture_owner = CaptureOwner::None;
         had_external || had_tab
     }
