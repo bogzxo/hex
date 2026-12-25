@@ -1,0 +1,20 @@
+let clips = {
+    clips: [
+        {
+            name: "up_from_back",
+            file: "animations/laytoidle.glb",
+            from: "LayToIdle",
+            way: "root",
+            hold_feet: true,
+        },
+        {
+            name: "up_from_front",
+            file: "animations/burpee.glb",
+            from: "Burpee",
+            way: "root",
+            hold_feet: true,
+            // She goes down there, so it is played backwards.
+            part: [3.29, 2.21],
+        },
+    ],
+};
