@@ -20,6 +20,7 @@ use super::document::{
     Component, Document, Entity, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
 };
 use super::ground3d::GROUND;
+use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
 
@@ -51,6 +52,8 @@ pub(super) enum Kind {
     Reference,
     /// An easing: two control points or the name of one.
     Curve,
+    /// The tags of an entity, one chip for each.
+    Tags,
     /// A value of a script that has no editor of its own, as a list. It is saved the way it is typed.
     Typed,
 }
@@ -111,7 +114,8 @@ pub(super) struct Property {
 
 impl Property {
     pub fn new(component: Option<usize>, key: &str, value: &str) -> Self {
-        let kind = classify(key, value);
+        // Only an entity has tags. A script can have a field of that name.
+        let kind = if component.is_none() && key == TAGS { Kind::Tags } else { classify(key, value) };
         Self {
             component,
             key: key.into(),
@@ -239,7 +243,7 @@ fn classify(key: &str, value: &str) -> Kind {
     }
     let word = value.starts_with(|c: char| c.is_ascii_alphabetic())
         && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if matches!(key, "tag" | "layer" | "sorting_layer" | "projection" | "mode" | "blend")
+    if matches!(key, "layer" | "sorting_layer" | "projection" | "mode" | "blend")
         || word && (key == "origin" || CHOICES.iter().any(|(_, name, _)| *name == key) || pipeline::choices(key).is_some())
     {
         return Kind::Choice;
@@ -288,12 +292,12 @@ pub(super) fn choices(component: &str, key: &str) -> Option<&'static [&'static s
     CHOICES.iter().find(|(kind, name, _)| *kind == component && *name == key).map(|(_, _, words)| *words)
 }
 
-/// Whether a field holds the name of a tag or a layer.
+/// Whether a field holds the name of a layer.
 fn is_named(key: &str) -> bool {
-    matches!(last(key), "tag" | "layer" | "sorting_layer" | "mask")
+    matches!(last(key), "layer" | "sorting_layer" | "mask")
 }
 
-/// Whether a scene has the value of a field without quotes, as it does with the names of tags and layers and with the
+/// Whether a scene has the value of a field without quotes, as it does with the names of layers and with the
 /// words the engine knows. `raw` is what the field is now: a script can have texts to choose from.
 pub(super) fn is_name(property: &Property, raw: &str) -> bool {
     property.words.is_some()
@@ -663,6 +667,12 @@ impl Inspector {
                     };
                 }
                 Item::Field { property, raw, hint, picture, missing, mixed, .. } if is_shared => {
+                    if property.kind == Kind::Tags {
+                        // Each chip says by itself whether all of them have it.
+                        *raw = tags::of_all((doc, id, root), property, raw, &others, &mut bases).into();
+                        shared.push(item);
+                        continue;
+                    }
                     match together::mixed((doc, id, root), property, raw, &others, &mut bases) {
                         None => continue,
                         Some(0) => {}
@@ -719,7 +729,7 @@ impl Inspector {
         for (key, raw) in [
             ("enabled", "true"),
             ("name", "\"\""),
-            ("tag", "untagged"),
+            (TAGS, "[]"),
             ("layer", "default"),
         ] {
             let property = Property::new(None, key, raw);
@@ -1100,7 +1110,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         .unwrap_or_else(|| {
             match name {
                 "enabled" => "true",
-                "tag" => "untagged",
+                TAGS => "[]",
                 "layer" => "default",
                 _ => "\"\"",
             }
@@ -1304,7 +1314,10 @@ impl Inspector {
                                 t.accent,
                             );
                         }
-                        if let Some(missing) = missing {
+                        let mut chips = vec![];
+                        if property.kind == Kind::Tags {
+                            chips = tags::paint(canvas, font, t, field, raw);
+                        } else if let Some(missing) = missing {
                             let ink = if missing.is_wrong { t.warning() } else { t.readable_muted() };
                             canvas.clipped(field, |canvas| {
                                 label(canvas, font, missing.text, field.x + 6.0, field.y + 4.0, ink)
@@ -1331,6 +1344,12 @@ impl Inspector {
                                 Hit::Property(property.clone()),
                                 Rc::clone(hint),
                             ));
+                        }
+                        // Each chip has a cross of its own over the field.
+                        for (cross, tag) in chips {
+                            if let Some(rect) = cross.intersection(clip) {
+                                hits.push(Region::new(rect, Hit::TakeTag(tag.clone()), format!("Take {tag} away")));
+                            }
                         }
                     }
                 }
@@ -1682,7 +1701,7 @@ mod inherited_tests {
         }
         for head in ["scene 2d", "scene 3d"] {
             let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
-            for (key, value) in [("tag", "hero"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
+            for (key, value) in [("tags", "[hero, night]"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
                 document.write_field(0, None, key, value.to_owned()).unwrap();
                 look(&document, &format!("{head} {key}"));
             }
