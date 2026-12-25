@@ -1,5 +1,5 @@
 //! The conditions of `@when(…)`, which say whether the inspector shows a parameter: names of the other parameters,
-//! `==`, `!=`, `!`, `&&`, `||` and brackets.
+//! `==`, `!=`, `!`, `&&`, `||` and brackets. What the check of the language refuses has no answer here.
 
 use super::document::{as_document, measure, unquote};
 
@@ -90,7 +90,6 @@ fn is_true(value: &str) -> Option<bool> {
 fn is_same((now, words): Now<'_>, wanted: &str) -> Option<bool> {
     let now = now.trim();
     if let Some(words) = words {
-        let wanted = as_document(wanted);
         // A scene may have a case in quotes.
         return words.iter().any(|word| word == wanted).then(|| as_document(&unquote(now)) == wanted);
     }
@@ -101,7 +100,7 @@ fn is_same((now, words): Now<'_>, wanted: &str) -> Option<bool> {
         return Some(now == wanted);
     }
     let ((now, unit), (wanted, other)) = (measure(now)?, measure(wanted)?);
-    (unit == other || unit.is_empty() || other.is_empty()).then_some(now == wanted)
+    (unit == other).then_some(now == wanted)
 }
 
 #[cfg(test)]
@@ -130,14 +129,21 @@ mod tests {
             ("(jumps || flies) && !flies", Some(true)),
             ("!(jumps && flies)", Some(true)),
             ("kind == ranged && jumps", Some(true)),
-            ("kind==Kind.melee||flies", Some(false)),
+            ("kind==melee||flies", Some(false)),
             ("kind != melee", Some(true)),
             ("jumps == false", Some(false)),
             ("says == \"a \\\" b\"", Some(true)),
-            ("turn == 90deg && turn != 45", Some(true)),
+            ("turn == 90deg && turn != 45deg", Some(true)),
             ("count == -2.0", Some(true)),
             // What can't be told
             ("kind == rangd", None),
+            ("kind == Kind.ranged", None),
+            ("!kind == ranged", None),
+            ("turn == 90", None),
+            ("jumps == flies", None),
+            ("true == jumps", None),
+            ("count == \"2\"", None),
+            ("count > 2", None),
             ("jumps || walks", None),
             ("says", None),
             ("count == ranged", None),

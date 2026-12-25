@@ -2061,7 +2061,7 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 let inside = source[first.end..last.start].trim();
                 match key {
                     "@range" => range = vector(&source[first.start..last.end]).filter(|v| v.x < v.y).map(|v| (v.x, v.y)),
-                    "@group" => group = Some(unquote(inside).into()).filter(|name: &Rc<str>| !name.is_empty()),
+                    "@group" => group = Some(unquote(inside).into()),
                     "@when" => when = Some(inside.into()),
                     _ => {}
                 }
