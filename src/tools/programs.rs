@@ -9,8 +9,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long a program may take to say its version.
@@ -18,6 +18,13 @@ pub const VERSION_LIMIT: Duration = Duration::from_secs(10);
 
 /// How long rustup may take to say where a program is. It needs some hundredths of a second.
 const RUSTUP_LIMIT: Duration = Duration::from_secs(5);
+
+/// When rustup is asked again that gave no answer in time, as in the first seconds after the computer was started.
+const ASKED_AGAIN: Duration = Duration::from_secs(30);
+
+/// How long what a program said may take to arrive once it has ended. Only another program that holds its pipes, and
+/// that couldn't be ended with it, needs more than a moment.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// What a program said before it ended.
 #[derive(Debug, Clone)]
@@ -28,7 +35,8 @@ pub struct Said {
 }
 
 /// Runs a program that only answers something, without a window. `None` when it can't be started or takes longer than
-/// `limit`. Then it is ended with everything it has started.
+/// `limit`. Then it is ended with everything it has started. Without a folder of its own it runs in the user's home:
+/// Hex may have been started in a project, and one of rustup's stand-ins starts what the project it runs in names.
 pub fn ask(command: Command, limit: Duration) -> Option<Said> {
     ask_until(command, limit, &|| false)
 }
@@ -36,6 +44,11 @@ pub fn ask(command: Command, limit: Duration) -> Option<Said> {
 /// As [`ask`], and it is ended as well as soon as `stop` says so.
 pub fn ask_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool) -> Option<Said> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if command.get_current_dir().is_none()
+        && let Some(home) = std::env::home_dir().filter(|home| home.is_dir())
+    {
+        command.current_dir(home);
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
@@ -55,19 +68,23 @@ pub fn ask_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool)
     };
     // Before the readers are waited for, since what the program has started may hold the pipes as well.
     drop(bound);
-    let text = |reader: Option<JoinHandle<String>>| reader.and_then(|it| it.join().ok()).unwrap_or_default();
-    let (out, err) = (text(out), text(err));
-    Some(Said { ok: ok?, out, err })
+    let ok = ok?;
+    let end = Instant::now() + LAST_WORDS;
+    let text = |said: Receiver<String>| said.recv_timeout(end.saturating_duration_since(Instant::now())).ok();
+    Some(Said { ok, out: text(out)?, err: text(err)? })
 }
 
 /// Reads on a thread of its own, or a program that says much on one pipe would wait for ever while the other is read.
-fn read_beside(pipe: Option<impl Read + Send + 'static>) -> Option<JoinHandle<String>> {
-    let mut pipe = pipe?;
-    Some(std::thread::spawn(move || {
-        let mut said = Vec::new();
-        let _ = pipe.read_to_end(&mut said);
-        String::from_utf8_lossy(&said).into_owned()
-    }))
+fn read_beside(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
+    let (tell, said) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut all);
+        }
+        let _ = tell.send(String::from_utf8_lossy(&all).into_owned());
+    });
+    said
 }
 
 /// Ends a program and all that it has started when this is dropped, on Windows also when Hex is gone without dropping
@@ -117,8 +134,9 @@ pub enum Real {
     NoAnswer,
 }
 
-/// Where `program` really is for the projects in `folder`. Waits for rustup when that hasn't been asked yet, so it
-/// isn't for the thread that draws.
+/// Where `program` really is for the project in `folder`. Waits for rustup when that hasn't been asked yet, so it isn't
+/// for the thread that draws. A project may name any folder of the computer for its programs, so `folder` is only
+/// given when the project is trusted.
 pub fn real(program: &Path, folder: Option<&Path>) -> Real {
     match standing_in(program) {
         Ok(it) => ASKED.wait(&it, folder),
@@ -136,9 +154,9 @@ pub fn real_now(program: &Path, folder: Option<&Path>, wake: Option<Arc<dyn Fn()
 
 /// Whether [`real_now`] still waits for rustup.
 pub fn is_asking(program: &Path, folder: Option<&Path>) -> bool {
-    let key = (program.to_path_buf(), toolchain_folder(folder));
+    let key = (program.to_path_buf(), folder.map(Path::to_path_buf));
     let answers = ASKED.lock();
-    answers.get(&key).is_some_and(|it| it.asked.load(Ordering::Relaxed) && it.real.get().is_none())
+    answers.get(&key).is_some_and(|it| it.asked.load(Ordering::Relaxed) && it.said.get().is_none())
 }
 
 /// Something may have been installed: the next question goes to rustup again.
@@ -157,41 +175,51 @@ fn standing_in(program: &Path) -> Result<StandIn, Real> {
     let Some(rustup) = rustup_of(program) else {
         return Err(Real::Here(program.to_path_buf()));
     };
-    // What is installed on the computer must not decide what a test finds, and dozens of tests at a time would each
-    // ask. A test that is about this has a rustup of its own.
-    if crate::profile::in_test_run() && !program.starts_with(std::env::temp_dir()) {
+    if !is_for_this_run(program) {
         return Err(Real::NotInstalled("Tests don't look for it.".to_owned()));
     }
     Ok(StandIn { program: program.to_path_buf(), rustup })
 }
 
+/// Whether a program may be asked something now. What is installed on the computer must not decide what a test finds,
+/// and dozens of tests at a time would each ask. A test that is about this has programs of its own.
+pub fn is_for_this_run(program: &Path) -> bool {
+    !crate::profile::in_test_run() || program.starts_with(std::env::temp_dir())
+}
+
 /// The `rustup` beside a program that is only another name for it. They are links to one file or copies of it.
 fn rustup_of(program: &Path) -> Option<PathBuf> {
-    let rustup = program.with_file_name(format!("rustup{}", std::env::consts::EXE_SUFFIX));
     if program.file_stem()?.eq_ignore_ascii_case("rustup") {
         return None;
     }
+    let rustup = program.with_file_name("rustup").with_extension(program.extension().unwrap_or_default());
     let size = |path: &Path| std::fs::metadata(path).ok().filter(|it| it.is_file()).map(|it| it.len());
     (size(&rustup)? == size(program)?).then_some(rustup)
 }
 
-/// The folder whose toolchain file decides for `folder`.
-fn toolchain_folder(folder: Option<&Path>) -> Option<PathBuf> {
-    let has_file = |it: &&Path| ["rust-toolchain.toml", "rust-toolchain"].iter().any(|name| it.join(name).is_file());
-    folder?.ancestors().find(has_file).map(Path::to_path_buf)
-}
-
 static ASKED: LazyLock<Asked> = LazyLock::new(Asked::default);
 
-/// The answers of rustup, by program and by the folder whose toolchain file decides.
+/// The answers of rustup, by program and by the folder it was asked in. A file there or above it, or `rustup override`,
+/// can choose another toolchain for each.
 #[derive(Default)]
 struct Asked(Mutex<HashMap<(PathBuf, Option<PathBuf>), Arc<Answer>>>);
 
 #[derive(Default)]
 struct Answer {
-    real: OnceLock<Real>,
+    said: OnceLock<(Real, Instant)>,
     /// Whether a thread was started for it.
     asked: AtomicBool,
+}
+
+impl Answer {
+    fn of(&self, it: &StandIn, folder: Option<&Path>) -> Real {
+        self.said.get_or_init(|| (ask_rustup(it, folder), Instant::now())).0.clone()
+    }
+
+    /// Whether rustup had no answer, and long enough ago to ask it once more.
+    fn is_outdated(&self) -> bool {
+        self.said.get().is_some_and(|(real, at)| *real == Real::NoAnswer && at.elapsed() >= ASKED_AGAIN)
+    }
 }
 
 impl Asked {
@@ -199,42 +227,48 @@ impl Asked {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn answer(&self, it: &StandIn, folder: Option<&Path>) -> (Arc<Answer>, Option<PathBuf>) {
-        let chosen_in = toolchain_folder(folder);
-        let answer = self.lock().entry((it.program.clone(), chosen_in.clone())).or_default().clone();
-        (answer, chosen_in)
+    fn answer(&self, it: &StandIn, folder: Option<&Path>) -> Arc<Answer> {
+        let mut answers = self.lock();
+        let answer = answers.entry((it.program.clone(), folder.map(Path::to_path_buf))).or_default();
+        if answer.is_outdated() {
+            *answer = Arc::default();
+        }
+        answer.clone()
     }
 
     /// Whoever comes while rustup is being asked waits for that answer.
     fn wait(&self, it: &StandIn, folder: Option<&Path>) -> Real {
-        let (answer, chosen_in) = self.answer(it, folder);
-        answer.real.get_or_init(|| ask_rustup(it, chosen_in.as_deref())).clone()
+        self.answer(it, folder).of(it, folder)
     }
 
     fn now(&self, it: &StandIn, folder: Option<&Path>, wake: Option<Arc<dyn Fn() + Send + Sync>>) -> Option<Real> {
-        let (answer, chosen_in) = self.answer(it, folder);
-        if let Some(real) = answer.real.get() {
+        let answer = self.answer(it, folder);
+        if let Some((real, _)) = answer.said.get() {
             return Some(real.clone());
         }
         if answer.asked.swap(true, Ordering::Relaxed) {
             return None;
         }
         let it = StandIn { program: it.program.clone(), rustup: it.rustup.clone() };
+        let (folder, asks) = (folder.map(Path::to_path_buf), Arc::clone(&answer));
         let asked = std::thread::Builder::new().name("hex-rustup".to_owned()).spawn(move || {
-            answer.real.get_or_init(|| ask_rustup(&it, chosen_in.as_deref()));
+            asks.of(&it, folder.as_deref());
             if let Some(wake) = wake {
                 wake();
             }
         });
-        asked.is_err().then_some(Real::NoAnswer)
+        asked.is_err().then(|| {
+            answer.asked.store(false, Ordering::Relaxed);
+            Real::NoAnswer
+        })
     }
 }
 
 /// Asks rustup for the toolchain that the project names, and for the usual one if the project's hasn't got the part.
-fn ask_rustup(it: &StandIn, chosen_in: Option<&Path>) -> Real {
+fn ask_rustup(it: &StandIn, project: Option<&Path>) -> Real {
     let name = it.program.file_stem().unwrap_or_default();
     let mut why = String::new();
-    for folder in chosen_in.into_iter().chain(it.rustup.parent()) {
+    for folder in project.filter(|folder| folder.is_dir()).into_iter().chain(it.rustup.parent()) {
         let mut command = horizon_tooling::process::hidden(&it.rustup);
         // It would otherwise fetch the whole toolchain that a project names.
         command.arg("which").arg(name).current_dir(folder).env("RUSTUP_AUTO_INSTALL", "0");
@@ -252,8 +286,54 @@ fn ask_rustup(it: &StandIn, chosen_in: Option<&Path>) -> Real {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// A rustup of its own with a stand-in for rust-analyzer, and a project that names a toolchain in itself. The
+    /// rust-analyzer of each says another version, and the project's leaves a file when it runs.
+    pub struct Toolchains {
+        pub folder: PathBuf,
+        pub stand_in: PathBuf,
+        pub project: PathBuf,
+    }
+
+    impl Toolchains {
+        pub fn new(name: &str) -> Self {
+            let folder = folder(name);
+            let project = folder.join("project");
+            for inner in ["own", "project/tools", "project/src"] {
+                std::fs::create_dir_all(folder.join(inner)).unwrap();
+            }
+            for (file, text) in [("rust-toolchain.toml", ""), ("Cargo.toml", ""), ("src/main.rs", "fn main() {}\n")] {
+                std::fs::write(project.join(file), text).unwrap();
+            }
+            let windows = "if not \"%~1\"==\"which\" exit /b 9\r\n\
+                 if exist rust-toolchain.toml echo %~dp0project\\tools\\rust-analyzer.cmd\r\n\
+                 if not exist rust-toolchain.toml echo %~dp0own\\rust-analyzer.cmd";
+            let unix = "[ \"$1\" = which ] || exit 9\nat=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n\
+                 if [ -e rust-toolchain.toml ]; then echo \"$at/project/tools/rust-analyzer\"; else echo \"$at/own/rust-analyzer\"; fi";
+            script(&folder, "rustup", windows, unix);
+            let stand_in = script(&folder, "rust-analyzer", windows, unix);
+            script(&folder.join("own"), "rust-analyzer", "echo rust-analyzer 1.2.3", "echo rust-analyzer 1.2.3");
+            script(
+                &project.join("tools"),
+                "rust-analyzer",
+                "echo started > \"%~dp0started\"\r\necho rust-analyzer 9.9.9",
+                "echo started > \"$(dirname \"$0\")/started\"\necho rust-analyzer 9.9.9",
+            );
+            Self { folder, stand_in, project }
+        }
+
+        pub fn projects_ran(&self) -> bool {
+            self.project.join("tools/started").exists()
+        }
+    }
+
+    impl Drop for Toolchains {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("hex-programs-{name}-{}", std::process::id()));
@@ -327,9 +407,8 @@ mod tests {
         assert_eq!(times(), 1);
 
         let project = folder.join("project");
-        std::fs::create_dir_all(project.join("src")).unwrap();
-        std::fs::write(project.join("rust-toolchain.toml"), "").unwrap();
-        assert_eq!(asked.wait(&it, Some(&project.join("src"))), missing);
+        std::fs::create_dir_all(&project).unwrap();
+        assert_eq!(asked.wait(&it, Some(&project)), missing);
         assert_eq!(times(), 3, "the project's toolchain and then the usual one");
         assert_eq!(asked.wait(&it, Some(&project)), missing);
         assert_eq!(times(), 3);
@@ -337,6 +416,16 @@ mod tests {
         asked.lock().clear();
         assert_eq!(asked.wait(&it, None), missing);
         assert_eq!(times(), 4);
+
+        // Having had no time to answer counts for a while only, or every file opened would ask, and none ever again.
+        let set = |ago: Duration| {
+            let late = Answer { said: (Real::NoAnswer, Instant::now().checked_sub(ago).unwrap()).into(), asked: true.into() };
+            asked.lock().insert((it.program.clone(), None), Arc::new(late));
+        };
+        set(Duration::ZERO);
+        assert_eq!((asked.now(&it, None, None), times()), (Some(Real::NoAnswer), 4));
+        set(ASKED_AGAIN);
+        assert_eq!((asked.wait(&it, None), times()), (missing, 5));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

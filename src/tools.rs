@@ -174,7 +174,8 @@ pub struct Tools {
 struct Asked {
     document: PathBuf,
     program: PathBuf,
-    folder: PathBuf,
+    /// The project it was asked for, if that is trusted.
+    folder: Option<PathBuf>,
 }
 
 impl Default for Tools {
@@ -655,7 +656,8 @@ impl Tools {
                     return self.record_missing_server(path, &spec, &command, None);
                 };
                 if allow_start {
-                    match programs::real_now(&located, Some(&root), self.debug.waker()) {
+                    let folder = trusted.then(|| root.clone());
+                    match programs::real_now(&located, folder.as_deref(), self.debug.waker()) {
                         Some(Real::Here(found)) if found == located => {}
                         Some(Real::Here(found)) => command = found.to_string_lossy().into_owned(),
                         Some(missing) => {
@@ -666,7 +668,7 @@ impl Tools {
                             self.asked.push(Asked {
                                 document: path.to_path_buf(),
                                 program: located,
-                                folder: root,
+                                folder,
                             });
                             return DocumentLifecycleOutcome::Asking { server_name: spec.name };
                         }
@@ -730,7 +732,7 @@ impl Tools {
         if self.asked.is_empty() {
             return Vec::new();
         }
-        let is_ready = |it: &mut Asked| !programs::is_asking(&it.program, Some(&it.folder));
+        let is_ready = |it: &mut Asked| !programs::is_asking(&it.program, it.folder.as_deref());
         self.asked.extract_if(.., is_ready).map(|it| it.document).collect()
     }
 
@@ -827,7 +829,11 @@ impl Tools {
         command: &str,
         stand_in: Option<&Real>,
     ) -> DocumentLifecycleOutcome {
-        let key = spec.name.to_ascii_lowercase();
+        let mut key = spec.name.to_ascii_lowercase();
+        if stand_in == Some(&Real::NoAnswer) {
+            // It may turn out later that it is missing, which is then said as well.
+            key.push('?');
+        }
         if !self.policy.missing_cards || self.policy.is_missing_quiet(&spec.name) {
             return DocumentLifecycleOutcome::SkippedDisabled {
                 server_name: spec.name.clone(),

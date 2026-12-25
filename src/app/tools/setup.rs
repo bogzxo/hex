@@ -1324,7 +1324,7 @@ impl super::super::HexApp {
     fn tools_start_setup_probe(&mut self) {
         programs::forget();
         let root = self.primary_root();
-        let rx = spawn_probe(&self.tools.catalog, root);
+        let rx = spawn_probe(&self.tools.catalog, &self.tools.policy, root);
         self.tools_state.setup.probe_rx = Some(rx);
         self.tools_state.setup.dirty = true;
     }

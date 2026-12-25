@@ -16,6 +16,7 @@ use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, ToolRequirement, find_version, is_newer_version,
     locate_in_dirs, refreshed_process_path,
 };
+use crate::tools::lifecycle::ServerPolicy;
 use crate::tools::programs::{self, Real};
 
 /// Stage of a setup step in the dependency pipeline: `Environment -> Server -> Project`.
@@ -695,8 +696,10 @@ fn find_first_dir_with(
     None
 }
 
-/// Spawns a non-blocking background probe across all catalog tools, servers, and project checks.
-pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<SetupProbeResult> {
+/// Spawns a non-blocking background probe across all catalog tools, servers, and project checks. The project in `root`
+/// only decides which programs are started for their versions where `policy` trusts it.
+pub fn spawn_probe(catalog: &ServerCatalog, policy: &ServerPolicy, root: Option<PathBuf>) -> Receiver<SetupProbeResult> {
+    let policy = policy.clone();
     let tools = catalog.tools().to_vec();
     let servers = catalog.servers().to_vec();
     let (tx, rx) = mpsc::channel();
@@ -704,14 +707,14 @@ pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<S
         let path_env = refreshed_process_path();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
         // A server that rustup only stands in for isn't there.
-        let real = |found: PathBuf| match programs::real(&found, root.as_deref()) {
+        let real = |server: &str, found: PathBuf| match programs::real(&found, root.as_deref().filter(|_| policy.can_start(server))) {
             Real::Here(path) => Some(path),
             Real::NotInstalled(_) | Real::NoAnswer => None,
         };
 
         let mut tools_out = HashMap::new();
         for req in &tools {
-            let path = locate_in_dirs(&req.command, &dirs);
+            let path = locate_in_dirs(&req.command, &dirs).filter(|found| programs::is_for_this_run(found));
             let version = path
                 .as_deref()
                 .and_then(|p| probe_version(p, &req.args, &path_env));
@@ -732,10 +735,9 @@ pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<S
         for spec in &servers {
             let path = if spec.name == crate::tools::hidl::HIDL_SERVER_NAME {
                 crate::tools::hidl::resolve_hidl_binary(Some(&spec.command))
-            } else if crate::profile::in_test_run() {
-                None
             } else {
-                locate_in_dirs(&spec.command, &dirs).and_then(real)
+                let found = locate_in_dirs(&spec.command, &dirs).filter(|found| programs::is_for_this_run(found));
+                found.and_then(|found| real(&spec.name, found))
             };
             let version = match (&path, &spec.version_args) {
                 (Some(p), Some(args)) => probe_version(p, args, &path_env),
@@ -998,6 +1000,46 @@ mod tests {
             },
         ];
         assert!(runnable_in_order(&steps).is_empty());
+    }
+
+    /// The `rust-toolchain.toml` of a project may name any folder of the computer, also one that came with the project.
+    #[test]
+    fn a_program_that_a_project_names_is_only_started_where_the_project_is_trusted() {
+        use crate::tools::programs::tests::Toolchains;
+        use crate::tools::{DocumentLifecycleOutcome, Tools};
+        use std::time::{Duration, Instant};
+
+        let there = Toolchains::new("trust");
+        let mut tools = Tools::default();
+        let mut spec = tools.catalog.server("rust").expect("one for Rust").clone();
+        spec.command = there.stand_in.to_string_lossy().into_owned();
+        tools.catalog.register_server(spec);
+        tools.catalog.remove_server(crate::tools::hidl::HIDL_SERVER_NAME);
+        tools.set_workspace_roots(Some(there.project.clone()), Vec::new());
+        let probed = |tools: &Tools| {
+            let answer = spawn_probe(&tools.catalog, &tools.policy, Some(there.project.clone()));
+            let found = answer.recv_timeout(Duration::from_secs(60)).expect("an answer").servers.remove("rust").expect("Rust");
+            (found.path.expect("a server"), found.version.expect("a version"))
+        };
+
+        let (path, version) = probed(&tools);
+        assert!(path.starts_with(there.folder.join("own")) && version == "1.2.3", "{} {version}", path.display());
+        let file = there.project.join("src/main.rs");
+        let end = Instant::now() + Duration::from_secs(60);
+        let notice = loop {
+            match tools.on_document_opened(&file, Vec::new, Some("rust"), true) {
+                DocumentLifecycleOutcome::Asking { .. } if Instant::now() < end => thread::sleep(Duration::from_millis(10)),
+                DocumentLifecycleOutcome::DeferredOptIn { notice } => break notice,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(Path::new(&notice.command).starts_with(there.folder.join("own")), "{}", notice.command);
+        assert!(!there.projects_ran());
+
+        tools.policy.workspace_trusted = true;
+        let (path, version) = probed(&tools);
+        assert!(path.starts_with(&there.project) && version == "9.9.9", "{} {version}", path.display());
+        assert!(there.projects_ran());
     }
 
     #[test]
