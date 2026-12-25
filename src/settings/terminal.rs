@@ -5,9 +5,8 @@
 //! through the real store ([`HexSettings::terminal`]) and saved in the `terminal` section of the
 //! user's `settings.hor` next to the editor section.
 //!
-//! * Rows that belong to Dusk's own window (`theme`, `scale`, `quake_key`) or to plugins that are
-//!   not hosted here (`disabled_plugins`) are not shown; their values in the file are kept as
-//!   they are, like every key this port doesn't know.
+//! * Rows that belong to Dusk's own window (`theme`, `scale`, `quake_key`) are not shown; their
+//!   values in the file are kept as they are, like every key this port doesn't know.
 //! * Windows-only rows (`wsl`) are shown only on Windows.
 //! * Nothing here touches the disk or the terminal widget: the host applies the settings it reads
 //!   (`Terminal::apply_settings`) after a change.
@@ -26,8 +25,8 @@ use super::choices::{HostChoices, font_choices, known_choices, profile_choices};
 use super::model::{HexSettings, SettingsScope, USUAL_TERMINAL_THEME};
 use super::ui::SettingsChangeNotice;
 
-/// Settings this window leaves out (Dusk's own window and unhosted plugins).
-const HIDDEN: &[&str] = &["theme", "scale", "quake_key", "disabled_plugins"];
+/// Settings of Dusk's own window, which this one leaves out.
+const HIDDEN: &[&str] = &["theme", "scale", "quake_key"];
 
 /// How far apart the ends of a number can be for it to be a slider.
 const SLIDES_UP_TO: f32 = 3.0;
