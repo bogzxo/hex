@@ -53,7 +53,7 @@ pub(super) struct Field {
     pub name: String,
     /// Where its name begins.
     start: usize,
-    value: Range<usize>,
+    pub value: Range<usize>,
 }
 
 /// What is written into an entity when several get something at once, see [`Document::write_all`].
@@ -256,7 +256,8 @@ impl Entity {
         self.removed.iter().map(|(_, name)| name.as_str())
     }
 
-    fn pose<'a>(&'a self, source: &'a str, key: &str) -> Option<&'a str> {
+    /// What it says of `key`, or for its place what its prefab says.
+    pub fn pose<'a>(&'a self, source: &'a str, key: &str) -> Option<&'a str> {
         field_value(&self.fields, source, &[key]).or_else(|| {
             let at = POSE.iter().position(|known| *known == key)?;
             self.given.as_ref()?[at].as_deref()
@@ -2245,9 +2246,13 @@ impl Document {
 
     /// The entities right below another one, in the order of the text.
     pub(super) fn children_of(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        self.all_below(id).filter(move |below| self.entities[*below].parent == Some(id))
+    }
+
+    /// The children of an entity, with theirs.
+    pub(super) fn all_below(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
         let end = self.entities[id].range.end;
-        let below = (id + 1..self.entities.len()).take_while(move |below| self.entities[*below].range.start < end);
-        below.filter(move |below| self.entities[*below].parent == Some(id))
+        (id + 1..self.entities.len()).take_while(move |below| self.entities[*below].range.start < end)
     }
 
     /// Takes everything out by which copies differ from their prefabs, as one step, so that they follow them again.

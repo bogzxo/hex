@@ -1427,6 +1427,38 @@ mod tests {
         assert_eq!(pictures("    remove Arm,\n    entity Arm {},\n", ""), []);
     }
 
+    /// What the prefab of a child says of its place counts where nobody nearer says anything.
+    #[test]
+    fn a_copy_inside_a_prefab_stands_as_its_own_prefab_says() {
+        let root = std::env::temp_dir().join(format!("hex-placed-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(format!("prefabs/{name}.prefab.hor")), text).unwrap();
+        write("lamp", "prefab 2d\n\nentity Lamp {\n    scale: (2, 2),\n    rotation: 90deg,\n    Sprite2D look {\n        asset: \"a.png\",\n    },\n    entity Arm {\n        at: (5, 0),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n    },\n}\n");
+        write("post", "prefab 2d\n\nentity Post {\n    entity Second: prefabs.lamp {\n        at: (2, 2),\n    },\n}\n");
+        let view = Viewport::default();
+        let second = |copy: &str| {
+            let source = format!("scene 2d\n\nentity A: prefabs.post {{\n{copy}}}\n");
+            let document = Document::parse(root.join("Main.scene.hor"), source).unwrap();
+            let look = prefabs::look(&document, 0, &mut |base| view.load_prefab(Some(&root), base));
+            let world = look.children.iter().find(|child| child.asset == "a.png").unwrap().world;
+            let (scale, turn, at) = world.to_scale_angle_translation();
+            (scale.round(), turn.to_degrees().round(), at.round())
+        };
+        let two = Vec2::splat(2.0);
+        assert_eq!(second(""), (two, 90.0, two));
+        assert_eq!(second("    Second.scale: (3, 3),\n"), (Vec2::splat(3.0), 90.0, two));
+        assert_eq!(second("    entity Second {\n        at: (7, 0),\n    },\n"), (two, 90.0, Vec2::new(7.0, 0.0)));
+
+        // The same for one in it that the outer prefab says something else of.
+        write("sign", "prefab 2d\n\nentity Sign {\n    entity Second: prefabs.lamp {\n        entity Arm {\n            Sprite2D other {\n                asset: \"d.png\",\n            },\n        },\n    },\n}\n");
+        let source = "scene 2d\n\nentity A: prefabs.sign {}\n";
+        let document = Document::parse(root.join("Main.scene.hor"), source.into()).unwrap();
+        let look = prefabs::look(&document, 0, &mut |base| view.load_prefab(Some(&root), base));
+        let other = look.children.iter().find(|child| child.asset == "d.png").unwrap().world;
+        assert!(other.translation.distance(Vec2::new(0.0, 10.0)) < 1e-3, "{other:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_light_turns_with_its_parents_and_not_with_a_mirrored_scale() {
         let source = "scene 2d\n\nentity A {\n    scale: (-1, 1),\n    rotation: 20deg,\n    entity B {\n        rotation: 30deg,\n    },\n}\n\nentity C {\n    scale: (1, -1),\n}\n";
