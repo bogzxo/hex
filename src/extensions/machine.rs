@@ -21,7 +21,7 @@ use horizon_hidl::Value;
 use super::own_files::OwnFiles;
 use super::gate::{Gate, Guarded, Reached};
 use super::manifest::{ExtensionCommandInfo, ExtensionManifest, ExtensionSetting, ExtensionSettingKind, ExtensionSource};
-use super::project::{Built, ProjectCommand, in_package, place};
+use super::project::{Built, ProjectCommand, place, told};
 use super::runtime::{EditorContextSnapshot, ExtensionTextPos, file_stamp};
 use super::time_limit::TimeLimit;
 use crate::bridge::{DiagnosticItem, Severity};
@@ -302,7 +302,7 @@ impl Machine {
     fn ended(&mut self, result: Result<V, Trap>, most: Duration) -> Ended {
         if let Some(fault) = self.vm.fault() {
             let file = self.vm.program().mir().files.get(hidl_compiler::mir::Source(fault.site.file as u32));
-            let file = file.map_or(String::new(), |file| format!("{}, line {}, ", in_package(&file.path), fault.line));
+            let file = file.map_or(String::new(), |file| format!("{}, line {}, ", told(&file.path), fault.line));
             let why = match &fault.reason {
                 hidl_runtime::vm::Reason::Cancelled => {
                     format!("it took longer than {} and was stopped", spoken(most))

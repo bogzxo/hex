@@ -148,12 +148,14 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
     let modules: Vec<Module<'_>> = scripts.iter().map(|(path, source)| Module { path, source }).collect();
     let project = Module { path: PROJECT_FILE, source: manifest };
     let of_manifest = |error: ManifestError| {
-        let source = match error.path.as_str() {
-            PROJECT_FILE => manifest,
-            path => scripts.iter().find(|(own, _)| own == path).map_or("", |(_, source)| source),
+        let own = scripts.iter().find(|(own, _)| *own == error.path).map(|(_, source)| source.as_str());
+        let (file, (line, column)) = match own {
+            _ if error.path == PROJECT_FILE => (PROJECT_FILE, place(manifest, error.start)),
+            Some(source) => (error.path.as_str(), place(source, error.start)),
+            // About the library of Hex, which gets in the way of what this project calls itself.
+            None => (PROJECT_FILE, place(manifest, manifest.find("namespace").unwrap_or(0))),
         };
-        let (line, column) = place(source, error.start);
-        Refused::with(vec![item(folder, &error.path, line, column, error.message)])
+        Refused::with(vec![item(folder, file, line, column, error.message)])
     };
 
     let mut resolution = resolve_packages(&[Package { manifest: project, modules: &modules }])
@@ -211,6 +213,11 @@ impl Refused {
 
     fn at(folder: &Path, res: &Resolution<'_>, all: impl Iterator<Item = (Option<Site>, String)>) -> Self {
         let problems = all.map(|(site, message)| match site.and_then(|site| Some((site, res.files.get(site.file)?))) {
+            // The library isn't in the folder, and nobody can change it there.
+            Some((site, file)) if is_library(file.source) => {
+                let line = place(file.source, site.span.start).0 + 1;
+                item(folder, PROJECT_FILE, 0, 0, format!("{IN_LIBRARY}, line {line}, {message}"))
+            }
             Some((site, file)) => {
                 let (line, column) = place(file.source, site.span.start);
                 item(folder, in_package(&file.path), line, column, message)
@@ -221,8 +228,22 @@ impl Refused {
     }
 }
 
+/// What stands in place of the name of a file for a mistake in the library that an extension calls Hex with.
+const IN_LIBRARY: &str = "Hex's own library";
+
+fn is_library(source: &str) -> bool {
+    source == extension::LIBRARY.script.source
+}
+
+/// What a file of the program is called for somebody who reads about a mistake in it.
+pub(super) fn told(path: &str) -> &str {
+    let library = extension::LIBRARY;
+    let is_library = path.split_once('/') == Some((library.name, library.script.path));
+    if is_library { IN_LIBRARY } else { in_package(path) }
+}
+
 /// The path of a script in its own folder. The compiler puts the name of the package in front of it.
-pub(super) fn in_package(path: &str) -> &str {
+fn in_package(path: &str) -> &str {
     path.split_once('/').map_or(path, |(_, own)| own)
 }
 
@@ -263,6 +284,27 @@ mod tests {
     use std::fs;
 
     /// The project is called as the library, and has a file and a function at the same place in it.
+    #[test]
+    fn a_mistake_says_whose_file_it_is_in() {
+        assert_eq!(told("hex/hex.hor"), IN_LIBRARY);
+        assert_eq!(told("mine/hex.hor"), "hex.hor");
+        assert_eq!(told("mine/parts/clock.hor"), "parts/clock.hor");
+    }
+
+    #[test]
+    fn a_name_that_is_the_one_of_the_library_is_a_mistake_in_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = "project {\n    name: \"mine\",\n    namespace: hex,\n    version: 1.0.0,\n    \
+                       \"extension\": { about: \"Made by a test.\" },\n}\n";
+        fs::write(folder.path().join("project.hor"), project).unwrap();
+        fs::write(folder.path().join("main.hor"), "namespace hex;\nfunc main() {}\n").unwrap();
+        let refused = build(&OwnFiles::read(folder.path()).unwrap()).err().expect("the name is taken");
+        assert!(!refused.problems.is_empty());
+        for problem in &refused.problems {
+            assert!(problem.path.is_file(), "{} isn't there: {}", problem.path.display(), problem.message);
+        }
+    }
+
     #[test]
     fn only_the_library_of_hidl_is_what_hex_calls() {
         let folder = tempfile::tempdir().unwrap();
