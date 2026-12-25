@@ -258,16 +258,11 @@ fn entries_in(folder: &Path) -> Result<Vec<Entry>, String> {
     entries.map(entry).collect()
 }
 
-/// The folders in a folder. An error if there is a link, or a file that git follows like one.
+/// The folders in a folder. An error if there is a link.
 pub(super) fn folders_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = entries_in(folder)?;
     if let Some(link) = entries.iter().find(|entry| entry.is_link) {
         return Err(not_followed(&link.path));
-    }
-    for file in entries.iter().filter(|entry| !entry.is_folder) {
-        if read(&file.path)?.starts_with(b"gitdir:") {
-            return Err(not_followed(&file.path));
-        }
     }
     Ok(entries.into_iter().filter(|entry| entry.is_folder).map(|entry| entry.path).collect())
 }

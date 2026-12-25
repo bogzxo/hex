@@ -41,7 +41,6 @@ const MOST_INCLUDES: usize = 64;
 /// As many as git follows.
 const MOST_ALTERNATES: usize = 5;
 const MOST_NESTED: usize = 8;
-const MOST_FOLDERS: usize = 24;
 const LONGEST_SHOWN: usize = 160;
 const MOST_IN_HOOKS: u64 = 256 * 1024 * 1024;
 
@@ -216,46 +215,16 @@ pub(super) fn look(folder: &Path) -> Verdict {
     found(folder, true).map_or_else(Verdict::Unknown, |found| found.verdict())
 }
 
-/// What has to be asked before something writes: about the settings, the hooks, the submodules that git would go into,
-/// and for a push the repositories on this computer that it goes to. Nothing if all of it is known.
+/// What has to be asked before something writes: about the settings, the hooks, the submodules that are checked out,
+/// since a commit looks into them, and for a push the repositories on this computer that it goes to. Nothing if all of
+/// it is known.
 pub(super) fn before_writing(folder: &Path, pushes: bool, is_first: bool) -> Vec<Arc<Asked>> {
     if IS_OFF.get() {
         return Vec::new();
     }
-    let mut gathered = Gathered { pushes, asked: Vec::new(), looked_at: Vec::new(), modules: Vec::new() };
+    let mut gathered = Gathered { pushes, asked: Vec::new(), looked_at: Vec::new() };
     gathered.repository(folder, !is_first, 0);
-    for (module, outer) in std::mem::take(&mut gathered.modules) {
-        if !gathered.looked_at.contains(&module) {
-            gathered.hidden(&module, &outer);
-            gathered.looked_at.push(module);
-        }
-    }
     gathered.asked
-}
-
-/// An error if a switch to `target` would go into a repository that lies where `target` has a submodule. That one isn't
-/// in the index, so nobody was asked about it.
-pub(super) fn before_switch(folder: &Path, target: &str) -> Result<(), String> {
-    if IS_OFF.get() {
-        return Ok(());
-    }
-    let found = found(folder, true).map_err(|asked| asked.told())?;
-    if !found.recurses || found.place.is_bare {
-        return Ok(());
-    }
-    if target.starts_with('-') {
-        return Err(format!("Hex can't look into {target}."));
-    }
-    let known = found.submodules()?;
-    let listed = run_bytes(&found.place.root, &["ls-tree", "-r", "-z", "--full-tree", target], DEFAULT_TIMEOUT)?;
-    for path in links_in(&listed) {
-        let at = found.place.submodule_at(path)?;
-        if at.is_some_and(|at| !known.contains(&at)) {
-            let path = String::from_utf8_lossy(path);
-            return Err(format!("{target} has a submodule in {path}, where another repository lies. Move that one away first."));
-        }
-    }
-    Ok(())
 }
 
 /// Whether a push can end in the repository itself. The git at the other end doesn't know what this one was told.
@@ -278,13 +247,13 @@ fn targets(root: &Path, address: &str) -> Vec<PathBuf> {
     let Some(to) = local_path(address).map(|to| root.join(to)) else { return Vec::new() };
     let text = to.to_string_lossy().into_owned();
     // Git takes these off before it tries another name.
-    match text.trim_end_matches(['/', '\\']) {
+    match text.trim_end_matches(|c| c == '/' || cfg!(windows) && c == '\\') {
         "" => vec![to],
         whole => vec![PathBuf::from(whole), PathBuf::from(format!("{whole}.git"))],
     }
 }
 
-/// The paths of the submodules in a list of `ls-files -s` or `ls-tree`.
+/// The paths of the submodules in a list of `ls-files -s`.
 fn links_in(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
     let links = listed.split(|byte| *byte == 0).filter(|entry| entry.starts_with(b"160000 "));
     links.filter_map(|entry| entry.iter().position(|byte| *byte == b'\t').map(|at| &entry[at + 1..]))
@@ -503,8 +472,6 @@ struct Found {
     addresses: Vec<String>,
     /// The branches whose remote is the repository itself.
     at_home: Vec<String>,
-    /// Whether a switch goes into the submodules.
-    recurses: bool,
 }
 
 impl Found {
@@ -625,8 +592,6 @@ struct Gathered {
     asked: Vec<Arc<Asked>>,
     /// The git folders whose settings and hooks are known or asked about.
     looked_at: Vec<PathBuf>,
-    /// The git folders that a repository keeps for its submodules, each with that repository.
-    modules: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Gathered {
@@ -641,14 +606,7 @@ impl Gathered {
             return self.asked.push(why);
         }
         self.asked.extend(found.hooks());
-        let submodules = found.submodules().and_then(|folders| {
-            // A switch can check out one that isn't there yet, with the settings that git has kept for it.
-            if found.recurses {
-                modules_in(&own.join("modules"), root, 0, &mut self.modules)?;
-            }
-            Ok(folders)
-        });
-        match submodules {
+        match found.submodules() {
             Ok(folders) if depth >= MOST_NESTED && !folders.is_empty() => {
                 self.asked.push(Asked::refused(root, About::Settings, "Its submodules go too deep.".to_owned()));
             }
@@ -659,17 +617,6 @@ impl Gathered {
             for address in &found.addresses {
                 self.target(root, address, depth);
             }
-        }
-    }
-
-    /// Looks at the git folder of a submodule that isn't checked out.
-    fn hidden(&mut self, module: &Path, outer: &Path) {
-        match hidden(module, outer) {
-            Ok(found) => match found.verdict() {
-                Verdict::Unknown(why) => self.asked.push(why),
-                _ => self.asked.extend(found.hooks()),
-            },
-            Err(why) => self.asked.push(Asked::refused(module, About::Settings, why)),
         }
     }
 
@@ -701,69 +648,6 @@ impl Gathered {
             }
         }
     }
-}
-
-/// Every git folder below one for submodules, also those of submodules in submodules.
-fn modules_in(folder: &Path, outer: &Path, depth: usize, found: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
-    if depth > MOST_FOLDERS {
-        return Err(format!("{} goes too deep.", folder.display()));
-    }
-    for entry in folders_in(folder)? {
-        if fs::symlink_metadata(entry.join("HEAD")).is_ok() {
-            found.extend(real(&entry).map(|module| (module, outer.to_path_buf())));
-            modules_in(&entry.join("modules"), outer, depth + 1, found)?;
-        } else {
-            // The name of a submodule can have a `/` in it.
-            modules_in(&entry, outer, depth + 1, found)?;
-        }
-    }
-    Ok(())
-}
-
-/// What Hex finds in the git folder `module` of a submodule of `outer` that isn't checked out. Git can't list its
-/// settings, since the folder that they name isn't there.
-fn hidden(module: &Path, outer: &Path) -> Result<Found, String> {
-    let outer = real(outer).ok_or("The repository around it can't be found.")?;
-    let mut place = Place { root: module.to_path_buf(), own: module.to_path_buf(), common: module.to_path_buf(), is_bare: true };
-    if fs::symlink_metadata(module.join("commondir")).is_ok() {
-        return Err("It is a submodule that takes its settings from elsewhere.".to_owned());
-    }
-    let seen = Seen::of(&place)?;
-    let files = [module.join("config"), module.join("config.worktree")];
-    let taken_in = taken_in(&place, &files)?;
-    let mut lines = Vec::new();
-    for file in files.iter().filter(|file| fs::symlink_metadata(file).is_ok()) {
-        let origin = text_of(file)?;
-        let of_file = settings_of_file(file)?.into_iter();
-        lines.extend(of_file.map(|line| Line { setting: Setting { origin: origin.clone(), ..line.setting }, ..line }));
-    }
-    // A submodule says where it would be checked out, which is only ordinary inside of the outer one.
-    let mut inside = None;
-    lines.retain(|line| {
-        let of_tree = (line.setting.key == "core.worktree").then_some(line.setting.value.as_deref()).flatten();
-        let to = of_tree.map(|to| flat(&module.join(to))).filter(|to| to.starts_with(&outer) && *to != outer);
-        let is_inside = to.is_some();
-        inside = to.or(inside.take());
-        !is_inside
-    });
-    // Its hooks run from there.
-    place.root = inside.filter(|to| to.is_dir()).unwrap_or(place.root);
-    judge(place, &seen, &lines, &taken_in)
-}
-
-/// A path without `..`, whether it is there or not.
-fn flat(path: &Path) -> PathBuf {
-    let mut flat = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => {
-                flat.pop();
-            }
-            Component::CurDir => {}
-            part => flat.push(part),
-        }
-    }
-    flat
 }
 
 fn found(folder: &Path, may_keep: bool) -> Result<Arc<Found>, Arc<Asked>> {
@@ -899,10 +783,7 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         name.strip_suffix(".remote").or_else(|| name.strip_suffix(".pushremote")).map(str::to_owned)
     });
     let at_home = at_home.collect();
-    let recurses = lines.iter().rfind(|line| line.setting.key == "submodule.recurse");
-    let is_no = |value: &str| ["", "false", "no", "off", "0"].iter().any(|no| no.eq_ignore_ascii_case(value));
-    let recurses = recurses.is_some_and(|line| !line.setting.value.as_deref().is_some_and(is_no));
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses })
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.

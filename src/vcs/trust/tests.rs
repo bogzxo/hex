@@ -477,94 +477,34 @@ fn a_yes_holds_for_the_content_of_what_git_reads() {
 }
 
 #[test]
-fn a_submodule_that_isnt_checked_out_is_asked_about() {
-    let scratch = Scratch::new("deinit");
+fn nothing_that_writes_goes_into_the_submodules() {
+    let scratch = Scratch::new("submodules");
     let root = scratch.repository("a");
-    let from = scratch.repository("b");
-    git(&root, &["submodule", "--quiet", "add", from.to_str().unwrap(), "libs/x"]);
-    git(&root, &["commit", "-qm", "A submodule"]);
-    git(&root, &["submodule", "--quiet", "deinit", "-f", "libs/x"]);
-    let module = root.join(".git/modules/libs/x");
-    assert!(module.join("HEAD").is_file() && !root.join("libs/x/.git").exists());
     git(&root, &["config", "submodule.recurse", "true"]);
-    let asks = before_writing(&root, false, true);
-    assert!(asks.is_empty(), "{asks:?}");
-
-    git(&root, &["config", "-f", module.join("config").to_str().unwrap(), "core.sshCommand", "x"]);
-    let asks = before_writing(&root, false, true);
-    assert!(asks.len() == 1 && asks[0].is_of(&root.join("libs/x")), "{asks:?}");
-    assert_eq!(asks[0].shown, ["core.sshcommand = x"]);
-    assert!(commit(&root).is_err());
-    // The outer one can still be looked at.
-    assert!(GitRepository::new(&root).status().is_ok());
-    give(&asks[0]).unwrap();
-    assert!(before_writing(&root, false, true).is_empty());
-
-    fs::create_dir_all(module.join("hooks")).unwrap();
-    fs::write(module.join("hooks/post-checkout"), "#!/bin/sh\n").unwrap();
-    let asks = before_writing(&root, false, true);
-    assert!(asks.len() == 1 && asks[0].about == About::Hooks && asks[0].is_of(&root.join("libs/x")), "{asks:?}");
-    // Without this setting nothing of Hex goes there.
-    git(&root, &["config", "submodule.recurse", "false"]);
-    assert!(before_writing(&root, false, true).is_empty());
-    git(&root, &["config", "submodule.recurse", "true"]);
-    give(&asks[0]).unwrap();
-    assert!(before_writing(&root, false, true).is_empty());
-
-    // What only says to go on elsewhere can't be trusted.
-    fs::write(module.join("commondir"), ".\n").unwrap();
-    let asks = before_writing(&root, false, true);
-    assert!(asks.len() == 1 && !asks[0].can_be_trusted(), "{asks:?}");
-    fs::remove_file(module.join("commondir")).unwrap();
-    fs::write(root.join(".git/modules/y"), "gitdir: ../../elsewhere\n").unwrap();
-    let asks = before_writing(&root, false, true);
-    assert!(asks.len() == 1 && !asks[0].can_be_trusted(), "{asks:?}");
-    fs::remove_file(root.join(".git/modules/y")).unwrap();
-
-    // A linked work tree has its own.
-    let tree = scratch.at("tree");
-    git(&root, &["-c", "submodule.recurse=false", "worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
-    assert!(before_writing(&tree, false, true).is_empty());
-    let own = root.join(".git/worktrees/tree/modules/z");
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    git(&scratch.folder, &["init", "-q", "--bare", own.to_str().unwrap()]);
-    git(&root, &["config", "-f", own.join("config").to_str().unwrap(), "core.sshCommand", "x"]);
-    let asks = before_writing(&tree, false, true);
-    assert!(asks.len() == 1 && asks[0].shown == ["core.sshcommand = x"], "{asks:?}");
-}
-
-#[test]
-fn what_goes_over_the_network_stays_out_of_the_submodules() {
-    let scratch = Scratch::new("network");
-    let root = scratch.repository("a");
-    for verb in ["fetch", "pull", "push"] {
+    let writes: &[&[&str]] = &[
+        &["fetch", "--quiet"],
+        &["pull", "--quiet"],
+        &["push", "--quiet"],
+        &["switch", "--", "other"],
+        &["merge", "--abort"],
+        &["cherry-pick", "--abort"],
+        &["revert", "--abort"],
+        &["rebase", "--abort"],
+        &["reset", "--soft", "HEAD~1"],
+        &["restore", "--worktree", "--", "a.txt"],
+        &["-c", "core.editor=true", "merge", "--continue"],
+    ];
+    for arguments in writes {
         let mut git = Command::new("git");
-        guard::give(&mut git, &root, &[verb, "--quiet"]).unwrap();
+        guard::give(&mut git, &root, arguments).unwrap();
         let given: Vec<&str> = git.get_args().filter_map(|argument| argument.to_str()).collect();
         assert!(given.windows(2).any(|pair| pair == ["-c", "submodule.recurse=false"]), "{given:?}");
-        assert!(given.ends_with(&[verb, "--no-recurse-submodules", "--quiet"]), "{given:?}");
+        if ["fetch", "pull", "push"].contains(&arguments[0]) {
+            assert!(given.ends_with(&[arguments[0], "--no-recurse-submodules", "--quiet"]), "{given:?}");
+        } else {
+            assert!(given.ends_with(arguments), "{given:?}");
+        }
     }
-}
-
-#[test]
-fn a_switch_doesnt_go_into_a_repository_that_nobody_was_asked_about() {
-    let scratch = Scratch::new("switch");
-    let root = scratch.repository("a");
-    git(&root, &["config", "submodule.recurse", "true"]);
-    let head = git(&root, &["rev-parse", "HEAD"]);
-    git(&root, &["switch", "-qc", "other"]);
-    git(&root, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},p")]);
-    git(&root, &["commit", "-qm", "A submodule"]);
-    git(&root, &["-c", "submodule.recurse=false", "switch", "-q", "main"]);
-    let switch = || crate::vcs::process::run(&root, &["switch", "--", "other"], None, DEFAULT_TIMEOUT);
-    let _ = fs::remove_dir_all(root.join("p"));
-    scratch.repository("a/p");
-    let said = switch();
-    assert!(!said.ok() && said.said().contains("Move that one away"), "{}", said.said());
-    assert_eq!(git(&root, &["branch", "--show-current"]), "main");
-    git(&root, &["config", "submodule.recurse", "false"]);
-    let said = switch();
-    assert!(!said.said().contains("Move that one away"), "{}", said.said());
 }
 
 #[test]
