@@ -1951,3 +1951,37 @@ impl super::HexApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{HexApp, LaunchOptions};
+    use crate::tools::lsp::Edited;
+
+    #[test]
+    fn the_whole_text_goes_out_after_an_edit_the_server_refused() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("behind.txt");
+        std::fs::write(&file, "one\ntwo\n").expect("a file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.session_startup(Some(folder.path().join("data")), None, None);
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        // The server has less than the editor, so an edit of the second line doesn't fit.
+        let server = app.tools.lsp.open_over_pipes(&file, vec!["one".to_owned()]);
+        assert_eq!(server.text(), "one");
+        let tab = app.mounted_tab.expect("a tab");
+        let known = app.dawn_with_code_mut(tab, |code| code.document().stamp()).expect("the editor");
+        app.tools.lsp.document_changed(&file, Edited::Lines(Vec::new()), known, 0);
+        app.documents_follow_typing();
+        app.dawn_with_code_mut(tab, |code| {
+            code.document_mut().move_to(TextPosition::new(1, 0), false);
+            code.insert_text("new ");
+        });
+        app.documents_follow_typing();
+        app.tools.lsp.flush_document(&file);
+        app.documents_follow_typing();
+        app.tools.lsp.flush_document(&file);
+        assert_eq!(server.text(), "one\nnew two\n");
+    }
+}

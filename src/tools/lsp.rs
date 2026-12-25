@@ -522,8 +522,11 @@ impl LspManager {
         self.edited_ms
     }
 
-    /// When [`poll`](Self::poll) has a change to send.
+    /// When there is a change to send. At once where a server waits for the whole text.
     pub fn sends_at_ms(&self) -> Option<u64> {
+        if !self.behind.is_empty() {
+            return Some(0);
+        }
         self.documents
             .values()
             .filter_map(|doc| doc.send_at_ms)
@@ -1503,6 +1506,83 @@ pub use horizon_tooling::{
     WorkspaceSymbol as LspWorkspaceSymbol,
 };
 
+/// A language server of a test, which tells what it has of the one document that is open in it.
+#[cfg(test)]
+pub(crate) struct ServerOverPipes(std::sync::mpsc::Receiver<String>);
+
+#[cfg(test)]
+impl ServerOverPipes {
+    /// The text after the next change that arrives.
+    pub(crate) fn text(&self) -> String {
+        self.0.recv_timeout(Duration::from_secs(10)).expect("the server hears of a change")
+    }
+
+    fn answer(input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
+        let mut reader = horizon_tooling::ContentLengthReader::new(input);
+        let mut writer = horizon_tooling::ContentLengthWriter::new(output);
+        let mut text = String::new();
+        while let Ok(Some(body)) = reader.read_message(false) {
+            let message: Value = serde_json::from_slice(&body).expect("a message");
+            let params = &message["params"];
+            match message["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    params["textDocument"]["text"].as_str().expect("a text").clone_into(&mut text);
+                    let _ = tells.send(text.clone());
+                }
+                Some("textDocument/didChange") => {
+                    for change in params["contentChanges"].as_array().expect("changes") {
+                        let new = change["text"].as_str().expect("a text");
+                        if change["range"].is_null() {
+                            new.clone_into(&mut text);
+                            continue;
+                        }
+                        // The texts of these tests have only letters of one byte.
+                        let at = |end: &str| {
+                            let place = &change["range"][end];
+                            let number = |name: &str| place[name].as_u64().expect("a number") as usize;
+                            let line = number("line");
+                            text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + number("character")
+                        };
+                        let range = at("start")..at("end");
+                        text.replace_range(range, new);
+                    }
+                    let _ = tells.send(text.clone());
+                }
+                method => {
+                    let Some(id) = message.get("id") else { continue };
+                    let can = serde_json::json!({ "capabilities": { "textDocumentSync": 2 } });
+                    let result = if method == Some("initialize") { can } else { Value::Null };
+                    let answer = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                    if writer.write_message(&answer).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl LspManager {
+    /// Opens `path` in a server that runs in a thread of the test.
+    pub(crate) fn open_over_pipes(&mut self, path: &Path, lines: Vec<String>) -> ServerOverPipes {
+        let spec = crate::tools::catalog::default_server_catalog().into_iter().next().expect("a server");
+        let root = PathBuf::from("pipes");
+        let (from_hex, to_server) = std::io::pipe().expect("a pipe");
+        let (from_server, to_hex) = std::io::pipe().expect("a pipe");
+        let (tells, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ServerOverPipes::answer(from_hex, to_hex, &tells));
+        let server = LanguageServer::over(spec.client_options(&root, None), from_server, to_server, None);
+        assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
+        let key = make_server_key(&spec.name, &root, None);
+        let server = Arc::new(server);
+        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false };
+        self.servers.insert(key, managed);
+        self.start_with_spec(&spec, "", &root, None, path, lines).expect("it is open");
+        ServerOverPipes(heard)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1541,6 +1621,49 @@ mod tests {
         assert!(splices.into_iter().all(|splice| splice.put_into(&mut lines)));
         assert_eq!(lines, doc.lines());
         assert!(matches!(Edited::of(&doc, None), Edited::Whole(_)));
+    }
+
+    #[test]
+    fn a_server_that_refuses_an_edit_gets_the_whole_text() {
+        let path = PathBuf::from("behind.hor");
+        let mut doc = TextDocument::from_text("one\ntwo\nthree\n");
+        let mut lsp = LspManager::default();
+        let server = lsp.open_over_pipes(&path, doc.lines().to_vec());
+        assert_eq!(server.text(), "one\ntwo\nthree\n");
+        let elsewhere = || Edited::Lines(vec![LineSplice { first: 40, old_count: 1, lines: vec!["lost".to_owned()] }]);
+
+        // One that is refused when it is sent.
+        doc.insert("first ");
+        lsp.document_changed(&path, elsewhere(), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(lsp.known_text(&path), None);
+        assert_eq!(lsp.sends_at_ms(), Some(0), "the window wakes for it");
+        assert_eq!(lsp.take_behind(), std::slice::from_ref(&path));
+        lsp.document_changed(&path, Edited::of(&doc, None), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+        assert_eq!(lsp.sends_at_ms(), None);
+
+        // And one that doesn't fit the text that waits already.
+        doc.insert("second ");
+        lsp.mark_document_edited(&path, doc.lines().to_vec(), 0);
+        lsp.document_changed(&path, elsewhere(), doc.stamp(), 0);
+        assert_eq!(lsp.known_text(&path), None);
+        assert_eq!(lsp.take_behind(), std::slice::from_ref(&path));
+        lsp.document_changed(&path, Edited::of(&doc, None), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+
+        // From there on only what changes is sent.
+        let known = lsp.known_text(&path);
+        assert_eq!(known, Some(doc.stamp()));
+        doc.insert("third ");
+        let edited = Edited::of(&doc, known);
+        assert!(matches!(edited, Edited::Lines(_)));
+        lsp.document_changed(&path, edited, doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+        assert!(lsp.take_behind().is_empty());
     }
 
     #[test]
