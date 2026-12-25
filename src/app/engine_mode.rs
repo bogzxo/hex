@@ -535,6 +535,10 @@ impl super::HexApp {
                     .is_some_and(Runtime::back)
                 {
                     self.set_status("There is no step to go back to yet", false);
+                } else {
+                    // The game holds there and doesn't say so by itself.
+                    self.engine_state.paused = true;
+                    self.engine_sync_view();
                 }
             }
             // The next tick gives the game the editor's camera, or takes it back, and a jump to
@@ -2464,6 +2468,29 @@ mod margin_tests {
         let _ = std::fs::remove_file(scene);
         let _ = std::fs::remove_file(project);
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn a_game_is_paused_after_a_step_back() {
+        use super::Action;
+        use crate::engine::runtime::{Runtime, tests::fake_game};
+        let mut runtime = Runtime::listen().expect("a local port");
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while runtime.history().is_none() && std::time::Instant::now() < deadline {
+            runtime.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.engine_state.runtime = Some(runtime);
+        assert!(!app.engine_is_paused());
+        let view = app.engine_mount();
+        app.engine_handle_action(view, &Action::Custom("engine:back".into()));
+        assert!(app.engine_is_paused(), "it holds one tick earlier");
+        drop(app);
+        let asked = game.join().expect("the game ends with the link");
+        assert!(asked.iter().any(|asked| asked["op"] == "rewind_to_tick" && asked["args"]["tick"] == 9), "{asked:?}");
     }
 
     #[test]

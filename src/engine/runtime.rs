@@ -1026,11 +1026,11 @@ fn parse_picked(state: &Value) -> Option<Picked> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A game at the other end of the bridge that answers each question about its recording.
-    fn fake_game(endpoint: String) -> std::thread::JoinHandle<Vec<Value>> {
+    pub(crate) fn fake_game(endpoint: String) -> std::thread::JoinHandle<Vec<Value>> {
         std::thread::spawn(move || {
             let mut game =
                 horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");

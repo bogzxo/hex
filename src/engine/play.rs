@@ -299,7 +299,7 @@ impl PlayState {
         }
         self.history = Some(history);
         self.tick_text.clear();
-        let _ = write!(self.tick_text, "tick {} / {}", history.tick, history.newest);
+        let _ = write!(self.tick_text, "tick {} / {}", history.tick, history.newest.max(history.tick));
     }
 }
 

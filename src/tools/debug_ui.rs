@@ -728,6 +728,10 @@ pub struct TimelineBar {
     marks_revision: u64,
     /// The ribbon shows a running game's history and no debugger's.
     engine: bool,
+    /// The history of the running game, its `(oldest, newest, current)` tick.
+    range: Option<(u64, u64, u64)>,
+    /// A debugger looks into the scripts of the game that is shown.
+    debugged: bool,
     engine_target: Option<u64>,
 }
 
@@ -754,13 +758,17 @@ impl TimelineBar {
             marks: Vec::new(),
             marks_revision: 0,
             engine: false,
+            range: None,
+            debugged: false,
             engine_target: None,
         }
     }
 
-    /// Shows the history of a running game that has no debug session: the retained ticks from
-    /// `oldest` to `newest`, at `current`. `None` hands the bar back to the debugger.
+    /// Shows the history of a running game: the retained ticks from `oldest` to `newest`, at
+    /// `current`. `None` hands the bar back to the debugger. The debugger of a game knows nothing
+    /// of its ticks, so the bar keeps showing these while a script of the game is held.
     pub fn show_engine(&mut self, range: Option<(u64, u64, u64)>) {
+        self.range = range;
         let Some((oldest, newest, current)) = range else {
             if std::mem::take(&mut self.engine) {
                 self.view = TimelineView::default();
@@ -770,7 +778,8 @@ impl TimelineBar {
         self.engine = true;
         self.total_steps = None;
         self.view.oldest = oldest;
-        self.view.newest = newest.max(oldest);
+        // A tick that a mistake ended is not among the retained ones.
+        self.view.newest = newest.max(oldest).max(current);
         self.view.current = current;
         self.view.reverse_available = true;
     }
@@ -787,17 +796,22 @@ impl TimelineBar {
             self.marks.clear();
             self.marks.extend(ribbon.marks().copied());
         }
-        if self.engine && !tools.debug.is_debugging() {
+        self.debugged = tools.debug.is_debugging();
+        if self.engine && !self.debugged {
             return;
+        }
+        let of_game = tools.debug.is_game();
+        self.is_hidl = tools.debug.is_hidl();
+        self.stopped = tools.debug.is_stopped();
+        self.trapped = tools.debug.is_trapped();
+        if of_game && self.range.is_some() {
+            return self.show_engine(self.range);
         }
         self.engine = false;
         if self.view != *tools.debug.timeline_view() {
             self.view = tools.debug.timeline_view().clone();
         }
         self.total_steps = tools.debug.timeline_total_steps();
-        self.is_hidl = tools.debug.is_hidl();
-        self.stopped = tools.debug.is_stopped();
-        self.trapped = tools.debug.is_trapped();
     }
 
     /// Whether the pointer holds a moment of the run.
@@ -808,7 +822,7 @@ impl TimelineBar {
 
     /// Whether the bar is worth showing: a HIDL session that is stopped, or a game's history.
     pub fn is_relevant(&self) -> bool {
-        self.engine || (self.is_hidl && self.stopped)
+        (self.engine && !self.debugged) || (self.is_hidl && self.stopped)
     }
 
     pub fn drain_actions(&mut self) -> Vec<DebugViewAction> {
@@ -893,6 +907,9 @@ impl TimelineBar {
         }
         if self.engine {
             self.view.current = position;
+            if let Some((_, _, current)) = &mut self.range {
+                *current = position;
+            }
         } else if self.total_steps.is_some() {
             self.requested_step = Some(position);
         } else {
@@ -1005,6 +1022,7 @@ impl Widget for TimelineBar {
                 .into_iter()
                 .find_map(|(rect, text, action)| {
                     rect.contains(point).then_some(match action {
+                        DebugViewAction::StepBack if self.engine => "Back to the tick before",
                         DebugViewAction::StepBack => "Step Back (Alt+F10)",
                         DebugViewAction::Stop => "Stop (Shift+F5)",
                         _ => text,
@@ -1248,7 +1266,14 @@ impl Widget for TimelineBar {
                         .into_iter()
                         .find(|(r, _, _)| r.contains(ptr.position))
                     {
-                        self.view_actions.push(act);
+                        // The debugger of a game keeps no history, the game does.
+                        if self.engine && act == DebugViewAction::StepBack {
+                            if let Some(tick) = self.adjacent_tick(false) {
+                                self.request_position(tick);
+                            }
+                        } else {
+                            self.view_actions.push(act);
+                        }
                     }
                     ctx.consume();
                     ctx.redraw();
@@ -2547,5 +2572,31 @@ impl Widget for CausalLayer {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod ribbon_tests {
+    use super::*;
+
+    /// The ribbon used to say "Tick 0" at a mistake, because it asked the debugger, which has no ticks of a game.
+    #[test]
+    fn the_ticks_of_a_game_are_shown_while_a_debugger_looks_into_it() {
+        let mut tools = Tools::new();
+        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        let mut bar = TimelineBar::new();
+        bar.show_engine(Some((100, 498, 499)));
+        bar.sync_from_tools(&tools);
+        assert_eq!((bar.view.oldest, bar.view.current, bar.view.newest), (100, 499, 499));
+        assert!(!bar.is_relevant(), "it comes when a script is held");
+        assert_eq!(bar.adjacent_tick(false), Some(498), "what Step Back asks the game for");
+
+        bar.request_position(300);
+        bar.sync_from_tools(&tools);
+        assert_eq!((bar.view.current, bar.take_engine_target()), (300, Some(300)), "a drag goes to the game");
+
+        bar.show_engine(None);
+        bar.sync_from_tools(&tools);
+        assert_eq!(bar.view, TimelineView::default(), "a game without a history");
     }
 }
