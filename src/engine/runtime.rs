@@ -1,7 +1,7 @@
 //! The existing Horizon editor bridge, scoped to one preview process.
 
 use glam::Vec2;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{Shutdown, TcpListener};
 use std::time::{Duration, Instant};
@@ -468,7 +468,10 @@ impl Runtime {
                             }
                             sample.ribbon = Some(ribbon);
                         }
-                        Ask::Entities if ok => sample.entities = Some(parse_entities(&state)),
+                        Ask::Entities if ok => {
+                            sample.entities = Some(parse_entities(&state));
+                            sample.rows = Some(parse_rows(&state));
+                        }
                         Ask::Replay if ok => sample.replay = Some(parse_trail(&state["after"])),
                         // An older game answers with an error: an empty pick then falls back to the text.
                         Ask::Pick => sample.picked = Some(parse_picked(&state).unwrap_or_default()),
@@ -502,11 +505,6 @@ impl Runtime {
                     ),
                 )),
                 BridgeMessage::Error { message, .. } => sample.logs.push((message, true)),
-                BridgeMessage::Other(value) if value["type"] == "scene_tree" => {
-                    let mut rows = Vec::new();
-                    tree(&value["root"], 0, &mut rows);
-                    sample.rows = Some(rows);
-                }
                 BridgeMessage::Other(value)
                     if matches!(
                         value["type"].as_str(),
@@ -567,7 +565,6 @@ impl Runtime {
         }
         if self.connected && self.refresh.elapsed() >= Duration::from_millis(500) {
             self.refresh = Instant::now();
-            self.send(&BridgeMessage::Other(json!({ "type": "get_scene_tree" })));
             self.send(&BridgeMessage::GetMetrics {
                 request_id: None,
                 gpu_passes: true,
@@ -657,24 +654,6 @@ fn parse_heat(state: &Value) -> Option<Vec<(String, LineHeat)>> {
     )
 }
 
-fn tree(node: &Value, depth: usize, rows: &mut Vec<(usize, String, bool)>) {
-    if depth > 64 || rows.len() >= 2048 {
-        return;
-    }
-    if let Some(name) = node.get("name").and_then(Value::as_str) {
-        rows.push((
-            depth,
-            name.chars().take(160).collect(),
-            node["enabled"].as_bool().unwrap_or(true),
-        ));
-    }
-    if let Some(children) = node["children"].as_array() {
-        for child in children {
-            tree(child, depth + 1, rows);
-        }
-    }
-}
-
 /// Parses off-thread `thread func` / `par map` task spans from a bridge profiler message.
 pub(crate) fn parse_worker_tasks(value: &Value) -> Vec<WorkerTaskSpan> {
     let arr = value
@@ -751,6 +730,41 @@ pub(crate) fn parse_worker_tasks(value: &Value) -> Vec<WorkerTaskSpan> {
             })
         })
         .collect()
+}
+
+/// The entities of an `entities` answer as rows of a tree, each with how deep it lies. The children stand below their
+/// parent, in the order the game has them.
+fn parse_rows(state: &Value) -> Vec<(usize, String, bool)> {
+    let all = state["entities"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let numbers: HashMap<u64, usize> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(at, it)| Some((it["entityId"].as_u64()?, at)))
+        .collect();
+    let (mut children, mut roots) = (vec![Vec::new(); all.len()], Vec::new());
+    for (at, entity) in all.iter().enumerate() {
+        match entity["parentId"]
+            .as_u64()
+            .and_then(|parent| numbers.get(&parent))
+        {
+            Some(&parent) => children[parent].push(at),
+            None => roots.push(at),
+        }
+    }
+    let mut rows = Vec::with_capacity(all.len());
+    let mut waiting: Vec<_> = roots.into_iter().rev().map(|at| (at, 0)).collect();
+    while let Some((at, depth)) = waiting.pop() {
+        let name = all[at]["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("(no name)");
+        rows.push((depth, name.chars().take(160).collect(), true));
+        waiting.extend(children[at].iter().rev().map(|&at| (at, depth + 1)));
+    }
+    rows
 }
 
 /// The entities of an `entities` answer, as id and place in the scene.
@@ -844,6 +858,36 @@ mod tests {
             }
             asked
         })
+    }
+
+    /// Spawned things are in it too, and one whose parent the game doesn't tell of stands at the edge.
+    #[test]
+    fn the_running_game_is_shown_as_a_tree() {
+        let state = json!({ "entities": [
+            { "entityId": 7, "name": "arm", "parentId": 3 },
+            { "entityId": 3, "name": "hero", "parentId": null },
+            { "entityId": 9, "name": "shot", "parentId": null, "scenePath": null },
+            { "entityId": 8, "name": "hand", "parentId": 7 },
+            { "entityId": 4, "name": "hat", "parentId": 3 },
+            { "entityId": 5, "name": "", "parentId": 99 },
+        ] });
+        let rows = parse_rows(&state);
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|(depth, name, _)| (*depth, name.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0, "hero"),
+                (1, "arm"),
+                (2, "hand"),
+                (1, "hat"),
+                (0, "shot"),
+                (0, "(no name)")
+            ]
+        );
+        assert!(parse_rows(&json!({})).is_empty());
     }
 
     #[test]

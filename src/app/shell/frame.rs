@@ -43,6 +43,15 @@ enum ExecutionState {
 }
 
 impl ExecutionState {
+    /// Of a game that stands at no breakpoint.
+    const fn of_game(is_in_past: bool, is_paused: bool) -> Self {
+        match (is_in_past, is_paused) {
+            (true, _) => Self::Past,
+            (false, true) => Self::Paused,
+            (false, false) => Self::Running,
+        }
+    }
+
     /// The word that says the same as the color, for those who do not tell the colors apart.
     const fn word(self) -> &'static str {
         match self {
@@ -244,7 +253,11 @@ impl HexApp {
     fn shell_show_execution_state(&mut self) {
         let game_in_past = self.engine_viewing_past();
         let debug = &self.tools.debug;
-        let state = if debug.is_running() {
+        let state = if debug.is_running() && debug.is_game() {
+            // Its debugger knows neither of Pause nor, until the link is closed, that the game has ended.
+            let game = self.engine_child_id().is_some();
+            game.then(|| ExecutionState::of_game(game_in_past, self.engine_is_paused()))
+        } else if debug.is_running() {
             Some(ExecutionState::Running)
         } else if !debug.is_stopped() {
             game_in_past.then_some(ExecutionState::Past)

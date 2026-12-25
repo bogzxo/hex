@@ -438,7 +438,7 @@ impl SceneTree {
                     label(
                         canvas,
                         ctx.font,
-                        "Waiting for a runtime scene feed",
+                        "Waiting for the game",
                         bounds.x + 10.0,
                         bounds.y + 78.0,
                         t.readable_muted(),

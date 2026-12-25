@@ -522,7 +522,7 @@ impl super::HexApp {
                     .as_mut()
                     .is_some_and(Runtime::back)
                 {
-                    self.set_status("No reversible preview checkpoint is available", true);
+                    self.set_status("There is no step to go back to yet", false);
                 }
             }
             // The next tick gives the game the editor's camera, or takes it back, and a jump to
@@ -575,6 +575,10 @@ impl super::HexApp {
             .child
             .as_ref()
             .map(std::process::Child::id)
+    }
+
+    pub(super) fn engine_is_paused(&self) -> bool {
+        self.engine_state.paused
     }
 
     /// Streams for the debugger that looks into the scripts of the running game.
