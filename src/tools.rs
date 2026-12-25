@@ -38,6 +38,7 @@ pub mod problems;
 pub mod programs;
 pub mod ribbon;
 pub mod setup_flow;
+pub(crate) mod shell_help;
 pub mod task_picker;
 pub mod tasks;
 pub mod timeline;
@@ -249,12 +250,22 @@ impl Tools {
         self.policy = policy;
     }
 
+    /// Trusts the open folders, or no longer.
     pub fn trust_workspace(&mut self, trusted: bool) {
-        self.policy.workspace_trusted = trusted;
+        for root in &self.workspace_roots {
+            self.policy.set_trust(root, trusted);
+        }
     }
 
-    pub fn opt_in_server(&mut self, name: &str) {
-        self.policy.opt_in_server(name);
+    /// Whether every open folder is trusted. Without one there is nothing that could be.
+    pub fn is_workspace_trusted(&self) -> bool {
+        !self.workspace_roots.is_empty() && self.workspace_roots.iter().all(|root| self.policy.trusts(root))
+    }
+
+    /// The open folder that `place` lies in, if it isn't trusted.
+    pub fn untrusted_folder_of(&self, place: &Path) -> Option<PathBuf> {
+        let around = self.workspace_roots.iter().find(|root| lifecycle::lies_in(place, root))?;
+        (!self.policy.trusts(around)).then(|| around.clone())
     }
 
     pub fn set_server_enabled(&mut self, name: &str, enabled: bool) {
@@ -328,13 +339,14 @@ impl Tools {
     // Requests of a server's own (protocol extensions) and the HIDL designer hooks
 
     /// Whether a server may be asked anything now: switched on, and either the workspace is
-    /// trusted or the user opted in to this server. Same gate as starting it.
+    /// trusted or it runs, as it only does for a trusted folder.
     fn extension_gate(&self, server_name: &str) -> Result<(), ExtensionRefusal> {
         if !self.policy.is_server_enabled(server_name) {
             return Err(ExtensionRefusal::Disabled(server_name.to_owned()));
         }
         // Hex brings the server of HIDL itself and starts it in every folder.
-        if server_name != HIDL_SERVER_NAME && !self.policy.can_start(server_name) {
+        let runs = || self.lsp.running_servers().iter().any(|it| it.name == server_name);
+        if server_name != HIDL_SERVER_NAME && !self.is_workspace_trusted() && !runs() {
             return Err(ExtensionRefusal::NotTrusted(server_name.to_owned()));
         }
         Ok(())
@@ -612,7 +624,7 @@ impl Tools {
     }
 
     /// Connects a newly opened document to its language server following Hex C# selection,
-    /// project `needs`, opt-in trust gating, and once-per-session missing-server feedback.
+    /// project `needs`, the trust in its folder, and once-per-session missing-server feedback.
     /// Set `allow_start = false` for dry selection checks without launching a process.
     ///
     /// `lines` is only asked for the text when a server gets it.
@@ -638,6 +650,16 @@ impl Tools {
                 needs_satisfied,
                 trusted,
             } => {
+                // The source of a library belongs to the server that led there. One of its own would build the library.
+                if !trusted
+                    && self.workspace_roots.iter().all(|open| !lifecycle::lies_in(path, open))
+                    && let Some((root, solution)) = self.lsp.place_of_running(&spec.name)
+                {
+                    return match self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines()) {
+                        Ok(server_key) => DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution },
+                        Err(_) => DocumentLifecycleOutcome::SkippedDeferred,
+                    };
+                }
                 let mut command = command;
                 if !needs_satisfied {
                     return DocumentLifecycleOutcome::SkippedMissingProject {
@@ -675,19 +697,16 @@ impl Tools {
                     }
                 }
                 if !trusted {
-                    return DocumentLifecycleOutcome::DeferredOptIn {
+                    return DocumentLifecycleOutcome::NeedsTrust {
                         notice: MissingServerNotice {
                             path: path.to_path_buf(),
                             server_name: spec.name.clone(),
                             language_id: spec.language_id.clone(),
                             command,
-                            message: format!(
-                                "Opt in to start '{}' ({}) for this workspace.",
-                                spec.name, spec.language_id
-                            ),
+                            message: format!("'{}' can run code that is in {}, which is not trusted yet.", spec.name, root.display()),
                             install_hint: None,
                             can_quiet: false,
-                            needs_trust_opt_in: true,
+                            needs_trust: true,
                             failure: None,
                         },
                     };
@@ -883,7 +902,7 @@ impl Tools {
             message: msg,
             install_hint: hint,
             can_quiet: true,
-            needs_trust_opt_in: false,
+            needs_trust: false,
             failure: (stand_in == Some(&Real::NoAnswer)).then(|| "rustup gave no answer when it was asked for it.".to_owned()),
         };
         self.missing_notices.push(notice.clone());

@@ -667,58 +667,16 @@ fn build_rows() -> Vec<SettingRow> {
                 let Some(Value::Object(entries)) = values.get("workspace_trust") else {
                     return;
                 };
-                s.workspace_trust.clear();
-                for (folder, entry) in entries {
-                    let Value::Object(fields) = entry else {
-                        continue;
-                    };
-                    let mut trust = WorkspaceTrust::default();
-                    for (name, field) in fields {
-                        match (name.as_str(), field) {
-                            ("trusted", Value::Bool(yes)) => trust.trusted = *yes,
-                            ("servers", Value::Array(names)) => {
-                                trust.servers = names
-                                    .iter()
-                                    .filter_map(|n| match n {
-                                        Value::String(text) if !text.trim().is_empty() => {
-                                            Some(text.trim().to_ascii_lowercase())
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect();
-                            }
-                            _ => {}
-                        }
-                    }
-                    if !trust.is_empty() && !folder.trim().is_empty() {
-                        s.workspace_trust.insert(folder.clone(), trust);
-                    }
-                }
+                // A server that was once allowed alone isn't: nobody was told what it runs.
+                let trusted = entries.iter().filter(|(folder, entry)| {
+                    let Value::Object(fields) = entry else { return false };
+                    !folder.trim().is_empty() && fields.iter().any(|(name, yes)| name == "trusted" && *yes == Value::Bool(true))
+                });
+                s.trusted_folders = trusted.map(|(folder, _)| folder.clone()).collect();
             },
             write: |s| {
-                Value::Object(
-                    s.workspace_trust
-                        .iter()
-                        .filter(|(_, trust)| !trust.is_empty())
-                        .map(|(folder, trust)| {
-                            let mut fields =
-                                vec![("trusted".to_owned(), Value::Bool(trust.trusted))];
-                            if !trust.servers.is_empty() {
-                                fields.push((
-                                    "servers".to_owned(),
-                                    Value::Array(
-                                        trust
-                                            .servers
-                                            .iter()
-                                            .map(|n| Value::String(n.clone()))
-                                            .collect(),
-                                    ),
-                                ));
-                            }
-                            (folder.clone(), Value::Object(fields))
-                        })
-                        .collect(),
-                )
+                let entry = || Value::Object(vec![("trusted".to_owned(), Value::Bool(true))]);
+                Value::Object(s.trusted_folders.iter().map(|folder| (folder.clone(), entry())).collect())
             },
         },
         SettingRow {

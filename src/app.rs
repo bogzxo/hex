@@ -68,6 +68,8 @@ mod tab_tests;
 mod terminal;
 mod testing;
 mod tools;
+#[cfg(test)]
+mod trust_tests;
 mod typed_ahead;
 #[cfg(test)]
 mod typing_tests;
@@ -334,6 +336,7 @@ pub struct HexApp {
 impl HexApp {
     pub fn new(options: LaunchOptions) -> Self {
         use crate::modules::{ModuleId, ModuleRegistry};
+        crate::tools::shell_help::install();
         let mut modules = ModuleRegistry::new();
         modules.apply_cli_overrides(&options.module_overrides);
         let raw_args: Vec<String> = std::env::args().skip(1).collect();

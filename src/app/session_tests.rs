@@ -491,7 +491,7 @@ fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
             let project = folder.join("game");
             copy(&sample, &project);
             let mut window = start(folder, &[&project.display().to_string()]);
-            assert!(!app(&mut window).tools.policy.can_start("hidl"));
+            assert!(!app(&mut window).tools.policy.trusts(&project));
             let script = project.join("scripts/MarioController.hor");
             app(&mut window).dispatch(AppAction::OpenFile(script));
             wait(&mut window, "the colours", |app| {

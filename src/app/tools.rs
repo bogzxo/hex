@@ -65,8 +65,8 @@ pub(super) struct ToolsState {
     /// Tracks whether `DebugPanel` needs a snapshot refresh on this tick.
     pub(super) debug_panel_dirty: bool,
     pub(super) debug_trust_needed: bool,
-    /// What trust refused last was a plain run (Ctrl+F5), so Trust & Run goes on with that.
-    pub(super) refused_plain_run: bool,
+    /// What waits for the user's yes to a folder.
+    pub(super) after_trust: Option<run::AfterTrust>,
     /// The Python that was found to have debugpy.
     pub(super) python_with_debugpy: Option<String>,
     /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
@@ -1031,7 +1031,7 @@ impl super::HexApp {
                         command,
                         install_hint: spec.install.clone(),
                         can_quiet: true,
-                        needs_trust_opt_in: false,
+                        needs_trust: false,
                         failure: Some(reason.clone()),
                     }
                 });
@@ -1385,7 +1385,7 @@ impl super::HexApp {
                     self.tools_state.output_panel_dirty = true;
                     self.tools_note_server_started(&server_name);
                 }
-                DocumentLifecycleOutcome::DeferredOptIn { notice }
+                DocumentLifecycleOutcome::NeedsTrust { notice }
                 | DocumentLifecycleOutcome::Missing(notice) => {
                     self.tools_note_missing_server(notice);
                 }

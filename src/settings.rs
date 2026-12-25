@@ -56,7 +56,7 @@ pub use model::{
     USUAL_AI_EDIT_MAX_TOKENS, USUAL_DISCORD_HIDE_GLOBS,
     USUAL_EDIT_PREDICTIONS_DISABLED_LANGUAGES, USUAL_EDIT_PREDICTIONS_EXCLUDE, USUAL_FILES_EXCLUDE,
     USUAL_LOOK, USUAL_SEARCH_EXCLUDE, USUAL_SKIN, USUAL_TERMINAL_THEME, USUAL_THEME,
-    WORKSPACE_FILE, WORKSPACE_FOLDER, WorkspaceTrust, aero_swatch_find, appearance_migration, clean_patterns,
+    WORKSPACE_FILE, WORKSPACE_FOLDER, aero_swatch_find, appearance_migration, clean_patterns,
     family_of, matching_terminal_theme, mode_of, parse_rulers, portable_path_str, rulers_text,
     scroll_speed_of, skin_and_family, theme_follow_needs_pin, variant_of, workspace_trust_key,
 };

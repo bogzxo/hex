@@ -378,22 +378,6 @@ impl HapticPolicy {
     }
 }
 
-/// What the user trusted in one workspace folder: the whole workspace (language servers, F5 and
-/// Ctrl+F5 may run its code) and/or single servers opted in before full trust.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WorkspaceTrust {
-    pub trusted: bool,
-    /// Lower-case server names opted in on their own.
-    pub servers: BTreeSet<String>,
-}
-
-impl WorkspaceTrust {
-    /// Nothing trusted, so nothing worth keeping.
-    pub fn is_empty(&self) -> bool {
-        !self.trusted && self.servers.is_empty()
-    }
-}
-
 /// The key a folder's trust is kept under: the path with forward slashes, no trailing slash, and
 /// lower case where the file system ignores case (Windows, macOS).
 pub fn workspace_trust_key(folder: &std::path::Path) -> String {
@@ -873,10 +857,9 @@ pub struct HexSettings {
     pub hidl_fix_on_save: bool,
     pub hidl_live_values: bool,
     pub exception_breakpoints: BTreeMap<String, bool>,
-    /// What was trusted in each workspace folder (user scope only, never read from a workspace's
-    /// own `.hex/settings.hor`), keyed by [`workspace_trust_key`]. Fed to `Tools::policy` when a
-    /// folder is opened and written back when a trust grant or revoke changes it.
-    pub workspace_trust: BTreeMap<String, WorkspaceTrust>,
+    /// The folders whose code may run, as [`workspace_trust_key`] writes them. Read from the user's own file only, never
+    /// from a folder's `.hex/settings.hor`. Fed to `Tools::policy` and written back when a grant or a revoke changes it.
+    pub trusted_folders: BTreeSet<String>,
 
     // ---- Languages & Files ----
     pub server_paths: BTreeMap<String, String>,
@@ -1156,7 +1139,7 @@ impl Default for HexSettings {
             hidl_fix_on_save: true,
             hidl_live_values: true,
             exception_breakpoints: BTreeMap::new(),
-            workspace_trust: BTreeMap::new(),
+            trusted_folders: BTreeSet::new(),
 
             server_paths: BTreeMap::new(),
             server_settings: BTreeMap::new(),
@@ -1289,28 +1272,6 @@ impl HexSettings {
             theme_mode: if follows_system { "system" } else { "dark" }.to_string(),
             ..Self::default()
         }
-    }
-
-    /// What the user trusted in `folder` (nothing when never asked).
-    pub fn trust_for(&self, folder: &std::path::Path) -> WorkspaceTrust {
-        self.workspace_trust
-            .get(&workspace_trust_key(folder))
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    /// Keeps what is trusted in `folder`. Returns whether the stored value changed. A folder with
-    /// nothing trusted any more is forgotten, so the file never lists a revoked one.
-    pub fn remember_trust(&mut self, folder: &std::path::Path, trust: WorkspaceTrust) -> bool {
-        let key = workspace_trust_key(folder);
-        if trust.is_empty() {
-            return self.workspace_trust.remove(&key).is_some();
-        }
-        if self.workspace_trust.get(&key) == Some(&trust) {
-            return false;
-        }
-        self.workspace_trust.insert(key, trust);
-        true
     }
 
     /// Returns a clean clone without pending disk writes.

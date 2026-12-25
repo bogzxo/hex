@@ -707,7 +707,7 @@ pub fn spawn_probe(catalog: &ServerCatalog, policy: &ServerPolicy, root: Option<
         let path_env = refreshed_process_path();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
         // A server that rustup only stands in for isn't there.
-        let real = |server: &str, found: PathBuf| match programs::real(&found, root.as_deref().filter(|_| policy.can_start(server))) {
+        let real = |server: &str, found: PathBuf| match programs::real(&found, root.as_deref().filter(|root| policy.is_server_enabled(server) && policy.trusts(root))) {
             Real::Here(path) => Some(path),
             Real::NotInstalled(_) | Real::NoAnswer => None,
         };
@@ -1029,14 +1029,14 @@ mod tests {
         let notice = loop {
             match tools.on_document_opened(&file, Vec::new, Some("rust"), true) {
                 DocumentLifecycleOutcome::Asking { .. } if Instant::now() < end => thread::sleep(Duration::from_millis(10)),
-                DocumentLifecycleOutcome::DeferredOptIn { notice } => break notice,
+                DocumentLifecycleOutcome::NeedsTrust { notice } => break notice,
                 other => panic!("{other:?}"),
             }
         };
         assert!(Path::new(&notice.command).starts_with(there.folder.join("own")), "{}", notice.command);
         assert!(!there.projects_ran());
 
-        tools.policy.workspace_trusted = true;
+        tools.trust_workspace(true);
         let (path, version) = probed(&tools);
         assert!(path.starts_with(&there.project) && version == "9.9.9", "{} {version}", path.display());
         assert!(there.projects_ran());

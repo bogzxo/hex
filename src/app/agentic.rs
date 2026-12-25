@@ -1662,6 +1662,12 @@ impl super::HexApp {
         }
     }
 
+    fn agentic_say_in_composer(&mut self, text: &str) {
+        if let Some(view) = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id)) {
+            view.set_composer_text(text);
+        }
+    }
+
     /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
     fn agentic_send(&mut self, text: String) {
         self.agentic_send_with_context(text, false);
@@ -1722,6 +1728,20 @@ impl super::HexApp {
             self.set_status(why, true);
             return;
         }
+        // An agent runs the hooks and the servers that a project names, and in this way it asks nobody. The model on
+        // this computer starts nothing.
+        let again = text.clone();
+        let goes_on = move |app: &mut Self| {
+            app.agentic_say_in_composer("");
+            app.agentic_send_with_context(again, replay_history);
+        };
+        if provider != ProviderKind::Local && !self.tools_may_run("The agent", &folder, goes_on) {
+            self.agentic_say_in_composer(&text);
+            return;
+        }
+        let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
+            return;
+        };
         let mut history: Vec<(String, String)> = Vec::new();
         let mut asked: Option<String> = None;
         for m in &chat.messages {

@@ -872,7 +872,7 @@ impl Tools {
     }
 
     fn require_trust(&self) -> Result<(), LaunchRefusal> {
-        if self.policy.workspace_trusted {
+        if self.is_workspace_trusted() {
             Ok(())
         } else {
             Err(LaunchRefusal::NotTrusted)
@@ -904,10 +904,7 @@ impl Tools {
     }
 
     fn is_outside_workspace(&self, file: &Path) -> bool {
-        match self.workspace_root.as_deref() {
-            None => true,
-            Some(root) => !file.starts_with(root),
-        }
+        self.workspace_roots.iter().all(|root| !super::lifecycle::lies_in(file, root))
     }
 
     /// Whether `config` may start without workspace trust. Trust is about the code a folder brings

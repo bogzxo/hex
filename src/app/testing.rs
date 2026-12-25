@@ -144,6 +144,9 @@ impl super::HexApp {
                 None => self.set_status("Open a failed HIDL test to watch it fail.", true),
             },
             "test.repeat" => {
+                if !self.testing_may_run(|app| _ = app.testing_run_command("test.repeat")) {
+                    return true;
+                }
                 if !self.testing_state.controller.repeat_last() {
                     self.set_status("There is no test run to repeat yet.", true);
                 }
@@ -168,6 +171,9 @@ impl super::HexApp {
 
     /// `Ctrl+R A`.
     fn testing_run_all(&mut self) {
+        if !self.testing_may_run(Self::testing_run_all) {
+            return;
+        }
         if !self.testing_ready(AfterDiscovery::RunAll) {
             return;
         }
@@ -217,8 +223,8 @@ impl super::HexApp {
             self.set_status("This file has no failed HIDL test to watch.", true);
             return;
         };
-        if !self.tools.policy.workspace_trusted {
-            self.set_status("Trust this folder before debugging its tests.", true);
+        let again = file.to_owned();
+        if !self.testing_may_run(move |app| app.testing_watch_it_fail(&again)) {
             return;
         }
         let Some(hidl) = crate::tools::hidl::resolve_hidl_binary(None) else {
@@ -261,7 +267,21 @@ impl super::HexApp {
         self.testing_state.controller.revision()
     }
 
+    /// Tests are code of the open folders, and building them runs more of it.
+    fn testing_may_run(&mut self, then: impl FnOnce(&mut Self) + 'static) -> bool {
+        let folders: Vec<PathBuf> =
+            self.tools.workspace_roots().iter().filter(|root| !self.tools.policy.trusts(root)).cloned().collect();
+        if !folders.is_empty() {
+            self.tools_ask_for_trust("The test run", folders, then);
+            return false;
+        }
+        true
+    }
+
     fn testing_run_failed(&mut self) {
+        if !self.testing_may_run(Self::testing_run_failed) {
+            return;
+        }
         if !self.testing_ready(AfterDiscovery::RunFailed) {
             return;
         }
@@ -291,6 +311,10 @@ impl super::HexApp {
 
     /// A request run, or handed to the debugger when it asks for that.
     fn testing_start(&mut self, request: RunRequest) {
+        let again = request.clone();
+        if !self.testing_may_run(move |app| app.testing_start(again)) {
+            return;
+        }
         if request.debug {
             self.testing_hand_to_debugger(request);
         } else {

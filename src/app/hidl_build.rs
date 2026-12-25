@@ -185,9 +185,7 @@ impl super::HexApp {
                 BuildCenterEvent::BrowseTarget => self.hidl_build_browse_target(),
                 BuildCenterEvent::StartBuild => self.hidl_build_start(),
                 BuildCenterEvent::RunArtifact => {
-                    if let Some(art) = &self.hidl_build_state.artifact {
-                        let _ = Command::new(&art.output_path).spawn();
-                    }
+                    self.hidl_build_run_artifact();
                 }
                 BuildCenterEvent::DebugArtifact => {
                     let path = PathBuf::from(&self.hidl_build_state.input_path);
@@ -285,6 +283,16 @@ impl super::HexApp {
         dir.join(format!("{stem}{ext}")).display().to_string()
     }
 
+    fn hidl_build_run_artifact(&mut self) {
+        let place = PathBuf::from(&self.hidl_build_state.input_path);
+        if !self.tools_may_run("The program", &place, Self::hidl_build_run_artifact) {
+            return;
+        }
+        if let Some(art) = &self.hidl_build_state.artifact {
+            let _ = Command::new(&art.output_path).spawn();
+        }
+    }
+
     pub(super) fn hidl_build_start(&mut self) {
         if self.hidl_build_state.worker.is_some() {
             return;
@@ -301,6 +309,10 @@ impl super::HexApp {
             return;
         }
         if self.script_runs_refuse() {
+            return;
+        }
+        let place = PathBuf::from(&self.hidl_build_state.input_path);
+        if self.hidl_build_state.gates.run_tests && !self.tools_may_run("The build with its tests", &place, Self::hidl_build_start) {
             return;
         }
         let stub = crate::tools::hidl::sibling_of(&exe, "hidl");

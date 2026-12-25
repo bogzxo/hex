@@ -1664,6 +1664,9 @@ impl super::HexApp {
         {
             view.warn_before_play();
         }
+        if !self.tools_may_run("The game", &root, Self::engine_run_again) {
+            return;
+        }
         let runtime = Runtime::listen().ok();
         let mut cmd = Command::new(&program);
         if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {

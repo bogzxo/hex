@@ -714,7 +714,7 @@ impl super::HexApp {
             return false;
         }
 
-        let trusted = consented || self.tools.policy.workspace_trusted;
+        let trusted = consented || self.tools.is_workspace_trusted();
         if !trusted {
             let request = ConfirmAlertRequest::new(
                 "Run task from an untrusted workspace?",

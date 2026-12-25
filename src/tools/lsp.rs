@@ -680,6 +680,13 @@ impl LspManager {
             .filter_map(|managed| Some((managed.server.name(), managed.server.process_id()?)))
     }
 
+    /// Where a server of this name runs, for what lies outside of every project.
+    pub fn place_of_running(&self, name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+        let mut found: Vec<_> = self.servers.iter().filter(|(_, it)| it.spec.name == name && it.server.failure().is_none()).collect();
+        found.sort_by_key(|(key, _)| *key);
+        found.first().map(|(_, it)| (it.root.clone(), it.solution.clone()))
+    }
+
     pub fn running_servers(&self) -> Vec<RunningServerInfo> {
         let mut out: Vec<RunningServerInfo> = self
             .servers

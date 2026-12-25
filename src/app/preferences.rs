@@ -33,7 +33,7 @@ use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
     AddedServer, ExtensionSettingsGroup, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
-    Settings, SettingsPanel, SettingsPanelEvent, SettingsPanelTab, StatusTone, WorkspaceTrust,
+    Settings, SettingsPanel, SettingsPanelEvent, SettingsPanelTab, StatusTone,
     editorconfig_for_path, mode_of,
 };
 use crate::terminal::Terminal;
@@ -869,50 +869,28 @@ impl super::HexApp {
             .set_debug_adapter_path(DEBUGGER_ADAPTER, key.debugger_path.clone());
     }
 
-    /// Keeps `tools.policy.workspace_trusted` and `trusted_servers` of the open folder in step
-    /// with the user's settings (`workspace_trust`, the user file only, so a repository cannot
-    /// trust itself).
-    ///
-    /// * The folder changed (or first look): what the user trusted there before goes onto
-    ///   `Tools`, nothing for a folder never asked about. Documents already open get their
-    ///   language server again when that trusts them, as the explicit trust action does.
-    /// * Otherwise a grant or revoke made on `Tools` since is written to the settings, saved with
-    ///   them at shutdown.
+    /// Keeps the folders that `tools` trusts in step with the user's settings (`workspace_trust`, the user file only, so
+    /// that no folder can trust itself). At first they come from there, later a grant or a revoke goes there. Documents
+    /// that are open get their server when their folder turns out to be trusted.
     pub(super) fn preferences_sync_trust(&mut self) {
         let root = self.tools.workspace_root().map(Path::to_path_buf);
-        if !self.preferences_state.trust_loaded || self.preferences_state.trust_root != root {
-            let stored = match &root {
-                Some(folder) => self.settings.borrow().trust_for(folder),
-                None => WorkspaceTrust::default(),
-            };
-            let opens_servers = stored.trusted || !stored.servers.is_empty();
-            self.tools.policy.workspace_trusted = stored.trusted;
-            self.tools.policy.trusted_servers = stored.servers;
-            self.preferences_state.trust_root = root;
+        let is_first = !self.preferences_state.trust_loaded;
+        if is_first {
+            self.tools.policy.trusted_folders = self.settings.borrow().trusted_folders.clone();
             self.preferences_state.trust_loaded = true;
-            if opens_servers {
-                let paths: Vec<PathBuf> = self.with_editor(|ed| {
-                    ed.tabs()
-                        .iter()
-                        .filter_map(|t| t.path().map(Path::to_path_buf))
-                        .collect()
-                });
-                for path in paths {
-                    self.tools_on_document_opened(&path);
-                }
-            }
-            return;
-        }
-        let Some(folder) = root else {
-            return;
-        };
-        let now = WorkspaceTrust {
-            trusted: self.tools.policy.workspace_trusted,
-            servers: self.tools.policy.trusted_servers.clone(),
-        };
-        if self.settings.borrow_mut().remember_trust(&folder, now) {
+        } else if self.settings.borrow().trusted_folders != self.tools.policy.trusted_folders {
+            self.settings.borrow_mut().trusted_folders = self.tools.policy.trusted_folders.clone();
             self.session_state.controller.mark_dirty();
         }
+        crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
+        if (is_first || self.preferences_state.trust_root != root) && self.tools.is_workspace_trusted() {
+            let paths: Vec<PathBuf> =
+                self.with_editor(|ed| ed.tabs().iter().filter_map(|t| t.path().map(Path::to_path_buf)).collect());
+            for path in paths {
+                self.tools_on_document_opened(&path);
+            }
+        }
+        self.preferences_state.trust_root = root;
     }
 
     /// Puts the terminal store on the dock and its panes (`Terminal::apply_settings`), and the

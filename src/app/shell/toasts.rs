@@ -209,10 +209,17 @@ impl HexApp {
         if text.is_empty() {
             return;
         }
-        self.shell_state
-            .toasts
-            .pending
-            .push((severity, text, actions));
+        let toasts = &mut self.shell_state.toasts;
+        if toasts.pending.iter().any(|(_, waits, _)| *waits == text) {
+            return;
+        }
+        // The same again is one card that stands longer.
+        if let Some(card) = toasts.cards.iter_mut().find(|card| !card.leaving && card.notice.text == text) {
+            card.elapsed = 0.0;
+            card.ring_age = 0.0;
+            return;
+        }
+        toasts.pending.push((severity, text, actions));
     }
 
     /// What was `said` isn't true any more: its cards go, and the status line is empty if it still has it.

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::settings::workspace_trust_key;
 use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, locate_on_path, pick_solution, root_satisfies_needs,
 };
@@ -84,14 +85,29 @@ pub struct ServerPolicy {
     pub missing_cards: bool,
     /// Servers permanently silenced via "Don't show again" (`HexLanguages.MISSING_QUIET`).
     pub quiet_missing: BTreeSet<String>,
-    /// Explicit workspace trust flag. Defaults to `false` so untrusted workspaces never auto-start.
-    pub workspace_trusted: bool,
-    /// Per-server explicit opt-in granted even before full workspace trust.
-    pub trusted_servers: BTreeSet<String>,
+    /// The folders that the user trusts, as `workspace_trust_key` writes them. What lies in one is trusted with it.
+    pub trusted_folders: BTreeSet<String>,
     /// User-defined custom servers from user settings (`HexSettings.AddedServers`).
     pub added_servers: Vec<AddedServerSpec>,
     /// One-shot migration marker (`HexSettings.CSharpAnalyzersMoved`).
     pub csharp_analyzers_moved: bool,
+}
+
+/// Whether `folder` is one of `trusted` or lies in one.
+pub fn is_trusted(trusted: &BTreeSet<String>, folder: &Path) -> bool {
+    if trusted.is_empty() {
+        return false;
+    }
+    let Ok(folder) = std::path::absolute(folder) else { return false };
+    // `trusted/../other` isn't in `trusted`.
+    let goes_up = folder.components().any(|part| part == std::path::Component::ParentDir);
+    !goes_up && folder.ancestors().any(|around| trusted.contains(&workspace_trust_key(around)))
+}
+
+/// Whether `path` is `folder` or lies in it.
+pub fn lies_in(path: &Path, folder: &Path) -> bool {
+    let folder = workspace_trust_key(folder);
+    path.ancestors().any(|around| workspace_trust_key(around) == folder)
 }
 
 impl Default for ServerPolicy {
@@ -105,8 +121,7 @@ impl Default for ServerPolicy {
             file_associations: BTreeMap::new(),
             missing_cards: true,
             quiet_missing: BTreeSet::new(),
-            workspace_trusted: false,
-            trusted_servers: BTreeSet::new(),
+            trusted_folders: BTreeSet::new(),
             added_servers: Vec::new(),
             csharp_analyzers_moved: true,
         }
@@ -128,12 +143,21 @@ impl ServerPolicy {
         true
     }
 
-    pub fn can_start(&self, name: &str) -> bool {
-        if !self.is_server_enabled(name) {
-            return false;
+    /// Whether a program may run code that lies in `folder`.
+    pub fn trusts(&self, folder: &Path) -> bool {
+        is_trusted(&self.trusted_folders, folder)
+    }
+
+    pub fn set_trust(&mut self, folder: &Path, trusted: bool) {
+        let Ok(folder) = std::path::absolute(folder) else { return };
+        if trusted {
+            self.trusted_folders.insert(workspace_trust_key(&folder));
+        } else {
+            // It would still be trusted with a folder around it.
+            for around in folder.ancestors() {
+                self.trusted_folders.remove(&workspace_trust_key(around));
+            }
         }
-        let lower = name.to_ascii_lowercase();
-        self.workspace_trusted || self.trusted_servers.contains(&lower)
     }
 
     pub fn set_server_enabled(&mut self, name: &str, enabled: bool) {
@@ -149,12 +173,6 @@ impl ServerPolicy {
                 allow.remove(&lower);
             }
         }
-    }
-
-    pub fn opt_in_server(&mut self, name: &str) {
-        let lower = name.to_ascii_lowercase();
-        self.disabled_servers.remove(&lower);
-        self.trusted_servers.insert(lower);
     }
 
     pub fn quiet_missing_server(&mut self, name: &str) {
@@ -203,7 +221,7 @@ impl ServerPolicy {
     }
 }
 
-/// Nonblocking user-facing feedback when a language server is absent or requires opt-in.
+/// Nonblocking user-facing feedback when a language server is absent or its folder isn't trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingServerNotice {
     pub path: PathBuf,
@@ -213,7 +231,7 @@ pub struct MissingServerNotice {
     pub message: String,
     pub install_hint: Option<String>,
     pub can_quiet: bool,
-    pub needs_trust_opt_in: bool,
+    pub needs_trust: bool,
     /// What it said when it is there but does not run, such as rustup's stand-in for a component that was
     /// never installed.
     pub failure: Option<String>,
@@ -246,7 +264,7 @@ pub enum DocumentLifecycleOutcome {
         root: PathBuf,
         solution: Option<PathBuf>,
     },
-    DeferredOptIn {
+    NeedsTrust {
         notice: MissingServerNotice,
     },
     Missing(MissingServerNotice),
@@ -500,7 +518,7 @@ pub fn select_server(
     let trusted = if spec.name == HIDL_SERVER_NAME && located.is_some() {
         true
     } else {
-        policy.can_start(&spec.name)
+        policy.trusts(&root)
     };
 
     ServerSelection::Selected {

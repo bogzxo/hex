@@ -535,7 +535,7 @@ impl super::super::HexApp {
         };
         let mut sidebar = wb.dock_host.ensure_pane_ui(crate::dock::SIDEBAR_ID);
         let visible = self.sidebar_visible && sidebar.is_visible(panel);
-        let needs_trust = !self.tools.policy.workspace_trusted
+        let needs_trust = !self.tools.is_workspace_trusted()
             && (self.tools.workspace_root().is_some() || self.tools_state.debug_trust_needed);
 
         if let Some(bar) = sidebar.get_mut::<DebugToolbar>(toolbar) {
@@ -1185,6 +1185,9 @@ impl super::super::HexApp {
             self.set_status("Open a .hor file first to run HIDL replay", true);
             return;
         };
+        if !self.tools_may_run("The replay", &path, move |app| app.tools_hidl_replay(verify)) {
+            return;
+        }
         let Some(hidl_bin) = crate::tools::hidl::resolve_hidl_binary(None) else {
             self.set_status(
                 "Could not locate standalone hidl executable for HIDL replay",

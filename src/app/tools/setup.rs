@@ -129,7 +129,7 @@ enum WindowEvent {
     RunStep(SetupRunItem),
     RunAll(Vec<SetupRunItem>),
     Copy(String),
-    OptIn(String),
+    Trust(String),
     HideNotice(String),
 }
 
@@ -137,7 +137,7 @@ enum WindowEvent {
 enum Hit {
     Nav(SetupTab),
     SetupAll,
-    OptIn(String),
+    Trust(String),
     HideNotice(String),
     InstallStep(String),
     CopyCmd(String),
@@ -692,13 +692,13 @@ impl GuidedSetupWindow {
                                 }
                                 bx = hide_r.x - 8.0;
                             }
-                            if notice.needs_trust_opt_in {
+                            if notice.needs_trust {
                                 let opt_r = Rect::new(bx - 104.0, banner.y + 5.0, 104.0, 24.0);
-                                let hit = Hit::OptIn(notice.server_name.clone());
+                                let hit = Hit::Trust(notice.server_name.clone());
                                 Self::paint_button(
                                     canvas,
                                     opt_r,
-                                    "Opt In & Start",
+                                    "Trust & Start",
                                     &ui_semi,
                                     true,
                                     self.hover.as_ref() == Some(&hit),
@@ -708,8 +708,8 @@ impl GuidedSetupWindow {
                                     hits.push((opt_r, hit));
                                 }
                             }
-                            let msg = if notice.needs_trust_opt_in {
-                                "Workspace opt-in required before starting this server."
+                            let msg = if notice.needs_trust {
+                                "This server can run code of the project, so its folder has to be trusted first."
                             } else if notice.failure.is_some() {
                                 "This server is there but doesn't run."
                             } else {
@@ -999,7 +999,7 @@ impl Widget for GuidedSetupWindow {
                         Some(Hit::AllRow(name)) => self.set_tab(SetupTab::Language(name)),
                         Some(Hit::ToggleLog) => self.log_open = !self.log_open,
                         Some(Hit::CopyCmd(cmd)) => self.events.push(WindowEvent::Copy(cmd)),
-                        Some(Hit::OptIn(srv)) => self.events.push(WindowEvent::OptIn(srv)),
+                        Some(Hit::Trust(srv)) => self.events.push(WindowEvent::Trust(srv)),
                         Some(Hit::HideNotice(srv)) => {
                             self.events.push(WindowEvent::HideNotice(srv));
                         }
@@ -1174,7 +1174,7 @@ impl LanguageStatusItem {
 }
 
 impl super::super::HexApp {
-    /// A document's server is missing or needs an opt-in: keep the notice, announce it once per
+    /// A document's server is missing or waits for trust: keep the notice, announce it once per
     /// session via the status bar (`⚠ Set Up <Lang>`), and let the user open the guided setup.
     pub(super) fn tools_note_missing_server(&mut self, notice: MissingServerNotice) {
         let label = display_lang_name(&notice.server_name);
@@ -1183,9 +1183,9 @@ impl super::super::HexApp {
             .setup
             .shown_once
             .insert(notice.server_name.to_ascii_lowercase());
-        let short = if notice.needs_trust_opt_in {
+        let short = if notice.needs_trust {
             format!(
-                "{SET_UP_TEXT} {label}: {} needs opt-in for this workspace",
+                "{SET_UP_TEXT} {label}: {} waits until this folder is trusted",
                 notice.server_name
             )
         } else if notice.failure.is_some() {
@@ -1246,9 +1246,9 @@ impl super::super::HexApp {
                 .unwrap_or_else(|| display_lang_name(&n.server_name));
             SetUpItem {
                 text: format!("{SET_UP_TEXT} {lang_label}"),
-                tooltip: if n.needs_trust_opt_in {
+                tooltip: if n.needs_trust {
                     format!(
-                        "{} is not allowed to start in this workspace yet. Click to open guided setup.",
+                        "{} can run code of this folder, so it starts when the folder is trusted. Click to open the guided setup.",
                         n.server_name
                     )
                 } else if let Some(failure) = &n.failure {
@@ -1416,12 +1416,17 @@ impl super::super::HexApp {
                         self.tools_state.pending_clipboard = Some(cmd);
                         self.set_status("Install command copied to clipboard", false);
                     }
-                    WindowEvent::OptIn(server) => {
-                        self.tools.policy.opt_in_server(&server);
+                    WindowEvent::Trust(server) => {
+                        let notice = self.tools_state.setup.notices.iter().find(|notice| notice.server_name == server);
+                        let Some(path) = notice.map(|notice| notice.path.clone()) else { continue };
                         self.tools_state.setup.forget(&server);
-                        self.set_status(format!("Starting {server}..."), false);
-                        self.tools_state.setup.pending_attach_servers.push(server);
                         self.tools_state.setup.dirty = true;
+                        if let ServerSelection::Selected { root, trusted: false, .. } =
+                            self.tools.select_server_for_document(&path, None)
+                        {
+                            self.tools_ask_for_server(&server, root);
+                            self.tools_trust_and_run();
+                        }
                     }
                     WindowEvent::HideNotice(server) => {
                         self.tools.policy.quiet_missing_server(&server);
@@ -1551,7 +1556,7 @@ impl super::super::HexApp {
             self.tools_state.setup.dirty = true;
         }
 
-        // 5. Auto-attach LSP for open tabs matching newly installed / opted-in servers.
+        // 5. Auto-attach LSP for open tabs matching newly installed servers.
         if !self.tools_state.setup.pending_attach_servers.is_empty() {
             let ready = std::mem::take(&mut self.tools_state.setup.pending_attach_servers);
             let open_paths: Vec<PathBuf> = self.editor.open_paths();

@@ -591,6 +591,14 @@ impl HexApp {
     // ── running ──────────────────────────────────────────────────────────────────────────────
 
     fn notebooks_run_cells(&mut self, range: CellRange, follow: Follow) {
+        // Python takes modules from the folder that it runs in.
+        let open = self.notebooks_state.open.as_ref();
+        let place = open.and_then(|open| open.path.clone()).or_else(|| self.primary_root());
+        if let Some(place) = place
+            && !self.tools_may_run("The notebook", &place, move |app| app.notebooks_run_cells(range, follow))
+        {
+            return;
+        }
         let current = self.notebooks_current_cell();
         let Some(open) = self.notebooks_state.open.as_mut() else {
             return;

@@ -38,6 +38,20 @@ pub(in crate::app) struct DebuggedGame {
     waits: bool,
 }
 
+/// What the user was asked to trust, and what goes on after a yes.
+pub(in crate::app) struct AfterTrust {
+    /// The words of the card.
+    said: String,
+    folders: Vec<PathBuf>,
+    then: Box<dyn FnOnce(&mut HexApp)>,
+}
+
+impl std::fmt::Debug for AfterTrust {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("AfterTrust").field("folders", &self.folders).finish_non_exhaustive()
+    }
+}
+
 impl super::super::HexApp {
     // -----------------------------------------------------------------------------------------
     // F5 and friends
@@ -430,35 +444,69 @@ impl super::super::HexApp {
         started
     }
 
-    /// `debug.trust_workspace_and_run`: trusts the workspace and goes on with what was refused, the
-    /// plain run or the debug session.
+    /// `debug.trust_workspace_and_run`: trusts the folders that were asked about, and goes on with what waited for it.
     pub(super) fn tools_trust_and_run(&mut self) {
-        self.tools_trust_workspace();
-        if std::mem::take(&mut self.tools_state.refused_plain_run) {
-            self.tools_run_without_debugging();
-        } else {
-            self.tools_debug_or_continue();
+        let Some(waits) = self.tools_state.after_trust.take() else {
+            self.tools_trust_workspace();
+            return self.tools_debug_or_continue();
+        };
+        self.shell_take_back(&[waits.said]);
+        self.tools_trust(&waits.folders);
+        (waits.then)(self);
+    }
+
+    /// Whether `doing` may start now, as it can run code that lies in `place`. If not, a card says so, and its button
+    /// gives the trust and goes on with `then`. What lies outside of the open folders is one file that the user opened
+    /// and said to run, so nobody asks again.
+    pub(in crate::app) fn tools_may_run(
+        &mut self,
+        doing: &str,
+        place: &Path,
+        then: impl FnOnce(&mut Self) + 'static,
+    ) -> bool {
+        let Some(folder) = self.tools.untrusted_folder_of(place) else { return true };
+        self.tools_ask_for_trust(doing, vec![folder], then);
+        false
+    }
+
+    /// Asks once whether the code in `folders` may run. A new question takes the place of the one before.
+    pub(in crate::app) fn tools_ask_for_trust(
+        &mut self,
+        doing: &str,
+        folders: Vec<PathBuf>,
+        then: impl FnOnce(&mut Self) + 'static,
+    ) {
+        let named: Vec<String> = folders.iter().map(|folder| folder.display().to_string()).collect();
+        let said = format!(
+            "{doing} can run code that is in {}. This folder is not trusted yet, so nothing was started. Trust it only if \
+             you trust the code in it.",
+            named.join(" and ")
+        );
+        if let Some(before) = self.tools_state.after_trust.take()
+            && before.said != said
+        {
+            self.shell_take_back(&[before.said]);
         }
+        self.tools_state.after_trust = Some(AfterTrust { said: said.clone(), folders, then: Box::new(then) });
+        self.tools_state.debug_trust_needed = true;
+        self.tools_state.debug_panel_dirty = true;
+        self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
+        let yes = NoticeAction::new("Trust & Run", AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
+        self.shell_notify(NoticeSeverity::Warning, said, vec![yes]);
     }
 
     /// Says why nothing started, in the status line and in Output, and does the one helpful
     /// thing that follows from it. `plain_run` is Ctrl+F5, as opposed to F5.
     fn tools_launch_refused(&mut self, refusal: LaunchRefusal, plain_run: bool) {
         if matches!(&refusal, LaunchRefusal::NotTrusted) {
-            self.tools_state.refused_plain_run = plain_run;
-            self.tools_state.debug_trust_needed = true;
-            self.tools_state.debug_panel_dirty = true;
-            self.set_status("Not run: this workspace is not trusted yet.", false);
-            // Said once, where the answer is one click away.
-            self.shell_notify(
-                NoticeSeverity::Warning,
-                "This workspace is not trusted yet, so nothing was run. Trust it only if you trust \
-                 the code in it.",
-                vec![NoticeAction::new(
-                    "Trust & Run",
-                    AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()),
-                )],
-            );
+            let folders = self.tools.workspace_roots().to_vec();
+            self.tools_ask_for_trust("The program", folders, move |app| {
+                if plain_run {
+                    app.tools_run_without_debugging();
+                } else {
+                    app.tools_debug_or_continue();
+                }
+            });
             return;
         }
         let unsaved = matches!(&refusal, LaunchRefusal::NoTarget)
@@ -599,52 +647,56 @@ impl super::super::HexApp {
     // -----------------------------------------------------------------------------------------
     // Trust
 
-    /// The explicit workspace trust action. Grants what `tools` gates on trust: starting language
-    /// servers, debugging, running. The extensions host keeps its own switch in the Extensions
-    /// manager and is not changed by granting. Persisting `tools.policy.workspace_trusted` is the
-    /// settings owner's.
+    /// The explicit trust action for the open folders. Grants what is gated on trust: language servers, debugging, tests,
+    /// agents and everything else that runs code of a folder. Extensions are trusted one by one and are not changed by it.
     pub(super) fn tools_trust_workspace(&mut self) {
-        if self.tools.policy.workspace_trusted {
+        let folders = self.tools.workspace_roots().to_vec();
+        if folders.is_empty() {
+            self.set_status("Open a folder first. A single file is asked about when something wants to run it.", false);
+            return;
+        }
+        if self.tools.is_workspace_trusted() {
             self.set_status("This workspace is already trusted.", false);
             return;
         }
-        self.tools.trust_workspace(true);
+        if let Some(waits) = self.tools_state.after_trust.take() {
+            self.shell_take_back(&[waits.said]);
+        }
+        self.tools_trust(&folders);
+    }
+
+    /// The user said yes to `folders`. The servers of the open files start.
+    fn tools_trust(&mut self, folders: &[PathBuf]) {
+        for folder in folders {
+            self.tools.policy.set_trust(folder, true);
+            self.tools.output.append_line(
+                OutputChannelId::LanguageServers,
+                format!("{} is trusted now: language servers may start there, and its code may run.", folder.display()),
+                OutputStream::System,
+                false,
+            );
+        }
         self.tools_state.debug_trust_needed = false;
         self.tools_state.debug_panel_dirty = true;
-        self.tools.output.append_line(
-            OutputChannelId::LanguageServers,
-            "Workspace trusted by explicit command: language servers may start, and F5 / Ctrl+F5 may run workspace code.",
-            OutputStream::System,
-            false,
-        );
-        let paths: Vec<PathBuf> = self.with_editor(|ed| {
-            ed.tabs()
-                .iter()
-                .filter_map(|t| t.path().map(Path::to_path_buf))
-                .collect()
-        });
+        crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
+        let paths: Vec<PathBuf> = self.editor.open_paths();
         for path in paths {
             self.tools_on_document_opened(&path);
         }
         self.tools_state.output_panel_dirty = true;
-        self.set_status(
-            "Workspace trusted: language servers, debugging and running are allowed. Revoke Workspace Trust undoes it.",
-            false,
-        );
+        self.set_status("Trusted: language servers, debugging and running are allowed. Revoke Workspace Trust undoes it.", false);
     }
 
-    /// Takes workspace trust back: stops the debug session and the servers that only trust let
-    /// start. Extensions are trusted one by one and not with a workspace.
+    /// Takes the trust back: stops the debug session and the servers that only trust let start.
     pub(super) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
+        crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
+        self.tools_state.after_trust = None;
         self.tools.debug.stop();
-        let stopping: Vec<String> = self
-            .tools
-            .lsp
-            .running_servers()
-            .into_iter()
-            .filter(|s| !self.tools.policy.can_start(&s.name))
-            .map(|s| s.key)
+        let running = self.tools.lsp.running_servers().into_iter();
+        let stopping: Vec<String> = running
+            .filter(|it| it.name != crate::tools::hidl::HIDL_SERVER_NAME && !self.tools.policy.trusts(&it.root))
+            .map(|it| it.key)
             .collect();
         let count = stopping.len();
         for key in stopping {
@@ -652,13 +704,10 @@ impl super::super::HexApp {
         }
         self.tools.output.append_line(
             OutputChannelId::LanguageServers,
-            format!(
-                "Workspace trust revoked; stopped the debug session and {count} language server(s)."
-            ),
+            format!("Workspace trust revoked; stopped the debug session and {count} language server(s)."),
             OutputStream::System,
             false,
         );
-        self.tools_state.debug_panel_dirty = true;
         self.tools_state.output_panel_dirty = true;
         self.set_status("Workspace trust revoked.", false);
     }
@@ -666,8 +715,8 @@ impl super::super::HexApp {
     // -----------------------------------------------------------------------------------------
     // Language server of the file on screen
 
-    /// Starts the language server for the file on screen on request. In an untrusted workspace
-    /// this is the user's explicit opt-in for that one server. A disabled server stays disabled.
+    /// Starts the language server for the file on screen on request. In a folder that isn't trusted the user is asked
+    /// first, as servers run code of the project. A disabled server stays disabled.
     pub(super) fn tools_start_language_server(&mut self) {
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
             self.set_status("Open a file to start its language server.", false);
@@ -706,17 +755,10 @@ impl super::super::HexApp {
                 );
                 return;
             }
-            ServerSelection::Selected { spec, trusted, .. } => {
-                if !trusted {
-                    self.tools.opt_in_server(&spec.name);
-                    self.tools.output.append_line(
-                        OutputChannelId::LanguageServers,
-                        format!("Opted in to '{}' by explicit command.", spec.name),
-                        OutputStream::System,
-                        false,
-                    );
-                }
+            ServerSelection::Selected { spec, trusted: false, root, .. } => {
+                return self.tools_ask_for_server(&spec.name, root);
             }
+            ServerSelection::Selected { .. } => {}
         }
         let outcome = self
             .tools
@@ -742,6 +784,13 @@ impl super::super::HexApp {
             ),
         }
         self.tools_state.output_panel_dirty = true;
+    }
+
+    /// Asks before a server starts in `root`, which isn't trusted. After a yes the open files get theirs.
+    pub(super) fn tools_ask_for_server(&mut self, server: &str, root: PathBuf) {
+        // The folder around it may be the open one, then the yes is for that.
+        let folder = self.tools.untrusted_folder_of(&root).unwrap_or(root);
+        self.tools_ask_for_trust(&format!("The language server '{server}'"), vec![folder], |_| {});
     }
 
     /// Stops the language server serving the file on screen.
@@ -774,26 +823,14 @@ impl super::super::HexApp {
     pub(super) fn tools_show_status(&mut self) {
         self.tools_refresh_launch_summary();
         let mut lines: Vec<String> = Vec::new();
-        let policy = &self.tools.policy;
         lines.push(format!(
             "Workspace trust: {}",
-            if policy.workspace_trusted {
+            if self.tools.is_workspace_trusted() {
                 "trusted"
             } else {
-                "NOT trusted (servers and F5 / Ctrl+F5 need Trust Workspace or a per-server opt-in)"
+                "NOT trusted (servers, tests, F5 and everything else that runs its code ask first)"
             }
         ));
-        if !policy.trusted_servers.is_empty() {
-            lines.push(format!(
-                "Servers opted in: {}",
-                policy
-                    .trusted_servers
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
 
         let running = self.tools.lsp.running_servers();
         if running.is_empty() {

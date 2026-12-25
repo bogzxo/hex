@@ -280,6 +280,8 @@ impl HexApp {
                     ) {
                         Ok((root, entry)) => {
                             self.hidl_project_close_wizard();
+                            // Hex wrote every file in it.
+                            self.tools.policy.set_trust(&root, true);
                             self.queue.push(AppAction::OpenFolder(root));
                             self.queue.push(AppAction::OpenFile(entry));
                             self.set_status(format!("Created HIDL project '{name}'."), false);

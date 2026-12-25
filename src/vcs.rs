@@ -64,6 +64,13 @@ pub use merge::{
 };
 pub use merge_widget::{MergeConflictView, MergeDraft, merge_draft_key};
 pub use process::{DEFAULT_TIMEOUT, DISABLED_REASON, GitResult, validate_ref};
+
+/// What git says to `arguments` in `folder`. Nothing if it failed, or where Hex doesn't run it.
+#[must_use]
+pub fn ask_git(folder: &Path, arguments: &[String], timeout: std::time::Duration) -> Option<String> {
+    let done = process::run_owned(folder, arguments, None, timeout);
+    done.ok().then_some(done.output)
+}
 pub use rebase::{
     GitCheckpoint, RebaseAction, RebaseCommit, RebasePlan, RebaseView, create_checkpoint,
     execute_rebase, format_rebase_todo, list_checkpoints, load_rebase_plan, restore_checkpoint,

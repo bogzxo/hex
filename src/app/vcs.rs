@@ -305,9 +305,16 @@ impl super::HexApp {
         self.vcs_open_file_history_when_ready();
     }
 
+    /// `gh` starts a git of its own in the folder, which Hex can't tell anything.
+    fn vcs_may_ask_github(&self, root: &Path) -> bool {
+        let vcs = self.vcs.borrow();
+        let is_known = |repo: &crate::vcs::RepositoryState| repo.asks.is_none() && repo.status.is_some() && root.starts_with(&repo.root);
+        self.tools.policy.trusts(root) && vcs.repositories().iter().any(is_known)
+    }
+
     /// What the checks of the pull request on GitHub say, for the status bar, as in `6/6 CI`.
     pub(super) fn vcs_ci_status_item(&mut self) -> String {
-        let root = self.primary_root();
+        let root = self.primary_root().filter(|root| self.vcs_may_ask_github(root));
         self.vcs_state.ci_checks.summary(root.as_deref()).to_owned()
     }
 
