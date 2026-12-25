@@ -11,11 +11,10 @@ use crate::engine::character;
 const ENTRY_SCENE: &str = "scenes/Main.scene.hor";
 
 /// The first layer is the one that blocks stand on.
-const GAME_FIELDS: &str = "\
-    entry_scene: \"scenes/Main.scene.hor\",
+const GAME_FIELDS: &str = r#"    entry_scene: "scenes/Main.scene.hor",
     layers: [world, actors, camera_blockers, pickups],
     tags: [player, pickup],
-";
+"#;
 
 const COIN_PREFAB: &str = "\
 prefab 3d
