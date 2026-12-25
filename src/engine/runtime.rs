@@ -986,6 +986,11 @@ mod tests {
         assert_eq!(parse_measured(&status), Some(Some(measured)));
         assert_eq!(parse_measured(&json!({ "status": status })), Some(Some(measured)));
         assert_eq!(parse_measured(&json!({ "tick": 9 })), Some(None), "it keeps none");
+        assert_eq!(parse_measured(&json!({ "tick": 9, "range": null, "history": null })), Some(None), "it is off");
+        let begins = json!({ "tick": 0, "range": [0, 0], "history": {
+            "heldSeconds": 0, "bytes": 0, "limitBytes": 4096, "meanMs": 0, "longestMs": 0,
+        } });
+        assert_eq!(parse_measured(&begins), Some(Some(Measured { limit: 4096, ..Measured::default() })), "it has just begun");
         assert_eq!(parse_measured(&json!({ "lines": [] })), None, "the answer to something else");
 
         let mut history = parse_history(&status).expect("a history");
