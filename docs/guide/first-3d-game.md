@@ -139,7 +139,8 @@ Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. H
 
 **Brook** makes a `River3D`, a line of points that the water flows along from the first to the last. Pull a point to move it, pull between two points to get a new one, and pull a bank to make the river wider or narrower there.
 
-- `speed` is how fast it flows in the middle, in metres a second. It is slower at the banks and carries along whatever floats.
+- `width` is how many metres it is wide. `widths` says it for each point, also in metres, and is what a bank writes that you pull.
+- `speed` is how fast it flows in the middle, in metres a second, where it is as wide as `width`. It is slower at the banks and carries along whatever floats.
 - `rise` is how many metres it rises after five minutes of the strongest rain.
 
 ## Put in a model

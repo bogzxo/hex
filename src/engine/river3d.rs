@@ -21,8 +21,10 @@ pub(super) const RIVER: &str = "River3D";
 const FAR: f32 = 1_000.0;
 /// How near the pointer has to be to a handle, and a point to its neighbour to become one with it, in logical pixels.
 const NEAR: f32 = 9.0;
-/// A share of the width goes in steps of this while snapping, and is never less.
-const SHARE: f32 = 0.05;
+/// Metres in whose steps the width goes while snapping.
+const STEP: f32 = 0.1;
+/// Nowhere is it narrower than this share of its width, as the engine has it.
+const NARROWEST: f32 = 0.05;
 
 /// A handle, by the number of its point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,16 +156,19 @@ impl Line {
             let half = Vec2::new(away.x, away.z).dot(cut.along.perp()).abs();
             // The scale of the entity makes it wider too.
             let wide = half * 2.0 / self.place.matrix3.x_axis.length().max(1.0e-6);
-            let share = widths.get(number).copied().unwrap_or(1.0).max(SHARE);
+            let wide = snapped(wide, how.grid.map(|_| STEP));
+            let whole = |metres: f32| (metres * 100.0).round() / 100.0;
             if how.other {
-                *width = snapped(wide / share, how.grid.map(|_| 0.1)).max(0.1);
-            } else {
-                let share = snapped(wide / width.max(1.0e-6), how.grid.map(|_| SHARE)).max(SHARE);
-                if widths.len() <= number {
-                    widths.resize(number + 1, 1.0);
+                let now = widths.get(number).copied().unwrap_or(*width).max(*width * NARROWEST).max(1.0e-6);
+                let more = wide.max(STEP) / now;
+                for one in widths.iter_mut().chain([width]) {
+                    *one = whole(*one * more).max(0.01);
                 }
-                // As few places as anybody wants to read.
-                widths[number] = (share * 1_000.0).round() / 1_000.0;
+            } else {
+                if widths.len() <= number {
+                    widths.resize(number + 1, *width);
+                }
+                widths[number] = whole(wide.max(*width * NARROWEST));
             }
             let wide = half * 2.0;
             return Some((line, format!("{wide:.2} m wide")));
@@ -186,8 +191,8 @@ impl Line {
         } else {
             points.insert(number + 1, own);
             if widths.len() > number {
-                let next = widths.get(number + 1).copied().unwrap_or(1.0);
-                widths.insert(number + 1, (widths[number] + next) * 0.5);
+                let next = widths.get(number + 1).copied().unwrap_or(*width);
+                widths.insert(number + 1, ((widths[number] + next) * 50.0).round() / 100.0);
             }
             number + 1
         };
@@ -219,8 +224,7 @@ impl Line {
             document.preview_field(index, Some(self.component), "widths", widths)?;
         }
         if self.river.width != old.river.width {
-            let width = (self.river.width * 100.0).round() / 100.0;
-            document.preview_field(index, Some(self.component), "width", width.to_string())?;
+            document.preview_field(index, Some(self.component), "width", self.river.width.to_string())?;
         }
         Ok(())
     }
@@ -351,11 +355,11 @@ mod tests {
 
     #[test]
     fn a_point_is_pulled_made_and_taken_away() {
-        let text = "        // Down to the lake.\n        points: [(-8, 0, 0), (0, 0, 2), (8, 0, 0)],\n        widths: [1, 0.5],\n        width: 3,\n";
+        let text = "        // Down to the lake.\n        points: [(-8, 0, 0), (0, 0, 2), (8, 0, 0)],\n        widths: [3, 1.5],\n        width: 3,\n";
         let mut river = document(text);
         pull(&mut river, Held::Point(1), Vec3::new(11.1, 0.0, 4.9), false, Some(0.5));
         assert!(river.source.contains("points: [(-8, 0, 0), (1, 0, 5), (8, 0, 0)]"), "{}", river.source);
-        assert!(river.source.contains("// Down to the lake.") && river.source.contains("widths: [1, 0.5]"));
+        assert!(river.source.contains("// Down to the lake.") && river.source.contains("widths: [3, 1.5]"));
         // Up, with nothing beside.
         pull(&mut river, Held::Point(1), Vec3::new(11.0, 1.5, 5.0), true, Some(0.5));
         assert!(river.source.contains("(1, 1.5, 5)"), "{}", river.source);
@@ -363,9 +367,9 @@ mod tests {
         let mut river = document(text);
         pull(&mut river, Held::Between(0), Vec3::new(6.0, 0.0, -3.0), false, Some(1.0));
         assert!(river.source.contains("points: [(-8, 0, 0), (-4, 0, -3), (0, 0, 2), (8, 0, 0)]"), "{}", river.source);
-        assert!(river.source.contains("widths: [1, 0.75, 0.5]"), "{}", river.source);
+        assert!(river.source.contains("widths: [3, 2.25, 1.5]"), "{}", river.source);
         assert_eq!(pull(&mut river, Held::Point(1), Vec3::new(10.0, 0.0, 2.0), false, Some(1.0)), "Without this point");
-        assert!(river.source.contains("points: [(-8, 0, 0), (0, 0, 2), (8, 0, 0)]") && river.source.contains("widths: [1, 0.5]"));
+        assert!(river.source.contains("points: [(-8, 0, 0), (0, 0, 2), (8, 0, 0)]") && river.source.contains("widths: [3, 1.5]"));
     }
 
     #[test]
@@ -373,9 +377,9 @@ mod tests {
         let mut river = document("        points: [(-8, 0, 0), (0, 0, 0), (8, 0, 0)],\n");
         // It is 4 wide without being told.
         pull(&mut river, Held::Bank(1, 1.0), Vec3::new(10.0, 0.0, 3.02), false, Some(0.5));
-        assert!(river.source.contains("widths: [1, 1.5]") && !river.source.contains("width: "), "{}", river.source);
+        assert!(river.source.contains("widths: [4, 6]") && !river.source.contains("width: "), "{}", river.source);
         pull(&mut river, Held::Bank(0, -1.0), Vec3::new(2.0, 0.0, -5.0), true, Some(0.5));
-        assert!(river.source.contains("width: 10") && river.source.contains("widths: [1, 1.5]"), "{}", river.source);
+        assert!(river.source.contains("width: 10") && river.source.contains("widths: [10, 15]"), "{}", river.source);
     }
 
     #[test]
