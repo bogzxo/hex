@@ -385,14 +385,11 @@ impl EngineWorkspaceView {
 
     /// Gives all that are chosen a component. One that has it keeps its own.
     pub(super) fn add_everywhere(&mut self, kind: &str) {
-        let of = |id: usize| {
-            // A model doesn't turn white by it: its own material is what one goes on from.
-            let own = if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
-            own.ok().flatten().unwrap_or_default()
-        };
-        let writes = self.chosen().into_iter().map(|id| (id, Write::Component(kind.to_owned(), of(id)))).collect();
+        // A model doesn't turn white by it: its own material is what one goes on from.
+        let of = |id: usize| if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
+        let writes = added(kind, self.chosen().into_iter().map(|id| (id, of(id))));
         if let Some(doc) = &mut self.document {
-            let result = doc.write_all(writes, true);
+            let result = writes.and_then(|writes| doc.write_all(writes, true));
             self.result(result);
         }
     }
@@ -470,6 +467,21 @@ impl EngineWorkspaceView {
     }
 }
 
+
+/// Gives each of these a component with the fields that are its own. Who can't have one is left out, and why is only said if none can.
+fn added(kind: &str, each: impl Iterator<Item = (usize, Result<Option<Vec<(String, String)>>, String>)>) -> Result<Vec<(usize, Write)>, String> {
+    let (mut writes, mut fault) = (vec![], None);
+    for (id, own) in each {
+        match own {
+            Ok(own) => writes.push((id, Write::Component(kind.to_owned(), own.unwrap_or_default()))),
+            Err(why) => fault = Some(why),
+        }
+    }
+    match fault {
+        Some(why) if writes.is_empty() => Err(why),
+        _ => Ok(writes),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -625,6 +637,24 @@ entity Stone {
         assert_eq!([0, 1, 2, 3].map(count), [1, 1, 1, 0], "B had one");
         view(&mut shown).history(false);
         assert_eq!(shown.source(), LAMPS);
+    }
+
+    #[test]
+    fn a_model_with_all_its_materials_is_left_out_when_others_get_one() {
+        let source = "scene 3d\n\nentity A {\n    Material3D paint {\n        slot: \"Paint\",\n    },\n}\n\nentity B {\n    at: (1, 0, 0),\n}\n";
+        let mut shown = chosen(source, &["A", "B"]);
+        let full = || Err("Each material has one".to_owned());
+        let next = Ok(Some(vec![("slot".to_owned(), "\"Wood\"".to_owned())]));
+        let writes = added("Material3D", [(0, full()), (1, next)].into_iter()).unwrap();
+        let doc = view(&mut shown).document.as_mut().unwrap();
+        doc.write_all(writes, true).unwrap();
+        let slots = |id: usize| -> Vec<_> {
+            let own = doc.entities[id].components.iter().filter(|part| part.kind == "Material3D");
+            own.map(|part| field_value(&part.fields, &doc.source, &["slot"])).collect()
+        };
+        assert_eq!((slots(0), slots(1)), (vec![Some("\"Paint\"")], vec![Some("\"Wood\"")]), "{}", doc.source);
+        // If none of them can have one, somebody has to say why.
+        assert_eq!(added("Material3D", [(0, full()), (1, full())].into_iter()).err().unwrap(), "Each material has one");
     }
 
     #[test]
