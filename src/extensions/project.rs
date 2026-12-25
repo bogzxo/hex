@@ -187,7 +187,8 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
         Ok(ProjectCommand { title: command.title, shortcut: command.shortcut, function })
     });
     let commands = commands.collect::<Result<_, _>>()?;
-    let call = program.lookup(extension::LIBRARY.script.path, "call").ok_or_else(|| missing("hex.call"))?;
+    let library = format!("{}/{}", extension::LIBRARY.name, extension::LIBRARY.script.path);
+    let call = program.lookup(&library, "call").ok_or_else(|| missing("hex.call"))?;
     Ok(Built { program: Arc::new(program), main, call, commands })
 }
 
@@ -208,12 +209,17 @@ impl Refused {
         let problems = all.map(|(site, message)| match site.and_then(|site| Some((site, res.files.get(site.file)?))) {
             Some((site, file)) => {
                 let (line, column) = place(file.source, site.span.start);
-                item(folder, &file.path, line, column, message)
+                item(folder, in_package(&file.path), line, column, message)
             }
             None => item(folder, PROJECT_FILE, 0, 0, message),
         });
         Self::with(problems.collect())
     }
+}
+
+/// The path of a script in its own folder. The compiler puts the name of the package in front of it.
+pub(super) fn in_package(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(_, own)| own)
 }
 
 fn item(folder: &Path, file: &str, line: usize, column: usize, message: String) -> DiagnosticItem {

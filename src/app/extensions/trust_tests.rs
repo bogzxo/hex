@@ -345,7 +345,7 @@ fn an_extension_cannot_have_a_program_started_for_it() {
         format!("@command(\"Put {at}\")\nfunc put_{at}() {{ hex.write($\"{path}\", \"x\"); }}\n")
     });
     let script = format!(
-        "func folder() -> text {{ return hex.folder() + \"/../../../project\"; }}\n{}\
+        "func folder(): text {{ return hex.folder() + \"/../../../project\"; }}\n{}\
          @command(\"Fine\")\nfunc fine() {{ hex.write(folder() + \"/a.txt\", \"x\"); }}\nfunc main() {{}}",
         commands.collect::<String>(),
     );
@@ -394,8 +394,8 @@ fn a_function_can_change_the_text_a_thousand_times() {
 fn a_file_put_beside_a_running_extension_is_not_there_for_it() {
     let script = "@command(\"Look\")\nfunc look() {\n    \
                   let here = hex.exists(hex.folder() + \"/main.hor\");\n    \
-                  let new = hex.exists(hex.folder() + \"/new.txt\");\n    \
-                  hex.title_note($\"{here} {new}\");\n}\nfunc main() {}";
+                  let later = hex.exists(hex.folder() + \"/new.txt\");\n    \
+                  hex.title_note($\"{here} {later}\");\n}\nfunc main() {}";
     let place = Place::new().with("marks", "", script);
     let mut window = place.start();
     trusted(&mut window, "marks");

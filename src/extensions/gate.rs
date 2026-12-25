@@ -602,7 +602,8 @@ mod tests {
             std::os::unix::fs::symlink(to, &from).unwrap();
             #[cfg(windows)]
             {
-                // One of these needs no rights that a user doesn't have.
+                // One of these needs no rights that a user doesn't have, but it takes a `/` for an option.
+                let to = to.to_string_lossy().replace('/', "\\");
                 let made = horizon_tooling::process::hidden("cmd").args(["/c", "mklink", "/J"]).arg(&from).arg(to).output().unwrap();
                 assert!(made.status.success(), "{made:?}");
             }

@@ -1394,13 +1394,15 @@ mod tests {
         for id in AGENTS {
             app.extensions.raise_on_open(Path::new("a.rs"));
             app.extensions.raise_on_save(Path::new("a.rs"));
+            app.extensions.set_setting_value(id, "program", horizon_hidl::Value::String("nobody".into())).unwrap();
+            app.drain_extension_effects();
             let agent = app.extensions.get(id).unwrap();
             assert!(agent.commands().is_empty(), "{id}: {:?}", agent.commands());
             assert!(agent.views().is_empty(), "{id}: {:?}", agent.views());
             assert!(!app.extensions_state.title_notes.contains_key(id), "{id}");
             assert!(app.notices_for_extension(id).is_empty(), "{id}: {:?}", app.notices_for_extension(id));
         }
-        for event in ["on_open", "on_save", "on_change", "on_tab", "on_setting"] {
+        for event in ["on_open", "on_save", "on_change", "on_tab"] {
             for id in AGENTS {
                 app.extensions.deactivate(id);
             }
