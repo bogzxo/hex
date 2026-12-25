@@ -144,11 +144,27 @@ impl DataTip {
         if self.expression != expression {
             (self.first_row, self.turned, self.hover, self.editing) = (0, 0.0, None, None);
         }
+        self.follow_edit(&rows);
         self.expression = expression.to_owned();
         self.root = Some(root.clone());
         self.first_row = self.first_row.min(rows.len().saturating_sub(ROWS_SHOWN));
         (self.word, self.rows, self.knows_why) = (word, rows, debug.is_hidl());
         true
+    }
+
+    /// What is being written stays with its variable, which is in another row of `rows` when something above it was
+    /// opened. It ends when the variable isn't there any more.
+    fn follow_edit(&mut self, rows: &[TipRow]) {
+        self.editing = self.editing.take().and_then(|(part, input)| {
+            let Part::Row(index) = part else {
+                return Some((part, input));
+            };
+            let row = self.rows.get(index)?;
+            let is_it = |other: &TipRow| other.parent == row.parent && other.value.name == row.value.name;
+            let number = self.rows[..index].iter().filter(|other| is_it(other)).count();
+            let (index, _) = rows.iter().enumerate().filter(|(_, other)| is_it(other)).nth(number)?;
+            Some((Part::Row(index), input))
+        });
     }
 
     pub fn close(&mut self) {
@@ -514,6 +530,44 @@ mod tests {
         ] {
             assert_eq!(looked(line).as_deref(), Some(expression), "{line}");
         }
+    }
+
+    #[test]
+    fn a_new_value_goes_to_the_variable_it_was_written_for() {
+        let row = |parent: i32, name: &str, reference: i32| TipRow {
+            parent,
+            value: DebugVariable {
+                name: name.to_owned(),
+                value: "1".to_owned(),
+                type_name: None,
+                reference,
+                read_only: false,
+                evaluate_name: None,
+                memory_reference: None,
+                indexed_variables: None,
+                named_variables: None,
+            },
+            depth: 0,
+            open: false,
+            changed: false,
+        };
+        let closed = || vec![row(1, "a", 2), row(1, "b", 0)];
+        let writing = || DataTip {
+            rows: closed(),
+            editing: Some((Part::Row(1), InputLine::with_text("7".to_owned()))),
+            ..DataTip::default()
+        };
+        let mut tip = writing();
+        let opened = vec![row(1, "a", 2), row(2, "b", 0), row(2, "c", 0), row(1, "b", 0)];
+        tip.follow_edit(&opened);
+        tip.rows = opened;
+        tip.take_edit();
+        assert_eq!(tip.drain_actions(), [TipAction::Set { parent: 1, name: "b".into(), value: "7".into() }]);
+
+        // After a step the values have other numbers.
+        let mut tip = writing();
+        tip.follow_edit(&[row(8, "a", 9), row(8, "b", 0)]);
+        assert!(!tip.is_editing());
     }
 
     #[test]

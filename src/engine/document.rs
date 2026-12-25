@@ -1893,7 +1893,10 @@ impl Document {
         };
         let own = given(&node.fields, &|name| (name != "at").then(|| of_prefab(name)).flatten());
         let parts = node.components.iter().enumerate().filter_map(|(at, component)| {
-            let base = root.component(&component.kind)?;
+            // An entity may have two of a kind, and each has its own values.
+            let number = node.components[..at].iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind)).count();
+            let mut same = root.components.iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind));
+            let base = same.nth(number)?;
             Some((Some(at), given(&component.fields, &|name| has(&base.fields, name))))
         });
         let all = std::iter::once((None, own)).chain(parts).filter(|(_, fields)| !fields.is_empty());
@@ -2177,6 +2180,25 @@ mod tests {
 
     fn doc(source: &str) -> Document {
         Document::parse("test.scene.hor".into(), source.into()).unwrap()
+    }
+
+    #[test]
+    fn two_components_of_a_kind_go_back_to_their_own_values() {
+        let coin = |look: &str, shade: &str| {
+            format!("entity Coin {{\n    Sprite2D look {{\n        tint: {look},\n    }},\n    Sprite2D shade {{\n        tint: {shade},\n    }},\n}}\n")
+        };
+        let parsed = |name: &str, text: String| Document::parse(name.into(), text).unwrap();
+        let prefab = parsed("Coin.prefab.hor", format!("prefab 2d\n\n{}", coin("0x111111", "0x222222")));
+        let copy = parsed("Test.scene.hor", format!("scene 2d\n\n{}", coin("0x333333", "0x444444")));
+        let writes = copy.reverted(0, &prefab);
+        let values: Vec<_> = writes
+            .iter()
+            .map(|write| match write {
+                Write::Fields(part, fields) => (*part, fields[0].1.as_str()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(values, [(Some(0), "0x111111"), (Some(1), "0x222222")]);
     }
 
     #[test]

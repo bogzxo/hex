@@ -503,6 +503,10 @@ impl LspManager {
                 }
             };
             doc.known = fits.then_some(now);
+            if !fits {
+                // Part of it may be in what waits already.
+                self.behind.push(doc.path.clone());
+            }
             doc.send_at_ms = Some(now_ms.saturating_add(delay_after(doc.check, now.line_count())));
         }
         self.edited_ms = Some(now_ms);

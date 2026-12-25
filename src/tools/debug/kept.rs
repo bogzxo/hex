@@ -296,7 +296,7 @@ mod tests {
         assert!(!debug.breakpoints_follow(path, &short));
         assert!(!debug.breakpoints_follow(path, &TextDocument::from_text("")));
 
-        let back = TextDocument::from_text(format!("new\n{whole}"));
+        let back = TextDocument::from_text(&format!("new\n{whole}"));
         assert!(debug.breakpoints_follow(path, &back));
         assert_eq!(lines_of(&debug, path), [2, 3, 4]);
     }
