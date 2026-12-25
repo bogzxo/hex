@@ -273,6 +273,11 @@ pub(crate) fn project_field<'a>(source: &'a str, name: &str) -> Option<&'a str> 
     fields::get(source, "", name)
 }
 
+/// The file with `value` as the value of a field of the project itself. `None` if it has no project that can be read to its end.
+pub(crate) fn set_project_field(source: &str, name: &str, value: &str) -> Option<String> {
+    fields::set(source, "", name, value)
+}
+
 /// Reads the fields of a `project.hor` that Hex has a place for into [`HidlProjectManifest`].
 #[must_use]
 pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
