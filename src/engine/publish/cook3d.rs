@@ -12,6 +12,7 @@ use horizon::scene3d::{cook_game, finish_light};
 
 use super::package::{Entries, Files, is_3d_document};
 use super::{Event, reach};
+use crate::engine::incoming::plain;
 
 /// The fields of 3D components whose files are cooked. Whatever is named anywhere else is read as it is.
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
@@ -49,7 +50,12 @@ fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> 
         let naming = |gone: bool| {
             let out = &out;
             let files = entries.iter().filter(|(path, _)| NAMING.iter().any(|end| path.to_lowercase().ends_with(end)));
-            files.filter(move |(path, _)| out.contains(*path) == gone).map(|(_, bytes)| text(bytes)).collect::<Vec<_>>()
+            // A glTF file writes a space in the name of another as `%20`.
+            let named = |(path, bytes): (&String, &Vec<u8>)| {
+                let text = text(bytes);
+                if path.to_lowercase().ends_with(".gltf") { plain(&text) } else { text }
+            };
+            files.filter(move |(path, _)| out.contains(*path) == gone).map(named).collect::<Vec<_>>()
         };
         let (gone, stay) = (naming(true), naming(false));
         let names = |files: &[String], path: &str| files.iter().any(|file| file.contains(name_of(path)));
@@ -193,15 +199,17 @@ mod tests {
         let mut entries = Entries::new();
         for (path, text) in [
             ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" }, AudioSource3D hum { audio: \"m/hum.ogg\" } }"),
-            ("m/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"both.png"}]}"#),
-            ("m/other.gltf", r#"{"images":[{"uri":"both.png"}]}"#),
+            ("m/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"both.png"},{"uri":"old%20wood.png"},{"uri":"in%20both.png"}]}"#),
+            ("m/other.gltf", r#"{"images":[{"uri":"both.png"},{"uri":"in%20both.png"}]}"#),
             ("m/room.bin", "12345"),
             ("m/both.png", "x"),
+            ("m/old wood.png", "x"),
+            ("m/in both.png", "x"),
             ("m/hum.ogg", "x"),
         ] {
             entries.insert(path.into(), text.into());
         }
         let replaced = BTreeSet::from(["m/room.gltf".to_owned()]);
-        assert_eq!(left_out(&entries, &replaced).iter().collect::<Vec<_>>(), ["m/room.bin", "m/room.gltf"]);
+        assert_eq!(left_out(&entries, &replaced).iter().collect::<Vec<_>>(), ["m/old wood.png", "m/room.bin", "m/room.gltf"]);
     }
 }

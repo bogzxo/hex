@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 
 use hidl_syntax::files as script_files;
 
+use crate::engine::incoming::named_by;
+
 /// Most project files looked at, and the most bytes read from one text file.
 const MOST_FILES: usize = 50_000;
 const MOST_TEXT: u64 = 8 * 1024 * 1024;
 /// Extensions of assets that hold names of other files.
 const TEXT_ASSETS: &[&str] = &[
-    "gltf",
     "json",
     "tmx",
     "tsx",
@@ -474,14 +475,18 @@ pub(crate) fn plan(
         for map in index.maps(file) {
             add(map, &mut kept, &mut queue);
         }
-        let scannable = match file.kind {
-            Kind::Asset => file
-                .path
-                .rsplit_once('.')
-                .is_some_and(|(_, ext)| TEXT_ASSETS.contains(&ext.to_ascii_lowercase().as_str())),
-            _ => true,
-        };
-        if !scannable {
+        let ending = file.path.rsplit_once('.').map(|(_, ending)| ending.to_ascii_lowercase());
+        let ending = ending.unwrap_or_default();
+        if matches!(&*ending, "gltf" | "obj") {
+            // A model has its own way to write the names of its files, and it may be larger than any other text.
+            for name in named_by(&root.join(&file.path), u64::MAX) {
+                for next in index.text(&file.path, &name) {
+                    add(next, &mut kept, &mut queue);
+                }
+            }
+            continue;
+        }
+        if file.kind == Kind::Asset && !TEXT_ASSETS.contains(&&*ending) {
             continue;
         }
         let Some(source) = read(file) else {
@@ -679,6 +684,61 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
         }
         assert_eq!(plan.manifest.stripped_paths, ["models/other.glb"]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Programs write a space in the address of a file as `%20`.
+    #[test]
+    fn a_gltf_ships_with_files_that_have_spaces_in_their_names() {
+        let kept = kept("gltf-spaces", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            ("Main.scene.hor", "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/old room.gltf\" } }\n"),
+            (
+                "models/old room.gltf",
+                r#"{"buffers":[{"uri":"old%20room.bin"}],"images":[{"uri":"my%20maps/dark%20wood.png"},{"uri":"../b%C3%A4r.png"}]}"#,
+            ),
+            ("models/old room.bin", ""),
+            ("models/my maps/dark wood.png", ""),
+            ("models/my maps/light wood.png", ""),
+            ("b\u{e4}r.png", ""),
+        ]);
+        let of: Vec<_> = kept.iter().filter(|path| !path.ends_with(".hor")).collect();
+        assert_eq!(of, ["b\u{e4}r.png", "models/my maps/dark wood.png", "models/old room.bin", "models/old room.gltf"]);
+    }
+
+    /// An `.obj` names its materials in a file of their own, and only that one names the pictures.
+    #[test]
+    fn an_obj_ships_with_its_materials_and_their_pictures() {
+        let far_down = format!("{}mtllib a.mtl b.mtl\n", "v 0 0 0\n".repeat(10_000));
+        let kept = kept("obj-spaces", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            (
+                "Main.scene.hor",
+                "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/chair.obj\" } }\nentity B { NaniteMesh3D mesh { asset: \"models/far.obj\" } }\n",
+            ),
+            ("models/chair.obj", "# a chair\nmtllib old chair.mtl\nv 0 0 0\n"),
+            ("models/old chair.mtl", "newmtl seat\nmap_Kd -s 1 1 1 my maps\\dark wood.png\nnorm bumps.png\n"),
+            ("models/my maps/dark wood.png", ""),
+            ("models/bumps.png", ""),
+            ("models/far.obj", &far_down),
+            ("models/a.mtl", "newmtl a\nmap_Kd a.png\n"),
+            ("models/b.mtl", "newmtl b\nbump -bm 0.5 b.png\n"),
+            ("models/a.png", ""),
+            ("models/b.png", ""),
+            ("models/other.mtl", ""),
+            ("models/other.png", ""),
+        ]);
+        let of: Vec<_> = kept.iter().filter(|path| !path.ends_with(".hor")).collect();
+        assert_eq!(of, [
+            "models/a.mtl",
+            "models/a.png",
+            "models/b.mtl",
+            "models/b.png",
+            "models/bumps.png",
+            "models/chair.obj",
+            "models/far.obj",
+            "models/my maps/dark wood.png",
+            "models/old chair.mtl",
+        ]);
     }
 
     #[test]

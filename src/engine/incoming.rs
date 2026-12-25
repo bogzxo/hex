@@ -2,7 +2,7 @@
 //! others of their kind are, beside the window, and whatever a model needs comes along with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -40,7 +40,7 @@ pub(crate) fn is_for_the_project(file: &Path) -> bool {
 }
 
 /// `%20` and the like in the address of a file.
-fn plain(address: &str) -> String {
+pub(super) fn plain(address: &str) -> String {
     let bytes = address.as_bytes();
     let mut plain = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -60,9 +60,31 @@ fn plain(address: &str) -> String {
     String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// The files that a model names, as they are written in it. A `.glb` has everything in itself.
-fn named_by(model: &Path) -> Vec<String> {
+/// How far into an `.obj` it is enough to look while somebody waits. It may be large, and most programs name what
+/// belongs to it at its top.
+const TOP: u64 = 1 << 16;
+
+/// What stands behind `mtllib` in the first `most` bytes of an `.obj`.
+fn libraries(model: &Path, most: u64) -> Vec<String> {
+    let Ok(file) = std::fs::File::open(model) else { return vec![] };
+    let mut file = BufReader::new(file.take(most));
+    let (mut line, mut found) = (Vec::new(), Vec::new());
+    while file.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
+        if let Some(rest) = line.trim_ascii_start().strip_prefix(b"mtllib")
+            && rest.first().is_some_and(u8::is_ascii_whitespace)
+        {
+            found.push(String::from_utf8_lossy(rest).trim().replace('\\', "/"));
+        }
+        line.clear();
+    }
+    found
+}
+
+/// The files that a model names, by their paths from its folder. A `.glb` has everything in itself. Of an `.obj` only
+/// the first `most` bytes are looked at.
+pub(super) fn named_by(model: &Path, most: u64) -> Vec<String> {
     let folder = model.parent().unwrap_or(Path::new(""));
+    let is_there = |name: &String| folder.join(name).is_file();
     match &*ending(model) {
         "gltf" => {
             let text = std::fs::read(model).unwrap_or_default();
@@ -72,25 +94,30 @@ fn named_by(model: &Path) -> Vec<String> {
             addresses.filter(|address| !address.starts_with("data:")).map(plain).collect()
         }
         "obj" => {
-            // It may be large, and only the lines at its top name others.
-            let mut top = Vec::new();
-            if let Ok(file) = std::fs::File::open(model) {
-                let _ = file.take(1 << 16).read_to_end(&mut top);
-            }
-            let top = String::from_utf8_lossy(&top).into_owned();
             let mut named = Vec::new();
-            for library in top.lines().filter_map(|line| line.trim().strip_prefix("mtllib ")) {
-                let library = library.trim().to_owned();
-                let text = std::fs::read(folder.join(&library)).unwrap_or_default();
-                for line in String::from_utf8_lossy(&text).lines() {
-                    let line = line.trim();
-                    let is_map = ["map_", "bump ", "disp ", "norm "].iter().any(|start| line.starts_with(start));
-                    // Options stand before the name.
-                    if is_map && let Some(name) = line.split_whitespace().last() {
-                        named.push(name.replace('\\', "/"));
+            for line in libraries(model, most) {
+                // One line can name several libraries, but most programs also write a name with spaces as it is.
+                let libraries: Vec<String> = if is_there(&line) {
+                    vec![line]
+                } else {
+                    line.split_whitespace().map(str::to_owned).filter(is_there).collect()
+                };
+                for library in libraries {
+                    let text = std::fs::read(folder.join(&library)).unwrap_or_default();
+                    for line in String::from_utf8_lossy(&text).lines() {
+                        let Some((word, rest)) = line.trim().split_once(char::is_whitespace) else { continue };
+                        let is_map = word.starts_with("map_") || matches!(word, "bump" | "disp" | "norm");
+                        if !is_map || rest.len() > 1024 {
+                            continue;
+                        }
+                        // Options stand before the name and there can be spaces in it, so nothing says where it
+                        // begins. Every end of the line that is a file counts.
+                        let words: Vec<&str> = rest.split_whitespace().collect();
+                        let ends = (0..words.len()).map(|from| words[from..].join(" ").replace('\\', "/"));
+                        named.extend(ends.filter(is_there));
                     }
+                    named.push(library);
                 }
-                named.push(library);
             }
             named
         }
@@ -101,7 +128,7 @@ fn named_by(model: &Path) -> Vec<String> {
 /// The files a model comes with, those that are there. An error if they can't keep their place beside it.
 fn companions(model: &Path) -> Result<BTreeSet<String>, String> {
     let folder = model.parent().unwrap_or(Path::new(""));
-    let named: BTreeSet<String> = named_by(model).into_iter().filter(|name| folder.join(name).is_file()).collect();
+    let named: BTreeSet<String> = named_by(model, TOP).into_iter().filter(|name| folder.join(name).is_file()).collect();
     let inside = |name: &&String| Path::new(name).components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
     match named.iter().find(|name| !inside(name)) {
         Some(name) => Err(format!(
@@ -214,7 +241,7 @@ impl EngineWorkspaceView {
         // What a model brings along itself, when the whole folder was dropped.
         let brought: BTreeSet<PathBuf> = files
             .iter()
-            .flat_map(|file| named_by(file).into_iter().map(|name| file.parent().unwrap_or(Path::new("")).join(name)))
+            .flat_map(|file| named_by(file, TOP).into_iter().map(|name| file.parent().unwrap_or(Path::new("")).join(name)))
             .collect();
         files.retain(|file| !brought.contains(file));
         let mut jobs = Vec::new();
@@ -339,10 +366,16 @@ mod tests {
         assert_eq!(take_in(&home, &chair).unwrap(), home.join("chair/chair.obj"));
         assert!(home.join("chair/seat.png").is_file() && home.join("chair/chair.mtl").is_file());
 
+        outside.write("old lamp.mtl", "newmtl a\nmap_Kd -s 1 1 1 green glass.png\n");
+        outside.write("green glass.png", "glass");
+        let lamp = outside.write("lamp.obj", "mtllib old lamp.mtl\nv 0 0 0\n");
+        take_in(&home, &lamp).unwrap();
+        assert!(home.join("lamp/green glass.png").is_file() && home.join("lamp/old lamp.mtl").is_file());
+
         let up = outside.write("deep/hall.gltf", r#"{"images":[{"uri":"../seat.png"}]}"#);
         assert!(take_in(&home, &up).unwrap_err().contains("../seat.png"));
         let left: Vec<_> = std::fs::read_dir(&home).unwrap().map(|file| file.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 4, "{left:?}");
     }
 
     #[test]
