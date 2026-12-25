@@ -70,6 +70,12 @@ fn libraries(model: &Path, most: u64) -> Vec<String> {
     let mut file = BufReader::new(file.take(most));
     let (mut line, mut found) = (Vec::new(), Vec::new());
     while file.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
+        // The next line belongs to it.
+        if let Some(start) = line.trim_ascii_end().strip_suffix(b"\\") {
+            line.truncate(start.len());
+            line.push(b' ');
+            continue;
+        }
         if let Some(rest) = line.trim_ascii_start().strip_prefix(b"mtllib")
             && rest.first().is_some_and(u8::is_ascii_whitespace)
         {
@@ -146,7 +152,8 @@ pub(super) fn named_by(model: &Path, most: u64) -> Vec<String> {
                 let several = !is_there(&line) && words.iter().any(is_there);
                 for library in if several { words } else { vec![line] } {
                     let text = std::fs::read(folder.join(&library)).unwrap_or_default();
-                    for line in String::from_utf8_lossy(&text).lines() {
+                    let text = String::from_utf8_lossy(&text).replace("\\\r\n", " ").replace("\\\n", " ");
+                    for line in text.lines() {
                         let Some((word, rest)) = line.trim().split_once(char::is_whitespace) else { continue };
                         let is_shown = matches!(
                             word,
