@@ -14,6 +14,8 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
+use super::conditions;
+use super::together::{self, Bases};
 use super::document::{
     Component, Document, Entity, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
 };
@@ -308,6 +310,13 @@ enum Item {
     },
     Buttons {
         base: Rc<str>,
+        /// Only what can be done with several at once.
+        several: bool,
+    },
+    /// How many are chosen, with their names at the pointer.
+    Heading {
+        text: Rc<str>,
+        names: Rc<str>,
     },
     Section {
         fold: usize,
@@ -319,6 +328,8 @@ enum Item {
         text: &'static str,
         more: &'static str,
     },
+    /// The name of a group of parameters, above the first of them.
+    Group(Rc<str>),
     Field {
         property: Property,
         label: Rc<str>,
@@ -331,6 +342,10 @@ enum Item {
         picture: Option<Rc<Path>>,
         /// What stands there instead of a value that nobody has given yet.
         missing: Option<Missing>,
+        /// Which of its numbers aren't the same in all that are chosen, a bit for each.
+        mixed: u8,
+        /// It is only shown when this is so.
+        when: Option<Rc<str>>,
     },
 }
 
@@ -341,7 +356,8 @@ impl Item {
             Self::Preview { .. } => 46.0,
             Self::Buttons { .. } | Self::Field { .. } => 30.0,
             Self::Section { .. } => 29.0,
-            Self::Note { .. } => 24.0,
+            Self::Heading { .. } => 28.0,
+            Self::Note { .. } | Self::Group(_) => 24.0,
         }
     }
 }
@@ -378,10 +394,14 @@ fn missing(doc: &Document, target: Option<&str>) -> Missing {
     }
 }
 
+/// The folds from here on are those of components that only the prefab has.
+const INHERITED: usize = 10_000;
+
 /// The lines and what they were made from.
 struct Built {
     revision: u64,
     id: usize,
+    also: Vec<usize>,
     root: Option<PathBuf>,
     collapsed: HashSet<usize>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -436,8 +456,8 @@ impl Inspector {
 
     /// The lines for entity `id`, made again only if something they show changed.
     /// Scrolls to a component, as far as it takes to see it whole.
-    pub fn show_component(&mut self, doc: &Document, id: usize, component: usize, root: Option<&Path>) {
-        let items = self.items(doc, id, root);
+    pub fn show_component(&mut self, doc: &Document, id: usize, also: &[usize], component: usize, root: Option<&Path>) {
+        let items = self.items(doc, id, also, root);
         let is_its = |item: &Item| matches!(item, Item::Section { fold, .. } if *fold == component);
         let Some(first) = items.iter().position(is_its) else { return };
         let rest = &items[first + 1..];
@@ -449,11 +469,12 @@ impl Inspector {
         self.scroll = self.scroll.max(bottom - self.room.get()).min(top).max(0.0);
     }
 
-    fn items(&self, doc: &Document, id: usize, root: Option<&Path>) -> Rc<[Item]> {
+    fn items(&self, doc: &Document, id: usize, also: &[usize], root: Option<&Path>) -> Rc<[Item]> {
         let mut built = self.built.borrow_mut();
         if let Some(built) = built.as_mut()
             && built.revision == doc.revision()
             && built.id == id
+            && built.also == also
             && built.root.as_deref() == root
             && built.collapsed == self.collapsed
             && built.plain_size == self.plain_size.get()
@@ -468,10 +489,13 @@ impl Inspector {
             }
         }
         let mut stamps = Vec::new();
-        let items: Rc<[Item]> = self.build(doc, id, root, &mut stamps).into();
+        let mut items = self.build_shared(doc, id, also, root, &mut stamps);
+        hide(&mut items);
+        let items: Rc<[Item]> = items.into();
         *built = Some(Built {
             revision: doc.revision(),
             id,
+            also: also.to_vec(),
             root: root.map(Path::to_path_buf),
             collapsed: self.collapsed.clone(),
             stamps,
@@ -482,11 +506,11 @@ impl Inspector {
         items
     }
 
+    /// The line of a field of a component of `kind`, which the entity or its prefab has.
     fn field(
         &self,
-        doc: &Document,
-        id: usize,
-        root: Option<&Path>,
+        (doc, id, root): (&Document, usize, Option<&Path>),
+        kind: &str,
         property: Property,
         raw: &str,
     ) -> Item {
@@ -516,8 +540,12 @@ impl Inspector {
                 let path = root?.join(file);
                 (thumbs::drawable(&path) && path.is_file()).then(|| Rc::from(path))
             });
-        let kind = property.component.map_or("", |i| node.components[i].kind.as_str());
-        let help = field_help(kind, &property.key).unwrap_or_default();
+        let declared = self.script_field(kind, last(&property.key));
+        // A field of a script is explained by the `///` above it.
+        let help = match declared {
+            Some(field) => &*field.note,
+            None => field_help(kind, last(&property.key)).unwrap_or_default(),
+        };
         let gap = if help.is_empty() { "" } else { "\n" };
         Item::Field {
             hint: format!("{help}{gap}{}: {raw}{action}", property.key).into(),
@@ -527,6 +555,8 @@ impl Inspector {
             picture,
             property,
             missing: None,
+            mixed: 0,
+            when: declared.and_then(|field| field.when.clone()),
         }
     }
 
@@ -563,7 +593,7 @@ impl Inspector {
         let Some(script) = self.scripts.get(kind) else { return vec![] };
         let fields = script.fields.iter().filter(|field| field.is_given && !written(&field.name));
         let item = |field: &SchemaField| {
-            let mut item = self.field(doc, id, root, property(field), &field.value);
+            let mut item = self.field((doc, id, root), kind, property(field), &field.value);
             if let Item::Field { missing, hint, .. } = &mut item
                 && field.is_needed
             {
@@ -574,6 +604,83 @@ impl Inspector {
             item
         };
         fields.map(item).collect()
+    }
+
+    /// Puts the fields of a component of a script, which are the lines from `start` on, in the order of the script and
+    /// under the names of their groups. What the script doesn't have comes first.
+    fn arrange(&self, kind: &str, items: &mut Vec<Item>, start: usize) {
+        let Some(script) = self.scripts.get(kind) else { return };
+        let place = |item: &Item| match item {
+            Item::Field { property, .. } => script.fields.iter().position(|field| field.name == last(&property.key)),
+            _ => None,
+        };
+        let mut fields: Vec<_> = items.drain(start..).map(|item| (place(&item), item)).collect();
+        fields.sort_by_key(|(place, _)| *place);
+        let mut group = None;
+        for (place, item) in fields {
+            let now = place.and_then(|at| script.fields[at].group.as_ref());
+            if now != group {
+                items.extend(now.map(|name| Item::Group(Rc::clone(name))));
+                group = now;
+            }
+            items.push(item);
+        }
+    }
+
+    /// The lines of `id` as far as the others that are chosen have them too.
+    fn build_shared(
+        &self,
+        doc: &Document,
+        id: usize,
+        also: &[usize],
+        root: Option<&Path>,
+        stamps: &mut Vec<(PathBuf, Option<SystemTime>)>,
+    ) -> Vec<Item> {
+        let items = self.build(doc, id, root, stamps);
+        let others = together::others(doc, id, also);
+        if others.is_empty() {
+            return items;
+        }
+        let mut bases = Bases::default();
+        let node = &doc.entities[id];
+        let (text, names) = together::heading(doc, id, &others);
+        let mut shared = vec![Item::Heading { text, names }];
+        let mut is_shared = true;
+        for mut item in items {
+            match &mut item {
+                Item::Heading { .. } | Item::Preview { .. } => continue,
+                Item::Buttons { several, .. } => {
+                    if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
+                        continue;
+                    }
+                    *several = true;
+                }
+                Item::Section { fold, .. } => {
+                    is_shared = match *fold {
+                        usize::MAX => true,
+                        INHERITED.. => others.iter().all(|other| doc.entities[other.id].base == node.base),
+                        at => others.iter().all(|other| other.component(at).is_some()),
+                    };
+                }
+                Item::Field { property, raw, hint, picture, missing, mixed, .. } if is_shared => {
+                    match together::mixed((doc, id, root), property, raw, &others, &mut bases) {
+                        None => continue,
+                        Some(0) => {}
+                        Some(found) => {
+                            (*picture, *missing, *mixed) = (None, None, found);
+                            let [has, differs] = [&**raw, "different values"].map(|now| format!("{}: {now}", property.key));
+                            *hint = hint.replacen(&has, &differs, 1).into();
+                        }
+                    }
+                }
+                Item::Note { .. } | Item::Group(_) | Item::Field { .. } => {}
+            }
+            if is_shared {
+                shared.push(item);
+            }
+        }
+        stamps.extend(bases.paths().map(|path| (path.to_path_buf(), mtime(path))));
+        shared
     }
 
     fn build(
@@ -625,11 +732,12 @@ impl Inspector {
             } else {
                 value(doc, id, &property)
             };
-            items.push(self.field(doc, id, root, property, &shown));
+            items.push(self.field((doc, id, root), "", property, &shown));
         }
         if let Some(base) = &node.base {
             items.push(Item::Buttons {
                 base: unquote(base).into(),
+                several: false,
             });
         }
         let section = |fold: usize, name: &str, remove: Option<usize>| Item::Section {
@@ -684,7 +792,7 @@ impl Inspector {
                 } else {
                     value(doc, id, &property)
                 };
-                items.push(self.field(doc, id, root, property, &shown));
+                items.push(self.field((doc, id, root), "", property, &shown));
             }
         }
         for (i, component) in node.components.iter().enumerate() {
@@ -692,6 +800,7 @@ impl Inspector {
             if self.collapsed.contains(&i) {
                 continue;
             }
+            let start = items.len();
             let wrong = (component.kind == GROUND).then(|| wrong_layers(node, &doc.source)).flatten();
             if let Some((text, more)) = wrong {
                 items.push(Item::Note { text, more });
@@ -703,7 +812,7 @@ impl Inspector {
                 let written = field_value(&component.fields, &doc.source, &[&field.name]);
                 let mut property = Property::new(Some(i), &field.name, written.unwrap_or(&field.value));
                 (property.kind, property.range) = (schema3d::editor(field.kind), None);
-                items.push(self.field(doc, id, root, property, written.unwrap_or(&field.value)));
+                items.push(self.field((doc, id, root), &component.kind, property, written.unwrap_or(&field.value)));
             }
             for field in &component.fields {
                 if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
@@ -713,18 +822,19 @@ impl Inspector {
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let property = match self.script_field(&component.kind, &field.name) {
                     Some(known) => self.of_script(Some(i), &field.name, raw, known),
-                    None => Property::new(Some(i), &field.name, raw),
+                    None => of_engine(Some(i), &component.kind, &field.name, raw),
                 };
-                items.push(self.field(doc, id, root, property, raw));
+                items.push(self.field((doc, id, root), &component.kind, property, raw));
             }
             for (key, raw) in left_out(component, &doc.source) {
-                let property = Property::new(Some(i), key, &raw);
-                items.push(self.field(doc, id, root, property, &raw));
+                let property = of_engine(Some(i), &component.kind, &key, &raw);
+                items.push(self.field((doc, id, root), &component.kind, property, &raw));
             }
             let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
             items.extend(self.unwritten((doc, id, root), &component.kind, &written, &|field| {
                 self.of_script(Some(i), &field.name, &field.value, field)
             }));
+            self.arrange(&component.kind, &mut items, start);
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
         // written as dotted overrides (`<name>.<field>`) onto the instance.
@@ -735,12 +845,13 @@ impl Inspector {
                 if shadowed {
                     continue;
                 }
-                let fold = 10_000 + pi;
+                let fold = INHERITED + pi;
                 let title = format!("{} \u{b7} {} (prefab)", pcomp.kind, pcomp.name);
                 items.push(section(fold, &title, None));
                 if self.collapsed.contains(&fold) {
                     continue;
                 }
+                let start = items.len();
                 let prefix = pcomp.name.as_str();
                 for field in &pcomp.fields {
                     let override_key = format!("{prefix}.{}", field.name);
@@ -749,15 +860,15 @@ impl Inspector {
                         .unwrap_or_default();
                     let property = match self.script_field(&pcomp.kind, &field.name) {
                         Some(known) => self.of_script(None, &override_key, raw, known),
-                        None => Property::new(None, &override_key, raw),
+                        None => of_engine(None, &pcomp.kind, &override_key, raw),
                     };
-                    items.push(self.field(doc, id, root, property, raw));
+                    items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
                     let override_key = format!("{prefix}.{key}");
                     let raw = field_value(&node.fields, &doc.source, &[&override_key]).unwrap_or(&default_raw);
-                    let property = Property::new(None, &override_key, raw);
-                    items.push(self.field(doc, id, root, property, raw));
+                    let property = of_engine(None, &pcomp.kind, &override_key, raw);
+                    items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 // What the prefab leaves open, unless this copy has a value.
                 let key_of = |name: &str| format!("{prefix}.{name}");
@@ -767,20 +878,55 @@ impl Inspector {
                 for field in script.filter(|field| field.is_given && open(&field.name)) {
                     if let Some(raw) = own(&field.name) {
                         let property = self.of_script(None, &key_of(&field.name), raw, field);
-                        items.push(self.field(doc, id, root, property, raw));
+                        items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                     }
                 }
                 let written = |name: &str| !open(name) || own(name).is_some();
                 items.extend(self.unwritten((doc, id, root), &pcomp.kind, &written, &|field| {
                     self.of_script(None, &key_of(&field.name), &field.value, field)
                 }));
+                self.arrange(&pcomp.kind, &mut items, start);
             }
         }
         items
     }
 }
 
-/// The fields of a 2D component that the inspector shows also when the file leaves them out, with their defaults.
+/// Takes out the fields whose `@when` isn't so, and the names of groups that have none left. One stays where that can't
+/// be told, as when the chosen differ in what it asks about, and where the game stops without its value.
+fn hide(items: &mut Vec<Item>) {
+    let is_section = |item: &Item| matches!(item, Item::Section { .. });
+    let mut shown = Vec::with_capacity(items.len());
+    for lines in items.chunk_by(|_, next| !is_section(next)) {
+        let value = |name: &str| {
+            lines.iter().find_map(|item| match item {
+                Item::Field { property, raw, missing: None, mixed: 0, .. } if last(&property.key) == name => {
+                    Some((&**raw, property.words.as_deref()))
+                }
+                _ => None,
+            })
+        };
+        shown.extend(lines.iter().map(|item| match item {
+            Item::Field { when: Some(when), missing, .. } if !missing.is_some_and(|missing| missing.is_wrong) => {
+                conditions::holds(when, &value) != Some(false)
+            }
+            _ => true,
+        }));
+    }
+    let mut keep = shown.iter();
+    items.retain(|_| *keep.next().expect("one for each"));
+    let mut index = 0;
+    let bare: Vec<_> = (0..items.len())
+        .map(|at| matches!(items[at], Item::Group(_)) && !matches!(items.get(at + 1), Some(Item::Field { .. })))
+        .collect();
+    items.retain(|_| {
+        index += 1;
+        !bare[index - 1]
+    });
+}
+
+/// The fields of a 2D component that the inspector shows first when the file leaves them out, with their defaults.
+/// Those that the engine has besides stand below them.
 fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
     match kind {
         "Sprite2D" => &[
@@ -853,7 +999,15 @@ fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
             ("enabled", "true"),
         ],
         "ParticleEmitter2D" => &[("rate", "0"), ("lifetime", "2.5"), ("emitting", "true")],
-        "AudioSource2D" => &[("audio", "\"\""), ("volume", "1"), ("loop", "false")],
+        // Hex has the engine without its sound, so nobody else can tell these.
+        "AudioSource2D" => &[
+            ("audio", "\"\""),
+            ("autoplay", "false"),
+            ("loop", "false"),
+            ("bus", "effects"),
+            ("volume", "1"),
+            ("pitch", "1"),
+        ],
         "Animator2D" => &[("speed", "1"), ("playing", "true")],
         "CanvasLayer" => &[("layout", "\"\""), ("order", "0"), ("visible", "true"), ("menu", "false")],
         _ => &[],
@@ -881,19 +1035,34 @@ pub(super) fn default_value(component: &Component, source: &str, key: &str) -> O
 }
 
 /// The fields of `component` the inspector shows besides those the file has, with their values.
-fn left_out(component: &Component, source: &str) -> Vec<(&'static str, String)> {
-    let keys: Vec<&'static str> = if component.kind.ends_with(pipeline::COMPONENT) {
-        pipeline::FIELDS.to_vec()
+fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
+    let is_pipeline = component.kind.ends_with(pipeline::COMPONENT);
+    let mut keys: Vec<String> = if is_pipeline {
+        pipeline::FIELDS.iter().map(|key| (*key).to_owned()).collect()
     } else {
-        default_fields(&component.kind)
-            .iter()
-            .map(|(key, _)| *key)
-            .collect()
+        default_fields(&component.kind).iter().map(|(key, _)| (*key).to_owned()).collect()
     };
+    // A 3D component has all of its fields in the inspector already.
+    if !is_pipeline && !component.kind.ends_with("3D") {
+        let more = schema3d::all_fields(&component.kind);
+        let more = more.iter().flat_map(|fields| fields.iter()).map(|field| &field.name);
+        let more: Vec<_> = more.filter(|name| !keys.contains(name)).cloned().collect();
+        keys.extend(more);
+    }
     keys.into_iter()
         .filter(|key| field_value(&component.fields, source, &[key]).is_none())
-        .filter_map(|key| Some((key, default_value(component, source, key)?)))
+        .filter_map(|key| default_value(component, source, &key).map(|value| (key, value)))
         .collect()
+}
+
+/// The property of a field that a document leaves out.
+fn of_engine(component: Option<usize>, kind: &str, key: &str, raw: &str) -> Property {
+    let mut property = Property::new(component, key, raw);
+    // A word looks like a text where only the engine knows the others.
+    if schema3d::choices(kind, last(key)).is_some() {
+        property.kind = Kind::Choice;
+    }
+    property
 }
 
 pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
@@ -939,22 +1108,9 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         })
 }
 
-/// What the row of a field an instance takes from its prefab shows. `None` once the instance
-/// has a value of its own, and for every other property, which [`value`] already answers.
-pub(super) fn inherited(
-    doc: &Document,
-    id: usize,
-    property: &Property,
-    root: Option<&Path>,
-) -> Option<String> {
-    let node = &doc.entities[id];
+/// What a field such as `sprite.tint` of a copy is in its prefab.
+pub(super) fn inherited_from(prefab: &Document, property: &Property) -> Option<String> {
     let (prefix, field) = property.key.split_once('.')?;
-    if property.component.is_some()
-        || field_value(&node.fields, &doc.source, &[&property.key]).is_some()
-    {
-        return None;
-    }
-    let prefab = Document::load(&prefabs::locate(root?, node.base.as_deref()?).ok()?).ok()?;
     let component = prefab.entities.first()?.components.iter().find(|component| {
         component.name == prefix
     })?;
@@ -972,6 +1128,7 @@ impl Inspector {
         bounds: Rect,
         doc: Option<&Document>,
         selected: Option<usize>,
+        also: &[usize],
         root: Option<&Path>,
         thumbs: &ThumbCache,
         hits: &mut Vec<Region>,
@@ -996,7 +1153,7 @@ impl Inspector {
             NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, area, false, ctx.scale);
             return;
         };
-        let items = self.items(doc, id, root);
+        let items = self.items(doc, id, also, root);
         let clip = Rect::new(
             bounds.x,
             bounds.y + 35.0,
@@ -1029,14 +1186,28 @@ impl Inspector {
                             t.readable_muted(),
                         );
                     }
-                    Item::Buttons { base } => {
+                    Item::Heading { text, names } => {
+                        let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 24.0);
+                        let after = row.x + 12.0 + font.measure(text, 13.0).x;
+                        canvas.clipped(row, |canvas| {
+                            label(canvas, font, text, row.x + 4.0, row.y + 3.0, t.text);
+                            label(canvas, font, names, after, row.y + 3.0, t.readable_muted());
+                        });
+                        if let Some(rect) = row.intersection(clip) {
+                            hits.push(Region::new(rect, Hit::Note, Rc::clone(names)));
+                        }
+                    }
+                    Item::Buttons { base, several } => {
                         let width = (clip.width - 16.0) / 3.0;
+                        // Several can't all be opened or be what their prefab becomes.
+                        let skipped = if *several { 2 } else { 0 };
                         for (i, (hit, text)) in [
                             (Hit::OpenPrefab, "Open"),
                             (Hit::ApplyPrefab, "Apply"),
                             (Hit::RevertPrefab, "Revert"),
                         ]
                         .into_iter()
+                        .skip(skipped)
                         .enumerate()
                         {
                             let rect =
@@ -1091,6 +1262,15 @@ impl Inspector {
                             hits.push(Region::new(rect, Hit::Note, *more));
                         }
                     }
+                    Item::Group(name) => {
+                        let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 22.0);
+                        let ink = t.readable_muted();
+                        canvas.clipped(row, |canvas| label(canvas, font, name, row.x + 3.0, row.y + 4.0, ink));
+                        let x = row.x + 13.0 + font.measure(name, 13.0).x;
+                        if x < row.right() {
+                            canvas.fill_rect(Rect::new(x, row.y + 12.0, row.right() - x, 1.0), t.raised());
+                        }
+                    }
                     Item::Field {
                         property,
                         label: name,
@@ -1099,6 +1279,8 @@ impl Inspector {
                         overridden,
                         picture,
                         missing,
+                        mixed,
+                        when: _,
                     } => {
                         let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 27.0);
                         if !row.intersects(clip) {
@@ -1135,6 +1317,7 @@ impl Inspector {
                                 field,
                                 property,
                                 raw,
+                                *mixed,
                                 picture.as_deref(),
                                 thumbs,
                             );
@@ -1197,6 +1380,9 @@ pub(super) fn parts(raw: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
+/// What stands in a field for values that differ.
+const DIFFERENT: &str = "\u{2013}";
+
 /// What a field shows inside its box.
 #[allow(clippy::too_many_arguments)]
 fn paint_value(
@@ -1206,15 +1392,18 @@ fn paint_value(
     field: Rect,
     property: &Property,
     raw: &str,
+    mixed: u8,
     picture: Option<&Path>,
     thumbs: &ThumbCache,
 ) {
     match property.kind {
         Kind::Toggle => {
             let track = Rect::new(field.x + 4.0, field.y + 3.0, 34.0, 18.0);
-            let on = raw == "true";
+            let on = raw == "true" && mixed == 0;
             canvas.rounded_rect(track, 9.0, if on { t.accent } else { t.raised() });
-            let x = if on {
+            let x = if mixed != 0 {
+                track.center().x
+            } else if on {
                 track.right() - 9.0
             } else {
                 track.x + 9.0
@@ -1255,11 +1444,18 @@ fn paint_value(
                     _ => t.readable_muted(),
                 };
                 let value = values.next().unwrap_or("0");
+                let value = if mixed & 1 << axis == 0 { value } else { DIFFERENT };
                 canvas.clipped(cell, |canvas| {
                     label(canvas, font, title, cell.x + 4.0, cell.y + 4.0, ink);
                     label(canvas, font, value, cell.x + 17.0, cell.y + 4.0, t.text);
                 });
             }
+        }
+        // A slider has one place for all, so there is none while they differ.
+        Kind::Bounded if property.range.is_some() && mixed != 0 => {
+            let bar = slider(field);
+            canvas.rounded_rect(bar, 2.0, t.raised());
+            label(canvas, font, DIFFERENT, bar.right() + 10.0, field.y + 4.0, t.text);
         }
         Kind::Bounded if property.range.is_some() => {
             let (minimum, maximum) = property.range.unwrap_or((0.0, 1.0));
@@ -1283,13 +1479,13 @@ fn paint_value(
         }
         _ => {
             let mut x = field.x + 6.0;
-            if property.kind == Kind::Curve {
+            if property.kind == Kind::Curve && mixed == 0 {
                 let plot = Rect::new(x, field.y + 3.0, 30.0, 18.0);
                 canvas.rounded_rect(plot, 2.0, t.raised());
                 paint_curve(canvas, plot.expand(-2.0), curve_points(raw), t.accent);
                 x += 37.0;
             }
-            if property.kind == Kind::Color {
+            if property.kind == Kind::Color && mixed == 0 {
                 let color = prefabs::parse_tint(raw).unwrap_or(t.accent);
                 let swatch = Rect::new(x, field.y + 4.0, 16.0, 16.0);
                 if color.a < 1.0 {
@@ -1311,6 +1507,7 @@ fn paint_value(
             let end = field.right() - if chevron { 20.0 } else { 2.0 };
             let said;
             let text = match raw.trim_matches('"') {
+                _ if mixed != 0 => DIFFERENT,
                 "" if painted => "Nothing painted yet",
                 text if painted => {
                     said = match GrassPaint::read(text).map(|paint| paint.touched()) {
@@ -1383,18 +1580,54 @@ mod inherited_tests {
         };
         let property = Property::new(None, "controller.jump_velocity", "420");
 
-        let plain = scene("");
-        assert_eq!(
-            inherited(&plain, 0, &property, Some(&root)).as_deref(),
-            Some("420")
-        );
+        let mut bases = Bases::default();
+        let base = bases.of(&scene(""), 0, Some(&root)).expect("the prefab");
+        assert_eq!(inherited_from(base, &property).as_deref(), Some("420"));
         let own = scene("    controller.jump_velocity: 300,\n");
-        assert_eq!(inherited(&own, 0, &property, Some(&root)), None);
         assert_eq!(value(&own, 0, &property), "300");
 
         let _ = std::fs::remove_file(prefab);
         let _ = std::fs::remove_dir(root.join("prefabs"));
         let _ = std::fs::remove_dir(root);
+    }
+
+    #[test]
+    fn a_2d_component_has_the_fields_and_defaults_of_the_engine() {
+        use super::super::document::COMPONENTS;
+        let (mut compared, mut differ) = (0, vec![]);
+        for kind in COMPONENTS {
+            for (key, value) in default_fields(kind) {
+                let Some(engine) = schema3d::field(kind, key, |field| field.value.clone()) else { continue };
+                compared += 1;
+                if engine != *value {
+                    differ.push(format!("{kind}.{key}: {value}, the engine has {engine}"));
+                }
+            }
+        }
+        assert!(compared > 40, "{compared}");
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+
+        // One that can't be read back would have no fields here, and nobody would hear of it.
+        let registry = horizon::assets2d::Registry::standard();
+        let flat = registry.components().into_iter().filter(|component| !component.short_name.ends_with("3D"));
+        let mut unread = vec![];
+        for component in flat.map(|component| component.full_name) {
+            let has_fields = registry.properties(&component).is_some_and(|properties| !properties.is_empty());
+            if has_fields && schema3d::all_fields(&component).is_none_or(|fields| fields.is_empty()) {
+                unread.push(component);
+            }
+        }
+        assert!(unread.is_empty(), "{unread:?}");
+
+        let source = "scene 2d\nentity A {\n    Light2D lamp {\n        type: spot,\n    },\n    Camera2D view {},\n}\n";
+        let document = Document::parse("A.scene.hor".into(), source.into()).unwrap();
+        let of = |at: usize| left_out(&document.entities[0].components[at], &document.source);
+        let has = |fields: &[(String, String)], key: &str| fields.iter().filter(|(name, _)| name == key).count();
+        let (lamp, view) = (of(0), of(1));
+        // Without these a spot light can't be aimed and a camera can't be made to follow softly.
+        assert_eq!(["type", "radius", "direction", "aperture"].map(|key| has(&lamp, key)), [0, 1, 1, 1], "{lamp:?}");
+        assert_eq!(["zoom", "damping", "deadzone"].map(|key| has(&view, key)), [1, 1, 1], "{view:?}");
+        assert_eq!(of_engine(Some(0), "RigidBody2D", "kind", "dynamic").kind, Kind::Choice);
     }
 
     /// A game refuses a document for one wrong name or for quotes too many, so its own reader looks at every field the
@@ -1429,10 +1662,7 @@ mod inherited_tests {
             let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
             document.add_component(0, kind).unwrap();
             look(&document, kind);
-            let mut fields: Vec<_> = left_out(&document.entities[0].components[0], &document.source)
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect();
+            let mut fields = left_out(&document.entities[0].components[0], &document.source);
             let known = schema3d::fields(kind);
             fields.extend(known.iter().flat_map(|known| known.iter()).map(|field| (field.name.clone(), field.value.clone())));
             for (key, value) in fields {

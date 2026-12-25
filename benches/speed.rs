@@ -44,6 +44,9 @@ const FRAME: f32 = 1.0 / 60.0;
 const OVER_CODE: Vec2 = Vec2::new(1100.0, 500.0);
 const BIG_FILES: usize = 120_000;
 const LONG_LINES: usize = 100_000;
+const MIDDLE_LINES: usize = 10_000;
+/// A log of 100 MB.
+const HUGE_LINES: usize = 1_000_000;
 
 // -------------------------------------------------------------------------------------------------
 // Numbers
@@ -391,6 +394,35 @@ fn long_file() -> PathBuf {
     if !path.exists() {
         fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
         fs::write(&path, code(0, LONG_LINES)).expect("the long file");
+    }
+    path
+}
+
+fn middle_file() -> PathBuf {
+    let path = made().join("middle/middle.rs");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        fs::write(&path, code(0, MIDDLE_LINES)).expect("the file");
+    }
+    path
+}
+
+fn huge_file() -> PathBuf {
+    let path = made().join("huge/huge.log");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        let mut text = String::with_capacity(HUGE_LINES * 101);
+        for n in 0..HUGE_LINES {
+            let line = format!(
+                "2026-12-24 13:{:02}:{:02}.{:03} INFO  worker-{:02} request {n:07} answered",
+                n / 60_000 % 60,
+                n / 1000 % 60,
+                n % 1000,
+                n % 16
+            );
+            text += &format!("{line:.<100}\n");
+        }
+        fs::write(&path, text).expect("the huge file");
     }
     path
 }
@@ -1098,7 +1130,14 @@ fn main() {
         card = folder(&mut report, card, "big", &big_folder());
     }
     card = typing(&mut report, card, "short", &short_file());
+    card = typing(&mut report, card, "middle", &middle_file());
     card = typing(&mut report, card, "long", &long_file());
+    if ["open", "jump", "type", "scroll", "undo"]
+        .iter()
+        .any(|kind| report.wants(&format!("{kind}/huge")))
+    {
+        card = typing(&mut report, card, "huge", &huge_file());
+    }
     card = finding(&mut report, card, "hex", &repository());
     if ["search/big", "files/big", "symbols/big"]
         .iter()

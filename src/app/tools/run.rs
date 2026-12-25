@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
+use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 
@@ -107,7 +108,7 @@ impl super::super::HexApp {
             let tab = ed.active_tab()?;
             let is_hidl = tab.language_id().eq_ignore_ascii_case("hidl")
                 || tab.path().is_none()
-                    && tab.document().text().lines().take(8).any(|l| {
+                    && tab.document().lines().iter().take(8).any(|l| {
                         let t = l.trim_start();
                         t.starts_with("#define") || t.starts_with("let ") || t.starts_with("fn ")
                     });
@@ -122,18 +123,23 @@ impl super::super::HexApp {
     /// C# does, and routes 2D Engine game projects (`entry_scene` in `project.hor`) directly to
     /// `horizon-player.exe` instead of CLI `hidl dap`.
     pub(in crate::app) fn tools_start_debugging(&mut self) {
-        if self.game_2d_root().is_some() {
+        // It counts for this start, whatever becomes of it.
+        let built = self.debug_take_built();
+        if let Some(root) = self.game_2d_root() {
             self.save_all_now();
+            if self.debug_errors_stop_the_game(&root, true) {
+                return;
+            }
             self.engine_enter();
             self.engine_run();
             return;
         }
         self.tools_refresh_launch_summary();
         let active = self.active_or_scratch_hidl_path();
-        let single_file = match self
+        let chosen = self
             .tools
-            .chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref())
-        {
+            .chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref());
+        let single_file = match &chosen {
             // No debugger for this one (a C file, a Rust file on its own): F5 still runs it.
             Ok(config) if config.adapter_id.is_none() => {
                 self.tools_run_without_debugging();
@@ -148,11 +154,17 @@ impl super::super::HexApp {
         let plan = match planned {
             Ok(plan) => plan,
             // The run finds its own interpreter, or says what to install.
-            Err(LaunchRefusal::AdapterMissing { .. }) if single_file => {
+            Err(LaunchRefusal::AdapterMissing { id, .. })
+                if single_file && crate::tools::debuggers::download_for(&id).is_none() =>
+            {
                 self.tools_run_without_debugging();
                 return;
             }
             Err(refusal) => {
+                let unbuilt = matches!(refusal, LaunchRefusal::NotBuilt { .. });
+                if unbuilt && chosen.is_ok_and(|config| self.debug_waits(&config, built.as_deref())) {
+                    return;
+                }
                 self.tools_launch_refused(refusal, false);
                 return;
             }
@@ -160,17 +172,10 @@ impl super::super::HexApp {
         if plan.configuration.kind == ProjectKind::Python
             && !self.tools_python_has_debugpy(&plan.launch.adapter.command)
         {
-            let name = plan.configuration.name;
-            if self.tools_run_without_debugging() {
-                self.shell_notify(
-                    NoticeSeverity::Warning,
-                    format!(
-                        "{name} is running without the debugger, because this Python has no \
-                         debugpy. `pip install debugpy` makes breakpoints work."
-                    ),
-                    Vec::new(),
-                );
-            }
+            self.debug_offer_debugpy(plan.launch.adapter.command);
+            return;
+        }
+        if self.debug_waits(&plan.configuration, built.as_deref()) {
             return;
         }
         if self.editor.active_path().is_some() {
@@ -194,6 +199,14 @@ impl super::super::HexApp {
         }
         self.tools_state.debug_panel_dirty = true;
         self.tools_state.output_panel_dirty = true;
+    }
+
+    /// The configuration F5 means now.
+    pub(super) fn debug_chosen(&mut self) -> Option<String> {
+        self.tools_refresh_launch_summary();
+        let active = self.active_or_scratch_hidl_path();
+        let chosen = self.tools.chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref());
+        chosen.ok().map(|config| config.id)
     }
 
     /// Whether `python` can import debugpy. Asked only when the user pressed F5 on a script, and
@@ -376,19 +389,21 @@ impl super::super::HexApp {
     /// Ctrl+F5: the selected configuration run without the debugger, in the terminal (or
     /// `horizon-player.exe` for 2D Engine game projects). Returns whether it was handed over.
     pub(super) fn tools_run_without_debugging(&mut self) -> bool {
-        if self.game_2d_root().is_some() {
+        if let Some(root) = self.game_2d_root() {
             self.save_all_now();
+            if self.debug_errors_stop_the_game(&root, false) {
+                return false;
+            }
             self.engine_enter();
             self.engine_run_undebugged();
             return true;
         }
         self.tools_refresh_launch_summary();
         let active = self.active_or_scratch_hidl_path();
-        let powershell = self.terminal_tasks_use_powershell();
         let planned = self.tools.plan_run(
             self.tools_state.project_summary.as_ref(),
             active.as_deref(),
-            powershell,
+            cfg!(windows),
         );
         let plan = match planned {
             Ok(plan) => plan,
@@ -404,10 +419,10 @@ impl super::super::HexApp {
         self.tools_state.output_panel_dirty = true;
         let name = plan.task.root_task.name.clone();
         // The terminal host starts the process and says why when it cannot.
-        let started = if plan.consented {
-            self.terminal_run_consented_plan(plan.task)
-        } else {
+        let started = if matches!(plan.source, RunSource::RunTask(_)) {
             self.terminal_run_task_plan(plan.task)
+        } else {
+            self.terminal_run_own_plan(plan.task, plan.consented)
         };
         if started {
             self.set_status(format!("{name}: running in the terminal."), false);
@@ -463,17 +478,7 @@ impl super::super::HexApp {
         self.tools_state.output_panel_dirty = true;
         match refusal {
             LaunchRefusal::Ambiguous(_) => self.tools_list_launch_targets(),
-            // The project has not been built: the build task is the next thing, started only
-            // now that the user asked to run it.
-            LaunchRefusal::NotBuilt { .. } => {
-                self.set_status(
-                    format!(
-                        "{text} Starting the build task; press F5 again when it has succeeded."
-                    ),
-                    false,
-                );
-                self.queue
-                    .push(AppAction::RunCommand("tasks.run_build_task".to_owned()));
+            LaunchRefusal::AdapterMissing { id, .. } if !plain_run && self.debug_offer_debugger(&id) => {
                 return;
             }
             LaunchRefusal::AdapterMissing { .. } if !plain_run => {

@@ -10,6 +10,7 @@
 //! full keyboard editing/navigation, and contextual footer hints.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use glam::{Affine2, Vec2, vec2};
 use horizon_core::{Color, Rect};
@@ -1301,7 +1302,17 @@ impl CommandPaletteView {
                 } else {
                     icon_x
                 };
-                if let Some(ch) = codicon_char(resolved_icon) {
+                // A file looks as it does in the Explorer, its logo or the tint of its kind.
+                let file = Path::new(&choice.text);
+                let is_file = choice.icon == "file" || crate::workspace::hor_kind_icon(file).is_some_and(|icon| icon == choice.icon);
+                let look = is_file.then(|| crate::workspace::file_look(file)).filter(|_| row.enabled);
+                if let Some((Some(logo), tint)) = look {
+                    let side = ICON_SIZE;
+                    let rect = Rect::new(icon_x, (rr.y + (rr.height - side) * 0.5).round(), side, side);
+                    crate::workspace::ExplorerPanel::draw_devicon_glyph(c, logo, rect, tint.unwrap_or(icon_color), scale);
+                    text_left = icon_x + ICON_SLOT_W;
+                } else if let Some(ch) = codicon_char(resolved_icon) {
+                    let icon_color = look.and_then(|(_, tint)| tint).unwrap_or(icon_color);
                     let icon_rect = Rect::new(
                         icon_x,
                         rr.y + (rr.height - ICON_SIZE) * 0.5,

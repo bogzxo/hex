@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
 
 /// Maximum matches listed by a workspace search (`HexSearch.MOST_FOUND`).
-pub const MOST_FOUND: usize = 2000;
+pub const MOST_FOUND: usize = 20_000;
 
 /// Maximum file size scanned during Find in Files (`HexSearch.MOST_READ = 4 MiB`).
 pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
@@ -414,11 +414,28 @@ fn find_case_insensitive_literal(
     }
 }
 
+/// What a match becomes: `with`, its groups filled in from `compiled`, in upper and lower case like the text it takes
+/// the place of when the options say so.
+pub fn replacement_text(
+    line: &str,
+    column: usize,
+    length: usize,
+    with: &str,
+    compiled: Option<&Regex>,
+    options: FindOptions,
+) -> String {
+    let text = filled_in(line, column, length, with, compiled);
+    match line.get(column..(column + length).min(line.len())) {
+        Some(found) if options.keep_case => horizon_text::keep_case(found, &text),
+        _ => text,
+    }
+}
+
 /// Computes the replacement string for one match, expanding regex capture groups the way .NET's
 /// `Match.Result` does (`$1`, `${1}`, `${name}`, `$0`, `$&`, `` $` ``, `$'`, `$+`, `$_`, `$$`) when
 /// `compiled` is `Some`. A `$` that names nothing is left as written, and `$1abc` is group 1
 /// followed by `abc` (the `regex` crate would read it as a group called `1abc`).
-pub fn replacement_text(
+fn filled_in(
     line: &str,
     column: usize,
     length: usize,
@@ -587,7 +604,7 @@ pub fn replace_in_text(
                     continue;
                 }
                 out.push_str(&said[from..col]);
-                out.push_str(&replacement_text(said, col, len, with, compiled));
+                out.push_str(&replacement_text(said, col, len, with, compiled, options));
                 from = col + len;
                 count += 1;
             }
@@ -1227,6 +1244,23 @@ pub fn search_workspace(
     open_buffers: &HashMap<String, String>,
     cancel: Option<&AtomicBool>,
 ) -> SearchOutcome {
+    search_and_tell(roots, query, options, include, exclude, excludes, open_buffers, cancel, &|_, _| {})
+}
+
+/// [`search_workspace`] that tells what it found in a file as soon as it has read it, with the place the file has
+/// among all of them. It is told from many threads and in no order.
+#[allow(clippy::too_many_arguments)]
+fn search_and_tell(
+    roots: &[PathBuf],
+    query: &str,
+    options: FindOptions,
+    include: &str,
+    exclude: &str,
+    excludes: &Excludes,
+    open_buffers: &HashMap<String, String>,
+    cancel: Option<&AtomicBool>,
+    tell: &(dyn Fn(usize, &[SearchResult]) + Sync),
+) -> SearchOutcome {
     let mut outcome = SearchOutcome::default();
     if query.is_empty() {
         return outcome;
@@ -1389,6 +1423,7 @@ pub fn search_workspace(
                 if prev + file_results.len() >= MOST_FOUND {
                     truncated_flag.store(true, Ordering::Relaxed);
                 }
+                tell(file_idx, &file_results);
                 local_hits.push((file_idx, file_results));
             }
         }
@@ -1536,13 +1571,20 @@ pub fn relative_to(roots: &[PathBuf], path: &Path) -> String {
     }
 }
 
-/// Cancellable background workspace search runner using generation numbers so stale scans are
-/// cancelled and discarded automatically.
+/// What a running search has to say.
+#[derive(Debug)]
+pub enum SearchSaid {
+    /// What is in some files so far, each with its place among all files.
+    Found(Vec<(usize, Vec<SearchResult>)>),
+    /// It is over, and this is everything in order.
+    Done(SearchOutcome),
+}
+
+/// Searches the workspace behind the frames. Starting another search ends the one that runs.
 #[derive(Debug, Default)]
 pub struct SearchRunner {
-    generation: u64,
     active_cancel: Option<Arc<AtomicBool>>,
-    rx: Option<Receiver<(u64, SearchOutcome)>>,
+    rx: Option<Receiver<SearchSaid>>,
 }
 
 impl SearchRunner {
@@ -1554,8 +1596,16 @@ impl SearchRunner {
         self.rx.is_some()
     }
 
+    /// A search that says what a test tells it to.
+    #[cfg(test)]
+    pub(super) fn told() -> (mpsc::Sender<SearchSaid>, Self) {
+        let (tell, rx) = mpsc::channel();
+        let mut runner = Self::default();
+        runner.rx = Some(rx);
+        (tell, runner)
+    }
+
     pub fn cancel(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         if let Some(flag) = self.active_cancel.take() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -1574,7 +1624,6 @@ impl SearchRunner {
         open_buffers: HashMap<String, String>,
     ) {
         self.cancel();
-        let scan_gen = self.generation;
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_cancel = Some(Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel();
@@ -1585,7 +1634,7 @@ impl SearchRunner {
             let _ = std::thread::Builder::new()
                 .name("hex-search".to_owned())
                 .spawn(move || {
-                    let outcome = search_workspace(
+                    let outcome = search_and_tell(
                         &roots,
                         &query,
                         options,
@@ -1594,8 +1643,11 @@ impl SearchRunner {
                         &excludes,
                         &open_buffers,
                         Some(&cancel),
+                        &|at, found| {
+                            let _ = tx.send(SearchSaid::Found(vec![(at, found.to_vec())]));
+                        },
                     );
-                    let _ = tx.send((scan_gen, outcome));
+                    let _ = tx.send(SearchSaid::Done(outcome));
                 });
         }
         #[cfg(target_arch = "wasm32")]
@@ -1610,30 +1662,32 @@ impl SearchRunner {
                 &open_buffers,
                 Some(&cancel),
             );
-            let _ = tx.send((scan_gen, outcome));
+            let _ = tx.send(SearchSaid::Done(outcome));
         }
     }
 
-    /// Non-blocking poll for the latest generation's completed search outcome.
-    pub fn poll(&mut self) -> Option<SearchOutcome> {
+    /// What the search found since the last look, without waiting for it. A search that was cancelled has no
+    /// receiver any more, so nothing of it comes out here.
+    pub fn poll(&mut self) -> Option<SearchSaid> {
         let rx = self.rx.as_ref()?;
-        match rx.try_recv() {
-            Ok((scan_gen, outcome)) => {
-                self.rx = None;
-                self.active_cancel = None;
-                if scan_gen == self.generation && !outcome.cancelled {
-                    Some(outcome)
-                } else {
-                    None
+        let mut found = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(SearchSaid::Found(more)) => found.extend(more),
+                Ok(SearchSaid::Done(outcome)) => {
+                    self.rx = None;
+                    self.active_cancel = None;
+                    return (!outcome.cancelled).then_some(SearchSaid::Done(outcome));
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.active_cancel = None;
+                    break;
                 }
             }
-            Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => {
-                self.rx = None;
-                self.active_cancel = None;
-                None
-            }
         }
+        (!found.is_empty()).then_some(SearchSaid::Found(found))
     }
 }
 
@@ -1958,6 +2012,17 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_is_written_like_what_was_there_when_asked_to() {
+        let text = "colour Colour\r\nCOLOUR";
+        let wanted = HashSet::from([(0, 0), (0, 7), (1, 0)]);
+        for (keep_case, said) in [(true, "tone Tone\r\nTONE"), (false, "tone tone\r\ntone")] {
+            let options = FindOptions { keep_case, ..FindOptions::default() };
+            let replaced = replace_in_text(text, &wanted, "colour", "tone", options, None);
+            assert_eq!(replaced, (said.to_owned(), 3));
+        }
+    }
+
+    #[test]
     fn a_replacement_that_the_file_cannot_hold_changes_nothing() {
         let folder = std::env::temp_dir().join(format!("hex-replace-{}", std::process::id()));
         fs::create_dir_all(&folder).expect("a folder");
@@ -2067,6 +2132,7 @@ mod tests {
                 match_case: false,
                 whole_word: true,
                 regex: false,
+                ..Default::default()
             },
             "",
             "",

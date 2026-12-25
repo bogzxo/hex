@@ -547,28 +547,30 @@ pub fn scaffold_project(
         ProjectTemplate::DesktopApp => {
             fs::create_dir_all(root.join("layouts")).ok();
             let app_src = format!(
-                "namespace {ns};\n\n\
-func main(args: list<text>): int {{\n\
-    let app_state = core.ui.state(new {{ count: 0 }});\n\
-    let root = core.ui.stack(new {{\n\
-        id: \"root\",\n\
-        direction: \"vertical\",\n\
-        spacing: 12,\n\
-        padding: 20,\n\
-        children: [\n\
-            core.ui.label(new {{ text: \"{clean_name} — Horizon.UI App\", bold: true }}),\n\
-            core.ui.button(new {{ id: \"inc_btn\", text: \"Increment\" }}),\n\
-        ],\n\
-    }});\n\
-    let win = core.ui.window(new {{\n\
-        title: \"{clean_name}\",\n\
-        width: {w},\n\
-        height: {h},\n\
-        resizable: true,\n\
-        root: root,\n\
-    }});\n\
-    core.ui.run(win)\n\
-}}\n",
+                r#"namespace {ns};
+
+func main(args: list<text>): int {{
+    let app_state = core.ui.state(new {{ count: 0 }});
+    let root = core.ui.stack(new {{
+        id: "root",
+        direction: "vertical",
+        spacing: 12,
+        padding: 20,
+        children: [
+            core.ui.label(new {{ text: "{clean_name} — Horizon.UI App", bold: true }}),
+            core.ui.button(new {{ id: "inc_btn", text: "Increment" }}),
+        ],
+    }});
+    let win = core.ui.window(new {{
+        title: "{clean_name}",
+        width: {w},
+        height: {h},
+        resizable: true,
+        root: root,
+    }});
+    core.ui.run(win)
+}}
+"#,
                 w = manifest.window.width,
                 h = manifest.window.height,
             );
@@ -588,11 +590,13 @@ func main(args: list<text>): int {{\n\
         | ProjectTemplate::SampleSolsticeDungeon => {}
         ProjectTemplate::CliScript => {
             let cli_src = format!(
-                "namespace {ns};\n\n\
-func main(args: list<text>): int {{\n\
-    let _ = args;\n\
-    0\n\
-}}\n"
+                r#"namespace {ns};
+
+func main(args: list<text>): int {{
+    let _ = args;
+    0
+}}
+"#
             );
             fs::write(root.join("src/main.hor"), cli_src)
                 .map_err(|e| format!("Failed to write src/main.hor: {e}"))?;
@@ -709,6 +713,52 @@ project {
         assert!(saved.contains("namespace: Game.Core,"));
         assert!(saved.contains("version: 1.2.3,"));
         assert!(saved.contains("entry: Game.Core.main,"));
+    }
+
+    fn scripts_in(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                scripts_in(&path, found);
+            } else if path.extension().is_some_and(|end| end == "hor") {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn every_file_of_a_new_project_is_as_the_formatter_writes_it() {
+        let parent = std::env::temp_dir().join(format!("hex-new-formatted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(&parent).expect("a temporary folder");
+        let mut wrong = vec![];
+        for template in ProjectTemplate::ALL.into_iter().chain(ProjectTemplate::SAMPLES) {
+            for typing in TypingMode::ALL {
+                let name = format!("{template:?} {}", typing.as_str());
+                let (root, _) = scaffold_project(template, &parent, &name, "Starter", typing, "Aero Dark").expect(&name);
+                let mut files = vec![];
+                scripts_in(&root, &mut files);
+                assert!(files.contains(&root.join("project.hor")), "{name}");
+                for path in files {
+                    let text = fs::read_to_string(&path).expect("a text");
+                    let shown = path.strip_prefix(&parent).expect("below it").display();
+                    // The formatter leaves a file with a mistake as it is, which would count as well written.
+                    let parsed = hidl_syntax::parse(&text, hidl_syntax::ParseOptions { retain_trivia: true });
+                    if let Some(error) = parsed.errors.first() {
+                        wrong.push(format!("{shown}: {}", error.message));
+                        continue;
+                    }
+                    let formatted = hidl_syntax::format(&parsed.ast);
+                    if formatted != text {
+                        let same = text.lines().zip(formatted.lines()).take_while(|(is, wanted)| is == wanted).count();
+                        let [is, wanted] = [&text, &formatted].map(|text| text.lines().nth(same).unwrap_or("the end"));
+                        wrong.push(format!("{shown}:{}: {is:?} instead of {wanted:?}", same + 1));
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&parent);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

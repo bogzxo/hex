@@ -174,13 +174,28 @@ pub(super) struct ToastState {
     history: Vec<Notice>,
     /// The status message last looked at, so only a new one is a notice.
     seen_message: String,
+    /// When that message has been there long enough, in seconds since the start. `None` for one that stays.
+    message_ends: Option<f64>,
     /// What the cards were last placed for: the window and how many there were.
     placed_for: Option<(glam::Vec2, usize)>,
     /// Notices `notify` was asked for, turned into cards by the next frame.
     pending: Vec<(NoticeSeverity, String, Vec<NoticeAction>)>,
 }
 
+/// How long the status bar keeps a message. The history of the bell has it from then on.
+const MESSAGE_SECS: f64 = 10.0;
+
+/// Whether a message goes by itself. An error waits until it is seen, and work that goes on is still going on.
+fn message_leaves(text: &str, is_error: bool) -> bool {
+    !(is_error || text.is_empty() || text.ends_with('…') || text.ends_with("..."))
+}
+
 impl HexApp {
+    /// When the message in the status bar goes, in milliseconds since the start.
+    pub(in crate::app) fn shell_message_ends_ms(&self) -> Option<u64> {
+        self.shell_state.toasts.message_ends.map(|end| (end * 1000.0) as u64)
+    }
+
     /// Says `text` as a notice of `severity` with optional inline `actions` (C# `HexNotices.Show`).
     /// It is in the history always; it is a card when it is a warning or an error, or has buttons.
     #[allow(dead_code)] // for the modules that report things: tests, tools, vcs, notebooks
@@ -335,11 +350,19 @@ impl HexApp {
     /// The status message said again as a notice when it is a new one. The chord hint the shell
     /// itself writes (`Ctrl+K ...`) is not one.
     fn shell_collect_notice(&mut self, now: f64) {
-        if self.status.message == self.shell_state.toasts.seen_message {
+        let toasts = &mut self.shell_state.toasts;
+        if self.status.message == toasts.seen_message {
+            if toasts.message_ends.is_some_and(|end| now >= end) && !self.status.message_is_error {
+                toasts.message_ends = None;
+                toasts.seen_message.clear();
+                self.status.message.clear();
+                self.ui.request_redraw();
+            }
             return;
         }
-        self.shell_state.toasts.seen_message = self.status.message.clone();
+        toasts.seen_message = self.status.message.clone();
         let text = self.status.message.clone();
+        toasts.message_ends = message_leaves(&text, self.status.message_is_error).then_some(now + MESSAGE_SECS);
         if text.is_empty() || self.shell_state.shown_hint.as_deref() == Some(text.as_str()) {
             return;
         }
@@ -682,5 +705,18 @@ fn ago(seconds: f64) -> String {
         format!("{:.0} min ago", seconds / 60.0)
     } else {
         format!("{:.0} h ago", seconds / 3600.0)
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::message_leaves;
+
+    #[test]
+    fn a_message_goes_unless_it_is_an_error_or_work_goes_on() {
+        assert!(message_leaves("Saved 'main.rs'", false));
+        assert!(!message_leaves("Save failed", true));
+        assert!(!message_leaves("Asking the server…", false));
+        assert!(!message_leaves("Building...", false));
     }
 }

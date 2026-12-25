@@ -1,13 +1,13 @@
 //! What the mouse and the trackpad do in the code and in the scenes, sent through the window like the real thing.
 
 use horizon_core::Vec2;
-use horizon_input::{InputEvent, MouseButton, Phase, Pointer};
+use horizon_input::{InputEvent, Modifiers, MouseButton, Phase, Pointer, Scroll};
 use horizon_text::TextPosition;
 
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 
-fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
+pub(super) fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
     window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, button)));
     window.frame();
 }
@@ -19,7 +19,7 @@ fn move_by(window: &mut Window, from: Vec2, to: Vec2) {
     window.0.push_input(InputEvent::moved(to));
 }
 
-fn move_to(window: &mut Window, from: Vec2, to: Vec2) {
+pub(super) fn move_to(window: &mut Window, from: Vec2, to: Vec2) {
     move_by(window, from, to);
     window.frame();
 }
@@ -31,7 +31,7 @@ fn chosen(window: &mut Window) -> (TextPosition, TextPosition) {
 }
 
 /// Where a place in the text stands in the window.
-fn place(window: &mut Window, line: usize, column: usize) -> Vec2 {
+pub(super) fn place(window: &mut Window, line: usize, column: usize) -> Vec2 {
     let read = |code: &mut horizon_ui::editor::CodeEditor| code.place_of(TextPosition::new(line, column));
     let at = app(window).with_mounted_editor(read).flatten().expect("in view");
     at.center()
@@ -211,5 +211,41 @@ fn nothing_changes_code_behind_a_scene() {
         window.frame();
         assert_eq!(text(&mut window).as_ref(), Some(&before), "{what}");
     }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The size counts for every file and stays until the next start, wherever the wheel was turned.
+#[test]
+fn control_and_the_wheel_zoom_the_text_of_every_file() {
+    let (mut window, folder) = with_a_file("wheel-zoom");
+    let at = place(&mut window, 1, 4);
+    move_to(&mut window, at, at);
+    let size = |window: &mut Window| app(window).with_mounted_editor(|code| code.font_size()).expect("code");
+    let before = size(&mut window);
+    let turn = |window: &mut Window, lines: f32| {
+        window.0.push_input(InputEvent::Modifiers(Modifiers { control: true, ..Modifiers::default() }));
+        window.0.push_input(InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, lines))));
+        window.frame();
+        window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
+        window.frame();
+    };
+    for _ in 0..3 {
+        turn(&mut window, 1.0);
+    }
+    assert_eq!(size(&mut window), before + 3.0);
+    let zoom = app(&mut window).editor.zoom();
+    assert!(zoom > 1.0);
+    assert_eq!(app(&mut window).settings.borrow().code_zoom, zoom, "it is kept");
+
+    let other = folder.join("project/other.rs");
+    std::fs::write(&other, "fn other() {}\n").expect("a file");
+    app(&mut window).open_file_at(other, None, None);
+    window.frame();
+    assert_eq!(size(&mut window), before + 3.0, "another file has the same size");
+    for _ in 0..3 {
+        turn(&mut window, -1.0);
+    }
+    assert_eq!(size(&mut window), before);
+    drop(window);
     let _ = std::fs::remove_dir_all(&folder);
 }

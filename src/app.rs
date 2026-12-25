@@ -35,6 +35,8 @@ mod outline;
 mod preferences;
 mod previews;
 mod readiness;
+mod snippets;
+mod words;
 mod rename;
 mod reveal;
 mod rooms;
@@ -58,6 +60,8 @@ pub mod single_instance;
 mod subwindows;
 #[cfg(test)]
 mod split_tests;
+#[cfg(test)]
+mod stops_tests;
 #[cfg(test)]
 mod tab_tests;
 mod terminal;
@@ -211,6 +215,7 @@ pub struct HexApp {
     extensions_state: extensions::ExtensionsState,
     vcs_state: vcs::VcsState,
     tools_state: tools::ToolsState,
+    snippets: snippets::SnippetsState,
     workspace_state: workspace::WorkspaceState,
     shell_state: shell::ShellState,
     documents_state: documents::DocumentsState,
@@ -350,6 +355,8 @@ impl HexApp {
             all_commands.extend(HexApp::engine_commands());
         }
         all_commands.extend(HexApp::vscode_import_commands());
+        all_commands.extend(HexApp::snippets_commands());
+        all_commands.extend(tools::stop_menu::stop_commands());
         all_commands.extend(HexApp::documents_commands());
         if modules.is_enabled(ModuleId::Photos) {
             all_commands.extend(HexApp::previews_commands());
@@ -405,6 +412,7 @@ impl HexApp {
             extensions_state: extensions::ExtensionsState::default(),
             vcs_state: vcs::VcsState::default(),
             tools_state: tools::ToolsState::default(),
+            snippets: snippets::SnippetsState::default(),
             workspace_state: workspace::WorkspaceState::default(),
             shell_state: shell::ShellState::default(),
             documents_state: documents::DocumentsState::default(),
@@ -789,6 +797,12 @@ impl HexApp {
             );
         }
         self.problems_due = rests.filter(|_| held);
+        // It knows the column as well, and says the same of the text that is open.
+        for fault in &self.engine_state.refused {
+            if !combined.iter().any(|item| item.is_error() && (&item.path, item.line) == (&fault.path, fault.line)) {
+                combined.push(fault.clone());
+            }
+        }
         // Where the language server has found something wrong itself, it says it better.
         for fault in &self.engine_state.unreadable {
             if !combined.iter().any(|item| item.is_error() && item.path == fault.path) {
@@ -2644,7 +2658,7 @@ impl HexApp {
         {
             return true;
         }
-        if self.vscode_import_run_command(cmd) {
+        if self.vscode_import_run_command(cmd) || self.snippets_run_command(cmd) {
             return true;
         }
         if self.dawn_run_command(cmd) {
@@ -3271,7 +3285,7 @@ impl HexApp {
         let emitted: Vec<(WidgetId, Action)> = self.ui.drain_actions().collect();
         for (widget, action) in emitted {
             // Hover / completion / code-action / rename popups (intelligence-owned)
-            if self.intelligence_handle_ui_action(widget, &action) {
+            if self.intelligence_handle_ui_action(widget, &action) || self.stop_handle_ui_action(widget, &action) {
                 continue;
             }
             if self.tools_handle_setup_ui_action(widget, &action)
@@ -3511,6 +3525,15 @@ impl HexApp {
                 .set_wake_callback(std::sync::Arc::new(move || wake.wake()));
         }
 
+        // A language server answers and a breakpoint is reached while nobody touches the window.
+        if self.tools.debug.waker().is_none()
+            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
+        {
+            let other = wake.clone();
+            self.tools.lsp.set_woken(move || other.wake());
+            self.tools.debug.set_woken(move || wake.wake());
+        }
+
         // 0. Dock host events & actions
         if let Some(wb_id) = self.workbench_host {
             if let Some(wb) = self.ui.get::<DockWorkbenchHost>(wb_id) {
@@ -3657,7 +3680,7 @@ impl HexApp {
             self.hidl_build_poll();
         }
         self.documents_tick_sheet(dt);
-        self.tools_poll_cards();
+        self.data_tip_poll();
         self.preferences_tick(dt);
         if after_first_frame {
             self.sync_modules_from_settings();
@@ -3835,9 +3858,10 @@ impl HexApp {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
         }
-        // Nothing else wakes a window that rests for these two.
+        // Nothing else wakes a window that rests for these three.
         let sends = self.tools.lsp.sends_at_ms();
-        if let Some(at) = sends.into_iter().chain(self.problems_due).min() {
+        let message = self.shell_message_ends_ms();
+        if let Some(at) = sends.into_iter().chain(self.problems_due).chain(message).min() {
             let wait = at.saturating_sub(self.now_ms()).max(1);
             c.commands
                 .request_redraw_after(std::time::Duration::from_millis(wait));

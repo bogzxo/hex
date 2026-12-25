@@ -9,25 +9,30 @@
 use std::path::{Path, PathBuf};
 
 use horizon::prelude::SceneContext;
+use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
 use horizon_tooling::{Answer, CompletionTrigger, LspRange};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
-use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
-use crate::tools::lsp::{LspCompleted, LspEvent, LspRequestKind};
+use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
+use crate::tools::lsp::{Edited, LspCompleted, LspEvent, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::{TaskGroup, TaskPlan};
 use crate::tools::{
     DebugManagerEvent, DebugPanel, ExtensionEvent, OutputPanel, ProblemsPanel, Tools,
 };
 
+pub(in crate::app) mod data_tip;
+mod debuggers;
 mod extras;
+mod kept_stops;
 mod overlays;
 mod run;
 pub(in crate::app) mod sessions;
 mod setup;
 mod setup_f5;
+pub(in crate::app) mod stop_menu;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use sessions::{
@@ -75,7 +80,13 @@ pub(super) struct ToolsState {
     pub(super) extras: ExtrasState,
     /// What the language servers still need (the `⚠ Set Up` item and its dialog).
     pub(super) setup: setup::SetupState,
-    /// Floating `Set Up F5` wizard (`app/tools/setup_f5.rs`).
+    /// The debugger that is being fetched and the build that F5 waits for.
+    pub(super) debuggers: debuggers::DebuggersState,
+    /// The box for a breakpoint's condition, message or count while it is open.
+    pub(super) stop_prompt: Option<stop_menu::StopPrompt>,
+    /// Which project the breakpoints are of, and when they are written.
+    pub(super) stops: kept_stops::StopsState,
+    /// The window of "Configure Build and Run" (`app/tools/setup_f5.rs`).
     pub(super) setup_f5: setup_f5::SetupF5State,
 }
 
@@ -90,6 +101,7 @@ impl super::HexApp {
     ) {
         self.tools
             .set_workspace_roots(primary.clone(), extra.clone());
+        self.stops_of_project(primary.as_deref());
         // What asks for the project reads it then, see `tools_refresh_launch_summary`.
         self.tools_state.project_summary = None;
         let active_path = self.editor.active_path().map(Path::to_path_buf);
@@ -139,6 +151,7 @@ impl super::HexApp {
         self.tools_state.extras.heatmap.clear_if_path(path);
         self.tools_state.last_gutter_path = None;
         self.diagnostics_dirty = true;
+        self.tools.debug.breakpoints_saved(path);
         self.tools.on_document_saved(path, text);
         if path
             .file_name()
@@ -184,14 +197,40 @@ impl super::HexApp {
 
     /// Tells the language server of an edited buffer once typing rests.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
-        // The counts of a running game and of the debugger stay with their lines.
-        let extras = &mut self.tools_state.extras;
-        let game = extras.game_heat.follow(path, &lines);
-        if extras.debug_heat.follow(path, &lines) || game {
-            self.tools_state.extras.heatmap.dirty = true;
-        }
+        self.tools_counts_follow(path, &lines);
         let now_ms = self.now_ms();
         self.tools.on_document_edited(path, lines, now_ms);
+    }
+
+    /// What the document in `slot` tells the language server and the line counts after an edit: the lines that
+    /// changed, so that a key costs the same in a file of any length.
+    pub(super) fn tools_follow_document(&mut self, path: &Path, slot: WidgetId) {
+        let known = self.tools.lsp.known_text(path);
+        let extras = &self.tools_state.extras;
+        let counts = !extras.game_heat.is_empty() || !extras.debug_heat.is_empty();
+        let said = self.with_center_ui(|center| {
+            center.get::<CodeEditor>(slot).map(|code| {
+                let doc = code.document();
+                (Edited::of(doc, known), doc.stamp(), counts.then(|| doc.lines().to_vec()))
+            })
+        });
+        let Some((edited, now, lines)) = said.flatten() else {
+            return;
+        };
+        if let Some(lines) = lines {
+            self.tools_counts_follow(path, &lines);
+        }
+        let now_ms = self.now_ms();
+        self.tools.on_document_changed(path, edited, now, now_ms);
+    }
+
+    /// The counts of a running game and of the debugger stay with their lines.
+    fn tools_counts_follow(&mut self, path: &Path, lines: &[String]) {
+        let extras = &mut self.tools_state.extras;
+        let game = extras.game_heat.follow(path, lines);
+        if extras.debug_heat.follow(path, lines) || game {
+            extras.heatmap.dirty = true;
+        }
     }
 
     /// Stops servers rooted under a folder before deletion/move.
@@ -242,6 +281,9 @@ impl super::HexApp {
             self.tools_select_launch(Some(argument));
             return true;
         }
+        if self.debug_run_command(cmd_id) || self.stop_run_command(cmd_id) {
+            return true;
+        }
         let norm = Tools::normalize_command_id(cmd_id);
         match norm {
             "lsp.trigger_completion" => {
@@ -254,6 +296,10 @@ impl super::HexApp {
             }
             "lsp.go_to_definition" => {
                 self.tools_go_to_definition();
+                true
+            }
+            "lsp.go_to_implementation" | "lsp.go_to_type_definition" => {
+                self.tools_go_to_kin(norm == "lsp.go_to_implementation");
                 true
             }
             "lsp.find_references" => {
@@ -300,10 +346,6 @@ impl super::HexApp {
                 self.tools_state.last_gutter_path = None;
                 self.tools_sync_active_editor_gutter();
                 self.tools_state.debug_panel_dirty = true;
-                true
-            }
-            "debug.setup_f5" => {
-                self.tools_open_setup_f5();
                 true
             }
             "hidl.build_exe" => {
@@ -390,8 +432,12 @@ impl super::HexApp {
                 self.tools_run_build_task();
                 true
             }
-            "tasks.run_task" | "tasks.configure_tasks" => {
-                if norm == "tasks.run_task" && self.tools_show_task_picker() {
+            "tasks.configure_tasks" => {
+                self.tools_configure_tasks();
+                true
+            }
+            "tasks.run_task" => {
+                if self.tools_show_task_picker() {
                     return true;
                 }
                 let active = self.editor.active_path().map(Path::to_path_buf);
@@ -399,7 +445,7 @@ impl super::HexApp {
                 if found.is_empty() {
                     self.tools.output.append_line(
                         OutputChannelId::Tasks,
-                        "No tasks.hor found. Add tasks.hor (or .hex/tasks.hor) in the workspace root.",
+                        "This folder has no tasks yet. Configure Build and Run in the Run menu writes a file with them.",
                         OutputStream::System,
                         false,
                     );
@@ -462,6 +508,7 @@ impl super::HexApp {
         );
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
+            None if self.intelligence_offer_words(mark.clone()) => {}
             None => self.tools_notify_no_server(&mark.path, "completion"),
         }
     }
@@ -492,6 +539,23 @@ impl super::HexApp {
             .is_none()
         {
             self.tools_notify_no_server(&mark.path, "go to definition");
+        }
+    }
+
+    /// Goes to what implements the symbol at the caret, or to where its type is declared.
+    fn tools_go_to_kin(&mut self, implementation: bool) {
+        self.rooms_forget_peek();
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let (path, line, character) = (&mark.path, mark.lsp.line, mark.lsp.character);
+        let (asked, what) = if implementation {
+            (self.tools.request_implementation(path, line, character), "go to implementation")
+        } else {
+            (self.tools.request_type_definition(path, line, character), "go to type definition")
+        };
+        if asked.is_none() {
+            self.tools_notify_no_server(&mark.path, what);
         }
     }
 
@@ -617,21 +681,18 @@ impl super::HexApp {
                     .as_ref()
                     .map(crate::tools::TaskManager::suggest_tasks)
                     .unwrap_or_default();
-                if let Some(build) = suggested.into_iter().find(|t| t.group == TaskGroup::Build) {
-                    let msg = format!(
-                        "No tasks.hor build task found. Suggested: {}",
-                        build.command
-                    );
-                    self.tools.output.append_line(
-                        OutputChannelId::Tasks,
-                        msg.clone(),
-                        OutputStream::System,
-                        false,
-                    );
-                    self.tools_state.output_panel_dirty = true;
-                    self.set_status(msg, false);
+                // The usual build of such a project. Whoever asked to build has asked for this.
+                let build = suggested.into_iter().find(|t| t.group == TaskGroup::Build);
+                let powershell = self.terminal_tasks_use_powershell();
+                let plan = build.and_then(|build| {
+                    let tasks = &self.tools.tasks;
+                    tasks.build_plan(std::slice::from_ref(&build), &build, powershell).ok()
+                });
+                if let Some(plan) = plan {
+                    self.tools_state.pending_task_plan = Some(plan);
+                    return;
                 } else {
-                    self.set_status("No build task configured in tasks.hor", false);
+                    self.set_status("No build task yet. Configure Build and Run in the Run menu sets one up.", false);
                 }
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
@@ -671,6 +732,9 @@ impl super::HexApp {
 
     /// Syncs breakpoint gutter marks and debug execution line onto the currently mounted editor.
     pub(super) fn tools_sync_active_editor_gutter(&mut self) {
+        // Whoever asked for the place of the caret before has taken the text out of the window, and what is in its
+        // place there would get the marks.
+        self.mount_active_editor();
         let Some(active_path) = self.editor.active_path().map(Path::to_path_buf) else {
             return;
         };
@@ -735,6 +799,8 @@ impl super::HexApp {
         self.intelligence_note_pointer(c.input.mouse);
         self.tools_setup_frame();
         self.tools_poll_setup_f5();
+        self.stops_follow_typing();
+        self.debug_poll_install();
         // 1. Flush any queued clipboard copy (e.g. `debug.copy_call_stack`).
         if let Some(text) = self.tools_state.pending_clipboard.take() {
             c.commands.copy_text(text);
@@ -824,6 +890,7 @@ impl super::HexApp {
                     extras.heatmap.marker = None;
                     extras.heatmap.dirty = true;
                 }
+                DebugManagerEvent::WantsTerminal(request, run) => self.debug_open_terminal(*request, run),
                 DebugManagerEvent::BreakpointsUpdated(_) => {
                     self.tools_state.last_gutter_path = None;
                 }
@@ -951,11 +1018,25 @@ impl super::HexApp {
                 self.tools_state.output_panel_dirty = true;
             }
             LspEvent::ServerFailed { server_key, reason } => {
-                self.set_status(
-                    format!("Language server '{server_key}' failed: {reason}"),
-                    true,
-                );
                 self.tools_state.output_panel_dirty = true;
+                let failed = self.tools.lsp.failed_server(&server_key).map(|(spec, path)| {
+                    let command = self.tools.catalog.command_for(spec).to_owned();
+                    MissingServerNotice {
+                        path: path.map(Path::to_path_buf).unwrap_or_default(),
+                        server_name: spec.name.clone(),
+                        language_id: spec.language_id.clone(),
+                        message: format!("{command} doesn't run. {reason}"),
+                        command,
+                        install_hint: spec.install.clone(),
+                        can_quiet: true,
+                        needs_trust_opt_in: false,
+                        failure: Some(reason.clone()),
+                    }
+                });
+                match failed {
+                    Some(notice) => self.tools_note_missing_server(notice),
+                    None => self.set_status(format!("Language server '{server_key}' failed: {reason}"), true),
+                }
             }
             LspEvent::Message(_)
             | LspEvent::Question(_)
@@ -998,7 +1079,11 @@ impl super::HexApp {
             (_, Answer::Failed(err)) => {
                 self.set_status(format!("LSP error: {err}"), true);
             }
-            (LspRequestKind::Completion, Answer::Completions(Some(list))) => {
+            (LspRequestKind::Completion, Answer::Completions(list)) => {
+                let mut list = list.unwrap_or_default();
+                if let Some(mark) = &mark {
+                    self.snippets_offer(mark, &mut list.items);
+                }
                 let count = list.items.len();
                 self.tools_state.last_completions =
                     list.items.iter().map(|i| i.text.clone()).collect();
@@ -1026,11 +1111,11 @@ impl super::HexApp {
                 }
             }
             (
-                LspRequestKind::Definition
+                kind @ (LspRequestKind::Definition
                 | LspRequestKind::TypeDefinition
-                | LspRequestKind::Implementation,
+                | LspRequestKind::Implementation),
                 Answer::Places(places),
-            ) => {
+            ) if places.len() < 2 => {
                 if let Some(first) = places.into_iter().next() {
                     let path = PathBuf::from(first.path);
                     let line = first.range.start.line as usize;
@@ -1042,17 +1127,29 @@ impl super::HexApp {
                         });
                     }
                 } else {
-                    self.set_status("No definition found", false);
+                    let what = match kind {
+                        LspRequestKind::TypeDefinition => "No type definition found",
+                        LspRequestKind::Implementation => "No implementation found",
+                        _ => "No definition found",
+                    };
+                    self.set_status(what, false);
                 }
             }
-            (LspRequestKind::References, Answer::Places(places)) => {
+            // What is defined or implemented at several places is chosen from the list of them.
+            (
+                LspRequestKind::References
+                | LspRequestKind::Definition
+                | LspRequestKind::TypeDefinition
+                | LspRequestKind::Implementation,
+                Answer::Places(places),
+            ) => {
                 if places.is_empty() {
                     self.set_status("No references found", false);
                 } else {
                     let count = places.len();
                     self.tools.output.append_line(
                         OutputChannelId::LanguageServers,
-                        format!("Found {count} reference(s):"),
+                        format!("Found {count} places:"),
                         OutputStream::System,
                         false,
                     );

@@ -1,11 +1,12 @@
-//! Several entities of a 3D document chosen at once. One of them is the last one chosen, which has the handles and
+//! Several entities of a document chosen at once. One of them is the last one chosen, which has the handles and
 //! the inspector, and the others go along with it.
 
-use glam::{Affine3A, Vec2};
+use glam::{Affine2, Affine3A, Vec2};
 use horizon_core::Rect;
 
 use super::EngineWorkspaceView;
-use super::document::{Document, Place3};
+use super::document::{Document, Place3, Transform, Write};
+use super::gizmos::Handle;
 use super::gizmos3d::Grip;
 
 /// Those of `chosen` that go along when `index` is moved. What is below another one that goes along moves with that,
@@ -71,6 +72,53 @@ impl Along {
             };
             (*id, place)
         })
+    }
+}
+
+/// The same in a 2D document.
+pub(super) struct AlongFlat {
+    from: Affine2,
+    initial: Transform,
+    ids: Vec<usize>,
+    /// The place of each, its parent in the world and itself there.
+    others: Vec<(Transform, Affine2, Affine2)>,
+}
+
+impl AlongFlat {
+    pub fn new(document: &Document, index: usize, chosen: &[usize], initial: Transform) -> Self {
+        let world = |id: usize| {
+            let node = &document.entities[id];
+            let parent = node.parent.map_or(Affine2::IDENTITY, |parent| document.world(parent));
+            (node.transform(&document.source), parent, document.world(id))
+        };
+        let mut ids = followers(document, index, chosen);
+        ids.retain(|id| world(*id).1.matrix2.determinant().abs() > 1e-9);
+        Self { from: document.world(index), initial, others: ids.iter().map(|id| world(*id)).collect(), ids }
+    }
+
+    pub fn ids(&self) -> &[usize] {
+        &self.ids
+    }
+
+    /// Where the others are when the one with the handles is at `now` in the world and has the place `t`. An edge and
+    /// the origin are pulled at one alone.
+    pub fn places(&self, handle: Handle, now: Affine2, t: &Transform) -> Vec<(usize, Write)> {
+        if matches!(handle, Handle::Edge(_) | Handle::Pivot) || self.from.matrix2.determinant().abs() < 1e-9 {
+            return vec![];
+        }
+        let by = now * self.from.inverse();
+        let place = |(was, parent, world): &(Transform, Affine2, Affine2)| {
+            let position = parent.inverse().transform_point2(by.transform_point2(world.translation));
+            match handle {
+                Handle::Rotate => Transform { position, rotation: was.rotation + t.rotation - self.initial.rotation, ..*was },
+                Handle::Scale | Handle::ScaleX | Handle::ScaleY => {
+                    let larger = |axis: usize| if self.initial.scale[axis] == 0.0 { 1.0 } else { t.scale[axis] / self.initial.scale[axis] };
+                    Transform { position, scale: was.scale * Vec2::new(larger(0), larger(1)), ..*was }
+                }
+                _ => Transform { position, ..*was },
+            }
+        };
+        self.ids.iter().copied().zip(self.others.iter().map(place).map(Write::Transform)).collect()
     }
 }
 

@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 use horizon::GameEngine;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
-use horizon_input::{InputEvent, Key};
+use horizon_core::Vec2;
+use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
 use horizon_ui::commands::{KeyStroke, parse_chord};
 
 use crate::HexApp;
 use crate::app::args::parse_args;
+use crate::app::pointer_tests::{move_to, place, pointer};
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab};
@@ -791,6 +793,41 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
     );
 }
 
+/// A comparison is shown under the path of its file, with an empty text in the editor behind it.
+#[test]
+fn breakpoints_stay_while_the_changes_of_their_file_are_shown() {
+    alone("breakpoints_stay_while_the_changes_of_their_file_are_shown", &[], |folder| {
+        let project = folder.join("tool");
+        fs::create_dir_all(&project).expect("a folder");
+        let (file, text) = (project.join("main.py"), "a = 1\nb = 2\nc = 3\nd = 4\n");
+        fs::write(&file, text).expect("a file");
+        let mut window = start(folder, &[&project.display().to_string()]);
+        app(&mut window).dispatch(AppAction::OpenFile(file.clone()));
+        window.frame();
+        for line in 1..4 {
+            app(&mut window).tools.debug.toggle_breakpoint(&file, line);
+        }
+        let lines = |window: &mut Window| {
+            window.frame();
+            let stops = app(window).tools.debug.file_breakpoints(&file);
+            stops.iter().map(|stop| stop.line).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&mut window), [1, 2, 3]);
+        app(&mut window).with_editor(|editor| {
+            editor.open_diff(&file, crate::editor::DiffKind::Changes, "main.py (Working Tree)", "a = 1\n", text, None);
+        });
+        assert_eq!(lines(&mut window), [1, 2, 3], "in the comparison");
+        app(&mut window).dispatch(AppAction::OpenFile(file.clone()));
+        window.frame();
+        // The text is out of the editor when the next frame begins.
+        app(&mut window).with_editor(|editor| editor.insert_text("new = 0\n"));
+        assert_eq!(lines(&mut window), [2, 3, 4], "back in the file");
+        app(&mut window).dispatch(AppAction::SaveAll);
+        wait(&mut window, "the saved file", |_| fs::read_to_string(&file).is_ok_and(|text| text.starts_with("new")));
+        end(window);
+    });
+}
+
 /// A file gets another name in Hex's list of files or in another program, and what names it goes along: files nobody has
 /// open, a scene with unsaved changes in the Engine, and a script with unsaved changes in a tab.
 #[test]
@@ -896,6 +933,26 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             });
             assert!(app(&mut window).tools.debug.is_game());
 
+            // The mouse rests on a value, which shows what is in it. Something in it opens with a click.
+            let text = window.text();
+            let line = text.lines().nth(ready as usize).expect("the line");
+            let on = place(&mut window, ready as usize, line.find("me.").expect("the value") + 1);
+            move_to(&mut window, Vec2::ZERO, on);
+            wait(&mut window, "the card of the value", |app| app.data_tip_card().is_some());
+            let (card, _) = app(&mut window).data_tip_card().expect("a card");
+            assert!(card.y > on.y && card.height > 60.0, "{card:?} has nothing in it");
+            let look = app(&mut window).tools.debug.look().cloned().expect("a look");
+            assert_eq!(look.expression, "me");
+            let inside = Vec2::new(card.x + 30.0, card.y + 40.0);
+            move_to(&mut window, on, inside);
+            pointer(&mut window, Phase::Down, inside, MouseButton::Left);
+            pointer(&mut window, Phase::Up, inside, MouseButton::Left);
+            window.frame();
+            assert!(app(&mut window).data_tip_card().is_some(), "the way to the card closes it");
+            keys(&mut window, "Escape");
+            assert!(app(&mut window).data_tip_card().is_none());
+            assert!(app(&mut window).tools.debug.is_stopped());
+
             // F5 goes on, to a breakpoint that was set in the meantime, and F10 to the next line.
             app(&mut window)
                 .tools
@@ -935,6 +992,69 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             );
             let app_ = app(&mut window);
             assert!(!app_.engine_has_child() && !app_.tools.debug.is_debugging());
+        },
+    );
+}
+
+#[test]
+fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
+    alone(
+        "a_script_that_the_running_game_refuses_is_said_until_it_is_right",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let project = folder.join("game");
+            copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice"), &project);
+            let script = project.join("scripts/MarioController.hor");
+            let right = fs::read_to_string(&script).expect("the script");
+            let wrong = format!("{right}\nfunc never_right() {{\n    nobody_knows_this();\n}}\n");
+            let line = wrong.lines().position(|line| line.contains("nobody_knows_this")).expect("the line");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(project.join("scenes/World1_1.scene.hor")));
+            window.frame();
+            app(&mut window).engine_enter();
+            window.frame();
+            let listed = |app: &mut HexApp| {
+                let problems = app.editor.shared_diagnostics();
+                problems.iter().any(|problem| problem.path == script && problem.line == line && problem.is_error())
+            };
+            for _ in 0..2 {
+                keys(&mut window, "F5");
+                wait(&mut window, "the game", |app| app.engine_script_name(&script).is_some());
+                // Another program writes it.
+                fs::write(&script, &wrong).expect("a script");
+                wait(&mut window, "the reason", |app| app.engine_state.refused.iter().any(|problem| problem.line == line));
+                assert!(app(&mut window).shell_said().contains("still runs the old scripts"));
+                wait(&mut window, "it in the list", listed);
+                assert!(app(&mut window).engine_has_child(), "the game goes on");
+                fs::write(&script, &right).expect("a script");
+                wait(&mut window, "the new scripts", |app| app.engine_state.refused.is_empty());
+                wait(&mut window, "an empty list", |app| !listed(app));
+
+                // One that is right by itself is taken, and the other still waits, until its file is gone.
+                let other = project.join("scripts/Unfinished.hor");
+                fs::write(&other, "func unfinished() {\n    nobody_knows_this();\n}\n").expect("a script");
+                let waits = |app: &mut HexApp| app.engine_state.refused.iter().any(|problem| problem.path == other);
+                wait(&mut window, "the unfinished one", waits);
+                fs::write(&script, format!("{right}\n")).expect("a script");
+                wait(&mut window, "the sending", |app| {
+                    app.engine_state.sent_scripts.get("scripts/MarioController.hor").is_some_and(|text| text.len() > right.len())
+                });
+                for _ in 0..200 {
+                    window.frame();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(waits(app(&mut window)), "the game has only the other one");
+                fs::remove_file(&other).expect("it is there");
+                wait(&mut window, "nothing to wait for", |app| app.engine_state.refused.is_empty());
+
+                // The end of the game takes it away as well.
+                fs::write(&script, &wrong).expect("a script");
+                wait(&mut window, "the reason again", |app| !app.engine_state.refused.is_empty());
+                fs::write(&script, &right).expect("a script");
+                keys(&mut window, "Shift+F5");
+                wait(&mut window, "the end", |app| !app.engine_has_child() && app.engine_state.refused.is_empty());
+            }
+            end(window);
         },
     );
 }

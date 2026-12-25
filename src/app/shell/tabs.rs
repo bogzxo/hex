@@ -247,6 +247,7 @@ impl HexApp {
             has_path: tab.path.is_some(),
             can_open_to_side,
             has_others: summaries.len() > 1,
+            has_right: index + 1 < summaries.len(),
             has_saved: summaries.iter().any(|s| !s.dirty && !s.pinned),
         };
         let keybindings = Rc::clone(&self.keybindings);
@@ -291,10 +292,15 @@ impl HexApp {
         if ctx.modal_open || ctx.palette_open {
             return;
         }
-        self.shell_place_caret_for_right_click(at);
-        let state = self.shell_menu_state();
-        self.mount_active_editor();
-        let (model, actions) = build_editor_context_menu(&state);
+        let (model, actions) = match self.stop_menu_at(at) {
+            Some(menu) => menu,
+            None => {
+                self.shell_place_caret_for_right_click(at);
+                let state = self.shell_menu_state();
+                self.mount_active_editor();
+                build_editor_context_menu(&state)
+            }
+        };
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
         let id = self.shell_tab_menu_widget(&model, true);
         let font = self.ui.font.clone();
@@ -454,6 +460,11 @@ impl HexApp {
                 self.queue.push(AppAction::SelectTab(index));
                 self.queue
                     .push(AppAction::RunCommand("documents.close_others".to_owned()));
+            }
+            TabMenuAction::CloseRight => {
+                self.queue.push(AppAction::SelectTab(index));
+                self.queue
+                    .push(AppAction::RunCommand("documents.close_right".to_owned()));
             }
             TabMenuAction::CloseAll => self
                 .queue

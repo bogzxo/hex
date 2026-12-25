@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
@@ -135,9 +136,10 @@ pub enum EditorError {
 #[derive(Debug, Clone)]
 pub struct LoadedFile {
     /// Exact decoded text preserving original line endings (`\r\n` and/or `\n`).
-    pub disk_text: String,
-    /// Line-ending normalized text (`\n` only) for Horizon's `TextDocument`.
-    pub text: String,
+    pub disk_text: Arc<str>,
+    /// Line-ending normalized text (`\n` only) for Horizon's `TextDocument`. The same copy as `disk_text` when the
+    /// file has no other line ends, so that a file of 100 MB is held once.
+    pub text: Arc<str>,
     pub encoding: TextEncoding,
     pub line_ending: LineEnding,
     pub contains_nul: bool,
@@ -159,6 +161,27 @@ pub fn detect_encoding(bytes: &[u8]) -> TextEncoding {
     } else {
         TextEncoding::Utf8
     }
+}
+
+/// [`decode_bytes`] for bytes nobody needs any more, which become the text without a copy when they are plain UTF-8.
+fn decode_owned(bytes: Vec<u8>, path: &Path) -> Result<(String, TextEncoding), EditorError> {
+    if detect_encoding(&bytes) != TextEncoding::Utf8 {
+        return decode_bytes(&bytes, path);
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok((text, TextEncoding::Utf8)),
+        Err(error) => decode_bytes(error.as_bytes(), path),
+    }
+}
+
+/// The text of the disk and the one for the editor, one copy when they are the same.
+fn both_texts(disk_text: String) -> (Arc<str>, Arc<str>) {
+    if disk_text.contains("\r\n") {
+        let text = disk_text.replace("\r\n", "\n");
+        return (disk_text.into(), text.into());
+    }
+    let text: Arc<str> = disk_text.into();
+    (Arc::clone(&text), text)
 }
 
 /// Strictly decode `bytes` using BOM detection.
@@ -491,10 +514,10 @@ pub fn read_document_file(path: &Path) -> Result<LoadedFile, EditorError> {
         source,
     })?;
     let stamp = FileStamp::from_path(path);
-    let (disk_text, encoding) = decode_bytes(&bytes, path)?;
+    let (disk_text, encoding) = decode_owned(bytes, path)?;
     let contains_nul = disk_text.contains('\0');
     let line_ending = detect_line_ending(&disk_text);
-    let text = normalize_to_lf(&disk_text);
+    let (disk_text, text) = both_texts(disk_text);
     Ok(LoadedFile {
         disk_text,
         text,
@@ -514,10 +537,12 @@ pub fn read_binary_lossy(path: &Path) -> Option<LoadedFile> {
         return None;
     }
     let disk_text = String::from_utf8_lossy(&bytes).into_owned();
+    let line_ending = detect_line_ending(&disk_text);
+    let (disk_text, text) = both_texts(disk_text);
     Some(LoadedFile {
-        line_ending: detect_line_ending(&disk_text),
-        text: normalize_to_lf(&disk_text),
+        line_ending,
         disk_text,
+        text,
         encoding: TextEncoding::Utf8,
         contains_nul: true,
         stamp: FileStamp::from_path(path),

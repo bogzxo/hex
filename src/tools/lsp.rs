@@ -14,10 +14,12 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use horizon_text::{TextDocument, TextStamp};
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
     HierarchyItem, LanguageServer, LspRange, PendingRequest, PublishedDiagnostics, Question,
     Refresh, RequestId, Said, result_of,
+    LineSplice,
 };
 use serde_json::Value;
 
@@ -212,10 +214,55 @@ pub fn doc_key(path: &Path) -> String {
     }
 }
 
+/// What the server has not heard yet of a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edited {
+    Whole(Vec<String>),
+    /// Only the lines that changed, one edit after the other.
+    Lines(Vec<LineSplice>),
+}
+
+impl Edited {
+    /// What changed in `doc` since `known`, all of it where that can't be told.
+    pub fn of(doc: &TextDocument, known: Option<TextStamp>) -> Self {
+        match known.and_then(|known| doc.lines_since(known)) {
+            Some((_, 0, _)) => Self::Lines(Vec::new()),
+            Some((first, old_count, lines)) => {
+                Self::Lines(vec![LineSplice { first, old_count, lines: lines.to_vec() }])
+            }
+            None => Self::Whole(doc.lines().to_vec()),
+        }
+    }
+
+    /// Adds what came after. `false` when it doesn't fit.
+    fn then(&mut self, next: Self) -> bool {
+        match (self, next) {
+            (Self::Lines(all), Self::Lines(next)) => {
+                for splice in next {
+                    let left = match all.last_mut() {
+                        Some(last) => last.join(splice),
+                        None => Some(splice),
+                    };
+                    all.extend(left);
+                }
+                true
+            }
+            (Self::Whole(lines), Self::Lines(next)) => next.into_iter().all(|splice| splice.put_into(lines)),
+            (all, whole) => {
+                *all = whole;
+                true
+            }
+        }
+    }
+}
+
 struct OpenDocument {
     path: PathBuf,
     server_key: String,
-    dirty_lines: Option<Vec<String>>,
+    edited: Option<Edited>,
+    /// The state of the text the server has once `edited` is sent. `None` when that isn't known, the whole text goes
+    /// out then.
+    known: Option<TextStamp>,
     send_at_ms: Option<u64>,
     /// When the server got the change it has not said anything about yet, and how long it took to for the
     /// one before.
@@ -244,6 +291,8 @@ pub struct LspManager {
     missing_reported: HashSet<String>,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
     edited_ms: Option<u64>,
+    /// Documents whose server refused an edit of single lines and needs all of the text.
+    behind: Vec<PathBuf>,
 }
 
 impl Default for LspManager {
@@ -275,6 +324,7 @@ impl LspManager {
             missing_reported: HashSet::new(),
             woken: None,
             edited_ms: None,
+            behind: Vec::new(),
         }
     }
 
@@ -348,7 +398,8 @@ impl LspManager {
             OpenDocument {
                 path: path.to_path_buf(),
                 server_key: key.clone(),
-                dirty_lines: None,
+                edited: None,
+                known: None,
                 send_at_ms: None,
                 sent: None,
                 check: None,
@@ -420,10 +471,50 @@ impl LspManager {
     pub fn mark_document_edited(&mut self, path: &Path, lines: Vec<String>, now_ms: u64) {
         if let Some(doc) = self.documents.get_mut(&doc_key(path)) {
             let delay = delay_after(doc.check, lines.len());
-            doc.dirty_lines = Some(lines);
+            doc.edited = Some(Edited::Whole(lines));
+            doc.known = None;
             doc.send_at_ms = Some(now_ms.saturating_add(delay));
         }
         self.edited_ms = Some(now_ms);
+    }
+
+    /// The state of the text since which [`document_changed`](Self::document_changed) wants the changes. `None` when it
+    /// wants all of it.
+    pub fn known_text(&self, path: &Path) -> Option<TextStamp> {
+        let doc = self.documents.get(&doc_key(path))?;
+        let known = doc.known?;
+        if doc.edited.is_some() {
+            return Some(known);
+        }
+        let server = &self.servers.get(&doc.server_key)?.server;
+        let held = server.held_lines(&doc.path.to_string_lossy())?;
+        (held == known.line_count()).then_some(known)
+    }
+
+    /// An open document changed into what it is at `now`. `edited` says how since [`known_text`](Self::known_text).
+    /// Otherwise like [`mark_document_edited`](Self::mark_document_edited), without a copy of the text for every key.
+    pub fn document_changed(&mut self, path: &Path, edited: Edited, now: TextStamp, now_ms: u64) {
+        if let Some(doc) = self.documents.get_mut(&doc_key(path)) {
+            let fits = match &mut doc.edited {
+                Some(before) => before.then(edited),
+                none => {
+                    *none = Some(edited);
+                    true
+                }
+            };
+            doc.known = fits.then_some(now);
+            if !fits {
+                // Part of it may be in what waits already.
+                self.behind.push(doc.path.clone());
+            }
+            doc.send_at_ms = Some(now_ms.saturating_add(delay_after(doc.check, now.line_count())));
+        }
+        self.edited_ms = Some(now_ms);
+    }
+
+    /// The documents whose server has to be given the whole text again, each said once.
+    pub fn take_behind(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.behind)
     }
 
     /// When a document was edited last.
@@ -431,8 +522,11 @@ impl LspManager {
         self.edited_ms
     }
 
-    /// When [`poll`](Self::poll) has a change to send.
+    /// When there is a change to send. At once where a server waits for the whole text.
     pub fn sends_at_ms(&self) -> Option<u64> {
+        if !self.behind.is_empty() {
+            return Some(0);
+        }
         self.documents
             .values()
             .filter_map(|doc| doc.send_at_ms)
@@ -444,16 +538,26 @@ impl LspManager {
         let Some(doc) = self.documents.get_mut(&doc_key(path)) else {
             return;
         };
-        let Some(lines) = doc.dirty_lines.take() else {
+        let Some(edited) = doc.edited.take() else {
             return;
         };
         doc.send_at_ms = None;
+        if edited == Edited::Lines(Vec::new()) {
+            return;
+        }
         doc.sent.get_or_insert_with(Instant::now);
         let key = doc.server_key.clone();
         if let Some(managed) = self.servers.get(&key) {
-            managed
-                .server
-                .change_lines(&doc.path.to_string_lossy(), lines);
+            let path = doc.path.to_string_lossy();
+            match edited {
+                Edited::Whole(lines) => managed.server.change_lines(&path, lines),
+                Edited::Lines(splices) => {
+                    if !managed.server.splice_lines(&path, splices) {
+                        doc.known = None;
+                        self.behind.push(doc.path.clone());
+                    }
+                }
+            }
             if doc.pulls_diagnostics {
                 doc.pull_at_ms = Some(0);
             }
@@ -505,6 +609,18 @@ impl LspManager {
                     .insert(key.clone(), now_ms.saturating_add(RELOAD_DELAY_MS));
             }
         }
+    }
+
+    /// What a server that does not run is, and a document it was started for.
+    pub fn failed_server(&self, key: &str) -> Option<(&LanguageServerSpec, Option<&Path>)> {
+        let managed = self.servers.get(key).filter(|m| m.server.failure().is_some())?;
+        let document = self.documents.values().find(|d| d.server_key == key);
+        Some((&managed.spec, document.map(|d| d.path.as_path())))
+    }
+
+    /// Whether a document has a server that does not run any more.
+    pub fn has_failed_server(&self, path: &Path) -> bool {
+        self.document_server_key(path).is_some_and(|key| self.failed_server(key).is_some())
     }
 
     /// Stops one running server by key and detaches its open documents.
@@ -664,7 +780,7 @@ impl LspManager {
     pub fn change_pending(&self, path: &Path) -> bool {
         self.documents
             .get(&doc_key(path))
-            .is_some_and(|d| d.dirty_lines.is_some())
+            .is_some_and(|d| d.edited.is_some())
     }
 
     pub fn triggers_completion(&self, path: &Path, ch: char) -> bool {
@@ -1390,6 +1506,83 @@ pub use horizon_tooling::{
     WorkspaceSymbol as LspWorkspaceSymbol,
 };
 
+/// A language server of a test, which tells what it has of the one document that is open in it.
+#[cfg(test)]
+pub(crate) struct ServerOverPipes(std::sync::mpsc::Receiver<String>);
+
+#[cfg(test)]
+impl ServerOverPipes {
+    /// The text after the next change that arrives.
+    pub(crate) fn text(&self) -> String {
+        self.0.recv_timeout(Duration::from_secs(10)).expect("the server hears of a change")
+    }
+
+    fn answer(input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
+        let mut reader = horizon_tooling::ContentLengthReader::new(input);
+        let mut writer = horizon_tooling::ContentLengthWriter::new(output);
+        let mut text = String::new();
+        while let Ok(Some(body)) = reader.read_message(false) {
+            let message: Value = serde_json::from_slice(&body).expect("a message");
+            let params = &message["params"];
+            match message["method"].as_str() {
+                Some("textDocument/didOpen") => {
+                    params["textDocument"]["text"].as_str().expect("a text").clone_into(&mut text);
+                    let _ = tells.send(text.clone());
+                }
+                Some("textDocument/didChange") => {
+                    for change in params["contentChanges"].as_array().expect("changes") {
+                        let new = change["text"].as_str().expect("a text");
+                        if change["range"].is_null() {
+                            new.clone_into(&mut text);
+                            continue;
+                        }
+                        // The texts of these tests have only letters of one byte.
+                        let at = |end: &str| {
+                            let place = &change["range"][end];
+                            let number = |name: &str| place[name].as_u64().expect("a number") as usize;
+                            let line = number("line");
+                            text.split_inclusive('\n').take(line).map(str::len).sum::<usize>() + number("character")
+                        };
+                        let range = at("start")..at("end");
+                        text.replace_range(range, new);
+                    }
+                    let _ = tells.send(text.clone());
+                }
+                method => {
+                    let Some(id) = message.get("id") else { continue };
+                    let can = serde_json::json!({ "capabilities": { "textDocumentSync": 2 } });
+                    let result = if method == Some("initialize") { can } else { Value::Null };
+                    let answer = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                    if writer.write_message(&answer).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl LspManager {
+    /// Opens `path` in a server that runs in a thread of the test.
+    pub(crate) fn open_over_pipes(&mut self, path: &Path, lines: Vec<String>) -> ServerOverPipes {
+        let spec = crate::tools::catalog::default_server_catalog().into_iter().next().expect("a server");
+        let root = PathBuf::from("pipes");
+        let (from_hex, to_server) = std::io::pipe().expect("a pipe");
+        let (from_server, to_hex) = std::io::pipe().expect("a pipe");
+        let (tells, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ServerOverPipes::answer(from_hex, to_hex, &tells));
+        let server = LanguageServer::over(spec.client_options(&root, None), from_server, to_server, None);
+        assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
+        let key = make_server_key(&spec.name, &root, None);
+        let server = Arc::new(server);
+        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false };
+        self.servers.insert(key, managed);
+        self.start_with_spec(&spec, "", &root, None, path, lines).expect("it is open");
+        ServerOverPipes(heard)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1403,6 +1596,74 @@ mod tests {
         );
         assert_eq!(delay_after(None, 100), LINT_DELAY_MS);
         assert_eq!(delay_after(Some(Duration::ZERO), 100_000), LINT_DELAY_MS);
+    }
+
+    #[test]
+    fn edits_that_wait_for_the_server_are_put_together() {
+        let mut doc = TextDocument::from_text("one\ntwo\nthree\n");
+        let before = doc.lines().to_vec();
+        let mut waits: Option<Edited> = None;
+        for text in ["a", "\n", "b", "\n\n", "c"] {
+            let known = doc.stamp();
+            doc.insert(text);
+            let next = Edited::of(&doc, Some(known));
+            assert!(matches!(next, Edited::Lines(_)), "only what changed");
+            match &mut waits {
+                Some(waits) => assert!(waits.then(next)),
+                none => *none = Some(next),
+            }
+        }
+        let mut whole = Edited::Whole(before.clone());
+        let Some(Edited::Lines(splices)) = waits.clone() else { panic!("only what changed") };
+        assert!(whole.then(waits.expect("edits")));
+        assert_eq!(whole, Edited::Whole(doc.lines().to_vec()));
+        let mut lines = before;
+        assert!(splices.into_iter().all(|splice| splice.put_into(&mut lines)));
+        assert_eq!(lines, doc.lines());
+        assert!(matches!(Edited::of(&doc, None), Edited::Whole(_)));
+    }
+
+    #[test]
+    fn a_server_that_refuses_an_edit_gets_the_whole_text() {
+        let path = PathBuf::from("behind.hor");
+        let mut doc = TextDocument::from_text("one\ntwo\nthree\n");
+        let mut lsp = LspManager::default();
+        let server = lsp.open_over_pipes(&path, doc.lines().to_vec());
+        assert_eq!(server.text(), "one\ntwo\nthree\n");
+        let elsewhere = || Edited::Lines(vec![LineSplice { first: 40, old_count: 1, lines: vec!["lost".to_owned()] }]);
+
+        // One that is refused when it is sent.
+        doc.insert("first ");
+        lsp.document_changed(&path, elsewhere(), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(lsp.known_text(&path), None);
+        assert_eq!(lsp.sends_at_ms(), Some(0), "the window wakes for it");
+        assert_eq!(lsp.take_behind(), std::slice::from_ref(&path));
+        lsp.document_changed(&path, Edited::of(&doc, None), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+        assert_eq!(lsp.sends_at_ms(), None);
+
+        // And one that doesn't fit the text that waits already.
+        doc.insert("second ");
+        lsp.mark_document_edited(&path, doc.lines().to_vec(), 0);
+        lsp.document_changed(&path, elsewhere(), doc.stamp(), 0);
+        assert_eq!(lsp.known_text(&path), None);
+        assert_eq!(lsp.take_behind(), std::slice::from_ref(&path));
+        lsp.document_changed(&path, Edited::of(&doc, None), doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+
+        // From there on only what changes is sent.
+        let known = lsp.known_text(&path);
+        assert_eq!(known, Some(doc.stamp()));
+        doc.insert("third ");
+        let edited = Edited::of(&doc, known);
+        assert!(matches!(edited, Edited::Lines(_)));
+        lsp.document_changed(&path, edited, doc.stamp(), 0);
+        lsp.flush_document(&path);
+        assert_eq!(server.text(), doc.text());
+        assert!(lsp.take_behind().is_empty());
     }
 
     #[test]

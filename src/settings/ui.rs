@@ -340,6 +340,27 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(CODE),
         UiSetting::new(
+            "mark_symbol",
+            "Mark Symbol at Caret",
+            SettingKind::Flag,
+            "Mark the other places the symbol at the caret is used at.",
+        )
+        .group(CODE),
+        UiSetting::new(
+            "scroll_past_end",
+            "Scroll Past the Last Line",
+            SettingKind::Flag,
+            "A long file scrolls on until its last line is at the top.",
+        )
+        .group(CODE),
+        UiSetting::new(
+            "word_suggestions",
+            "Suggest Words",
+            SettingKind::Flag,
+            "Suggest words of the open files while no language server runs for a file.",
+        )
+        .group(CODE),
+        UiSetting::new(
             "semantic_highlighting",
             "Semantic Highlighting",
             SettingKind::Flag,

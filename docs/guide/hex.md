@@ -15,7 +15,7 @@ The switch is at the top of the window.
 | **Agentic** | Work with agents |
 | **Dusk** | The terminal |
 
-All of them show the same project, so a script you save in Dawn is in the game you play in Engine. A scene opened in Dawn is shown as text with its picture beside it.
+All of them show the same project, so a script you save in Dawn is in the game you play in Engine. If there is a mistake in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Dawn is shown as text with its picture beside it.
 
 ## Go somewhere
 
@@ -63,6 +63,12 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 While the program stands still, the values are beside the lines of the code.
 
 **Ctrl+`** opens a terminal in the project's folder.
+
+## Several things in a scene
+
+A click with Ctrl adds something to what is chosen, or takes it out again. A frame drawn from an empty spot of a 2D scene chooses all that it touches, and in 3D you hold Shift for that. In the tree Shift takes everything up to the one you click, and Ctrl+A everything beside it.
+
+What is chosen moves, turns and is deleted together. The Inspector then changes all of it at once and shows a dash where the values differ.
 
 ## Your text is safe
 

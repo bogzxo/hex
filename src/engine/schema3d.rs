@@ -1,5 +1,5 @@
-//! What the inspector knows about the components of a 3D document, asked of the engine's own registry, so that a
-//! field it gets there is here too.
+//! What the inspector knows about the components of a document, asked of the engine's own registry, so that a field it
+//! gets there is here too.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use horizon::assets2d::{PropertyKind, Registry, SpawnContext, SpawnReport};
 use horizon::hidl::Value;
-use horizon::scene::{Spatial, Transform3D, World};
+use horizon::scene::{Spatial, Transform2D, Transform3D, World};
 
 use super::document::{quoted, triple};
 use super::inspector::Kind;
@@ -40,11 +40,13 @@ pub(super) fn components() -> Rc<[String]> {
     KINDS.with(Rc::clone)
 }
 
-/// The fields of a component with their defaults, `None` for a script or anything else the engine doesn't know.
+/// The fields of a 3D component with their defaults, `None` for a script or anything else the engine doesn't know.
 pub(super) fn fields(component: &str) -> Fields {
-    if !component.ends_with("3D") {
-        return None;
-    }
+    component.ends_with("3D").then(|| all_fields(component))?
+}
+
+/// The same for 2D components too.
+pub(super) fn all_fields(component: &str) -> Fields {
     if let Some(fields) = KNOWN.with_borrow(|known| known.get(component).cloned()) {
         return fields;
     }
@@ -52,15 +54,19 @@ pub(super) fn fields(component: &str) -> Fields {
         let kinds = registry.properties(component)?;
         let mut world = World::new();
         let id = world.spawn("");
-        world.set_spatial(id, Spatial::D3(Transform3D::default()));
+        let is_solid = component.ends_with("3D");
+        let d2 = || Spatial::D2(Transform2D::default());
+        world.set_spatial(id, if is_solid { Spatial::D3(Transform3D::default()) } else { d2() });
         let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
         registry.add_component(&mut world, id, &mut ctx, component, &vec![], &mut report);
         let values = registry.read_component(&world, id, component)?;
         let fields = kinds.into_iter().filter_map(|property| {
             let (_, value) = values.iter().find(|(name, _)| name == property.name)?;
-            Some(Field { name: property.name.to_owned(), kind: property.kind, value: written(value, property.kind) })
+            let name = horizon::hidl::snake_case(property.name);
+            Some(Field { name, kind: property.kind, value: written(value, property.kind) })
         });
-        Some(fields.collect())
+        let mut seen = std::collections::HashSet::new();
+        Some(fields.filter(|field| seen.insert(field.name.clone())).collect())
     });
     KNOWN.with_borrow_mut(|known| known.insert(component.to_owned(), fields.clone()));
     fields
@@ -82,7 +88,7 @@ pub(super) fn changed<C: horizon::scene::Component>(kind: &str, component: C) ->
 }
 
 pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) -> R) -> Option<R> {
-    fields(component)?.iter().find(|field| field.name == name).map(read)
+    all_fields(component)?.iter().find(|field| field.name == name).map(read)
 }
 
 /// How the inspector edits a field.

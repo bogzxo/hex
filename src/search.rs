@@ -16,7 +16,7 @@ mod quick_open;
 mod script_symbols;
 
 pub use engine::{
-    FileGroup, MAX_READ_BYTES, MOST_FOUND, ReplacedFile, SearchOutcome, SearchResult, SearchRunner,
+    FileGroup, MAX_READ_BYTES, MOST_FOUND, ReplacedFile, SearchOutcome, SearchResult, SearchRunner, SearchSaid,
     WalkedFile, all_matches, all_matches_into, build_regex, describe_options, first_match,
     group_results, in_text_or_comment, is_text_file, is_whole_word, is_word_char,
     normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_text,
@@ -42,7 +42,7 @@ use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::commands::CaretReach;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -195,6 +195,7 @@ impl EditorFindState {
             m.length,
             &self.replace_text,
             compiled.as_ref(),
+            self.options,
         );
         Some(EditorEdit {
             line: m.line,
@@ -227,6 +228,7 @@ impl EditorFindState {
                     m.length,
                     &self.replace_text,
                     compiled.as_ref(),
+                    self.options,
                 );
                 edits.push(EditorEdit {
                     line: m.line,
@@ -317,6 +319,9 @@ impl ReplaceConfirmation {
 pub const SEARCH_HINT: &str =
     "Search workspace files. Find All References (Shift+F12) also displays results here.";
 
+/// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
+const MOST_ARRIVING: usize = 2_000;
+
 /// Headless workspace Find & Replace controller matching C# `DawnScene.SearchView` and
 /// `DawnScene.SearchReplace`.
 ///
@@ -334,6 +339,11 @@ pub struct SearchState {
     debounce_remaining: Option<f32>,
     runner: SearchRunner,
     results: Vec<SearchResult>,
+    /// What the running search has found by the place of its file. Empty before it found anything, while the results
+    /// of the last one are still listed.
+    arriving: BTreeMap<usize, Vec<SearchResult>>,
+    /// The matches and files somebody took out since the search began. It still tells of them.
+    dismissed: HashSet<(String, Option<(usize, usize)>)>,
     groups: Vec<FileGroup>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
@@ -371,6 +381,8 @@ impl SearchState {
             debounce_remaining: None,
             runner: SearchRunner::new(),
             results: Vec::new(),
+            arriving: BTreeMap::new(),
+            dismissed: HashSet::new(),
             groups: Vec::new(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
@@ -585,6 +597,12 @@ impl SearchState {
         }
     }
 
+    /// What is found stays the same, only what it becomes changes.
+    pub fn toggle_keep_case(&mut self) {
+        self.options.keep_case = !self.options.keep_case;
+        self.pending_confirm = None;
+    }
+
     pub fn toggle_regex(&mut self) {
         self.options.regex = !self.options.regex;
         self.pending_confirm = None;
@@ -668,6 +686,8 @@ impl SearchState {
         } else {
             None
         };
+        self.arriving.clear();
+        self.dismissed.clear();
         self.where_label = where_label(roots);
         self.scan_started_at = Some(SystemTime::now());
     }
@@ -753,22 +773,43 @@ impl SearchState {
         changed
     }
 
-    /// Polls for a finished background search outcome without blocking.
+    /// Takes what the background search has found since the last look, without waiting for it.
     pub fn poll_results(&mut self) -> bool {
-        let Some(outcome) = self.runner.poll() else {
-            return false;
-        };
-        self.apply_outcome(outcome);
+        match self.runner.poll() {
+            Some(SearchSaid::Done(outcome)) => self.apply_outcome(outcome),
+            Some(SearchSaid::Found(found)) => {
+                self.arriving.extend(found);
+                self.error = None;
+                self.show(self.arriving.values().flatten().take(MOST_ARRIVING).cloned().collect());
+            }
+            None => return false,
+        }
         true
     }
 
+    /// Lists other results. What is selected stays selected when it is still among them.
+    fn show(&mut self, mut results: Vec<SearchResult>) {
+        if !self.dismissed.is_empty() {
+            results.retain(|result| {
+                let file = normalize_path_key(&result.path);
+                let place = (file.clone(), Some((result.line, result.column)));
+                !self.dismissed.contains(&place) && !self.dismissed.contains(&(file, None))
+            });
+        }
+        let place = |result: &SearchResult| (result.path.clone(), result.line, result.column);
+        let selected = self.selected_index.and_then(|at| self.results.get(at)).map(place);
+        self.results = results;
+        self.rebuild_groups();
+        let kept = selected.and_then(|selected| self.results.iter().position(|result| place(result) == selected));
+        self.selected_index = kept.or((!self.results.is_empty()).then_some(0));
+    }
+
     fn apply_outcome(&mut self, outcome: SearchOutcome) {
+        self.arriving.clear();
         self.error = outcome.error;
         self.truncated = outcome.truncated;
         self.files_scanned = outcome.files_scanned;
-        self.results = outcome.results;
-        self.rebuild_groups();
-        self.selected_index = (!self.results.is_empty()).then_some(0);
+        self.show(outcome.results);
     }
 
     fn rebuild_groups(&mut self) {
@@ -803,6 +844,7 @@ impl SearchState {
         if self.results.len() == before {
             return false;
         }
+        self.dismissed.insert((key, Some((line, column))));
         self.pending_confirm = None;
         self.rebuild_groups();
         self.clamp_selection();
@@ -817,6 +859,7 @@ impl SearchState {
         if self.results.len() == before {
             return false;
         }
+        self.dismissed.insert((key, None));
         self.pending_confirm = None;
         self.rebuild_groups();
         self.clamp_selection();
@@ -922,6 +965,7 @@ impl SearchState {
             length,
             &self.replace_text,
             self.last_regex.as_ref(),
+            self.options,
         ))
     }
 
@@ -1134,6 +1178,13 @@ impl SearchState {
             return format!("Invalid regular expression: {err}");
         }
         if self.is_scanning() {
+            if self.results.len() >= MOST_ARRIVING {
+                let matches = self.arriving.values().map(Vec::len).sum();
+                return format!("{} in {} so far...", matches_said(matches), files_said(self.arriving.len()));
+            }
+            if !self.arriving.is_empty() {
+                return format!("{} in {} so far...", matches_said(self.results.len()), files_said(self.groups.len()));
+            }
             return format!("Searching for '{}' in {}...", self.query, self.where_label);
         }
         if self.query.is_empty() || self.last_search.is_none() {
@@ -1683,18 +1734,19 @@ impl SearchPanel {
         );
         y += Self::INPUT_H + Self::GAP;
 
-        let (replace_input, btn_replace_all) = if self.state.replace_expanded {
+        let (replace_input, btn_keep, btn_replace_all) = if self.state.replace_expanded {
             let input = Rect::new(
                 inner_x + 24.0,
                 y,
-                (inner_w - 24.0 - 28.0).max(32.0),
+                (inner_w - 24.0 - 56.0).max(32.0),
                 Self::INPUT_H,
             );
-            let all = Rect::new(input.right() + 2.0, y, 26.0, Self::INPUT_H);
+            let keep = Rect::new(input.right() + 2.0, y, 26.0, Self::INPUT_H);
+            let all = Rect::new(keep.right() + 2.0, y, 26.0, Self::INPUT_H);
             y += Self::INPUT_H + Self::GAP;
-            (Some(input), Some(all))
+            (Some(input), Some(keep), Some(all))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let btn_more = Rect::new(inner_x + inner_w - 26.0, y, 26.0, 20.0);
@@ -1747,6 +1799,7 @@ impl SearchPanel {
             btn_case,
             btn_word,
             btn_regex,
+            btn_keep,
             replace_input,
             btn_replace_all,
             btn_more,
@@ -1759,6 +1812,22 @@ impl SearchPanel {
             confirm_cancel,
             tree_rect,
         }
+    }
+
+    /// The switches beside the fields, by the letter that Alt turns them with. The find bar has the same ones.
+    fn switch(&mut self, key: Key) -> bool {
+        match key {
+            Key::C => self.state.toggle_match_case(),
+            Key::W => self.state.toggle_whole_word(),
+            Key::R => self.state.toggle_regex(),
+            Key::P => {
+                self.state.toggle_keep_case();
+                return true;
+            }
+            _ => return false,
+        }
+        self.pending_search = true;
+        true
     }
 
     fn mark_active_field_edited(&mut self) {
@@ -1915,6 +1984,7 @@ struct PanelLayout {
     btn_case: Rect,
     btn_word: Rect,
     btn_regex: Rect,
+    btn_keep: Option<Rect>,
     replace_input: Option<Rect>,
     btn_replace_all: Option<Rect>,
     btn_more: Rect,
@@ -1950,6 +2020,21 @@ impl Widget for SearchPanel {
 
     fn focusable(&self) -> bool {
         true
+    }
+
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        let layout = self.layout_rects(bounds);
+        let of = [
+            (Some(layout.btn_case), "Match Case (Alt+C)"),
+            (Some(layout.btn_word), "Match Whole Word (Alt+W)"),
+            (Some(layout.btn_regex), "Use Regular Expression (Alt+R)"),
+            (layout.btn_keep, "Preserve Case (Alt+P)"),
+            (layout.btn_replace_all, "Replace All"),
+            (Some(layout.btn_more), "Files to Include and Exclude"),
+            (Some(layout.chevron), "Toggle Replace"),
+        ];
+        let of = of.into_iter().find(|(rect, _)| rect.is_some_and(|rect| rect.contains(point)));
+        of.map(|(_, text)| text.to_owned())
     }
 
     fn accepts_text(&self) -> bool {
@@ -2013,6 +2098,9 @@ impl Widget for SearchPanel {
                 caret,
                 all,
             );
+            if let Some(keep) = layout.btn_keep {
+                Self::paint_toggle(ctx, keep, "AB", self.state.options.keep_case);
+            }
             Self::paint_toggle(ctx, all_btn, "All", self.state.pending_confirm.is_some());
         }
 
@@ -2482,20 +2570,17 @@ impl Widget for SearchPanel {
                     self.state.toggle_replace_expanded();
                     return;
                 }
-                if layout.btn_case.contains(pos) {
-                    self.state.toggle_match_case();
-                    self.pending_search = true;
-                    return;
-                }
-                if layout.btn_word.contains(pos) {
-                    self.state.toggle_whole_word();
-                    self.pending_search = true;
-                    return;
-                }
-                if layout.btn_regex.contains(pos) {
-                    self.state.toggle_regex();
-                    self.pending_search = true;
-                    return;
+                let switches = [
+                    (Some(layout.btn_case), Key::C),
+                    (Some(layout.btn_word), Key::W),
+                    (Some(layout.btn_regex), Key::R),
+                    (layout.btn_keep, Key::P),
+                ];
+                for (rect, key) in switches {
+                    if rect.is_some_and(|rect| rect.contains(pos)) {
+                        self.switch(key);
+                        return;
+                    }
                 }
                 if let Some(rect) = layout.btn_multibuffer
                     && rect.contains(pos)
@@ -2616,8 +2701,14 @@ impl Widget for SearchPanel {
             InputEvent::Key {
                 key, down: true, ..
             } if ctx.focused => {
-                let primary = event.modifiers.primary();
-                let reach = CaretReach::of(*key, event.modifiers);
+                let mods = event.modifiers;
+                let primary = mods.primary();
+                if mods.alt && !primary && !mods.shift && self.switch(*key) {
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                let reach = CaretReach::of(*key, mods);
                 match key {
                     Key::A if primary && self.focused_field.is_some() => {
                         self.select_all = true;
@@ -2789,5 +2880,75 @@ mod row_tests {
         let line = "\u{e4}\u{e4}\u{e4} \u{e4}\u{e4} hit";
         let start = line.find("hit").expect("the hit");
         assert!(line.is_char_boundary(first_shown(line, start, start + 3, 60.0, at)));
+    }
+}
+
+#[cfg(test)]
+mod arriving_tests {
+    use super::*;
+
+    fn hit(file: &str, line: usize) -> SearchResult {
+        SearchResult {
+            path: PathBuf::from(file),
+            relative: file.to_owned(),
+            line,
+            column: 0,
+            length: 3,
+            line_text: "hit".to_owned(),
+            match_start: 0,
+            display_text: String::new(),
+        }
+    }
+
+    #[test]
+    fn hits_are_listed_while_the_search_goes_on_and_the_selected_one_stays() {
+        let (tell, runner) = SearchRunner::told();
+        let mut state = SearchState { runner, ..SearchState::new() };
+        state.show(vec![hit("old.rs", 1)]);
+        assert!(!state.poll_results());
+        assert_eq!(state.results().len(), 1, "the last results stay until there are others");
+
+        tell.send(SearchSaid::Found(vec![(7, vec![hit("h.rs", 1), hit("h.rs", 4)])])).unwrap();
+        assert!(state.poll_results());
+        assert!(state.is_scanning() && !state.can_replace());
+        assert_eq!(state.summary_text(), "2 matches in 1 file so far...");
+        state.select_index(1);
+
+        tell.send(SearchSaid::Found(vec![(2, vec![hit("c.rs", 9)])])).unwrap();
+        assert!(state.poll_results());
+        let files: Vec<&str> = state.groups().iter().map(|group| group.relative.as_str()).collect();
+        assert_eq!(files, ["c.rs", "h.rs"], "in the order of the folder, whichever was read first");
+        assert_eq!(state.selected_index(), Some(2));
+
+        let results = vec![hit("a.rs", 1), hit("c.rs", 9), hit("h.rs", 1), hit("h.rs", 4)];
+        tell.send(SearchSaid::Done(SearchOutcome { results, ..SearchOutcome::default() })).unwrap();
+        assert!(state.poll_results());
+        assert!(!state.is_scanning());
+        assert_eq!((state.results().len(), state.selected_index()), (4, Some(3)));
+    }
+
+    #[test]
+    fn what_was_dismissed_doesnt_come_back_while_the_search_goes_on() {
+        let (tell, runner) = SearchRunner::told();
+        let mut state = SearchState { runner, ..SearchState::new() };
+        let places = |state: &SearchState| -> Vec<_> {
+            state.results().iter().map(|hit| (hit.relative.clone(), hit.line)).collect()
+        };
+        tell.send(SearchSaid::Found(vec![(1, vec![hit("a.rs", 1), hit("a.rs", 2)]), (2, vec![hit("b.rs", 1)])])).unwrap();
+        assert!(state.poll_results());
+        assert!(state.dismiss_result(Path::new("a.rs"), 1, 0) && state.dismiss_file(Path::new("b.rs")));
+        tell.send(SearchSaid::Found(vec![(3, vec![hit("c.rs", 5)])])).unwrap();
+        assert!(state.poll_results());
+        let left = [("a.rs".to_owned(), 2), ("c.rs".to_owned(), 5)];
+        assert_eq!(places(&state), left);
+        let results = vec![hit("a.rs", 1), hit("a.rs", 2), hit("b.rs", 1), hit("c.rs", 5)];
+        tell.send(SearchSaid::Done(SearchOutcome { results, ..SearchOutcome::default() })).unwrap();
+        assert!(state.poll_results());
+        assert_eq!(places(&state), left);
+
+        // The next search finds them again.
+        state.remember_search(&[]);
+        state.show(vec![hit("a.rs", 1)]);
+        assert_eq!(state.results().len(), 1);
     }
 }

@@ -1,7 +1,8 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::Write as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -48,6 +49,18 @@ struct Block {
 pub(super) struct Field {
     pub name: String,
     value: Range<usize>,
+}
+
+/// What is written into an entity when several get something at once, see [`Document::write_all`].
+#[derive(Clone, Debug)]
+pub(super) enum Write {
+    /// Fields of one of its components, or of the entity itself.
+    Fields(Option<usize>, Vec<(String, String)>),
+    Place(Place3),
+    Transform(Transform),
+    /// A new component with these fields. An entity that has one of the kind keeps it.
+    Component(String, Vec<(String, String)>),
+    NoComponent(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -917,14 +930,20 @@ impl Document {
     }
 
     fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
-        let mut source = self.source.clone();
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
             return Err("Two changes of the text are in the same place".into());
         }
-        for (range, text) in edits {
-            source.replace_range(range, &text);
+        // From the front to the back, so that a thousand of them don't move a long text a thousand times.
+        let added: usize = edits.iter().map(|(_, text)| text.len()).sum();
+        let mut source = String::with_capacity(self.source.len() + added);
+        let mut kept = 0;
+        for (range, text) in edits.into_iter().rev() {
+            source.push_str(&self.source[kept..range.start]);
+            source.push_str(&text);
+            kept = range.end;
         }
+        source.push_str(&self.source[kept..]);
         if source == self.source {
             return Ok(());
         }
@@ -1288,6 +1307,10 @@ impl Document {
         value: Transform,
         record: bool,
     ) -> Result<(), String> {
+        self.patch(self.transform_edits(index, value)?, record)
+    }
+
+    fn transform_edits(&self, index: usize, value: Transform) -> Result<Vec<Change>, String> {
         if self.solid {
             return Err("A place in a 3D document has three numbers".into());
         }
@@ -1302,7 +1325,61 @@ impl Document {
             ("origin", origin(old.pivot), origin(value.pivot)),
         ];
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
-        self.patch(self.field_edits(&node.fields, &node.block, changed), record)
+        Ok(self.field_edits(&node.fields, &node.block, changed))
+    }
+
+    fn edits_for(&self, index: usize, write: &Write) -> Result<Vec<Change>, String> {
+        Ok(match write {
+            Write::Fields(component, values) => {
+                let (fields, block) = self.fields_of(index, *component);
+                self.field_edits(fields, block, values.iter().map(|(key, value)| (key.as_str(), value.clone())))
+            }
+            Write::Place(place) => self.place_edits(index, *place)?,
+            Write::Transform(transform) => self.transform_edits(index, *transform)?,
+            Write::Component(kind, fields) => {
+                let fields: Vec<_> = fields.iter().map(|(key, value)| (&**key, &**value)).collect();
+                self.component_edits(index, kind, &fields)
+            }
+            Write::NoComponent(component) => {
+                vec![(self.removal(&self.entities[index].components[*component].range), String::new())]
+            }
+        })
+    }
+
+    /// Writes into many entities, one step back for all of it or none of it if one fails. The text is read only once,
+    /// and once more for those that share a line with another one. What is written must not change how many entities
+    /// there are.
+    pub fn write_all(&mut self, mut writes: Vec<(usize, Write)>, record: bool) -> Result<(), String> {
+        let before = self.source.clone();
+        let mut write = || -> Result<(), String> {
+            while !writes.is_empty() {
+                let (mut edits, mut later) = (Vec::new(), Vec::new());
+                // Where something is changed already, by its beginning.
+                let mut taken = std::collections::BTreeMap::<usize, usize>::new();
+                for (index, write) in std::mem::take(&mut writes) {
+                    let new = self.edits_for(index, &write)?;
+                    let touches = |range: &Range<usize>| {
+                        taken.range(..=range.end).next_back().is_some_and(|(_, end)| *end >= range.start)
+                    };
+                    if new.iter().any(|(range, _)| touches(range)) {
+                        later.push((index, write));
+                        continue;
+                    }
+                    taken.extend(new.iter().map(|(range, _)| (range.start, range.end)));
+                    edits.extend(new);
+                }
+                self.patch(edits, false)?;
+                writes = later;
+            }
+            Ok(())
+        };
+        let result = write();
+        match result {
+            Ok(()) if record => self.finish_edit(before),
+            Ok(()) => {}
+            Err(_) => self.cancel_edit(before),
+        }
+        result
     }
 
     /// An entity, written as at the beginning of a line, at the end of another one or of the document.
@@ -1435,6 +1512,7 @@ impl Document {
         range.start..end + source[end..line_end].len() - source[end..line_end].trim_start().len()
     }
 
+    #[cfg(test)]
     pub fn delete(&mut self, index: usize) -> Result<(), String> {
         self.patch(vec![(self.removal(&self.entities[index].range), String::new())], true)
     }
@@ -1492,25 +1570,15 @@ impl Document {
         found
     }
 
-    pub fn duplicate(&mut self, index: usize) -> Result<(), String> {
-        self.copy_entity(index, true)
-    }
-
     /// A copy that is dragged away at once. It becomes a step of undo together with the drag. Answers with the
     /// index of the copy.
     pub fn copy_to_drag(&mut self, index: usize) -> Result<usize, String> {
         let (parent, count) = (self.entities[index].parent, self.entities.len());
         let name = self.free_name(parent, &self.entities[index].name);
-        self.copy_entity(index, false)?;
+        self.patch(self.insertion(parent, &self.renamed(index, &name)), false)?;
         let copy = |node: &Entity| node.name == name && node.parent == parent;
         let found = self.entities.iter().rposition(copy).filter(|_| self.entities.len() > count);
         found.ok_or_else(|| "The copy can't be found".into())
-    }
-
-    fn copy_entity(&mut self, index: usize, record: bool) -> Result<(), String> {
-        let node = &self.entities[index];
-        let copy = self.renamed(index, &self.free_name(node.parent, &node.name));
-        self.patch(self.insertion(node.parent, &copy), record)
     }
 
     /// The text of an entity as at the beginning of a line, with another name.
@@ -1708,13 +1776,17 @@ impl Document {
         fields: &[(&str, &str)],
         record: bool,
     ) -> Result<(), String> {
+        self.patch(self.component_edits(index, kind, fields), record)
+    }
+
+    fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
         let node = &self.entities[index];
         if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
-            return Ok(());
+            return Vec::new();
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
-        self.patch(self.append(&node.block, &[text]), record)
+        self.append(&node.block, &[text])
     }
 
     /// Lays a ground over the mesh of an entity, with a base and a first layer to paint on it. `lies` is its size and its
@@ -1808,33 +1880,27 @@ impl Document {
         prefab.merge_entity(0, self, index)
     }
 
-    pub fn revert_from_prefab(&mut self, index: usize, prefab: &Document) -> Result<(), String> {
-        let mut revised = self.clone();
-        let apply = (|| {
-            let instance = self.entities[index].clone();
-            let root = &prefab.entities[0];
-            for field in &instance.fields {
-                if field.name == "at" {
-                    continue;
-                }
-                if let Some(value) = field_value(&root.fields, &prefab.source, &[&field.name]) {
-                    revised.write_field(index, None, &field.name, value.to_owned())?;
-                }
-            }
-            for (id, component) in instance.components.iter().enumerate() {
-                let Some(base) = root.component(&component.kind) else {
-                    continue;
-                };
-                for field in &component.fields {
-                    if let Some(value) = field_value(&base.fields, &prefab.source, &[&field.name]) {
-                        revised.write_field(index, Some(id), &field.name, value.to_owned())?;
-                    }
-                }
-            }
-            Ok::<_, String>(())
-        })();
-        apply?;
-        self.patch(vec![(0..self.source.len(), revised.source)], true)
+    /// What gives a copy back the values its prefab has. Its place is its own.
+    pub fn reverted(&self, index: usize, prefab: &Document) -> Vec<Write> {
+        let (node, Some(root)) = (&self.entities[index], prefab.entities.first()) else { return vec![] };
+        let has = |fields: &[Field], name: &str| field_value(fields, &prefab.source, &[name]).map(str::to_owned);
+        let of_prefab = |name: &str| match name.split_once('.') {
+            Some((part, field)) => has(&root.components.iter().find(|component| component.name == part)?.fields, field),
+            None => has(&root.fields, name),
+        };
+        let given = |fields: &[Field], value: &dyn Fn(&str) -> Option<String>| -> Vec<_> {
+            fields.iter().filter_map(|field| Some((field.name.clone(), value(&field.name)?))).collect()
+        };
+        let own = given(&node.fields, &|name| (name != "at").then(|| of_prefab(name)).flatten());
+        let parts = node.components.iter().enumerate().filter_map(|(at, component)| {
+            // An entity may have two of a kind, and each has its own values.
+            let number = node.components[..at].iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind)).count();
+            let mut same = root.components.iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind));
+            let base = same.nth(number)?;
+            Some((Some(at), given(&component.fields, &|name| has(&base.fields, name))))
+        });
+        let all = std::iter::once((None, own)).chain(parts).filter(|(_, fields)| !fields.is_empty());
+        all.map(|(component, fields)| Write::Fields(component, fields)).collect()
     }
 
     /// Puts what the prefab has into the text of the copy. If the prefab is a copy of another one, that stays.
@@ -1862,6 +1928,12 @@ pub(super) struct SchemaField {
     pub is_given: bool,
     /// Whether it has no default, so that somebody has to give a value.
     pub is_needed: bool,
+    /// What its `///` says about it.
+    pub note: String,
+    /// The `@group` it is in.
+    pub group: Option<Rc<str>>,
+    /// The condition of its `@when`.
+    pub when: Option<Rc<str>>,
 }
 
 /// A component or a behaviour of a script.
@@ -1916,6 +1988,32 @@ pub(super) fn behaviour_locations(source: &str) -> Vec<(String, usize, usize)> {
         .collect()
 }
 
+/// The text of the `///` lines above what begins at `start`. Attributes may stand between, and a blank `///` begins a
+/// new paragraph. Nothing for what isn't the first on its line, since the lines above are about another one then.
+fn note_above(source: &str, start: usize) -> String {
+    let line = source[..start].rfind('\n').map_or(0, |at| at + 1);
+    if !source[line..start].trim().is_empty() {
+        return String::new();
+    }
+    let above = source[..line].lines().rev().map(str::trim);
+    let lines: Vec<_> = above
+        .skip_while(|line| line.starts_with('@'))
+        .map_while(|line| line.strip_prefix("///").filter(|text| !text.starts_with('/')))
+        .collect();
+    let mut note = String::new();
+    for text in lines.into_iter().rev().map(str::trim) {
+        if text.is_empty() {
+            note.push('\n');
+        } else {
+            if !note.is_empty() && !note.ends_with('\n') {
+                note.push(' ');
+            }
+            note.push_str(text);
+        }
+    }
+    note.trim().to_owned()
+}
+
 pub(super) fn script_components(source: &str) -> Vec<Script> {
     let Ok(parser) = Parser::new(source) else {
         return Vec::new();
@@ -1946,14 +2044,27 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
         let members = parser.members(at + 2);
         let mut fields = Vec::new();
         let mut range = None;
+        // A group goes on until the next one begins.
+        let mut group: Option<Rc<str>> = None;
+        let mut when = None;
+        // Where the attributes before a field begin.
+        let mut from = None;
         let mut i = 0;
         while i + 2 < members.len() {
             let key = parser.text(members[i]);
-            if key == "@range" && parser.text(members[i + 1]) == "(" {
-                let group = members[i + 1];
-                let close = parser.close(group);
-                let raw = &source[parser.tokens[group].range.start..parser.tokens[close].range.end];
-                range = vector(raw).filter(|v| v.x < v.y).map(|v| (v.x, v.y));
+            if key.starts_with('@') {
+                from.get_or_insert(members[i]);
+            }
+            if key.starts_with('@') && parser.text(members[i + 1]) == "(" {
+                let open = members[i + 1];
+                let (first, last) = (&parser.tokens[open].range, &parser.tokens[parser.close(open)].range);
+                let inside = source[first.end..last.start].trim();
+                match key {
+                    "@range" => range = vector(&source[first.start..last.end]).filter(|v| v.x < v.y).map(|v| (v.x, v.y)),
+                    "@group" => group = Some(unquote(inside).into()),
+                    "@when" => when = Some(inside.into()),
+                    _ => {}
+                }
                 i += 2;
                 continue;
             }
@@ -2010,6 +2121,9 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 range: range.take(),
                 is_given,
                 is_needed: is_given && !is_component && !has_default,
+                note: note_above(source, parser.tokens[from.take().unwrap_or(members[i])].range.start),
+                group: group.clone(),
+                when: when.take(),
             });
             i = end;
         }
@@ -2066,6 +2180,25 @@ mod tests {
 
     fn doc(source: &str) -> Document {
         Document::parse("test.scene.hor".into(), source.into()).unwrap()
+    }
+
+    #[test]
+    fn two_components_of_a_kind_go_back_to_their_own_values() {
+        let coin = |look: &str, shade: &str| {
+            format!("entity Coin {{\n    Sprite2D look {{\n        tint: {look},\n    }},\n    Sprite2D shade {{\n        tint: {shade},\n    }},\n}}\n")
+        };
+        let parsed = |name: &str, text: String| Document::parse(name.into(), text).unwrap();
+        let prefab = parsed("Coin.prefab.hor", format!("prefab 2d\n\n{}", coin("0x111111", "0x222222")));
+        let copy = parsed("Test.scene.hor", format!("scene 2d\n\n{}", coin("0x333333", "0x444444")));
+        let writes = copy.reverted(0, &prefab);
+        let values: Vec<_> = writes
+            .iter()
+            .map(|write| match write {
+                Write::Fields(part, fields) => (*part, fields[0].1.as_str()),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(values, [(Some(0), "0x111111"), (Some(1), "0x222222")]);
     }
 
     #[test]
@@ -2341,7 +2474,7 @@ entity Yard {
         assert!(document.source.contains("    },\n    entity Yard {\n        at: (0, 0, 0),\n    },\n    entity Table {"));
         document.undo();
         assert_eq!(document.source, ROOM, "it is one step");
-        document.duplicate(1).unwrap();
+        document.copy_all(&[1]).unwrap();
         assert!(document.source.contains("    entity Lamp2 {\n        at: (0, 2, 0),\n"), "{}", document.source);
         let source = document.prefab_source(1);
         assert_eq!(source, "prefab 3d\nentity Lamp {\n    at: (0, 2, 0),\n    OmniLight3D light { range: 6 },\n}\n");
@@ -2489,7 +2622,7 @@ entity Yard {
         let names: Vec<_> = document.entities.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["Block", "Block2", "Block3"]);
         assert_eq!(document.entities[2].place(&document.source).position, Vec3::Y);
-        document.duplicate(0).unwrap();
+        document.copy_all(&[0]).unwrap();
         let mut names: Vec<_> = document.entities.iter().map(|node| node.name.clone()).collect();
         names.sort();
         names.dedup();
@@ -2543,6 +2676,39 @@ entity Yard {
         let enums = script_enums("enum Kind { small, large }\nenum Loop {\n    always,\n    held,\n}\nlet a = 1;");
         let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         assert_eq!(enums, [("Kind".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
+    }
+
+    #[test]
+    fn what_stands_above_a_parameter_explains_it() {
+        let found = script_components(
+            "/// Moves.\nbehaviour Mover(\n    /// Metres in a second,\n    /// uphill too.\n    ///\n    /// Ice doubles it.\n    @range(0, 20) speed: float = 4,\n    /// How high.\n    @range(0, 3)\n    @unit(m) jump: float = 1, steps: int = 2,\n    // Nobody's business.\n    way: vec2,\n) { }\n/// One line.\ncomponent Lamp { glow: float }",
+        );
+        let notes = |script: usize| found[script].fields.iter().map(|field| &*field.note).collect::<Vec<_>>();
+        assert_eq!(notes(0), ["Metres in a second, uphill too.\nIce doubles it.", "How high.", "", ""]);
+        assert_eq!(notes(1), [""]);
+    }
+
+    #[test]
+    fn annotations_say_the_group_and_the_condition() {
+        let found = script_components(
+            "behaviour Slime(\n    way: f32 = 60,\n    @group(\"Jump\") jumps: bool = false,\n    @when(jumps && kind == ranged) @range(0, 900) speed: f32 = 300,\n    /// How far.\n    @group(\"Shot (far)\") @when(!jumps)\n    reach: f32 = 5, last: int = 1,\n) { }\ncomponent Lamp { glow: float, @group(\"Light\") @when(glow != 0) wide: bool }",
+        );
+        let said = |script: usize| -> Vec<_> {
+            let fields = found[script].fields.iter();
+            fields.map(|field| (&*field.name, field.group.as_deref(), field.when.as_deref())).collect()
+        };
+        assert_eq!(
+            said(0),
+            [
+                ("way", None, None),
+                ("jumps", Some("Jump"), None),
+                ("speed", Some("Jump"), Some("jumps && kind == ranged")),
+                ("reach", Some("Shot (far)"), Some("!jumps")),
+                ("last", Some("Shot (far)"), None),
+            ]
+        );
+        assert_eq!(said(1), [("glow", None, None), ("wide", Some("Light"), Some("glow != 0"))]);
+        assert_eq!((found[0].fields[2].range, &*found[0].fields[3].note), (Some((0.0, 900.0)), "How far."));
     }
 
     #[test]

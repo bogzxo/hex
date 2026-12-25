@@ -214,6 +214,9 @@ pub struct MissingServerNotice {
     pub install_hint: Option<String>,
     pub can_quiet: bool,
     pub needs_trust_opt_in: bool,
+    /// What it said when it is there but does not run, such as rustup's stand-in for a component that was
+    /// never installed.
+    pub failure: Option<String>,
 }
 
 /// Pure result of resolving which server (if any) handles a document.

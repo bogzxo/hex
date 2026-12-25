@@ -101,7 +101,7 @@ pub enum DebugViewAction {
     ToggleHexLocals,
     SelectThread(i32),
     SelectFrame(usize),
-    RequestVariables(i32),
+    ToggleValue(i32),
     ToggleBreakpointEnabled {
         path: PathBuf,
         line: u32,
@@ -230,6 +230,8 @@ enum DebugRow {
         type_name: Option<String>,
         reference: i32,
         expanded: bool,
+        /// It was another one at the stop before.
+        changed: bool,
     },
     Watch {
         index: usize,
@@ -350,6 +352,7 @@ pub struct DebugPanel {
     collapsed_sections: HashSet<DebugSection>,
     expanded_external: HashSet<usize>,
     expanded_refs: HashSet<i32>,
+    changed_values: HashSet<(i32, usize)>,
     scroll_y: f32,
     hover_row: Option<usize>,
     hover_pos: Vec2,
@@ -390,6 +393,7 @@ impl DebugPanel {
             collapsed_sections: HashSet::new(),
             expanded_external: HashSet::new(),
             expanded_refs: HashSet::new(),
+            changed_values: HashSet::new(),
             scroll_y: 0.0,
             hover_row: None,
             hover_pos: Vec2::ZERO,
@@ -431,6 +435,13 @@ impl DebugPanel {
             && debug.breakpoint_at(path, *line).is_none()
         {
             self.selected_breakpoint = None;
+        }
+
+        if self.expanded_refs != *debug.open_values() {
+            self.expanded_refs.clone_from(debug.open_values());
+        }
+        if self.changed_values != *debug.changed_values() {
+            self.changed_values.clone_from(debug.changed_values());
         }
 
         // Sync cached variables for scopes and any expanded variable nodes.
@@ -780,7 +791,7 @@ impl DebugPanel {
         let Some(vars) = self.variables.get(&reference) else {
             return;
         };
-        for v in vars {
+        for (index, v) in vars.iter().enumerate() {
             let expanded = v.reference > 0 && self.expanded_refs.contains(&v.reference);
             out.push(DebugRow::Variable {
                 parent: reference,
@@ -790,6 +801,7 @@ impl DebugPanel {
                 type_name: v.type_name.clone(),
                 reference: v.reference,
                 expanded,
+                changed: self.changed_values.contains(&(reference, index)),
             });
             if expanded {
                 self.push_variables(v.reference, depth + 1, out);
@@ -836,6 +848,7 @@ impl DebugPanel {
         };
         match which {
             0 => bp.condition.clone().unwrap_or_default(),
+            1 => bp.hit_condition.map(|count| count.to_string()).unwrap_or_default(),
             2 => bp.log_message.clone().unwrap_or_default(),
             _ => String::new(),
         }
@@ -1155,26 +1168,27 @@ impl Widget for DebugPanel {
                         type_name,
                         reference,
                         expanded,
+                        changed,
                         ..
                     } => {
                         let x = row_rect.x + 12.0 + (*depth as f32) * INDENT_W;
                         if *reference > 0 {
                             self.draw_chevron(c, x - 11.0, row_rect.y, *expanded, ctx.theme.text);
                         }
-                        let text = format!("{name} = {value}");
-                        c.text(
-                            ctx.font,
-                            &text,
-                            Vec2::new(x, row_rect.y + 3.0),
-                            FONT_PX,
-                            if is_unset(value, type_name.as_deref()) {
-                                ctx.theme.muted
-                            } else {
-                                ctx.theme.text
-                            },
-                        );
+                        let name = format!("{name} = ");
+                        let value_x = x + ctx.font.measure(&name, FONT_PX).x;
+                        let (at, plain) = (row_rect.y + 3.0, ctx.theme.text);
+                        let unset = is_unset(value, type_name.as_deref());
+                        let muted = ctx.theme.muted;
+                        c.text(ctx.font, &name, Vec2::new(x, at), FONT_PX, if unset { muted } else { plain });
+                        let color = match (*changed, unset) {
+                            (true, _) => ctx.theme.accent,
+                            (false, true) => muted,
+                            (false, false) => plain,
+                        };
+                        c.text(ctx.font, value, Vec2::new(value_x, at), FONT_PX, color);
                         if let Some(ty) = type_name.as_deref().filter(|t| !t.is_empty()) {
-                            let tw = ctx.font.measure(&text, FONT_PX).x;
+                            let tw = value_x - x + ctx.font.measure(value, FONT_PX).x;
                             c.text(
                                 ctx.font,
                                 ty,
@@ -1601,13 +1615,7 @@ impl Widget for DebugPanel {
                         }
                     }
                     DebugRow::Scope { reference, .. } => {
-                        if !self.expanded_refs.remove(reference) {
-                            self.expanded_refs.insert(*reference);
-                            if !self.variables.contains_key(reference) {
-                                self.view_actions
-                                    .push(DebugViewAction::RequestVariables(*reference));
-                            }
-                        }
+                        self.view_actions.push(DebugViewAction::ToggleValue(*reference));
                     }
                     DebugRow::Variable {
                         parent,
@@ -1637,13 +1645,7 @@ impl Widget for DebugPanel {
                         }
                     }
                     DebugRow::Variable { reference, .. } if *reference > 0 => {
-                        if !self.expanded_refs.remove(reference) {
-                            self.expanded_refs.insert(*reference);
-                            if !self.variables.contains_key(reference) {
-                                self.view_actions
-                                    .push(DebugViewAction::RequestVariables(*reference));
-                            }
-                        }
+                        self.view_actions.push(DebugViewAction::ToggleValue(*reference));
                     }
                     DebugRow::Watch {
                         index, expression, ..
@@ -1751,9 +1753,7 @@ pub fn apply_debug_actions(
                     });
                 }
             }
-            DebugViewAction::RequestVariables(ref_id) => {
-                let _ = tools.debug.request_variables(ref_id);
-            }
+            DebugViewAction::ToggleValue(reference) => tools.debug.toggle_value(reference),
             DebugViewAction::ToggleBreakpointEnabled { path, line } => {
                 if let Some(bp) = tools.debug.breakpoint_at(&path, line) {
                     let next = !bp.enabled;

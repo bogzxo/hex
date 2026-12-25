@@ -266,7 +266,7 @@ fn main() {
         panic!("drive <folder or -> <script>");
     };
     let script = std::fs::read_to_string(script).expect("the script");
-    let folder = (folder != "-").then(|| PathBuf::from(folder).canonicalize().expect("the folder"));
+    let folder = (folder != "-").then(|| dunce::canonicalize(folder).expect("the folder"));
     let options = LaunchOptions {
         folder: folder.clone(),
         no_ai: true,

@@ -196,12 +196,9 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
     for comparison_first in [false, true] {
         let mut open = Open::new("lost-neighbour");
         let file = open.file("main.rs");
-        if comparison_first {
-            open.do_it(AppAction::CloseActiveTab);
-        }
         open.compare(&file, "before\n");
         if comparison_first {
-            open.do_it(AppAction::OpenFile(file.clone()));
+            open.do_it(AppAction::MoveTab(1, 0));
         }
         open.do_it(AppAction::NewFile);
         open.text(Some(("", "nobody saved this")));
@@ -360,4 +357,23 @@ fn the_settings_open_as_text() {
     open.command("settings.open_file");
     let tabs = open.tabs();
     assert!(tabs.iter().any(|tab| tab.0 == "settings.hor"), "{tabs:?}: {}", app(&mut open.window).shell_said());
+}
+
+#[test]
+fn configuring_the_tasks_writes_a_file_once_and_opens_it_after_that() {
+    let mut open = Open::new("lost-tasks");
+    let root = app(&mut open.window).primary_root().expect("a folder is open");
+    fs::write(root.join("go.mod"), "module lamp\n").expect("a project");
+    open.command("tasks.configure_tasks");
+    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    let file = root.join(".hex/tasks.hor");
+    let text = fs::read_to_string(&file).expect("the file with the tasks");
+    assert!(text.contains("command: \"go build ./...\""), "the card of the project was chosen: {text}");
+    assert!(open.tabs().iter().any(|tab| tab.0 == "tasks.hor"), "{:?}", open.tabs());
+
+    let mine = text.replace("go test ./...", "go test -race ./...");
+    fs::write(&file, &mine).expect("written");
+    open.command("tasks.configure_tasks");
+    press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
+    assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
 }

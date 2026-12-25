@@ -7,18 +7,25 @@
 //! Nothing spawns a debug adapter or target program until the host explicitly calls
 //! `launch` or `attach`.
 
+mod kept;
+mod values;
+
+pub use kept::KeptStops;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use horizon_text::TextStamp;
 use horizon_tooling::{
-    AttachOptions, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvent, DebugEventKind,
+    AttachOptions, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvaluation, DebugEvent, DebugEventKind,
     DebugEntity, DebugException, DebugFrame, DebugInstructionBreakpoint, DebugModule, DebugScope, DebugSession,
     DebugSource, DebugState, DebugThread, DebugTimeline, DebugVariable, ExceptionFilter,
-    HitCondition, HitKind, LaunchOptions, PendingDebugRequest, parse_fix, parse_jump,
+    HitCondition, HitKind, LaunchOptions, PendingDebugRequest, RunInTerminal, RunInTerminalOutcome, parse_fix, parse_jump,
     parse_timeline,
 };
+use horizon_tooling::dap_session::{CODELLDB, PYTHON};
 use horizon_ui::editor::{BreakpointMark, CodeEditor};
 use serde::{Deserialize, Serialize};
 
@@ -366,6 +373,8 @@ pub struct BreakpointSpec {
     pub adapter_id: Option<i32>,
     pub message: Option<String>,
     pub hits: u32,
+    /// What the line says, without the space around it. `None` until a document was seen that has it.
+    pub text: Option<String>,
 }
 
 impl BreakpointSpec {
@@ -382,7 +391,18 @@ impl BreakpointSpec {
             adapter_id: None,
             message: None,
             hits: 0,
+            text: None,
         }
+    }
+
+    /// The line it is drawn at, which is the one the debugger chose when there is no code at its own.
+    pub fn shown_line(&self) -> u32 {
+        if self.verified { self.bound_line } else { self.line }
+    }
+
+    /// Whether somebody who points at `line` means this one.
+    fn is_at(&self, line: u32) -> bool {
+        self.line == line || self.shown_line() == line
     }
 
     pub fn to_dap(&self) -> DebugBreakpoint {
@@ -405,6 +425,8 @@ impl BreakpointSpec {
         }
         if !self.enabled {
             mark = mark | BreakpointMark::DISABLED;
+        } else if self.adapter_id.is_some() && !self.verified {
+            mark = mark | BreakpointMark::UNBOUND;
         }
         mark
     }
@@ -428,6 +450,22 @@ pub struct DebugLaunchConfig {
     pub terminate_on_stop: bool,
 }
 
+/// The value under the mouse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub expression: String,
+    id: i64,
+    pub answer: LookAnswer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookAnswer {
+    Asked,
+    Is(DebugVariable),
+    /// The debugger doesn't know it.
+    Unknown,
+}
+
 /// Kind of in-flight DAP request tracked by [`DebugManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DebugRequestKind {
@@ -440,6 +478,8 @@ pub enum DebugRequestKind {
         watch_index: Option<usize>,
     },
     Console(String),
+    /// What the value under the mouse is.
+    Look,
     SetVariable,
     /// Whether the debugger can stop when a value of this name changes.
     AskOfChanges(String),
@@ -533,6 +573,8 @@ pub enum DebugManagerEvent {
     Response(DebugCompleted),
     BreakpointsUpdated(PathBuf),
     Output { category: String, text: String },
+    /// The debugged program wants a terminal. [`DebugManager::answer_terminal`] says whether it got one.
+    WantsTerminal(i64, RunInTerminal),
     Failed(String),
 }
 
@@ -548,6 +590,10 @@ pub struct DebugManager {
     /// Counts the sessions started, to tell what one reported from the next one's.
     sessions: u64,
     breakpoints: BTreeMap<PathBuf, Vec<BreakpointSpec>>,
+    /// The text of each file that its breakpoints were last moved along with.
+    followed: HashMap<PathBuf, TextStamp>,
+    /// Something that is kept for the project changed and isn't written down yet.
+    stops_changed: bool,
     function_breakpoints: Vec<String>,
     /// The filters of the last session, to be chosen from before the next one. Before the first
     /// one those of HIDL are known.
@@ -559,6 +605,9 @@ pub struct DebugManager {
     frames: Vec<DebugFrame>,
     scopes: Vec<DebugScope>,
     variables_cache: HashMap<i32, Vec<DebugVariable>>,
+    seen: values::SeenValues,
+    /// The value under the mouse that was asked for last, and what it is once that was answered.
+    look: Option<Look>,
     frame_requests: HashSet<i64>,
     active_thread_id: i32,
     active_frame_index: usize,
@@ -638,6 +687,8 @@ impl DebugManager {
             last_launch: None,
             sessions: 0,
             breakpoints: BTreeMap::new(),
+            followed: HashMap::new(),
+            stops_changed: false,
             function_breakpoints: Vec::new(),
             exception_filters: vec![ExceptionFilter {
                 id: FAULTS.to_owned(),
@@ -651,6 +702,8 @@ impl DebugManager {
             frames: Vec::new(),
             scopes: Vec::new(),
             variables_cache: HashMap::new(),
+            seen: values::SeenValues::default(),
+            look: None,
             frame_requests: HashSet::new(),
             active_thread_id: 0,
             active_frame_index: 0,
@@ -685,6 +738,11 @@ impl DebugManager {
             game_asked: None,
             game_missed: false,
         }
+    }
+
+    /// What wakes the window when something comes from another thread.
+    pub fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        self.woken.clone()
     }
 
     pub fn set_woken(&mut self, woken: impl Fn() + Send + Sync + 'static) {
@@ -750,13 +808,32 @@ impl DebugManager {
             .unwrap_or(&[])
     }
 
+    /// Whether what is behind `reference` has come.
+    pub fn is_answered(&self, reference: i32) -> bool {
+        self.variables_cache.contains_key(&reference)
+    }
+
+    /// Whether the function that is looked at is in this file.
+    pub fn is_stopped_in(&self, path: &Path) -> bool {
+        let file = self.active_frame().and_then(|frame| frame.file.as_deref());
+        self.is_stopped() && file.is_some_and(|file| same_debug_source(Path::new(file), path))
+    }
+
+    /// Gives what [`look_at`](Self::look_at) asked about another value.
+    pub fn set_looked(&mut self, expression: &str, value: &str) -> Result<(), String> {
+        let frame = self.active_frame().map(|frame| frame.id).ok_or("The program is running.")?;
+        // Every debugger can change a variable, but only some an expression.
+        let mut scopes = self.scopes.iter().map(|scope| scope.reference);
+        let scope = scopes.find(|scope| self.cached_variables(*scope).iter().any(|of| of.name == expression));
+        match scope {
+            Some(scope) => self.set_variable(scope, expression, value).map(drop),
+            None => self.set_expression(expression, value, frame).map(drop),
+        }
+    }
+
     /// A binding from the visible scopes of the paused frame for this source file.
     pub fn paused_value(&self, path: &Path, name: &str) -> Option<&DebugVariable> {
-        if !self.is_stopped() {
-            return None;
-        }
-        let file = self.active_frame()?.file.as_deref()?;
-        if !same_debug_source(Path::new(file), path) {
+        if !self.is_stopped_in(path) {
             return None;
         }
         self.scopes
@@ -769,6 +846,50 @@ impl DebugManager {
         self.scopes.clear();
         self.variables_cache.clear();
         self.frame_requests.clear();
+        self.seen.frame_changed();
+        self.look = None;
+    }
+
+    /// What is open in the tree of values, by its number.
+    pub fn open_values(&self) -> &HashSet<i32> {
+        self.seen.open()
+    }
+
+    /// The values that are others than at the stop before, by the number of what holds them and their place in there.
+    pub fn changed_values(&self) -> &HashSet<(i32, usize)> {
+        self.seen.changed()
+    }
+
+    /// Opens or closes a scope or a value, and asks for what is in it. At the next stop it is still open.
+    pub fn toggle_value(&mut self, reference: i32) {
+        if self.seen.toggle(reference, &self.scopes) && !self.variables_cache.contains_key(&reference) {
+            self.request_variables(reference);
+        }
+    }
+
+    /// Asks what `expression` is in the function that is looked at. [`look`](Self::look) has the answer.
+    pub fn look_at(&mut self, expression: &str) -> bool {
+        self.look = None;
+        let (true, Some(frame)) = (self.is_stopped(), self.active_frame().map(|frame| frame.id)) else {
+            return false;
+        };
+        let Some(session) = self.session.clone() else {
+            return false;
+        };
+        let pending = session.evaluate(expression, frame, "hover");
+        let id = pending.id();
+        self.frame_requests.insert(id);
+        self.look = Some(Look { expression: expression.to_owned(), id, answer: LookAnswer::Asked });
+        self.in_flight.push(InFlightDebug { kind: DebugRequestKind::Look, pending });
+        true
+    }
+
+    pub fn look(&self) -> Option<&Look> {
+        self.look.as_ref()
+    }
+
+    pub fn end_look(&mut self) {
+        self.look = None;
     }
 
     pub fn active_thread_id(&self) -> i32 {
@@ -822,7 +943,7 @@ impl DebugManager {
 
     pub fn toggle_breakpoint(&mut self, path: &Path, line: u32) -> bool {
         let entry = self.breakpoints.entry(path.to_path_buf()).or_default();
-        let added = if let Some(pos) = entry.iter().position(|b| b.line == line) {
+        let added = if let Some(pos) = entry.iter().position(|b| b.is_at(line)) {
             entry.remove(pos);
             false
         } else {
@@ -891,7 +1012,7 @@ impl DebugManager {
     pub fn remove_breakpoint(&mut self, path: &Path, line: u32) -> bool {
         let removed = if let Some(list) = self.breakpoints.get_mut(path) {
             let before = list.len();
-            list.retain(|b| b.line != line);
+            list.retain(|b| !b.is_at(line));
             let did = list.len() != before;
             if list.is_empty() {
                 self.breakpoints.remove(path);
@@ -916,7 +1037,7 @@ impl DebugManager {
     }
 
     pub fn breakpoint_at(&self, path: &Path, line: u32) -> Option<&BreakpointSpec> {
-        self.file_breakpoints(path).iter().find(|b| b.line == line)
+        self.file_breakpoints(path).iter().find(|b| b.is_at(line))
     }
 
     pub fn all_breakpoints(&self) -> Vec<&BreakpointSpec> {
@@ -927,7 +1048,7 @@ impl DebugManager {
     pub fn breakpoint_marks(&self, path: &Path) -> HashMap<usize, BreakpointMark> {
         self.file_breakpoints(path)
             .iter()
-            .map(|bp| (bp.line as usize, bp.gutter_mark()))
+            .map(|bp| (bp.shown_line() as usize, bp.gutter_mark()))
             .collect()
     }
 
@@ -957,6 +1078,7 @@ impl DebugManager {
 
     pub fn set_function_breakpoints(&mut self, names: Vec<String>) -> Result<(), String> {
         self.function_breakpoints = names;
+        self.stops_changed = true;
         if let Some(ref session) = self.session {
             session.set_function_breakpoints(&self.function_breakpoints)?;
         }
@@ -964,6 +1086,7 @@ impl DebugManager {
     }
 
     pub fn toggle_function_breakpoint(&mut self, name: impl Into<String>) -> Result<bool, String> {
+        self.stops_changed = true;
         let n = name.into();
         let added = if let Some(pos) = self.function_breakpoints.iter().position(|x| x == &n) {
             self.function_breakpoints.remove(pos);
@@ -989,6 +1112,7 @@ impl DebugManager {
     /// Stops at such an exception from now on or doesn't, in this session and in the next ones.
     pub fn set_exception_filter(&mut self, id: &str, on: bool) -> Result<(), String> {
         self.exception_choice.insert(id.to_owned(), on);
+        self.stops_changed = true;
         // Before it answered it gets the choice with the rest of what it is told then.
         if let Some(session) = self.session.as_ref().filter(|s| !s.exception_filters().is_empty()) {
             let chosen = self.exception_filters().filter(|(_, on)| *on);
@@ -1058,6 +1182,7 @@ impl DebugManager {
     pub fn add_watch(&mut self, expression: impl Into<String>) -> usize {
         let expr = expression.into();
         let idx = self.watches.len();
+        self.stops_changed = true;
         self.watches.push(WatchEntry {
             expression: expr,
             value: None,
@@ -1070,11 +1195,13 @@ impl DebugManager {
     }
 
     pub fn remove_watch(&mut self, index: usize) -> Option<WatchEntry> {
+        self.stops_changed = true;
         (index < self.watches.len()).then(|| self.watches.remove(index))
     }
 
     pub fn clear_watches(&mut self) {
         self.watches.clear();
+        self.stops_changed = true;
     }
 
     pub fn refresh_watches(&mut self) {
@@ -1197,6 +1324,9 @@ impl DebugManager {
             session.set_initial_function_breakpoints(&self.function_breakpoints);
         }
         session.choose_exception_filters(self.exception_choice.clone());
+        if [CODELLDB, PYTHON].contains(&config.options.kind.as_str()) {
+            session.route_reverse_requests(&["runInTerminal"]);
+        }
         let initial_bps = self.enabled_dap_breakpoints();
         let mut options = config.options.clone();
         options.just_my_code = self.just_my_code;
@@ -1208,6 +1338,19 @@ impl DebugManager {
         self.sessions += 1;
         self.session = Some(session);
         Ok(())
+    }
+
+    /// Says whether the program that wanted a terminal runs in one, or why it doesn't.
+    pub fn answer_terminal(&self, request: i64, outcome: Result<(), String>) {
+        if let Some(session) = &self.session {
+            session.answer_run_in_terminal(request, outcome.map(|()| RunInTerminalOutcome::default()));
+        }
+    }
+
+    /// The folder the debugged program was started in.
+    pub fn launch_folder(&self) -> Option<PathBuf> {
+        let folder = self.last_launch.as_ref().map(|launch| launch.options.working_directory.as_str());
+        folder.filter(|folder| !folder.is_empty()).map(PathBuf::from)
     }
 
     pub fn attach(
@@ -2343,6 +2486,7 @@ impl DebugManager {
             return false;
         };
         watch.expression = expression.into();
+        self.stops_changed = true;
         watch.value = None;
         watch.type_name = None;
         watch.error = None;
@@ -2373,15 +2517,6 @@ impl DebugManager {
         });
     }
 
-    /// Opens a variable's children: asks for them unless they are already here. True when a request
-    /// was made.
-    pub fn expand_variable(&mut self, reference: i32) -> bool {
-        if reference <= 0 || !self.cached_variables(reference).is_empty() {
-            return false;
-        }
-        self.request_variables(reference).is_some()
-    }
-
     /// Helper resolving the appropriate `DebugAdapterSpec` for a file path from `catalog`.
     pub fn adapter_for_file<'a>(
         catalog: &'a ServerCatalog,
@@ -2401,6 +2536,12 @@ impl DebugManager {
                 self.exception_filters = filters;
                 self.debug_revision += 1;
             }
+            while let Some(request) = session.take_reverse_request() {
+                match request.run_in_terminal() {
+                    Ok(run) => events.push(DebugManagerEvent::WantsTerminal(request.seq, run)),
+                    Err(why_not) => _ = session.answer_reverse_request(request.seq, Err(why_not)),
+                }
+            }
             while let Some(ev) = session.take_event() {
                 match ev.kind {
                     DebugEventKind::Stopped => {
@@ -2412,6 +2553,7 @@ impl DebugManager {
                         self.active_frame_index = 0;
                         self.active_thread_id = session.selected_thread();
                         self.clear_frame_values();
+                        self.seen.stopped();
                         self.trap = ev.exception.clone();
                         self.stop_reason = ev.text.clone();
                         self.stopped_in = ev.entity.clone();
@@ -2507,6 +2649,7 @@ impl DebugManager {
         let mut values_answered = false;
         let mut timeline_answered = false;
         let mut reloaded = false;
+        let mut set = false;
         let stopped = self.is_stopped();
         for req in self.in_flight.drain(..) {
             if let Some(answer) = req.pending.try_take() {
@@ -2528,6 +2671,11 @@ impl DebugManager {
                     }
                     (DebugRequestKind::Scopes(_), DebugAnswer::Scopes(scopes)) if current_frame => {
                         self.scopes = scopes.clone();
+                        // Two things of a game that run the same function are told apart by their names.
+                        let whose = self.stopped_in.as_ref().map_or("", |entity| entity.name.as_str());
+                        let function = self.frames.get(self.active_frame_index);
+                        let function = function.map_or("", |frame| frame.name.as_str());
+                        self.seen.scopes(&format!("{whose}\n{function}"), scopes);
                         load_variables.extend(
                             scopes
                                 .iter()
@@ -2538,6 +2686,8 @@ impl DebugManager {
                     (DebugRequestKind::Variables(reference), DebugAnswer::Variables(vars))
                         if current_frame =>
                     {
+                        let open = self.seen.values(*reference, vars);
+                        load_variables.extend(open.iter().filter(|child| !self.variables_cache.contains_key(*child)));
                         self.variables_cache.insert(*reference, vars.clone());
                         values_answered = true;
                     }
@@ -2556,6 +2706,25 @@ impl DebugManager {
                         }
                         values_answered = true;
                     }
+                    (DebugRequestKind::Look, answer) => {
+                        if let Some(look) = self.look.as_mut().filter(|look| look.id == req.pending.id()) {
+                            look.answer = match answer {
+                                DebugAnswer::Evaluated(DebugEvaluation { value: Some(value), error: None }) => {
+                                    if value.reference > 0 {
+                                        self.seen.root(&look.expression, value.reference);
+                                        load_variables.push(value.reference);
+                                    }
+                                    LookAnswer::Is(value.clone())
+                                }
+                                _ => LookAnswer::Unknown,
+                            };
+                        }
+                    }
+                    (
+                        DebugRequestKind::SetVariable | DebugRequestKind::SetExpression,
+                        DebugAnswer::Failed(message),
+                    ) => self.console.push_error(format!("Not changed: {message}")),
+                    (DebugRequestKind::SetVariable | DebugRequestKind::SetExpression, _) => set = true,
                     (DebugRequestKind::AskOfChanges(name), answer) => match answer {
                         DebugAnswer::DataBreakpointInfo(Some(info)) if info.data_id.is_some() => {
                             to_watch = Some((name.clone(), info.clone()));
@@ -2726,6 +2895,14 @@ impl DebugManager {
             self.position_known = true;
             self.place_pending_marks();
         }
+        if set && stopped {
+            // Other values can hang on the one that was changed.
+            load_variables.extend(self.variables_cache.keys());
+            self.refresh_watches();
+            if let Some(look) = self.look.take() {
+                self.look_at(&look.expression);
+            }
+        }
         if reloaded {
             let position = self.history_position();
             self.ribbon.push(MarkKind::Reload, position);
@@ -2763,7 +2940,7 @@ impl DebugManager {
         self.breakpoints
             .get_mut(path)?
             .iter_mut()
-            .find(|b| b.line == line)
+            .find(|b| b.is_at(line))
     }
 
     fn enabled_dap_breakpoints(&self) -> Vec<(String, Vec<DebugBreakpoint>)> {
@@ -2785,6 +2962,7 @@ impl DebugManager {
     }
 
     fn sync_file_breakpoints(&mut self, path: &Path) {
+        self.stops_changed = true;
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -2817,6 +2995,7 @@ impl DebugManager {
         self.threads.clear();
         self.frames.clear();
         self.clear_frame_values();
+        self.seen.ended();
         self.in_flight.clear();
         self.active_thread_id = 0;
         self.active_frame_index = 0;

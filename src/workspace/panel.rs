@@ -2093,7 +2093,7 @@ impl ExplorerPanel {
     }
 
     /// A logo of the Devicon font, `glyph` its character, centred in `rect`.
-    fn draw_devicon_glyph(
+    pub(crate) fn draw_devicon_glyph(
         canvas: &mut horizon_graphics::Canvas,
         glyph: char,
         rect: Rect,
@@ -3307,6 +3307,14 @@ pub(crate) fn file_logo(path: &Path) -> Option<(char, Color)> {
         horizon_graphics::devicon_char(logo)?,
         Color::rgba(rgb[0], rgb[1], rgb[2], 1.0),
     ))
+}
+
+/// How a file is told apart in a list: the logo of its language with its colour, or without one the tint of its kind.
+pub(crate) fn file_look(path: &Path) -> (Option<char>, Option<Color>) {
+    match file_logo(path) {
+        Some((logo, tint)) => (Some(logo), Some(tint)),
+        None => (None, file_tint(path)),
+    }
 }
 
 /// Icon and tint of the `.hor` documents that have a look of their own, told apart by the whole

@@ -197,3 +197,27 @@ fn a_build_that_fails_takes_no_keyboard_from_the_text() {
     drop(window);
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_folder_opened_with_the_left_side_closed_shows_its_files() {
+    let (mut window, folder) = with_a_file("left-closed");
+    let other = folder.join("other");
+    fs::create_dir_all(&other).expect("a folder");
+    fs::write(other.join("notes.md"), "words\n").expect("a file");
+    for view in [SidebarView::Explorer, SidebarView::Tools] {
+        let hex = app(&mut window);
+        hex.open_folder(folder.join("project"));
+        hex.dispatch(AppAction::RevealSidebarView(view));
+        window.frame();
+        app(&mut window).dispatch(AppAction::ToggleSidebar);
+        window.frame();
+        assert!(!app(&mut window).sidebar_visible);
+        app(&mut window).open_folder(other.clone());
+        window.frame();
+        let hex = app(&mut window);
+        assert!(hex.sidebar_visible && hex.sidebar_view == SidebarView::Explorer, "{view:?}");
+        assert_eq!(hex.primary_root().as_deref(), Some(other.as_path()));
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}

@@ -37,7 +37,7 @@ pub use ops::{
     FileClipboard, TransferResult, TrashRecord, UndoEntry, guess_extension, is_leftover,
 };
 pub use panel::{ExplorerFolderRequest, ExplorerOpenRequest, ExplorerPanel};
-pub(crate) use panel::{file_icon_name, file_logo, file_tint, hor_kind_icon};
+pub(crate) use panel::{file_icon_name, file_logo, file_look, file_tint, hor_kind_icon};
 pub use quicklook::{
     QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookContent, QuickLookView, load_quicklook,
 };
@@ -59,8 +59,9 @@ use ops::{
     copy_on_disk, move_on_disk, move_to_trash, parse_typed_segments, recycle_on_system,
     restore_from_trash, transfer_paths,
 };
+pub(crate) use paths::full_path;
 use paths::{
-    file_name_str, file_stem_dotnet, folder_name, free_name, full_path, is_fs_root,
+    file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
     is_hex_workspace_file, is_project_file, is_solution_file, is_under, name_problem, path_key,
     paths_same, to_forward_slashes, trim_trailing_sep,
 };

@@ -1,7 +1,5 @@
-//! Floating `Set Up F5` wizard subwindow (C# `HexTasks.Setup.cs`).
-//!
-//! Opens from `debug.setup_f5` (or when F5 has no launch config in a multi-target folder) and
-//! writes a starter `.hex/tasks.hor` launch/build configuration for Cargo, .NET, Python, or HIDL.
+//! The window of "Configure Build and Run" for a folder that has no `tasks.hor` yet. It writes one for the kind of
+//! project that was chosen. A folder that has one gets that file opened, and nothing is ever written over it.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -14,6 +12,8 @@ use horizon::ui::{Action, Cursor, EventCtx, FloatingWindow, Paint, Widget, Widge
 use horizon_ui::controls::ButtonVariant;
 
 use crate::app::windows::{Mounted, mount_window};
+use crate::tools::TaskManager;
+use crate::tools::catalog::ProjectKind;
 
 const HEIGHT: f32 = 590.0;
 /// The window's primary footer button.
@@ -57,46 +57,76 @@ impl F5Template {
         }
     }
 
-    const fn subtitle(self) -> &'static str {
+    /// The tasks of it: the name, the command line and the task that runs before.
+    const fn tasks(self) -> &'static [(&'static str, &'static str, &'static str)] {
         match self {
-            Self::Cargo => "cargo build + cargo run / lldb debugger",
-            Self::DotNet => "dotnet build + dotnet run / netcoredbg",
-            Self::Python => "python main.py / debugpy",
-            Self::Dlang => "dub build + dub run / dmd",
-            Self::Cpp => "cmake / clang++ build + lldb-dap",
-            Self::TypeScript => "tsc build + node run",
-            Self::Go => "go build + go run",
-            Self::Hidl => "hidl build + preview runner",
+            Self::Cargo => &[
+                ("build", "cargo build", ""),
+                ("test", "cargo test", ""),
+                ("run", "cargo run", "build"),
+            ],
+            Self::DotNet => &[
+                ("build", "dotnet build", ""),
+                ("test", "dotnet test", ""),
+                ("run", "dotnet run", "build"),
+            ],
+            Self::Python => &[("test", "python -m pytest", ""), ("run", "python main.py", "")],
+            Self::Dlang => &[("build", "dub build", ""), ("test", "dub test", ""), ("run", "dub run", "build")],
+            Self::Cpp => &[
+                ("configure", "cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON", ""),
+                ("build", "cmake --build build", "configure"),
+                ("test", "ctest --test-dir build", "build"),
+            ],
+            Self::TypeScript => &[
+                ("build", "npm run build", ""),
+                ("test", "npm test", ""),
+                ("run", "npm start", ""),
+            ],
+            Self::Go => &[("build", "go build ./...", ""), ("test", "go test ./...", ""), ("run", "go run .", "build")],
+            Self::Hidl => &[("build", "hidl check", ""), ("test", "hidl test", ""), ("run", "hidl run", "")],
         }
     }
 
-    pub(in crate::app) const fn tasks_hor(self) -> &'static str {
-        match self {
-            Self::Cargo => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Build\", command: \"cargo\", args: [\"build\"], group: \"build\", default: true },\n        { label: \"Test\", command: \"cargo\", args: [\"test\"], group: \"test\" }\n    ],\n    launch: [\n        { name: \"Cargo Run\", type: \"lldb\", program: \"cargo\", args: [\"run\"], buildTask: \"Build\" }\n    ]\n}\n"
+    /// Its commands in one line, without what CMake is told to define.
+    fn subtitle(self) -> String {
+        let commands: Vec<&str> = self.tasks().iter().filter_map(|task| task.1.split(" -D").next()).collect();
+        commands.join(", ")
+    }
+
+    /// The card that fits the project, the first one if nothing says.
+    fn for_project(kinds: &[ProjectKind]) -> Self {
+        kinds.first().map_or(Self::Cargo, |kind| match kind {
+            ProjectKind::Cargo => Self::Cargo,
+            ProjectKind::DotNet => Self::DotNet,
+            ProjectKind::Python => Self::Python,
+            ProjectKind::NodeTypeScript => Self::TypeScript,
+            ProjectKind::CMake => Self::Cpp,
+            ProjectKind::Go => Self::Go,
+            ProjectKind::Dub => Self::Dlang,
+            ProjectKind::Hidl => Self::Hidl,
+        })
+    }
+
+    /// The text of its `tasks.hor`.
+    fn tasks_hor(self) -> String {
+        let mut out = String::from(
+            "// The tasks of this folder, each a command line that runs in a terminal tab. Run Task in the Run menu picks one.\n\
+             // Ctrl+Shift+B runs the one of the group build, and Run Without Debugging the one of the group run.\n\
+             // A task waits for the one that depends_on names, and doesn't run if that one fails.\n\n\
+             let tasks = {\n",
+        );
+        for (name, command, before) in self.tasks() {
+            out.push_str(&format!("    {name}: {{\n        command: \"{command}\",\n"));
+            if matches!(*name, "build" | "test" | "run") {
+                out.push_str(&format!("        group: \"{name}\",\n        default: true,\n"));
             }
-            Self::DotNet => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Build\", command: \"dotnet\", args: [\"build\"], group: \"build\", default: true },\n        { label: \"Test\", command: \"dotnet\", args: [\"test\"], group: \"test\" }\n    ],\n    launch: [\n        { name: \".NET Run\", type: \"coreclr\", program: \"dotnet\", args: [\"run\"], buildTask: \"Build\" }\n    ]\n}\n"
+            if !before.is_empty() {
+                out.push_str(&format!("        depends_on: \"{before}\",\n"));
             }
-            Self::Python => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Test\", command: \"pytest\", args: [], group: \"test\", default: true }\n    ],\n    launch: [\n        { name: \"Python File\", type: \"python\", program: \"python\", args: [\"${file}\"] }\n    ]\n}\n"
-            }
-            Self::Dlang => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Build\", command: \"dub\", args: [\"build\"], group: \"build\", default: true },\n        { label: \"Test\", command: \"dub\", args: [\"test\"], group: \"test\" },\n        { label: \"Compile File\", command: \"dmd\", args: [\"-run\", \"${file}\"], group: \"build\" }\n    ],\n    launch: [\n        { name: \"DUB Run\", type: \"lldb\", program: \"dub\", args: [\"run\"], buildTask: \"Build\" }\n    ]\n}\n"
-            }
-            Self::Cpp => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Configure CMake\", command: \"cmake\", args: [\"-B\", \"build\", \"-DCMAKE_EXPORT_COMPILE_COMMANDS=ON\"], group: \"build\" },\n        { label: \"Build\", command: \"cmake\", args: [\"--build\", \"build\"], group: \"build\", default: true },\n        { label: \"Compile File\", command: \"clang++\", args: [\"-std=c++20\", \"-g\", \"${file}\", \"-o\", \"${fileDirname}/app\"], group: \"build\" }\n    ],\n    launch: [\n        { name: \"C++ Debug\", type: \"lldb\", program: \"${workspaceFolder}/build/app\", args: [], buildTask: \"Build\" }\n    ]\n}\n"
-            }
-            Self::TypeScript => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Type Check\", command: \"tsc\", args: [\"--noEmit\"], group: \"build\", default: true },\n        { label: \"Build\", command: \"tsc\", args: [], group: \"build\" }\n    ],\n    launch: [\n        { name: \"Node Run\", type: \"node\", program: \"node\", args: [\"${file}\"], buildTask: \"Build\" }\n    ]\n}\n"
-            }
-            Self::Go => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Build\", command: \"go\", args: [\"build\", \"./...\"], group: \"build\", default: true },\n        { label: \"Test\", command: \"go\", args: [\"test\", \"./...\"], group: \"test\" }\n    ],\n    launch: [\n        { name: \"Go Run\", type: \"go\", program: \"go\", args: [\"run\", \".\"], buildTask: \"Build\" }\n    ]\n}\n"
-            }
-            Self::Hidl => {
-                "{\n    version: \"1\",\n    tasks: [\n        { label: \"Check\", command: \"hidl\", args: [\"check\", \"${file}\"], group: \"build\", default: true }\n    ],\n    launch: [\n        { name: \"HIDL Preview\", type: \"hidl\", program: \"hidl\", args: [\"run\", \"${file}\"] }\n    ]\n}\n"
-            }
+            out.push_str("    },\n");
         }
+        out.push_str("};\n");
+        out
     }
 }
 
@@ -141,7 +171,7 @@ impl Widget for SetupF5Window {
         let mut y = ctx.bounds.y + 16.0;
         ctx.canvas.text(
             &ui_font,
-            "Pick a launch template to write .hex/tasks.hor for F5 debugging:",
+            "What kind of project is it? The commands can be changed in the file afterwards.",
             Vec2::new(x, y),
             12.5,
             theme.muted,
@@ -175,7 +205,7 @@ impl Widget for SetupF5Window {
             );
             ctx.canvas.text(
                 &ui_font,
-                tpl.subtitle(),
+                &tpl.subtitle(),
                 Vec2::new(card.x + 14.0, card.y + 25.0),
                 11.0,
                 theme.muted,
@@ -202,6 +232,14 @@ impl Widget for SetupF5Window {
                 true
             }
             InputEvent::Scroll(_) => true,
+            InputEvent::Key { key: Key::Down, down: true, .. } => {
+                self.selected = (self.selected + 1).min(F5Template::ALL.len() - 1);
+                true
+            }
+            InputEvent::Key { key: Key::Up, down: true, .. } => {
+                self.selected = self.selected.saturating_sub(1);
+                true
+            }
             InputEvent::Key {
                 key: Key::Enter | Key::KeypadEnter,
                 down: true,
@@ -225,12 +263,20 @@ pub(in crate::app) struct SetupF5State {
 }
 
 impl super::super::HexApp {
-    /// Opens the floating `Set Up F5` wizard subwindow (`debug.setup_f5`).
-    pub(in crate::app) fn tools_open_setup_f5(&mut self) {
+    /// "Configure Build and Run": the file with the tasks, or the window that writes one.
+    pub(in crate::app) fn tools_configure_tasks(&mut self) {
+        let Some(root) = self.primary_root() else {
+            self.set_status("Open a folder first, its tasks are saved in it.", true);
+            return;
+        };
+        if let Some(file) = TaskManager::tasks_file_in(&root) {
+            self.queue.push(crate::bridge::AppAction::OpenFileAt { path: file, line: 0, column: 0 });
+            return;
+        }
         let window = match self.tools_state.setup_f5.window {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("Configure Run & Debug")
+                let frame = FloatingWindow::new("Configure Build and Run")
                     .with_icon("debug-alt")
                     .with_size(WindowSize::Small)
                     .with_fixed_height(HEIGHT)
@@ -245,6 +291,12 @@ impl super::super::HexApp {
                 window
             }
         };
+        self.tools_refresh_launch_summary();
+        let kinds = self.tools_state.project_summary.as_ref().map_or(&[][..], |project| project.project_kinds.as_slice());
+        let fitting = F5Template::for_project(kinds);
+        if let Some(body) = self.ui.get_mut::<SetupF5Window>(window.body) {
+            body.selected = F5Template::ALL.iter().position(|card| *card == fitting).unwrap_or_default();
+        }
         self.window_show(window);
     }
 
@@ -290,13 +342,20 @@ impl super::super::HexApp {
 
     fn tools_write_f5_template(&mut self, tpl: F5Template) {
         let Some(root) = self.primary_root() else {
-            self.set_status("Open a folder first to create .hex/tasks.hor", true);
+            self.set_status("Open a folder first, its tasks are saved in it.", true);
             return;
         };
+        // It may have come while the window was open.
+        if TaskManager::tasks_file_in(&root).is_some() {
+            self.tools_configure_tasks();
+            return;
+        }
         let dir = root.join(".hex");
         let path: &Path = &dir.join("tasks.hor");
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(path, tpl.tasks_hor())) {
             Ok(()) => {
+                let active = self.editor.active_path().map(Path::to_path_buf);
+                let _ = self.tools.refresh_tasks(active.as_deref(), None);
                 self.set_status(
                     format!("Created {} for {}", path.display(), tpl.label()),
                     false,
@@ -309,6 +368,33 @@ impl super::super::HexApp {
             }
             Err(err) => {
                 self.set_status(format!("Failed to write .hex/tasks.hor: {err}"), true);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::F5Template;
+    use crate::tools::{TaskGroup, TaskManager, parse_tasks_hor};
+    use std::path::Path;
+
+    /// The files used to have a form that Hex reads as no tasks at all.
+    #[test]
+    fn what_a_card_writes_is_read_with_all_its_tasks() {
+        for card in F5Template::ALL {
+            let text = card.tasks_hor();
+            let read = parse_tasks_hor(&text, Path::new("root")).expect("a file that reads");
+            let said: Vec<(&str, &str, &str)> = read
+                .iter()
+                .map(|task| (task.name.as_str(), task.command.as_str(), task.depends_on.as_str()))
+                .collect();
+            assert_eq!(said, card.tasks(), "{text}");
+            for group in [TaskGroup::Build, TaskGroup::Test, TaskGroup::Run] {
+                assert!(read.iter().filter(|task| task.group == group && task.is_default).count() <= 1, "{text}");
+            }
+            for task in &read {
+                TaskManager::new().resolve_chain(&read, task).expect("every task it waits for is there");
             }
         }
     }

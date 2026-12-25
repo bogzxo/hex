@@ -213,6 +213,13 @@ impl HexApp {
         prompt
     }
 
+    /// What the card says beneath the box.
+    pub(super) fn rename_set_hint(&mut self, prompt: &RenamePrompt, hint: &str) {
+        if let Some(card) = self.ui.get_mut::<RenameCard>(prompt.card) {
+            hint.clone_into(&mut card.hint);
+        }
+    }
+
     /// Hangs the card from the name and puts its parts where they belong.
     pub(super) fn rename_place(&mut self, prompt: &RenamePrompt) {
         let viewport = self.ui.viewport();
