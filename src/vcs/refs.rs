@@ -17,12 +17,9 @@ impl RefsStamp {
     /// Reads the stamp of the repository whose work tree is `root`. A folder that is not a
     /// repository gives the empty stamp.
     pub(super) fn read(root: &Path) -> Self {
-        let Some(git) = git_folder(root) else {
+        let Some((git, common)) = git_folders(root) else {
             return Self::default();
         };
-        // A linked work tree has its own HEAD, and shares the branches and the stash.
-        let common = fs::read_to_string(git.join("commondir"))
-            .map_or_else(|_| git.clone(), |shared| git.join(shared.trim()));
         let head = fs::read_to_string(git.join("HEAD")).unwrap_or_default();
         let branch = head
             .strip_prefix("ref:")
@@ -44,6 +41,15 @@ impl RefsStamp {
             head,
         }
     }
+}
+
+/// The git folder of a work tree and the one it shares. A linked work tree has its own HEAD, and shares the branches,
+/// the stash and the config.
+pub(super) fn git_folders(root: &Path) -> Option<(PathBuf, PathBuf)> {
+    let git = git_folder(root)?;
+    let common = fs::read_to_string(git.join("commondir"))
+        .map_or_else(|_| git.clone(), |shared| git.join(shared.trim()));
+    Some((git, common))
 }
 
 /// The git folder of a work tree: `.git`, or the folder a `.git` file points to (a linked work tree

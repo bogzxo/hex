@@ -11,6 +11,7 @@
 pub mod blame;
 pub mod diff;
 pub mod graph;
+pub mod guard;
 pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
@@ -1793,6 +1794,7 @@ impl SourceControl {
                 status,
                 merge_message,
                 has_remote,
+                left_out,
                 operation,
                 generation,
             } => {
@@ -1800,6 +1802,7 @@ impl SourceControl {
                     return false;
                 }
                 let rk = path_key(&repo);
+                let fetches = self.auto_fetch && has_remote;
                 if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.loading = false;
@@ -1808,6 +1811,14 @@ impl SourceControl {
                     state.status_serial += 1;
                     let had_merge = state.merge_message.is_some();
                     state.merge_message = merge_message.clone();
+                    let told = left_out.told(&state.name(), fetches);
+                    let is_new = told != state.left_out;
+                    state.left_out.clone_from(&told);
+                    if let Some(text) = told.filter(|_| is_new)
+                        && self.last_notice.as_ref().is_none_or(|notice| !notice.is_error)
+                    {
+                        self.last_notice = Some(Notice { text, is_error: false });
+                    }
                     if !had_merge {
                         if let Some(msg) = merge_message {
                             self.commit_drafts.entry(rk).or_insert(msg);

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::blame::GitBlameLine;
 use super::diff::{DiffHunk, DiffText, UnifiedDiff};
 use super::graph::GitGraphRow;
+use super::guard::LeftOut;
 use super::line_diff::{self, StructuralDiff};
 use super::merge::{
     DiskStamp, GitOperation, GitUnmergedFile, MergeRefusal, MergeRefusalKind, MergeSessionData,
@@ -403,6 +404,7 @@ pub enum VcsEvent {
         status: GitStatus,
         merge_message: Option<String>,
         has_remote: bool,
+        left_out: LeftOut,
         operation: GitOperation,
         generation: u64,
     },
@@ -726,6 +728,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                     let merge_message = git.merge_message();
                     let has_remote = git.has_remote();
                     let operation = git.operation();
+                    let left_out = LeftOut::of(git.root());
                     emit(
                         tx,
                         wake,
@@ -734,6 +737,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                             status,
                             merge_message,
                             has_remote,
+                            left_out,
                             operation,
                             generation,
                         },
@@ -1523,7 +1527,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             if unattended {
-                let error = require_remote(&git).and_then(|()| git.fetch()).err();
+                let error = require_remote(&git).and_then(|()| git.fetch_unasked()).err();
                 emit(tx, wake, VcsEvent::BackgroundFetched { repo, error });
                 return;
             }

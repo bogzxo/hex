@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::guard;
+
 /// Default timeout matching C# `GitProcess.Patience`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -164,9 +166,9 @@ pub fn run_env(
         .arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
-        .arg("credential.interactive=false")
-        .args(arguments)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("credential.interactive=false");
+    guard::give(&mut cmd, folder, arguments);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
@@ -272,9 +274,9 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
         .arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
-        .arg("credential.interactive=false")
-        .args(arguments)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("credential.interactive=false");
+    guard::give(&mut cmd, folder, arguments);
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")

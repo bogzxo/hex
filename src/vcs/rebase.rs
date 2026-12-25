@@ -17,6 +17,8 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::theme::TextRole;
 use horizon_ui::{Action, EventCtx, Paint, Widget};
 
+use super::guard;
+
 const CHECKPOINT_REF_PREFIX: &str = "refs/hex/checkpoints/";
 const PLANNER_W: f32 = 680.0;
 const PLANNER_H: f32 = 460.0;
@@ -94,7 +96,7 @@ pub struct RebasePlan {
     pub commits: Vec<RebaseCommit>,
 }
 
-fn git_cmd(repo: &Path) -> Command {
+fn git_cmd(repo: &Path, arguments: &[&str]) -> Command {
     let mut cmd = horizon_tooling::process::hidden("git");
     cmd.current_dir(repo)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -105,6 +107,7 @@ fn git_cmd(repo: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    guard::give(&mut cmd, repo, arguments);
     cmd
 }
 
@@ -118,8 +121,7 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("checkpoint-{now}"));
-    let out = git_cmd(repo)
-        .args(["stash", "create", &label])
+    let out = git_cmd(repo, &["stash", "create", &label])
         .output()
         .map_err(|e| format!("git stash create failed: {e}"))?;
     if !out.status.success() {
@@ -128,8 +130,7 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
     let mut oid = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     if oid.is_empty() {
         // Working tree is clean: snapshot HEAD so the user still gets a named checkpoint.
-        let head = git_cmd(repo)
-            .args(["rev-parse", "HEAD"])
+        let head = git_cmd(repo, &["rev-parse", "HEAD"])
             .output()
             .map_err(|e| format!("git rev-parse HEAD failed: {e}"))?;
         oid = String::from_utf8_lossy(&head.stdout).trim().to_owned();
@@ -139,8 +140,7 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
     }
     let short = &oid[..oid.len().min(7)];
     let ref_name = format!("{CHECKPOINT_REF_PREFIX}{now}-{short}");
-    let upd = git_cmd(repo)
-        .args(["update-ref", "-m", &label, &ref_name, &oid])
+    let upd = git_cmd(repo, &["update-ref", "-m", &label, &ref_name, &oid])
         .output()
         .map_err(|e| format!("git update-ref failed: {e}"))?;
     if !upd.status.success() {
@@ -157,14 +157,8 @@ pub fn create_checkpoint(repo: &Path, note: Option<&str>) -> Result<GitCheckpoin
 /// Lists saved workspace checkpoints newest first.
 #[must_use]
 pub fn list_checkpoints(repo: &Path) -> Vec<GitCheckpoint> {
-    let Ok(out) = git_cmd(repo)
-        .args([
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)\t%(objectname)\t%(committerdate:unix)\t%(subject)",
-            CHECKPOINT_REF_PREFIX,
-        ])
-        .output()
+    let format = "--format=%(refname)\t%(objectname)\t%(committerdate:unix)\t%(subject)";
+    let Ok(out) = git_cmd(repo, &["for-each-ref", "--sort=-committerdate", format, CHECKPOINT_REF_PREFIX]).output()
     else {
         return Vec::new();
     };
@@ -202,8 +196,7 @@ pub fn restore_checkpoint(repo: &Path, ref_name: Option<&str>) -> Result<GitChec
             .next()
             .ok_or_else(|| "No checkpoints saved for this repository.".to_owned())?,
     };
-    let out = git_cmd(repo)
-        .args(["stash", "apply", &chosen.oid])
+    let out = git_cmd(repo, &["stash", "apply", &chosen.oid])
         .output()
         .map_err(|e| format!("git stash apply failed: {e}"))?;
     if !out.status.success() {
@@ -219,8 +212,7 @@ pub fn restore_checkpoint(repo: &Path, ref_name: Option<&str>) -> Result<GitChec
 pub fn load_rebase_plan(repo: &Path, limit: usize) -> Result<RebasePlan, String> {
     let limit = limit.clamp(1, 50);
     let upstream_range = "@{u}..HEAD";
-    let (base, range) = if git_cmd(repo)
-        .args(["rev-parse", "--verify", "@{u}"])
+    let (base, range) = if git_cmd(repo, &["rev-parse", "--verify", "@{u}"])
         .output()
         .is_ok_and(|o| o.status.success())
     {
@@ -228,8 +220,7 @@ pub fn load_rebase_plan(repo: &Path, limit: usize) -> Result<RebasePlan, String>
     } else {
         (format!("HEAD~{limit}"), format!("HEAD~{limit}..HEAD"))
     };
-    let out = git_cmd(repo)
-        .args(["log", "--reverse", "--format=%H\t%h\t%s", &range])
+    let out = git_cmd(repo, &["log", "--reverse", "--format=%H\t%h\t%s", &range])
         .output()
         .map_err(|e| format!("git log failed: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -305,9 +296,8 @@ pub fn execute_rebase(plan: &RebasePlan) -> Result<String, String> {
         script.to_string_lossy().into_owned()
     };
 
-    let out = git_cmd(&plan.repo)
+    let out = git_cmd(&plan.repo, &["rebase", "-i", &plan.base])
         .env("GIT_SEQUENCE_EDITOR", &editor_value)
-        .args(["rebase", "-i", &plan.base])
         .output()
         .map_err(|e| format!("git rebase failed to launch: {e}"))?;
     let _ = std::fs::remove_dir_all(&temp_dir);
