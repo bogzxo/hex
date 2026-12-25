@@ -1529,6 +1529,38 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The game takes a prefab and a layout from any folder, and so does whoever publishes it.
+    #[test]
+    fn a_game_with_prefabs_and_layouts_in_unusual_folders_can_be_published() {
+        let root = project();
+        for (path, text) in [
+            (
+                "scenes/Main.scene.hor",
+                "scene 2d\nentity Box : \"assets/things/box.prefab.hor\" { at: (0, 0) }\nentity Usual { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\nentity Other { CanvasLayer canvas { layout: \"ui/extra.layout.hor\" } }\n",
+            ),
+            (
+                "assets/things/box.prefab.hor",
+                "prefab 2d\nentity Box { Sprite2D sprite { asset: \"assets/sprites/coin.png\" } }\n",
+            ),
+            ("layouts/hud.layout.hor", "layout\nstack hud {\n    label words { text: \"one\" },\n}\n"),
+            ("ui/extra.layout.hor", "layout\nstack extra {\n    label words { text: \"two\" },\n}\n"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let kept = reach::plan(&root, &inventory, None).unwrap().kept;
+        for path in ["assets/things/box.prefab.hor", "layouts/hud.layout.hor", "ui/extra.layout.hor", "assets/sprites/coin.png"] {
+            assert!(kept.contains(path), "{path} is missing in {kept:?}");
+        }
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(program("HIDL", "hidl"));
+        options.tier = Tier::Bytecode;
+        let report = publish(&options, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert!(report.output.is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn the_manifest_names_the_aot_image_or_the_bytecode() {
         let root = project();

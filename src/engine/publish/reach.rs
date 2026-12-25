@@ -48,17 +48,16 @@ pub(crate) struct File {
     pub size: u64,
 }
 
+/// What the file is by its name. The folder says nothing, as the game takes a prefab or a layout from any.
 fn kind_of(path: &str) -> Kind {
     let lower = path.to_ascii_lowercase();
     if lower == "project.hor" {
         Kind::Project
-    } else if lower.starts_with("assets/") {
-        Kind::Asset
     } else if lower.ends_with(".scene.hor") {
         Kind::Scene
     } else if lower.ends_with(".prefab.hor") {
         Kind::Prefab
-    } else if lower.ends_with(".hor") && lower.starts_with("layouts/") {
+    } else if lower.ends_with(".layout.hor") {
         Kind::Layout
     } else if lower.ends_with(".hor") {
         Kind::Script
