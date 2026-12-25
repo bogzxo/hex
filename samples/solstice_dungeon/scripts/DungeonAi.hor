@@ -46,7 +46,7 @@ behaviour StalkerAi(
             this.path_index = 0;
         }
 
-        if (this.path_index < this.active_path.len()) {
+        if (this.path_index < this.active_path.length) {
             let wp = this.active_path[this.path_index];
             let tx = wp.x * 32.0 - 128.0 - me.pose.at.x;
             let ty = wp.y * 32.0 - 64.0 - me.pose.at.y;

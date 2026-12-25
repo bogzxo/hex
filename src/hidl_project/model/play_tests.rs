@@ -154,7 +154,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
-        ("animator.play(clip, 0.15, in_step);", "animator.play(clip, 0.15, in_step); print($\"plays {clip}\");"),
+        ("animator.play(clip, 150ms, in_step);", "animator.play(clip, 150ms, in_step); print($\"plays {clip}\");"),
         ("animator.blend_share = share;", "animator.blend_share = share; if (share > 0.9) print($\"as {blend}\");"),
     ] {
         assert_eq!(script.matches(old).count(), 1, "{old}");
