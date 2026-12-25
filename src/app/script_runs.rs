@@ -147,7 +147,8 @@ impl HexApp {
         let Some(path) = self.script_runs_file() else {
             return;
         };
-        let is_unsaved = self.editor.tabs().iter().any(|tab| tab.is_dirty() && tab.path() == Some(&path));
+        let is_unsaved = self.with_editor(|editor| editor.tabs().iter().any(|tab| tab.is_dirty() && tab.path() == Some(&path)));
+        self.mount_active_editor();
         let written = if is_unsaved {
             Err("it is open with changes that aren't saved. Save it first".to_owned())
         } else {

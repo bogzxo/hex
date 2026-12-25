@@ -1694,8 +1694,8 @@ impl super::HexApp {
         dropped.push(request);
     }
 
-    /// The save a format was in front of, for that tab whichever is on screen now.
-    fn documents_finish_format_save(&mut self, tab: TabId) {
+    /// Saves a tab whichever is on screen now, after a format or from a room.
+    pub(super) fn documents_finish_format_save(&mut self, tab: TabId) {
         let outcome = self.with_editor(|ed| {
             let index = ed.tab_by_id(tab).map(|(index, _)| index)?;
             Some(ed.save_tab_aside(index, true))
@@ -1753,9 +1753,11 @@ impl super::HexApp {
 
     /// Shows the next question if no sheet is open.
     fn documents_next_changed(&mut self) {
-        if self.documents_state.sheet.is_some() {
+        if self.documents_state.sheet.is_some() || self.documents_state.changed.is_empty() {
             return;
         }
+        // Whether a tab has unsaved text is read from its editor, which has to be back in it.
+        self.unmount_active_editor();
         while let Some(changed) = self.documents_state.changed.pop_front() {
             let name = match &changed {
                 Changed::Tab(id) => (self.editor.tab_by_id(*id).filter(|(_, tab)| tab.is_dirty())).map(|(_, tab)| tab.name().to_owned()),

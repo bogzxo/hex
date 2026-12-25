@@ -369,7 +369,7 @@ impl HexApp {
     fn rooms_draw_calls(&mut self, mut tree: CallTree) {
         let (text, names, numbers) = tree_text(&tree.rows);
         let scrolled = self
-            .with_mounted_editor(|code| {
+            .rooms_with_host(|code| {
                 code.room_content_mut::<CodeEditor>()
                     .map(|room| room.scroll_pixels())
             })
@@ -429,7 +429,7 @@ impl HexApp {
         let entered = input.pressed(Key::Enter) || input.pressed(Key::KeypadEnter);
         let clicked = input.button(MouseButton::Left).released;
         let caret = self
-            .with_mounted_editor(|code| {
+            .rooms_with_host(|code| {
                 let inside = code.room_has_focus() && (!clicked || code.room_contains(input.mouse));
                 code.room_content_mut::<CodeEditor>()
                     .filter(|room| inside && !(clicked && room.document().has_selection()))
@@ -474,7 +474,7 @@ impl HexApp {
         }
         if left || right {
             let at = TextPosition::new(self.rooms_calls_row(), 0);
-            self.with_mounted_editor(|code| {
+            self.rooms_with_host(|code| {
                 if let Some(room) = code.room_content_mut::<CodeEditor>() {
                     room.document_mut().move_to(at, false);
                     room.reveal_caret();
@@ -494,5 +494,68 @@ impl HexApp {
         if let Some(tree) = open.and_then(|open| open.calls.take()) {
             self.rooms_draw_calls(tree);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use horizon_tooling::{LspPosition, LspRange};
+
+    use super::super::tests::pressed;
+    use super::*;
+    use crate::app::args::LaunchOptions;
+
+    fn call(file: &Path, name: &str, line: u32) -> Call {
+        let range = LspRange::new(LspPosition::new(line, 0), LspPosition::new(line, 3));
+        let place = Place {
+            path: file.to_string_lossy().into_owned(),
+            range,
+        };
+        Call {
+            other: HierarchyItem {
+                name: name.to_owned(),
+                detail: String::new(),
+                kind: 12,
+                declared: place.clone(),
+                raw: Default::default(),
+            },
+            sites: vec![place],
+        }
+    }
+
+    #[test]
+    fn the_callers_open_and_take_the_keys_while_their_editor_is_back_in_the_tab() {
+        let dir = std::env::temp_dir().join(format!("hex-calls-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("front.txt");
+        std::fs::write(&file, "one\ntwo\nsix\n").expect("a file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        app.sync_editor_tabs();
+        app.mount_active_editor();
+        let answer = |row| Asked {
+            id: 1,
+            from: file.clone(),
+            of: call(&file, "one", 0).other,
+            incoming: true,
+            row,
+        };
+        let states = |app: &HexApp| {
+            let open = app.rooms_state.open.as_ref();
+            let tree = open.and_then(|open| open.calls.as_ref());
+            tree.map(|tree| tree.rows.iter().map(|row| row.state).collect::<Vec<_>>())
+        };
+
+        app.unmount_active_editor();
+        app.rooms_show_calls(answer(None), vec![call(&file, "two", 1)]);
+        assert_eq!(states(&app), Some(vec![State::Closed]));
+        app.unmount_active_editor();
+        app.rooms_show_calls(answer(Some(0)), vec![call(&file, "six", 2)]);
+        assert_eq!(states(&app), Some(vec![State::Open, State::Closed]));
+        app.unmount_active_editor();
+        app.rooms_walk_calls(&pressed(Key::Left));
+        assert_eq!(states(&app), Some(vec![State::Closed]));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

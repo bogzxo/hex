@@ -2001,6 +2001,7 @@ impl super::HexApp {
         self.editor.finish_saves();
         let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
         let mut taken = view.map(|view| view.take_names(&names)).unwrap_or_default();
+        self.unmount_active_editor();
         let unsaved: Vec<PathBuf> = (self.editor.tabs().iter().filter(|tab| tab.is_dirty()))
             .filter_map(|tab| tab.path().filter(|path| path.starts_with(&root)).map(Path::to_path_buf))
             .collect();

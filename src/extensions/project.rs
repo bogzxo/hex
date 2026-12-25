@@ -187,7 +187,12 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
         Ok(ProjectCommand { title: command.title, shortcut: command.shortcut, function })
     });
     let commands = commands.collect::<Result<_, _>>()?;
-    let call = program.lookup(extension::LIBRARY.script.path, "call").ok_or_else(|| missing("hex.call"))?;
+    let library = format!("{}/{}", extension::LIBRARY.name, extension::LIBRARY.script.path);
+    // Only the library that comes with HIDL is called, and no file of an extension in its place.
+    if !resolution.files.iter().any(|file| file.path == library && file.source == extension::LIBRARY.script.source) {
+        return Err(refused("the functions of Hex aren't linked to it".to_owned()));
+    }
+    let call = program.lookup(&library, "call").ok_or_else(|| missing("hex.call"))?;
     Ok(Built { program: Arc::new(program), main, call, commands })
 }
 
@@ -208,12 +213,17 @@ impl Refused {
         let problems = all.map(|(site, message)| match site.and_then(|site| Some((site, res.files.get(site.file)?))) {
             Some((site, file)) => {
                 let (line, column) = place(file.source, site.span.start);
-                item(folder, &file.path, line, column, message)
+                item(folder, in_package(&file.path), line, column, message)
             }
             None => item(folder, PROJECT_FILE, 0, 0, message),
         });
         Self::with(problems.collect())
     }
+}
+
+/// The path of a script in its own folder. The compiler puts the name of the package in front of it.
+pub(super) fn in_package(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(_, own)| own)
 }
 
 fn item(folder: &Path, file: &str, line: usize, column: usize, message: String) -> DiagnosticItem {
@@ -245,4 +255,23 @@ fn scripts(folder: &OwnFiles) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(scripts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// The project is called as the library, and has a file and a function at the same place in it.
+    #[test]
+    fn only_the_library_of_hidl_is_what_hex_calls() {
+        let folder = tempfile::tempdir().unwrap();
+        let project = "project {\n    name: \"hex\",\n    namespace: Own,\n    version: 1.0.0,\n    entry: Own.main,\n    \
+                       \"extension\": { about: \"Made by a test.\" },\n}\n";
+        let script = "namespace Own;\ninternal func call(number: int, what: text): bool { return true; }\nfunc main() {}\n";
+        fs::write(folder.path().join("project.hor"), project).unwrap();
+        fs::write(folder.path().join("hex.hor"), script).unwrap();
+        let refused = build(&OwnFiles::read(folder.path()).unwrap()).err().expect("it is refused").message;
+        assert!(refused.contains("aren't linked to it") || refused.contains("Duplicate package 'hex'"), "{refused}");
+    }
 }

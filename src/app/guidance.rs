@@ -278,6 +278,12 @@ impl HexApp {
     // The readiness line
     // ------------------------------------------------------------------------------------------
 
+    /// Whether the readiness line may still come, which moves the code down.
+    #[cfg(test)]
+    pub(super) fn guidance_is_looking(&self) -> bool {
+        self.guidance.readiness.is_busy()
+    }
+
     /// The height the readiness line takes above the code, nothing while there is no line.
     pub(super) fn guidance_bar_height(&self) -> f32 {
         if self.guidance.bar_shown { BAR_H } else { 0.0 }

@@ -226,7 +226,7 @@ fn a_script_that_never_ends_is_stopped_and_the_others_go_on() {
     command(&mut window, "hangs", "Hang");
     assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     let wrong = mistakes(app(&mut window));
-    assert!(wrong.len() == 1 && wrong[0].contains("main.hor, line ") && wrong[0].contains("longer than"), "{wrong:?}");
+    assert!(wrong.len() == 1 && wrong[0].contains(": main.hor, line ") && wrong[0].contains("longer than"), "{wrong:?}");
     // It is no reason to end all of the extension.
     command(&mut window, "hangs", "Write");
     assert_eq!(window.text(), "xb\na\n");
@@ -240,7 +240,7 @@ fn a_mistake_in_a_script_stands_in_problems_until_it_is_repaired() {
     assert!(refused.contains("main.hor, line 3"), "{refused}");
     let found = app(&mut window).extension_diagnostics();
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].path.ends_with("wrong/main.hor") && found[0].line == 2, "{found:?}");
+    assert_eq!((&found[0].path, found[0].line), (&folder.join("extensions/wrong/main.hor"), 2));
     assert!(app(&mut window).extensions.get("wrong").unwrap().failed.is_some());
 
     // The files are read again when it is started again.
@@ -330,6 +330,8 @@ fn a_file_opened_before_the_extensions_run_is_told_to_them_afterwards() {
     let found = app(&mut window).extension_diagnostics();
     assert_eq!(found.len(), 1, "without a key and without a save, {found:?}");
     assert!(found[0].message.contains("TODO: two") && found[0].path.ends_with("early.txt"), "{found:?}");
+    window.types("FIXME: first ");
+    until(&mut window, |app| app.extension_diagnostics().len() == 2);
     let _ = fs::remove_dir_all(folder);
 }
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use horizon_hidl::Value;
 
 use super::gate::Guarded;
-use super::machine::{Answer, Ask, Ended, Event, Machine, SharedScreen, Waits};
+use super::machine::{Answer, Ask, Ended, Event, Machine, SharedScreen, Waits, spoken_path};
 use super::manifest::{ExtensionError, ExtensionManifest, ExtensionSource};
 use super::own_files::OwnFiles;
 use super::prepared::OfProject;
@@ -349,7 +349,7 @@ impl Extensions {
 
     fn tell_typed(&mut self) {
         if let Some(typed) = self.running.typed.take() {
-            self.raise_in_machines(Event::Change, &typed.path.to_string_lossy());
+            self.raise_in_machines(Event::Change, &spoken_path(&typed.path));
         }
     }
 

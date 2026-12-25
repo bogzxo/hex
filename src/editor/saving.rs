@@ -135,6 +135,8 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
+    use horizon::ui::editor::CodeEditor;
+
     use super::*;
     use crate::editor::SaveOutcome;
 
@@ -249,6 +251,60 @@ mod tests {
         drop(held);
         drop(editor);
         assert_eq!(on_disk(&file), "two\n");
+    }
+
+    #[test]
+    fn a_tab_whose_editor_is_in_a_pane_is_not_written_by_any_save() {
+        let folder = Folder::new("pane");
+        let (mut editor, file) = opened(&folder);
+        write(&mut editor, "two\n");
+        let id = editor.active_tab().expect("a tab").id();
+        let mut pane = CodeEditor::new("");
+        assert!(editor.swap_tab_widget(id, &mut pane));
+        let other = folder.0.join("b.txt");
+        let saves: [(&str, Result<SaveOutcome, EditorError>); 7] = [
+            ("save", editor.save_active()),
+            ("save aside", editor.save_active_aside(true)),
+            ("autosave", editor.save_active_quietly()),
+            ("save by its place", editor.save_tab(0)),
+            ("keep mine", editor.save_tab_force(0)),
+            ("save as", editor.save_active_as(&other)),
+            ("save all", editor.save_all().pop().expect("it is asked for").1),
+        ];
+        for (name, saved) in saves {
+            assert!(matches!(saved, Err(EditorError::TextIsOut(_))), "{name}: {saved:?}");
+        }
+        editor.finish_saves();
+        assert_eq!(on_disk(&file), "one\n");
+        assert!(!other.exists());
+
+        assert!(editor.swap_tab_widget(id, &mut pane));
+        editor.save_active().expect("saved");
+        assert_eq!(on_disk(&file), "two\n");
+    }
+
+    #[test]
+    fn a_file_with_a_text_is_only_emptied_by_somebody() {
+        let folder = Folder::new("emptied");
+        let (mut editor, file) = opened(&folder);
+        editor.active_tab_mut().expect("a tab").widget = CodeEditor::new("");
+        for saved in [editor.save_active(), editor.save_active_aside(true), editor.save_active_quietly()] {
+            assert!(matches!(saved, Err(EditorError::NobodyEmptied(_))), "{saved:?}");
+        }
+        editor.finish_saves();
+        assert_eq!(on_disk(&file), "one\n");
+
+        // Everything deleted by hand is what the file gets.
+        let (mut editor, file) = opened(&folder);
+        write(&mut editor, "");
+        editor.save_active().expect("saved");
+        assert_eq!(on_disk(&file), "");
+        // Written again, saved and taken back to nothing.
+        write(&mut editor, "three\n");
+        editor.save_active().expect("saved");
+        editor.active_tab_mut().expect("a tab").widget.document_mut().undo();
+        editor.save_active().expect("saved");
+        assert_eq!(on_disk(&file), "");
     }
 
     #[test]

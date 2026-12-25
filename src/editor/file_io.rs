@@ -124,6 +124,10 @@ pub enum EditorError {
     },
     #[error("'{0}' was changed by another program")]
     Changed(PathBuf),
+    #[error("nothing was written to '{0}', its text is open in a pane that Hex didn't ask. Save it from there")]
+    TextIsOut(String),
+    #[error("nothing was written to '{0}', the text here is empty and nobody emptied it")]
+    NobodyEmptied(PathBuf),
     #[error("document '{0}' is read-only")]
     ReadOnly(String),
     #[error("no file path specified for save")]

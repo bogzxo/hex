@@ -306,7 +306,7 @@ pub const PRESETS: &[Preset] = &[
     },
     Preset {
         place: Place::Run,
-        label: "As fast as finished",
+        label: "Full speed",
         what: "Nothing is remembered, so there is no way back.",
         values: &[("code", "machine"), ("history", "0s"), ("states", "false")],
     },

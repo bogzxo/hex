@@ -1,6 +1,7 @@
 use super::*;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::{Answer, RowKind, SourceControl, SourceControlAction, guard};
+use horizon_tooling::process::hidden;
 use std::time::{Duration, Instant};
 
 /// A folder for repositories. A program that git would start only writes the file `marker`.
@@ -64,7 +65,7 @@ impl Drop for Scratch {
 
 /// Git as it is, without anything of Hex.
 fn git(folder: &Path, arguments: &[&str]) -> String {
-    let done = Command::new("git")
+    let done = hidden("git")
         .args(["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
         .args(["-c", "protocol.file.allow=always"])
         .args(arguments)
@@ -495,7 +496,7 @@ fn nothing_that_writes_goes_into_the_submodules() {
         &["-c", "core.editor=true", "merge", "--continue"],
     ];
     for arguments in writes {
-        let mut git = Command::new("git");
+        let mut git = hidden("git");
         guard::give(&mut git, &root, arguments).unwrap();
         let given: Vec<&str> = git.get_args().filter_map(|argument| argument.to_str()).collect();
         assert!(given.windows(2).any(|pair| pair == ["-c", "submodule.recurse=false"]), "{given:?}");

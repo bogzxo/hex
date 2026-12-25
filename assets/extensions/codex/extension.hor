@@ -128,6 +128,7 @@ func on_setting(hex, name, value) { say_who(hex); }
 
 // Tells the harness who Codex is and how to run it, again whenever its settings change
 func say_who(hex) {
+    if (hex.agent == null) return;
     hex.agent({
         id: "codex",
         name: "Codex",

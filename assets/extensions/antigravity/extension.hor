@@ -247,6 +247,7 @@ func options_now() {
 
 // Tells the harness who Antigravity is and how to run it, again whenever its settings change
 func say_who(hex) {
+    if (hex.agent == null) return;
     hex.agent({
         id: "antigravity",
         name: "Antigravity",

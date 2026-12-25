@@ -1040,6 +1040,8 @@ impl super::HexApp {
         target: &Path,
         is_dir: bool,
     ) -> (bool, Option<(String, bool)>) {
+        // Whether a tab has unsaved text is read from its editor, which has to be back in it.
+        self.unmount_active_editor();
         // By their numbers, because the places change when a comparison closes with its file.
         let matches: Vec<(crate::editor::TabId, PathBuf, bool)> = self
             .editor
@@ -1118,6 +1120,7 @@ impl super::HexApp {
             .filter_map(|tab| tab.path().map(Path::to_path_buf))
             .collect();
         self.editor.finish_saves();
+        self.unmount_active_editor();
         self.tools.debug.breakpoints_renamed(from, to);
         let affected: Vec<(PathBuf, PathBuf, bool)> = self
             .editor
@@ -1436,4 +1439,33 @@ fn reveal_in_system(path: &Path, all: &[PathBuf]) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn reveal_in_system(_path: &Path, _all: &[PathBuf]) -> Result<(), String> {
     Err("the system file manager is not available in the browser".to_owned())
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+
+    /// The file was empty, so what stands in for its editor in the tab looks just like it.
+    #[test]
+    fn what_was_typed_into_an_empty_file_stays_when_the_file_is_deleted() {
+        let dir = std::env::temp_dir().join(format!("hex-removed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "").expect("a file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        app.sync_editor_tabs();
+        app.mount_active_editor();
+        app.with_mounted_editor(|code| code.document_mut().replace("an hour of work"))
+            .expect("the editor is in the window");
+        std::fs::remove_file(&file).expect("deleted by another program");
+        app.workspace_handle_removal(&file, false);
+        app.unmount_active_editor();
+        let index = app.editor.index_of_path(&file).expect("the tab is still there");
+        let text = app.editor.tab(index).expect("the tab").document().text();
+        assert_eq!(text, "an hour of work");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

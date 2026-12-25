@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use horizon_input::Key;
 use horizon_tooling::{LspPosition, LspRange, Place, PositionEncodingKind, TextEdit};
@@ -32,13 +33,28 @@ fn action(title: &str, kind: &str, file: &Path, new_text: &str) -> LspCodeAction
     action
 }
 
+/// Goes on until nothing moves the text any more. The side bar slides in, and the line above the
+/// code that says which tools are missing comes when they have been looked for on another thread.
+fn at_rest(window: &mut Window) {
+    let until = Instant::now() + Duration::from_secs(60);
+    for _ in 0..60 {
+        window.frame();
+    }
+    while app(window).guidance_is_looking() {
+        assert!(Instant::now() < until, "Hex still looks for the tools");
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+    window.frame();
+}
+
 /// Offers fixes for `one(1);` in the second line, as the answer of a server does.
 fn offer(window: &mut Window, folder: &Path) {
     let file = folder.join("project/main.rs");
     let app = app(window);
     app.focus_editor_slot();
     app.open_file_at(file.clone(), Some(2), Some(5));
-    window.frame();
+    at_rest(window);
     let app = self::app(window);
     let mark = app.tools_request_origin(None).expect("a caret");
     let actions = vec![
@@ -101,10 +117,7 @@ fn a_new_name_is_typed_at_the_old_one_with_its_places_beneath() {
     let main = folder.join("project/main.rs");
     let other = folder.join("project/other.rs");
     fs::write(&other, "fn a() {\n    one(one(2));\n}\n").expect("a file");
-    // The side bar slides in and moves the text.
-    for _ in 0..60 {
-        window.frame();
-    }
+    at_rest(&mut window);
     let ask = |window: &mut Window| {
         let app = app(window);
         app.open_file_at(main.clone(), Some(1), Some(6));

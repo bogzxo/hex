@@ -21,7 +21,7 @@ use horizon_hidl::Value;
 use super::own_files::OwnFiles;
 use super::gate::{Gate, Guarded, Reached};
 use super::manifest::{ExtensionCommandInfo, ExtensionManifest, ExtensionSetting, ExtensionSettingKind, ExtensionSource};
-use super::project::{Built, ProjectCommand, place};
+use super::project::{Built, ProjectCommand, in_package, place};
 use super::runtime::{EditorContextSnapshot, ExtensionTextPos, file_stamp};
 use super::time_limit::TimeLimit;
 use crate::bridge::{DiagnosticItem, Severity};
@@ -302,7 +302,7 @@ impl Machine {
     fn ended(&mut self, result: Result<V, Trap>, most: Duration) -> Ended {
         if let Some(fault) = self.vm.fault() {
             let file = self.vm.program().mir().files.get(hidl_compiler::mir::Source(fault.site.file as u32));
-            let file = file.map_or(String::new(), |file| format!("{}, line {}, ", file.path, fault.line));
+            let file = file.map_or(String::new(), |file| format!("{}, line {}, ", in_package(&file.path), fault.line));
             let why = match &fault.reason {
                 hidl_runtime::vm::Reason::Cancelled => {
                     format!("it took longer than {} and was stopped", spoken(most))
@@ -421,7 +421,7 @@ impl Machine {
                 watched.changed = Some(now);
             }
             if watched.changed.take_if(|at| now.duration_since(*at) >= LEFT_ALONE).is_some() {
-                changed.push((listener.number, watched.path.to_string_lossy().into_owned()));
+                changed.push((listener.number, spoken_path(&watched.path)));
             }
         }
         changed
@@ -951,7 +951,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
 }
 
 /// Paths have `/` in a script, whatever system it runs on.
-fn spoken_path(path: &Path) -> String {
+pub(super) fn spoken_path(path: &Path) -> String {
     let path = dunce::simplified(path).to_string_lossy();
     if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
 }

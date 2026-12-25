@@ -19,7 +19,7 @@ use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
 use super::HexApp;
 use super::engine_mode::{position, replacement};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::{SaveOutcome, TabId};
+use crate::editor::TabId;
 
 /// Lines kept in sight above a definition, and lines a definition's room asks for.
 const BEFORE: usize = 2;
@@ -310,7 +310,7 @@ impl HexApp {
         let Some(from) = self.editor.active_path().map(Path::to_path_buf) else {
             return;
         };
-        let Some(caret) = self.with_mounted_editor(|code| code.caret_position()) else {
+        let Some(caret) = self.rooms_with_host(|code| code.caret_position()) else {
             return;
         };
         let lines = self.rooms_reference_lines(&mut places, encoding, &from);
@@ -381,7 +381,7 @@ impl HexApp {
         if !(entered || clicked) || !self.rooms_state.open.as_ref().is_some_and(listed) {
             return;
         }
-        let row = self.with_mounted_editor(|code| {
+        let row = self.rooms_with_host(|code| {
             if !code.room_has_focus() {
                 return None;
             }
@@ -414,7 +414,7 @@ impl HexApp {
             return;
         };
         let Some((caret, text)) =
-            self.with_mounted_editor(|code| (code.caret_position().line, code.document().text()))
+            self.rooms_with_host(|code| (code.caret_position().line, code.document().text()))
         else {
             return;
         };
@@ -430,7 +430,7 @@ impl HexApp {
     }
 
     fn rooms_peek_problem(&mut self) {
-        let found = self.with_mounted_editor(|code| {
+        let found = self.rooms_with_host(|code| {
             let caret = code.caret_position().line;
             let mut text = String::new();
             for problem in code.services().diagnostics() {
@@ -475,9 +475,9 @@ impl HexApp {
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
             return;
         };
-        let Some((caret, lines)) = self.with_mounted_editor(|code| {
-            (code.caret_position().line, code.document().lines().to_vec())
-        }) else {
+        let Some((caret, lines)) = self
+            .rooms_with_host(|code| (code.caret_position().line, code.document().lines().to_vec()))
+        else {
             return;
         };
         match self.testing_failure_report(&path, &lines, caret) {
@@ -507,7 +507,7 @@ impl HexApp {
             .map(|line| line.chars().count().div_ceil(WRAP_GUESS).max(1))
             .sum();
         let height = rows.max(1) as f32 * LINE_HEIGHT + PADDING;
-        self.with_mounted_editor(|code| {
+        self.rooms_with_host(|code| {
             code.document_mut()
                 .move_to(TextPosition::new(line, 0), false);
         });
@@ -517,12 +517,27 @@ impl HexApp {
     }
 
     /// Opens `room` under the caret's line of the editor in front, closing the room there was.
+    /// Runs `work` on the editor in front, which has the room in it. A part of the frame has it back
+    /// in its tab, when problems arrive or the find bar is open, and what a room is asked or told in
+    /// that part would be lost.
+    fn rooms_with_host<R>(&mut self, work: impl FnOnce(&mut CodeEditor) -> R) -> Option<R> {
+        self.rooms_host();
+        self.with_mounted_editor(work)
+    }
+
+    fn rooms_host(&mut self) {
+        if self.mounted_tab.is_none() {
+            self.mount_active_editor();
+        }
+    }
+
     fn rooms_open(&mut self, height: f32, room: CodeEditor, source: Option<Source>) -> bool {
+        self.rooms_host();
         self.rooms_close();
         let Some(host) = self.mounted_tab else {
             return false;
         };
-        let opened = self.with_mounted_editor(|code| {
+        let opened = self.rooms_with_host(|code| {
             let caret = code.caret_position().line;
             code.open_room(caret, height, room)
         });
@@ -548,7 +563,7 @@ impl HexApp {
     /// Runs `work` on the editor of a tab, wherever that editor is mounted.
     fn rooms_on_tab<R>(&mut self, id: TabId, work: impl FnOnce(&mut CodeEditor) -> R) -> Option<R> {
         if self.mounted_tab == Some(id) {
-            return self.with_mounted_editor(work);
+            return self.rooms_with_host(work);
         }
         if self.documents_split_tab() == Some(id) {
             return self.documents_with_split_editor(work);
@@ -576,13 +591,14 @@ impl HexApp {
             return;
         };
         let host = open.host;
+        self.rooms_host();
         if self.mounted_tab != Some(host) {
             if self.editor.tab_by_id(host).is_none() {
                 self.rooms_state.open = None;
             }
             return;
         }
-        let seen = self.with_mounted_editor(|code| {
+        let seen = self.rooms_with_host(|code| {
             if code.take_room_closed() || !code.room_is_open() {
                 return None;
             }
@@ -620,7 +636,7 @@ impl HexApp {
 
     /// The room was typed in: the file's tab gets the same change.
     fn rooms_push(&mut self, path: &Path) {
-        let Some(text) = self.with_mounted_editor(|code| {
+        let Some(text) = self.rooms_with_host(|code| {
             code.room_content_mut::<CodeEditor>()
                 .map(|room| (room.document().text(), room.document().version()))
         }) else {
@@ -658,7 +674,7 @@ impl HexApp {
         }) else {
             return;
         };
-        let room_version = self.with_mounted_editor(|code| {
+        let room_version = self.rooms_with_host(|code| {
             code.room_content_mut::<CodeEditor>().map(|room| {
                 adopt(room, &text);
                 room.document().version()
@@ -690,20 +706,17 @@ impl HexApp {
         else {
             return false;
         };
-        if self.with_mounted_editor(|code| code.room_has_focus()) != Some(true)
+        if self.rooms_with_host(|code| code.room_has_focus()) != Some(true)
             || self.editor.active_path() == Some(path.as_path())
         {
             return false;
         }
-        let Some(index) = self.editor.index_of_path(&path) else {
-            return true;
-        };
-        match self.editor.save_tab_aside(index, true) {
-            Ok(SaveOutcome::Writing(path)) => self.set_status(super::saving_words(&path), false),
-            Ok(_) => self.set_status(format!("Saved {}", path.display()), false),
-            Err(error) => self.set_status(error.to_string(), true),
+        let index = self.editor.index_of_path(&path);
+        if let Some(tab) = index.and_then(|index| self.editor.tab(index)) {
+            // The file may be in the second pane, whose editor has to be back in its tab for this.
+            self.documents_finish_format_save(tab.id());
+            self.tabs_dirty = true;
         }
-        self.tabs_dirty = true;
         true
     }
 }
@@ -722,7 +735,7 @@ fn adopt(code: &mut CodeEditor, text: &str) {
 mod tests {
     use horizon::ui::editor::CodeEditor;
     use horizon_core::Rect;
-    use horizon_input::InputState;
+    use horizon_input::{InputEvent, InputState, Key};
     use horizon_text::TextPosition;
 
     use std::path::Path;
@@ -732,6 +745,18 @@ mod tests {
     use super::{Reference, change_text, reference_lines};
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
+    use crate::bridge::AppAction;
+
+    /// The input of a frame in which `key` went down.
+    pub(super) fn pressed(key: Key) -> InputState {
+        let mut input = InputState::default();
+        input.push(InputEvent::Key {
+            key,
+            down: true,
+            repeat: false,
+        });
+        input
+    }
 
     /// Types `text` at the start of the room's `line`, as the keyboard would.
     fn type_in_room(app: &mut HexApp, line: usize, text: &str) {
@@ -806,6 +831,80 @@ mod tests {
         let _ = std::fs::remove_file(front);
         let _ = std::fs::remove_file(other);
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn a_list_opens_and_takes_enter_while_its_editor_is_back_in_the_tab() {
+        let dir = std::env::temp_dir().join(format!("hex-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        let front = dir.join("front.txt");
+        std::fs::write(&front, "one\ntwo\none\n").expect("a file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(front.clone(), None, None);
+        app.sync_editor_tabs();
+        app.mount_active_editor();
+
+        let place = |line| Reference {
+            path: front.clone(),
+            line,
+            columns: 0..3,
+        };
+        app.unmount_active_editor();
+        app.rooms_list_references(vec![place(0), place(2)], PositionEncodingKind::Utf16);
+        assert!(app.rooms_state.open.is_some(), "the list is open");
+
+        app.queue.drain().for_each(drop);
+        app.unmount_active_editor();
+        app.rooms_choose(&pressed(Key::Enter));
+        assert!(app.rooms_state.open.is_none(), "Enter closes the list");
+        assert!(
+            app.queue
+                .drain()
+                .any(|action| matches!(action, AppAction::OpenFileAt { line: 0, .. })),
+            "and goes to the place"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_room_saves_the_file_that_is_open_in_the_second_pane() {
+        let dir = std::env::temp_dir().join(format!("hex-side-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        let front = dir.join("front.txt");
+        let other = dir.join("other.txt");
+        std::fs::write(&front, "one\n").expect("front written");
+        std::fs::write(&other, "alpha\nbeta\n").expect("other written");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(other.clone(), None, None);
+        app.open_file_at(front.clone(), None, None);
+        app.sync_editor_tabs();
+        let index = app.editor.index_of_path(&other).expect("a tab");
+        app.documents_open_to_side(index);
+        let index = app.editor.index_of_path(&front).expect("a tab");
+        app.select_tab(index);
+        app.mount_active_editor();
+        assert_eq!(app.editor.active_path(), Some(front.as_path()));
+        assert!(app.documents_split_tab().is_some(), "both are in view");
+
+        app.rooms_await_peek();
+        assert!(app.rooms_take_definition(&other, 1));
+        type_in_room(&mut app, 1, "// ");
+        assert!(app.rooms_save(), "the room takes the save");
+        app.editor.finish_saves();
+        let saved = std::fs::read_to_string(&other).expect("still there");
+        assert_eq!(saved, "alpha\n// beta\n");
+
+        // Another program changed it since: nothing is written over that, and Hex asks.
+        std::fs::write(&other, "from outside, and longer\n").expect("other written");
+        type_in_room(&mut app, 0, "0 ");
+        assert!(app.rooms_save());
+        app.editor.finish_saves();
+        let kept = std::fs::read_to_string(&other).expect("still there");
+        assert_eq!(kept, "from outside, and longer\n");
+        assert!(app.documents_question().is_some(), "Hex asks which counts");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
