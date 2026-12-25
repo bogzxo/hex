@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use horizon::assets2d::{PropertyKind, Registry, SpawnContext, SpawnReport};
 use horizon::hidl::Value;
-use horizon::scene::{Spatial, Transform3D, World};
+use horizon::scene::{Spatial, Transform2D, Transform3D, World};
 
 use super::document::{quoted, triple};
 use super::inspector::Kind;
@@ -54,9 +54,9 @@ pub(super) fn all_fields(component: &str) -> Fields {
         let kinds = registry.properties(component)?;
         let mut world = World::new();
         let id = world.spawn("");
-        if component.ends_with("3D") {
-            world.set_spatial(id, Spatial::D3(Transform3D::default()));
-        }
+        let is_solid = component.ends_with("3D");
+        let d2 = || Spatial::D2(Transform2D::default());
+        world.set_spatial(id, if is_solid { Spatial::D3(Transform3D::default()) } else { d2() });
         let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
         registry.add_component(&mut world, id, &mut ctx, component, &vec![], &mut report);
         let values = registry.read_component(&world, id, component)?;

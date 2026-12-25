@@ -2685,7 +2685,16 @@ impl EngineWorkspaceView {
                 return;
             }
             Kind::Text if !self.names_for(id, &property).is_empty() => {
-                let names = self.names_for(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
+                let is_entity = matches!(&*property.key, "follow" | "to");
+                let shown = |name: &String| {
+                    let same = |doc: &Document| doc.entities.iter().filter(|node| node.name == *name).count();
+                    match self.document.as_ref().filter(|_| is_entity).map_or(1, same) {
+                        0 | 1 => name.clone(),
+                        // The game takes the first it finds, which may be another one than is meant.
+                        same => format!("{name} ({same} have this name)"),
+                    }
+                };
+                let names = self.names_for(id, &property).into_iter().map(|name| (shown(&name), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
             }
             Kind::Reference => {
@@ -4294,8 +4303,10 @@ mod script_saved_tests {
         assert_eq!(view.names_for(3, &follow), ["Hero", "Coin"]);
         view.select(Some(3));
         view.edit_property(follow.clone(), Vec2::ZERO, Shown::BOUNDS, false);
-        let offered = view.options(view.popup.as_ref().unwrap());
-        assert_eq!(offered[0].0, "None");
+        let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
+        let labels: Vec<_> = offered.iter().map(|(label, _)| &**label).collect();
+        assert_eq!(labels, ["None", "Hero", "Coin (2 have this name)"]);
+        assert_eq!(offered[2].1, "\"Coin\"");
         assert_eq!(view.write_property(3, &follow, &offered[1].1), None);
         assert!(view.document.as_ref().unwrap().source.contains("follow: \"Hero\","));
         assert!(view.names_for(0, &follow).is_empty());

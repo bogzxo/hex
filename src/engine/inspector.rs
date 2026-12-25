@@ -1607,6 +1607,18 @@ mod inherited_tests {
         assert!(compared > 40, "{compared}");
         assert!(differ.is_empty(), "{}", differ.join("\n"));
 
+        // One that can't be read back would have no fields here, and nobody would hear of it.
+        let registry = horizon::assets2d::Registry::standard();
+        let flat = registry.components().into_iter().filter(|component| !component.short_name.ends_with("3D"));
+        let mut unread = vec![];
+        for component in flat.map(|component| component.full_name) {
+            let has_fields = registry.properties(&component).is_some_and(|properties| !properties.is_empty());
+            if has_fields && schema3d::all_fields(&component).is_none_or(|fields| fields.is_empty()) {
+                unread.push(component);
+            }
+        }
+        assert!(unread.is_empty(), "{unread:?}");
+
         let source = "scene 2d\nentity A {\n    Light2D lamp {\n        type: spot,\n    },\n    Camera2D view {},\n}\n";
         let document = Document::parse("A.scene.hor".into(), source.into()).unwrap();
         let of = |at: usize| left_out(&document.entities[0].components[at], &document.source);
