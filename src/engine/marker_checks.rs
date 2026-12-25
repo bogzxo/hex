@@ -240,12 +240,6 @@ fn twice<'a>(marks: impl Iterator<Item = (&'a Mark, Vec3)>) -> Vec<(EntityId, St
     out
 }
 
-/// The values of a field that `@needs` asks for and nobody has.
-pub(super) fn missing<'a>(wanted: &'a [String], there: impl Iterator<Item = String>) -> Vec<&'a str> {
-    let there: HashSet<String> = there.collect();
-    wanted.iter().filter(|value| !there.contains(*value)).map(|value| &**value).collect()
-}
-
 fn all_of(marks: &Marks) -> impl Iterator<Item = (&Mark, Vec3)> {
     marks.all().map(|(mark, place)| (mark, Vec3::from(place.translation)))
 }
@@ -451,12 +445,6 @@ mod tests {
         let at = [Vec3::new(0.95, 0.0, 0.0), Vec3::new(1.05, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
         let found: Vec<_> = twice(marks.iter().zip(at)).into_iter().map(|(_, other)| other).collect();
         assert_eq!(found, ["P0"]);
-    }
-
-    #[test]
-    fn a_value_that_nobody_has_is_missing() {
-        let wanted = ["red", "blue", "green"].map(str::to_owned);
-        assert_eq!(missing(&wanted, ["blue".to_owned(), "blue".to_owned()].into_iter()), ["red", "green"]);
     }
 
     #[test]

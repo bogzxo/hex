@@ -13,8 +13,7 @@ use horizon_core::{Color, Rect};
 use horizon_ui::Paint;
 
 use super::assets_dock::{AssetsDock, Category};
-use super::document::{Document, FileChange, as_document, unquote};
-use super::marker_checks::missing;
+use super::document::{Document, FileChange, unquote};
 use super::markers3d::{color_of, paint_disc};
 use super::project_names::{Listed, Renaming, What, why_no_name, with_tag, without_tag};
 use super::{Button, Edit, EngineWorkspaceView, Hit, Region, icon, icon_button, label, pill, same_file, tags};
@@ -222,20 +221,10 @@ impl EngineWorkspaceView {
             }
         }
         for kind in self.names.index.kinds.iter().map(|kind| &kind.kind).filter(|_| of_scene) {
-            let Some((field, wanted)) = &kind.needs else { continue };
-            if !listing.of_kind.contains_key(&kind.name) {
-                continue;
-            }
-            let script = self.inspector.scripts.get(&kind.name);
-            let usual = script.and_then(|script| script.fields.iter().find(|other| other.name == *field));
-            let usual = usual.map(|field| as_document(&field.value).to_owned()).unwrap_or_default();
-            let there = listing.rows.iter().filter(|row| row.kind.as_ref() == Some(&kind.name)).map(|row| {
-                let own = row.fields.iter().find(|(name, _)| name == field);
-                own.map_or_else(|| usual.clone(), |(_, value)| value.clone())
-            });
-            let lacks = missing(wanted, there);
-            if !lacks.is_empty() {
-                let says = format!("No {} here has {field} {}", kind.name, lacks.join(", or "));
+            let Some(needs) = &kind.needs else { continue };
+            let there = listing.rows.iter().filter(|row| row.kind.as_ref() == Some(&kind.name));
+            let there = there.map(|row| row.fields.iter().find(|(name, _)| *name == needs.field).map(|(_, value)| &**value));
+            if let Some(says) = kind.lacking(there) {
                 listing.lacks.insert(kind.name.clone(), says);
             }
         }

@@ -405,7 +405,7 @@ fn read(source: &str, name: &str, enums: &BTreeMap<String, Vec<String>>) -> Opti
         }
         values.push(value);
     }
-    let each = known.needs.as_ref().and_then(|(each, _)| values.iter().position(|value| value.name == *each));
+    let each = known.needs.as_ref().and_then(|needs| values.iter().position(|value| value.name == needs.field));
     Some(Kind {
         name: name.into(),
         about: notes_in(source, with_notes(source, start)..start),
