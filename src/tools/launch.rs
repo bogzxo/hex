@@ -611,6 +611,20 @@ pub(crate) fn command_line(program: &str, program_is_path: bool, args: &[String]
     line
 }
 
+/// A program and what it is given, to start as it is or to write into a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramCall {
+    /// Its path, or a name to look for.
+    pub program: String,
+    pub arguments: Vec<String>,
+}
+
+impl ProgramCall {
+    pub fn line(&self, powershell: bool) -> String {
+        command_line(&self.program, true, &self.arguments, powershell)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Running one file without a project
 
@@ -645,19 +659,20 @@ fn dotnet_sdks(dotnet: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// The commands that run `file`, or build it with what a debugger needs when it is `debugged`, in order, each only when the one before it succeeded. Looks for
-/// the toolchain on the disk and starts nothing. Says what to install when there is none.
+/// What runs `file`, or builds it with what a debugger needs when it is `debugged`, in order, each only when the one
+/// before it succeeded. Looks for the toolchain on the disk and starts nothing. Says what to install when there is
+/// none.
 fn single_file_commands(
     language: FileLanguage,
     file: &Path,
     arguments: &[String],
-    powershell: bool,
     debugged: bool,
     locate: Locate<'_>,
-) -> Result<Vec<String>, LaunchRefusal> {
+) -> Result<Vec<ProgramCall>, LaunchRefusal> {
     let source = file.to_string_lossy().into_owned();
-    let call = |program: &Path, args: &[String]| {
-        command_line(&program.to_string_lossy(), true, args, powershell)
+    let call = |program: &Path, args: &[String]| ProgramCall {
+        program: program.to_string_lossy().into_owned(),
+        arguments: args.to_vec(),
     };
     let missing = |looked_for: &str, install: &str| {
         LaunchRefusal::Unsupported(format!(
@@ -678,7 +693,7 @@ fn single_file_commands(
     };
     let output = single_file_program(file, debugged);
     let output_text = output.to_string_lossy().into_owned();
-    let then_run = |compile: String| {
+    let then_run = |compile: ProgramCall| {
         let run = (!debugged).then(|| call(&output, arguments));
         std::iter::once(compile).chain(run).collect::<Vec<_>>()
     };
@@ -841,6 +856,11 @@ impl Tools {
         }
     }
 
+    /// Whether the settings say where this adapter is.
+    pub fn has_debug_adapter_path(&self, adapter_id: &str) -> bool {
+        self.launch.adapter_paths.contains_key(adapter_id)
+    }
+
     /// The configuration F5 acts on, or why there is none.
     pub fn chosen_launch(
         &self,
@@ -969,11 +989,11 @@ impl Tools {
             None => {
                 let (looked_for, hint) = if spec.id == HIDL_ADAPTER_ID {
                     crate::tools::hidl::missing_hidl(self.hidl_status().configured.as_deref())
+                } else if let Some(configured) = configured {
+                    let hint = "That path is the one in the settings (debugger_path). Correct it, or leave it empty for the debugger that Hex finds by itself.";
+                    (configured, hint.to_owned())
                 } else {
-                    (
-                        configured.unwrap_or(spec.command.clone()),
-                        spec.install_hint,
-                    )
+                    (spec.command.clone(), spec.install_hint)
                 };
                 Err(LaunchRefusal::AdapterMissing {
                     id: spec.id,
@@ -1315,25 +1335,21 @@ impl Tools {
     }
 
     /// What builds `config` before it is debugged, `None` for what isn't built. Nothing is started here.
-    pub fn debug_build(
-        &self,
-        config: &LaunchConfiguration,
-        powershell: bool,
-    ) -> Result<Option<String>, LaunchRefusal> {
+    pub fn debug_build(&self, config: &LaunchConfiguration) -> Result<Option<ProgramCall>, LaunchRefusal> {
         if config.is_single_file()
             && let Some(language) = config.file_language().filter(|language| language.makes_a_program())
         {
             let file = &config.entry;
-            let steps = single_file_commands(language, file, &[], powershell, true, &|name| locate_on_path(name))?;
+            let steps = single_file_commands(language, file, &[], true, &|name| locate_on_path(name))?;
             return Ok(steps.into_iter().next());
         }
         let entry = config.entry.to_string_lossy().into_owned();
-        let (program, args) = match config.kind {
+        let (program, arguments) = match config.kind {
             ProjectKind::Cargo => ("cargo", vec!["build".to_owned(), "--manifest-path".to_owned(), entry]),
             ProjectKind::DotNet => ("dotnet", vec!["build".to_owned(), entry]),
             _ => return Ok(None),
         };
-        Ok(Some(command_line(program, false, &args, powershell)))
+        Ok(Some(ProgramCall { program: program.to_owned(), arguments }))
     }
 
     fn single_file_plan(
@@ -1362,7 +1378,8 @@ impl Tools {
                 .or_else(|| locate_on_path(name))
         };
         let commands =
-            single_file_commands(language, &config.entry, &arguments, powershell, false, &locate)?;
+            single_file_commands(language, &config.entry, &arguments, false, &locate)?;
+        let commands = commands.iter().map(|call| call.line(powershell)).collect();
         Ok(self.run_plan(
             config,
             commands,
@@ -1522,6 +1539,16 @@ mod launch_p0_tests {
         assert!(!tools.is_sandboxed_hidl(Some(Path::new("main.rs"))));
     }
 
+    #[test]
+    fn a_wrong_path_in_the_settings_is_named() {
+        let mut tools = Tools::default();
+        assert!(!tools.has_debug_adapter_path("netcoredbg"));
+        tools.set_debug_adapter_path("netcoredbg", "missing.exe");
+        assert!(tools.has_debug_adapter_path("netcoredbg"));
+        let why = tools.resolve_adapter("netcoredbg").unwrap_err().to_string();
+        assert!(why.contains("missing.exe") && why.contains("debugger_path"), "{why}");
+    }
+
     fn only(names: &'static [&'static str]) -> impl Fn(&str) -> Option<PathBuf> {
         move |name| {
             names
@@ -1535,7 +1562,8 @@ mod launch_p0_tests {
         let commands = |file: &str, tools: &'static [&'static str]| {
             let file = Path::new(file);
             let language = FileLanguage::of(file).expect("a language that runs");
-            single_file_commands(language, file, &[], false, false, &only(tools))
+            let calls = single_file_commands(language, file, &[], false, &only(tools))?;
+            Ok::<Vec<_>, LaunchRefusal>(calls.iter().map(|call| call.line(false)).collect())
         };
         assert_eq!(
             commands("/w/hello.py", &["python3"]).unwrap(),
@@ -1558,10 +1586,11 @@ mod launch_p0_tests {
             assert_eq!(steps[1], quote(&program.to_string_lossy(), false));
         }
         let rust = Path::new("/w/main.rs");
-        let to_debug = single_file_commands(FileLanguage::Rust, rust, &[], false, true, &only(&["rustc"]));
+        let to_debug = single_file_commands(FileLanguage::Rust, rust, &[], true, &only(&["rustc"]));
         let to_debug = to_debug.unwrap();
         assert_eq!(to_debug.len(), 1, "the debugger runs it");
-        assert!(to_debug[0].contains("'-g'") && !to_debug[0].contains("hex_run_"));
+        let to_debug = to_debug[0].line(false);
+        assert!(to_debug.contains("'-g'") && !to_debug.contains("hex_run_"));
         let refusal = commands("/w/hello.c", &[]).unwrap_err().to_string();
         assert!(refusal.contains("hello.c") && refusal.contains("gcc"));
     }

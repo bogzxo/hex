@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
+use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 
@@ -122,6 +123,8 @@ impl super::super::HexApp {
     /// C# does, and routes 2D Engine game projects (`entry_scene` in `project.hor`) directly to
     /// `horizon-player.exe` instead of CLI `hidl dap`.
     pub(in crate::app) fn tools_start_debugging(&mut self) {
+        // It counts for this start, whatever becomes of it.
+        let built = self.debug_take_built();
         if let Some(root) = self.game_2d_root() {
             self.save_all_now();
             if self.debug_errors_stop_the_game(&root, true) {
@@ -159,7 +162,7 @@ impl super::super::HexApp {
             }
             Err(refusal) => {
                 let unbuilt = matches!(refusal, LaunchRefusal::NotBuilt { .. });
-                if unbuilt && chosen.is_ok_and(|config| self.debug_waits(&config)) {
+                if unbuilt && chosen.is_ok_and(|config| self.debug_waits(&config, built.as_deref())) {
                     return;
                 }
                 self.tools_launch_refused(refusal, false);
@@ -172,7 +175,7 @@ impl super::super::HexApp {
             self.debug_offer_debugpy(plan.launch.adapter.command);
             return;
         }
-        if self.debug_waits(&plan.configuration) {
+        if self.debug_waits(&plan.configuration, built.as_deref()) {
             return;
         }
         if self.editor.active_path().is_some() {
@@ -196,6 +199,14 @@ impl super::super::HexApp {
         }
         self.tools_state.debug_panel_dirty = true;
         self.tools_state.output_panel_dirty = true;
+    }
+
+    /// The configuration F5 means now.
+    pub(super) fn debug_chosen(&mut self) -> Option<String> {
+        self.tools_refresh_launch_summary();
+        let active = self.active_or_scratch_hidl_path();
+        let chosen = self.tools.chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref());
+        chosen.ok().map(|config| config.id)
     }
 
     /// Whether `python` can import debugpy. Asked only when the user pressed F5 on a script, and
@@ -389,11 +400,10 @@ impl super::super::HexApp {
         }
         self.tools_refresh_launch_summary();
         let active = self.active_or_scratch_hidl_path();
-        let powershell = self.terminal_tasks_use_powershell();
         let planned = self.tools.plan_run(
             self.tools_state.project_summary.as_ref(),
             active.as_deref(),
-            powershell,
+            cfg!(windows),
         );
         let plan = match planned {
             Ok(plan) => plan,
@@ -409,10 +419,10 @@ impl super::super::HexApp {
         self.tools_state.output_panel_dirty = true;
         let name = plan.task.root_task.name.clone();
         // The terminal host starts the process and says why when it cannot.
-        let started = if plan.consented {
-            self.terminal_run_consented_plan(plan.task)
-        } else {
+        let started = if matches!(plan.source, RunSource::RunTask(_)) {
             self.terminal_run_task_plan(plan.task)
+        } else {
+            self.terminal_run_own_plan(plan.task, plan.consented)
         };
         if started {
             self.set_status(format!("{name}: running in the terminal."), false);

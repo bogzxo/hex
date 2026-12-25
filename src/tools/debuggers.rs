@@ -128,7 +128,12 @@ pub fn fetch(
                 download.repository, download.file
             );
             let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-            run(curl, |cmd| cmd.args(["-sSL", "--fail", "-o"]).arg(&file).arg(&address))?;
+            run(curl, |cmd| {
+                // A connection that stands still ends, so that it can be tried again.
+                cmd.args(["-sSL", "--fail", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "30", "-o"])
+                    .arg(&file)
+                    .arg(&address)
+            })?;
             let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
             let _ = fs::remove_file(&file);
             unpacked

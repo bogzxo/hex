@@ -48,7 +48,9 @@ use crate::terminal::{
     ASK_AGENT_ACTION, PluginTrustPolicy, Terminal, TerminalEvent, TerminalTabId, shell_kind_of,
 };
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::tasks::{TaskGroup, TaskPlan, chain_command_line};
+use crate::tools::catalog::locate_on_path;
+use crate::tools::launch::ProgramCall;
+use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use horizon_terminal::hidl::TerminalHostOptions;
 
 /// Largest clipboard payload a terminal (OSC 52 / copy) may hand to the OS clipboard.
@@ -666,13 +668,49 @@ impl super::HexApp {
     /// the task's working folder, live output, exit code and problem parsing.
     /// Never called for a folder that was only opened; the caller is an explicit user action.
     pub(super) fn terminal_run_task_plan(&mut self, plan: TaskPlan) -> bool {
-        self.terminal_start_task_plan(plan, false)
+        self.terminal_start_task_plan(plan, Runner::Usual, false)
     }
 
     /// Runs `plan` without asking about workspace trust: for a file of the user's own from outside
     /// the workspace, where pressing Run was the consent (`RunPlan::consented`).
     pub(super) fn terminal_run_consented_plan(&mut self, plan: TaskPlan) -> bool {
-        self.terminal_start_task_plan(plan, true)
+        self.terminal_start_task_plan(plan, Runner::Usual, true)
+    }
+
+    /// Runs commands that Hex wrote itself. They are quoted for PowerShell on Windows and for `sh` elsewhere, so that
+    /// is what reads them, whatever the usual profile is.
+    pub(super) fn terminal_run_own_plan(&mut self, plan: TaskPlan, consented: bool) -> bool {
+        self.terminal_start_task_plan(plan, Runner::System, consented)
+    }
+
+    /// Runs one program in a tab of its own without a shell, so the usual profile doesn't matter. `consented` as for
+    /// [`Self::terminal_run_consented_plan`].
+    pub(super) fn terminal_run_program(
+        &mut self,
+        name: String,
+        run: ProgramRun,
+        folder: PathBuf,
+        tab: &str,
+        consented: bool,
+    ) -> bool {
+        let task = HexTask {
+            name,
+            command: run.call.line(cfg!(windows)),
+            folder: String::new(),
+            group: TaskGroup::Custom("debug".to_owned()),
+            is_default: false,
+            depends_on: String::new(),
+            terminal: TaskTerminal::default(),
+            root: folder.clone(),
+        };
+        let plan = TaskPlan {
+            command_line: task.command.clone(),
+            chain: vec![task.clone()],
+            root_task: task,
+            tab_id: tab.to_owned(),
+            working_folder: folder,
+        };
+        self.terminal_start_task_plan(plan, Runner::Program(run), consented)
     }
 
     /// Whether tasks run in PowerShell, so a command can be quoted for the shell that reads it.
@@ -694,7 +732,7 @@ impl super::HexApp {
         false
     }
 
-    fn terminal_start_task_plan(&mut self, plan: TaskPlan, consented: bool) -> bool {
+    fn terminal_start_task_plan(&mut self, plan: TaskPlan, runner: Runner, consented: bool) -> bool {
         let name = plan.root_task.name.clone();
         let key = plan.tab_id.clone();
         let folder = plan.working_folder.clone();
@@ -747,7 +785,7 @@ impl super::HexApp {
         let task_key = key.clone();
         let task_name = name.clone();
         let launched = self.terminal_with(move |term| {
-            launch_task(term, &task_key, task_name, &folder_text, &chain)
+            launch_task(term, &task_key, task_name, &folder_text, &chain, runner)
         });
         let Some((tab, panes, command, result)) = launched else {
             self.set_status("The terminal is not available", true);
@@ -1435,7 +1473,24 @@ fn default_task_shell() -> horizon_terminal::profiles::TerminalProfile {
     }
 }
 
-/// Opens (or reuses) the task's tab and runs `chain` as a direct child process in `folder`.
+/// A program for a tab, with the variables it gets beside those of Hex.
+#[derive(Debug, Clone)]
+pub(super) struct ProgramRun {
+    pub call: ProgramCall,
+    pub environment: Vec<(String, String)>,
+}
+
+/// What runs the commands of a task.
+enum Runner {
+    /// The shell of the usual profile, for what a user or a workspace wrote.
+    Usual,
+    /// PowerShell on Windows, `sh` elsewhere.
+    System,
+    /// No shell, only this program.
+    Program(ProgramRun),
+}
+
+/// Opens (or reuses) the task's tab and runs `chain`, or the program of `runner`, as a direct child process in `folder`.
 /// Returns `(tab, pane_count, command_line, result)`.
 #[cfg(not(target_arch = "wasm32"))]
 fn launch_task(
@@ -1443,20 +1498,33 @@ fn launch_task(
     key: &str,
     name: String,
     folder: &str,
-    chain: &[crate::tools::tasks::HexTask],
+    chain: &[HexTask],
+    runner: Runner,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
-    let profile = term
-        .usual_profile()
-        .cloned()
-        .unwrap_or_else(default_task_shell);
+    let usual = term.usual_profile().filter(|_| !matches!(runner, Runner::System));
+    let profile = usual.cloned().unwrap_or_else(default_task_shell);
     // Re-join the dependency chain for the shell that will actually parse it.
-    let command = chain_command_line(chain, shell_kind_of(&profile) == "powershell");
+    let command = match &runner {
+        Runner::Program(run) => run.call.line(cfg!(windows)),
+        _ => chain_command_line(chain, shell_kind_of(&profile) == "powershell"),
+    };
     let tab = term.task_tab(key, name, folder, None);
     let panes = term.tab(tab).map_or(1, |t| t.pane_count());
     term.clear_problems();
-    let result = term
-        .run_task_in_tab(tab, Some(key.to_owned()), &profile, folder, &command)
-        .map_err(|err| err.to_string());
+    let result = match runner {
+        Runner::Program(ProgramRun { call, environment }) => {
+            let config = horizon_terminal::host::TerminalProcessConfig {
+                command: locate_on_path(&call.program).map_or(call.program, |at| at.to_string_lossy().into_owned()),
+                args: call.arguments,
+                cwd: Some(PathBuf::from(folder)),
+                env: environment,
+                ..Default::default()
+            };
+            term.run_process_in_tab(tab, Some(key.to_owned()), config, Some(&profile))
+        }
+        _ => term.run_task_in_tab(tab, Some(key.to_owned()), &profile, folder, &command),
+    };
+    let result = result.map_err(|err| err.to_string());
     if result.is_ok() {
         term.select_tab(tab);
     }
@@ -1469,7 +1537,8 @@ fn launch_task(
     _key: &str,
     _name: String,
     _folder: &str,
-    _chain: &[crate::tools::tasks::HexTask],
+    _chain: &[HexTask],
+    _runner: Runner,
 ) -> (TerminalTabId, usize, String, Result<(), String>) {
     (
         TerminalTabId(0),

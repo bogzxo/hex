@@ -6,11 +6,12 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use horizon_tooling::RunInTerminal;
 
 use crate::app::shell::{NoticeAction, NoticeSeverity};
+use crate::app::terminal::ProgramRun;
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
 use crate::search::normalize_path_key;
 use crate::tools::debuggers::{download_for, fetch};
-use crate::tools::launch::command_line;
-use crate::tools::{HexTask, LaunchConfiguration, TaskGroup, TaskPlan, TaskTerminal};
+use crate::tools::LaunchConfiguration;
+use crate::tools::launch::ProgramCall;
 
 /// Begins the commands that install a debugger, in front of the name of its adapter.
 const INSTALL: &str = "debug.install_debugger.";
@@ -28,8 +29,10 @@ pub(in crate::app) struct DebuggersState {
     fetching: Option<Receiver<Result<PathBuf, String>>>,
     /// The Python that debugpy goes into.
     python: Option<String>,
-    /// The last build is the one of now, or somebody wants it as it is.
-    built: bool,
+    /// The configuration that is built at the moment, or was the last time.
+    building: Option<String>,
+    /// The one whose build is debugged as it is.
+    built: Option<String>,
     /// Somebody was told of the errors and plays all the same.
     play_anyway: bool,
 }
@@ -46,30 +49,15 @@ fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticIt
     problems.into_iter().filter(|problem| problem.is_error() && is_script(&problem.path)).collect()
 }
 
-/// What the shell is told, with the variables in front.
-fn terminal_command(run: &RunInTerminal, powershell: bool) -> String {
-    let (program, arguments) = run.arguments.split_first().expect("the request has a program");
-    let mut command = String::new();
-    for (name, value) in &run.environment {
-        let value = value.as_deref().unwrap_or_default();
-        if powershell {
-            command += &format!("$env:{name} = '{}'; ", value.replace('\'', "''"));
-        } else {
-            command += &format!("{name}='{}' ", value.replace('\'', r"'\''"));
-        }
-    }
-    command + &command_line(program, true, arguments, powershell)
-}
-
 impl crate::app::HexApp {
-    /// Whether F5 has to wait for a build, which it begins. It is called again when that is over.
-    pub(super) fn debug_waits(&mut self, config: &LaunchConfiguration) -> bool {
-        if std::mem::take(&mut self.tools_state.debuggers.built) {
+    /// Whether F5 has to wait for a build, which it begins. It goes on when that is over. `built` is what was built
+    /// last, or what somebody wants to debug as it is.
+    pub(super) fn debug_waits(&mut self, config: &LaunchConfiguration, built: Option<&str>) -> bool {
+        if built == Some(config.id.as_str()) {
             return false;
         }
-        let powershell = self.terminal_tasks_use_powershell();
-        let command = match self.tools.debug_build(config, powershell) {
-            Ok(Some(command)) => command,
+        let call = match self.tools.debug_build(config) {
+            Ok(Some(call)) => call,
             Ok(None) => return false,
             Err(refusal) => {
                 self.set_status(refusal.to_string(), true);
@@ -78,37 +66,32 @@ impl crate::app::HexApp {
         };
         self.save_all_now();
         let name = format!("Build {}", config.name);
-        let plan = self.debug_task(name.clone(), command, config.working_directory.clone(), BUILD_TAB);
-        let started = if self.tools.runs_without_trust(config) {
-            self.terminal_run_consented_plan(plan)
-        } else {
-            self.terminal_run_task_plan(plan)
-        };
-        if !started {
-            return true;
+        let run = ProgramRun { call, environment: Vec::new() };
+        let consented = self.tools.runs_without_trust(config);
+        if self.terminal_run_program(name.clone(), run, config.working_directory.clone(), BUILD_TAB, consented) {
+            self.tools_state.debuggers.building = Some(config.id.clone());
+            self.set_status(format!("{name}: debugging starts when it is done."), false);
         }
-        self.set_status(format!("{name}: debugging starts when it is done."), false);
         true
     }
 
-    fn debug_task(&self, name: String, command: String, folder: PathBuf, tab: &str) -> TaskPlan {
-        let task = HexTask {
-            name,
-            command: command.clone(),
-            folder: String::new(),
-            group: TaskGroup::Custom("debug".to_owned()),
-            is_default: false,
-            depends_on: String::new(),
-            terminal: TaskTerminal::default(),
-            root: folder.clone(),
+    /// Debugs what was built, unless F5 would mean something else by now.
+    fn debug_the_build(&mut self) {
+        let Some(built) = self.tools_state.debuggers.building.take() else {
+            return;
         };
-        TaskPlan {
-            root_task: task.clone(),
-            chain: vec![task],
-            tab_id: tab.to_owned(),
-            working_folder: folder,
-            command_line: command,
+        if self.debug_chosen().as_deref() != Some(built.as_str()) {
+            let text = "The build is done. F5 would debug something else by now, so nothing was started.";
+            self.shell_notify(NoticeSeverity::Info, text, Vec::new());
+            return;
         }
+        self.tools_state.debuggers.built = Some(built);
+        self.tools_start_debugging();
+    }
+
+    /// The last build, which F5 doesn't have to do again. It counts for one start.
+    pub(super) fn debug_take_built(&mut self) -> Option<String> {
+        self.tools_state.debuggers.built.take()
     }
 
     /// A game whose scripts have errors ends before its first picture. This shows the first error instead of starting
@@ -148,12 +131,15 @@ impl crate::app::HexApp {
         let asked = Some(PathBuf::from(&run.working_directory)).filter(|folder| folder.is_dir());
         let folder = asked.or_else(|| self.tools.debug.launch_folder()).or_else(|| self.primary_root());
         let folder = folder.unwrap_or_else(std::env::temp_dir);
-        let powershell = self.terminal_tasks_use_powershell();
-        let command = terminal_command(run, powershell);
         // The program of the last session may still say goodbye in it.
         let _ = self.terminal_with(|terminal| terminal.cancel_task(RUN_TAB));
-        let plan = self.debug_task("Debug".to_owned(), command, folder, RUN_TAB);
-        let started = self.terminal_run_consented_plan(plan);
+        let (program, arguments) = run.arguments.split_first().expect("the request has a program");
+        let environment = run.environment.iter();
+        let run = ProgramRun {
+            call: ProgramCall { program: program.clone(), arguments: arguments.to_vec() },
+            environment: environment.map(|(name, value)| (name.clone(), value.clone().unwrap_or_default())).collect(),
+        };
+        let started = self.terminal_run_program("Debug".to_owned(), run, folder, RUN_TAB, true);
         let outcome = if started { Ok(()) } else { Err("There is no terminal for the program.".to_owned()) };
         self.tools.debug.answer_terminal(request, outcome);
     }
@@ -161,10 +147,7 @@ impl crate::app::HexApp {
     /// Goes on with F5 after a task that it waited for.
     pub(in crate::app) fn debug_task_finished(&mut self, tab: &str, code: i32) {
         match (tab, code) {
-            (BUILD_TAB, 0) => {
-                self.tools_state.debuggers.built = true;
-                self.tools_start_debugging();
-            }
+            (BUILD_TAB, 0) => self.debug_the_build(),
             (INSTALL_TAB, 0) => self.debug_installed(),
             // Stopped by hand: whoever did it knows.
             (BUILD_TAB | INSTALL_TAB, -1) => {}
@@ -188,8 +171,12 @@ impl crate::app::HexApp {
         }
     }
 
-    /// Offers the missing debugger `adapter`. `false` when Hex doesn't know where to get it.
+    /// Offers the missing debugger `adapter`. `false` when Hex doesn't know where to get it, and when the settings name
+    /// another one, which would still be missing afterwards.
     pub(super) fn debug_offer_debugger(&mut self, adapter: &str) -> bool {
+        if self.tools.has_debug_adapter_path(adapter) {
+            return false;
+        }
         let Some(download) = download_for(adapter) else {
             return false;
         };
@@ -245,10 +232,7 @@ impl crate::app::HexApp {
     /// The commands behind the buttons above.
     pub(super) fn debug_run_command(&mut self, cmd: &str) -> bool {
         match cmd {
-            "debug.last_build" => {
-                self.tools_state.debuggers.built = true;
-                self.tools_start_debugging();
-            }
+            "debug.last_build" => self.debug_the_build(),
             PLAY_ANYWAY | RUN_ANYWAY => {
                 self.tools_state.debuggers.play_anyway = true;
                 if cmd == PLAY_ANYWAY {
@@ -256,6 +240,8 @@ impl crate::app::HexApp {
                 } else {
                     self.tools_run_without_debugging();
                 }
+                // It counts for this start only, also when there is no game any more.
+                self.tools_state.debuggers.play_anyway = false;
             }
             _ => {
                 let Some(adapter) = cmd.strip_prefix(INSTALL) else {
@@ -272,11 +258,12 @@ impl crate::app::HexApp {
             let python = self.tools_state.debuggers.python.clone().unwrap_or_else(|| "python".to_owned());
             let folder = self.primary_root().unwrap_or_else(std::env::temp_dir);
             let args = ["-m", "pip", "install", "debugpy"].map(str::to_owned);
-            let powershell = self.terminal_tasks_use_powershell();
-            let command = command_line(&python, true, &args, powershell);
-            let plan = self.debug_task("Install debugpy".to_owned(), command, folder, INSTALL_TAB);
+            let run = ProgramRun {
+                call: ProgramCall { program: python, arguments: args.to_vec() },
+                environment: Vec::new(),
+            };
             // Pressing the button was the consent: the command is Hex's own, not the workspace's.
-            self.terminal_run_consented_plan(plan);
+            self.terminal_run_program("Install debugpy".to_owned(), run, folder, INSTALL_TAB, true);
             return;
         }
         if self.tools_state.debuggers.fetching.is_some() {
@@ -331,8 +318,16 @@ impl crate::app::HexApp {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use horizon_terminal::profiles::TerminalProfile;
+
     use super::*;
+    use crate::HexApp;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
     use crate::bridge::Severity;
+    use crate::tools::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
 
     #[test]
     fn only_an_error_in_a_script_of_the_game_keeps_it_from_starting() {
@@ -357,17 +352,127 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_gets_the_variables_in_front_of_the_program() {
-        let run = RunInTerminal {
-            kind: "integrated".into(),
-            title: None,
-            working_directory: String::new(),
-            arguments: vec!["C:\\a b\\run.exe".into(), "--connect=1".into()],
-            environment: vec![("WHO".into(), Some("it's me".into()))],
-            shell_interpreted: false,
+    fn a_build_only_starts_what_was_built() {
+        let (mut window, folder) = with_a_file("built");
+        let other = folder.join("project/other.rs");
+        std::fs::write(&other, "fn main() {}\n").expect("a file");
+        let app_ = app(&mut window);
+        // So that nothing is compiled or run here.
+        app_.tools.trust_workspace(false);
+        let first = app_.debug_chosen().expect("the file in front");
+        app_.tools_state.debuggers.building = Some(first.clone());
+        app_.open_file_at(other, None, None);
+        window.frame();
+        let app_ = app(&mut window);
+        assert_ne!(app_.debug_chosen().as_ref(), Some(&first));
+        app_.debug_task_finished(BUILD_TAB, 0);
+        assert!(!app_.tools.debug.is_debugging());
+        assert!(app_.shell_said().contains("nothing was started"), "{}", app_.shell_said());
+        assert_eq!(app_.debug_take_built(), None, "the next F5 builds the other one");
+
+        // What was built counts for one start, also for one that is refused.
+        app_.tools_state.debuggers.built = Some(first);
+        app_.tools_start_debugging();
+        assert_eq!(app_.debug_take_built(), None);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_wrong_path_in_the_settings_offers_no_download() {
+        let (mut window, folder) = with_a_file("wrong-path");
+        let app_ = app(&mut window);
+        app_.tools.set_debug_adapter_path("netcoredbg", "missing.exe");
+        assert!(!app_.debug_offer_debugger("netcoredbg"));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_runs_whatever_the_usual_shell_is() {
+        let (mut window, folder) = with_a_file("own-shell");
+        let app_ = app(&mut window);
+        use_a_broken_shell(app_);
+        let made = folder.join("it's made.txt");
+        let source = if cfg!(windows) {
+            format!("Set-Content -LiteralPath '{}' done", made.display().to_string().replace('\'', "''"))
+        } else {
+            format!("echo done > '{}'", made.display().to_string().replace('\'', r"'\''"))
         };
-        let command = terminal_command(&run, true);
-        assert!(command.starts_with("$env:WHO = 'it''s me'; & "), "{command}");
-        assert!(terminal_command(&run, false).starts_with(r"WHO='it'\''s me' "));
+        let task = HexTask {
+            name: "Run".into(),
+            command: source.clone(),
+            folder: String::new(),
+            group: TaskGroup::Run,
+            is_default: false,
+            depends_on: String::new(),
+            terminal: TaskTerminal::Panel,
+            root: folder.clone(),
+        };
+        let plan = TaskPlan {
+            root_task: task.clone(),
+            chain: vec![task],
+            tab_id: "own".into(),
+            working_folder: folder.clone(),
+            command_line: source,
+        };
+        assert!(app_.terminal_run_own_plan(plan, true));
+        wait_for(&mut window, &made, "done");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    fn use_a_broken_shell(app: &mut HexApp) {
+        app.terminal_with(|terminal| {
+            terminal.profiles_mut().add(TerminalProfile::new("Broken", "there-is-no-such-shell"));
+            terminal.profiles_mut().set_default(Some("Broken"));
+        });
+    }
+
+    fn wait_for(window: &mut Window, file: &Path, text: &str) {
+        let since = Instant::now();
+        while !std::fs::read_to_string(file).is_ok_and(|said| said.trim_end() == text) {
+            assert!(since.elapsed() < Duration::from_secs(60), "{:?}", std::fs::read_to_string(file));
+            window.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Where the program of the test below writes what it was started with.
+    const GIVEN: &str = "HEX_TEST_GIVEN";
+
+    #[test]
+    fn a_program_that_says_what_it_was_given() {
+        if let Some(file) = std::env::var_os(GIVEN) {
+            let given: Vec<String> = std::env::args().skip(1).collect();
+            std::fs::write(file, given.join("\n")).expect("what was given");
+        }
+    }
+
+    #[test]
+    fn a_debugged_program_starts_whatever_the_usual_shell_is() {
+        let (mut window, folder) = with_a_file("terminal");
+        let app_ = app(&mut window);
+        use_a_broken_shell(app_);
+        let place = folder.join("a b");
+        std::fs::create_dir_all(&place).expect("a folder");
+        let given = place.join("given.txt");
+        let test = "app::tools::debuggers::tests::a_program_that_says_what_it_was_given";
+        let arguments = [test, "--exact", "--skip", "it's \"a\" b & $c"].map(str::to_owned);
+        let program = std::env::current_exe().expect("this program").to_string_lossy().into_owned();
+        app_.debug_open_terminal(
+            1,
+            &RunInTerminal {
+                kind: "integrated".into(),
+                title: None,
+                working_directory: place.to_string_lossy().into_owned(),
+                arguments: std::iter::once(program).chain(arguments.clone()).collect(),
+                environment: vec![(GIVEN.into(), Some(given.to_string_lossy().into_owned())), ("GONE".into(), None)],
+                shell_interpreted: false,
+            },
+        );
+        wait_for(&mut window, &given, &arguments.join("\n"));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
