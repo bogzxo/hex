@@ -112,6 +112,8 @@ pub struct SourceControl {
     merge_sessions: Vec<MergeSessionData>,
     merge_results: Vec<MergeWorkResult>,
     last_notice: Option<Notice>,
+    /// Something for the status bar alone, since the panel says it already.
+    news: Option<String>,
     open_requests: Vec<OpenRequest>,
     dirty: bool,
     /// Changes whenever something [`Self::rows`] is built from may have.
@@ -235,6 +237,7 @@ impl Default for SourceControl {
             merge_sessions: Vec::new(),
             merge_results: Vec::new(),
             last_notice: None,
+            news: None,
             open_requests: Vec::new(),
             dirty: false,
             rows_revision: next_rows_revision(),
@@ -1237,7 +1240,7 @@ impl SourceControl {
     /// The commit box's Amend checkbox. Turning it on with an empty box fills the box with the
     /// last commit's message to change.
     pub fn set_amend(&mut self, amend: bool) {
-        if self.amend == amend {
+        if self.amend == amend || (amend && !self.can_amend()) {
             return;
         }
         self.amend = amend;
@@ -1251,6 +1254,13 @@ impl SourceControl {
                 }
             }
         }
+    }
+
+    /// Whether git may run in the active repository at all.
+    #[must_use]
+    pub fn can_amend(&self) -> bool {
+        let active = self.active_repository().and_then(|repo| self.repo(repo));
+        active.is_none_or(|state| state.asks.is_none())
     }
 
     #[must_use]
@@ -1911,9 +1921,10 @@ impl SourceControl {
                 let is_news = state.asks.as_ref() != Some(&asked);
                 *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
                 if is_news {
-                    let text = format!("Hex doesn't run git in {} yet. Source Control says why.", state.name());
-                    self.last_notice = Some(Notice { text, is_error: false });
+                    self.news = Some(format!("Hex doesn't run git in {} yet. Source Control says why.", state.name()));
+                    self.last_notice.take_if(|notice| !notice.is_error);
                 }
+                self.amend &= self.can_amend();
                 true
             }
             VcsEvent::AsksFirst { repo, asked, request } => {
@@ -2459,6 +2470,11 @@ impl SourceControl {
     /// Drains commit/stash text previews (`git show`, `git stash show -p`) for the host viewer.
     pub fn take_detail_previews(&mut self) -> Vec<DetailPreview> {
         std::mem::take(&mut self.detail_previews)
+    }
+
+    /// What is to be said in the status bar alone, once.
+    pub fn take_news(&mut self) -> Option<String> {
+        self.news.take()
     }
 
     #[must_use]

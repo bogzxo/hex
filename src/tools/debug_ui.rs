@@ -152,7 +152,11 @@ pub struct DebugToolbar {
     state: Option<DapState>,
     is_hidl: bool,
     can_step_back: bool,
-    trapped: bool,
+    can_reverse: bool,
+    /// A game that stands still at no line of a script.
+    held: bool,
+    /// It stands at a mistake that can be fixed here. A game takes a script as soon as it is saved.
+    can_fix: bool,
     sidebar: bool,
     needs_trust: bool,
     heatmap: bool,
@@ -181,7 +185,9 @@ impl DebugToolbar {
             state: None,
             is_hidl: false,
             can_step_back: false,
-            trapped: false,
+            can_reverse: false,
+            held: false,
+            can_fix: false,
             sidebar: false,
             needs_trust: false,
             heatmap: false,
@@ -221,7 +227,9 @@ impl DebugToolbar {
         self.state = tools.debug.state();
         self.is_hidl = tools.debug.is_hidl();
         self.can_step_back = tools.debug.can_step_back();
-        self.trapped = tools.debug.is_trapped();
+        self.can_reverse = tools.debug.can_reverse_continue();
+        self.held = tools.debug.is_held_game();
+        self.can_fix = tools.debug.is_trapped() && !tools.debug.is_game();
     }
 
     pub(crate) fn sidebar(font: Font) -> Self {
@@ -289,7 +297,7 @@ impl DebugToolbar {
     fn buttons(&self) -> Vec<ToolbarButton> {
         let debugging = self.is_visible();
         let stopped = self.is_stopped();
-        let mut out = vec![if stopped {
+        let mut out = vec![if stopped || self.held {
             ToolbarButton {
                 tool: Tool::Continue,
                 label: "Continue",
@@ -330,17 +338,17 @@ impl DebugToolbar {
             } else {
                 "Step Back (Alt+F10)"
             },
-            enabled: stopped && self.can_step_back,
+            enabled: self.can_step_back,
         });
         out.push(ToolbarButton {
             tool: Tool::Reverse,
             label: "Rewind",
-            tip: if stopped && !self.can_step_back {
+            tip: if stopped && !self.can_reverse {
                 "Reverse Continue (Alt+F5): not in this session"
             } else {
                 "Reverse Continue (Alt+F5)"
             },
-            enabled: stopped && self.can_step_back,
+            enabled: self.can_reverse,
         });
         out.push(ToolbarButton {
             tool: Tool::Restart,
@@ -360,7 +368,7 @@ impl DebugToolbar {
             tip: "Toggle Execution Heatmap (F7)",
             enabled: self.is_hidl || self.heatmap,
         });
-        if self.trapped && !self.sidebar {
+        if self.can_fix && !self.sidebar {
             out.push(ToolbarButton {
                 tool: Tool::Fix,
                 label: "Fix & resume",
@@ -730,7 +738,7 @@ pub struct TimelineBar {
     engine: bool,
     /// The history of the running game, its `(oldest, newest, current)` tick.
     range: Option<(u64, u64, u64)>,
-    /// A debugger looks into the scripts of the game that is shown.
+    /// A debugger looks into the scripts of the game that is shown, and the game runs.
     debugged: bool,
     engine_target: Option<u64>,
 }
@@ -796,8 +804,9 @@ impl TimelineBar {
             self.marks.clear();
             self.marks.extend(ribbon.marks().copied());
         }
-        self.debugged = tools.debug.is_debugging();
-        if self.engine && !self.debugged {
+        let is_debugging = tools.debug.is_debugging();
+        self.debugged = is_debugging && !tools.debug.is_held_game();
+        if self.engine && !is_debugging {
             return;
         }
         let of_game = tools.debug.is_game();
@@ -959,19 +968,6 @@ impl TimelineBar {
         }
     }
 
-    fn fault_buttons(bounds: Rect) -> [(Rect, &'static str, DebugViewAction); 3] {
-        let h = 20.0;
-        let y = bounds.y + 3.0;
-        let stop_r = Rect::new(bounds.right() - PAD_X - 48.0, y, 48.0, h);
-        let fix_r = Rect::new(stop_r.x - 6.0 - 94.0, y, 94.0, h);
-        let back_r = Rect::new(fix_r.x - 6.0 - 78.0, y, 78.0, h);
-        [
-            (back_r, "Step Back", DebugViewAction::StepBack),
-            (fix_r, "Fix & Resume", DebugViewAction::FixAndResume),
-            (stop_r, "Stop", DebugViewAction::Stop),
-        ]
-    }
-
     /// The mark under `x` on the track, and what to call it.
     fn mark_at(&self, track: Rect, x: f32) -> Option<String> {
         self.marks
@@ -1017,37 +1013,13 @@ impl Widget for TimelineBar {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let tip = if self.trapped && bounds.width >= 440.0 {
-            Self::fault_buttons(bounds)
-                .into_iter()
-                .find_map(|(rect, text, action)| {
-                    rect.contains(point).then_some(match action {
-                        DebugViewAction::StepBack if self.engine => "Back to the tick before",
-                        DebugViewAction::StepBack => "Step Back (Alt+F10)",
-                        DebugViewAction::Stop => "Stop (Shift+F5)",
-                        _ => text,
-                    })
-                })
-        } else {
-            Self::step_buttons(bounds)
-                .iter()
-                .position(|rect| rect.contains(point))
-                .map(|index| {
-                    if index == 0 {
-                        if self.total_steps.is_some() {
-                            "Previous step"
-                        } else {
-                            "Previous retained tick"
-                        }
-                    } else {
-                        if self.total_steps.is_some() {
-                            "Next step"
-                        } else {
-                            "Next retained tick"
-                        }
-                    }
-                })
-        };
+        let button = Self::step_buttons(bounds).iter().position(|rect| rect.contains(point));
+        let tip = button.map(|index| match (index, self.total_steps) {
+            (0, Some(_)) => "Previous step",
+            (0, None) => "Previous retained tick",
+            (_, Some(_)) => "Next step",
+            (_, None) => "Next retained tick",
+        });
         tip.map(str::to_owned).or_else(|| {
             Self::grab(bounds).contains(point).then(|| {
                 self.hover_marker
@@ -1058,14 +1030,6 @@ impl Widget for TimelineBar {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if self.trapped
-            && bounds.width >= 440.0
-            && Self::fault_buttons(bounds)
-                .iter()
-                .any(|(r, _, _)| r.contains(point))
-        {
-            return Some(Cursor::Pointer);
-        }
         ((self.stopped || self.engine)
             && self.can_scrub()
             && (Self::grab(bounds).contains(point)
@@ -1132,39 +1096,10 @@ impl Widget for TimelineBar {
             headline_color,
         );
 
-        if self.trapped && bounds.width >= 440.0 {
-            for (rect, label, act) in Self::fault_buttons(bounds) {
-                let (bg, fg) = match act {
-                    DebugViewAction::FixAndResume => (ctx.theme.accent, ctx.theme.on_accent),
-                    DebugViewAction::Stop => (ctx.theme.danger.with_alpha(0.22), ctx.theme.danger),
-                    _ => (ctx.theme.elevated, ctx.theme.text),
-                };
-                ctx.canvas.rounded_rect(rect, 5.0, bg);
-                let tw = ctx.font.measure(label, SMALL_PX).x;
-                ctx.canvas.text(
-                    ctx.font,
-                    label,
-                    Vec2::new(
-                        (rect.x + (rect.width - tw) * 0.5).round(),
-                        (rect.y + (rect.height - ctx.font.line_height(SMALL_PX)) * 0.5).round(),
-                    ),
-                    SMALL_PX,
-                    fg,
-                );
-            }
-        } else {
-            for (index, rect) in Self::step_buttons(bounds).into_iter().enumerate() {
-                let enabled = self.adjacent_tick(index == 1).is_some();
-                small_button(
-                    ctx.canvas,
-                    ctx.font,
-                    ctx.theme,
-                    rect,
-                    if index == 0 { "<" } else { ">" },
-                    enabled,
-                    false,
-                );
-            }
+        for (index, rect) in Self::step_buttons(bounds).into_iter().enumerate() {
+            let enabled = self.adjacent_tick(index == 1).is_some();
+            let label = if index == 0 { "<" } else { ">" };
+            small_button(ctx.canvas, ctx.font, ctx.theme, rect, label, enabled, false);
         }
 
         let track = Self::track(bounds);
@@ -1256,33 +1191,9 @@ impl Widget for TimelineBar {
             }
             InputEvent::Pointer(ptr) if ptr.button == MouseButton::Left => match ptr.phase {
                 Phase::Down
-                    if self.trapped
-                        && bounds.width >= 440.0
-                        && Self::fault_buttons(bounds)
-                            .iter()
-                            .any(|(r, _, _)| r.contains(ptr.position)) =>
-                {
-                    if let Some((_, _, act)) = Self::fault_buttons(bounds)
-                        .into_iter()
-                        .find(|(r, _, _)| r.contains(ptr.position))
-                    {
-                        // The debugger of a game keeps no history, the game does.
-                        if self.engine && act == DebugViewAction::StepBack {
-                            if let Some(tick) = self.adjacent_tick(false) {
-                                self.request_position(tick);
-                            }
-                        } else {
-                            self.view_actions.push(act);
-                        }
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                }
-                Phase::Down
-                    if !(self.trapped && bounds.width >= 440.0)
-                        && let Some(index) = Self::step_buttons(bounds)
-                            .iter()
-                            .position(|rect| rect.contains(ptr.position)) =>
+                    if let Some(index) = Self::step_buttons(bounds)
+                        .iter()
+                        .position(|rect| rect.contains(ptr.position)) =>
                 {
                     if let Some(tick) = self.adjacent_tick(index == 1) {
                         self.request_position(tick);
@@ -2578,6 +2489,7 @@ impl Widget for CausalLayer {
 #[cfg(test)]
 mod ribbon_tests {
     use super::*;
+    use crate::tools::ribbon::GameTime;
 
     /// The ribbon used to say "Tick 0" at a mistake, because it asked the debugger, which has no ticks of a game.
     #[test]
@@ -2588,7 +2500,10 @@ mod ribbon_tests {
         bar.show_engine(Some((100, 498, 499)));
         bar.sync_from_tools(&tools);
         assert_eq!((bar.view.oldest, bar.view.current, bar.view.newest), (100, 499, 499));
-        assert!(!bar.is_relevant(), "it comes when a script is held");
+        assert!(!bar.is_relevant(), "it comes when the game is held");
+        tools.debug.ribbon_mut().set_game(Some(GameTime { oldest: 100, tick: 498, is_held: true }));
+        bar.sync_from_tools(&tools);
+        assert!(bar.is_relevant(), "and stays after a step back, for the next one");
         assert_eq!(bar.adjacent_tick(false), Some(498), "what Step Back asks the game for");
 
         bar.request_position(300);
@@ -2598,5 +2513,25 @@ mod ribbon_tests {
         bar.show_engine(None);
         bar.sync_from_tools(&tools);
         assert_eq!(bar.view, TimelineView::default(), "a game without a history");
+    }
+
+    #[test]
+    fn a_held_game_can_go_back_and_on_from_the_toolbar() {
+        let mut tools = Tools::new();
+        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        let mut bar = DebugToolbar::new();
+        let enabled = |bar: &DebugToolbar, tool: Tool| bar.buttons().iter().any(|button| button.tool == tool && button.enabled);
+        bar.sync_from_tools(&tools);
+        assert!(!enabled(&bar, Tool::Back) && !enabled(&bar, Tool::Continue));
+        tools.debug.ribbon_mut().set_game(Some(GameTime { oldest: 1, tick: 9, is_held: true }));
+        bar.sync_from_tools(&tools);
+        assert!(enabled(&bar, Tool::Back) && enabled(&bar, Tool::Continue));
+        assert!(!enabled(&bar, Tool::Reverse) && !enabled(&bar, Tool::Over), "its debugger holds nothing");
+
+        bar.press(Tool::Back);
+        bar.press(Tool::Continue);
+        bar.apply_to_tools(&mut tools);
+        assert_eq!(tools.debug.ribbon_mut().take_engine_target(), Some(8));
+        assert!(tools.debug.ribbon_mut().take_goes_on());
     }
 }

@@ -51,7 +51,7 @@ impl super::super::HexApp {
 
     /// F5: goes on from a stop, or starts debugging.
     pub(super) fn tools_debug_or_continue(&mut self) {
-        if self.tools.debug.is_stopped() {
+        if self.tools.debug.is_stopped() || self.tools.debug.is_held_game() {
             self.tools.debug.continue_or_pause();
             self.tools_state.debug_panel_dirty = true;
             return;

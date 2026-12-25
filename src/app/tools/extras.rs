@@ -26,6 +26,7 @@ use crate::tools::data_tip::DataTip;
 use crate::tools::debug_ui::CausalLayer;
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::ribbon::GameTime;
 use crate::tools::tasks::TaskGroup;
 use crate::tools::{
     DebugConsolePanel, DebugToolbar, HidlValuesPanel, LspExtra, RUN_COMMAND_PREFIX,
@@ -592,6 +593,9 @@ impl super::super::HexApp {
     /// the toolbar and the scrubber while they are of use. Call from `tools_poll` after the
     /// debugger panel step. Cheap while nothing is mounted.
     pub(super) fn tools_poll_debug_widgets(&mut self, dirty: bool) {
+        let is_held = self.engine_is_paused();
+        let game = self.engine_history().map(|(oldest, _, tick)| GameTime { oldest, tick, is_held });
+        self.tools.debug.ribbon_mut().set_game(game);
         let ids = self.tools_state.panel_ids;
         if ids.toolbar.is_none() && ids.console.is_none() {
             return;

@@ -47,6 +47,8 @@ const FILTER_HEIGHT: f32 = 28.0;
 const NOTICE_HEIGHT: f32 = 26.0;
 const CONFIRM_HEIGHT: f32 = 66.0;
 const ROW_PAD_X: f32 = 10.0;
+/// The space over and under a paragraph.
+const PARAGRAPH_PAD: f32 = 3.0;
 const INDENT_STEP: f32 = 16.0;
 const ICON_BOX: f32 = 16.0;
 const ACTION_BTN_SIZE: f32 = 20.0;
@@ -88,6 +90,38 @@ enum TextTarget {
 struct FlatRow {
     row: SourceControlRow,
     depth: usize,
+    /// The lines of a paragraph. All rows of the list are equally high, so it takes as many as it needs, one behind the
+    /// other, and each paints the lines that lie in it.
+    lines: Rc<Vec<String>>,
+    part: usize,
+}
+
+/// What the lines of a paragraph depend on.
+struct Paper {
+    font: Font,
+    width: f32,
+    px: f32,
+    row_h: f32,
+}
+
+impl Paper {
+    fn is_like(&self, other: &Self) -> bool {
+        let size = |paper: &Self| (paper.width, paper.px, paper.row_h, paper.font.measure("Paragraph", paper.px).x);
+        size(self) == size(other)
+    }
+
+    fn line_height(font: &Font, px: f32) -> f32 {
+        (font.line_height(px) + 1.0).ceil()
+    }
+
+    /// A paragraph in lines, and how many rows of the list it takes.
+    fn lines_of(&self, text: &str, depth: usize) -> (Vec<String>, usize) {
+        let room = self.width - ROW_PAD_X * 2.0 - depth as f32 * INDENT_STEP;
+        let ranges = self.font.wrap(text, self.px, room.max(60.0));
+        let lines: Vec<String> = ranges.into_iter().map(|range| text[range].to_owned()).collect();
+        let height = lines.len() as f32 * Self::line_height(&self.font, self.px) + PARAGRAPH_PAD * 2.0;
+        (lines, (height / self.row_h).ceil().max(1.0) as usize)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -129,6 +163,7 @@ pub struct SourceControlView {
     controller: SharedSourceControl,
     /// The flattened rows and the revision of the model they were built at.
     flat: RefCell<Option<(u64, Rc<Vec<FlatRow>>)>>,
+    paper: RefCell<Option<Paper>>,
     mode: SidebarMode,
     focus_target: TextTarget,
     selected_row_id: Option<String>,
@@ -159,6 +194,7 @@ impl SourceControlView {
         Self {
             controller,
             flat: RefCell::new(None),
+            paper: RefCell::new(None),
             mode: SidebarMode::Changes,
             focus_target: TextTarget::None,
             selected_row_id: None,
@@ -641,10 +677,19 @@ impl SourceControlView {
             return Rc::clone(flat);
         }
         let mut flat = Vec::new();
-        flatten_rows(ctrl.rows(), 0, &mut flat);
+        flatten_rows(ctrl.rows(), 0, self.paper.borrow().as_ref(), &mut flat);
         let flat = Rc::new(flat);
         *self.flat.borrow_mut() = Some((revision, Rc::clone(&flat)));
         flat
+    }
+
+    /// Has the paragraphs cut into lines anew if they are painted in another way than before.
+    fn use_paper(&self, paper: Paper) {
+        let mut now = self.paper.borrow_mut();
+        if !now.as_ref().is_some_and(|now| now.is_like(&paper)) {
+            *now = Some(paper);
+            *self.flat.borrow_mut() = None;
+        }
     }
 
     fn scroll_body(&self, bounds: Rect) -> Rect {
@@ -928,6 +973,7 @@ impl SourceControlView {
             }
             if rects.amend_toggle.contains(pos) {
                 self.focus_target = TextTarget::None;
+                // Without git there is nothing to amend, and the controller leaves it off.
                 let amending = self.controller.borrow().is_amending();
                 self.controller.borrow_mut().set_amend(!amending);
                 ctx.redraw();
@@ -1515,7 +1561,7 @@ impl Widget for SourceControlView {
             return Some(Cursor::Text);
         }
         if rects.commit_button.contains(point)
-            || rects.amend_toggle.contains(point)
+            || rects.amend_toggle.contains(point) && self.controller.borrow().can_amend()
             || rects.header_buttons.iter().any(|(r, _)| r.contains(point))
             || rects.mode_tabs.iter().any(|(r, _)| r.contains(point))
         {
@@ -1632,8 +1678,10 @@ impl Widget for SourceControlView {
         let body_px = theme.text_size(12.5, TextRole::Body);
         let caption_px = theme.text_size(11.5, TextRole::Caption);
         let radius = theme.radius(5.0);
-        self.last_row_height.set(theme.row_height(24.0));
+        let row_h = theme.row_height(24.0);
+        self.last_row_height.set(row_h);
         self.last_font_px.set(caption_px);
+        self.use_paper(Paper { font: font.clone(), width: rects.body.width, px: body_px, row_h });
 
         ctx.canvas.fill_rect(ctx.bounds, theme.surface);
         ctx.canvas
@@ -1765,20 +1813,17 @@ impl Widget for SourceControlView {
             );
 
             // Amend checkbox beside the Commit button, the remote's state under the input
-            paint_small_button(
+            let can_amend = ctrl.can_amend();
+            paint_small_button_in(
                 ctx.canvas,
                 font,
                 theme,
                 rects.amend_toggle,
-                if commit_box.amend {
-                    "Amend on"
-                } else {
-                    "Amend"
-                },
-                self.hover_pos
-                    .is_some_and(|p| rects.amend_toggle.contains(p)),
+                if commit_box.amend { "Amend on" } else { "Amend" },
+                can_amend && self.hover_pos.is_some_and(|p| rects.amend_toggle.contains(p)),
                 caption_px,
                 radius,
+                if can_amend { theme.text } else { theme.muted },
             );
             if commit_box.amend {
                 ctx.canvas
@@ -2366,6 +2411,21 @@ fn paint_small_button(
     px: f32,
     radius: f32,
 ) {
+    paint_small_button_in(canvas, font, theme, rect, label, hovered, px, radius, theme.text);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_small_button_in(
+    canvas: &mut Canvas,
+    font: &Font,
+    theme: &Theme,
+    rect: Rect,
+    label: &str,
+    hovered: bool,
+    px: f32,
+    radius: f32,
+    ink: Color,
+) {
     canvas.rounded_rect(
         rect,
         radius,
@@ -2380,7 +2440,7 @@ fn paint_small_button(
         rect.center().x - tw * 0.5,
         rect.center().y,
         px,
-        theme.text,
+        ink,
     );
 }
 
@@ -2488,6 +2548,19 @@ fn paint_changes_tree(
                 caption_px,
                 ink,
             );
+            continue;
+        }
+
+        if row.kind == RowKind::Paragraph {
+            let high = Paper::line_height(font, body_px);
+            let top = y - item.part as f32 * row_h + PARAGRAPH_PAD;
+            let x = row_rect.x + ROW_PAD_X + item.depth as f32 * INDENT_STEP;
+            for (at, line) in item.lines.iter().enumerate() {
+                let line_y = top + at as f32 * high;
+                if (y..y + row_h).contains(&(line_y + high * 0.5)) {
+                    canvas.text(font, line, Vec2::new(x, line_y.round()), body_px, resolve_tone(theme, row.tone));
+                }
+            }
             continue;
         }
 
@@ -3057,13 +3130,23 @@ fn stash_action_rects(row_rect: Rect) -> [Rect; 4] {
 }
 
 /// Lists `rows` and the children of the open ones. The rows in `out` have no children of their own.
-fn flatten_rows(rows: Vec<SourceControlRow>, depth: usize, out: &mut Vec<FlatRow>) {
+fn flatten_rows(rows: Vec<SourceControlRow>, depth: usize, paper: Option<&Paper>, out: &mut Vec<FlatRow>) {
     for mut row in rows {
         let children = std::mem::take(&mut row.children);
         let open = row.expandable && row.expanded;
-        out.push(FlatRow { row, depth });
+        let (lines, parts) = match paper {
+            Some(paper) if row.kind == RowKind::Paragraph => paper.lines_of(&row.text, depth),
+            _ => (Vec::new(), 1),
+        };
+        let lines = Rc::new(lines);
+        for part in 1..parts {
+            // The arrow keys find a row by its name, so each has one of its own.
+            let row = SourceControlRow { id: format!("{}:{part}", row.id), ..row.clone() };
+            out.push(FlatRow { row, depth, lines: Rc::clone(&lines), part });
+        }
+        out.insert(out.len() + 1 - parts, FlatRow { row, depth, lines, part: 0 });
         if open {
-            flatten_rows(children, depth + 1, out);
+            flatten_rows(children, depth + 1, paper, out);
         }
     }
 }
@@ -3186,6 +3269,40 @@ fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
         }
     }
     format!("{}{ellipsis}", text[..ends[lo]].trim_end())
+}
+
+#[cfg(test)]
+mod paragraph_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn a_paragraph_uses_the_width_of_the_panel() {
+        let text = "This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.";
+        let row = |kind, text: &str| SourceControlRow { kind, ..super::super::view::note_row(text, text) };
+        let flat = |width: f32| {
+            let paper = Paper { font: Font::ui(), width, px: 12.5, row_h: 28.0 };
+            let mut out = Vec::new();
+            flatten_rows(vec![row(RowKind::Paragraph, text), row(RowKind::Note, "after")], 0, Some(&paper), &mut out);
+            (paper, out)
+        };
+        let (paper, rows) = flat(390.0);
+        let lines = &rows[0].lines;
+        assert_eq!(lines.join(" "), text);
+        let room = 390.0 - ROW_PAD_X * 2.0;
+        for pair in lines.windows(2) {
+            let next = pair[1].split(' ').next().unwrap();
+            let with_next = paper.font.measure(&format!("{} {next}", pair[0]), paper.px).x;
+            assert!(paper.font.measure(&pair[0], paper.px).x <= room && with_next > room, "{pair:?}");
+        }
+        assert!(rows.len() - 1 < lines.len(), "the lines stand closer than rows of a list");
+        assert_eq!(rows.last().unwrap().row.text, "after");
+        assert_eq!(rows.iter().map(|row| row.part).collect::<Vec<_>>(), [(0..rows.len() - 1).collect(), vec![0]].concat());
+        let names: HashSet<&str> = rows.iter().map(|row| row.row.id.as_str()).collect();
+        assert_eq!(names.len(), rows.len());
+        assert!(flat(200.0).1.len() > rows.len());
+    }
 }
 
 #[cfg(test)]

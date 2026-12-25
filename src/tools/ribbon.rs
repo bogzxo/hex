@@ -55,12 +55,23 @@ pub struct Mark {
     pub kind: MarkKind,
 }
 
-/// The marks of the run that is being looked at, and the engine tick a drag asked for.
+/// Where a running game is in its own history. Its debugger knows nothing of that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameTime {
+    pub oldest: u64,
+    pub tick: u64,
+    /// It stands still, paused or on an earlier tick.
+    pub is_held: bool,
+}
+
+/// The marks of the run that is being looked at, and what a running game was asked for.
 #[derive(Debug, Default, Clone)]
 pub struct TimeRibbon {
     marks: VecDeque<Mark>,
     revision: u64,
     engine_target: Option<u64>,
+    game: Option<GameTime>,
+    goes_on: bool,
 }
 
 impl TimeRibbon {
@@ -109,6 +120,25 @@ impl TimeRibbon {
     /// Records that the ribbon was dragged to `tick`, for a running game to follow.
     pub fn aim_engine(&mut self, tick: u64) {
         self.engine_target = Some(tick);
+    }
+
+    /// Where the running game is, as its host says every frame.
+    pub fn set_game(&mut self, game: Option<GameTime>) {
+        self.game = game;
+    }
+
+    pub fn game(&self) -> Option<GameTime> {
+        self.game
+    }
+
+    /// Asks the host to let the held game go on.
+    pub fn go_on(&mut self) {
+        self.goes_on = true;
+    }
+
+    /// Whether the held game was asked to go on since the last call.
+    pub fn take_goes_on(&mut self) -> bool {
+        std::mem::take(&mut self.goes_on)
     }
 
     /// The tick a drag of the ribbon asked for since the last call. The host of a running game

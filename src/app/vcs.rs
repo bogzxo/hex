@@ -220,7 +220,7 @@ impl super::HexApp {
     /// user-initiated merge save requests.
     pub(super) fn vcs_poll(&mut self, dt: f32) {
         self.vcs_read_trusted();
-        let (open_requests, merge_sessions, merge_results, previews, notice) = {
+        let (open_requests, merge_sessions, merge_results, previews, news, notice) = {
             let mut vcs = self.vcs.borrow_mut();
             vcs.pump();
             vcs.tick(dt);
@@ -229,12 +229,16 @@ impl super::HexApp {
                 vcs.take_merge_sessions(),
                 vcs.take_merge_results(),
                 vcs.take_detail_previews(),
+                vcs.take_news(),
                 vcs.last_notice()
                     .filter(|notice| self.vcs_state.last_notice_seen.as_ref() != Some(*notice))
                     .cloned(),
             )
         };
 
+        if let Some(news) = news {
+            self.set_status(news, false);
+        }
         if let Some(next_notice) = notice {
             self.vcs_state.last_notice_seen = Some(next_notice.clone());
             self.set_status(next_notice.text, next_notice.is_error);

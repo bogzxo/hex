@@ -17,9 +17,13 @@ pub(super) const PRESETS: &[(&str, &str)] = &[
     ("Unlit", "unlit"),
     ("Direct 2D", "direct"),
     ("2D PBR", "pbr"),
-    ("Path-Traced PBR GI", "pathtraced"),
+    ("2D PBR, Bounced Light", "pathtraced"),
     ("Cinematic", "cinematic"),
 ];
+
+/// The same for what lights the sprites.
+const LIGHTING_MODES: &[(&str, &str)] =
+    &[("Unlit", "unlit"), ("Direct", "direct"), ("PBR", "pbr"), ("PBR, Bounced Light", "pathtraced")];
 
 const TONE_MAPS: &[&str] = &["none", "reinhard", "aces", "agx"];
 
@@ -50,12 +54,10 @@ pub(super) fn choices(key: &str) -> Option<Vec<(String, String)>> {
             .map(|word| ((*word).to_owned(), (*word).to_owned()))
             .collect()
     };
+    let named = |words: &[(&str, &str)]| words.iter().map(|(name, word)| ((*name).to_owned(), (*word).to_owned())).collect();
     Some(match key.rsplit('.').next()? {
-        "preset" => PRESETS
-            .iter()
-            .map(|(name, word)| ((*name).to_owned(), (*word).to_owned()))
-            .collect(),
-        "lighting_mode" => words(LightingMode2D::NAMES),
+        "preset" => named(PRESETS),
+        "lighting_mode" => named(LIGHTING_MODES),
         "tonemap" => words(TONE_MAPS),
         _ => return None,
     })
@@ -583,12 +585,19 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
     }
 
     #[test]
+    fn every_light_of_the_engine_has_a_name_here() {
+        let words = |named: &[(&'static str, &'static str)]| named.iter().map(|(_, word)| *word).collect::<Vec<_>>();
+        assert_eq!(words(LIGHTING_MODES), LightingMode2D::NAMES);
+        assert_eq!(words(PRESETS), PipelinePreset2D::NAMES);
+    }
+
+    #[test]
     fn a_preset_is_one_edit_and_undone_as_one() {
         let mut now = doc(SCENE);
         assert_eq!(label(&now), None);
         let was = now.clone();
         let id = set_preset(&mut now, "pathtraced").unwrap();
-        assert_eq!(label(&now), Some("Path-Traced PBR GI"));
+        assert_eq!(label(&now), Some("2D PBR, Bounced Light"));
         assert!(is_component(&now, id, Some(0)));
         let edits = told(&news(&was, &now));
         assert_eq!(edits.len(), 1);

@@ -2305,6 +2305,10 @@ impl super::HexApp {
         {
             self.engine_rewind(tick);
         }
+        // Continue in the debugger, for a game that no line of a script holds.
+        if self.tools.debug.ribbon_mut().take_goes_on() && self.engine_state.paused {
+            self.engine_pause_resume();
+        }
         self.engine_send_camera();
         for (path, location) in open {
             let action = if let Some((line, column)) = location {

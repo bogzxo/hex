@@ -89,6 +89,8 @@ impl RowTone {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Note,
+    /// Sentences over the whole width, in as many lines as they need.
+    Paragraph,
     Button,
     RepoHeading,
     Section(SectionKind),
@@ -946,11 +948,9 @@ fn build_repo_rows(
 
     let before_push = repo.before_push.as_ref().filter(|_| repo.has_remote);
     for (part, told) in [("push", before_push), ("switch", repo.after_switch.as_ref())] {
-        for (at, line) in told.map(|told| lines_of(told)).unwrap_or_default().into_iter().enumerate() {
-            let mut row = note_row(&format!("git:{}:{part}:{at}", repo.root.display()), &line);
-            row.tone = RowTone::Warning;
-            row.tooltip = told.cloned().unwrap_or_default();
-            items.push(row);
+        if let Some(told) = told {
+            let id = format!("git:{}:{part}", repo.root.display());
+            items.push(SourceControlRow { kind: RowKind::Paragraph, tone: RowTone::Warning, ..note_row(&id, told) });
         }
     }
 
@@ -1362,34 +1362,23 @@ pub fn context_menu_for_row(row: &SourceControlRow) -> Vec<ContextMenuItem> {
                 }
             }
         }
-        RowKind::Note | RowKind::Button => {}
+        RowKind::Note | RowKind::Paragraph | RowKind::Button => {}
     }
     items
 }
 
 /// How many settings the question names. The others are in the file that a button opens.
 const MOST_ASKED: usize = 5;
-/// How many letters of a sentence fit beside each other in the panel as wide as it starts.
-const LINE_OF_QUESTION: usize = 38;
 
 /// The question whether git may run in a repository, in place of its changes.
 fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow> {
     let id = |part: &str| format!("git:{}:trust:{part}", repo.root.display());
-    let mut rows = Vec::new();
-    let mut say = |text: &str, tone: RowTone| {
-        for line in lines_of(text) {
-            let mut row = note_row(&id(&rows.len().to_string()), &line);
-            row.tone = tone;
-            row.tooltip = text.to_owned();
-            rows.push(row);
-        }
-    };
-    say("Hex doesn't run git here yet.", RowTone::Warning);
-    if let Some(why) = &asked.why {
-        say(why, RowTone::Normal);
-    } else {
-        say("This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.", RowTone::Normal);
-    }
+    let say = |part: &str, text: &str, tone| SourceControlRow { kind: RowKind::Paragraph, tone, ..note_row(&id(part), text) };
+    let usual = "This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.";
+    let mut rows = vec![
+        say("what", "Hex doesn't run git here yet.", RowTone::Warning),
+        say("why", asked.why.as_deref().unwrap_or(usual), RowTone::Normal),
+    ];
     for (at, setting) in asked.shown.iter().take(MOST_ASKED).enumerate() {
         let mut row = note_row(&id(&format!("setting:{at}")), setting);
         row.tone = RowTone::Accent;
@@ -1407,9 +1396,7 @@ fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow>
         ..note_row(&id(part), text)
     };
     if asked.can_be_trusted() {
-        for line in lines_of("If you trust it, programs of this project may run.") {
-            rows.push(note_row(&id(&format!("then:{line}")), &line));
-        }
+        rows.push(say("then", "If you trust it, programs of this project may run.", RowTone::Muted));
         let holds = "It holds until one of these changes.";
         let action = SourceControlAction::TrustRepository { repo: repo.root.clone() };
         rows.push(button("yes", "Trust This Repository", holds, RowTone::Normal, action));
@@ -1424,22 +1411,7 @@ fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow>
     rows
 }
 
-/// A sentence in lines that fit into the panel.
-fn lines_of(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line) if line.chars().count() + 1 + word.chars().count() <= LINE_OF_QUESTION => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    lines
-}
-
-fn note_row(id: &str, text: &str) -> SourceControlRow {
+pub(super) fn note_row(id: &str, text: &str) -> SourceControlRow {
     SourceControlRow {
         id: id.to_owned(),
         kind: RowKind::Note,

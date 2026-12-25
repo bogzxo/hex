@@ -747,16 +747,24 @@ fn the_panel_asks_in_place_of_the_changes() {
     let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
     assert_eq!(texts.iter().filter(|text| text.starts_with("filter.x")).count(), 5, "{texts:?}");
     assert!(texts.contains(&"and 2 more"));
+    // It is said once in the panel, and beside it only in the status bar.
+    assert!(vcs.last_notice().is_none());
+    assert!(vcs.take_news().is_some_and(|news| news.contains("doesn't run git")) && vcs.take_news().is_none());
+    vcs.set_amend(true);
+    assert!(!vcs.is_amending() && !vcs.can_amend(), "there is no git that could");
     let yes = rows.iter().find(|row| row.kind == RowKind::Button && row.text == "Trust This Repository").unwrap();
     assert!(matches!(yes.primary_action, Some(SourceControlAction::TrustRepository { .. })));
     vcs.dispatch(yes.primary_action.clone().unwrap());
     wait(&mut vcs, "status", |vcs| vcs.repositories()[0].status.is_some());
     assert!(vcs.repositories()[0].asks.is_none());
+    vcs.set_amend(true);
+    assert!(vcs.is_amending());
 
     // A program or a hand changes them while Hex is open.
     git(&root, &["config", "filter.y.clean", "x"]);
     vcs.request_refresh(root);
     wait(&mut vcs, "second question", |vcs| vcs.repositories()[0].asks.is_some());
+    assert!(!vcs.is_amending());
     assert!(vcs.repositories()[0].status.is_none());
 }
 

@@ -653,8 +653,8 @@ pub struct DebugManager {
 }
 
 /// What to do instead of going back by a line where it isn't possible.
-const NOT_IN_A_GAME: &str = "A running game doesn't go back by lines. Go on with F5, pause it in Engine and press the comma key there: \
-                             that takes the whole game back by one tick.";
+const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the time ribbon, while it is held. \
+                             How far back it can go is set in How Scripts Run.";
 
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
@@ -1481,8 +1481,15 @@ impl DebugManager {
         self.launch(cfg)
     }
 
-    pub fn continue_or_pause(&self) {
-        if let Some(ref s) = self.session {
+    /// Whether the session is with a game that stands still, but at no line of a script.
+    pub fn is_held_game(&self) -> bool {
+        self.is_game() && !self.is_stopped() && self.ribbon.game().is_some_and(|game| game.is_held)
+    }
+
+    pub fn continue_or_pause(&mut self) {
+        if self.is_held_game() {
+            self.ribbon.go_on();
+        } else if let Some(ref s) = self.session {
             match s.state() {
                 DebugState::Stopped => s.continue_execution(),
                 DebugState::Running => s.pause(),
@@ -1771,10 +1778,22 @@ impl DebugManager {
         self.session.as_ref().is_some_and(|s| s.is_hidl())
     }
 
+    /// Whether [`step_back`](Self::step_back) does something now: the line before in a session that can go back, or the
+    /// tick before in a game that is held.
+    pub fn can_step_back(&self) -> bool {
+        self.game_tick_before().is_some() || self.can_reverse_continue()
+    }
+
+    /// The tick before the one a held game is at, if its history has it.
+    fn game_tick_before(&self) -> Option<u64> {
+        let game = self.ribbon.game().filter(|game| self.is_game() && (game.is_held || self.is_stopped()))?;
+        game.tick.checked_sub(1).filter(|&tick| tick >= game.oldest)
+    }
+
     /// Whether the session is stopped and the adapter offers `stepBack`/`reverseContinue`
     /// (`supportsStepBack`). Where the adapter says it cannot go back right now (a patched entry),
     /// [`DebugManager::reverse_unavailable_reason`] says why.
-    pub fn can_step_back(&self) -> bool {
+    pub fn can_reverse_continue(&self) -> bool {
         self.session
             .as_ref()
             .is_some_and(|s| s.state() == DebugState::Stopped && s.can_step_back())
@@ -1791,10 +1810,14 @@ impl DebugManager {
         }
     }
 
-    /// Back to the previous line. Sent only to an adapter that can; true when it was sent.
-    pub fn step_back(&self) -> bool {
+    /// Back to the previous line, or a held game to the previous tick. Asked only of who can; true when it was.
+    pub fn step_back(&mut self) -> bool {
+        if let Some(tick) = self.game_tick_before() {
+            self.ribbon.aim_engine(tick);
+            return true;
+        }
         match self.session.as_ref() {
-            Some(s) if self.can_step_back() => {
+            Some(s) if self.can_reverse_continue() => {
                 s.step_back();
                 true
             }
@@ -1805,7 +1828,7 @@ impl DebugManager {
     /// Back to the previous breakpoint, or the start of the entry. True when it was sent.
     pub fn reverse_continue(&self) -> bool {
         match self.session.as_ref() {
-            Some(s) if self.can_step_back() => {
+            Some(s) if self.can_reverse_continue() => {
                 s.reverse_continue();
                 true
             }
@@ -3045,13 +3068,28 @@ pub use horizon_tooling::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::ribbon::GameTime;
 
     #[test]
-    fn a_game_says_how_it_goes_back_instead() {
+    fn a_game_goes_back_by_ticks_while_it_is_held() {
         let mut debug = DebugManager::new();
         debug.attach_game(std::io::empty(), std::io::sink());
-        assert!(!debug.step_back());
-        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("comma key")));
+        assert!(!debug.step_back(), "it says nothing of a history");
+        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("How Scripts Run")));
+
+        let mut game = GameTime { oldest: 40, tick: 41, is_held: false };
+        debug.ribbon_mut().set_game(Some(game));
+        assert!(!debug.step_back() && !debug.is_held_game(), "it runs");
+        game.is_held = true;
+        debug.ribbon_mut().set_game(Some(game));
+        assert!(debug.can_step_back() && !debug.can_reverse_continue() && debug.step_back());
+        assert_eq!(debug.ribbon_mut().take_engine_target(), Some(40));
+        // Continue is for the host of the game then, the debugger holds nothing.
+        debug.continue_or_pause();
+        assert!(debug.ribbon_mut().take_goes_on() && !debug.ribbon_mut().take_goes_on());
+
+        debug.ribbon_mut().set_game(Some(GameTime { tick: 40, ..game }));
+        assert!(!debug.step_back(), "there is no tick before the oldest one");
     }
 
     #[cfg(unix)]
