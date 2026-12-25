@@ -1,6 +1,6 @@
 //! Extension manifest discovery and metadata/settings schema parsing.
 //!
-//! Supports both real Hex manifest formats:
+//! What an extension of today says is in `project.rs`, this is for the older ones:
 //! * `extension.hor` (HIDL extensions — `HexExtension.cs` / `HexExtensionCatalog.cs`)
 //! * `module.json` (packaged module manifest — `HexModuleManifest.cs`)
 
@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 use horizon_hidl::{Runtime, Value};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use super::project::{PROJECT_FILE, read_manifest};
 
 pub const HIDL_MANIFEST_FILE: &str = "extension.hor";
 pub const MODULE_MANIFEST_FILE: &str = "module.json";
@@ -27,6 +29,9 @@ pub enum ExtensionSource {
 /// Which manifest format described an extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExtensionManifestFormat {
+    /// `project.hor`, with an `extension` in it.
+    Project,
+    /// `extension.hor`, of the Move editor and the agents.
     Hidl,
     ModuleJson,
 }
@@ -107,6 +112,8 @@ pub struct ExtensionSetting {
     pub most: f64,
     pub step: f64,
     pub slider: bool,
+    /// A number without a part behind the dot, an `int` in the script.
+    pub is_whole: bool,
 }
 
 impl ExtensionSetting {
@@ -226,6 +233,32 @@ pub struct ExtensionManifest {
     pub is_agent_system: bool,
     pub settings: Vec<ExtensionSetting>,
     pub module: Option<ModuleManifestData>,
+    /// What is wrong with the manifest itself, so that it can't start.
+    pub wrong: Option<String>,
+}
+
+impl ExtensionManifest {
+    /// One whose `project.hor` can't be read. Its folder has to say what it is called.
+    fn broken(folder: &Path, source: ExtensionSource, wrong: String) -> Self {
+        let id = folder.file_name().and_then(|name| name.to_str()).unwrap_or("extension").to_owned();
+        Self {
+            name: id.clone(),
+            id,
+            folder: folder.to_path_buf(),
+            manifest_path: folder.join(PROJECT_FILE),
+            format: ExtensionManifestFormat::Project,
+            source,
+            description: String::new(),
+            version: String::new(),
+            author: String::new(),
+            settings_layout: None,
+            native: None,
+            is_agent_system: false,
+            settings: Vec::new(),
+            module: None,
+            wrong: Some(wrong),
+        }
+    }
 }
 
 /// Matches `HexExtensionCatalog.IsLegacyMarkdownPreview`.
@@ -301,6 +334,18 @@ pub fn discover_in_root(
         if is_legacy_markdown_preview(&folder) {
             continue;
         }
+        let project_path = folder.join(PROJECT_FILE);
+        if project_path.is_file() {
+            let text = fs::read_to_string(&project_path);
+            let read = text.map_err(|error| ExtensionError::Io { path: project_path.clone(), source: error });
+            match read.and_then(|text| read_manifest(&folder, source, &text)) {
+                Ok(Some(manifest)) => found.push(manifest),
+                Ok(None) => {}
+                // It is listed all the same, with what is wrong. Otherwise it would just not be there.
+                Err(error) => found.push(ExtensionManifest::broken(&folder, source, error.to_string())),
+            }
+            continue;
+        }
         let hidl_path = folder.join(HIDL_MANIFEST_FILE);
         let module_path = folder.join(MODULE_MANIFEST_FILE);
         if hidl_path.is_file() {
@@ -353,6 +398,7 @@ pub fn parse_hidl_manifest(
         is_agent_system: is_agent_system_text(source_text),
         settings: Vec::new(),
         module: None,
+        wrong: None,
     };
 
     // Safely evaluate only the `let extension = { ... };` object literal when present.
@@ -407,6 +453,7 @@ pub fn parse_module_manifest(
         is_agent_system: false,
         settings: Vec::new(),
         module: Some(data),
+        wrong: None,
     })
 }
 
@@ -500,6 +547,7 @@ fn setting_from_value(key: &str, value: &Value) -> ExtensionSetting {
         most,
         step,
         slider,
+        is_whole: false,
     };
 
     if let Some(fitted) = setting.fitted(&fallback) {

@@ -1,0 +1,19 @@
+project {
+    name: "Snippets",
+    namespace: Snippets,
+    version: 2.0.0,
+    entry: Snippets.main,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "A word and Tab written out as the code it stands for, then Tab from one place in it to the next.",
+        settings: {
+            file: {
+                title: "Your snippets",
+                about: "A file with your own snippets, in the same form as snippets.hor of this extension. Empty for the one that Edit my snippets makes.",
+                kind: path,
+                default: "",
+            },
+        },
+    },
+}

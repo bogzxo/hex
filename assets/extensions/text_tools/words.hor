@@ -1,0 +1,101 @@
+// The commands for the case of letters and for wrapping work on what is selected. Those for the case take the word at the caret if
+// nothing is.
+namespace TextTools;
+
+@command("UPPER CASE")
+func upper_case() { change_words(words => core.text.upper(words)); }
+
+@command("lower case")
+func lower_case() { change_words(words => core.text.lower(words)); }
+
+@command("Title Case")
+func title_case() { change_words(titled); }
+
+@command("snake_case")
+func snake_case() { change_words(words => core.text.lower(core.text.join(words_of(words), "_"))); }
+
+@command("kebab-case")
+func kebab_case() { change_words(words => core.text.lower(core.text.join(words_of(words), "-"))); }
+
+@command("camelCase")
+func camel_case() { change_words(camel); }
+
+@command("PascalCase")
+func pascal_case() { change_words(pascal); }
+
+@command("Wrap selection with...")
+func wrap_selection() {
+    let open = await hex.prompt(
+        "Wrap with",
+        message: "A bracket, a quote, or a tag like <div class=\"x\">.",
+        value: "(",
+        button: "Wrap",
+    );
+    let selected = hex.selection();
+    if open == null || open == "" || selected == null { return; }
+    let before = open + selected.text;
+    hex.replace(selected.from, selected.to, before + closing_of(open), caret: before.length);
+    if selected.text == "" { hex.say("wrapped nothing, the caret is between them"); }
+}
+
+func change_words(change: func(text): text) {
+    let selected = hex.selection();
+    if selected == null { return; }
+    var (from, to, words) = (selected.from, selected.to, selected.text);
+    if words == "" {
+        let line = (hex.lines(from.line, from.line) ?? [""])[0];
+        let start = regex.replace("\\w+$", line[..from.column - 1], "").length;
+        words = regex.find("^\\w*", line[start..]).text;
+        if words == "" {
+            hex.say("no word at the caret");
+            return;
+        }
+        from = { line: from.line, column: start + 1 };
+        to = { line: from.line, column: start + 1 + words.length };
+    }
+    let changed = change(words);
+    // Signs without a letter have no case, and nobody wants them gone.
+    if changed == words || changed == "" { return; }
+    hex.replace(from, to, changed);
+    if !("\n" in changed) { hex.select(from, to: { line: from.line, column: from.column + changed.length }); }
+}
+
+/// The words of a name or a sentence. `fooBar` has two, and so has `HTTPServer`.
+func words_of(name: text): list<text> {
+    let parted = regex.replace_all("(\\p{Lu})(\\p{Lu}\\p{Ll})", name, "$1 $2");
+    let words = regex.find_all("[\\p{L}\\p{Nd}]+", regex.replace_all("([\\p{Ll}\\p{Nd}])(\\p{Lu})", parted, "$1 $2"));
+    words.map(word => word.text)
+}
+
+func capital(word: text): text => core.text.upper(word[..1]) + core.text.lower(word[1..]);
+
+func camel(words: text): text {
+    let all = words_of(words);
+    all.length == 0 ? "" : core.text.lower(all[0]) + core.text.join(all[1..].map(capital), "")
+}
+
+func pascal(words: text): text => core.text.join(words_of(words).map(capital), "");
+
+/// The first letter of every word as a capital and the others small. What stands between the words stays as it is.
+func titled(words: text): text {
+    var (all, at) = ("", 0);
+    for word in regex.find_all("[\\p{L}\\p{Nd}']+", words) {
+        all += words[at..word.start] + capital(word.text);
+        at = word.end;
+    }
+    all + words[at..]
+}
+
+const PAIRS: map<text, text> = { "(": ")", "[": "]", "{": "}", "<": ">", "/*": "*/", "<!--": "-->" };
+
+/// What closes something that was typed to wrap with. A tag is closed by its name, and what has no other side by itself.
+func closing_of(open: text): text {
+    let pair = PAIRS[open];
+    if pair != null { return pair; }
+    let tag = regex.find("^<[^ />]+", open);
+    if tag != null && core.text.ends_with(open, ">") {
+        let name: text = tag.text;
+        return $"</{name[1..]}>";
+    }
+    open
+}

@@ -1,59 +1,68 @@
-// The snippets Snippets comes with, by the endings of the files they're for (several in one key, a space between them,
-// * for every file). A snippet is its trigger, the word typed before Tab, and what it's written out as, a text or
-// { body, about }. In a body ${1:name} is the first place Tab goes with name selected in it, $2 the second with nothing,
-// $0 where it ends, and a tab is a level of indentation (as many spaces as the setting says). Your own go in a file of
-// the same shape, see the extension's settings, and win over these.
-let builtin_snippets = {
+// The snippets by the endings of the files they are for, with a blank between several endings and `*` for every file. The word stands
+// in front, then what it is written out as, a text or `{ body: …, about: … }`. In a body `${1:name}` is the first place where Tab goes,
+// with `name` selected in it, `$2` the second with nothing and `$0` where it ends. A tab is one step of indentation. Your own go into a
+// file of the same form, which the command Edit my snippets opens.
+snippets {
     ".js .mjs .cjs .ts .jsx .tsx": {
         fn: { body: "function ${1:name}(${2}) {\n\t${0}\n}", about: "a function" },
         afn: { body: "async function ${1:name}(${2}) {\n\t${0}\n}", about: "an async function" },
         arrow: { body: "const ${1:name} = (${2}) => {\n\t${0}\n};", about: "an arrow function" },
         cl: { body: "console.log(${1});", about: "console.log" },
-        if: { body: "if (${1:condition}) {\n\t${0}\n}", about: "if" },
+        "if": { body: "if (${1:condition}) {\n\t${0}\n}", about: "if" },
         ife: { body: "if (${1:condition}) {\n\t${2}\n} else {\n\t${0}\n}", about: "if and else" },
-        for: { body: "for (let ${1:i} = 0; ${1:i} < ${2:items}.length; ${1:i}++) {\n\t${0}\n}", about: "a counted for" },
+        "for": { body: "for (let ${1:i} = 0; ${1:i} < ${2:items}.length; ${1:i}++) {\n\t${0}\n}", about: "a counted for" },
         forof: { body: "for (const ${1:item} of ${2:items}) {\n\t${0}\n}", about: "for of" },
-        try: { body: "try {\n\t${1}\n} catch (${2:error}) {\n\t${0}\n}", about: "try and catch" },
-        class: { body: "class ${1:Name} {\n\tconstructor(${2}) {\n\t\t${0}\n\t}\n}", about: "a class" },
+        "try": { body: "try {\n\t${1}\n} catch (${2:error}) {\n\t${0}\n}", about: "try and catch" },
+        "class": { body: "class ${1:Name} {\n\tconstructor(${2}) {\n\t\t${0}\n\t}\n}", about: "a class" },
         imp: { body: "import ${2:thing} from \"${1:module}\";", about: "an import" },
-        exp: { body: "export default ${0};", about: "export default" }
+        exp: { body: "export default ${0};", about: "export default" },
     },
     ".cs": {
         prop: { body: "public ${1:int} ${2:Name} { get; set; }", about: "a property" },
         cw: { body: "Console.WriteLine(${1});", about: "Console.WriteLine" },
-        if: { body: "if (${1:condition})\n{\n\t${0}\n}", about: "if" },
-        for: { body: "for (int ${1:i} = 0; ${1:i} < ${2:length}; ${1:i}++)\n{\n\t${0}\n}", about: "a counted for" },
+        "if": { body: "if (${1:condition})\n{\n\t${0}\n}", about: "if" },
+        "for": { body: "for (int ${1:i} = 0; ${1:i} < ${2:length}; ${1:i}++)\n{\n\t${0}\n}", about: "a counted for" },
         foreach: { body: "foreach (var ${1:item} in ${2:items})\n{\n\t${0}\n}", about: "foreach" },
-        try: { body: "try\n{\n\t${1}\n}\ncatch (${2:Exception} e)\n{\n\t${0}\n}", about: "try and catch" },
-        class: { body: "internal sealed class ${1:Name}\n{\n\t${0}\n}", about: "a class" },
+        "try": { body: "try\n{\n\t${1}\n}\ncatch (${2:Exception} e)\n{\n\t${0}\n}", about: "try and catch" },
+        "class": { body: "internal sealed class ${1:Name}\n{\n\t${0}\n}", about: "a class" },
         record: { body: "internal sealed record ${1:Name}(${2});", about: "a record" },
         summary: { body: "/// <summary>${1}</summary>", about: "a doc comment" },
-        fact: { body: "[Fact]\npublic void ${1:It_does_what_it_says}()\n{\n\t${0}\n}", about: "an xunit test" }
+        fact: { body: "[Fact]\npublic void ${1:It_does_what_it_says}()\n{\n\t${0}\n}", about: "an xunit test" },
     },
     ".py": {
-        def: { body: "def ${1:name}(${2}):\n\t${0:pass}", about: "a function" },
-        class: { body: "class ${1:Name}:\n\tdef __init__(self${2}):\n\t\t${0:pass}", about: "a class" },
+        "def": { body: "def ${1:name}(${2}):\n\t${0:pass}", about: "a function" },
+        "class": { body: "class ${1:Name}:\n\tdef __init__(self${2}):\n\t\t${0:pass}", about: "a class" },
         main: { body: "if __name__ == \"__main__\":\n\t${0:main()}", about: "if __name__ is __main__" },
-        for: { body: "for ${1:item} in ${2:items}:\n\t${0:pass}", about: "for in" },
-        with: { body: "with ${1:open(path)} as ${2:f}:\n\t${0:pass}", about: "with" },
-        try: { body: "try:\n\t${1:pass}\nexcept ${2:Exception} as e:\n\t${0:raise}", about: "try and except" },
-        pr: { body: "print(${1})", about: "print" }
+        "for": { body: "for ${1:item} in ${2:items}:\n\t${0:pass}", about: "for in" },
+        "with": { body: "with ${1:open(path)} as ${2:f}:\n\t${0:pass}", about: "with" },
+        "try": { body: "try:\n\t${1:pass}\nexcept ${2:Exception} as e:\n\t${0:raise}", about: "try and except" },
+        pr: { body: "print(${1})", about: "print" },
     },
     ".hor": {
-        func: { body: "func ${1:name}(${2}) {\n\t${0}\n}", about: "a function" },
-        arrow: { body: "(${1:x}) => ${0}", about: "an arrow function" },
-        if: { body: "if (${1:condition}) {\n\t${0}\n}", about: "if" },
-        for: { body: "for (${1:item} in ${2:items}) {\n\t${0}\n}", about: "for in" },
-        forkv: { body: "for (${1:key}, ${2:value} in ${3:object}) {\n\t${0}\n}", about: "for over the keys and what they hold" },
-        fori: { body: "for (${1:index}, ${2:item} in ${3:items}) {\n\t${0}\n}", about: "for with the place of each item" },
-        while: { body: "while (${1:condition}) {\n\t${0}\n}", about: "while" },
-        cmd: { body: "hex.command(\"${1:Name}\", hex => {\n\t${0}\n});", about: "a command of an extension" },
-        ext: { body: "let extension = {\n\tname: \"${1:Name}\",\n\tdescription: \"${2:What it does.}\",\n\tversion: \"1.0.0\",\n\tauthor: \"${3:you}\"\n};\n\nfunc on_start(hex) {\n\t${0}\n}", about: "an extension, its extension object and on_start" }
+        "func": { body: "func ${1:name}(${2}): ${3:int} {\n\t${0}\n}", about: "a function" },
+        fun: { body: "func ${1:name}(${2}): ${3:int} => ${0};", about: "a function of one line" },
+        "test": { body: "func test_${1:it_works}(): bool => ${0};", about: "a test" },
+        arrow: { body: "(${1:x}) => ${0}", about: "a function without a name" },
+        "if": { body: "if ${1:condition} {\n\t${0}\n}", about: "if" },
+        ife: { body: "if ${1:condition} {\n\t${2}\n} else {\n\t${0}\n}", about: "if and else" },
+        "match": { body: "match ${1:value} {\n\t${2:one} => ${3},\n\t_ => ${0},\n}", about: "match" },
+        "for": { body: "for ${1:item} in ${2:items} {\n\t${0}\n}", about: "a loop over a list" },
+        fori: { body: "for ${1:i}, ${2:item} in ${3:items} {\n\t${0}\n}", about: "a loop with the place of each item" },
+        forn: { body: "for ${1:i} in 0..${2:count} {\n\t${0}\n}", about: "a loop that counts" },
+        "while": { body: "while ${1:condition} {\n\t${0}\n}", about: "while" },
+        "struct": { body: "struct ${1:Name} {\n\t${2:name}: ${3:text},\n}", about: "data that doesn't change" },
+        "class": { body: "class ${1:Name}(${2}) {\npublic:\n\t${0}\n}", about: "a class" },
+        "enum": { body: "enum ${1:Name} { ${2:first}, ${3:second} }", about: "an enum" },
+        "behaviour": { body: "behaviour ${1:Name}(\n\tspeed: f32 = 100,\n) {\n\ton fixed_tick(dt) {\n\t\t${0}\n\t}\n}", about: "what an entity of a game does" },
+        ready: { body: "on ready {\n\t${0}\n}", about: "when an entity is there" },
+        tick: { body: "on fixed_tick(dt) {\n\t${0}\n}", about: "sixty times a second" },
+        cmd: { body: "@command(\"${1:Name}\")\nfunc ${2:run}() {\n\t${0}\n}", about: "a command of an extension of Hex" },
+        ext: { body: "project {\n\tname: \"${1:Name}\",\n\tnamespace: ${2:Name},\n\tversion: 1.0.0,\n\ttyping: strict,\n\textension: {\n\t\tabout: \"${0:What it does.}\",\n\t},\n}", about: "the project.hor of an extension of Hex" },
     },
     ".md .markdown": {
         link: { body: "[${1:text}](${2:url})", about: "a link" },
         img: { body: "![${1:what it is}](${2:path})", about: "a picture" },
         code: { body: "```${1:language}\n${0}\n```", about: "a fenced block of code" },
-        table: { body: "| ${1:Column} | ${2:Column} |\n| --- | --- |\n| ${0} |  |", about: "a table" }
-    }
-};
+        table: { body: "| ${1:Column} | ${2:Column} |\n| --- | --- |\n| ${0} |  |", about: "a table" },
+    },
+}

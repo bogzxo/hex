@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use horizon_hidl::Parsed;
 
 use super::manifest::resolve_confined_path;
+use super::project::{Built, PROJECT_FILE, Refused, build};
 
 /// How many folders deep an extension's files may lie to be read ahead. Others are read when they are included.
 const DEPTH: usize = 4;
@@ -16,6 +17,8 @@ pub struct Prepared {
     /// The texts by their path in the extension's folder, with `/` in it.
     files: HashMap<String, String>,
     parsed: Parsed,
+    /// The program of an extension that is a project, or why there is none.
+    pub(super) built: Option<Result<Built, Refused>>,
 }
 
 impl Prepared {
@@ -25,7 +28,12 @@ impl Prepared {
             id,
             files: HashMap::new(),
             parsed: Parsed::default(),
+            built: None,
         };
+        if folder.join(PROJECT_FILE).is_file() {
+            it.built = Some(build(folder));
+            return it;
+        }
         let mut waiting = vec![(PathBuf::new(), 0)];
         while let Some((within, depth)) = waiting.pop() {
             let Ok(entries) = std::fs::read_dir(folder.join(&within)) else {

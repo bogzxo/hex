@@ -1,0 +1,23 @@
+project {
+    name: "Emmet",
+    namespace: Emmet,
+    version: 2.0.0,
+    entry: Emmet.main,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "HTML abbreviations written out on Tab or Ctrl+Alt+E, ul>li.item$*3 and the rest of Emmet's shorthand.",
+        settings: {
+            files: {
+                title: "Files",
+                about: "The kinds of file Tab writes abbreviations out in, by their endings. Ctrl+Alt+E works in any file.",
+                default: ".html, .htm, .xhtml, .php, .vue, .svelte, .jsx, .tsx, .cshtml, .razor, .xml",
+            },
+            tab: {
+                title: "Expand on Tab",
+                about: "Tab writes out the abbreviation before the caret if there is one, and indents if there isn't.",
+                default: true,
+            },
+        },
+    },
+}

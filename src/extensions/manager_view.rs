@@ -426,7 +426,7 @@ impl ExtensionsManagerView {
                 self.actions.push(ManagerAction::Deactivate {
                     extension_id: card.id,
                 });
-            } else if card.enabled && card.format == ExtensionManifestFormat::Hidl {
+            } else if card.enabled && card.format != ExtensionManifestFormat::ModuleJson {
                 self.actions.push(ManagerAction::Activate {
                     extension_id: card.id,
                 });
@@ -931,6 +931,7 @@ impl Widget for ExtensionsManagerView {
             y += 22.0;
 
             let format_label = match card.format {
+                ExtensionManifestFormat::Project => "project.hor",
                 ExtensionManifestFormat::Hidl => "extension.hor",
                 ExtensionManifestFormat::ModuleJson => "module.json (no native load)",
             };
@@ -1045,7 +1046,7 @@ impl Widget for ExtensionsManagerView {
             canvas.rounded_rect(
                 act_rect,
                 6.0,
-                if card.enabled && !card.active && card.format == ExtensionManifestFormat::Hidl {
+                if card.enabled && !card.active && card.format != ExtensionManifestFormat::ModuleJson {
                     ctx.theme.accent
                 } else {
                     ctx.theme.surface
@@ -1060,7 +1061,7 @@ impl Widget for ExtensionsManagerView {
                     (act_rect.y + (act_rect.height - ctx.font.line_height(SMALL_PX)) * 0.5).round(),
                 ),
                 SMALL_PX,
-                if card.enabled && !card.active && card.format == ExtensionManifestFormat::Hidl {
+                if card.enabled && !card.active && card.format != ExtensionManifestFormat::ModuleJson {
                     ctx.theme.on_accent
                 } else {
                     ctx.theme.text

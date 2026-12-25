@@ -30,6 +30,8 @@ pub(in crate::app) enum DawnPick {
     Language(Option<String>),
     /// A saved macro, by index: replay it.
     Macro(usize),
+    /// A row of the menu an extension asked for.
+    Extension(usize),
 }
 
 /// The open overlay: its widget, what had the keyboard before, and what each row does.
@@ -47,6 +49,10 @@ struct Open {
 impl PickerState {
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    pub(super) fn widget(&self) -> Option<WidgetId> {
+        self.open.as_ref().map(|open| open.widget)
     }
 }
 
@@ -157,6 +163,7 @@ impl HexApp {
                 }
             }
             DawnPick::Macro(i) => self.dawn_macro_replay_saved(i),
+            DawnPick::Extension(at) => self.extension_picked(at),
         }
     }
 }

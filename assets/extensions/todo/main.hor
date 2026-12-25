@@ -1,0 +1,50 @@
+// Every TODO, FIXME, HACK, XXX and BUG of the file on screen in a menu, the one that is picked is gone to. They can stand in
+// Problems as well, as warnings, kept up while the file is typed into and saved.
+namespace TodoList;
+
+@command("Go to TODO...")
+func go_to_one() {
+    let all = found(hex.lines() ?? [], settings.tags);
+    if all.length == 0 {
+        hex.say("nothing to do in this file");
+        return;
+    }
+    let picked = await hex.menu(all.map(one => one.message), about: all.map(one => $"line {one.line}"));
+    if picked != null {
+        hex.select({ line: all[picked].line, column: all[picked].column });
+    }
+}
+
+func main() {
+    hex.on_open(keep_up);
+    hex.on_change(keep_up);
+    hex.on_save(keep_up);
+    hex.on_setting((name) => {
+        let file = hex.file();
+        if file != null { hex.problems(file, settings.in_problems ? found(hex.lines() ?? [], settings.tags) : []); }
+    });
+}
+
+func keep_up(file: text) {
+    if settings.in_problems && file == hex.file() {
+        hex.problems(file, found(hex.lines() ?? [], settings.tags));
+    }
+}
+
+/// The first of the tags in each line that has one, with the text from the tag to the end of its line.
+func found(lines: list<text>, tags: text): list<hex.Problem> {
+    let words = core.text.split(tags, ",").map(tag => regex.escape(core.text.trim(tag))).filter(tag => tag != "");
+    let found: list<hex.Problem> = [];
+    if words.length == 0 { return found; }
+    let pattern = $"\\b(?:{core.text.join(words, "|")})(?:$|[: (])";
+    for i, line in lines {
+        let tag = regex.find(pattern, line);
+        if tag != null {
+            let at: int = tag.start;
+            // The end of a block comment isn't a part of what is to be done.
+            let message = core.text.trim(regex.replace("\\*/\\s*$", line[at..], ""));
+            found.push({ message: message, line: i + 1, column: at + 1, severity: hex.Severity.warning });
+        }
+    }
+    found
+}

@@ -6,20 +6,26 @@
 //! Never reads default user extension directories, never launches processes, and
 //! keeps [`Extensions::default`] cheap and side-effect-free.
 
+mod machine;
 mod manager_view;
 mod manifest;
 mod prepared;
+mod project;
+mod running;
 mod runtime;
+mod time_limit;
 mod view_host;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use horizon_hidl::Value;
 
-use crate::bridge::{AppAction, DiagnosticItem};
+use crate::bridge::AppAction;
 
+pub use self::machine::{Answer, Ask, Waits};
 pub use self::manager_view::{
     ExtensionCardSnapshot, ExtensionFilter, ExtensionsManagerView, ManagerAction,
 };
@@ -31,6 +37,8 @@ pub use self::manifest::{
     is_newer_version, parse_hidl_manifest, parse_module_manifest, resolve_confined_path,
 };
 pub use self::prepared::Prepared;
+pub use self::project::PROJECT_FILE;
+pub use self::running::Asked;
 pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
     ExtensionTextPos, ExtensionUiRequest, is_missing_capability_note,
@@ -40,6 +48,8 @@ pub use self::view_host::{
     mount_view_layout, view_matches_document,
 };
 
+use self::machine::Event;
+use self::running::{Running, Runs};
 use self::runtime::ActiveExtension;
 
 /// One discovered extension entry plus its enablement, runtime status, and error state.
@@ -47,7 +57,10 @@ pub struct ExtensionRecord {
     pub manifest: ExtensionManifest,
     pub enabled: bool,
     pub failed: Option<String>,
+    /// Of the older form.
     runtime: Option<ActiveExtension>,
+    /// Of one that is a project.
+    runs: Option<Runs>,
 }
 
 impl ExtensionRecord {
@@ -60,12 +73,15 @@ impl ExtensionRecord {
     }
 
     pub fn is_active(&self) -> bool {
-        self.runtime.is_some() && self.failed.is_none()
+        (self.runtime.is_some() || self.runs.is_some()) && self.failed.is_none()
     }
 
     pub fn commands(&self) -> Vec<ExtensionCommandInfo> {
         if !self.enabled || self.failed.is_some() {
             return Vec::new();
+        }
+        if let Some(runs) = &self.runs {
+            return runs.machine().command_infos(&self.manifest.id, &self.manifest.name);
         }
         self.runtime
             .as_ref()
@@ -95,12 +111,11 @@ pub struct Extensions {
     agentic_enabled: bool,
     workspace_trusted: bool,
     require_opt_in: bool,
-    editor_snapshot: EditorContextSnapshot,
+    running: Running,
     left_side_shown: bool,
     right_side_shown: bool,
     actions: Vec<AppAction>,
     notices: Vec<ExtensionNotice>,
-    diagnostics: Vec<(PathBuf, Vec<DiagnosticItem>)>,
     edit_requests: Vec<ExtensionEditRequest>,
     approved_edits: ApprovedEditQueue,
     ui_requests: Vec<ExtensionUiRequest>,
@@ -115,12 +130,11 @@ impl Default for Extensions {
             agentic_enabled: true,
             workspace_trusted: false,
             require_opt_in: true,
-            editor_snapshot: EditorContextSnapshot::default(),
+            running: Running::default(),
             left_side_shown: true,
             right_side_shown: false,
             actions: Vec::new(),
             notices: Vec::new(),
-            diagnostics: Vec::new(),
             edit_requests: Vec::new(),
             approved_edits: ApprovedEditQueue::new(),
             ui_requests: Vec::new(),
@@ -162,10 +176,11 @@ impl Extensions {
             }
             let enabled = !self.is_disabled_key(&manifest.id);
             self.entries.push(ExtensionRecord {
+                failed: manifest.wrong.clone(),
                 manifest,
                 enabled,
-                failed: None,
                 runtime: None,
+                runs: None,
             });
             added += 1;
         }
@@ -190,15 +205,12 @@ impl Extensions {
 
     /// Clears all discovered extensions and shuts down active runtimes.
     pub fn clear(&mut self) {
-        for entry in &mut self.entries {
-            if let Some(rt) = entry.runtime.take() {
-                rt.request_cancel();
-            }
+        for index in 0..self.entries.len() {
+            self.stop(index);
         }
         self.entries.clear();
         self.actions.clear();
         self.notices.clear();
-        self.diagnostics.clear();
         self.edit_requests.clear();
         self.ui_requests.clear();
     }
@@ -235,13 +247,11 @@ impl Extensions {
 
     pub fn set_disabled_ids(&mut self, ids: impl IntoIterator<Item = String>) {
         self.disabled_ids = ids.into_iter().map(|s| s.to_ascii_lowercase()).collect();
-        for entry in &mut self.entries {
-            let disabled = self
-                .disabled_ids
-                .contains(&entry.manifest.id.to_ascii_lowercase());
-            entry.enabled = !disabled;
-            if disabled && let Some(rt) = entry.runtime.take() {
-                rt.request_cancel();
+        for index in 0..self.entries.len() {
+            let disabled = self.is_disabled_key(&self.entries[index].manifest.id);
+            self.entries[index].enabled = !disabled;
+            if disabled {
+                self.stop(index);
             }
         }
     }
@@ -272,19 +282,13 @@ impl Extensions {
         self.entries[index].enabled = enabled;
         if enabled {
             self.entries[index].failed = None;
-            if self.entries[index].manifest.format == ExtensionManifestFormat::Hidl {
+            if self.entries[index].manifest.format != ExtensionManifestFormat::ModuleJson {
                 return self.activate_index(index, None);
             }
             Ok(())
         } else {
-            if let Some(rt) = self.entries[index].runtime.take() {
-                rt.request_cancel();
-            }
+            self.stop(index);
             self.entries[index].failed = None;
-            self.notices.push(ExtensionNotice::TitleNote {
-                extension_id: self.entries[index].manifest.id.clone(),
-                text: String::new(),
-            });
             Ok(())
         }
     }
@@ -338,6 +342,7 @@ impl Extensions {
             .entry(ext_id.to_ascii_lowercase())
             .or_default()
             .insert(key.to_owned(), fitted.clone());
+        self.setting_in_machine(index, key, &fitted);
 
         let should_notify = self.entries[index].enabled && self.entries[index].failed.is_none();
         let mut pending_res = None;
@@ -393,11 +398,11 @@ impl Extensions {
 
     /// Starts a built-in extension from what another thread has read of it. `None` when it isn't to be started any
     /// more, since somebody switched it off meanwhile or it was started some other way.
-    pub fn activate_prepared(&mut self, prepared: &Prepared) -> Option<Result<(), ExtensionError>> {
+    pub fn activate_prepared(&mut self, prepared: Prepared) -> Option<Result<(), ExtensionError>> {
         let index = self.find_index(&prepared.id)?;
         let entry = &self.entries[index];
         if !entry.enabled
-            || entry.runtime.is_some()
+            || entry.is_active()
             || entry.manifest.source != ExtensionSource::BuiltIn
         {
             return None;
@@ -409,7 +414,7 @@ impl Extensions {
         let Some(index) = self.find_index(id) else {
             return false;
         };
-        self.entries[index].runtime.take().is_some()
+        self.stop(index)
     }
 
     /// Activates every enabled HIDL extension in discovery order.
@@ -419,7 +424,7 @@ impl Extensions {
             if !self.entries[index].enabled {
                 continue;
             }
-            if self.entries[index].manifest.format != ExtensionManifestFormat::Hidl {
+            if self.entries[index].manifest.format == ExtensionManifestFormat::ModuleJson {
                 continue;
             }
             let id = self.entries[index].manifest.id.clone();
@@ -430,33 +435,37 @@ impl Extensions {
     }
 
     /// Takes the lines of the last snapshot back from the extensions, so that the next one can
-    /// change them where the text was edited instead of copying all of it.
-    pub fn take_editor_lines(&mut self) -> Arc<Vec<String>> {
+    /// change them where the text was edited instead of copying all of it. `None` if an extension wrote into them.
+    pub fn take_editor_lines(&mut self) -> Option<Arc<Vec<String>>> {
         for entry in &mut self.entries {
             if let Some(rt) = entry.runtime.as_mut() {
                 rt.effects_mut().editor.lines = Arc::default();
             }
         }
-        std::mem::take(&mut self.editor_snapshot.lines)
+        let mut screen = self.running.screen.borrow_mut();
+        let lines = std::mem::take(&mut screen.snapshot.lines);
+        (!std::mem::take(&mut screen.is_written)).then_some(lines)
     }
 
     /// The lines each active extension was given.
     #[cfg(test)]
     pub(crate) fn given_lines(&self) -> Vec<Arc<Vec<String>>> {
         let running = self.entries.iter().filter_map(|e| e.runtime.as_ref());
+        let shared = self.running.screen.borrow().snapshot.lines.clone();
         running
             .map(|rt| rt.effects_mut().editor.lines.clone())
+            .chain([shared])
             .collect()
     }
 
     /// Updates the read-only snapshot of the active editor document exposed to extensions.
     pub fn set_editor_snapshot(&mut self, snapshot: EditorContextSnapshot) {
-        self.editor_snapshot = snapshot;
         for entry in &mut self.entries {
             if let Some(rt) = entry.runtime.as_mut() {
-                rt.set_editor_snapshot(self.editor_snapshot.clone());
+                rt.set_editor_snapshot(snapshot.clone());
             }
         }
+        self.running.screen.borrow_mut().snapshot = snapshot;
     }
 
     pub fn set_sides_shown(&mut self, left: bool, right: bool) {
@@ -474,7 +483,14 @@ impl Extensions {
     /// Whether an extension that runs has a function for `event`. Without one the text of the
     /// editor needs no copy.
     pub fn listens_to(&self, event: &str) -> bool {
-        self.entries.iter().any(|e| {
+        let in_machines = match event {
+            "on_open" => self.machines_listen_to(Event::Open),
+            "on_save" => self.machines_listen_to(Event::Save),
+            "on_change" => self.machines_listen_to(Event::Change),
+            "on_tab" => self.machines_listen_to(Event::Tab),
+            _ => false,
+        };
+        in_machines || self.entries.iter().any(|e| {
             let runtime = e.runtime.as_ref();
             e.enabled && e.failed.is_none() && runtime.is_some_and(|rt| rt.listens_to(event))
         })
@@ -512,7 +528,7 @@ impl Extensions {
     /// Whether [`Self::tick`] has something to do this frame (a timer is due, watched files are
     /// due a look), so the host can bring the editor snapshot up to date first and skip it otherwise.
     pub fn work_due(&self) -> bool {
-        self.entries.iter().any(|e| {
+        self.machines_due(Instant::now()) || self.entries.iter().any(|e| {
             e.enabled
                 && e.failed.is_none()
                 && e.runtime.as_ref().is_some_and(ActiveExtension::work_due)
@@ -523,6 +539,7 @@ impl Extensions {
     /// about watched files that changed and were left alone since (`on_file_changed`). Cheap when
     /// no extension has anything scheduled.
     pub fn tick(&mut self) {
+        self.run_due_machines(Instant::now());
         for index in 0..self.entries.len() {
             if !self.entries[index].enabled || self.entries[index].failed.is_some() {
                 continue;
@@ -556,7 +573,7 @@ impl Extensions {
 
     /// Text extensions copied with `hex.copy`, for the host to put on the clipboard.
     pub fn take_clipboard(&mut self) -> Vec<String> {
-        let mut out = Vec::new();
+        let mut out = self.take_copied();
         for entry in &mut self.entries {
             if let Some(rt) = entry.runtime.as_mut() {
                 out.extend(rt.take_clipboard());
@@ -589,6 +606,9 @@ impl Extensions {
             if !self.entries[index].enabled || self.entries[index].failed.is_some() {
                 continue;
             }
+            if self.tab_in_machine(index) {
+                return true;
+            }
             let id = self.entries[index].manifest.id.clone();
             let Some(rt) = self.entries[index].runtime.as_mut() else {
                 continue;
@@ -605,6 +625,7 @@ impl Extensions {
     }
 
     pub fn raise_on_open(&mut self, path: &Path) {
+        self.raise_in_machines(Event::Open, &path.to_string_lossy());
         self.raise_event(
             "on_open",
             &[Value::String(path.to_string_lossy().into_owned())],
@@ -612,13 +633,16 @@ impl Extensions {
     }
 
     pub fn raise_on_save(&mut self, path: &Path) {
+        self.raise_in_machines(Event::Save, &path.to_string_lossy());
         self.raise_event(
             "on_save",
             &[Value::String(path.to_string_lossy().into_owned())],
         );
     }
 
+    /// The older ones hear of it at once, the others when the typing rests.
     pub fn raise_on_change(&mut self, path: &Path) {
+        self.note_typing(path);
         self.raise_event(
             "on_change",
             &[Value::String(path.to_string_lossy().into_owned())],
@@ -727,6 +751,9 @@ impl Extensions {
                 self.entries[index].manifest.id.clone(),
             ));
         }
+        if self.entries[index].runs.is_some() {
+            return self.command_in_machine(index, command_name);
+        }
         let id = self.entries[index].manifest.id.clone();
         let Some(rt) = self.entries[index].runtime.as_mut() else {
             return Err(ExtensionError::NotActive(id));
@@ -778,10 +805,6 @@ impl Extensions {
 
     pub fn drain_notices(&mut self) -> Vec<ExtensionNotice> {
         std::mem::take(&mut self.notices)
-    }
-
-    pub fn drain_diagnostics(&mut self) -> Vec<(PathBuf, Vec<DiagnosticItem>)> {
-        std::mem::take(&mut self.diagnostics)
     }
 
     pub fn drain_edit_requests(&mut self) -> Vec<ExtensionEditRequest> {
@@ -993,7 +1016,7 @@ impl Extensions {
     fn activate_index(
         &mut self,
         index: usize,
-        prepared: Option<&Prepared>,
+        prepared: Option<Prepared>,
     ) -> Result<(), ExtensionError> {
         let entry = &mut self.entries[index];
         entry.failed = None;
@@ -1020,6 +1043,14 @@ impl Extensions {
             return Ok(());
         }
 
+        if entry.manifest.format == ExtensionManifestFormat::Project {
+            let started = self.start_machine(index, prepared.and_then(|prepared| prepared.built));
+            if let Err(err) = &started {
+                self.entries[index].failed = Some(err.to_string());
+            }
+            return started;
+        }
+
         let initial_settings = self
             .settings_values
             .get(&entry.manifest.id.to_ascii_lowercase())
@@ -1029,10 +1060,10 @@ impl Extensions {
         let mut rt = match ActiveExtension::load(
             &mut entry.manifest,
             initial_settings,
-            self.editor_snapshot.clone(),
+            self.running.screen.borrow().snapshot.clone(),
             self.left_side_shown,
             self.right_side_shown,
-            prepared,
+            prepared.as_ref(),
         ) {
             Ok(rt) => rt,
             Err(err) => {
@@ -1057,16 +1088,22 @@ impl Extensions {
             return;
         };
         let mut eff = rt.effects_mut();
+        let found = std::mem::take(&mut eff.diagnostics);
         self.notices.append(&mut eff.notices);
         self.actions.append(&mut eff.actions);
-        self.diagnostics.append(&mut eff.diagnostics);
         self.edit_requests.append(&mut eff.edits);
         self.ui_requests.append(&mut eff.ui_requests);
         if !eff.settings_dirty.is_empty() {
             let store = self.settings_values.entry(id_key).or_default();
             for (k, v) in eff.settings_dirty.drain() {
+                self.running.new_values.insert((self.entries[index].manifest.id.clone(), k.clone()));
                 store.insert(k, v);
             }
+        }
+        drop(eff);
+        let id = self.entries[index].manifest.id.clone();
+        for (file, items) in found {
+            self.set_problems(&id, file, items);
         }
     }
 }

@@ -1,0 +1,124 @@
+// A word typed and Tab, and it is written out as the code it stands for. `fn` and Tab in a JavaScript file is a function with its
+// name selected, Tab again goes to its arguments and then into its body. The snippets are in snippets.hor, your own in a file of
+// the same form, and Insert snippet lists all there are for the file on screen.
+//
+// A place where Tab goes is followed while something is typed into it on its own line. A new line in it, or going off somewhere
+// else, ends the row of places, and Tab is Tab again.
+namespace Snippets;
+
+/// The places where Tab goes next in the snippet that was written out last.
+class Going(path: text?, spots: list<Spot>) {
+public:
+    var left: list<Spot> = spots;
+    file: text? => path;
+}
+
+struct Spot { line: int, column: int, length: int }
+
+private var going: Going? = null;
+
+const EMPTY = "// Your own snippets, in the same form as those in snippets.hor of the extension, and they count more than those.\n"
+    + "snippets {\n    \"*\": {\n    },\n}\n";
+
+func main() {
+    hex.on_tab(() => next_spot() || expand());
+}
+
+@command("Edit my snippets")
+func edit_mine() {
+    if !hex.exists(own_file()) { hex.write(own_file(), EMPTY); }
+    hex.open(own_file());
+}
+
+@command("Insert snippet...")
+func insert_one() {
+    let found = snippets_for(hex.file());
+    let words = core.map.keys(found);
+    if words.length == 0 {
+        hex.say("no snippets for this kind of file");
+        return;
+    }
+    let picked = await hex.menu(words, about: words.map(word => found[word]?.about ?? ""));
+    let selected = hex.selection();
+    let snippet = picked == null ? null : found[words[picked]];
+    if snippet == null || selected == null { return; }
+    let (from, to) = (selected.from, selected.to);
+    write_out(snippet, from, from.line == to.line ? to.column : from.column);
+}
+
+func own_file(): text => settings.file == "" ? $"{hex.kept_folder()}/my_snippets.hor" : settings.file;
+
+private var built_in: dynamic = null;
+
+/// All snippets for a file by their words. The user's own take the place of those that came with the extension.
+func snippets_for(file: text?): map<text, Snippet> {
+    let ending = file == null ? "" : "." + core.text.lower(path.ext(file));
+    let found: map<text, Snippet> = {};
+    built_in = built_in ?? hex.data($"{hex.folder()}/snippets.hor");
+    add(found, built_in, ending);
+    if hex.exists(own_file()) { add(found, hex.data(own_file()), ending); }
+    found
+}
+
+func add(found: map<text, Snippet>, tables: dynamic, ending: text) {
+    if tables == null { return; }
+    for endings, words in tables {
+        let all = core.text.split(endings, " ");
+        if "*" in all || ending in all {
+            for word, said in words {
+                if core.value.typeof(said) == "text" {
+                    found[word] = { body: said };
+                } else if "body" in said {
+                    found[word] = { body: said.body, about: "about" in said ? said.about : "" };
+                }
+            }
+        }
+    }
+}
+
+/// Writes out the word before the caret if it is one of the snippets.
+func expand(): bool {
+    let selected = hex.selection();
+    if selected == null || selected.text != "" { return false; }
+    let caret = selected.caret;
+    let before = (hex.lines(caret.line, caret.line) ?? [""])[0][..caret.column - 1];
+    let start = regex.replace("\\w+$", before, "").length;
+    let snippet = start == before.length ? null : snippets_for(hex.file())[before[start..]];
+    if snippet == null { return false; }
+    write_out(snippet, { line: caret.line, column: start + 1 }, caret.column);
+    true
+}
+
+/// Writes a snippet over a part of a line, selects its first place and keeps the others for Tab.
+func write_out(snippet: Snippet, from: hex.Position, to_column: int) {
+    let line = (hex.lines(from.line, from.line) ?? [""])[0];
+    let margin: text = regex.find("^[ \\t]*", line).text;
+    let body = read_body(snippet.body, hex.indent());
+    hex.replace(from, { line: from.line, column: to_column }, core.text.replace(body.written, "\n", "\n" + margin));
+
+    let spots = body.places.map(place => spot_of(body.written, place, from, margin.length));
+    going = null;
+    if spots.length > 0 { show(spots[0]); }
+    if spots.length > 1 { going = Going(hex.file(), spots); }
+}
+
+func show(spot: Spot) {
+    hex.select({ line: spot.line, column: spot.column }, to: { line: spot.line, column: spot.column + spot.length });
+}
+
+/// Goes to the next place of the snippet that was written out last. If the caret isn't in the line of the last place any more, the
+/// row of places is over.
+func next_spot(): bool {
+    let (now, selected) = (going, hex.selection());
+    going = null;
+    if now == null || selected == null || now.file != hex.file() { return false; }
+    let last = now.left[0];
+    if selected.caret.line != last.line { return false; }
+
+    // What was typed into a place moves those behind it in the same line.
+    let moved = selected.caret.column - (last.column + last.length);
+    now.left = now.left[1..].map(spot => spot.line == last.line ? spot with { column: spot.column + moved } : spot);
+    show(now.left[0]);
+    if now.left.length > 1 { going = now; }
+    true
+}

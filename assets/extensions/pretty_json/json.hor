@@ -1,0 +1,156 @@
+namespace PrettyJson;
+
+/// What is in a text of JSON, with every number, text and key as it was written.
+union Node { plain(written: text), row(items: list<Node>), block(entries: list<Entry>) }
+
+struct Entry { key: text, value: Node }
+
+/// The first thing that is wrong, and how many letters are in front of it.
+struct Wrong { message: text, at: int }
+
+/// Without an `indent` all of it stands in one line.
+struct Style { indent: text?, sorts: bool = false }
+
+const DEEPEST = 500;
+/// Texts, texts without an end, comments, words and numbers, and signs.
+const PARTS = "\"(?:[^\"\\\\\\n]|\\\\.)*\"|\"[^\\n]*|//[^\\n]*|(?s:/\\*.*?\\*/)|/\\*|[-+.\\w]+|\\S";
+const NUMBER = "^-?(0|[1-9]\\d*)(\\.\\d+)?([eE][-+]?\\d+)?$";
+
+class Reader(source: text, takes_trailing: bool) {
+    let parts: list<text> = [];
+    let places: list<int> = [];
+    var at = 0;
+    var deep = 0;
+
+public:
+    var wrong: Wrong? = null;
+    var has_comments = false;
+    /// Whether a comma stands behind a last item.
+    var has_trailing = false;
+
+    /// All of the text, or `null` and what is `wrong`.
+    func all(): Node? {
+        for part in regex.find_all(PARTS, source) {
+            let written: text = part.text;
+            if core.text.starts_with(written, "//") || core.text.starts_with(written, "/*") && written.length > 2 {
+                has_comments = true;
+            } else {
+                parts.push(written);
+                places.push(part.start);
+            }
+        }
+        let node = value();
+        if at < parts.length { fail("there's more after the end of it"); }
+        wrong == null ? node : null
+    }
+
+private:
+    next: text => at < parts.length ? parts[at] : "";
+
+    /// Only the first counts, what follows comes from it.
+    func fail(message: text): Node? {
+        if wrong == null { wrong = { message: message, at: at < places.length ? places[at] : source.length }; }
+        null
+    }
+
+    func value(): Node? {
+        let part = next;
+        if part == "" { return fail("it ends where a value should be"); }
+        if part == "{" || part == "[" {
+            if deep == DEEPEST { return fail($"it is more than {DEEPEST} deep"); }
+            deep += 1;
+            at += 1;
+            let inside = part == "{" ? block() : row();
+            deep -= 1;
+            return inside;
+        }
+        let first = part[0];
+        if first == "\"" {
+            if part.length == 1 || part[^1] != "\"" { return fail("a text that isn't closed in its line"); }
+        } else if first in "-0123456789" {
+            if !regex.is_match(NUMBER, part) { return fail($"{part} isn't a number"); }
+        } else if part == "/*" {
+            return fail("a comment that's never closed");
+        } else if !(part in ["true", "false", "null"]) {
+            return fail($"a value can't start with {first}");
+        }
+        at += 1;
+        Node.plain(part)
+    }
+
+    func block(): Node? {
+        let entries: list<Entry> = [];
+        while next != "}" {
+            let key = next;
+            if key == "" || key[0] != "\"" { return fail("a key has to be a text in double quotes"); }
+            if value() == null { return null; }
+            if next != ":" { return fail("a : should come after the key"); }
+            at += 1;
+            let found = value();
+            if found == null { return null; }
+            entries.push({ key: key, value: found });
+            if !goes_on("}") { return null; }
+        }
+        at += 1;
+        Node.block(entries)
+    }
+
+    func row(): Node? {
+        let items: list<Node> = [];
+        while next != "]" {
+            let found = value();
+            if found == null { return null; }
+            items.push(found);
+            if !goes_on("]") { return null; }
+        }
+        at += 1;
+        Node.row(items)
+    }
+
+    /// Behind an item stands a comma or the end.
+    func goes_on(end: text): bool {
+        if next == end { return true; }
+        if next != "," {
+            fail($"a , or a {end} should come next");
+            return false;
+        }
+        at += 1;
+        if next == end {
+            has_trailing = true;
+            if !takes_trailing { fail($"a comma before the {end} with nothing after it"); }
+        }
+        wrong == null
+    }
+}
+
+func written_out(node: Node, style: Style): text {
+    let out: list<text> = [];
+    write(node, style, "\n", out);
+    core.text.join(out, "")
+}
+
+/// `line` begins a new line at the depth where `node` is.
+func write(node: Node, style: Style, line: text, out: list<text>) {
+    let indent = style.indent;
+    let deeper = indent == null ? "" : line + indent;
+    let end = indent == null ? "" : line;
+    match node {
+        plain(written) => { out.push(written); },
+        row(items) => {
+            out.push("[");
+            for i, item in items {
+                out.push(i == 0 ? deeper : "," + deeper);
+                write(item, style, deeper, out);
+            }
+            out.push(items.length == 0 ? "]" : end + "]");
+        },
+        block(entries) => {
+            out.push("{");
+            for i, entry in style.sorts ? entries.sort_by(entry => entry.key) : entries {
+                out.push((i == 0 ? deeper : "," + deeper) + entry.key + (indent == null ? ":" : ": "));
+                write(entry.value, style, deeper, out);
+            }
+            out.push(entries.length == 0 ? "}" : end + "}");
+        },
+    }
+}

@@ -1,0 +1,23 @@
+project {
+    name: "TODO list",
+    namespace: TodoList,
+    version: 2.0.0,
+    entry: TodoList.main,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "Every TODO and FIXME of the file in a menu to go to, and in Problems if you want them there.",
+        settings: {
+            tags: {
+                title: "Tags",
+                about: "The words that are looked for, a comma between them. Whole words in capitals, followed by a colon, a space or a bracket.",
+                default: "TODO, FIXME, HACK, XXX, BUG",
+            },
+            in_problems: {
+                title: "In Problems",
+                about: "Every one of them in Problems as a warning, for the file on screen.",
+                default: false,
+            },
+        },
+    },
+}

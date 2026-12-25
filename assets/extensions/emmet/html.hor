@@ -1,0 +1,149 @@
+// What HTML is.
+namespace Emmet;
+
+/// The elements that are never closed, written `<br>`, or `<br />` in JSX and XML.
+let UNCLOSED: list<text> = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "keygen",
+    "command",
+];
+
+/// The elements that are part of a line of text and stay in one line with what is in them.
+let INLINE: list<text> = [
+    "a", "abbr", "acronym", "b", "bdi", "bdo", "big", "br", "button", "cite", "code", "data", "del", "dfn", "em", "font",
+    "i", "img", "input", "ins", "kbd", "label", "mark", "meter", "output", "q", "s", "samp", "select", "small", "span",
+    "strike", "strong", "sub", "sup", "textarea", "time", "tt", "u", "var", "wbr",
+];
+
+/// The attributes that an element has whether they were asked for or not. The caret goes into the empty ones.
+let ALWAYS: map<text, text> = {
+    a: "href",
+    abbr: "title",
+    area: "shape coords href alt",
+    audio: "src",
+    base: "href",
+    bdo: "dir",
+    embed: "src type",
+    form: "action",
+    html: "lang=en",
+    iframe: "src frameborder=0",
+    img: "src alt",
+    input: "type=text",
+    label: "for",
+    link: "rel=stylesheet href",
+    object: "data type",
+    option: "value",
+    select: "name id",
+    source: "src type",
+    textarea: "name id cols=30 rows=10",
+    video: "src",
+};
+
+/// What an element without a name is by the element it stands in. In an inline one it is a span and anywhere else a div.
+let IMPLIED: map<text, text> = {
+    ul: "li",
+    ol: "li",
+    table: "tr",
+    tbody: "tr",
+    thead: "tr",
+    tfoot: "tr",
+    tr: "td",
+    select: "option",
+    optgroup: "option",
+    datalist: "option",
+    audio: "source",
+    video: "source",
+    picture: "source",
+    map: "area",
+    colgroup: "col",
+};
+
+/// Names that stand for an abbreviation of their own.
+let SNIPPETS: map<text, text> = {
+    "!!!": "!!!",
+    "!": "!!!+html>(head>meta:utf+meta:vp+title{Document})+body",
+    "html:5": "!!!+html>(head>meta:utf+meta:vp+title{Document})+body",
+    "doc": "html>(head>meta:utf+meta:vp+title{Document})+body",
+    "a:link": "a[href=http://]",
+    "a:mail": "a[href=mailto:]",
+    "a:tel": "a[href=tel:+]",
+    "link:css": "link[href=style.css]",
+    "link:favicon": "link[rel=\"shortcut icon\" type=image/x-icon href=favicon.ico]",
+    "link:icon": "link[rel=icon type=image/png href=favicon.png]",
+    "script:src": "script[src]",
+    "script:module": "script[type=module src]",
+    "meta:utf": "meta[charset=UTF-8]",
+    "meta:vp": "meta[name=viewport content=\"width=device-width, initial-scale=1.0\"]",
+    "meta:compat": "meta[http-equiv=X-UA-Compatible content=\"IE=edge\"]",
+    "meta:desc": "meta[name=description content]",
+    "form:get": "form[method=get]",
+    "form:post": "form[method=post]",
+    "img:s": "img[srcset]",
+    "btn": "button",
+    "btn:s": "button[type=submit]",
+    "btn:r": "button[type=reset]",
+    "btn:b": "button[type=button]",
+    "bq": "blockquote",
+    "fig": "figure",
+    "figc": "figcaption",
+    "pic": "picture",
+    "ifr": "iframe",
+    "emb": "embed",
+    "obj": "object",
+    "cap": "caption",
+    "colg": "colgroup",
+    "fst": "fieldset",
+    "leg": "legend",
+    "optg": "optgroup",
+    "opt": "option",
+    "tarea": "textarea",
+    "sect": "section",
+    "art": "article",
+    "hdr": "header",
+    "ftr": "footer",
+    "adr": "address",
+    "dlg": "dialog",
+    "str": "strong",
+    "prog": "progress",
+    "mn": "main",
+    "tem": "template",
+    "datag": "datagrid",
+    "datal": "datalist",
+    "out": "output",
+    "det": "details",
+    "sum": "summary",
+    "ul+": "ul>li",
+    "ol+": "ol>li",
+    "dl+": "dl>dt+dd",
+    "table+": "table>tr>td",
+    "tr+": "tr>td",
+    "select+": "select>option",
+    "optg+": "optgroup>option",
+    "map+": "map>area",
+    "pic+": "picture>source+img",
+};
+
+/// The letters for the usual types of an input, `input:c` for a checkbox. Others stand for themselves, `input:email`.
+let INPUTS: map<text, text> = {
+    t: "text",
+    p: "password",
+    c: "checkbox",
+    r: "radio",
+    h: "hidden",
+    f: "file",
+    s: "submit",
+    b: "button",
+    i: "image",
+};
+
+/// All elements of HTML. On Tab a word alone is only written out if it is one of them.
+let KNOWN: list<text> = [
+    "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br",
+    "button", "canvas", "caption", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del", "details", "dfn",
+    "dialog", "div", "dl", "dt", "em", "embed", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+    "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "i", "iframe", "img", "input", "ins", "kbd", "label",
+    "legend", "li", "link", "main", "map", "mark", "menu", "meta", "meter", "nav", "noscript", "object", "ol", "optgroup",
+    "option", "output", "p", "param", "picture", "pre", "progress", "q", "rp", "rt", "ruby", "s", "samp", "script",
+    "search", "section", "select", "slot", "small", "source", "span", "strong", "style", "sub", "summary", "sup", "svg",
+    "table", "tbody", "td", "template", "textarea", "tfoot", "th", "thead", "time", "title", "tr", "track", "u", "ul",
+    "var", "video", "wbr",
+];

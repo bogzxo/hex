@@ -3367,6 +3367,7 @@ impl HexApp {
             }
             // Breadcrumbs, the Dawn pickers and the Quick Note
             if self.outline_handle_action(widget, &action)
+                || self.extension_dialog_action(widget, &action)
                 || self.dawn_handle_ui_action(widget, &action)
             {
                 continue;
@@ -3644,7 +3645,8 @@ impl HexApp {
                 false
             }
         };
-        let tab_taken = !walking && c.input.pressed(Key::Tab) && self.extensions_take_tab();
+        let is_plain = c.input.modifiers == Default::default();
+        let tab_taken = !walking && is_plain && c.input.pressed(Key::Tab) && self.extensions_take_tab();
         if !walking && !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
             self.shell_poll_shortcuts(c.input);
         }
@@ -3872,6 +3874,10 @@ impl HexApp {
             let wait = at.saturating_sub(self.now_ms()).max(1);
             c.commands
                 .request_redraw_after(std::time::Duration::from_millis(wait));
+        }
+        if let Some(due) = self.extensions.next_due() {
+            let wait = due.saturating_duration_since(std::time::Instant::now());
+            c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
         }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
     }

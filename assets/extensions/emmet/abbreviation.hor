@@ -1,0 +1,140 @@
+// Reads an abbreviation.
+namespace Emmet;
+
+struct Attribute { name: text, value: text }
+
+/// An element of an abbreviation, or a group in brackets, which has only `children` and `count`.
+class Node(written: text = "", in_brackets: bool = false) {
+public:
+    var name = written;
+    is_group: bool => in_brackets;
+    var id: text? = null;
+    let classes: list<text> = [];
+    let attributes: list<Attribute> = [];
+    var words: text? = null;
+    var children: list<Node> = [];
+    /// How many of it there are.
+    var count = 1;
+
+    /// Where something goes that is put into it, its last child, the last of that one, and so on.
+    deepest: Node => children.length == 0 ? this : children[^1].deepest;
+
+    /// Whether it is only text, `{Hello}`.
+    is_words: bool => name == "" && id == null && classes.length == 0 && attributes.length == 0 && words != null;
+}
+
+/// The elements at the top of an abbreviation, or `null` if it isn't one.
+func read(abbreviation: text): list<Node>? => Reader(abbreviation).row(in_group: false);
+
+class Reader(abbreviation: text) {
+    var rest = abbreviation;
+    next: text => rest == "" ? "" : rest[0];
+
+    /// Takes what fits a pattern off the beginning, `""` if nothing does.
+    func take(pattern: text): text {
+        let found = regex.find("^(?:" + pattern + ")", rest);
+        if found == null { return ""; }
+        rest = rest[found.end..];
+        found.text
+    }
+
+public:
+    /// Elements with `>`, `+` and `^` between them, up to the end or to the `)` of a group.
+    func row(in_group: bool): list<Node>? {
+        let top = Node();
+        var parents = [top];
+        while rest != "" {
+            if next == ")" { return in_group ? top.children : null; }
+            let node = next == "(" ? group() : element();
+            if node == null { return null; }
+            if take("\\*") != "" {
+                let digits = take("\\d*");
+                node.count = digits == "" ? 1 : try core.text.int(digits) else MOST + 1;
+            }
+            parents[^1].children.push(node);
+            if rest == "" || next == ")" { continue; }
+            if take(">") != "" {
+                parents.push(node.is_group ? node.deepest : node);
+            } else if next == "^" {
+                parents = parents[..max(1, parents.length - take("\\^+").length)];
+            } else if take("\\+") == "" {
+                return null;
+            }
+        }
+        in_group ? null : top.children
+    }
+
+private:
+    func group(): Node? {
+        rest = rest[1..];
+        let inside = row(in_group: true);
+        if inside == null { return null; }
+        rest = rest[1..];
+        let node = Node(in_brackets: true);
+        node.children = inside;
+        node
+    }
+
+    /// Its name, then `#id`, `.class`, `[attributes]` and `{text}` in any order.
+    func element(): Node? {
+        let node = Node(take(NAME));
+        // `ul+` is a name of its own if nothing follows that could be an element.
+        if next == "+" && node.name + "+" in SNIPPETS && (rest.length == 1 || rest[1] in ")^*+") {
+            node.name += take("\\+");
+        }
+        var is_one = node.name != "";
+        while next != "" && next in "#.[{" {
+            let sign = take(".");
+            if sign == "#" {
+                node.id = take(NAME);
+            } else if sign == "." {
+                let name = take(NAME);
+                if name == "" { return null; }
+                node.classes.push(name);
+            } else if !(sign == "[" ? attributes(node) : words(node)) {
+                return null;
+            }
+            is_one = true;
+        }
+        is_one ? node : null
+    }
+
+    /// `a=b c="d e" f]`. Without an end it isn't one.
+    func attributes(node: Node): bool {
+        take(" +");
+        while take("\\]") == "" {
+            if rest == "" { return false; }
+            let name = take("[^= \\]]*");
+            var value = "";
+            if take("=") != "" {
+                if next == "\"" || next == "'" {
+                    let quoted = take("\"[^\"]*\"|'[^']*'");
+                    if quoted == "" { return false; }
+                    value = quoted[1..^1];
+                } else {
+                    value = take("[^ \\]]*");
+                }
+            }
+            if name != "" { node.attributes.push({ name: name, value: value }); }
+            take(" +");
+        }
+        true
+    }
+
+    /// `text}`, in which other braces have to come in pairs.
+    func words(node: Node): bool {
+        var deep = 1;
+        for i, sign in rest {
+            if sign == "{" { deep += 1; }
+            if sign == "}" { deep -= 1; }
+            if deep == 0 {
+                node.words = (node.words ?? "") + rest[..i];
+                rest = rest[i + 1..];
+                return true;
+            }
+        }
+        false
+    }
+}
+
+const NAME = "[\\w:$@!-]*";

@@ -32,7 +32,7 @@ use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
 use crate::settings::{
-    AddedServer, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
+    AddedServer, ExtensionSettingsGroup, ExtensionShortcut, Keybindings, LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE,
     Settings, SettingsPanel, SettingsPanelEvent, SettingsPanelTab, StatusTone, WorkspaceTrust,
     editorconfig_for_path, mode_of,
 };
@@ -827,6 +827,9 @@ impl super::HexApp {
         // 10. What was trusted in this folder, in step with `Tools` both ways.
         self.preferences_sync_trust();
 
+        // 11. The settings of the extensions and which of them are on, both ways too.
+        self.preferences_sync_extension_settings();
+
         self.preferences_state.applied = Some(next);
     }
 
@@ -1138,8 +1141,44 @@ impl super::HexApp {
         });
     }
 
+    /// Gives the Settings window a row for every setting of an extension. `are_theirs` if an extension just changed one
+    /// itself, which is no edit that Cancel would take back.
+    pub(super) fn preferences_show_extension_settings(
+        &mut self,
+        groups: Vec<ExtensionSettingsGroup>,
+        are_theirs: bool,
+    ) {
+        if !are_theirs && self.settings.borrow().extension_schema == groups {
+            return;
+        }
+        let mut groups = Some(groups);
+        let mut show = |panel: &mut SettingsPanel| {
+            if are_theirs {
+                panel.keep_extension_values();
+            }
+            panel.set_extension_settings(groups.take().unwrap_or_default());
+        };
+        if let Some(panel) =
+            self.subwindows_settings_widget().and_then(|id| self.ui.get_mut::<SettingsPanel>(id))
+        {
+            show(panel);
+        } else {
+            let id = self.settings_panel;
+            self.with_sidebar_ui(|ui| {
+                if let Some(panel) = id.and_then(|id| ui.get_mut::<SettingsPanel>(id)) {
+                    show(panel);
+                }
+            });
+        }
+        // Without a window it is there when one opens.
+        if let Some(groups) = groups {
+            self.settings.borrow_mut().extension_schema = groups;
+        }
+        self.preferences_sync_extension_keys();
+    }
+
     /// Shows the shortcuts enabled extensions contribute (read-only rows, checked for conflicts).
-    fn preferences_sync_extension_keys(&mut self) {
+    pub(super) fn preferences_sync_extension_keys(&mut self) {
         let keys: Vec<ExtensionShortcut> = self
             .extensions
             .commands()

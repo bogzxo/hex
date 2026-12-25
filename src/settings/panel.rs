@@ -807,6 +807,14 @@ impl SettingsPanel {
         self.rebuild_page();
     }
 
+    /// An extension changed its settings itself. That is no edit in this window, so Cancel leaves it.
+    pub fn keep_extension_values(&mut self) {
+        let values = self.settings.borrow().extension_settings.clone();
+        self.baseline_settings.extension_settings = values;
+        self.recompute_dirty();
+        self.page.refresh();
+    }
+
     fn rebuild_page(&mut self) {
         self.preference_wheel_remaining = [0.0; 2];
         let prev_group = self.page.current_group().map(str::to_owned);

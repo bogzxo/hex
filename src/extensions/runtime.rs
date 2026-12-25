@@ -1205,6 +1205,16 @@ fn allowed_path(
     editor: &EditorContextSnapshot,
     raw: &str,
 ) -> Result<PathBuf, String> {
+    path_within(folder, &editor.roots, editor.file_path.as_deref(), raw)
+}
+
+/// [`allowed_path`] with the folders beside its own, or single files, that the extension may reach.
+pub(super) fn path_within(
+    folder: &Path,
+    roots: &[PathBuf],
+    on_screen: Option<&Path>,
+    raw: &str,
+) -> Result<PathBuf, String> {
     if raw.trim().is_empty() {
         return Err("a path is needed".to_owned());
     }
@@ -1215,16 +1225,13 @@ fn allowed_path(
         folder.join(given)
     };
     let path = lexical_clean(&joined);
-    if editor
-        .file_path
-        .as_deref()
-        .is_some_and(|active| same_file(active, &path))
-    {
+    if on_screen.is_some_and(|active| same_file(active, &path)) {
         return Ok(path);
     }
     let real = canonical_lenient(&path);
-    let inside = allowed_roots(folder, editor)
-        .iter()
+    let own = std::iter::once(folder).chain(roots.iter().map(PathBuf::as_path));
+    let inside = own
+        .into_iter()
         .any(|root| real.starts_with(canonical_lenient(&lexical_clean(root))));
     if inside {
         Ok(path)
@@ -1275,7 +1282,7 @@ fn canonical_lenient(path: &Path) -> PathBuf {
     }
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -1290,7 +1297,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// The nearest folder at or over `from` that has something called `name` in it, never leaving
 /// `roots` (C# `FindUp`).
-fn find_up(from: &Path, name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+pub(super) fn find_up(from: &Path, name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     let roots: Vec<PathBuf> = roots
         .iter()
         .map(|r| canonical_lenient(&lexical_clean(r)))
@@ -1315,7 +1322,7 @@ fn find_up(from: &Path, name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+pub(super) fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
