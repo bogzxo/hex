@@ -70,17 +70,18 @@ fn scrolled(window: &mut Window) -> f32 {
     app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
 }
 
-/// Goes on until a line has stood still for a tenth of a second. How many frames that takes depends on the computer,
-/// since the text glides to its place by the clock, and something can still open above it.
+/// Goes on until a line has stood still for a tenth of a second and the line that says which tools are missing can't
+/// open above it any more. How many frames that takes depends on the computer, since the text glides to its place by the
+/// clock and the tools are looked for on another thread.
 fn at_rest(window: &mut Window, line: usize) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     let (mut since, mut at) = (Instant::now(), place(window, line, 0));
     while since.elapsed() < Duration::from_millis(100) {
         assert!(Instant::now() < end, "the text never comes to rest");
         std::thread::sleep(Duration::from_millis(4));
         window.frame();
         let now = place(window, line, 0);
-        if now != at {
+        if now != at || app(window).guidance_is_looking() {
             (since, at) = (Instant::now(), now);
         }
     }
