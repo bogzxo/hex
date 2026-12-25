@@ -1478,6 +1478,57 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// `hidl check` sees a copy without the pictures, sounds, fonts and maps of the project. It asks for none of them.
+    #[test]
+    fn a_game_that_names_files_of_every_kind_can_be_published() {
+        let root = project();
+        for (path, text) in [
+            (
+                "scenes/Main.scene.hor",
+                "scene 2d\nentity Hero { Sprite2D sprite { asset: \"assets/sprites/hero.sheet.hor\", sprite_name: \"idle\" } }\nentity Coin : prefabs.coin { at: (8, 0) }\nentity Cave { Tilemap2D map { asset: \"assets/maps/cave.tiles.hor\" } }\nentity Room { Tilemap2D map { asset: \"assets/maps/room.tmx\" } }\nentity Words { Text2D words { text: \"Dash\", font: \"assets/fonts/own.ttf\" } }\nentity Horn { AudioSource2D horn { audio: \"assets/audio/horn.wav\" }, Sounds sounds {} }\nentity Screen { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\n",
+            ),
+            (
+                "layouts/hud.layout.hor",
+                "layout\nstack hud {\n    image coin { file: \"assets/sprites/coin.png\" },\n}\n",
+            ),
+            (
+                "scripts/Sounds.hor",
+                "namespace Dash;\n\nbehaviour Sounds() {\n    on ready { play_sound(\"assets/audio/start.wav\"); }\n}\n",
+            ),
+            (
+                "assets/sprites/hero.sheet.hor",
+                "let sheet = { images: { hero: { file: \"player_idle.png\", cell: (8, 8), sprites: { idle: { cell: (0, 0) } } } } };\n",
+            ),
+            (
+                "assets/maps/cave.tiles.hor",
+                "tiles {\n    size: (8, 8),\n    sets: { cave: { image: \"cave.png\", kinds: { \"#\": { tile: (0, 0) } } } },\n    layers: { ground: { rows: [\"###\"] } },\n}\n",
+            ),
+            ("assets/maps/room.tmx", "<map><tileset><image source=\"room.png\"/></tileset></map>"),
+            ("assets/maps/cave.png", "cave"),
+            ("assets/maps/room.png", "room"),
+            ("assets/fonts/own.ttf", "font"),
+            ("assets/audio/horn.wav", "horn"),
+            ("assets/audio/start.wav", "start"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(program("HIDL", "hidl"));
+        options.tier = Tier::Bytecode;
+        let mut log = Vec::new();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                log.push(line);
+            }
+        });
+        let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
+        assert!(report.output.is_file());
+        // Everything the game names is in it, and the prefabs and the picture that nobody names aren't.
+        assert!(log.iter().any(|line| line.contains("10 asset(s)")), "{}", log.join("\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn the_manifest_names_the_aot_image_or_the_bytecode() {
         let root = project();
