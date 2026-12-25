@@ -1,4 +1,4 @@
-//! Fire, smoke, sparks, dust and weather to begin with. Each is some lines of a scene, so that what it makes is edited like
+//! Fire, smoke, sparks, dust, weather and water to begin with. Each is some lines of a scene, so that what it makes is edited like
 //! everything else.
 
 use super::document::block_text;
@@ -99,6 +99,12 @@ pub(super) const WEATHERS: &[(&str, &str)] = &[
     ("Rain", "wind: 0.3\nrain: 0.6\nclouds: 0.9"),
     // Above 0 degrees it would melt.
     ("Snow", "wind: 0.15\nsnow: 0.5\nclouds: 0.8\ntemperature: -4"),
+];
+
+/// Waters to begin with, by name and with their fields.
+pub(super) const WATERS: &[(&str, &str)] = &[
+    ("Lake", "size: (40, 4, 30)\nshape: disc"),
+    ("Pool", "size: (8, 1.5, 4)\nvisibility: 20\ncolor: (0.05, 0.25, 0.3)\nfoam: 0"),
 ];
 
 impl Effect {

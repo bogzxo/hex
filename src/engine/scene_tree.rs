@@ -61,6 +61,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("DirectionalLight3D", "color-mode", "☼"),
     ("WorldEnvironment3D", "cloud", "☁"),
     ("Weather", "cloud", "☂"),
+    ("Water3D", "beaker", "≈"),
     ("OmniLight3D", "lightbulb", "✦"),
     ("SpotLight3D", "lightbulb", "✦"),
     ("Light2D", "lightbulb", "✦"),

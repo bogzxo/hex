@@ -120,6 +120,13 @@ A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain*
 - The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `dry_time` is how many seconds that takes. A wet floor is slippery.
 - Snow melts when the `temperature` is above 0.
 
+## A lake
+
+**Lake** and **Pool** in the menu for new entities make a `Water3D`. The entity stands on the middle of the surface, and the water reaches down from there. Pull at its sides and at its bottom to make it larger, until the shore hides its edge.
+
+- Its waves come from the wind of the `Weather` and from its size, so a large lake has higher ones than a pond. `waves` makes them higher or lower, and 0 leaves it still.
+- `visibility` is how many metres one can see into it, and `color` that of deep water.
+
 ## Put in a model
 
 Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it into the folder `models` of the project and puts it into the scene. Pictures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it from there into the view, and it stands on whatever is under the pointer.
