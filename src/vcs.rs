@@ -11,6 +11,7 @@
 pub mod blame;
 pub mod diff;
 pub mod graph;
+pub mod guard;
 pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
@@ -1793,6 +1794,7 @@ impl SourceControl {
                 status,
                 merge_message,
                 has_remote,
+                left_out,
                 operation,
                 generation,
             } => {
@@ -1800,6 +1802,8 @@ impl SourceControl {
                     return false;
                 }
                 let rk = path_key(&repo);
+                let fetches = self.auto_fetch && has_remote;
+                let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error);
                 if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.loading = false;
@@ -1808,6 +1812,14 @@ impl SourceControl {
                     state.status_serial += 1;
                     let had_merge = state.merge_message.is_some();
                     state.merge_message = merge_message.clone();
+                    let told = left_out.told(&state.name(), fetches);
+                    // Behind an error it waits for the next status.
+                    if told != state.left_out && (hides_nothing || told.is_none()) {
+                        state.left_out.clone_from(&told);
+                        if let Some(text) = told {
+                            self.last_notice = Some(Notice { text, is_error: false });
+                        }
+                    }
                     if !had_merge {
                         if let Some(msg) = merge_message {
                             self.commit_drafts.entry(rk).or_insert(msg);
@@ -2437,6 +2449,44 @@ mod tests {
     fn subjects(vcs: &SourceControl) -> Vec<&str> {
         let rows = vcs.graph().rows.iter();
         rows.map(|row| row.commit.subject.as_str()).collect()
+    }
+
+    #[test]
+    fn the_line_about_what_is_left_out_waits_behind_an_error() {
+        let folder = std::env::temp_dir().join(format!("hex-left-out-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        git(&folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![folder.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+
+        git(&folder, &["config", "filter.x.clean", "cat"]);
+        let repo = vcs.repositories()[0].root.clone();
+        let looked = |vcs: &mut SourceControl| {
+            let event = VcsEvent::StatusLoaded {
+                repo: repo.clone(),
+                status: repository::GitRepository::new(&repo).status().unwrap(),
+                merge_message: None,
+                has_remote: false,
+                left_out: guard::LeftOut::of(&repo),
+                operation: repository::GitRepository::new(&repo).operation(),
+                generation: vcs.generation,
+            };
+            vcs.apply_event(event);
+        };
+        vcs.last_notice = Some(Notice { text: "It went wrong".to_owned(), is_error: true });
+        looked(&mut vcs);
+        assert_eq!(vcs.last_notice().unwrap().text, "It went wrong");
+        vcs.last_notice = None;
+        looked(&mut vcs);
+        assert!(vcs.last_notice().unwrap().text.contains("filter.x.clean"));
+        // Once is enough.
+        vcs.last_notice = None;
+        looked(&mut vcs);
+        assert!(vcs.last_notice().is_none());
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

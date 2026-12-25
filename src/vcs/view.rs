@@ -605,6 +605,8 @@ pub struct RepositoryState {
     pub operation: GitOperation,
     /// Counts the status answers applied, so per-file caches know when git has said something new.
     pub status_serial: u64,
+    /// What Hex said about programs that the repository's own config names and that it doesn't start.
+    pub left_out: Option<String>,
 }
 
 impl RepositoryState {
@@ -621,6 +623,7 @@ impl RepositoryState {
             has_remote: false,
             operation: GitOperation::None,
             status_serial: 0,
+            left_out: None,
         }
     }
 
