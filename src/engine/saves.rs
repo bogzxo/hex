@@ -13,7 +13,7 @@ use horizon::components3d::GroundPaint;
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::document::{Document, next_revision};
+use super::document::{Document, Parts, next_revision};
 use super::masks::{MaskFiles, without_notes};
 use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay};
 
@@ -241,9 +241,14 @@ impl EngineWorkspaceView {
         self.save_document(false)
     }
 
+    /// Whether what is shown belongs to a preview that isn't kept.
+    pub(super) fn is_preview(&self) -> bool {
+        self.running && !self.play_keep
+    }
+
     /// Whether what is shown belongs to a preview that isn't kept, which is no scene to save. Says so.
     fn previews_only(&mut self) -> bool {
-        let previews = self.running && !self.play_keep;
+        let previews = self.is_preview();
         if previews {
             self.end_save(Err("Keep Changes or stop the preview before saving.".into()), false);
         }
@@ -394,6 +399,62 @@ impl EngineWorkspaceView {
         Ok(())
     }
 
+    /// Writes `to` into the file of a prefab that has `from` now, and waits until it is there. With an error the file is
+    /// as it was. What was painted in the shown scene and stands in `to` is written before.
+    pub(super) fn write_prefab(&mut self, path: &Path, from: &str, to: &str) -> Result<(), String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if self.saves.is_writing(path) {
+            self.end_save(Ok(()), true);
+        }
+        let mut open = self.document.iter().chain(&self.play_document).chain(self.open_documents.values());
+        if open.any(|document| document.dirty() && super::same_file(&document.path, path)) {
+            return Err(format!("{name} is open and has changes that aren't saved. Save it first."));
+        }
+        let mut prefab = Document::load(path).map_err(|why| format!("{name} can't be read, {why}"))?;
+        if prefab.source != from {
+            return Err(format!("{name} has changed in the meantime."));
+        }
+        prefab.change_text(to.to_owned())?;
+        self.save_masks_of(to)?;
+        self.saves.hand_over(&prefab, false)?;
+        let (_, errors) = self.collect_saves(None);
+        Parts::forget_known();
+        let is_written = std::fs::read_to_string(path).is_ok_and(|text| text == to);
+        self.ended_with(errors, (!is_written).then_some(&*name))
+    }
+
+    /// Saves what was painted in the shown scene and stands in `prefab`, the text of one that is written next. Once only
+    /// the prefab names such a picture, the scene can't know any more that it isn't saved.
+    fn save_masks_of(&mut self, prefab: &str) -> Result<(), String> {
+        let mut painted = vec![];
+        for (path, mask) in self.document.iter().flat_map(Document::unsaved_masks) {
+            if prefab.contains(path) {
+                self.saves.masks.save(mask);
+                painted.push(path.to_owned());
+            }
+        }
+        if painted.is_empty() {
+            return Ok(());
+        }
+        let (_, errors) = self.collect_saves(None);
+        painted.retain(|path| self.document.iter().flat_map(Document::unsaved_masks).any(|(unsaved, _)| unsaved == path));
+        let failed = painted.first().map(|path| path.rsplit('/').next().unwrap_or(path));
+        self.ended_with(errors, failed)
+    }
+
+    /// Hands the error of the file that is called `failed` to who asked for it. The others go to the console.
+    fn ended_with(&mut self, mut errors: Vec<String>, failed: Option<&str>) -> Result<(), String> {
+        let why = failed.map(|name| {
+            let own = errors.iter().position(|why| why.contains(name));
+            own.map_or_else(|| format!("{name} is not saved."), |at| errors.remove(at))
+        });
+        self.saves.news.retain(|news| !matches!(news, SaveNews::Failed(said) if Some(said) == why.as_ref()));
+        for error in errors {
+            self.push_console(error, true);
+        }
+        why.map_or(Ok(()), Err)
+    }
+
     /// Writes every document [`unsaved_documents`](Self::unsaved_documents) names and waits for the disk.
     pub(crate) fn save_unsaved_documents(&mut self) -> Result<(), String> {
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
@@ -521,6 +582,8 @@ mod tests {
     use std::fs;
     use std::time::Duration;
 
+    use super::super::document::field_value;
+    use super::super::inspector::Property;
     use super::*;
 
     struct Project(PathBuf);
@@ -665,5 +728,221 @@ mod tests {
         disk.join().expect("no panic");
         let text = fs::read_to_string(&post).expect("the prefab");
         assert!(text.contains("one") && text.contains("two"), "{text}");
+    }
+
+    const LAMP: &str = "prefab 2d
+
+entity Lamp {
+    Light2D glow {
+        radius: 30,
+    },
+    Collider2D body {},
+    entity Arm {
+        at: (3, 4),
+        Sprite2D hand {},
+    },
+}
+";
+
+    const LAMPS: &str = "scene 2d
+
+entity One: prefabs.lamp {
+    at: (5, 5),
+    name: \"Left\",
+    locked: true,
+    rotation: 30deg,
+    glow.radius: 80,
+    remove body,
+    Hitbox2D body {
+        damage: 2,
+    },
+    Sprite2D look {
+        asset: \"a.png\",
+    },
+    entity Arm {
+        at: (1, 0),
+    },
+    entity Ring {},
+}
+
+entity Two: prefabs.lamp {
+    at: (9, 9),
+    glow.radius: 50,
+}
+";
+
+    /// What is left of the first lamp when its changes are in the prefab.
+    fn left_of(scene: &str) -> String {
+        let (start, end) = (scene.find("    rotation").expect("a turn"), scene.find("}\n\nentity Two").expect("the other"));
+        format!("{}{}", &scene[..start], &scene[end..])
+    }
+
+    fn lamps(name: &str) -> (Project, PathBuf, EngineWorkspaceView) {
+        let project = Project::new(name);
+        fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
+        let prefab = project.write("prefabs/lamp.prefab.hor", LAMP);
+        let scene = project.write("Main.scene.hor", LAMPS);
+        let view = project.opened(&scene);
+        (project, prefab, view)
+    }
+
+    fn text(view: &EngineWorkspaceView) -> &str {
+        &view.document.as_ref().expect("a scene").source
+    }
+
+    #[test]
+    fn what_a_copy_changes_goes_into_its_prefab_and_undo_brings_both_back() {
+        let (_project, path, mut view) = lamps("apply");
+        let prefab = || fs::read_to_string(&path).expect("the prefab");
+        view.apply_changes(0, None).expect("applied");
+        assert_eq!(text(&view), left_of(LAMPS), "the place, the name and the lock stay, and so does the other copy");
+        let applied = prefab();
+        for there in ["radius: 80", "rotation: 30deg", "Hitbox2D body", "damage: 2", "\"a.png\"", "at: (1, 0)", "Sprite2D hand", "entity Ring"] {
+            assert_eq!(applied.matches(there).count(), 1, "{there} in {applied}");
+        }
+        for gone in ["radius: 30", "Collider2D", "(3, 4)", "(5, 5)", "Left", "locked", "remove"] {
+            assert!(!applied.contains(gone), "{gone} in {applied}");
+        }
+        assert_eq!(view.document.as_ref().expect("a scene").entities.iter().filter(|node| node.parent.is_none()).count(), 2);
+
+        view.history(false);
+        assert_eq!((text(&view), &*prefab()), (LAMPS, LAMP));
+        view.history(true);
+        assert_eq!((text(&view), prefab()), (&*left_of(LAMPS), applied));
+
+        // Somebody goes on with the prefab. Their work stays, and the copy has its values again.
+        let other = LAMP.replace("30", "31");
+        fs::write(&path, &other).expect("written");
+        view.history(false);
+        assert_eq!((text(&view), prefab()), (LAMPS, other.clone()));
+        view.history(true);
+        assert_eq!((text(&view), prefab()), (LAMPS, other), "the values would be lost");
+    }
+
+    /// The copy's own things in the place of the prefab's are the prefab's from then on, and nothing says any more that
+    /// they were removed.
+    #[test]
+    fn what_a_copy_has_instead_of_something_leaves_it_too() {
+        let arm = "    entity Arm {\n        at: (1, 0),\n";
+        for (name, own, gone) in [
+            ("whole", format!("    remove Arm,\n{arm}"), true),
+            ("inside", format!("    remove Arm.hand,\n{arm}        entity hand {{\n            at: (7, 7),\n        }},\n"), false),
+        ] {
+            let (_project, path, mut view) = lamps(&format!("apply-instead-{name}"));
+            let source = LAMPS.replace(arm, &own);
+            assert_ne!(source, LAMPS);
+            view.document.as_mut().expect("a scene").change_text(source.clone()).expect("it can be read");
+            view.apply_changes(0, None).expect("applied");
+            assert_eq!(text(&view), left_of(&source));
+            let applied = fs::read_to_string(&path).expect("the prefab");
+            assert!(applied.contains("at: (1, 0)") && !applied.contains("Sprite2D hand"), "{applied}");
+            assert_eq!(applied.contains("at: (7, 7)"), !gone, "{applied}");
+        }
+    }
+
+    /// The picture has its file before only the prefab names it.
+    #[test]
+    fn what_was_painted_on_a_copy_is_saved_when_it_goes_into_the_prefab() {
+        use horizon::components3d::GroundPaint;
+        let project = Project::new("apply-painted");
+        fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
+        let floor = "prefab 3d\n\nentity Floor {\n    at: (0, 0, 0),\n}\n";
+        let prefab = project.write("prefabs/floor.prefab.hor", floor);
+        let mask = "paint/Main_Yard.png";
+        let source = format!("scene 3d\n\nentity Yard: prefabs.floor {{\n    at: (1, 0, 0),\n    Ground3D ground {{\n        size: (4, 4),\n        mask: \"{mask}\",\n    }},\n}}\n");
+        let scene = project.write("Main.scene.hor", &source);
+        let mut view = project.opened(&scene);
+        let file = project.0.join(mask);
+        let metres = glam::Vec2::splat(4.0);
+        let mut paint = GroundPaint::new([4, 4], metres);
+        paint.put(horizon::components3d::PixelRect { x0: 1, y0: 1, x1: 2, y1: 2 }, &[[9, 200, 3, 1]]);
+        let document = view.document.as_mut().expect("a scene");
+        document.masks.open(mask, file.clone(), paint.clone(), super::super::document::next_revision(), true);
+        assert!(document.dirty());
+
+        // No folder can be made where a file is, so the picture has no place, and nothing else changes.
+        fs::write(project.0.join("paint"), "in the way").expect("written");
+        let why = view.apply_changes(0, None).expect_err("the picture would be lost");
+        assert!(why.contains("Main_Yard.png"), "{why}");
+        assert_eq!((text(&view), &*fs::read_to_string(&prefab).expect("the prefab")), (&*source, floor));
+        assert!(view.document.as_ref().is_some_and(Document::dirty));
+
+        fs::remove_file(project.0.join("paint")).expect("gone");
+        view.apply_changes(0, None).expect("applied");
+        assert!(!text(&view).contains(mask) && fs::read_to_string(&prefab).expect("the prefab").contains(mask));
+        let there = GroundPaint::read(&fs::read(&file).expect("the picture"), metres).expect("a picture");
+        assert_eq!(there.png(), paint.png());
+    }
+
+    /// Stopping such a preview takes its steps away, and with them the one that could bring the prefab back.
+    #[test]
+    fn nothing_is_applied_from_a_preview_that_isnt_kept() {
+        let (_project, path, mut view) = lamps("apply-preview");
+        (view.running, view.play_keep) = (true, false);
+        assert!(view.apply_changes(0, None).is_err());
+        assert_eq!((text(&view), &*fs::read_to_string(&path).expect("the prefab")), (LAMPS, LAMP));
+    }
+
+    #[test]
+    fn a_copy_keeps_its_values_when_the_prefab_cannot_be_written() {
+        let (project, path, mut view) = lamps("not-applied");
+        let same = |view: &EngineWorkspaceView, prefab: &str| {
+            assert_eq!((text(view), &*fs::read_to_string(&path).expect("the prefab")), (LAMPS, prefab));
+            assert_eq!(view.document.as_ref().map(Document::dirty), Some(false));
+        };
+        view.move_first(&path, "(0, 1)");
+        view.load(project.0.join("Main.scene.hor"));
+        let why = view.apply_changes(0, None).expect_err("it has changes that aren't saved");
+        assert!(why.contains("lamp.prefab.hor"), "{why}");
+        same(&view, LAMP);
+
+        // Another program is faster than the disk.
+        let mut view = project.opened(&project.0.join("Main.scene.hor"));
+        let newer = LAMP.replace("30", "31");
+        assert!(view.write_prefab(&path, &newer, LAMP).is_err());
+        same(&view, LAMP);
+
+        // One that would hold a copy of itself.
+        let inside = LAMPS.replace("entity Ring {}", "entity Ring: prefabs.lamp {}");
+        let scene = project.write("Inside.scene.hor", &inside);
+        view.load(scene);
+        assert!(view.apply_changes(0, None).is_err());
+        assert_eq!((text(&view), &*fs::read_to_string(&path).expect("the prefab")), (&*inside, LAMP));
+    }
+
+    #[test]
+    fn a_copy_of_a_prefab_with_prefabs_in_it_changes_only_its_own() {
+        let project = Project::new("apply-inner");
+        fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
+        let inner = project.write("prefabs/lamp.prefab.hor", LAMP);
+        let outer = "prefab 2d\n\nentity Post: prefabs.lamp {\n    glow.radius: 40,\n    entity Second: prefabs.lamp {\n        at: (2, 2),\n    },\n}\n";
+        let path = project.write("prefabs/post.prefab.hor", outer);
+        let place = "scene 2d\n\nentity One: prefabs.post {\n    at: (5, 5),\n";
+        let source = format!("{place}    glow.radius: 80,\n    remove body,\n    Second.glow.radius: 7,\n    remove Second.body,\n}}\n");
+        let scene = project.write("Main.scene.hor", &source);
+        let mut view = project.opened(&scene);
+
+        view.apply_changes(0, None).expect("applied");
+        assert_eq!(text(&view), format!("{place}}}\n"));
+        assert_eq!(fs::read_to_string(&inner).expect("the lamp"), LAMP, "the lamps elsewhere stay as they are");
+        let applied = Document::load(&path).expect("the prefab can be read");
+        let fields = |id: usize| applied.entities[id].fields.iter().map(|field| (&*field.name, field_value(&applied.entities[id].fields, &applied.source, &[&field.name]).expect("a value"))).collect::<Vec<_>>();
+        assert_eq!(fields(0), [("glow.radius", "80")], "{}", applied.source);
+        assert_eq!(fields(1), [("at", "(2, 2)"), ("glow.radius", "7")], "{}", applied.source);
+        assert!([0, 1].iter().all(|id| applied.entities[*id].removed_names().eq(["body"])), "{}", applied.source);
+
+        view.history(false);
+        assert_eq!((text(&view), &*fs::read_to_string(&path).expect("the prefab")), (&*source, outer));
+    }
+
+    #[test]
+    fn a_single_field_goes_into_the_prefab_too() {
+        let (_project, path, mut view) = lamps("apply-field");
+        let radius = Property::new(None, "glow.radius", "80");
+        view.apply_changes(0, Some(&radius)).expect("applied");
+        assert_eq!(text(&view), LAMPS.replace("    glow.radius: 80,\n", ""));
+        assert_eq!(fs::read_to_string(&path).expect("the prefab"), LAMP.replace("30", "80"));
+        view.history(false);
+        assert_eq!((text(&view), &*fs::read_to_string(&path).expect("the prefab")), (LAMPS, LAMP));
     }
 }

@@ -4,9 +4,7 @@
 //! with Hex, also when Hex itself is ended from outside. A project that isn't on GitHub is never asked about.
 
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -117,62 +115,15 @@ fn is_github(url: &str) -> bool {
     host.split('.').any(|part| part == "github") && !host.contains(['/', '\\'])
 }
 
-/// The program's answer, or `None` when it has none in time. Whatever it started itself is ended with it.
+/// The program's answer, or `None` when it has none in time.
 fn ask(program: &OsString, root: &Path, limit: Duration, stop: &AtomicBool, started: &AtomicUsize) -> Option<String> {
     let mut command = horizon_tooling::process::hidden(program);
     command.args(["pr", "checks", "--json", "state"]).current_dir(root);
     // It would otherwise ask for a login or for a newer version of itself.
     command.env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1");
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     started.fetch_add(1, Ordering::Relaxed);
-    let bound = Bound::to_hex(&child);
-    let mut pipe = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut body = String::new();
-        pipe.read_to_string(&mut body).map(|_| body).ok()
-    });
-    let end = Instant::now() + limit;
-    let done = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if !stop.load(Ordering::Relaxed) && Instant::now() < end => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    // Before the reader is waited for, since what the program has started may hold the pipe as well.
-    drop(bound);
-    if done { reader.join().ok().flatten() } else { None }
-}
-
-/// Ends a program and all that it has started when this is dropped, and also when Hex is gone without dropping it.
-#[cfg(windows)]
-struct Bound(#[allow(dead_code)] Option<win32job::Job>);
-
-#[cfg(windows)]
-impl Bound {
-    fn to_hex(child: &Child) -> Self {
-        use std::os::windows::io::AsRawHandle;
-        let mut limits = win32job::ExtendedLimitInfo::new();
-        limits.limit_kill_on_job_close();
-        let job = win32job::Job::create_with_limit_info(&limits).ok();
-        Self(job.filter(|job| job.assign_process(child.as_raw_handle() as isize).is_ok()))
-    }
-}
-
-#[cfg(not(windows))]
-struct Bound;
-
-#[cfg(not(windows))]
-impl Bound {
-    fn to_hex(_: &Child) -> Self {
-        Self
-    }
+    let said = crate::tools::programs::ask_until(command, limit, &|| stop.load(Ordering::Relaxed))?;
+    said.ok.then_some(said.out)
 }
 
 /// Reads the answer of `gh pr checks --json state` as `"N/M CI"`.

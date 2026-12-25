@@ -801,6 +801,12 @@ impl HexApp {
             );
         }
         self.problems_due = rests.filter(|_| held);
+        // It knows the column as well, and says the same of the text that is open.
+        for fault in &self.engine_state.refused {
+            if !combined.iter().any(|item| item.is_error() && (&item.path, item.line) == (&fault.path, fault.line)) {
+                combined.push(fault.clone());
+            }
+        }
         // Where the language server has found something wrong itself, it says it better.
         for fault in &self.engine_state.unreadable {
             if !combined.iter().any(|item| item.is_error() && item.path == fault.path) {

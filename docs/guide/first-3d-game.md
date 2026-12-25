@@ -125,7 +125,7 @@ A model that isn't a plant from a library stands still at first. Choose grass, b
 
 ## Let grass grow
 
-1. Create a `GrassField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
+1. Create a `PlantField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
 2. Press **T**. While the field is chosen this tool is a brush, and its panel is at the top left of the view.
 3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
 
@@ -140,7 +140,7 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
 
-Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
+Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
 The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is a word that has to be in the name of the layer, which is the name you gave it in the Inspector. Where nothing is painted, it is the tag or the name of the thing the player walks on, so a block called `WoodBridge` sounds like wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
 

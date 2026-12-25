@@ -728,6 +728,9 @@ impl super::super::HexApp {
                 self.set_status(format!("Started language server '{server_name}'."), false);
             }
             DocumentLifecycleOutcome::Missing(_) | DocumentLifecycleOutcome::Failed { .. } => {}
+            DocumentLifecycleOutcome::Asking { server_name } => {
+                self.set_status(format!("Looking for language server '{server_name}'\u{2026}"), false);
+            }
             DocumentLifecycleOutcome::MissingAlreadyNotified { server_name, .. } => {
                 self.set_status(
                     format!("Language server '{server_name}' is not installed; see Output > Language Servers."),

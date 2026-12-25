@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -83,6 +84,11 @@ const POSE: [&str; 3] = ["at", "rotation", "scale"];
 /// What a prefab says of each of [`POSE`].
 type Pose = [Option<String>; POSE.len()];
 
+/// Whether a field belongs to a copy itself. It isn't a change of its prefab.
+pub(super) fn is_place(name: &str) -> bool {
+    matches!(name, "at" | "name" | "locked")
+}
+
 /// How many prefabs may stand behind each other.
 const MOST_BASES: usize = 32;
 
@@ -146,6 +152,25 @@ impl Parts {
             self.children[at].1.add(doc, child, load, depth)?;
         }
         Ok(())
+    }
+
+    /// Whether there is a component or a child of this name, which can be one such as `Arm.hand`.
+    fn gives(&self, name: &str) -> bool {
+        let child = |name: &str| self.children.iter().find(|(own, _)| own == name).map(|(_, parts)| parts);
+        self.components.iter().any(|(_, own)| own == name)
+            || child(name).is_some()
+            || name.split_once('.').is_some_and(|(of, rest)| child(of).is_some_and(|parts| parts.gives(rest)))
+    }
+
+    /// Takes away what [`gives`](Self::gives) finds.
+    fn take_away(&mut self, name: &str) {
+        self.components.retain(|(_, own)| own != name);
+        self.children.retain(|(own, _)| own != name);
+        if let Some((of, rest)) = name.split_once('.')
+            && let Some((_, parts)) = self.children.iter_mut().find(|(own, _)| own == of)
+        {
+            parts.take_away(rest);
+        }
     }
 
     /// Whether a component of a copy only changes one that the prefab gives.
@@ -858,7 +883,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-const SEVERAL: [&str; 2] = ["Material3D", "GroundLayer3D"];
+const SEVERAL: [&str; 3] = ["Material3D", "GroundLayer3D", "PlantKind3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -938,6 +963,16 @@ struct Step {
     chosen: Vec<usize>,
     /// The stroke on a mask that lies between here and there.
     painted: Option<Arc<Painted>>,
+    /// What was written into the file of a prefab together with this step.
+    prefab: Option<Arc<PrefabChange>>,
+}
+
+/// The text of a prefab's file before and after something was applied to it.
+#[derive(Debug)]
+pub(super) struct PrefabChange {
+    pub path: PathBuf,
+    pub before: String,
+    pub after: String,
 }
 
 /// How much of what was painted the steps of undo keep, in bytes.
@@ -1214,7 +1249,7 @@ impl Document {
 
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
-        Step { source, chosen: self.chosen.clone(), painted }
+        Step { source, chosen: self.chosen.clone(), painted, prefab: None }
     }
 
     fn add_step(&mut self, step: Step) {
@@ -1228,6 +1263,22 @@ impl Document {
         while bytes > PAINTED_LIMIT && self.undo.len() > 1 {
             bytes -= painted(&self.undo.remove(0));
         }
+    }
+
+    /// The change since `before` belongs together with that of a prefab's file, as one step.
+    pub fn add_prefab_change(&mut self, before: &str, change: PrefabChange) {
+        if before == self.source {
+            let step = self.step(before.to_owned(), None);
+            self.add_step(step);
+        }
+        if let Some(step) = self.undo.last_mut() {
+            step.prefab = Some(Arc::new(change));
+        }
+    }
+
+    /// What the next step back or forth has to write into the file of a prefab.
+    pub fn next_prefab_change(&self, redo: bool) -> Option<Arc<PrefabChange>> {
+        if redo { &self.redo } else { &self.undo }.last()?.prefab.clone()
     }
 
     /// A stroke on a mask is one step, together with what it changed in the text.
@@ -1307,7 +1358,7 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, chosen, painted }: Step, back: bool) -> Step {
+    fn go_to(&mut self, Step { source, chosen, painted, prefab }: Step, back: bool) -> Step {
         if let Some(painted) = &painted {
             self.masks.step(painted, back, next_revision());
         }
@@ -1315,7 +1366,7 @@ impl Document {
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted, prefab }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -2067,45 +2118,133 @@ impl Document {
         (index, None, key)
     }
 
-    /// Writes what `source` says of an entity over what `target` has.
-    fn merge_entity(&mut self, target: usize, source: &Document, source_id: usize) -> Result<(), String> {
-        let from = &source.entities[source_id];
-        for component in &from.components {
-            let own = &self.entities[target].components;
-            let same = |named: bool| {
-                own.iter().position(|c| c.kind == component.kind && (!named || c.name == component.name))
-            };
-            let Some(known) = same(true).or_else(|| same(false)) else {
-                let text = source.outdented(&component.range);
-                self.patch(self.append(&self.entities[target].block, &[text]), false)?;
+    /// Writes what `id` of `from`, a copy of `target`, changes into `target`. Where the copy is stays its own when
+    /// `is_copy` is true.
+    fn take_over(&mut self, target: usize, from: &Document, id: usize, is_copy: bool) -> Result<(), String> {
+        let node = &from.entities[id];
+        for name in node.removed_names() {
+            self.take_away(target, name)?;
+        }
+        let mut added = vec![];
+        for component in &node.components {
+            let there = self.entities[target].components.iter().position(|own| own.name == component.name);
+            let Some(there) = there else {
+                self.patch(self.append(&self.entities[target].block, &[from.outdented(&component.range)]), false)?;
+                added.push(&*component.name);
                 continue;
             };
+            let kind = &self.entities[target].components[there].kind;
+            if !kind.eq_ignore_ascii_case(&component.kind) {
+                return Err(format!("{} is a {kind} in the prefab and a {} here", component.name, component.kind));
+            }
             for field in &component.fields {
-                self.preview_field(target, Some(known), &field.name, source.source[field.value.clone()].to_owned())?;
+                self.preview_field(target, Some(there), &field.name, from.source[field.value.clone()].to_owned())?;
             }
         }
-        for field in &from.fields {
-            let (entity, component, key) = self.overridden(target, &field.name);
-            self.preview_field(entity, component, key, source.source[field.value.clone()].to_owned())?;
+        for child in from.children_of(id) {
+            let node = &from.entities[child];
+            let there = self.children_of(target).find(|own| self.entities[*own].name == node.name);
+            match there {
+                Some(there) if node.base.is_none() => self.take_over(there, from, child, false)?,
+                Some(there) => {
+                    let place = self.entities[there].range.clone();
+                    let text = indented(&from.outdented(&node.range), self.indentation(place.start));
+                    self.patch(vec![(place, text)], false)?;
+                }
+                None => {
+                    self.patch(self.insertion(Some(target), &from.outdented(&node.range)), false)?;
+                    added.push(&*node.name);
+                }
+            }
+        }
+        self.drop_hidden(target, &added)?;
+        for field in &node.fields {
+            if !(is_copy && is_place(&field.name)) {
+                let (entity, component, key) = self.overridden(target, &field.name);
+                self.preview_field(entity, component, key, from.source[field.value.clone()].to_owned())?;
+            }
         }
         Ok(())
     }
 
-    /// The same with the children, of which those with a name that is there already change that one.
-    fn merge_tree(&mut self, target: usize, source: &Document, source_id: usize) -> Result<(), String> {
-        self.merge_entity(target, source, source_id)?;
-        for (id, child) in source.entities.iter().enumerate().filter(|(_, node)| node.parent == Some(source_id)) {
-            let same = |node: &Entity| node.parent == Some(target) && node.name == child.name;
-            match self.entities.iter().position(same) {
-                Some(own) => self.merge_tree(own, source, id)?,
-                None => self.patch(self.insertion(Some(target), &source.outdented(&child.range)), false)?,
+    /// Takes out the values such as `glow.radius` that an entity has for what was `added` to it with a value of its own.
+    fn drop_hidden(&mut self, id: usize, added: &[&str]) -> Result<(), String> {
+        let node = &self.entities[id];
+        let is_hidden = |field: &&Field| {
+            let is_added = field.name.split_once('.').is_some_and(|(of, _)| added.contains(&of));
+            let (entity, component, key) = self.overridden(id, &field.name);
+            let is_said = || self.fields_of(entity, component).0.iter().any(|own| own.name.eq_ignore_ascii_case(key));
+            is_added && (entity, component) != (id, None) && is_said()
+        };
+        let hidden: Vec<_> = node.fields.iter().filter(is_hidden).map(|field| field.start..field.value.end).collect();
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        let places = self.removals(&node.block, hidden);
+        self.patch(places.into_iter().map(|place| (place, String::new())).collect(), false)
+    }
+
+    /// Takes a component or a child away from an entity. What a prefab gives it is named as removed.
+    fn take_away(&mut self, id: usize, name: &str) -> Result<(), String> {
+        let node = &self.entities[id];
+        let is_of_it = |field: &&Field| field.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'));
+        let fields = node.fields.iter().filter(is_of_it);
+        let components = node.components.iter().filter(|component| component.name == name);
+        let children = self.children_of(id).map(|child| &self.entities[child]).filter(|child| child.name == name);
+        let things: Vec<_> = components.map(|it| it.range.clone()).chain(children.map(|it| it.range.clone())).collect();
+        let gone: Vec<_> = fields.map(|field| field.start..field.value.end).chain(things).collect();
+        if !gone.is_empty() {
+            let places = self.removals(&node.block, gone);
+            self.patch(places.into_iter().map(|place| (place, String::new())).collect(), false)?;
+        }
+        if let Some((of, rest)) = name.split_once('.') {
+            let child = self.children_of(id).find(|child| self.entities[*child].name == of);
+            if let Some(child) = child {
+                return self.take_away(child, rest);
             }
+        }
+        let is_given = self.inherited(id).is_some_and(|parts| parts.gives(name));
+        if is_given && !self.entities[id].removed_names().any(|removed| removed == name) {
+            self.patch(self.append(&self.entities[id].block, &[format!("remove {name}")]), false)?;
         }
         Ok(())
     }
 
+    /// What the prefabs give an entity beside its own text. Nothing if they can't be read or there are none.
+    fn inherited(&self, id: usize) -> Option<Parts> {
+        let node = &self.entities[id];
+        if let Some(base) = &node.base {
+            let root = self.root.clone().or_else(|| super::prefabs::base_dir(None, &self.path))?;
+            return Parts::known(&root, base).map(|parts| (*parts).clone());
+        }
+        let given = self.inherited(node.parent?)?;
+        given.children.into_iter().find(|(name, _)| *name == node.name).map(|(_, parts)| parts)
+    }
+
+    /// Writes everything that a copy changes or has for itself into its prefab, but not where the copy is.
     pub fn apply_to_prefab(&self, index: usize, prefab: &mut Document) -> Result<(), String> {
-        prefab.merge_entity(0, self, index)
+        prefab.take_over(0, self, index, true)
+    }
+
+    /// Writes one field of a copy into its prefab, which has `parts` with what its own prefabs give it.
+    pub fn apply_field(
+        &self,
+        index: usize,
+        (component, key): (Option<usize>, &str),
+        value: String,
+        prefab: &mut Document,
+        parts: &Parts,
+    ) -> Result<(), String> {
+        let Some(component) = component.map(|at| &self.entities[index].components[at]) else {
+            let (entity, component, key) = prefab.overridden(0, key);
+            return prefab.preview_field(entity, component, key, value);
+        };
+        if !parts.has(component) {
+            return Err("The prefab lacks this component".into());
+        }
+        let key = format!("{}.{key}", component.name);
+        let (entity, component, key) = prefab.overridden(0, &key);
+        prefab.preview_field(entity, component, key, value)
     }
 
     /// The entities right below another one, in the order of the text.
@@ -2118,9 +2257,19 @@ impl Document {
     /// Takes everything out by which copies differ from their prefabs, as one step, so that they follow them again.
     /// Where a copy stands stays its own, and so does what only the copy has. Answers with where the copies are then.
     pub fn revert_copies(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize]) -> Result<Vec<usize>, String> {
+        self.follow(copies, chosen, false)
+    }
+
+    /// As [`revert_copies`](Self::revert_copies) for a copy whose prefab has just got everything from it, so that nothing
+    /// is the copy's own any more but where it stands.
+    pub fn leave_to_prefab(&mut self, copy: usize, parts: Rc<Parts>, chosen: &[usize]) -> Result<Vec<usize>, String> {
+        self.follow(&[(copy, parts)], chosen, true)
+    }
+
+    fn follow(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize], has_all: bool) -> Result<Vec<usize>, String> {
         let (mut ranges, mut lost) = (vec![], vec![]);
         for (id, parts) in copies {
-            self.changes_of(*id, parts, true, &mut ranges, &mut lost);
+            self.changes_of(*id, parts, (true, has_all), &mut ranges, &mut lost);
         }
         // Whoever has gone takes everything below along.
         let mut is_gone = vec![false; self.entities.len()];
@@ -2133,15 +2282,26 @@ impl Document {
     }
 
     /// Finds the places of what a copy changes, and the entities that go as a whole. Whether nothing would be left of
-    /// this entity, and then its own places aren't among them.
-    fn changes_of(&self, id: usize, parts: &Parts, is_copy: bool, ranges: &mut Vec<Range<usize>>, lost: &mut Vec<usize>) -> bool {
+    /// this entity, and then its own places aren't among them. `has_all` says that the prefab has everything already.
+    fn changes_of(
+        &self,
+        id: usize,
+        parts: &Parts,
+        (is_copy, has_all): (bool, bool),
+        ranges: &mut Vec<Range<usize>>,
+        lost: &mut Vec<usize>,
+    ) -> bool {
         let node = &self.entities[id];
-        let is_own_component = |component: &&Component| !parts.has(component);
+        // What the copy has in the place of something needs that gone, and is its own as a whole.
+        let replaced: Vec<_> = node.removed_names().filter(|name| !has_all && self.is_replaced(id, parts, name)).collect();
+        let mut left = Cow::Borrowed(parts);
+        for name in &replaced {
+            left.to_mut().take_away(name);
+        }
+        let parts = &*left;
         let of_prefab = |child: usize| parts.children.iter().find(|(name, _)| *name == self.entities[child].name);
-        let stays = |name: &str| is_copy && matches!(name, "at" | "name" | "locked") || self.is_own_value(id, parts, name);
-        // What the copy has in the place of a component needs that one gone.
-        let is_in_the_way = |name: &str| node.components.iter().filter(is_own_component).any(|own| own.name == name);
-        let removed = node.removed.iter().filter(|(_, name)| !is_in_the_way(name)).map(|(range, _)| range.clone());
+        let stays = |name: &str| is_copy && is_place(name) || self.is_own_value(id, parts, name);
+        let removed = node.removed.iter().filter(|(_, name)| !replaced.contains(&&**name)).map(|(range, _)| range.clone());
         let fields = node.fields.iter().filter(|field| !stays(&field.name)).map(|field| field.start..field.value.end);
         let components = node.components.iter().filter(|component| parts.has(component)).map(|component| component.range.clone());
         let mut gone: Vec<_> = fields.chain(components).chain(removed).collect();
@@ -2150,7 +2310,7 @@ impl Document {
             entries += 1;
             let Some((_, parts)) = of_prefab(child) else { continue };
             // One with a prefab of its own stands in the place of the other.
-            if self.entities[child].base.is_some() || self.changes_of(child, parts, false, ranges, lost) {
+            if self.entities[child].base.is_some() || self.changes_of(child, parts, (false, has_all), ranges, lost) {
                 gone.push(self.entities[child].range.clone());
                 lost.push(child);
             }
@@ -2162,6 +2322,23 @@ impl Document {
             ranges.extend(self.removals(&node.block, gone));
         }
         false
+    }
+
+    /// Whether a copy that removes `name`, such as `zone` or `Arm.hand`, has something of its own in that place.
+    fn is_replaced(&self, id: usize, parts: &Parts, name: &str) -> bool {
+        if self.entities[id].components.iter().any(|own| own.name == name && !parts.has(own)) {
+            return true;
+        }
+        let (of, rest) = name.split_once('.').map_or((name, None), |(of, rest)| (of, Some(rest)));
+        let child = self.children_of(id).find(|child| self.entities[*child].name == of && self.entities[*child].base.is_none());
+        match (child, rest) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(child), Some(rest)) => {
+                let parts = parts.children.iter().find(|(name, _)| name == of).map(|(_, parts)| parts);
+                parts.is_some_and(|parts| self.is_replaced(child, parts, rest))
+            }
+        }
     }
 
     /// Whether `name`, such as `glow.radius` or `Arm.Ring.at`, is a value for something that only the copy has.
@@ -2246,7 +2423,7 @@ impl Document {
         let node = &self.entities[index];
         let mut merged = prefab.clone();
         merged.rename(0, &node.name)?;
-        merged.merge_tree(0, self, index)?;
+        merged.take_over(0, self, index, false)?;
         let text = merged.outdented(&merged.entities[0].range);
         let text = indented(&text, self.indentation(node.range.start));
         self.patch(vec![(node.range.clone(), text)], true)
@@ -2669,6 +2846,13 @@ entity Three: prefabs.thing {{}}
         let replaced = "    remove zone,\n    Hitbox2D zone {\n        damage: 2,\n    },\n    zone.damage: 3,\n";
         assert_eq!(reverted(replaced), replaced);
         assert_eq!(reverted("    remove zone,\n"), "");
+
+        // The same in the arm, where what is gone is named from outside.
+        let hand = "    remove Arm.hand,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.hand.damage: 3,\n";
+        assert_eq!(reverted(hand), hand);
+        let arm = "    remove Arm,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.at: (5, 6),\n";
+        assert_eq!(reverted(arm), arm);
+        assert_eq!(reverted("    remove Arm.hand,\n    remove Arm,\n"), "");
 
         // A value for what is in the arm of the prefab, and one for what only the arm of this copy has.
         let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";

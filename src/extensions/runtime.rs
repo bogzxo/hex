@@ -24,6 +24,7 @@ use crate::extensions::manifest::{
     ExtensionCommandInfo, ExtensionError, ExtensionManifest, ExtensionSetting,
     ExtensionViewContribution, apply_extension_value, resolve_confined_path,
 };
+use crate::extensions::prepared::Prepared;
 
 const HEX_COMPAT_VERSION: &str = "1.0.3";
 
@@ -833,13 +834,8 @@ impl ActiveExtension {
         editor_snapshot: EditorContextSnapshot,
         left_side_shown: bool,
         right_side_shown: bool,
+        prepared: Option<&Prepared>,
     ) -> Result<Self, ExtensionError> {
-        let source =
-            fs::read_to_string(&manifest.manifest_path).map_err(|e| ExtensionError::Io {
-                path: manifest.manifest_path.clone(),
-                source: e,
-            })?;
-
         let effects = Rc::new(RefCell::new(HostEffects {
             settings_values: initial_settings,
             editor: editor_snapshot,
@@ -858,9 +854,19 @@ impl ActiveExtension {
             .map(|s| s.replace('\\', "/"))
             .unwrap_or_else(|| "extension.hor".to_owned());
 
+        let source = match prepared.and_then(|it| it.text(&source_name)) {
+            Some(text) => text.clone(),
+            None => {
+                fs::read_to_string(&manifest.manifest_path).map_err(|e| ExtensionError::Io {
+                    path: manifest.manifest_path.clone(),
+                    source: e,
+                })?
+            }
+        };
         let mut runtime = Runtime::new()
             .with_source_name(source_name)
-            .with_cancel(cancel.clone());
+            .with_cancel(cancel.clone())
+            .with_parsed(prepared.map(Prepared::parsed).unwrap_or_default());
 
         {
             let printed_eff = effects.clone();
@@ -906,6 +912,9 @@ impl ActiveExtension {
                 } else {
                     rel.to_owned()
                 };
+                if let Some(text) = prepared.and_then(|it| it.text(&normalized)) {
+                    return Ok(text.clone());
+                }
                 let target = resolve_confined_path(&folder, &normalized)?;
                 fs::read_to_string(&target).map_err(|e| format!("failed to read '{rel}': {e}"))
             },
@@ -1386,6 +1395,7 @@ mod tests {
             EditorContextSnapshot::default(),
             true,
             true,
+            None,
         )
         .expect("move_editor should load with relative includes");
         assert!(active.failed.is_none());

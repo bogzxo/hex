@@ -35,6 +35,7 @@ pub mod lsp;
 pub mod lsp_results;
 pub mod output;
 pub mod problems;
+pub mod programs;
 pub mod ribbon;
 pub mod setup_flow;
 pub mod task_picker;
@@ -57,6 +58,7 @@ use horizon_tooling::{
 use horizon_ui::editor::CodeEditor;
 use serde_json::{Map, Value, json};
 
+use self::programs::Real;
 use crate::bridge::{
     AppAction, BottomTab, CommandDescriptor, DiagnosticItem, DocumentLocation, SidebarView,
 };
@@ -163,6 +165,17 @@ pub struct Tools {
     selected_solution: Option<PathBuf>,
     missing_said: HashSet<String>,
     missing_notices: Vec<MissingServerNotice>,
+    /// The documents whose server waits for what rustup says about it.
+    asked: Vec<Asked>,
+}
+
+/// A document whose server is a program of rustup's that may only stand in for the real one.
+#[derive(Debug)]
+struct Asked {
+    document: PathBuf,
+    program: PathBuf,
+    /// The project it was asked for, if that is trusted.
+    folder: Option<PathBuf>,
 }
 
 impl Default for Tools {
@@ -188,6 +201,7 @@ impl Default for Tools {
             selected_solution: None,
             missing_said: HashSet::new(),
             missing_notices: Vec::new(),
+            asked: Vec::new(),
         }
     }
 }
@@ -624,14 +638,41 @@ impl Tools {
                 needs_satisfied,
                 trusted,
             } => {
+                let mut command = command;
                 if !needs_satisfied {
                     return DocumentLifecycleOutcome::SkippedMissingProject {
                         server_name: spec.name,
                         root,
                     };
                 }
-                if located.is_none() {
-                    return self.record_missing_server(path, &spec, &command, false);
+                // No test starts a server of this computer. One that is about servers names its own by its path.
+                if crate::profile::in_test_run()
+                    && spec.name != HIDL_SERVER_NAME
+                    && Path::new(&command).components().count() == 1
+                {
+                    return DocumentLifecycleOutcome::SkippedDeferred;
+                }
+                let Some(located) = located else {
+                    return self.record_missing_server(path, &spec, &command, None);
+                };
+                if allow_start {
+                    let folder = trusted.then(|| root.clone());
+                    match programs::real_now(&located, folder.as_deref(), self.debug.waker()) {
+                        Some(Real::Here(found)) if found == located => {}
+                        Some(Real::Here(found)) => command = found.to_string_lossy().into_owned(),
+                        Some(missing) => {
+                            return self.record_missing_server(path, &spec, &command, Some(&missing));
+                        }
+                        None => {
+                            self.asked.retain(|it| it.document != path);
+                            self.asked.push(Asked {
+                                document: path.to_path_buf(),
+                                program: located,
+                                folder,
+                            });
+                            return DocumentLifecycleOutcome::Asking { server_name: spec.name };
+                        }
+                    }
                 }
                 if !trusted {
                     return DocumentLifecycleOutcome::DeferredOptIn {
@@ -669,7 +710,7 @@ impl Tools {
                         solution,
                     },
                     Err(LspEvent::ServerMissing { .. }) => {
-                        self.record_missing_server(path, &spec, &command, false)
+                        self.record_missing_server(path, &spec, &command, None)
                     }
                     Err(LspEvent::ServerFailed { server_key, reason }) => {
                         self.output.append_line(
@@ -684,6 +725,15 @@ impl Tools {
                 }
             }
         }
+    }
+
+    /// The documents that waited for rustup and may be opened again now that it has answered.
+    pub fn take_answered(&mut self) -> Vec<PathBuf> {
+        if self.asked.is_empty() {
+            return Vec::new();
+        }
+        let is_ready = |it: &mut Asked| !programs::is_asking(&it.program, it.folder.as_deref());
+        self.asked.extract_if(.., is_ready).map(|it| it.document).collect()
     }
 
     /// Mirrors `HexLanguages.FollowMovedFiles`: closes `old_path` and opens `new_path`.
@@ -777,9 +827,13 @@ impl Tools {
         path: &Path,
         spec: &LanguageServerSpec,
         command: &str,
-        needs_trust_opt_in: bool,
+        stand_in: Option<&Real>,
     ) -> DocumentLifecycleOutcome {
-        let key = spec.name.to_ascii_lowercase();
+        let mut key = spec.name.to_ascii_lowercase();
+        if stand_in == Some(&Real::NoAnswer) {
+            // It may turn out later that it is missing, which is then said as well.
+            key.push('?');
+        }
         if !self.policy.missing_cards || self.policy.is_missing_quiet(&spec.name) {
             return DocumentLifecycleOutcome::SkippedDisabled {
                 server_name: spec.name.clone(),
@@ -791,7 +845,17 @@ impl Tools {
             };
         }
         let hint = spec.install.clone().or_else(|| spec.releases_page());
+        let install = hint.as_ref().map_or_else(String::new, |hint| format!(" Install: {hint}"));
         let msg = match &hint {
+            _ if stand_in == Some(&Real::NoAnswer) => format!(
+                "Whether the {} language server '{command}' is installed is not known, since rustup gave no answer.",
+                spec.language_id
+            ),
+            _ if stand_in.is_some() => format!(
+                "The {} language server '{command}' is not installed. Only the stand-in that rustup puts in its place \
+                 is there, which can't do its work.{install}",
+                spec.language_id
+            ),
             _ if spec.name == HIDL_SERVER_NAME => format!(
                 "HIDL language server '{command}' was not found next to Hex or on PATH. Build hidl-cli, \
                  then put `hidl` next to Hex or on PATH, or set its path under Editor, Language servers."
@@ -819,8 +883,8 @@ impl Tools {
             message: msg,
             install_hint: hint,
             can_quiet: true,
-            needs_trust_opt_in,
-            failure: None,
+            needs_trust_opt_in: false,
+            failure: (stand_in == Some(&Real::NoAnswer)).then(|| "rustup gave no answer when it was asked for it.".to_owned()),
         };
         self.missing_notices.push(notice.clone());
         DocumentLifecycleOutcome::Missing(notice)

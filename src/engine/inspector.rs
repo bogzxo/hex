@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
-use horizon::components3d::{GrassPaint, field_help};
+use horizon::components3d::{PlantPaint, field_help};
 use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -1510,7 +1510,7 @@ fn paint_value(
                 _ if mixed != 0 => DIFFERENT,
                 "" if painted => "Nothing painted yet",
                 text if painted => {
-                    said = match GrassPaint::read(text).map(|paint| paint.touched()) {
+                    said = match PlantPaint::read(text).map(|paint| paint.touched()) {
                         Some(1) => "1 cell painted".to_owned(),
                         Some(count) => format!("{count} cells painted"),
                         None => "Can't be read".to_owned(),

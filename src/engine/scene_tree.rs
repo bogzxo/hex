@@ -12,9 +12,9 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
-use super::document::{Document, Entity, field_value, unquote};
+use super::document::{Document, Entity, field_value, is_place, unquote};
 use super::thumbs::{self, Thumb, ThumbCache};
-use super::{Hit, Region, icon, label, pill};
+use super::{Hint, Hit, Region, icon, label, pill};
 
 static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
@@ -67,7 +67,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("ReflectionProbe3D", "mirror", "✧"),
     ("CharacterBody3D", "person", "◎"),
     ("CharacterBody2D", "symbol-class", "◎"),
-    ("GrassField3D", "graph", "≋"),
+    ("PlantField3D", "graph", "≋"),
     ("ParticleEmitter3D", "sparkle", "⁂"),
     ("NaniteMesh3D", "ruby", "◆"),
     ("PrototypeBlock3D", "symbol-method", "■"),
@@ -88,6 +88,11 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("BoneAttachment3D", "plug", "◇"),
     ("Collider3D", "shield", "▢"),
 ];
+
+/// Whether a copy of a prefab says something else than the prefab. Where it stands, its name and its lock are its own anyway.
+fn differs(node: &Entity) -> bool {
+    node.base.is_some() && (!node.components.is_empty() || node.fields.iter().any(|field| !is_place(&field.name)))
+}
 
 /// The icon for a row, and what stands for it without the font of icons.
 fn sign(node: &Entity, is_parent: bool) -> (&'static str, &'static str) {
@@ -438,7 +443,7 @@ impl SceneTree {
                     label(
                         canvas,
                         ctx.font,
-                        "Waiting for a runtime scene feed",
+                        "Waiting for the game",
                         bounds.x + 10.0,
                         bounds.y + 78.0,
                         t.readable_muted(),
@@ -629,7 +634,7 @@ impl SceneTree {
                         ink,
                     )
                 });
-                if node.base.is_some() && (!node.fields.is_empty() || !node.components.is_empty()) {
+                if differs(node) {
                     canvas.circle(Vec2::new(eye.x - 3.0, row.center().y), 2.5, t.accent);
                 }
                 icon(
@@ -668,7 +673,9 @@ impl SceneTree {
                 if let Some(r) = Rect::new(expand.right(), row.y, row.right() - expand.right(), ROW)
                     .intersection(list)
                 {
-                    hits.push(Region::new(r, Hit::Entity(id), Rc::clone(name)));
+                    // The whole name is only worth a hint where the row cuts it off.
+                    let is_cut = ctx.font.measure(name, 13.0).x > name_bounds.width;
+                    hits.push(Region::new(r, Hit::Entity(id), if is_cut { Hint::Kept(Rc::clone(name)) } else { Hint::Static("") }));
                 }
                 if let Some(r) = eye.intersection(list) {
                     hits.push(Region::new(r, Hit::Visibility(id), "Toggle visibility"));
@@ -684,6 +691,16 @@ impl SceneTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_is_marked_only_when_it_says_something_else_than_its_prefab() {
+        let source = "scene 3d\nentity Moved: prefabs.coin {\n    at: (1, 2, 3),\n    locked: true,\n}\n\
+            entity Turned: prefabs.coin {\n    at: (1, 2, 3),\n    rotation: (0, 90, 0),\n}\n\
+            entity Bigger: prefabs.coin {\n    zone.radius: 2,\n}\nentity Plain {\n    scale: (2, 2, 2),\n}\n";
+        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let marked: Vec<_> = document.entities.iter().map(differs).collect();
+        assert_eq!(marked, [false, true, true, false]);
+    }
 
     #[test]
     fn every_kind_has_a_sign_of_its_own() {

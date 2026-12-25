@@ -852,6 +852,9 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         for path in m.stripped_paths.iter().take(30) {
             emit(Event::Log(format!("  - {path}")));
         }
+        for (model, file) in &m.missing {
+            emit(Event::Log(format!("{model} names {file}, which is not there. The game will miss it")));
+        }
         Ok(Some(plan))
     })?
     .ok_or("No plan")?;
@@ -865,15 +868,15 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
         let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
-        let left = cook3d::cook(root, &mut entries, &mut files, &paths, options.light, options.cancel.as_deref(), emit)?;
+        let cooked = cook3d::cook(root, &mut entries, &mut files, &plan, options.light, options.cancel.as_deref(), emit)?;
         if options.target == Target::Web {
             // A page fetches of these what the picture needs, in parts.
             let all = std::mem::take(&mut entries);
             (beside, entries) = all.into_iter().partition(|(path, _)| path.starts_with(CACHE_DIRECTORY));
             files_beside = std::mem::take(&mut files);
-            cook3d::can_run_in_a_browser(&entries, &paths, &left)?;
+            cook3d::can_run_in_a_browser(&entries, &paths, &plan, &cooked)?;
         }
-        let assets = assets.filter(|f| !left.contains(&f.path));
+        let assets = assets.filter(|f| !cooked.home.contains(&f.path));
         files.extend(assets.map(|file| (file.path.clone(), root.join(&file.path))));
         let sizes = files.values().filter_map(|path| fs::metadata(path).ok()).map(|file| file.len());
         let total: u64 = entries.values().map(|b| b.len() as u64).chain(sizes).sum();
@@ -1073,7 +1076,7 @@ mod tests {
             ),
             (
                 "prefabs/player.prefab.hor",
-                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: assets.sprites.player_idle },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
+                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: \"assets/sprites/player_idle.png\" },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
             ),
             (
                 "prefabs/coin.prefab.hor",
@@ -1163,6 +1166,55 @@ mod tests {
         let cooked = |end: &str| pack.keys().filter(|path| path.starts_with(".hex/cache/nanite/") && path.ends_with(end)).count();
         assert_eq!((cooked("/packed.json"), cooked(".hmesh")), (1, 2), "{:?}", pack.keys());
         assert!(!pack.contains_key("models/chair.obj"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The model names five pictures. Four of them somebody else reads as well, each in another way.
+    #[test]
+    fn a_cooked_model_leaves_the_pictures_that_others_read() {
+        let root = project();
+        let put = |path: &str, bytes: &[u8]| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        let picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x04\0\0\0\x04\x08\x02\0\0\0\x26\x93\x09\x29\0\0\0\x10IDAT\x78\xda\x63\x68\x68\xf8\x0f\x47\x0c\xc4\x71\x00\x36\xd1\x1f\xf1\x02\xd7\x21\x2b\0\0\0\0IEND\xae\x42\x60\x82";
+        let mut room = "mtllib room.mtl\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n".to_owned();
+        let mut paints = String::new();
+        for (z, name) in ["wood", "stone", "leaf", "hero_n", "grass"].into_iter().enumerate() {
+            put(&format!("models/{name}.png"), picture);
+            room += &format!("v 0 0 {z}\nv 1 0 {z}\nv 1 1 {z}\nv 0 1 {z}\nusemtl {name}\nf -4/1 -3/2 -2/3 -1/4\n");
+            paints += &format!("newmtl {name}\nmap_Kd {name}.png\n");
+        }
+        put("models/room.obj", room.as_bytes());
+        put("models/room.mtl", paints.as_bytes());
+        put("models/hero.png", picture);
+        put("tiles/stone.png", picture);
+        put("maps/a.tmx", b"<image source=\"../tiles/stone.png\"/>");
+        put("maps/list.json", b"[\"models/leaf.png\"]");
+        put(
+            "project.hor",
+            b"project { name: \"Dash\", namespace: Dash, version: 1.2.3, entry_scene: \"scenes/Main.scene.hor\", keep: [\"models/wo*.png\"] }\n",
+        );
+        put("scenes/Main.scene.hor", b"scene 3d\nentity Room {\n  NaniteMesh3D mesh { asset: \"models/room.obj\" }\n}\n");
+        put(
+            "scripts/Show.hor",
+            b"namespace Dash;\n\nfunc shown(name: text): text => $\"models/{name}.png\";\nfunc hero(): text => \"models/hero.png\";\nfunc tiles(): text => \"maps/a.tmx\";\nfunc list(): text => \"maps/list.json\";\n",
+        );
+        let mut log = String::new();
+        let report = publish(&options(&root, Target::PackOnly), &mut |event| {
+            if let Event::Log(line) = event {
+                log += &(line + "\n");
+            }
+        })
+        .unwrap();
+        let pack = package::read_pack(&fs::read(&report.output).unwrap()).unwrap();
+        for path in ["models/wood.png", "tiles/stone.png", "models/leaf.png", "models/hero.png", "models/hero_n.png"] {
+            assert!(pack.contains_key(path), "{path}\n{log}");
+        }
+        for path in ["models/room.obj", "models/room.mtl", "models/stone.png", "models/grass.png"] {
+            assert!(!pack.contains_key(path), "{path}\n{log}");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1423,6 +1475,89 @@ mod tests {
         let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
         assert!(report.output.is_file());
         assert!(log.iter().any(|line| line.starts_with("Program bytecode")), "{}", log.join("\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `hidl check` sees a copy without the pictures, sounds, fonts and maps of the project. It asks for none of them.
+    #[test]
+    fn a_game_that_names_files_of_every_kind_can_be_published() {
+        let root = project();
+        for (path, text) in [
+            (
+                "scenes/Main.scene.hor",
+                "scene 2d\nentity Hero { Sprite2D sprite { asset: \"assets/sprites/hero.sheet.hor\", sprite_name: \"idle\" } }\nentity Coin : prefabs.coin { at: (8, 0) }\nentity Cave { Tilemap2D map { asset: \"assets/maps/cave.tiles.hor\" } }\nentity Room { Tilemap2D map { asset: \"assets/maps/room.tmx\" } }\nentity Words { Text2D words { text: \"Dash\", font: \"assets/fonts/own.ttf\" } }\nentity Horn { AudioSource2D horn { audio: \"assets/audio/horn.wav\" }, Sounds sounds {} }\nentity Screen { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\n",
+            ),
+            (
+                "layouts/hud.layout.hor",
+                "layout\nstack hud {\n    image coin { file: \"assets/sprites/coin.png\" },\n}\n",
+            ),
+            (
+                "scripts/Sounds.hor",
+                "namespace Dash;\n\nbehaviour Sounds() {\n    on ready { play_sound(\"assets/audio/start.wav\"); }\n}\n",
+            ),
+            (
+                "assets/sprites/hero.sheet.hor",
+                "let sheet = { images: { hero: { file: \"player_idle.png\", cell: (8, 8), sprites: { idle: { cell: (0, 0) } } } } };\n",
+            ),
+            (
+                "assets/maps/cave.tiles.hor",
+                "tiles {\n    size: (8, 8),\n    sets: { cave: { image: \"assets/maps/cave.png\", kinds: { \"#\": { tile: (0, 0) } } } },\n    layers: { ground: { rows: [\"###\"] } },\n}\n",
+            ),
+            ("assets/maps/room.tmx", "<map><tileset><image source=\"room.png\"/></tileset></map>"),
+            ("assets/maps/cave.png", "cave"),
+            ("assets/maps/room.png", "room"),
+            ("assets/fonts/own.ttf", "font"),
+            ("assets/audio/horn.wav", "horn"),
+            ("assets/audio/start.wav", "start"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(program("HIDL", "hidl"));
+        options.tier = Tier::Bytecode;
+        let mut log = Vec::new();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                log.push(line);
+            }
+        });
+        let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
+        assert!(report.output.is_file());
+        // Everything the game names is in it, and the prefabs and the picture that nobody names aren't.
+        assert!(log.iter().any(|line| line.contains("10 asset(s)")), "{}", log.join("\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The game takes a prefab and a layout from any folder, and so does whoever publishes it.
+    #[test]
+    fn a_game_with_prefabs_and_layouts_in_unusual_folders_can_be_published() {
+        let root = project();
+        for (path, text) in [
+            (
+                "scenes/Main.scene.hor",
+                "scene 2d\nentity Box : \"assets/things/box.prefab.hor\" { at: (0, 0) }\nentity Usual { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\nentity Other { CanvasLayer canvas { layout: \"ui/extra.layout.hor\" } }\n",
+            ),
+            (
+                "assets/things/box.prefab.hor",
+                "prefab 2d\nentity Box { Sprite2D sprite { asset: \"assets/sprites/coin.png\" } }\n",
+            ),
+            ("layouts/hud.layout.hor", "layout\nstack hud {\n    label words { text: \"one\" },\n}\n"),
+            ("ui/extra.layout.hor", "layout\nstack extra {\n    label words { text: \"two\" },\n}\n"),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let kept = reach::plan(&root, &inventory, None).unwrap().kept;
+        for path in ["assets/things/box.prefab.hor", "layouts/hud.layout.hor", "ui/extra.layout.hor", "assets/sprites/coin.png"] {
+            assert!(kept.contains(path), "{path} is missing in {kept:?}");
+        }
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(program("HIDL", "hidl"));
+        options.tier = Tier::Bytecode;
+        let report = publish(&options, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
+        assert!(report.output.is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

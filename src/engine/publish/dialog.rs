@@ -775,7 +775,12 @@ impl PublishDialog {
                     .map(String::as_str)
                     .collect();
                 let more = m.stripped.saturating_sub(stripped.len());
-                let note = if m.stripped == 0 {
+                let missing = m.missing.first();
+                let note = if let Some((model, file)) = missing {
+                    let more = m.missing.len() - 1;
+                    let more = if more > 0 { format!(" \u{b7} +{more} more") } else { String::new() };
+                    format!("{model} names {file}, which is not there{more}")
+                } else if m.stripped == 0 {
                     format!(
                         "Starts with {} \u{b7} every file is used",
                         m.entry_scene
@@ -797,7 +802,7 @@ impl PublishDialog {
                     &fit(&ui, &note, SMALL, panel.width - 28.0),
                     Vec2::new(panel.x + 14.0, panel.y + 66.0),
                     SMALL,
-                    t.readable_muted(),
+                    if missing.is_some() { t.danger } else { t.readable_muted() },
                 );
             }
         }

@@ -24,7 +24,7 @@ func project_road_bands(
     band_count: int,
 ): list<vec3> {
     var out: list<vec3> = [];
-    let total = course.len();
+    let total = course.length;
     var dx = 0.0;
     var curve_accum = 0.0;
     for b in 0..band_count {

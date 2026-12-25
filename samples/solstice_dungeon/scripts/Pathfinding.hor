@@ -10,8 +10,8 @@ thread func find_dungeon_path(
     goal_x: int,
     goal_y: int
 ): list<ivec2> {
-    if (cols <= 0 || grid.len() == 0) return [];
-    let rows = grid.len() / cols;
+    if (cols <= 0 || grid.length == 0) return [];
+    let rows = grid.length / cols;
     let total = cols * rows;
     if (start_x < 0 || start_y < 0 || start_x >= cols || start_y >= rows) return [];
     if (goal_x < 0 || goal_y < 0 || goal_x >= cols || goal_y >= rows) return [];
@@ -39,11 +39,11 @@ thread func find_dungeon_path(
     ];
 
     var found = false;
-    while (open.len() > 0) {
+    while (open.length > 0) {
         // Select lowest f = g + Manhattan heuristic deterministically.
         var best_i = 0;
         var best_f = 9999999;
-        for i in 0..open.len() {
+        for i in 0..open.length {
             let idx = open[i];
             let cx = idx % cols;
             let cy = idx / cols;
@@ -101,8 +101,8 @@ thread func find_dungeon_path(
         step = parent[step];
     }
     var path: list<ivec2> = [];
-    for i in 0..rev.len() {
-        path.push(rev[rev.len() - 1 - i]);
+    for i in 0..rev.length {
+        path.push(rev[rev.length - 1 - i]);
     }
     path
 }
