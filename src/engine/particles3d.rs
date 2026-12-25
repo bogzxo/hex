@@ -1,5 +1,5 @@
-//! Fire, smoke, sparks, dust, rain and snow to begin with. Each is some lines of a scene, so that what it makes is edited
-//! like everything else.
+//! Fire, smoke, sparks, dust and weather to begin with. Each is some lines of a scene, so that what it makes is edited like
+//! everything else.
 
 use super::document::block_text;
 
@@ -10,7 +10,7 @@ type Part = (&'static str, f32, &'static str);
 
 pub(super) struct Effect {
     pub name: &'static str,
-    /// How far above the place it stands, as rain does, or how far a cloud reaches down.
+    /// How far above the place it stands.
     pub above: f32,
     parts: &'static [Part],
 }
@@ -88,29 +88,17 @@ pub(super) const EFFECTS: &[Effect] = &[
             ),
         ],
     },
-    Effect {
-        name: "Rain",
-        above: 9.0,
-        parts: &[(
-            "Rain",
-            0.0,
-            "rate: 3000\nlifetime: 1.6\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (30, 2, 30)\ndirection: (0, -1, 0)\n\
-             spread: 2deg\nspeed: 9\nspeed_spread: 0.1\nlook: drop\nstart_size: 0.012\nend_size: 0.012\nstretch: 0.03\n\
-             start_color: (0.75, 0.82, 0.88, 0.5)\nend_color: (0.75, 0.82, 0.88, 0.5)\nfade_out: 0.05\nlands: splashes\nfollows_camera: true\nmaximum: 6000",
-        )],
-    },
-    Effect {
-        name: "Snow",
-        above: 5.0,
-        parts: &[(
-            "Snow",
-            0.0,
-            "rate: 500\nlifetime: 9\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (24, 2, 24)\ndirection: (0, -1, 0)\n\
-             spread: 20deg\nspeed: 1\nspeed_spread: 0.3\ndrag: 0.01\nwind: 0.6\nturbulence: 0.35\nturbulence_size: 2\nstart_size: 0.025\n\
-             end_size: 0.025\nsize_spread: 0.5\nstart_color: (0.96, 0.97, 1, 0.88)\nend_color: (0.96, 0.97, 1, 0.88)\nlands: stays\nfollows_camera: true\n\
-             maximum: 6000",
-        )],
-    },
+];
+
+/// The component of the one weather that a scene has.
+pub(super) const WEATHER: &str = "Weather";
+
+/// Weathers to begin with, by name and with their fields. Rain and snow fall around whoever looks, so none has a place.
+pub(super) const WEATHERS: &[(&str, &str)] = &[
+    ("Wind", "wind: 0.3\nclouds: 0.3"),
+    ("Rain", "wind: 0.3\nrain: 0.6\nclouds: 0.9"),
+    // Above 0 degrees it would melt.
+    ("Snow", "wind: 0.15\nsnow: 0.5\nclouds: 0.8\ntemperature: -4"),
 ];
 
 impl Effect {

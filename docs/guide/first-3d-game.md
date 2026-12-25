@@ -102,14 +102,23 @@ How much of the graphics card the picture may use is the **quality** of the `Wor
 
 Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
 
-## Fire, smoke and rain
+## Fire and smoke
 
-The menu for new entities has fire, smoke, sparks, dust, rain and snow under **Fire, smoke and weather**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
 - `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
 - `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
 - `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
-- Rain and snow have `follows_camera`, so they fall wherever the player goes. Their height is counted from the camera.
+- `follows_camera` keeps them around whoever looks, for dust or leaves in the air of the whole scene. Their height is counted from the camera then.
+
+## Wind, rain and snow
+
+A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain** and **Snow** under **Weather** in the menu for new entities make one to begin with. If the scene has one already, they choose it.
+
+- `wind` goes from 0 to 1, a gale of 17 metres a second. It comes in gusts, so 0.3 is already a windy day. `wind_direction` is where it blows to, in degrees. Plants sway in it, smoke drifts, and light things that lie in the open are pushed.
+- `rain` and `snow` go from 0 to 1. They fall around the camera, wherever the player goes.
+- The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `dry_time` is how many seconds that takes. A wet floor is slippery.
+- Snow melts when the `temperature` is above 0.
 
 ## Put in a model
 
@@ -119,7 +128,7 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
 
-Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **wind_strength** of the `WorldEnvironment3D`, and **wind_direction** is where it blows to. It comes in gusts, so 0.3 is already a windy day.
+Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. The wind is that of the scene's `Weather`.
 
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `NaniteMesh3D`.
 
@@ -142,7 +151,7 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
-The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is a word that has to be in the name of the layer, which is the name you gave it in the Inspector. Where nothing is painted, it is the tag or the name of the thing the player walks on, so a block called `WoodBridge` sounds like wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
+The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one says what the thing under the foot is made of. Colliders, materials, blocks and painted layers have the same choice as **made_of**. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
 
 A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 

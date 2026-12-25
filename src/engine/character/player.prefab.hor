@@ -17,16 +17,16 @@ entity {{entity}} {
         offset: (0, 0.9, 0),
         layer: actors,
     },
-    // Heard when a foot comes down. A sound with a `ground` is for a painted layer, a tag or an entity with that word in its
-    // name, and two for the same one take turns.
+    // Heard when a foot comes down. A sound with a `ground` is for whatever is made of it, and two for the same one take
+    // turns.
     Footsteps3D steps { audio: "audio/steps/step1.wav" },
     StepSound3D stone { audio: "audio/steps/step2.wav" },
-    StepSound3D grass { ground: "grass", audio: "audio/steps/grass1.wav" },
-    StepSound3D grass_too { ground: "grass", audio: "audio/steps/grass2.wav" },
-    StepSound3D gravel { ground: "gravel", audio: "audio/steps/gravel1.wav" },
-    StepSound3D gravel_too { ground: "gravel", audio: "audio/steps/gravel2.wav" },
-    StepSound3D wood { ground: "wood", audio: "audio/steps/wood1.wav" },
-    StepSound3D wood_too { ground: "wood", audio: "audio/steps/wood2.wav" },
+    StepSound3D grass { ground: grass, audio: "audio/steps/grass1.wav" },
+    StepSound3D grass_too { ground: grass, audio: "audio/steps/grass2.wav" },
+    StepSound3D gravel { ground: gravel, audio: "audio/steps/gravel1.wav" },
+    StepSound3D gravel_too { ground: gravel, audio: "audio/steps/gravel2.wav" },
+    StepSound3D wood { ground: wood, audio: "audio/steps/wood1.wav" },
+    StepSound3D wood_too { ground: wood, audio: "audio/steps/wood2.wav" },
     {{script}} controller {
         camera_mode: third_person,
         walk_speed: 4.5,

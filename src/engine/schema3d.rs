@@ -26,13 +26,18 @@ thread_local! {
     static KNOWN: RefCell<HashMap<String, Fields>> = RefCell::default();
     static KINDS: Rc<[String]> = REGISTRY.with(|registry| {
         let names = registry.components().into_iter().map(|component| component.short_name);
-        let mut names: Vec<_> = names.filter(|name| name.ends_with("3D")).collect();
+        let mut names: Vec<_> = names.filter(|name| is_solid(name)).collect();
         // What a scene is mostly made of comes first.
         let first = ["PrototypeBlock3D", "NaniteMesh3D", "Material3D", "OmniLight3D", "SpotLight3D", "DirectionalLight3D"];
         names.sort_by_key(|name| (first.iter().position(|kind| kind == name).unwrap_or(first.len()), name.clone()));
         names.dedup();
         names.into()
     });
+}
+
+/// Whether `component` is one of a 3D document. The weather is that of a world and has no number in its name.
+pub(super) fn is_solid(component: &str) -> bool {
+    component.ends_with("3D") || component == super::particles3d::WEATHER
 }
 
 /// The components an entity of a 3D document can have.
@@ -42,7 +47,7 @@ pub(super) fn components() -> Rc<[String]> {
 
 /// The fields of a 3D component with their defaults, `None` for a script or anything else the engine doesn't know.
 pub(super) fn fields(component: &str) -> Fields {
-    component.ends_with("3D").then(|| all_fields(component))?
+    is_solid(component).then(|| all_fields(component))?
 }
 
 /// The same for 2D components too.
@@ -54,9 +59,8 @@ pub(super) fn all_fields(component: &str) -> Fields {
         let kinds = registry.properties(component)?;
         let mut world = World::new();
         let id = world.spawn("");
-        let is_solid = component.ends_with("3D");
         let d2 = || Spatial::D2(Transform2D::default());
-        world.set_spatial(id, if is_solid { Spatial::D3(Transform3D::default()) } else { d2() });
+        world.set_spatial(id, if is_solid(component) { Spatial::D3(Transform3D::default()) } else { d2() });
         let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
         registry.add_component(&mut world, id, &mut ctx, component, &vec![], &mut report);
         let values = registry.read_component(&world, id, component)?;

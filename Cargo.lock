@@ -1365,6 +1365,7 @@ dependencies = [
  "horizon-layout",
  "horizon-lighting",
  "horizon-macos",
+ "horizon-nature",
  "horizon-particles",
  "horizon-physics2d",
  "horizon-physics3d",
@@ -1588,6 +1589,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-nature"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "horizon-scene",
+ "libm",
+ "serde",
+]
+
+[[package]]
 name = "horizon-particles"
 version = "0.1.0"
 dependencies = [
@@ -1620,6 +1631,7 @@ dependencies = [
  "bincode",
  "glam 0.34.3",
  "horizon-mesh3d",
+ "horizon-nature",
  "horizon-scene",
  "rapier3d",
  "serde",
@@ -1634,6 +1646,7 @@ dependencies = [
  "horizon-core",
  "horizon-graphics",
  "horizon-nanite",
+ "horizon-nature",
  "thiserror 2.0.21",
  "thread-priority",
  "wasm-bindgen",

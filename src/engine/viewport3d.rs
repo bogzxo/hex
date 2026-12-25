@@ -351,7 +351,7 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Wind strength above 0 in the scene's WorldEnvironment3D";
+const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Weather in the scene whose Wind is above 0";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
 } else {
@@ -1645,9 +1645,12 @@ impl EngineWorkspaceView {
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| makes("Block", name));
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
+        let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
-        blocks.chain([super::heading("Several blocks to start with")]).chain(seeds).chain([super::heading("Fire, smoke and weather")]).chain(effects).collect()
+        let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
+        let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
+        effects.chain([super::heading("Weather")]).chain(weathers).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -1682,12 +1685,19 @@ impl EngineWorkspaceView {
             }
         } else if what == "Particles" {
             let Some(effect) = particles3d::EFFECTS.iter().find(|effect| effect.name == name) else { return false };
-            // Rain and snow lie above whoever looks, wherever they stand.
-            let at = if effect.above > 2.0 { Vec3::Y * effect.above } else { place + Vec3::Y * effect.above };
+            let at = place + Vec3::Y * effect.above;
             match effect.alone() {
                 Some(emitter) => document.create_3d(None, name, Some(emitter), at, None),
                 None => document.create_group(name, at, effect.children()),
             }
+        } else if what == particles3d::WEATHER {
+            let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
+            // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
+            if let Some(there) = document.entities.iter().position(|node| node.component(what).is_some()) {
+                self.select(Some(there));
+                return true;
+            }
+            document.create_3d(None, what, Some((what, fields)), Vec3::ZERO, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -2985,7 +2995,8 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 25);
+        // Of the weathers only the first is made, a scene has one.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 24);
     }
 
     #[test]
@@ -3179,7 +3190,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("tree.obj"), "v 0 0 0\nv 1 0 0\nv 0 2 0\nv 1 2 0\nf 1 2 3\nf 2 4 3\n").unwrap();
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
-            let source = format!("scene 3d\nentity Sky {{\n  WorldEnvironment3D environment {{\n    wind_strength: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
+            let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
             let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
             view.scene.read(&document);
