@@ -1030,6 +1030,23 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
                 wait(&mut window, "the new scripts", |app| app.engine_state.refused.is_empty());
                 wait(&mut window, "an empty list", |app| !listed(app));
 
+                // One that is right by itself is taken, and the other still waits, until its file is gone.
+                let other = project.join("scripts/Unfinished.hor");
+                fs::write(&other, "func unfinished() {\n    nobody_knows_this();\n}\n").expect("a script");
+                let waits = |app: &mut HexApp| app.engine_state.refused.iter().any(|problem| problem.path == other);
+                wait(&mut window, "the unfinished one", waits);
+                fs::write(&script, format!("{right}\n")).expect("a script");
+                wait(&mut window, "the sending", |app| {
+                    app.engine_state.sent_scripts.get("scripts/MarioController.hor").is_some_and(|text| text.len() > right.len())
+                });
+                for _ in 0..200 {
+                    window.frame();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(waits(app(&mut window)), "the game has only the other one");
+                fs::remove_file(&other).expect("it is there");
+                wait(&mut window, "nothing to wait for", |app| app.engine_state.refused.is_empty());
+
                 // The end of the game takes it away as well.
                 fs::write(&script, &wrong).expect("a script");
                 wait(&mut window, "the reason again", |app| !app.engine_state.refused.is_empty());

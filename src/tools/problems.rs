@@ -383,8 +383,10 @@ pub fn without_package<'a>(file: &'a str, root: &Path) -> &'a str {
 }
 
 /// What a running game of the project at `root` has against new scripts: `path:line: E001 message` for each problem, or a
-/// reason without a place, which goes to `script`. The first line may say what it was about to do.
-pub fn refused_scripts(why: &str, script: &str, root: &Path) -> Vec<DiagnosticItem> {
+/// reason without a place, which goes to the first of the `scripts` it doesn't have. The first line may say what it was
+/// about to do. What is said of the `settled` ones is over.
+pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: &Path) -> Vec<DiagnosticItem> {
+    let script = scripts.first().map_or("", String::as_str);
     let mut out: Vec<DiagnosticItem> = Vec::new();
     let error = |script: &str, line: usize, message: String| DiagnosticItem {
         path: root.join(without_package(script, root)),
@@ -415,6 +417,8 @@ pub fn refused_scripts(why: &str, script: &str, root: &Path) -> Vec<DiagnosticIt
             },
         }
     }
+    let settled: Vec<PathBuf> = settled.iter().map(|script| root.join(without_package(script, root))).collect();
+    out.retain(|problem| !settled.contains(&problem.path));
     if out.is_empty() {
         out.push(error(script, 0, "The game refused it".into()));
     }
@@ -552,7 +556,7 @@ mod tests {
     fn what_a_game_has_against_scripts_gets_its_places() {
         let root = Path::new("game");
         let found = |why: &str| -> Vec<(PathBuf, usize, String)> {
-            let items = refused_scripts(why, "scripts/Sent.hor", root);
+            let items = refused_scripts(why, &["scripts/Sent.hor".into()], &["scripts/Old.hor".into()], root);
             items.into_iter().map(|item| (item.path, item.line, item.message)).collect()
         };
         let at = |path: &str, line: usize, message: &str| (root.join(path), line, message.to_owned());
@@ -574,6 +578,9 @@ mod tests {
             [at("scripts/Sent.hor", 0, "script failed: Hero in scripts/A.hor:3: no")]
         );
         assert_eq!(found("scripts did not compile:\n"), [at("scripts/Sent.hor", 0, "The game refused it")]);
+        // The game has taken another one since, or it is gone.
+        assert_eq!(found("scripts/Old.hor:3: E001 over\nscripts/A.hor:4: E002 not yet"), [at("scripts/A.hor", 3, "not yet (E002)")]);
+        assert_eq!(found("scripts/Old.hor:3: E001 over"), [at("scripts/Sent.hor", 0, "The game refused it")]);
     }
 
     #[test]

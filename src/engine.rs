@@ -577,8 +577,8 @@ pub(crate) struct EngineWorkspaceView {
     pub(crate) running: bool,
     pub(crate) paused: bool,
     pub(crate) frame_ms: f32,
-    /// What is wrong with the scripts that the running game was sent last, so that it still runs the ones from before.
-    pub(crate) refused: Option<crate::bridge::DiagnosticItem>,
+    /// What is wrong with the scripts that the running game was sent last, with a few words on what it runs now.
+    pub(crate) refused: Option<(&'static str, crate::bridge::DiagnosticItem)>,
     play_document: Option<Document>,
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
@@ -1792,10 +1792,9 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Says over the running game that its scripts aren't the newest ones. A click goes to the reason.
+    /// Says over the running game that something is wrong with its newest scripts. A click goes to the reason.
     fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
-        let Some(refused) = self.refused.as_ref().filter(|_| self.running) else { return };
-        let text = "Still runs the old scripts";
+        let Some((text, refused)) = self.refused.as_ref().filter(|_| self.running) else { return };
         let wide = ctx.font.measure(text, 13.0).x + 33.0;
         // Above the line with the time and the counts of the renderer.
         let rect = Rect::new(view.x + 8.0, view.bottom() - 66.0, wide, 24.0);
@@ -2355,8 +2354,8 @@ impl EngineWorkspaceView {
                     }
                 }
                 "refused" => {
-                    let place = |refused: &crate::bridge::DiagnosticItem| (refused.path.clone(), Some((refused.line, refused.column)));
-                    self.files_to_open.extend(self.refused.as_ref().map(place));
+                    let place = self.refused.as_ref().map(|(_, why)| (why.path.clone(), Some((why.line, why.column))));
+                    self.files_to_open.extend(place);
                 }
                 "eject" => {
                     self.eject = !self.eject;
@@ -4119,14 +4118,15 @@ mod script_saved_tests {
         for scene in ["scene 2d\nentity A {\n  at: (1, 2)\n}\n", "scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n"] {
             let mut shown = Shown::new(scene);
             let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-            view.refused = Some(crate::bridge::DiagnosticItem {
+            let why = crate::bridge::DiagnosticItem {
                 path: "scripts/A.hor".into(),
                 line: 11,
                 column: 0,
                 length: 0,
                 message: "Unknown name 'x' (E001)".into(),
                 severity: crate::bridge::Severity::Error,
-            });
+            };
+            view.refused = Some(("Still runs the old scripts", why));
             let is_sign = |region: &Region| region.hit == Hit::Toolbar("refused");
             shown.frame();
             assert!(!shown.view().hits.borrow().iter().any(is_sign), "no game runs");
