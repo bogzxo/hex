@@ -569,8 +569,12 @@ impl super::HexApp {
                 && editor.swap_tab_widget(id, slot)
             {
                 state.mounted_secondary = Some(id);
-                if state.seen_secondary.replace(id) != Some(id) {
+                let left = state.seen_secondary.replace(id);
+                if left != Some(id) {
                     slot.end_drag();
+                    if let Some(left) = left {
+                        editor.end_drag_in(left);
+                    }
                     if center.captured() == Some(slot_id) {
                         center.cancel_capture();
                     }

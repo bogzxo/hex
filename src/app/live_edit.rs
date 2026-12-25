@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::input::{InputState, MouseButton};
+use horizon::input::{InputEvent, InputState, MouseButton};
 use horizon::ui::editor::{CodeEditor, HidlSwatch};
 use horizon::ui::{FloatingWindow, WindowSize};
 use horizon_ui::dialogs::ColorPicker;
@@ -37,7 +37,9 @@ impl HexApp {
             self.live_edit_end();
         }
         let left = input.button(MouseButton::Left);
-        if !(left.down || left.pressed || left.released) {
+        // A lost focus ends the drag of a number too, and the button is not said to be let go then.
+        let lost = input.events().iter().any(|event| matches!(event.event, InputEvent::Focus(false)));
+        if !(left.down || left.pressed || left.released || lost) {
             return;
         }
         let Some(slot) = self.editor_slot else {

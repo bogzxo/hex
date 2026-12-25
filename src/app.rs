@@ -874,10 +874,12 @@ impl HexApp {
                         // A different tab's widget is now in the slot: its breakpoint marks and
                         // debug execution line must be re-synced by the tools host.
                         if self.gutter_tab != Some(tab_id) {
-                            self.gutter_tab = Some(tab_id);
                             self.tools_state.last_gutter_path = None;
-                            // A drag ends with the text it began in, and one that was left behind in this tab too.
+                            // A drag ends with the text it began in, whichever pane that was in.
                             slot.end_drag();
+                            if let Some(left) = self.gutter_tab.replace(tab_id) {
+                                self.editor.end_drag_in(left);
+                            }
                             if center_ui.captured() == Some(slot_id) {
                                 center_ui.cancel_capture();
                             }
@@ -3656,6 +3658,9 @@ impl HexApp {
         }
 
         self.mount_active_editor();
+        if let Some(host) = self.workbench_host.and_then(|id| self.ui.get::<DockWorkbenchHost>(id)) {
+            host.note_escape(c.input.pressed(Key::Escape));
+        }
         c.commands.set_interface_scale(self.interface_scale);
         self.fit_layout(c.viewport);
         // The editor takes `Ctrl+Z` and `Ctrl+Y` itself: the spot it changes still glows.

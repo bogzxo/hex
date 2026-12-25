@@ -373,6 +373,90 @@ fn a_question_that_opens_during_a_drag_ends_it() {
 }
 
 #[test]
+fn carried_text_stays_where_it_was_when_the_window_loses_the_focus() {
+    let (mut window, folder) = before_a_row("focus");
+    for carried in [true, false] {
+        let to = pull(&mut window, carried);
+        let before = state(&mut window);
+        for focused in [false, true] {
+            window.0.push_input(InputEvent::Focus(focused));
+            window.frame();
+        }
+        assert_eq!(state(&mut window), before, "carried {carried}");
+        nothing_follows(&mut window, to, &before, &format!("carried {carried}"));
+    }
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Drags the number of a line with Alt held, in several moves, and gives where the pointer is then.
+fn drag_number(window: &mut Window) -> Vec2 {
+    let from = place(window, 100, 19);
+    let alt = Modifiers { alt: true, ..Modifiers::default() };
+    window.0.push_input(InputEvent::Modifiers(alt));
+    pointer(window, Phase::Down, from, MouseButton::Left);
+    let mut at = from;
+    for _ in 0..4 {
+        let next = at + Vec2::new(8.0, 0.0);
+        move_to(window, at, next);
+        at = next;
+    }
+    window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
+    window.frame();
+    at
+}
+
+#[test]
+fn only_escape_takes_a_dragged_number_back() {
+    let ends: [(&str, bool, fn(&mut Window, &Path)); 4] = [
+        ("escape", false, |window, _| window.key(Key::Escape, None)),
+        ("focus", true, |window, _| {
+            for focused in [false, true] {
+                window.0.push_input(InputEvent::Focus(focused));
+                window.frame();
+            }
+        }),
+        ("question", true, |window, _| {
+            app(window).documents_show_dirty_sheet("main.rs", "Keep it?");
+            for _ in 0..30 {
+                window.frame();
+            }
+            window.key(Key::Escape, None);
+            for _ in 0..60 {
+                window.frame();
+            }
+        }),
+        ("tab", true, |window, project| {
+            let other = project.join("other.rs");
+            std::fs::write(&other, "fn other() {}\n").expect("a file");
+            for file in [other, project.join("main.rs")] {
+                app(window).open_file_at(file, None, None);
+                for _ in 0..60 {
+                    window.frame();
+                }
+            }
+        }),
+    ];
+    for (name, keeps, end) in ends {
+        let (mut window, folder) = before_a_row(&format!("number-{name}"));
+        let before = state(&mut window).0;
+        let at = drag_number(&mut window);
+        let dragged = state(&mut window).0;
+        assert_ne!(dragged, before, "{name}, the number is dragged");
+        end(&mut window, &folder.join("project"));
+        let after = state(&mut window);
+        assert_eq!(after.0, if keeps { dragged } else { before.clone() }, "{name}");
+        nothing_follows(&mut window, at, &after, name);
+        if keeps {
+            app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
+            assert_eq!(state(&mut window).0, before, "{name}, one step takes it back");
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[test]
 fn a_drag_ends_when_another_tab_comes_to_the_front() {
     let (mut window, folder) = before_a_row("tab");
     let other = folder.join("project/other.rs");

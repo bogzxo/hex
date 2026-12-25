@@ -726,6 +726,13 @@ impl Editor {
         true
     }
 
+    /// Ends a drag in the text of a tab whose editor is in it, as when another one comes to the front.
+    pub(crate) fn end_drag_in(&mut self, id: TabId) {
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.widget.end_drag();
+        }
+    }
+
     /// Swaps the real diff viewer of tab `id` with `slot` (the `Ui`-mounted stand-in), the way
     /// [`Self::swap_tab_widget`] mounts a [`CodeEditor`]. Returns `false` when `id` is not a diff tab.
     pub fn swap_tab_diff(&mut self, id: TabId, slot: &mut SideBySideDiff) -> bool {

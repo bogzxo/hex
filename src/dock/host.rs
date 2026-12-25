@@ -195,6 +195,8 @@ pub struct DockWorkbenchHost {
     /// The closable tab a middle-button press began on; the release on the same tab closes it.
     middle_press: Option<usize>,
     middle_capture: Option<MiddleCapture>,
+    /// Escape was pressed in this frame, so what is cancelled in it is taken back and not only ended.
+    takes_back: Cell<bool>,
     tab_drag_active: bool,
     pending_tab_actions: VecDeque<Action>,
     pending_center_actions: VecDeque<(WidgetId, Action)>,
@@ -280,6 +282,7 @@ impl DockWorkbenchHost {
             tab_press: None,
             middle_press: None,
             middle_capture: None,
+            takes_back: Cell::new(false),
             tab_drag_active: false,
             pending_tab_actions: VecDeque::new(),
             pending_center_actions: VecDeque::new(),
@@ -874,6 +877,11 @@ impl DockWorkbenchHost {
         changed
     }
 
+    /// Says before the events of a frame whether Escape is among them.
+    pub fn note_escape(&self, pressed: bool) {
+        self.takes_back.set(pressed);
+    }
+
     /// Cancels any active external pane drag or tab tear drag without modifying layout.
     pub fn cancel_active_drag(&mut self) -> bool {
         let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
@@ -1186,6 +1194,17 @@ impl DockWorkbenchHost {
     fn cancel_and_emit(&mut self, ctx: &mut EventCtx) {
         let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
         let had_tab = self.tab_drag_active;
+        if self.center_captured && !self.takes_back.get() {
+            // Another window or a question came to the front. Nobody said that a value reached so far should go.
+            let (_, body) = self.center_rects();
+            let lost = Event {
+                time: 0.0,
+                event: InputEvent::Focus(false),
+                modifiers: Default::default(),
+                mouse: self.center_input.mouse,
+            };
+            self.forward_to_center_ui(ctx, body, &lost);
+        }
         let _ = self.cancel_active_drag();
         ctx.release();
         if had_tab {
