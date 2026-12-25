@@ -2,7 +2,7 @@ prefab 2d
 entity QuestionBlock {
     at: (0, 0),
     size: (32, 32),
-    tag: question_block,
+    tags: [question_block],
     layer: blocks,
     Sprite2D sprite {
         asset: "assets/sprites/question_block.png",

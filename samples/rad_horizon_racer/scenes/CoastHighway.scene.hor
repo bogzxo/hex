@@ -993,7 +993,7 @@ entity CheckArch {
     at: (0, 0),
     size: (128, 48),
     scale: (0, 0),
-    tag: checkpoint,
+    tags: [checkpoint],
     layer: 7,
     Sprite2D sprite {
         asset: "assets/sprites/checkpoint_arch.png",

@@ -2,7 +2,7 @@ prefab 2d
 entity RoadsideProp {
     at: (0, 0),
     size: (32, 56),
-    tag: prop,
+    tags: [prop],
     layer: 5,
     Sprite2D sprite {
         asset: "assets/sprites/palm_tree.png",

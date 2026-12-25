@@ -2,7 +2,7 @@ prefab 2d
 entity Stomper {
     at: (0, 0),
     size: (24, 24),
-    tag: enemy,
+    tags: [enemy],
     layer: actors,
     Sprite2D sprite {
         asset: "assets/sprites/stomper_enemy.png",

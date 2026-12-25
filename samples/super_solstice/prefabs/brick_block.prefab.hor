@@ -2,7 +2,7 @@ prefab 2d
 entity BrickBlock {
     at: (0, 0),
     size: (32, 32),
-    tag: block,
+    tags: [block],
     layer: blocks,
     Sprite2D sprite {
         asset: "assets/sprites/brick_block.png",

@@ -20,7 +20,7 @@ const COIN_PREFAB: &str = "\
 prefab 3d
 entity Coin {
     at: (0, 0, 0),
-    tag: pickup,
+    tags: [pickup],
     layer: pickups,
     // Nothing bumps into a sensor. It only says who is in it.
     Collider3D zone {
@@ -180,7 +180,7 @@ behaviour Coin(@range(0, 720) turn_speed: f32 = 120.0) for prefabs.coin {
     }
 
     func on_contact(contact: dynamic) {
-        if (contact.began && contact.entity.tag == player) destroy(me);
+        if (contact.began && player in contact.entity.tags) destroy(me);
     }
 }
 ";

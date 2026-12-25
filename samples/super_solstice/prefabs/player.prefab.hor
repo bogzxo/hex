@@ -2,7 +2,7 @@ prefab 2d
 entity Player {
     at: (0, 0),
     size: (24, 28),
-    tag: player,
+    tags: [player],
     layer: actors,
     Sprite2D sprite {
         asset: "assets/sprites/hero_idle.png",

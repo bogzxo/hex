@@ -23,7 +23,7 @@ const PLAYER_PREFAB: &str = "\
 prefab 2d
 entity Player {
     at: (0, 0),
-    tag: player,
+    tags: [player],
     layer: actors,
     Sprite2D sprite {
         asset: \"assets/sprites/player_idle.png\",
@@ -52,7 +52,7 @@ const COIN_PREFAB: &str = "\
 prefab 2d
 entity Coin {
     at: (0, 0),
-    tag: pickup,
+    tags: [pickup],
     layer: pickups,
     Sprite2D sprite {
         asset: \"assets/sprites/coin.png\",

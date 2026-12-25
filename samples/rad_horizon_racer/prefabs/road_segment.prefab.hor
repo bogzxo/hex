@@ -2,7 +2,7 @@ prefab 2d
 entity RoadSegment {
     at: (0, 0),
     size: (128, 8),
-    tag: road_strip,
+    tags: [road_strip],
     layer: 4,
     Sprite2D strip {
         asset: "assets/sprites/road_strip_light.png",

@@ -2,7 +2,7 @@ prefab 2d
 entity Torch {
     at: (0, 0),
     size: (16, 24),
-    tag: torch,
+    tags: [torch],
     layer: walls,
     Sprite2D sprite {
         asset: "assets/sprites/torch.png",
