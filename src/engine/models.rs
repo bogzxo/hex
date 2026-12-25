@@ -164,6 +164,7 @@ impl Models {
             ior: from.ior,
             alpha_cutout: from.alpha_cutout,
             two_sided: from.two_sided,
+            translucency: from.translucency,
             unlit: from.unlit,
             uv_scale: from.uv_scale,
             ..Material3D::default()
