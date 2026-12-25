@@ -148,7 +148,7 @@ A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives 
 
 ## A figure that moves
 
-The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
+The player is `models/figure.glb`, a woman dressed for an adventure, with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Motion** above the view is on, the figure you choose plays its clip there.
@@ -158,10 +158,10 @@ The player is `models/figure.glb`, a plain figure with bones and eight clips: `i
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
 
-- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Mannequin.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies.
+- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
-To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
+To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
 
 ## Write a script
 

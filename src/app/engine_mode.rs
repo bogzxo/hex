@@ -146,13 +146,18 @@ pub(super) struct EngineState {
 }
 
 /// Keeps a line of the game that may be the reason why it ends. The player's own verdict counts more than what the
-/// system or a library has to say around it.
+/// system or a library has to say around it. What ends with a colon says it on the next line.
 fn note_fault(kept: &mut Option<String>, line: &str) {
     const PLAYER: &str = "horizon-player: ";
     let line = line.trim();
     if let Some(verdict) = line.strip_prefix(PLAYER) {
         *kept = Some(verdict.to_owned());
-    } else if !line.is_empty() && kept.is_none() {
+    } else if let Some(kept) = kept {
+        if kept.ends_with(':') && !line.is_empty() {
+            kept.push(' ');
+            kept.push_str(line);
+        }
+    } else if !line.is_empty() {
         *kept = Some(line.to_owned());
     }
 }
@@ -2295,6 +2300,10 @@ mod tests {
             note_fault(&mut kept, line);
         }
         assert_eq!(kept.as_deref(), Some("scripts/A.hor:16: Unknown name 'B'"));
+        for line in ["horizon-player: scripts did not compile:", "", "a.hor:47: R001 unknown name", "b.hor:3: another"] {
+            note_fault(&mut kept, line);
+        }
+        assert_eq!(kept.as_deref(), Some("scripts did not compile: a.hor:47: R001 unknown name"));
     }
 
     #[test]
