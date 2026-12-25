@@ -1585,7 +1585,7 @@ mod failed_server_tests {
     use crate::app::shortcut_tests::{app, with_a_file};
 
     /// rustup leaves a `rust-analyzer` that only says it isn't installed and ends. `rustc` without a file ends the same
-    /// way, and it is there wherever this test is built.
+    /// way, and it stands beside the `cargo` that built this test.
     #[test]
     fn a_server_that_ends_at_once_is_said_and_offered_but_never_installed_by_itself() {
         let (mut window, folder) = with_a_file("dead-server");
@@ -1593,7 +1593,8 @@ mod failed_server_tests {
         let hex = app(&mut window);
         hex.tools.lsp.stop_all();
         hex.tools.trust_workspace(true);
-        hex.tools.catalog.set_command_override("rust", "rustc");
+        let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc").display().to_string();
+        hex.tools.catalog.set_command_override("rust", &rustc);
         hex.tools_state.setup.notices.clear();
         hex.tools_state.setup.shown_once.clear();
         hex.tools_on_document_opened(&file);
@@ -1609,7 +1610,7 @@ mod failed_server_tests {
         let hex = app(&mut window);
         let setup = &hex.tools_state.setup;
         let notice = setup.notices.iter().find(|notice| notice.failure.is_some()).expect("a notice");
-        assert_eq!((notice.server_name.as_str(), notice.command.as_str()), ("rust", "rustc"));
+        assert_eq!((notice.server_name.as_str(), notice.command.as_str()), ("rust", rustc.as_str()));
         assert_eq!(notice.install_hint.as_deref(), Some("rustup component add rust-analyzer"));
         assert_eq!(notice.path, file);
         assert!(setup.running_step.is_none() && setup.queued_steps.is_empty(), "nothing is installed by itself");

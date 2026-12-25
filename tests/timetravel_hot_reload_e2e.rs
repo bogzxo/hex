@@ -362,8 +362,10 @@ fn trace_back_edit_and_fix_and_resume() {
         hex.command("debug.fix_and_resume");
         hex.finish_clean();
         hex.send(AppAction::SaveActive);
-        let saved = std::fs::read_to_string(&hex.file).expect("read the saved program");
-        assert!(saved.contains(FIXED_LINE), "{saved}");
+        let file = hex.file.clone();
+        hex.wait("the fixed program to be saved", |_| {
+            std::fs::read_to_string(&file).is_ok_and(|saved| saved.contains(FIXED_LINE))
+        });
         hex.close();
     });
 }
@@ -380,12 +382,11 @@ fn save_while_rewound_hot_reloads() {
         });
         hex.fix_the_bug();
         hex.send(AppAction::SaveActive);
-        let saved = std::fs::read_to_string(&hex.file).expect("read the saved program");
-        assert_eq!(
-            code(&saved),
-            code(FIXED),
-            "the saved program is the fixed one"
-        );
+        // The file is written once the server has formatted it.
+        let file = hex.file.clone();
+        hex.wait("the fixed program to be saved", |_| {
+            std::fs::read_to_string(&file).is_ok_and(|saved| code(&saved) == code(FIXED))
+        });
         hex.finish_clean();
         hex.close();
     });
