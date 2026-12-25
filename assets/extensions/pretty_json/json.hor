@@ -152,5 +152,5 @@ func write(node: Node, style: Style, line: text, out: list<text>) {
             }
             out.push(entries.length == 0 ? "}" : end + "}");
         },
-    };
+    }
 }
