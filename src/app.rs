@@ -2288,6 +2288,10 @@ impl HexApp {
 
     fn save_all(&mut self) {
         let results = self.with_editor(|ed| ed.save_all_aside());
+        // An editor of the engine looks at its file before it writes. What a tab has for the same file has to be there by then.
+        if results.iter().any(|(_, result)| matches!(result, Ok(SaveOutcome::Writing(path)) if self.engine_edits(path))) {
+            self.editor.finish_saves();
+        }
         let mut saved = 0usize;
         let mut writing = 0usize;
         let mut failed = 0usize;

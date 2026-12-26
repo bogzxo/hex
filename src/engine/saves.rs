@@ -434,6 +434,11 @@ impl EngineWorkspaceView {
         self.unsaved_open_documents().any(|document| document.path == path) || self.editors.is_unsaved(path)
     }
 
+    /// Whether one of the editors that aren't a scene has changes that would go into this file.
+    pub(crate) fn editor_has_changes_for(&self, file: &Path) -> bool {
+        self.editors.is_unsaved(file)
+    }
+
     /// Hands every document that isn't saved to the disk without holding up the window. How many they are, or `None` if
     /// one failed right away.
     pub(crate) fn save_all_aside(&mut self) -> Option<usize> {

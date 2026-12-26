@@ -275,6 +275,35 @@ fn hex_stays_open_until_somebody_decides_about_a_rig_file() {
     assert!(app(&mut open.window).confirm_engine_documents_for_exit(), "nothing is left to ask");
 }
 
+/// The Rig Editor looks at its file before it writes, and while the disk is busy the text of the tab isn't there yet.
+#[test]
+fn saving_all_asks_about_a_rig_that_is_changed_as_text_too() {
+    let mut open = Open::new("changed-rig-text");
+    let project = open.folder.join("project");
+    let rig = open.view(|view| view.open_changed_rig(&project));
+    // Saved once, so that there is a file to open as text, and then changed back.
+    open.view(|view| view.save_all_aside().expect("saved"));
+    let saved = fs::read_to_string(&rig).expect("the rig file");
+    open.view(|view| view.history(false));
+    assert!(open.view(|view| view.is_unsaved(&rig)), "the Rig Editor has something to save");
+    let hex = app(&mut open.window);
+    hex.open_file_at(rig.clone(), None, None);
+    hex.with_editor(|editor| editor.insert_text("// by hand\n"));
+    let hold = hex.editor.hold_saves();
+    let (busy, is_busy) = std::sync::mpsc::channel();
+    let disk = std::thread::spawn(move || {
+        let _held = hold.lock().expect("the disk");
+        busy.send(()).expect("somebody waits");
+        // Longer than a save waits before it lets the window go on.
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    is_busy.recv().expect("busy");
+    app(&mut open.window).dispatch(AppAction::SaveAll);
+    disk.join().expect("no panic");
+    open.until("a question", Open::is_asked);
+    assert_eq!(fs::read_to_string(&rig).expect("the rig file"), format!("// by hand\n{saved}"));
+}
+
 #[test]
 fn what_the_view_cannot_read_is_counted_in_the_status_bar() {
     let (mut window, folder) = with_a_file("changed-counted");

@@ -715,6 +715,12 @@ impl super::HexApp {
         view.map_or(Some(0), EngineWorkspaceView::save_all_aside)
     }
 
+    /// Whether an editor of the engine, such as the Rig Editor, has unsaved changes for this file.
+    pub(super) fn engine_edits(&self, path: &Path) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.is_some_and(|view| view.editor_has_changes_for(path))
+    }
+
     /// Does with a scene that another program changed as well what was answered.
     pub(super) fn engine_answer_changed(&mut self, path: &Path, outcome: SheetOutcome) {
         if outcome == SheetOutcome::SaveAs {
