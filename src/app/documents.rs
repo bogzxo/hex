@@ -1594,7 +1594,7 @@ impl super::HexApp {
         match self.with_editor(go) {
             Ok(true) => {
                 // A closed file opens again, as one to look at.
-                self.preview_new_tab(&known);
+                self.look_at_new_tab(&known);
                 self.after_tab_change();
             }
             Ok(false) => self.set_status(nowhere, false),

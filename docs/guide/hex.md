@@ -83,7 +83,7 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 
 ## Look through files
 
-A click in the file tree or on a search result opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the file, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
+A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the file, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
 
 ## Compare what changed
 

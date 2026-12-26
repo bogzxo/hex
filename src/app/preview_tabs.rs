@@ -1,6 +1,7 @@
-//! The tab for looking at files. A click in the file tree or on a search result opens its file there, and the next one
-//! takes its place, so that looking through a folder leaves one tab and not thirty. Its title is in italics. It becomes
-//! an ordinary tab when somebody writes in it, double-clicks it or the file, drags or pins it, or chooses Keep Editor.
+//! The tab for looking at files. A click in the file tree, on a search result or on a change in Source Control opens
+//! there, and the next one takes its place, so that looking through a folder leaves one tab and not thirty. Its title is
+//! in italics. It becomes an ordinary tab when somebody writes in it, double-clicks it or the file, drags or pins it, or
+//! chooses Keep Editor.
 
 use std::path::PathBuf;
 
@@ -12,7 +13,9 @@ impl HexApp {
         let (line, column) = at.unzip();
         let known = self.open_tabs();
         self.open_file_at(path, line, column);
-        self.preview_new_tab(&known);
+        if self.look_at_new_tab(&known) {
+            self.after_tab_change();
+        }
     }
 
     pub(super) fn open_tabs(&self) -> Vec<TabId> {
@@ -20,11 +23,11 @@ impl HexApp {
     }
 
     /// Makes the tab in front the one for looking at files if it isn't among the `known` ones. A file that was open
-    /// before keeps the tab it has.
-    pub(super) fn preview_new_tab(&mut self, known: &[TabId]) {
+    /// before keeps the tab it has. `true` when the row of tabs is another one now.
+    pub(super) fn look_at_new_tab(&mut self, known: &[TabId]) -> bool {
         let shown = self.editor.active_tab().map(EditorTab::id);
         let Some(new) = shown.filter(|id| !known.contains(id) && self.settings.borrow().preview_tabs) else {
-            return;
+            return false;
         };
         if let Some(earlier) = self.with_editor(|ed| ed.begin_preview(new)) {
             let index = self.editor.tab_by_id(earlier).map(|(index, _)| index);
@@ -32,7 +35,7 @@ impl HexApp {
             self.with_editor(|ed| ed.replace_preview(earlier, new));
             self.notify_tab_closed(closing);
         }
-        self.after_tab_change();
+        true
     }
 
     pub(super) fn open_file_to_stay(&mut self, path: PathBuf, at: Option<(usize, usize)>) {
@@ -65,7 +68,7 @@ mod tests {
     use super::super::typing_tests::Window;
     use crate::bridge::AppAction;
     use crate::dock::DockWorkbenchHost;
-    use crate::editor::TabSummary;
+    use crate::editor::{DiffKind, TabSummary};
     use crate::workspace::ExplorerPanel;
 
     /// `main.rs` is open, and `one.rs`, `two.rs` and `three.rs` are beside it in the folder.
@@ -197,6 +200,34 @@ mod tests {
         let along = (0..row.width as i32).map(|x| Vec2::new(row.x + x as f32, row.center().y));
         // A bit into the tab, before its icon and its title.
         along.into_iter().find(|at| tabs.strip.tab_at(&font, row, *at) == Some(index)).expect("the tab") + Vec2::X * 8.0
+    }
+
+    #[test]
+    fn looking_through_changes_leaves_one_tab_too() {
+        let (mut window, project) = with_more_files("look-changes");
+        let compare = |window: &mut Window, name: &str| {
+            let file = project.join(name);
+            let hex = app(window);
+            let known = hex.open_tabs();
+            hex.with_editor(|editor| {
+                editor.open_diff(&file, DiffKind::Changes, format!("{name} (Working Tree)"), "", "fn a() {}\n", None);
+            });
+            assert!(hex.look_at_new_tab(&known), "{name}");
+            hex.after_tab_change();
+            window.frame();
+        };
+        compare(&mut window, "one.rs");
+        compare(&mut window, "two.rs");
+        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree)"]);
+        assert_eq!(in_italics(&mut window).as_deref(), Some("two.rs (Working Tree)"));
+        // What is written on its right side is the file's, so it stays.
+        app(&mut window).documents_with_shown_diff(|diff| diff.right_editor_mut().insert_text("// ")).expect("the comparison");
+        app(&mut window).tabs_dirty = true;
+        window.frame();
+        assert_eq!(in_italics(&mut window), None);
+        compare(&mut window, "three.rs");
+        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree)", "three.rs (Working Tree)"]);
+        let _ = fs::remove_dir_all(project.parent().expect("the folder of the test"));
     }
 
     #[test]

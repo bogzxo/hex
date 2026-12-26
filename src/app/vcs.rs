@@ -1136,9 +1136,13 @@ impl super::HexApp {
         } else {
             (DiffKind::Changes, format!("{name} (Working Tree)"))
         };
+        let known = self.open_tabs();
         match binary {
             Some(versions) if is_picture_path(&want_path) => {
                 self.previews_compare_versions(&want_path, want_staged, title, versions);
+                if self.look_at_new_tab(&known) {
+                    self.after_tab_change();
+                }
                 return;
             }
             Some(versions) => {
@@ -1150,6 +1154,9 @@ impl super::HexApp {
         self.with_editor(|ed| {
             ed.open_diff(&want_path, kind, title, &before, &after, None);
         });
+        if self.look_at_new_tab(&known) {
+            self.layout_dirty = true;
+        }
         self.tabs_dirty = true;
         self.mount_active_editor();
     }

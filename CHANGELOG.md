@@ -6,7 +6,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### New
 
-- **Preview tabs:** a click in the file tree or on a search result opens the file in one tab, which the next click takes over, so that looking through a folder no longer leaves a tab for every file. Its title is in italics. It stays when you write in it, double-click it, drag it, pin it or choose Keep Editor with Ctrl+K Enter. The settings can turn this off.
+- **Preview tabs:** a click in the file tree, on a search result or on a change in Source Control opens the file in one tab, which the next click takes over, so that looking through a folder no longer leaves a tab for every file. Its title is in italics. It stays when you write in it, double-click it, drag it, pin it or choose Keep Editor with Ctrl+K Enter. The settings can turn this off.
 - **Linked editing:** whoever renames an opening tag in HTML, XML, Vue, Svelte or JSX renames the closing one with it, and the other way round. The settings can turn it off.
 - **Lists and comments continue:** Enter in a Markdown list begins the next item, with the next number or an empty checkbox, and Enter in an empty item ends the list. Tab moves the item in. In code, Enter goes on with a documentation comment, and with an ordinary one that it cuts in two. Shift+Enter starts a plain line, and the settings can turn it off.
 - A web address that is pasted over selected words in Markdown becomes their link.
