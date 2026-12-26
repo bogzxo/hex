@@ -2,6 +2,30 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 16
+
+### New
+
+- **The Debug Console is a tab of the panel** beside Terminal, Problems and Output. Ctrl+Shift+Y opens it with the cursor in its line, so an expression can be typed at once. Until now the keyboard stayed in the code, and what was typed went into the file.
+- **Animations in Assets:** a file that has only animations gets a card of its own, which says how long the animation is or how many there are, and a filter Animations beside Models. It used to say "Can't be shown". Dragged into the viewport or double-clicked, it plays on the character that is chosen. A file that really can't be read says why in its tooltip.
+- **Each half of a split editor has its own tabs and its own breadcrumbs**, so it's always clear which file is where. A tab can be dragged into the other half, or to an edge of the text to split the editor there. Ctrl+K Shift+Right and Ctrl+K Shift+Left do the same with the keyboard. A file can be open in both halves, and closing it in one leaves it open in the other. Both rows are there again after a restart.
+- **Open to the Side:** Ctrl+Enter opens a file beside the one in use, in the file tree, in Go to File and on a search result. Ctrl+K F12, or a click with Ctrl and Alt, does it with the definition of a name.
+- **The terminal knows your commands.** PowerShell, Git Bash and the Command Prompt tell Hex where a command begins, how it ended and in which folder it ran. The line that you type is coloured and completed, and the palette can go to the previous command, copy the output of the last one or run it again. The files of your shell stay as they are, and the setting Shell integration switches it off.
+- **Notifications: Accept Primary Action** (Ctrl+Shift+A) presses the first button of the newest notification, and **Notifications: Close All** closes them.
+
+### Better
+
+- **A notification that asks something stays until somebody answers or closes it**, such as Trust & Run, and so does an error with buttons. They used to go after some seconds, and what waited for the answer never ran. A new start takes away what the one before had to say.
+- The other notifications stay as long as they should. The faster the screen was, the earlier they went, after three seconds in place of eight at 144 Hz. The time doesn't count while the pointer is on them or another program is in front.
+- A notification from the list of the bell has its buttons again.
+- The first letter typed into a new PowerShell isn't lost any more when the PC is busy.
+- A terminal finds the programs that Hex finds, such as those of an environment that was active when Hex was started, and `hidl` by its name.
+- A breakpoint that works has its colour in the list of breakpoints too. It was grey there until the program was started again.
+- While a program is paused, the values behind a line use the whole room to the right of it, and no lone dot stands behind the first one.
+- The gear at the lower left stays in its corner when the panel at the bottom opens.
+- Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there.
+- Nothing stays highlighted, and no card stays open over the code, when the pointer leaves the window.
+
 ## Release 15, 26 December 2026
 
 ### What to know first
