@@ -1750,6 +1750,8 @@ impl HexApp {
     }
 
     fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: Option<usize>) {
+        // One that was put together from the path of the project and one inside it can have both slashes on Windows.
+        let path: PathBuf = path.components().collect();
         // Pictures open in the preview viewer, never as text.
         if self.previews_open_picture(&path) {
             return;

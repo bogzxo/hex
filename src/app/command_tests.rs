@@ -353,3 +353,20 @@ fn saved_tabs_are_closed_and_unsaved_ones_stay() {
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
+
+/// A search or an answer of git names a file inside the project with other slashes than Windows has.
+#[cfg(windows)]
+#[test]
+fn an_opened_file_is_named_with_one_kind_of_slash() {
+    let (mut window, folder) = with_a_file("slashes");
+    let project = folder.join("project");
+    fs::create_dir_all(project.join("docs")).expect("a folder");
+    fs::write(project.join("docs").join("old.c"), "int a;\n").expect("a file");
+    app(&mut window).open_file_at(project.join("docs/old.c"), None, None);
+    let app = app(&mut window);
+    let shown = app.editor.active_path().expect("a file").to_string_lossy().into_owned();
+    assert!(shown.ends_with("docs\\old.c") && !shown.contains('/'), "{shown}");
+    assert_eq!(app.status.message, format!("Opened {shown}"));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
