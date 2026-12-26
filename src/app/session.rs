@@ -24,8 +24,8 @@ use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{
-    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, LEGACY_FILE,
-    LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
+    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot,
+    LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
@@ -294,10 +294,9 @@ impl super::HexApp {
             self.dock.set_tool_panel_visible(SIDEBAR_ID, false);
             self.dock.set_tool_panel_visible(BOTTOM_ID, false);
         } else {
-            let s = self.settings.borrow();
-            self.sidebar_visible = !s.side_bar_hidden;
-            self.bottom_visible = !s.panel_hidden;
-            drop(s);
+            let panels = report.panels.clone().unwrap_or_else(|| DockSnapshot::from_settings(&self.settings.borrow()));
+            self.sidebar_visible = panels.sidebar_visible;
+            self.bottom_visible = panels.bottom_visible;
             // The rail and the strip draw from these two, the panels from the dock.
             self.dock
                 .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);

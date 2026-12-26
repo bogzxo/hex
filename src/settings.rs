@@ -128,13 +128,4 @@ impl HexSettings {
         snapshot.code_zoom = self.code_zoom;
     }
 
-    /// Captures dock visibility, workspace root, and code zoom from an [`AppSnapshot`].
-    pub fn capture_from_snapshot(&mut self, snapshot: &AppSnapshot) {
-        self.side_bar_hidden = !snapshot.sidebar_visible;
-        self.panel_hidden = !snapshot.bottom_visible;
-        self.code_zoom = snapshot.code_zoom.clamp(0.5, 3.0);
-        if let Some(root) = &snapshot.workspace_root {
-            self.last_workspace = portable_path_str(&root.to_string_lossy());
-        }
-    }
 }
