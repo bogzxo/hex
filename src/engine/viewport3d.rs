@@ -3521,6 +3521,38 @@ mod tests {
         assert_eq!(full(&show(&mut view)), before);
     }
 
+    /// The files of a terrain are read on another thread, and the viewport is there before them. Nobody has to change anything
+    /// for the grass to come.
+    #[test]
+    fn grass_is_there_after_a_scene_with_land_is_opened() {
+        let root = std::env::temp_dir().join(format!("hex-meadow-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("terrain/Meadow")).unwrap();
+        let tile = horizon::terrain::write_tile(&[1.0; (horizon::terrain::TILE * horizon::terrain::TILE) as usize]).unwrap();
+        for name in ["-1_-1", "-1_0", "0_-1", "0_0"] {
+            std::fs::write(root.join(format!("terrain/Meadow/{name}.exr")), &tile).unwrap();
+        }
+        let source = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64), heights: \"terrain/Meadow\" },\n    \
+                      PlantField3D grass { size: (16, 4, 16) },\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        open_3d(&mut view, &root);
+        view.view_area.set(BOUNDS);
+        let started = Instant::now();
+        // It is given a moment once nothing is on its way any more, because the last thing to come may need another frame.
+        let (mut after, mut grown) = (0, 0);
+        while after < 20 {
+            let mut frame = Frame::default();
+            view.draw_3d(None, &mut frame);
+            let grass = &frame.world3d.as_ref().expect("a viewport is drawn").grass;
+            grown = grass.iter().flat_map(|field| field.samples.iter()).filter(|sample| *sample >> 16 & 255 == 255).count();
+            after += i32::from(!view.view3d.borrow().as_ref().unwrap().stage.extractor.is_loading());
+            assert!(started.elapsed().as_secs() < 20, "the heights never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(grown, 33 * 33);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A landscape has no collider until somebody gives it one. Things stand on it and snap to it all the same. Grass
     /// doesn't grow there in the game, so nothing is painted either.
     #[test]
