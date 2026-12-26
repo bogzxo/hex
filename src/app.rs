@@ -71,6 +71,8 @@ mod subwindows;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
+mod terminal_tests;
+#[cfg(test)]
 mod stops_tests;
 #[cfg(test)]
 mod tab_tests;

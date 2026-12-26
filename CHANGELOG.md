@@ -54,6 +54,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A branch that has the name of a tag can be checked out, merged and deleted.
 - The terminal asks before it pastes several lines into a shell that would run each of them at once, such as PowerShell. The settings can turn that off.
 - The setting for pasting into the terminal with a right click does so. It had no effect before.
+- The first terminal has the settings of the terminal at once, such as the size of its text, its colours and the shell to start. They counted only after one of them was changed.
+- The distributions of WSL are in the list of shells.
+- A terminal keeps its shell. After a restart, in a split and when it was started again it had the usual one.
+- Coloured errors, warnings and addresses in the output of the terminal can be turned off. The setting had no effect before.
+- A path in the terminal that lies on another computer is only a link when its folder is open in Hex, so the terminal no longer waits for that computer.
 - A file is given to its language server once when Hex starts. Some servers got it twice and checked it twice.
 - A double click on a file in the file tree puts the keyboard into its text. After a single click it stays in the tree, where F2 renames the file and Delete deletes it.
 - Auto Save also saves a file that you leave before its pause is over. It stayed unsaved until you came back. With Auto Save on, closing such a file asks nothing, unless another program changed it.

@@ -36,8 +36,10 @@ let keys = {
 };
 ";
 
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use glam::Vec2;
 use horizon::layout::Style;
@@ -48,6 +50,7 @@ use horizon::ui::{Action, WidgetId};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_terminal::intellisense::is_on_another_machine;
 use horizon_terminal::problems::links::TerminalLink;
 use horizon_terminal::split_tree::SplitOrientation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
@@ -56,6 +59,7 @@ use super::panels::route_terminal_event;
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
+use crate::search::normalize_path_key;
 use crate::terminal::{
     ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
 };
@@ -155,8 +159,6 @@ pub(super) struct TaskRun {
 /// Per-instance host state for terminal integration.
 #[derive(Default)]
 pub(super) struct TerminalState {
-    /// Machine shells were discovered (once, on the first explicit terminal action).
-    profiles_ready: bool,
     /// The user explicitly showed/created/split a terminal at least once this run, so shells may
     /// start on later tab switches and pane splits. `false` keeps session-restored panels shell-less.
     pub(super) user_shown: bool,
@@ -174,6 +176,17 @@ pub(super) struct TerminalState {
     last_refused_url: Option<String>,
     /// Plugins of the terminal, which Hex doesn't load any more, were looked for (once a start).
     looked_for_plugins: bool,
+    /// The folders that are open, for the terminal to know which files are the user's.
+    own_folders: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+/// Whether Hex looks for a file that a program or a session names by itself. Another machine is only asked about what
+/// lies in a folder that is open, since it can take long to answer.
+pub(super) fn may_look_for(path: &str, own: &[PathBuf]) -> bool {
+    let asked = Path::new(path);
+    !is_on_another_machine(path)
+        || own.iter().any(|folder| normalize_path_key(folder) == normalize_path_key(asked))
+        || super::navigation::is_under(asked, own)
 }
 
 impl TerminalState {
@@ -195,10 +208,15 @@ impl super::HexApp {
             .flatten()
     }
 
-    /// One-time wiring right after `build_ui` mounts the terminal: file lookups for links and
-    /// compiler diagnostics. Side-effect free (no shell, no probe).
+    /// One-time wiring right after `build_ui` mounts the terminal: the settings, which were read before there was a
+    /// terminal, file lookups for links and compiler diagnostics. Side-effect free (no shell, no probe).
     pub(super) fn terminal_after_build(&mut self) {
-        self.terminal_with(|term| term.set_file_exists(|path| Path::new(path).is_file()));
+        let settings = self.settings.borrow().terminal.clone();
+        self.preferences_apply_terminal(&settings, true, false);
+        let own = Rc::clone(&self.terminal_state.own_folders);
+        self.terminal_with(|term| {
+            term.set_file_exists(move |path| may_look_for(path, &own.borrow()) && Path::new(path).is_file());
+        });
         self.terminal_use_keys();
         // A folder that was opened before the panel existed has not reached it.
         self.terminal_sync_workspace();
@@ -219,7 +237,10 @@ impl super::HexApp {
 
     /// The folder of the terminal's own user files (`keys.hor`), next to Hex's data.
     fn terminal_user_folder(&self) -> Option<PathBuf> {
-        super::session::rust_hex_data_dir().map(|dir| dir.join("terminal"))
+        let data = super::session::rust_hex_data_dir();
+        #[cfg(test)]
+        let data = self.test_data_dir.clone().or(data);
+        data.map(|dir| dir.join("terminal"))
     }
 
     /// `keys.hor` of the user's, made with a starter comment when there is none (`open_keys`).
@@ -273,7 +294,9 @@ impl super::HexApp {
 
     /// Tells the terminal the folder that is open (where a shell starts) — replaces the inline `set_workspace_root` blocks after a folder opens.
     pub(super) fn terminal_sync_workspace(&mut self) {
-        let first = self.workspace_folders().first().map(|p| p.to_string_lossy().into_owned());
+        let folders = self.workspace_folders();
+        let first = folders.first().map(|p| p.to_string_lossy().into_owned());
+        self.terminal_state.own_folders.replace(folders);
         self.terminal_with(|term| term.set_workspace_root(first));
     }
 
@@ -287,16 +310,12 @@ impl super::HexApp {
         self.terminal_with(|term| term.set_active_file_dir(dir));
     }
 
-    /// Discovers installed shells once (read-only; the only process is a bounded `wsl.exe -l -q`
-    /// that Horizon's profile discovery starts in the background).
+    /// Discovers installed shells (read-only; the only process is a bounded `wsl.exe -l -q` that Horizon's profile
+    /// discovery starts once in the background, and until it has answered each terminal action looks again).
     fn terminal_ensure_profiles(&mut self) {
-        if self.terminal_state.profiles_ready {
-            return;
-        }
-        self.terminal_state.profiles_ready = true;
         #[cfg(not(target_arch = "wasm32"))]
         self.terminal_with(|term| {
-            if term.profiles().is_empty() {
+            if term.wants_profiles() {
                 term.discover_machine_profiles(true);
             }
         });
@@ -1568,11 +1587,11 @@ fn launch_task(
     )
 }
 
-/// Restarts the shell of `tab` with the usual profile in the tab's folder.
+/// Starts the shell of `tab` again in the tab's folder.
 #[cfg(not(target_arch = "wasm32"))]
 fn restart_in_tab(term: &mut Terminal, tab: TerminalTabId) -> Option<Result<(), String>> {
     term.select_tab(tab);
-    let profile = term.usual_profile().cloned()?;
+    let profile = term.profile_of(tab).or_else(|| term.usual_profile()).cloned()?;
     let cwd = term.tab(tab).and_then(|t| t.active_cwd());
     Some(
         term.start_shell_in_tab(tab, &profile, cwd.as_deref())

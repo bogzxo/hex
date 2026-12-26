@@ -33,10 +33,13 @@ use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_terminal::commands::{KeyPress, TerminalCommands};
 use horizon_terminal::history::HistoryStore;
+use horizon_terminal::output_rules::OutputHighlighter;
 use horizon_terminal::problems::ProblemReader;
 use horizon_terminal::profiles::{
-    Platform, Probes, ProfileCache, ProfileSet, TerminalProfile, WslAnswer,
+    Platform, Probes, ProfileCache, ProfileSet, TerminalProfile, WslAnswer, wsl_profile,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use horizon_terminal::profiles::machine::WslPrefetch;
 use horizon_terminal::sessions::{Session, SessionPane};
 use horizon_terminal::settings::TerminalSettings;
 use horizon_terminal::split_tree::{NodeId, SplitDirection, SplitOrientation};
@@ -163,6 +166,8 @@ pub struct Terminal {
     workspace_root: Option<String>,
     active_file_dir: Option<String>,
     file_exists: Option<FileExistsFn>,
+    /// The shells of this machine were looked for, and which WSL distributions there are isn't known yet.
+    waits_for_wsl: bool,
 
     events: Rc<RefCell<Vec<TerminalEvent>>>,
     problems: Rc<RefCell<Vec<TerminalProblem>>>,
@@ -184,7 +189,7 @@ pub struct Terminal {
     /// `keys.hor` files layered over Hex's defaults, the user's last.
     keys_files: Vec<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
-    wsl_prefetch: Option<horizon_terminal::profiles::machine::WslPrefetch>,
+    wsl_prefetch: Option<WslPrefetch>,
 }
 
 impl Default for Terminal {
@@ -231,6 +236,7 @@ impl Terminal {
             workspace_root: None,
             active_file_dir: None,
             file_exists: None,
+            waits_for_wsl: false,
             blocks: Summaries::default(),
             events: Rc::new(RefCell::new(events)),
             problems: Rc::new(RefCell::new(Vec::new())),
@@ -500,13 +506,34 @@ impl Terminal {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn discover_machine_profiles(&mut self, query_wsl: bool) -> usize {
         if query_wsl && self.options.with_wsl && self.wsl_prefetch.is_none() {
-            self.wsl_prefetch = Some(horizon_terminal::profiles::machine::WslPrefetch::start());
+            self.wsl_prefetch = Some(WslPrefetch::start());
         }
+        // Looked at first, or an answer that comes in between would never be asked for again.
+        let is_answered = |asked: &WslPrefetch| matches!(asked.answer(), WslAnswer::Answered(_));
+        self.waits_for_wsl = cfg!(windows) && self.options.with_wsl && !self.wsl_prefetch.as_ref().is_some_and(is_answered);
         let found = horizon_terminal::profiles::machine::discover(
             &mut self.profile_cache,
             self.wsl_prefetch.as_ref(),
         );
-        self.profiles.merge_discovered(found, self.options.with_wsl)
+        let added = self.profiles.merge_discovered(found, self.options.with_wsl);
+        // The usual shell may be a distribution, and the first terminal doesn't wait for the answer.
+        let usual = self.options.default_profile.as_deref().and_then(|id| id.strip_prefix("wsl:"));
+        match usual.filter(|_| self.waits_for_wsl) {
+            Some(distribution) => added + self.profiles.merge_discovered([wsl_profile(distribution)], true),
+            None => added,
+        }
+    }
+
+    /// Whether [`discover_machine_profiles`](Self::discover_machine_profiles) may find more shells than there are now.
+    #[must_use]
+    pub fn wants_profiles(&self) -> bool {
+        self.profiles.is_empty() || self.waits_for_wsl
+    }
+
+    /// The profile of the shell that the active pane of `tab` has or had.
+    #[must_use]
+    pub fn profile_of(&self, tab: TerminalTabId) -> Option<&TerminalProfile> {
+        self.profiles.profile_called(self.tab(tab)?.active_pane()?.profile_id()?)
     }
 
     /* Working Directory */
@@ -742,8 +769,9 @@ impl Terminal {
             return Ok(false);
         }
         let chosen = profile
+            .or_else(|| self.profile_of(tab_id))
+            .or_else(|| self.profiles.usual())
             .cloned()
-            .or_else(|| self.profiles.usual().cloned())
             .ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
@@ -964,7 +992,7 @@ impl Terminal {
     /// Splits the active tab's focused pane in `orientation`, inheriting its working directory.
     pub fn split_active(&mut self, orientation: SplitOrientation) -> Option<NodeId> {
         let active_id = self.active_tab?;
-        let profile = self.profiles.usual().cloned();
+        let profile = self.profile_of(active_id).or_else(|| self.profiles.usual()).cloned();
         let cwd = self
             .tab(active_id)?
             .active_cwd()
@@ -1033,6 +1061,11 @@ impl Terminal {
         folder_exists: &dyn Fn(&str) -> bool,
         background: bool,
     ) -> bool {
+        // Without the shells of this machine a terminal would forget which one it had.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.profiles.is_empty() {
+            self.discover_machine_profiles(false);
+        }
         let profile_lookup = |id: &str| self.profiles.profile_called(id).map(|p| p.id.clone());
         let Some(plan) = session.restoration(&profile_lookup, folder_exists) else {
             return false;
@@ -2872,6 +2905,9 @@ fn apply_options_to_pane(pane: &mut TerminalWidget, options: &TerminalOptions) {
     pane.set_copy_on_select(options.copy_on_select);
     pane.set_right_click_pastes(options.right_click_paste);
     pane.set_asks_before_lines(options.multi_line_paste_warning);
+    if pane.output_highlighter_mut().is_some() != options.highlight_output {
+        pane.set_output_highlighter(options.highlight_output.then(OutputHighlighter::new));
+    }
     pane.set_cursor_glide(if options.animations {
         options.cursor_glide
     } else {
@@ -3076,6 +3112,32 @@ mod tests {
         prints(&mut terminal, "\r\n\u{1b}]133;C\u{7}>>> ");
         assert_eq!(terminal.run_text("three"), Ok(()));
         assert_eq!(given(&mut terminal), "three\r");
+    }
+
+    /// Which distributions there are is asked on the side, and the answer comes after the first terminal is open.
+    #[cfg(windows)]
+    #[test]
+    fn wsl_distributions_are_there_once_wsl_has_answered() {
+        let (tell, asked) = std::sync::mpsc::channel::<()>();
+        let mut terminal = Terminal::new();
+        terminal.wsl_prefetch = Some(WslPrefetch::start_with(move || {
+            asked.recv().ok()?;
+            Some("One\r\nTwo\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect())
+        }));
+        terminal.set_default_profile(Some("wsl:Two"));
+        terminal.discover_machine_profiles(true);
+        assert_eq!(terminal.usual_profile().map(|usual| usual.command.as_str()), Some("wsl.exe -d Two"));
+        assert!(terminal.profile_called("wsl:One").is_none() && terminal.wants_profiles());
+
+        tell.send(()).expect("it asks");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while terminal.wants_profiles() {
+            assert!(std::time::Instant::now() < end, "the answer never arrives");
+            terminal.discover_machine_profiles(true);
+        }
+        let ids: Vec<_> = terminal.profiles().profiles().iter().map(|profile| profile.id.as_str()).collect();
+        assert_eq!(ids.iter().filter(|id| id.starts_with("wsl:")).count(), 2, "{ids:?}");
+        assert!(terminal.profile_called("cmd").is_some());
     }
 
     #[test]
