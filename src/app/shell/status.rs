@@ -59,7 +59,7 @@ pub(super) struct StatusState {
 enum Indent {
     /// No document is open.
     None,
-    Tabs,
+    Tabs(usize),
     Spaces(usize),
 }
 
@@ -158,22 +158,23 @@ impl HexApp {
             return;
         };
         // `Spaces: 4` or `Tab Size: 4`, nothing with no document open.
-        let now = self
-            .editor
-            .active_tab()
-            .filter(|_| self.status_shows_document_fields())
-            .map_or(Indent::None, |tab| {
-                let indent = tab.document().indent();
+        let now = if self.status_shows_document_fields() {
+            self.read_active_editor(|_, widget| {
+                let indent = widget.document().indent();
                 if indent.starts_with('\t') {
-                    Indent::Tabs
+                    Indent::Tabs(widget.tab_size())
                 } else {
                     Indent::Spaces(indent.len().max(1))
                 }
-            });
+            })
+        } else {
+            None
+        }
+        .unwrap_or(Indent::None);
         if self.shell_state.status.indent_shown != Some(now) {
             let text = match now {
                 Indent::None => String::new(),
-                Indent::Tabs => "Tab Size: 4".to_owned(),
+                Indent::Tabs(width) => format!("Tab Size: {width}"),
                 Indent::Spaces(width) => format!("Spaces: {width}"),
             };
             if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
@@ -671,5 +672,39 @@ mod surface_tests {
             zoom_percent: 150,
         };
         assert_eq!(status.text(), "X 10  Y 21  ·  150%");
+    }
+}
+
+#[cfg(test)]
+mod indent_tests {
+    use std::fs;
+
+    use crate::app::shortcut_tests::{app, with_a_file};
+
+    use super::*;
+
+    /// It read the text of the tab, which is empty while the editor has it, so every file was said to have four.
+    #[test]
+    fn the_status_bar_says_how_the_file_on_screen_is_indented() {
+        let (mut window, folder) = with_a_file("indent");
+        for (name, text, said) in [
+            ("two.ts", "function a() {\n  if (b) {\n    c();\n  }\n}\n", "Spaces: 2"),
+            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tab Size: 4"),
+            ("four.rs", "fn a() {\n    if b {\n        c();\n    }\n}\n", "Spaces: 4"),
+        ] {
+            let file = folder.join("project").join(name);
+            fs::write(&file, text).expect("a file");
+            app(&mut window).open_file_at(file, None, None);
+            for _ in 0..5 {
+                window.frame();
+                let app = app(&mut window);
+                let bar = app.status_bar.expect("a status bar");
+                let at = app.shell_state.status.indent.expect("its item");
+                let bar = app.ui.get::<StatusBar>(bar).expect("a status bar");
+                assert_eq!(bar.text(at), said, "{name}");
+            }
+        }
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
     }
 }
