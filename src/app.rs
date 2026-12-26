@@ -2367,6 +2367,7 @@ impl HexApp {
                 }
             }
             AppAction::OpenFolder(path) => self.open_folder(path),
+            AppAction::OpenFolderInNewWindow(path) => self.window_open_another(Some(&path)),
             AppAction::OpenFolderDialog => {
                 let start = self
                     .primary_root()

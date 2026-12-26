@@ -977,6 +977,7 @@ impl super::HexApp {
         }
         self.session_state.shutting_down = true;
         self.session_save_terminal(true);
+        self.vcs_end_clone();
         self.stops_write();
 
         let snapshot = self.snapshot();

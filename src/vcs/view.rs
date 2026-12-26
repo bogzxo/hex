@@ -175,6 +175,7 @@ pub enum SourceControlAction {
     ContinueOperation { repo: PathBuf, operation: GitOperation },
     AbortOperation { repo: PathBuf, operation: GitOperation },
     InitRepository { folder: PathBuf },
+    Clone,
     ToggleSection { repo: PathBuf, section: SectionKind },
     SelectRepository { repo: PathBuf },
     /// What the remotes have, fetched without touching a branch.
@@ -317,6 +318,8 @@ pub enum OpenRequest {
     /// Whether to pull and push now.
     Sync(PathBuf),
     Copy(String),
+    /// To ask where the repository is that somebody wants a copy of.
+    Clone,
 }
 
 /// Status-bar/toast notification emitted by Source Control.
@@ -850,26 +853,28 @@ pub fn build_rows(
     }
     if repos.is_empty() {
         let mut items = vec![note_row("git:none", "No Git repository open.")];
+        let button = |id: &str, text: &str, icon, tooltip, action| SourceControlRow {
+            id: id.to_owned(),
+            kind: RowKind::Button,
+            text: text.to_owned(),
+            detail: String::new(),
+            badge: String::new(),
+            icon,
+            tone: RowTone::Accent,
+            badge_tone: RowTone::Normal,
+            tooltip,
+            expandable: false,
+            expanded: false,
+            primary_action: Some(action),
+            actions: Vec::new(),
+            children: Vec::new(),
+        };
         if let Some(first) = workspace_roots.first() {
-            items.push(SourceControlRow {
-                id: "git:init".to_owned(),
-                kind: RowKind::Button,
-                text: "Initialize Repository".to_owned(),
-                detail: String::new(),
-                badge: String::new(),
-                icon: "add",
-                tone: RowTone::Accent,
-                badge_tone: RowTone::Normal,
-                tooltip: format!("Run git init in {}", first.display()),
-                expandable: false,
-                expanded: false,
-                primary_action: Some(SourceControlAction::InitRepository {
-                    folder: first.clone(),
-                }),
-                actions: Vec::new(),
-                children: Vec::new(),
-            });
+            let tooltip = format!("Run git init in {}", first.display());
+            items.push(button("git:init", "Initialize Repository", "add", tooltip, SourceControlAction::InitRepository { folder: first.clone() }));
         }
+        let tooltip = "Copy a repository from a server into a new folder".to_owned();
+        items.push(button("git:clone", "Clone Repository…", "repo_clone", tooltip, SourceControlAction::Clone));
         return items;
     }
 

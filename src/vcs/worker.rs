@@ -685,6 +685,10 @@ impl VcsWorker {
         let _ = self.wake.set(wake);
     }
 
+    pub fn wake_callback(&self) -> Option<WakeCallback> {
+        self.wake.get().cloned()
+    }
+
     /// Whether [`Self::set_wake_callback`] was called.
     #[must_use]
     pub fn has_wake_callback(&self) -> bool {

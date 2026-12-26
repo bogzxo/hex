@@ -757,7 +757,7 @@ impl HexApp {
     /// Adds the work indicator to the status bar being built (left cluster, hidden until a task
     /// runs) and remembers its slot.
     pub(super) fn chrome_add_work_item(&mut self, bar: &mut StatusBar) {
-        let slot = bar.add_item("", false, false, "A task is running");
+        let slot = bar.add_item("", false, false, "Hex works on this in the background");
         if let Some(item) = bar.item_mut(slot) {
             item.visible = false;
         }
@@ -1235,10 +1235,13 @@ impl HexApp {
     /// C# `HasRunningTask`: the status bar and the taskbar say that a task of the host runs.
     fn chrome_tick_work(&mut self, c: &mut SceneContext<'_>) {
         let running = self.terminal_state.running_tasks.len();
-        let text = match running {
-            0 => String::new(),
-            1 => "Task running".to_owned(),
-            n => format!("{n} tasks running"),
+        let cloning = self.vcs_cloning();
+        let busy = running > 0 || cloning.is_some();
+        let text = match (cloning, running) {
+            (Some(cloning), _) => cloning,
+            (None, 0) => String::new(),
+            (None, 1) => "Task running".to_owned(),
+            (None, n) => format!("{n} tasks running"),
         };
         if text != self.chrome.work_text {
             if let (Some(slot), Some(bar)) = (
@@ -1247,14 +1250,13 @@ impl HexApp {
                     .and_then(|id| self.ui.get_mut::<StatusBar>(id)),
             ) {
                 if let Some(item) = bar.item_mut(slot) {
-                    item.visible = running > 0;
+                    item.visible = busy;
                     item.text = text.clone();
                 }
             }
             self.chrome.work_text = text;
         }
 
-        let busy = running > 0;
         if busy != self.chrome.taskbar_busy {
             self.chrome.taskbar_busy = busy;
             if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {

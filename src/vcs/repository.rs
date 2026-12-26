@@ -1254,7 +1254,7 @@ impl GitRepository {
 }
 
 /// Adds a hint to a network failure that is really "git cannot ask for a password here".
-fn explain_network(said: String) -> String {
+pub(super) fn explain_network(said: String) -> String {
     let lower = said.to_lowercase();
     let signs_in = [
         "authentication failed",

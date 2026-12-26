@@ -120,6 +120,8 @@ pub(super) enum PromptPurpose {
     History(Vec<String>),
     /// Name a branch or a tag of a repository.
     Git(PathBuf, NameFor),
+    /// The address of a repository to copy.
+    Clone,
 }
 
 #[derive(Debug, Clone)]
@@ -1256,6 +1258,16 @@ impl super::HexApp {
         self.terminal_state.prompt.is_some()
     }
 
+    /// Asks for the address of a repository in the same card. `typed` stands there already.
+    pub(super) fn terminal_ask_what_to_clone(&mut self, typed: String) {
+        self.terminal_open_prompt(PromptRequest {
+            purpose: PromptPurpose::Clone,
+            title: "Clone Repository".to_owned(),
+            message: "Address, or owner/name for one on GitHub:".to_owned(),
+            kind: PromptKind::Text { initial: typed },
+        });
+    }
+
     /// Asks for the name of a branch or a tag in the card the terminal has for names.
     pub(super) fn terminal_ask_for_git_name(&mut self, repo: PathBuf, name: NameFor, title: String, message: String, initial: String) {
         self.terminal_open_prompt(PromptRequest {
@@ -1368,6 +1380,11 @@ impl super::HexApp {
             PromptPurpose::Git(repo, name) => {
                 if let Some(typed) = answer {
                     self.vcs_named(repo, name, &typed);
+                }
+            }
+            PromptPurpose::Clone => {
+                if let Some(typed) = answer {
+                    self.vcs_clone_from(&typed);
                 }
             }
             PromptPurpose::RenamePane(tab) => {
