@@ -204,7 +204,7 @@ A model that isn't a plant from a library stands still at first. Choose grass, b
 
 1. Create a `PlantField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
 2. Press **T**. While the field is chosen this tool is a brush, and its panel is at the top left of the view.
-3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
+3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger. A click beside the field makes it larger, up to that place.
 
 A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
 

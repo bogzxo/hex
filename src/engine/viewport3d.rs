@@ -1295,10 +1295,20 @@ impl EngineWorkspaceView {
             && !is_covered(hits, point)
         {
             let eye = &view.stage.eye;
-            let (mut on_ground, layer) = (false, paints.is_ground());
+            let (mut on_ground, layer) = (None, paints.is_ground());
             ctx.canvas.clipped(area, |canvas| {
                 on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, paints, point);
             });
+            let ends = |at| grass3d::says_at(&view.scene, chosen?.1, &view.brush, paints, at);
+            if let Some(says) = on_ground.and_then(ends) {
+                let width = ctx.font.measure(says, 13.0).x + 16.0;
+                // Beside the pointer, and not out of the viewport.
+                let x = (point.x + 14.0).min(area.right() - width - 8.0).max(area.x);
+                let rect = Rect::new(x, (point.y + 18.0).min(area.bottom() - 32.0), width, 24.0);
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.hairline_strong());
+                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+            }
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
@@ -1311,7 +1321,7 @@ impl EngineWorkspaceView {
                     None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
                         "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
                     }
-                    None if !on_ground && !layer => {
+                    None if on_ground.is_none() && !layer => {
                         "Plants grow on what has a collider, and there is nothing like that here.".into()
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
@@ -3669,6 +3679,68 @@ mod tests {
         dab(&mut view, area.center());
         assert!((0.2..0.45).contains(&paint(&view).height(Vec2::ZERO)), "{}", paint(&view).height(Vec2::ZERO));
         assert_eq!(paint(&view).at(Vec2::ZERO), Some(middle));
+    }
+
+    /// Where a field of plants ends the brush says so, and a press there makes it as large as it takes. One step back takes
+    /// both away, and what was painted before stays where it is.
+    #[test]
+    fn a_press_beside_a_field_makes_it_larger() {
+        let source = "scene 3d\nentity Ground {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (60, 1, 60) },\n}\n\
+                      entity Meadow {\n    PlantField3D grass { size: (6, 4, 6), density: 0 },\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.viewport.tool = Tool::Rect;
+        view.select(Some(1));
+        let area = view.layout(BOUNDS).view;
+        let look = |view: &mut EngineWorkspaceView| {
+            let document = view.document.as_ref().unwrap();
+            let held = view.view3d.get_mut().as_mut().unwrap();
+            held.scene.read(document);
+            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
+            grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 20.0, 8.0), Vec3::ZERO);
+        };
+        look(&mut view);
+        let on_screen = |view: &EngineWorkspaceView, at: Vec3| {
+            let seen = view.view3d.borrow();
+            area.min() + seen.as_ref().unwrap().stage.eye.on_screen(at, area.size()).unwrap()
+        };
+        let says = |view: &EngineWorkspaceView, at: Vec3| {
+            let seen = view.view3d.borrow();
+            let seen = seen.as_ref().unwrap();
+            grass3d::says_at(&seen.scene, 1, &seen.brush, Paints::Density, at)
+        };
+        let dab = |view: &mut EngineWorkspaceView, at: Vec2, erase: bool| {
+            assert!(view.begin_stroke(at, area, erase, false));
+            assert!(view.end_stroke(true));
+        };
+        let (inside, beside) = (Vec3::new(1.0, 0.0, 1.0), Vec3::new(7.0, 0.0, 0.0));
+        assert_eq!(says(&view, inside), None);
+        assert_eq!(says(&view, beside), Some("The field ends here. Click to make it larger"));
+
+        // What is inside leaves it as large as it is, and there is nothing outside that could be taken away.
+        let at = on_screen(&view, inside);
+        dab(&mut view, at, false);
+        let small = view.document.as_ref().unwrap().source.clone();
+        assert!(small.contains("size: (6, 4, 6)") && small.contains("painted"), "{small}");
+        look(&mut view);
+        let at = on_screen(&view, beside);
+        dab(&mut view, at, true);
+        assert!(view.document.as_ref().unwrap().source.contains("size: (6, 4, 6)"), "Ctrl takes away");
+
+        dab(&mut view, at, false);
+        let large = view.document.as_ref().unwrap();
+        // 7 m to the middle of the brush and 2 to its edge, on both sides.
+        assert!(large.source.contains("size: (18, 4, 6)"), "{}", large.source);
+        let fields = &large.entities[1].component("PlantField3D").unwrap().fields;
+        let text = document::unquote(document::field_value(fields, &large.source, &["painted"]).unwrap());
+        let paint = horizon::components3d::PlantPaint::read(&text).unwrap();
+        assert!(paint.at(Vec2::new(7.0, 0.0)) > Some(0.2) && paint.at(Vec2::new(1.0, 1.0)) > Some(0.2));
+        look(&mut view);
+        assert_eq!(says(&view, beside), None);
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, small, "one step back takes both away");
     }
 
     /// What one stroke paints on a ground is one step back, also in the text, and the file has it once it is saved.

@@ -339,8 +339,36 @@ fn ground(scene: &DocumentWorld3D, own: &Canvas3D, layer: bool, ray: (Vec3, Vec3
     physics.raycast(ray.0, ray.1, FAR, Filter::default()).map(|hit| hit.point)
 }
 
-/// The ring that the brush would paint in, a little above the ground, so that it is seen on it. Whether there is any
-/// ground.
+/// Whether a place is outside of the box around `middle` that a field of plants has. Nothing grows there, whatever is painted.
+fn ends_before(size: Vec3, middle: Vec3, at: Vec3) -> bool {
+    (at - middle).abs().cmpgt(size * 0.5).any()
+}
+
+/// How large a field has to be so that a brush paints in it all around a place. It keeps its middle, and with that what was
+/// painted stays where it is.
+fn as_far_as(size: Vec3, middle: Vec3, at: Vec3, radius: f32) -> Vec3 {
+    // Hills go on a little higher than the place itself.
+    let room = Vec3::new(radius, 2.0, radius);
+    let wanted = (((at - middle).abs() + room) * 2.0).ceil();
+    let grown = |axis: usize| if (at - middle)[axis].abs() > size[axis] * 0.5 { wanted[axis] } else { size[axis] };
+    Vec3::new(grown(0), grown(1), grown(2))
+}
+
+/// What the brush says at a place where the field ends, `None` inside of it. A press there makes the field larger, when it is
+/// to paint plants.
+pub(super) fn says_at(scene: &DocumentWorld3D, index: usize, brush: &Brush, paints: Paints, at: Vec3) -> Option<&'static str> {
+    let id = scene.id_of(index).filter(|_| !paints.is_ground())?;
+    let field = scene.world.get::<PlantField3D>(id)?;
+    let ends = ends_before(field.size, scene.world.world_matrix(id)?.translation.into(), at);
+    ends.then_some(if brush.is_painting() || paints == Paints::Height {
+        "The field ends here"
+    } else {
+        "The field ends here. Click to make it larger"
+    })
+}
+
+/// The ring that the brush would paint in, a little above the ground, so that it is seen on it, and the place in its middle.
+/// `None` without any ground.
 pub(super) fn paint_ring(
     canvas: &mut Canvas,
     theme: &Theme,
@@ -350,9 +378,9 @@ pub(super) fn paint_ring(
     brush: &Brush,
     paints: Paints,
     at: Vec2,
-) -> bool {
+) -> Option<Vec3> {
     let (layer, radius) = (paints.is_ground(), brush.radius(paints));
-    let Some(middle) = ground(scene, &brush.canvas, layer, eye.ray(at - area.min(), area.size())) else { return false };
+    let middle = ground(scene, &brush.canvas, layer, eye.ray(at - area.min(), area.size()))?;
     let around = (0..48).map(|step| {
         let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
         middle + Vec3::new(cos, 0.0, sin) * radius
@@ -373,7 +401,7 @@ pub(super) fn paint_ring(
     if let Some(ring) = ring {
         canvas.stroke_polyline(&ring, 2.0, if erase { theme.danger } else { theme.accent }, true);
     }
-    true
+    Some(middle)
 }
 
 impl EngineWorkspaceView {
@@ -488,6 +516,19 @@ impl EngineWorkspaceView {
             let kinds = world.entity(id).into_iter().flat_map(|it| it.components::<PlantKind3D>());
             let kinds: Vec<f32> = kinds.map(|kind| kind.density).collect();
             let all = of(KIND);
+            let (middle, height, mut size) = (place.translation.into(), paints == Paints::Height, field.size);
+            let ray = view.stage.eye.ray(point - area.min(), area.size());
+            // The hint at the brush says that a press outside of it does this.
+            if !(erase || height)
+                && let Some(at) = ground(&view.scene, &view.brush.canvas, false, ray).filter(|at| ends_before(size, middle, *at))
+                && let Some(grass) = of(GRASS).first()
+            {
+                size = as_far_as(size, middle, at, view.brush.radius);
+                if let Err(error) = document.preview_field(index, Some(*grass), "size", document::triple(size)) {
+                    self.push_console(error, true);
+                    return true;
+                }
+            }
             let read = |component: usize| {
                 // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
                 let fields = &document.entities[index].components[component].fields;
@@ -500,13 +541,14 @@ impl EngineWorkspaceView {
                 };
                 Ok::<_, String>(Painted { component, paint, usual })
             };
-            let (middle, height, size) = (place.translation.into(), paints == Paints::Height, field.size);
             let painted: Result<Vec<_>, _> = components.iter().map(|component| read(*component)).collect();
             painted.map(|painted| On::Plants { index, size, middle, height, painted })
         };
         let on = match on {
             Ok(on) => on,
             Err(error) => {
+                // A field that isn't painted doesn't get larger either.
+                document.cancel_edit(before);
                 self.push_console(error, true);
                 return true;
             }
