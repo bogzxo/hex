@@ -96,10 +96,7 @@ pub(crate) fn thread_label(name: &str, id: i32) -> String {
 /// "Raised Exceptions" or "C++: on throw".
 pub(crate) fn exception_filter_text(label: &str) -> String {
     let lower = label.to_lowercase();
-    if lower == FAULTS {
-        return "Stop at runtime errors".to_owned();
-    }
-    if label.contains(':') || lower.contains("exception") {
+    if label.contains(':') || lower.contains("exception") || lower.contains("error") {
         return label.to_owned();
     }
     let mut letters = label.chars();
@@ -729,8 +726,10 @@ fn fault_text(trap: &DebugException, is_hidl: bool) -> String {
     }
 }
 
-/// What the debugger of HIDL calls stopping where a script fails. It does so unless told otherwise.
-const FAULTS: &str = "faults";
+/// What the debugger of HIDL calls stopping at an error that no script catches. It does so unless told otherwise.
+pub(super) const UNCAUGHT: &str = "uncaught";
+/// Stopping at an error that a script catches.
+const CAUGHT: &str = "caught";
 
 impl DebugManager {
     pub fn new() -> Self {
@@ -742,12 +741,20 @@ impl DebugManager {
             followed: HashMap::new(),
             stops_changed: false,
             function_breakpoints: Vec::new(),
-            exception_filters: vec![ExceptionFilter {
-                id: FAULTS.to_owned(),
-                label: "Faults".to_owned(),
-                description: "Stop where a script fails".to_owned(),
-                default: true,
-            }],
+            exception_filters: vec![
+                ExceptionFilter {
+                    id: UNCAUGHT.to_owned(),
+                    label: "Uncaught Errors".to_owned(),
+                    description: "Stop where a script fails and nothing catches the error".to_owned(),
+                    default: true,
+                },
+                ExceptionFilter {
+                    id: CAUGHT.to_owned(),
+                    label: "Caught Errors".to_owned(),
+                    description: "Stop where a script fails, also when it catches the error".to_owned(),
+                    default: false,
+                },
+            ],
             exception_choice: BTreeMap::new(),
             watches: Vec::new(),
             threads: Vec::new(),
@@ -1520,10 +1527,10 @@ impl DebugManager {
         of_files + self.function_breakpoints.len()
     }
 
-    /// How many reasons a running script has to stop: its breakpoints, and faults if they are one.
+    /// How many reasons a running script has to stop: its breakpoints, and errors if they are one.
     pub fn script_stops(&self) -> usize {
-        let faults = *self.exception_choice.get(FAULTS).unwrap_or(&true);
-        self.script_breakpoints() + usize::from(faults)
+        let is_on = |filter: &str, usual: bool| *self.exception_choice.get(filter).unwrap_or(&usual);
+        self.script_breakpoints() + usize::from(is_on(UNCAUGHT, true) || is_on(CAUGHT, false))
     }
 
     pub fn restart(&mut self) -> Result<(), String> {
@@ -3295,7 +3302,7 @@ mod tests {
             assert_eq!(thread_label(name, 7), shown, "{name}");
         }
         for (label, shown) in [
-            ("Faults", "Stop at runtime errors"),
+            ("Uncaught Errors", "Uncaught Errors"),
             ("all", "All exceptions"),
             ("user-unhandled", "User-unhandled exceptions"),
             ("Raised Exceptions", "Raised Exceptions"),

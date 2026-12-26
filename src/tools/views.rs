@@ -3003,19 +3003,20 @@ mod tests {
     }
 
     #[test]
-    fn the_debug_panel_turns_stops_at_faults_off() {
+    fn the_debug_panel_turns_stops_at_errors_off() {
+        use crate::tools::debug::UNCAUGHT;
         let mut tools = Tools::new();
         let mut panel = DebugPanel::new();
         for wanted in [true, false, true] {
             panel.sync_from_tools(&tools);
             let rows = panel.build_rows();
             let is_on = rows.iter().find_map(|row| match row {
-                DebugRow::ExceptionFilter { id, on, .. } if id == "faults" => Some(*on),
+                DebugRow::ExceptionFilter { id, on, .. } if id == UNCAUGHT => Some(*on),
                 _ => None,
             });
             assert_eq!(is_on, Some(wanted));
             let on = !wanted;
-            let ask = vec![DebugViewAction::SetExceptionFilter { id: "faults".into(), on }];
+            let ask = vec![DebugViewAction::SetExceptionFilter { id: UNCAUGHT.into(), on }];
             apply_debug_actions(&mut tools, ask, &mut Vec::new());
         }
     }

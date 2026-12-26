@@ -299,7 +299,7 @@ Often many entities have the same script. **Debug** says beside the call stack i
 
 Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `position` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
 
-The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Stop at runtime errors** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
+The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Uncaught Errors** below the breakpoints turns that off, and **Caught Errors** makes the game stop at an error that the script catches too. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
 
 ## Give it to somebody
 
@@ -307,7 +307,7 @@ The game also stops where a script fails. Without a breakpoint the scripts run a
 
 If a scene has light probes, Hex bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
 
-A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
+An error in a script doesn't end a published game. The rest of it goes on, and the error is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
 
 ### In a browser
 
