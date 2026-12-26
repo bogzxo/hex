@@ -2,7 +2,7 @@ prefab 2d
 entity Stalker {
     position: (0, 0),
     size: (24, 24),
-    tag: enemy,
+    tags: [enemy],
     layer: actors,
     Sprite2D sprite {
         asset: "assets/sprites/slime_guard.png",

@@ -2,7 +2,7 @@ prefab 2d
 entity TrafficCar {
     position: (0, 0),
     size: (40, 24),
-    tag: traffic,
+    tags: [traffic],
     layer: 6,
     Sprite2D sprite {
         asset: "assets/sprites/traffic_sedan.png",

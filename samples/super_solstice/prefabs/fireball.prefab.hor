@@ -2,7 +2,7 @@ prefab 2d
 entity Fireball {
     position: (0, 0),
     size: (16, 16),
-    tag: hazard,
+    tags: [hazard],
     layer: projectiles,
     Sprite2D sprite {
         asset: "assets/sprites/fireball.png",
