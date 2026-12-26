@@ -2439,6 +2439,11 @@ impl Editor {
         horizon_syntax::LanguageRegistry::new().languages()
     }
 
+    /// The name people know a language by.
+    pub fn name_of_language(&self, id: &str) -> Option<String> {
+        self.available_languages().into_iter().find(|language| language.id == id).map(|language| language.name)
+    }
+
     pub fn active_language_id(&self) -> String {
         self.active_tab()
             .map_or_else(|| PLAIN_TEXT.to_owned(), EditorTab::language_id)

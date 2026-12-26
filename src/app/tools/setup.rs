@@ -1709,7 +1709,7 @@ mod failed_server_tests {
         };
         hex.tools_note_missing_server(notice.clone());
         let said = waits(hex).expect("a question");
-        assert!(said.contains("language server 'rust'") && said.contains(&project.display().to_string()), "{said}");
+        assert!(said.starts_with("The Rust language server (no-such-server-of-hex) can run code") && said.contains(&project.display().to_string()), "{said}");
         window.frame();
         assert_eq!(app(&mut window).shell_cards(), [said]);
 

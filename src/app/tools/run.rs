@@ -28,8 +28,8 @@ use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity};
 
-/// How the question about a language server begins.
-const SERVER: &str = "The language server";
+/// What a question about a language server has in it.
+const SERVER: &str = "language server";
 
 /// A running game, as the debugger knows it.
 #[derive(Debug, Clone, Copy)]
@@ -504,7 +504,7 @@ impl super::super::HexApp {
         self.tools_state.debug_trust_needed = true;
         self.tools_state.debug_panel_dirty = true;
         self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
-        let label = if doing.starts_with(SERVER) { "Trust & Start" } else { "Trust & Run" };
+        let label = if doing.contains(SERVER) { "Trust & Start" } else { "Trust & Run" };
         let yes = NoticeAction::new(label, AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
         self.shell_notify(NoticeSeverity::Warning, said, vec![yes]);
     }
@@ -749,7 +749,7 @@ impl super::super::HexApp {
         };
         if let Some(name) = self.tools.lsp.server_name_of_document(&path) {
             self.set_status(
-                format!("Language server '{name}' is already running for this file."),
+                format!("The {} is already running for this file.", self.tools_server_title(&name)),
                 false,
             );
             return;
@@ -764,7 +764,7 @@ impl super::super::HexApp {
             }
             ServerSelection::Disabled { server_name } => {
                 self.set_status(
-                    format!("Language server '{server_name}' is turned off in settings."),
+                    format!("The {} is turned off in settings.", self.tools_server_title(&server_name)),
                     true,
                 );
                 return;
@@ -780,15 +780,15 @@ impl super::super::HexApp {
         self.tools_record_outcomes(vec![outcome.clone()]);
         match outcome {
             DocumentLifecycleOutcome::Started { server_name, .. } => {
-                self.set_status(format!("Started language server '{server_name}'."), false);
+                self.set_status(format!("Started the {}.", self.tools_server_title(&server_name)), false);
             }
             DocumentLifecycleOutcome::Missing(_) | DocumentLifecycleOutcome::Failed { .. } => {}
             DocumentLifecycleOutcome::Asking { server_name } => {
-                self.set_status(format!("Looking for language server '{server_name}'\u{2026}"), false);
+                self.set_status(format!("Looking for the {}\u{2026}", self.tools_server_title(&server_name)), false);
             }
             DocumentLifecycleOutcome::MissingAlreadyNotified { server_name, .. } => {
                 self.set_status(
-                    format!("Language server '{server_name}' is not installed; see Output > Language Servers."),
+                    format!("The {} is not installed. Output > Language Servers says more.", self.tools_server_title(&server_name)),
                     true,
                 );
             }
@@ -804,7 +804,16 @@ impl super::super::HexApp {
     pub(super) fn tools_ask_for_server(&mut self, server: &str, root: PathBuf) {
         // The folder around it may be the open one, then the yes is for that.
         let folder = self.tools.untrusted_folder_of(&root).unwrap_or(root);
-        self.tools_ask_for_trust(&format!("{SERVER} '{server}'"), vec![folder], |_| {});
+        self.tools_ask_for_trust(&format!("The {}", self.tools_server_title(server)), vec![folder], |_| {});
+    }
+
+    /// A server as people know it, `Rust language server (rust-analyzer)`.
+    fn tools_server_title(&self, server: &str) -> String {
+        let catalog = &self.tools.catalog;
+        let Some(spec) = catalog.server(server) else { return format!("{SERVER} {server}") };
+        let language = self.editor.name_of_language(&spec.language_id).unwrap_or_else(|| server.to_owned());
+        let program = Path::new(catalog.command_for(spec)).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        format!("{language} {SERVER} ({program})")
     }
 
     /// Stops the language server serving the file on screen.
