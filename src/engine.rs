@@ -645,6 +645,11 @@ pub(crate) struct EngineWorkspaceView {
     primary: bool,
 }
 
+/// Fields as the lines of a component.
+fn lines_of(fields: &[(String, String)]) -> String {
+    fields.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>().join("\n")
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
@@ -2353,8 +2358,29 @@ impl EngineWorkspaceView {
             return self.add_plants(id, None);
         }
         // The inspector shows what a script declares, so the document holds only what somebody changes.
-        let result = doc.add_component_with_fields(id, kind, &[]);
+        let fields = self.first_fields(kind);
+        let fields: Vec<_> = fields.iter().map(|(name, value)| (&**name, &**value)).collect();
+        let Some(doc) = &mut self.document else { return };
+        let result = doc.add_component_with_fields(id, kind, &fields);
         self.result(result);
+    }
+
+    /// What a new component can't do without. A map has no usual file, and a scene with a map of none is refused, so it starts with the
+    /// first one of the project. Without any the console says what is missing.
+    fn first_fields(&mut self, kind: &str) -> Vec<(String, String)> {
+        if kind != "Tilemap2D" {
+            return vec![];
+        }
+        let is_map = |path: &&PathBuf| {
+            let name = path.to_string_lossy().to_ascii_lowercase();
+            name.ends_with(".tmx") || name.ends_with(".tiles.hor")
+        };
+        let inside = |path: &PathBuf| Some(path.strip_prefix(self.root.as_ref()?).ok()?.to_string_lossy().replace('\\', "/"));
+        let Some(map) = self.dock.files.iter().filter(is_map).find_map(inside) else {
+            self.push_console("This project has no map yet. Add a .tmx or a .tiles.hor file and choose it in the Inspector.".to_owned(), false);
+            return vec![];
+        };
+        vec![("asset".to_owned(), document::quoted(&map))]
     }
 
     /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
@@ -2385,6 +2411,7 @@ impl EngineWorkspaceView {
             self.create_3d(parent, kind, reference, None);
             return;
         }
+        let fields = kind.filter(|_| reference.is_none()).map(|kind| lines_of(&self.first_fields(kind))).unwrap_or_default();
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -2395,7 +2422,7 @@ impl EngineWorkspaceView {
             } else {
                 "Entity"
             }),
-            kind.map(|kind| (kind, "")),
+            kind.map(|kind| (kind, &*fields)),
             position,
             reference,
         );

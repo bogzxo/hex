@@ -2041,6 +2041,7 @@ impl EngineWorkspaceView {
         let lamp = matches!(kind, Some("OmniLight3D" | "SpotLight3D"));
         let free = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
         let free = if lamp { free + Vec3::Y * 2.0 } else { free };
+        let fields = kind.filter(|_| reference.is_none()).map(|kind| super::lines_of(&self.first_fields(kind))).unwrap_or_default();
         let Some(document) = &mut self.document else { return };
         let body = |index: usize| {
             let node = document.entities.get(index)?;
@@ -2065,7 +2066,7 @@ impl EngineWorkspaceView {
         };
         let under = document.place_for(parent);
         let name = document.free_name(under, &name);
-        let result = document.create_3d(parent, &name, kind.map(|kind| (kind, "")), place, reference);
+        let result = document.create_3d(parent, &name, kind.map(|kind| (kind, &*fields)), place, reference);
         let added = document.entities.iter().position(|node| node.parent == under && node.name == name);
         self.result(result);
         if added.is_some() {

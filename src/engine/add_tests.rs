@@ -13,6 +13,17 @@ use super::*;
 use crate::hidl_project::model::play_tests::{Made, is_in_order};
 use crate::hidl_project::{ProjectTemplate, TypingMode};
 
+/// A map with one place to stand on and no picture.
+const MAP: &str = r#"<map orientation="orthogonal" width="1" height="1" tilewidth="8" tileheight="8">
+<objectgroup name="floor"><object id="1" x="0" y="0" width="8" height="8"/></objectgroup>
+</map>
+"#;
+
+fn with_a_map(root: &Path) {
+    std::fs::create_dir_all(root.join("assets/maps")).unwrap();
+    std::fs::write(root.join("assets/maps/room.tmx"), MAP).unwrap();
+}
+
 /// What the menu makes, by the names it shows.
 fn entries(view: &EngineWorkspaceView) -> Vec<(String, Option<String>)> {
     let all = view.options(&Popup::Create).into_iter();
@@ -107,6 +118,7 @@ fn in_projects_of(template: ProjectTemplate) {
     let made = Made::new(&format!("add-{template:?}"));
     for typing in TypingMode::ALL {
         let root = made.project(template, &format!("{template:?} {}", typing.as_str()), typing);
+        with_a_map(&root);
         for (prefab, solid) in [(false, false), (false, true), (true, false), (true, true)] {
             add_everything(&root, prefab, solid);
         }
@@ -120,6 +132,37 @@ fn in_projects_of(template: ProjectTemplate) {
         the_engine_reads(&root);
         is_in_order(&root);
     }
+}
+
+#[test]
+fn a_tilemap_starts_with_the_first_map_of_the_project() {
+    let made = Made::new("add-map");
+    let root = made.project(ProjectTemplate::Scene2d, "Maps", TypingMode::ALL[0]);
+    let open = || {
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.create_document(false, false);
+        view
+    };
+    let written = |view: &EngineWorkspaceView| view.document.as_ref().unwrap().source.contains("asset: \"assets/maps/room.tmx\"");
+
+    let mut view = open();
+    adds(&mut view, "a map without a file", |view| view.create_beside(Some("Tilemap2D")));
+    let last = &view.dock.console.last().expect("a line that says what is missing").text;
+    assert!(last.contains("no map yet"), "{last}");
+    assert!(!written(&view));
+
+    with_a_map(&root);
+    let mut view = open();
+    adds(&mut view, "the menu", |view| view.create_beside(Some("Tilemap2D")));
+    assert!(written(&view), "the menu");
+
+    let mut view = open();
+    adds(&mut view, "an entity", |view| view.create_beside(None));
+    let new = newest(&view);
+    view.select(new);
+    adds(&mut view, "the Inspector", |view| view.add_component("Tilemap2D"));
+    assert!(written(&view), "the Inspector");
 }
 
 #[test]

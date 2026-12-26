@@ -1744,6 +1744,9 @@ impl Document {
             let asset = reference.filter(|(key, _)| *key != "prefab");
             let asset = asset.map(|(key, path)| format!("{key}: {}", quoted(path)));
             let fields: Vec<_> = asset.into_iter().chain(fields.lines().map(str::to_owned)).collect();
+            // A river along no path is none, so the path comes along.
+            let parts = super::path3d::beside(kind).into_iter();
+            entries.extend(parts.map(|(name, part)| block_text(&format!("{part} {name}"), &[])));
             entries.push(block_text(&format!("{kind} {}", instance_name(kind, &[])), &fields));
         }
         let text = block_text(&entity_head(&self.free_name(parent, name), prefab), &entries);
