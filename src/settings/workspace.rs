@@ -595,6 +595,8 @@ fn write_workspace_file(
             }
             entries
         }
+        // A folder without settings of its own gets no file that says so, which git would call a change.
+        None if ours.is_empty() => return Ok(()),
         None => ours.to_vec(),
     };
     let entries: Vec<(String, Value, Option<String>)> = entries.into_iter().map(|(k, v)| (k, v, None)).collect();

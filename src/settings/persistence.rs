@@ -765,6 +765,21 @@ mod tests {
         assert!(!prepare_macos_system_momentum(text));
     }
 
+    /// Hex keeps the settings of the folder when it closes, and most folders have none.
+    #[test]
+    fn a_folder_without_settings_gets_no_file_for_them() {
+        let folder = std::env::temp_dir().join(format!("hex-no-folder-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut hex = HexSettings::default();
+        assert_eq!(hex.load_workspace(Some(&folder), &DiskStorage), None);
+        assert_eq!(hex.save_workspace(&DiskStorage), None);
+        assert!(!folder.join(".hex").exists());
+        assert_eq!(hex.set_workspace("insert_spaces", Value::Bool(!hex.insert_spaces), &DiskStorage), None);
+        assert!(folder.join(".hex").join("settings.hor").exists(), "the first setting makes it");
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
     #[test]
     fn the_settings_of_a_folder_that_were_mended_or_made_meanwhile_stay() {
         let folder = std::env::temp_dir().join(format!("hex-mended-folder-{}", std::process::id()));
