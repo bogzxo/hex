@@ -420,7 +420,7 @@ impl WelcomeView {
                 &[
                     ("Open Folder...", AppAction::OpenFolderDialog),
                     ("Open File...", AppAction::OpenFileDialog),
-                    ("Clone...", AppAction::RunCommand("git.clone".to_owned())),
+                    ("Clone...", AppAction::RunCommand("vcs.clone".to_owned())),
                 ],
             ),
         ];

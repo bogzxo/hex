@@ -41,6 +41,7 @@
 mod branch_tests;
 mod branches;
 mod changes;
+mod clone;
 mod refused;
 mod trust;
 
@@ -149,6 +150,8 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git: Interactive Rebase...",
         "Git",
     ),
+    ("vcs.clone", "Git: Clone Repository…", "Git"),
+    ("vcs.cancel_clone", "Git: Cancel Cloning", "Git"),
     ("vcs.trusted", "Git: Show Trusted Repositories", "Git"),
     ("vcs.switch_branch", "Git: Switch Branch…", "Git"),
     ("vcs.new_branch", "Git: New Branch…", "Git"),
@@ -227,6 +230,7 @@ pub(super) struct VcsState {
     failures_before: Option<u64>,
     /// The failures that were looked at for one that leaves changes in a stash.
     failures_seen: u64,
+    clones: clone::Clones,
 }
 
 /// A merge save in progress: verify (index + file) -> write -> optional stage.
@@ -289,9 +293,11 @@ impl super::HexApp {
                 OpenRequest::Name(repo, name) => self.vcs_ask_for_name(repo, name),
                 OpenRequest::Sync(repo) => self.vcs_ask_to_sync(repo),
                 OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
+                OpenRequest::Clone => self.vcs_ask_what_to_clone(),
             }
         }
 
+        self.vcs_follow_clone();
         self.vcs_open_list_when_ready();
         self.vcs_offer_when_refused();
         self.vcs_apply_diff_when_ready();
@@ -656,7 +662,7 @@ impl super::HexApp {
     /// Runs a remote, stash, commit or editor-change command. Returns `false` for the merge
     /// editor's own commands, which the caller handles.
     fn vcs_run_git_command(&mut self, id: &str) -> bool {
-        if self.vcs_run_branch_command(id) || self.vcs_run_change_command(id) {
+        if self.vcs_run_branch_command(id) || self.vcs_run_change_command(id) || self.vcs_run_clone_command(id) {
             return true;
         }
         match id {

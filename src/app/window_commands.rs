@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use horizon::ui::commands::Choice;
-use horizon_ui::platform::{FileDialogRequest, PlatformDialogs};
+use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::platform::PlatformDialogs;
 
 use super::HexApp;
 use super::dawn_extras::DawnPick;
@@ -92,7 +93,7 @@ impl HexApp {
         true
     }
 
-    fn window_open_another(&mut self, folder: Option<&Path>) {
+    pub(super) fn window_open_another(&mut self, folder: Option<&Path>) {
         let started = std::env::current_exe().and_then(|exe| {
             let mut command = Command::new(exe);
             command.args(another_window(folder)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

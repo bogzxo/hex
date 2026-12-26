@@ -2546,7 +2546,7 @@ fn paint_changes_tree(
     body_px: f32,
     caption_px: f32,
 ) {
-    if flat.is_empty() || (flat.len() == 1 && flat[0].row.id == "git:none") {
+    if flat.is_empty() {
         let cx = body.x + body.width * 0.5;
         let cy = body.y
             + (body.height * 0.42)
@@ -2561,11 +2561,7 @@ fn paint_changes_tree(
             theme.text_dim().with_alpha(0.65),
         );
         let title_font = font.semibold();
-        let title = if flat.is_empty() {
-            "No changes"
-        } else {
-            "No Git repository"
-        };
+        let title = "No changes";
         let tw = title_font.measure(title, 15.0).x;
         canvas.text(
             &title_font,
@@ -2574,11 +2570,7 @@ fn paint_changes_tree(
             15.0,
             theme.text,
         );
-        let hint = if flat.is_empty() {
-            "Your working tree is clean."
-        } else {
-            "Open a folder with a Git repository to track changes."
-        };
+        let hint = "Your working tree is clean.";
         let room = (body.width - 36.0).max(40.0);
         let mut hy = cy + 20.0;
         for range in font.wrap(hint, 12.5, room) {

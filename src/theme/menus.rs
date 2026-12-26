@@ -862,6 +862,7 @@ impl MainMenuController {
             AppAction::OpenFolderDialog,
             Rule::Always,
         );
+        self.add("File/open", "Clone Repository…", "", "repo-clone", run("vcs.clone"), Rule::Always);
         if self.declare_sub(
             "File/open",
             "samples",

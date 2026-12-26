@@ -1,6 +1,6 @@
-Provenance for D:\Dev\rust\hex\assets\themes\flat\
+Where the files in assets/themes/flat come from
 
-Base flat skin and engine themes copied verbatim from D:\Dev\rust\horizon\Horizon\Assets\uix\flat\:
+Base flat skin and engine themes copied verbatim from the folder Horizon/Assets/uix/flat of Horizon:
 - skin.hor
 - themes/dark.hor
 - themes/horizon.hor
@@ -10,7 +10,7 @@ Base flat skin and engine themes copied verbatim from D:\Dev\rust\horizon\Horizo
 - themes/sunset.hor
 - themes/visual_studio.hor
 
-Hex workbench themes copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Hex.Shell\Assets\uix\flat\themes\
+Hex workbench themes copied verbatim from the folder Hex.Shell/Assets/uix/flat/themes of the C# Hex
 (graphite.hor intentionally overrides Horizon's base graphite.hor, matching C# UISkins overlay order):
 - themes/acrylic.hor
 - themes/acrylic_light.hor

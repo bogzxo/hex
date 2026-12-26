@@ -84,6 +84,7 @@ pub enum AppAction {
     },
     OpenFileDialog,
     OpenFolder(PathBuf),
+    OpenFolderInNewWindow(PathBuf),
     OpenFolderDialog,
     SaveActive,
     SaveActiveAs,

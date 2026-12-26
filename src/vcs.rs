@@ -9,6 +9,7 @@
 //! - Dispatch explicit UI requests through [`SourceControl::dispatch`] or the typed request methods.
 
 pub mod blame;
+pub mod clone;
 pub mod diff;
 pub mod graph;
 pub mod guard;
@@ -294,6 +295,10 @@ impl SourceControl {
     /// Registers a wake callback invoked whenever background Git work finishes (e.g. `WindowManager::wake`).
     pub fn set_wake_callback(&self, wake: WakeCallback) {
         self.worker.set_wake_callback(wake);
+    }
+
+    pub fn wake_callback(&self) -> Option<WakeCallback> {
+        self.worker.wake_callback()
     }
 
     /// Whether a wake callback is registered. Without one, results wait for the next frame.
@@ -1968,6 +1973,7 @@ impl SourceControl {
             SourceControlAction::TrustRepository { repo } => self.trust_repository(repo),
             SourceControlAction::AskForName { repo, name } => self.open_requests.push(OpenRequest::Name(repo, name)),
             SourceControlAction::Copy { text } => self.open_requests.push(OpenRequest::Copy(text)),
+            SourceControlAction::Clone => self.open_requests.push(OpenRequest::Clone),
         }
     }
 

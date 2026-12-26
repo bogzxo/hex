@@ -74,6 +74,29 @@ pub fn ask_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool)
     Some(Said { ok, out: text(out)?, err: text(err)? })
 }
 
+/// A program that goes on beside Hex. When this is dropped it is ended with all that it has started.
+pub struct Started {
+    pub child: Child,
+    bound: Option<Bound>,
+}
+
+/// Starts a program that takes its time.
+pub fn start(mut command: Command) -> std::io::Result<Started> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = command.spawn()?;
+    let bound = Some(Bound::to_hex(&child));
+    Ok(Started { child, bound })
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        drop(self.bound.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// Reads on a thread of its own, or a program that says much on one pipe would wait for ever while the other is read.
 fn read_beside(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
     let (tell, said) = mpsc::channel();
