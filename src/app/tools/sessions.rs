@@ -21,6 +21,7 @@ use horizon_tooling::{
     CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind,
 };
 
+use super::renamed_files::RenamedFiles;
 use super::workspace_edits::{Asked, Edited};
 use crate::tools::lsp::RequestId;
 use crate::tools::ExtensionEvent;
@@ -96,6 +97,10 @@ pub(in crate::app) struct IntelligenceState {
     pub(in crate::app) asked_so_far: u64,
     /// The last edit across files, for its Undo.
     pub(in crate::app) last_edit: Option<Edited>,
+    /// What the servers were asked about files with a new name.
+    pub(in crate::app) renamed_files: HashMap<RequestId, RenamedFiles>,
+    /// An edit of a server makes, renames or deletes files just now.
+    pub(in crate::app) is_changing_files: bool,
 }
 
 impl IntelligenceState {

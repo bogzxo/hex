@@ -28,6 +28,7 @@ use crate::bridge::{DiagnosticItem, Severity};
 use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, pick_solution, root_satisfies_needs,
 };
+use crate::tools::lifecycle::lies_in;
 
 /// How long nothing may be typed before Hex shows that something new is wrong. The check is faster than that, and
 /// half a word is nearly always wrong. What was put right is gone at once.
@@ -110,6 +111,8 @@ pub enum LspRequestKind {
     Highlights,
     PrepareRename,
     Rename,
+    /// `workspace/willRenameFiles`.
+    RenameFiles,
     Format,
     FormatRange,
     FormatOnType,
@@ -1145,6 +1148,24 @@ impl LspManager {
         Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::Rename, req))
     }
 
+    /// Asks the servers what the new names of files change in other files. Each has its old path, its new one and whether it
+    /// is a folder.
+    pub fn files_renamed(&mut self, files: &[(PathBuf, PathBuf, bool)]) -> Vec<RequestId> {
+        let open: Vec<PathBuf> = self.documents.values().map(|document| document.path.clone()).collect();
+        for path in &open {
+            self.flush_document(path);
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let mut asked = Vec::new();
+        for (key, managed) in &self.servers {
+            let theirs = files.iter().filter(|(from, ..)| lies_in(from, &managed.root));
+            let theirs: Vec<_> = theirs.map(|(from, to, is_folder)| (text(from), text(to), *is_folder)).collect();
+            asked.extend(managed.server.rename_files(&theirs).map(|pending| (key.clone(), pending)));
+        }
+        let asked = asked.into_iter();
+        asked.map(|(key, pending)| self.track(key, None, LspRequestKind::RenameFiles, pending)).collect()
+    }
+
     pub fn format(&mut self, path: &Path, tab_size: u32, insert_spaces: bool) -> Option<RequestId> {
         self.flush_document(path);
         let (key, srv) = self.server_for_cloned(path)?;
@@ -1515,6 +1536,12 @@ impl LspManager {
             .unwrap_or(horizon_tooling::PositionEncodingKind::Utf16)
     }
 
+    /// How the server with that key counts the columns of a line.
+    pub fn position_encoding_of_server(&self, key: &str) -> horizon_tooling::PositionEncodingKind {
+        let managed = self.servers.get(key);
+        managed.map_or(horizon_tooling::PositionEncodingKind::Utf16, |managed| managed.server.position_encoding())
+    }
+
     /// The version of a document as its server has it, once its edits have been sent.
     pub fn document_version_of(&self, path: &Path) -> Option<i32> {
         let (_, managed) = self.server_for(path)?;
@@ -1700,6 +1727,7 @@ impl ServerOverPipes {
                             "codeActionProvider": {
                                 "codeActionKinds": ["quickfix", "source.fixAll", "source.organizeImports"], "resolveProvider": true,
                             },
+                            "workspace": { "fileOperations": { "willRename": { "filters": [{ "pattern": { "glob": "**/named*" } }] } } },
                         } }),
                         Some("textDocument/hover") => serde_json::json!({ "contents": format!("{id} {name}") }),
                         Some("textDocument/formatting") => {
@@ -1713,6 +1741,15 @@ impl ServerOverPipes {
                                 serde_json::json!({ "uri": params["textDocument"]["uri"], "range": { "start": start, "end": start } })
                             };
                             if method.ends_with("references") { serde_json::json!([at(1), at(2)]) } else { at(1) }
+                        }
+                        // Something changes in the file itself, by its old name, and in all that are open.
+                        Some("workspace/willRenameFiles") => {
+                            let renamed = params["files"][0]["oldUri"].to_string();
+                            let start = serde_json::json!({ "line": 0, "character": 0 });
+                            let edit = serde_json::json!([{ "range": { "start": start, "end": start }, "newText": "renamed " }]);
+                            let files = open.iter().chain([&renamed]);
+                            let changes = files.map(|uri| (uri.trim_matches('"').to_owned(), edit.clone()));
+                            serde_json::json!({ "changes": changes.collect::<serde_json::Map<_, _>>() })
                         }
                         // Repairs come with their edit, all others are only named and prepared when they are asked for.
                         Some("textDocument/codeAction") => {

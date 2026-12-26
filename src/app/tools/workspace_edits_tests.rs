@@ -13,6 +13,7 @@ use super::workspace_edits::Edited;
 use crate::app::shortcut_tests::{TEXT, app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId, ServerOverPipes};
+use crate::workspace::ExplorerPanel;
 
 /// A window with `main.rs` in front, and other files of its project that aren't open.
 fn with_files(name: &str, files: &[(&str, &str)]) -> (Window, PathBuf) {
@@ -189,6 +190,69 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     let refusal = apply(&mut window, &[delete(&renamed)]).expect_err("it has unsaved text").to_string();
     assert!(refusal.contains("aren't saved"), "{refusal}");
     assert!(renamed.exists());
+}
+
+/// Gives a file another name the way the file tree does.
+fn rename_in_tree(window: &mut Window, path: &Path, name: &str) {
+    let app = app(window);
+    let tree = app.explorer_panel.expect("the file tree");
+    let events = app.with_sidebar_ui(|ui| {
+        let tree = ui.get_mut::<ExplorerPanel>(tree)?;
+        tree.workspace_mut().rename_to(path, name).expect("it has another name");
+        Some(tree.take_events())
+    });
+    app.workspace_handle_events(events.flatten().expect("the file tree"));
+}
+
+fn frames_until(window: &mut Window, is_so: impl Fn(&mut Window) -> bool) {
+    let start = Instant::now();
+    while !is_so(window) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{}", app(window).status.message);
+        window.frame();
+    }
+}
+
+#[test]
+fn a_new_name_in_the_file_tree_reaches_the_other_files() {
+    let two = "fn two() {}\n";
+    let (mut window, project) = with_files("file-renamed", &[("named.rs", two)]);
+    let (main, old, new) = (project.join("main.rs"), project.join("named.rs"), project.join("named-again.rs"));
+    let lines = TEXT.split('\n').map(str::to_owned).collect();
+    let server = app(&mut window).tools.lsp.open_over_pipes(&main, lines);
+    assert_eq!(server.text(), TEXT);
+
+    app(&mut window).shell_clear_cards_test();
+    rename_in_tree(&mut window, &old, "named-again.rs");
+    // The file has its name at once, whatever the server does.
+    assert!(new.exists() && !old.exists());
+    let changed = format!("renamed {TEXT}");
+    frames_until(&mut window, |window| text_of(window, &main).as_deref() == Some(&changed));
+    assert_eq!(text_of(&mut window, &new).as_deref(), Some("renamed fn two() {}\n"), "by its new name");
+    assert_eq!(fs::read_to_string(&new).expect("the file"), two, "nothing changes on the disk unseen");
+    let cards = app(&mut window).shell_cards();
+    assert!(cards.iter().any(|card| card.contains("Updated 2 places in 2 files for the rename.")), "{cards:?}");
+    app(&mut window).tools_undo_workspace_edit();
+    assert_eq!(text_of(&mut window, &main).as_deref(), Some(TEXT));
+    assert!(new.exists());
+
+    // Somebody writes before the answer is there.
+    window.click(800.0, 300.0);
+    let answer = server.hold_back();
+    rename_in_tree(&mut window, &new, "named-last.rs");
+    window.types("x");
+    let written = text_of(&mut window, &main);
+    drop(answer);
+    frames_until(&mut window, |window| app(window).status.message.contains("changed in the meantime"));
+    assert_eq!(text_of(&mut window, &main), written);
+
+    // The server only wants to know of files with certain names.
+    let waiting = |window: &mut Window| app(window).tools_state.intelligence.renamed_files.len();
+    let answer = server.hold_back();
+    rename_in_tree(&mut window, &project.join("named-last.rs"), "other.rs");
+    assert_eq!(waiting(&mut window), 1);
+    rename_in_tree(&mut window, &project.join("other.rs"), "last.rs");
+    assert_eq!(waiting(&mut window), 1);
+    drop(answer);
 }
 
 /// What the server gets for an answer.

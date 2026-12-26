@@ -793,6 +793,13 @@ impl super::HexApp {
         let mut editor_changed = false;
         let mut notice: Option<(String, bool)> = None;
 
+        // The servers are asked before they hear that the files are gone.
+        let renamed = events.iter().filter_map(|event| match event {
+            WorkspaceEvent::PathRenamed { from, to, is_dir } => Some((from.clone(), to.clone(), *is_dir)),
+            _ => None,
+        });
+        self.tools_ask_about_renamed(&renamed.collect::<Vec<_>>());
+
         for event in events {
             match event {
                 WorkspaceEvent::WorkspaceSwitched { roots } => {
@@ -1078,13 +1085,7 @@ impl super::HexApp {
             .iter()
             .filter_map(|tab| {
                 let old_path = tab.path()?;
-                let new_path = if is_dir {
-                    to.join(strip_path_prefix(old_path, from)?)
-                } else if same_path(old_path, from) {
-                    to.to_path_buf()
-                } else {
-                    return None;
-                };
+                let new_path = moved_path(old_path, from, to)?;
                 Some((old_path.to_path_buf(), new_path, tab.is_dirty()))
             })
             .collect();
@@ -1296,6 +1297,12 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 fn path_is_under(path: &Path, root: &Path) -> bool {
     strip_path_prefix(path, root).is_some()
+}
+
+/// Where `path` is once `from`, which is it or a folder around it, is called `to`. `None` when it stays where it was.
+pub(super) fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let inside = strip_path_prefix(path, from)?;
+    Some(if inside.as_os_str().is_empty() { to.to_path_buf() } else { to.join(inside) })
 }
 
 fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {

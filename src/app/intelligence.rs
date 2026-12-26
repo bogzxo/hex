@@ -1820,11 +1820,11 @@ impl super::HexApp {
     fn intelligence_request_peek(&mut self, references: bool) {
         if references {
             if self.tools_find_references() {
-                self.set_status("Looking for the references…", false);
+                self.set_status("Looking for the references...", false);
             }
         } else if self.tools_go_to_definition() {
             self.rooms_await_peek();
-            self.set_status("Looking for the definition…", false);
+            self.set_status("Looking for the definition...", false);
         }
     }
 

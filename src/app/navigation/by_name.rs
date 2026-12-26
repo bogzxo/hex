@@ -37,7 +37,7 @@ impl HexApp {
         let roots = self.nav_roots();
         self.nav_ensure_file_index(&roots);
         self.nav_ensure_symbol_index();
-        self.set_status(format!("Looking for {name}…"), false);
+        self.set_status(format!("Looking for {name}..."), false);
         let (path, line) = (mark.path.clone(), mark.at.line);
         self.navigation_state.by_name = Some(Wanted { name, path, line, began: Instant::now() });
         true

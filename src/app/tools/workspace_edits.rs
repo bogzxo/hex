@@ -261,7 +261,9 @@ impl HexApp {
         let Some((done, events)) = done.flatten() else {
             return Err(unusable("no folder is open"));
         };
+        self.tools_state.intelligence.is_changing_files = true;
         self.workspace_handle_events(events);
+        self.tools_state.intelligence.is_changing_files = false;
         done.map(|entry| entry.map(Step::OnDisk)).map_err(|error| unusable(error.to_string()))
     }
 

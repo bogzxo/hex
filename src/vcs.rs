@@ -715,7 +715,7 @@ impl SourceControl {
         }
         self.last_switch = Some((repo.clone(), name.clone(), kind));
         // Git may take some seconds over a large folder.
-        self.last_notice = Some(Notice { text: format!("Switching to {name}…"), kind: NoticeKind::UnderWay });
+        self.last_notice = Some(Notice { text: format!("Switching to {name}..."), kind: NoticeKind::UnderWay });
         self.dirty = true;
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::SwitchBranch {

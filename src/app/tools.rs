@@ -30,6 +30,7 @@ mod debuggers;
 mod extras;
 mod kept_stops;
 mod overlays;
+mod renamed_files;
 mod run;
 pub(in crate::app) mod sessions;
 mod setup;
@@ -1064,6 +1065,10 @@ impl super::HexApp {
             return;
         }
         if self.intelligence_handle_response(&done) {
+            return;
+        }
+        if done.kind == LspRequestKind::RenameFiles {
+            self.tools_follow_renamed(done);
             return;
         }
         let mark = self.tools_state.intelligence.marks.remove(&done.id);
