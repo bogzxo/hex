@@ -1639,6 +1639,19 @@ mod inherited_tests {
         let _ = std::fs::remove_dir(root);
     }
 
+    /// Every component of the engine's world that has a skeleton to edit, by the name it has in a scene.
+    #[test]
+    fn a_model_with_bones_has_a_button_for_its_rig() {
+        for (beside, wanted) in [("Animator3D animator {},", 1), ("Ragdoll3D ragdoll {},", 1), ("", 0)] {
+            let source = format!("scene 3d\nentity Hero {{\n    Mesh3D mesh {{ asset: \"models/hero.glb\" }},\n    {beside}\n}}\n");
+            let doc = Document::parse(std::env::temp_dir().join("hex-rig-button.scene.hor"), source).unwrap();
+            assert!(schema3d::field("Mesh3D", "asset", |_| ()).is_some(), "the engine calls it something else");
+            let items = Inspector::default().items(&doc, 0, &[], None);
+            let rigs = items.iter().filter(|item| matches!(item, Item::Rig(model) if &**model == "models/hero.glb"));
+            assert_eq!(rigs.count(), wanted, "{beside}");
+        }
+    }
+
     #[test]
     fn a_2d_component_has_the_fields_and_defaults_of_the_engine() {
         use super::super::document::COMPONENTS;
