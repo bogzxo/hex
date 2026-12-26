@@ -281,6 +281,8 @@ pub const VISUAL_STUDIO_LAYER: &[(&str, &str)] = &[
     ("code.collapse_to_definitions", "Ctrl+M Ctrl+O"),
     ("code.toggle_all_outlining", "Ctrl+M Ctrl+L"),
     ("menus.tab_moves_focus", ""),
+    // Its Ctrl+K Ctrl+/ toggles a comment there.
+    ("edit.fold_comments", ""),
     ("tests.show", "Ctrl+E T"),
     ("code.duplicate_line", "Ctrl+D"),
     ("code.add_next_occurrence", "Shift+Alt+."),
