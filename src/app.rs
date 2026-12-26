@@ -3718,7 +3718,7 @@ impl HexApp {
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
         self.live_edit_frame(c.input);
-        if c.input.scroll.y != 0.0 {
+        if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
             self.preferences_take_wheel_zoom();
         }
         self.startup_frames = self.startup_frames.saturating_add(1);

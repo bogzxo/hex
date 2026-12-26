@@ -508,7 +508,7 @@ impl super::HexApp {
         }
     }
 
-    /// `Ctrl` with the wheel zooms only the editor under the pointer. Gives the size it reached to
+    /// `Ctrl` with the wheel and a pinch zoom only the editor under the pointer. Gives the size it reached to
     /// every tab and keeps it with the settings.
     pub(super) fn preferences_take_wheel_zoom(&mut self) {
         let slots = [self.editor_slot, self.documents_secondary_slot()];
