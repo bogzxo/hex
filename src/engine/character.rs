@@ -252,7 +252,7 @@ mod tests {
             match library.state(ticket) {
                 Some(CookState::Ready(cooked)) => break cooked,
                 Some(CookState::Failed(why)) => panic!("{why}"),
-                _ => assert!(started.elapsed().as_secs() < 180, "it never came"),
+                _ => assert!(started.elapsed().as_secs() < 60, "it never came"),
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         };

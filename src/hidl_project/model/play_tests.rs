@@ -341,7 +341,7 @@ impl Game {
     }
 
     fn wait(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let until = Instant::now() + Duration::from_secs(120);
+        let until = Instant::now() + Duration::from_secs(60);
         while !done(self) {
             let sample = self.link.poll();
             for change in sample

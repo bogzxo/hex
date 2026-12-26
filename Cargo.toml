@@ -90,6 +90,10 @@ debug = 0
 [profile.dev.package.horizon-syntax]
 opt-level = 2
 
+# Cooking a mesh takes over a minute without this, and tests cook some. Its checks stay on.
+[profile.dev.package.horizon-nanite]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1

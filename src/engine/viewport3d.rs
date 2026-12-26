@@ -3100,7 +3100,7 @@ mod tests {
         while seen.landing.is_some() {
             seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
             let _ = seen.landed(document);
-            assert!(started.elapsed().as_secs() < 180, "the figure never came");
+            assert!(started.elapsed().as_secs() < 60, "the figure never came");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         // It breathes from the start, and one step back takes away both.
