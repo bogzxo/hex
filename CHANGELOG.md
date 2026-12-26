@@ -25,6 +25,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A terminal finds the programs that Hex finds, such as those of an environment that was active when Hex was started, and `hidl` by its name.
 - A breakpoint that works has its colour in the list of breakpoints too. It was grey there until the program was started again.
 - While a program is paused, the values behind a line use the whole room to the right of it, and no lone dot stands behind the first one.
+- An editor that is split keeps the caret in both halves. The one that was left used to go to the first line.
 - The gear at the lower left stays in its corner when the panel at the bottom opens.
 - Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there.
 - Nothing stays highlighted, and no card stays open over the code, when the pointer leaves the window.
