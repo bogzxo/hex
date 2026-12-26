@@ -1,7 +1,7 @@
 //! What Hex says about the models of the open 3D scene: how far they are, what they hold, and why one of them
 //! can't be shown. They are cooked by the same service that the view draws from, so nothing is done twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
+use horizon::render3d::GpuLayer;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::nanite::mesh3d::rig::Rig;
 use horizon::render3d::nanite::{CollisionMesh, CookOptions};
@@ -31,6 +32,8 @@ pub(super) struct Models {
     library: Arc<Mutex<CookService>>,
     root: PathBuf,
     models: HashMap<String, Model>,
+    /// Which of them each viewport has, by its layer.
+    needed: HashMap<GpuLayer, Vec<String>>,
     /// One that no scene here has. It is prepared only for its card.
     shown: Option<(PathBuf, Model)>,
     /// The files whose cards had their turn, and when each was written.
@@ -119,6 +122,7 @@ impl Models {
             library,
             root: root.to_owned(),
             models: HashMap::new(),
+            needed: HashMap::new(),
             shown: None,
             had: HashMap::new(),
             revision: None,
@@ -151,28 +155,37 @@ impl Models {
         }
     }
 
-    /// Finds the models a document names. Costs nothing while the text is the same.
-    pub fn read(&mut self, document: &Document) {
+    /// Finds the models a document names, for the viewport on this layer. Costs nothing while the text is the same.
+    pub fn read(&mut self, layer: GpuLayer, document: &Document) {
         if self.revision.replace(document.revision()) == Some(document.revision()) {
             return;
         }
-        let mut before = std::mem::take(&mut self.models);
+        let mut named = HashSet::new();
+        let meshes = document.entities.iter().flat_map(|node| &node.components).filter(|part| part.kind == MESH);
+        let paths = meshes.filter_map(|mesh| field_value(&mesh.fields, &document.source, &["asset"]).map(unquote));
+        let paths = paths.filter(|path| !path.is_empty() && named.insert(path.to_string()));
+        let paths = paths.map(|path| path.to_string()).collect();
+        self.need(layer, paths);
+    }
+
+    /// These are the models that the viewport on this layer has from now on. A model is cooked once however many have it, and
+    /// is let go when none has it any more.
+    pub fn need(&mut self, layer: GpuLayer, paths: Vec<String>) {
+        self.needed.insert(layer, paths);
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
-        for component in document.entities.iter().flat_map(|node| &node.components).filter(|part| part.kind == MESH) {
-            let Some(path) = field_value(&component.fields, &document.source, &["asset"]).map(unquote) else {
-                continue;
-            };
-            if path.is_empty() || self.models.contains_key(&*path) {
-                continue;
+        let needed = self.needed.values().flatten().collect::<HashSet<_>>();
+        self.models.retain(|path, model| {
+            let stays = needed.contains(path);
+            if !stays {
+                library.release(model.ticket);
             }
-            let model = before.remove(&*path).unwrap_or_else(|| Model {
-                ticket: library.request(MeshSource::File(AssetPath::new(&path)), CookOptions::default()),
-                waits: Some(u32::MAX),
-            });
-            self.models.insert(path.to_string(), model);
-        }
-        for model in before.into_values() {
-            library.release(model.ticket);
+            stays
+        });
+        for path in &self.needed[&layer] {
+            if !self.models.contains_key(path) {
+                let ticket = library.request(MeshSource::File(AssetPath::new(path)), CookOptions::default());
+                self.models.insert(path.clone(), Model { ticket, waits: Some(u32::MAX) });
+            }
         }
     }
 
@@ -305,6 +318,27 @@ mod tests {
         assert_eq!(next(&[""]), Some(1), "one without a name is for the first");
         assert_eq!(next(&["Leaves", ""]), Some(2));
         assert_eq!(next(&["Twigs", "Leaves", "Bark"]), None);
+    }
+
+    #[test]
+    fn a_model_is_let_go_when_no_viewport_has_it_any_more() {
+        let library = Arc::new(Mutex::new(CookService::new(".", horizon::core::threading::WorkScheduler::new(2))));
+        let mut models = Models::new(library, Path::new("."));
+        let (scene, rig) = (GpuLayer(1), GpuLayer(2));
+        let of = |paths: &[&str]| paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+        let has = |models: &Models| {
+            let mut paths = models.models.keys().cloned().collect::<Vec<_>>();
+            paths.sort();
+            paths
+        };
+        models.need(scene, of(&["a.obj", "b.obj"]));
+        let ticket = models.models["b.obj"].ticket;
+        models.need(rig, of(&["b.obj", "c.obj"]));
+        assert_eq!(models.models["b.obj"].ticket, ticket, "it is cooked twice");
+        models.need(scene, of(&["a.obj"]));
+        assert_eq!(has(&models), ["a.obj", "b.obj", "c.obj"]);
+        models.need(rig, vec![]);
+        assert_eq!(has(&models), ["a.obj"]);
     }
 
     #[test]

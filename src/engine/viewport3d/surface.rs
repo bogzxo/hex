@@ -115,10 +115,10 @@ pub(super) enum Below {
 impl Viewport3D {
     /// What is under something that was let go, once the renderer has said it.
     pub(super) fn below(&self, dropped: &Dropped) -> Option<Below> {
-        Some(match self.extractor.picked(dropped.ticket) {
+        Some(match self.stage.extractor.picked(dropped.ticket) {
             PickAnswer::Pending => return None,
             PickAnswer::Nothing => Below::Nothing,
-            PickAnswer::Hit(hit) => match self.extractor.entity_at(&hit) {
+            PickAnswer::Hit(hit) => match self.stage.extractor.entity_at(&hit) {
                 Some(id) => match self.scene.index_of(id) {
                     Some(index) if self.scene.id_of(index) == Some(id) => Below::Thing(index),
                     Some(index) => Below::Part(index),

@@ -7,54 +7,43 @@ mod surface;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Ground3D, GroundPart3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
-use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
-use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
+use horizon::render3d::{DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
-use horizon::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
+use horizon::scene3d::Detail3D;
 use horizon_core::{Color, Rect};
-use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::camera3d::{Eye, Flight};
 use super::{blockout, clips, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
-use super::models::{Models, News};
+use super::library3d::Library3D;
+use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
 use super::river3d::Bend;
 use super::publish::dialog::wrap;
-use super::scene_tree::ROW;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
+use super::stage3d::{self, CLICK, CameraInput, LOADING, Stage3D, join};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
 pub(super) use arrange::Arrange;
 
-/// Beside [`GAME_LAYER`](horizon::scene3d::GAME_LAYER), which a scene of Hex itself may have.
-const LAYER: GpuLayer = GpuLayer(1);
-/// How soon it looks again whether a mesh or texture is ready.
-const LOADING: f32 = 0.05;
-/// Seconds from one picture to the next while the wind moves something and nothing else happens.
-const SWAYING: f32 = 1.0 / 30.0;
-/// The same while the chosen figure plays its clip.
+/// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
-/// The first step after a rest: how long the rest was says nothing about the movement.
-const FIRST_STEP: f32 = 1.0 / 60.0;
-/// The line round the selection. It has to be seen on every ground, so it is the same in every theme.
-const OUTLINE: [f32; 3] = [1.0, 0.6, 0.12];
 /// The panel with the sliders, and each of its rows.
 const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
@@ -232,14 +221,9 @@ fn paint_sliders(ctx: &mut Paint<'_>, panel: Rect, sliders: &[(f32, String); 3],
     }
 }
 
-/// What the pointer does while a button is held in the view.
+/// What the pointer does while a button is held in the view, beside steering the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hold {
-    /// Looks around, and the keys fly.
-    Look,
-    /// Turns about a place.
-    Orbit(Vec3),
-    Pan,
     /// Drags a handle of the selection.
     Grip,
     /// Draws a frame round what is to be chosen, from this point of the window.
@@ -366,42 +350,28 @@ const STEPS_HINT: &str = if cfg!(target_os = "macos") {
 
 /// What a document was seen as when another one took its place.
 struct Kept {
-    eye: Eye,
-    first: Option<Eye>,
     scene: DocumentWorld3D,
-    extractor: Extractor3D,
+    stage: Stage3D,
 }
 
 pub(super) struct Viewport3D {
-    /// The folder of the project, which its meshes come from.
-    pub(super) root: PathBuf,
-    meshes: Meshes3D,
-    library: Arc<Mutex<CookService>>,
+    /// The models of the project, which others show too.
+    pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
-    models: Models,
     path: PathBuf,
     pub(super) scene: DocumentWorld3D,
-    extractor: Extractor3D,
-    pub eye: Eye,
+    pub(super) stage: Stage3D,
     /// The last documents, so that going back to one shows it at once.
     kept: HashMap<PathBuf, Kept>,
-    /// Where it was put to look at a document for the first time, until the meshes are there and say how large
-    /// everything is. Somebody who has moved it since isn't taken back.
-    first: Option<Eye>,
+    /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
-    flight: Flight,
-    moving: bool,
-    /// Pixels of the picture, which picks count in.
-    extent: [u32; 2],
     pick: Option<PickTicket>,
     /// What is clicked is added to the selection, or taken out of it.
     picks_also: bool,
     /// Where the menu opens once it is known what is there, after a right click.
     menu_at: Option<Vec2>,
-    /// Where the pointer went down to look around, as long as it hasn't left the place and no key flew.
-    clicked: Option<Vec2>,
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
@@ -422,20 +392,14 @@ pub(super) struct Viewport3D {
     own_axes: bool,
     /// The selection that has its line, and the text it was found in.
     marked: Option<(Vec<usize>, u64)>,
-    debug: DebugView,
-    frozen: bool,
     /// What the picture is drawn with, and whether that was chosen here. Otherwise it is what the scene asks for, and the
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
-    /// What a scene without a quality gets on this graphics card, and what its meshes may take there.
-    for_card: Quality3D,
-    mesh_room: u64,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
     stats: Stats3D,
-    wind: Wind,
     /// The chosen figures that play their clips, and for how long they have.
     acting: (Vec<EntityId>, f64, Instant),
     /// The clip a model that landed stands with, and the entity.
@@ -446,84 +410,23 @@ pub(super) struct Viewport3D {
     tries: Option<(EntityId, Instant)>,
 }
 
-/// The wind of the view. It counts its own seconds, so that nothing jumps when it blows again.
-struct Wind {
-    on: bool,
-    /// Nobody looks at a window behind the others, so everything holds still there.
-    in_front: bool,
-    seconds: f64,
-    last: Option<Instant>,
-}
-
-impl Wind {
-    const fn blows(&self) -> bool {
-        self.on && self.in_front
-    }
-
-    /// The seconds of the next picture, `None` while everything holds still.
-    fn time(&mut self, now: Instant) -> Option<f64> {
-        let next = self.blows().then_some(now);
-        let last = std::mem::replace(&mut self.last, next);
-        self.last?;
-        // A view that wasn't drawn for a while goes on from where it was.
-        self.seconds += last.map_or(0.0, |last| now.duration_since(last).as_secs_f64().min(0.25));
-        Some(self.seconds)
-    }
-}
-
-/// Logical pixels that the pointer may move while a button is held and still have clicked.
-const CLICK: f32 = 4.0;
-
 /// Documents beside the one on show whose worlds are kept.
 const MOST_KEPT: usize = 4;
 
-fn extractor(meshes: &Meshes3D) -> Extractor3D {
-    let mut extractor = Extractor3D::default();
-    extractor.set_library(Some(meshes));
-    extractor.rest_when_still(true);
-    extractor.wait_for_renderer(true);
-    extractor
-}
-
-/// The box round an entity and everything below it.
-fn bounds_of(world: &World, extractor: &Extractor3D, id: EntityId) -> Option<(Vec3, Vec3)> {
-    let own = extractor.bounds(id);
-    let below = world.children_of(id).unwrap_or_default().iter();
-    join(own.into_iter().chain(below.filter_map(|child| bounds_of(world, extractor, *child))))
-}
-
-fn join(boxes: impl Iterator<Item = (Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
-    boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-}
-
 impl Viewport3D {
-    pub(super) fn new(root: &Path, path: &Path) -> Self {
-        // Two for the files, and what the machine has to spare for the meshes.
-        let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
-        let library = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
-        let models = Models::new(library.clone(), root);
-        let meshes = Meshes3D::shared(library.clone());
+    pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
         Self {
-            root: root.to_owned(),
             path: path.to_owned(),
-            scene: DocumentWorld3D::new(root),
-            extractor: extractor(&meshes),
-            meshes,
-            models,
+            scene: DocumentWorld3D::new(&library.root),
+            stage: Stage3D::new(&library.meshes, stage3d::SCENE),
             library,
             brush: Brush::default(),
             ground_known: false,
-            eye: Eye::default(),
             kept: HashMap::new(),
-            first: Some(Eye::default()),
             hold: None,
-            flight: Flight::default(),
-            moving: false,
-            extent: [1, 1],
             pick: None,
             picks_also: false,
             menu_at: None,
-            clicked: None,
             followed: None,
             dragged: None,
             bend: None,
@@ -536,16 +439,11 @@ impl Viewport3D {
             grid: Some(0.25),
             own_axes: false,
             marked: None,
-            debug: DebugView::Lit,
-            frozen: false,
             detail: Detail::default(),
             own_detail: false,
-            for_card: Quality3D::Auto,
-            mesh_room: 0,
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
-            wind: Wind { on: true, in_front: true, seconds: 0.0, last: None },
             acting: (vec![], 0.0, Instant::now()),
             idle: None,
             trial: None,
@@ -612,7 +510,7 @@ impl Viewport3D {
         let world = &self.scene.world;
         let plays = |id: &EntityId| world.get::<Animator3D>(*id).is_some_and(|animator| animator.playing);
         let family = chosen.iter().flat_map(|index| self.scene.family(*index));
-        let now: Vec<_> = if self.wind.blows() { family.filter(plays).collect() } else { vec![] };
+        let now: Vec<_> = if self.stage.wind.blows() { family.filter(plays).collect() } else { vec![] };
         let (before, seconds, last) = &mut self.acting;
         let gone = last.elapsed().as_secs_f64().min(0.25);
         *last = Instant::now();
@@ -631,9 +529,7 @@ impl Viewport3D {
         let held: Vec<_> = self.scene.world.query::<BoneAttachment3D>().map(|(id, _)| id).collect();
         if !held.is_empty() {
             // It brings the bones of the models that are there.
-            if let Ok(mut library) = self.library.lock() {
-                library.provide_collisions(&mut self.scene.world);
-            }
+            self.library.provide(&mut self.scene.world);
             held.into_iter().for_each(|id| attach_to_bone(&mut self.scene.world, id));
         }
     }
@@ -648,20 +544,16 @@ impl Viewport3D {
         self.scene.follow(&BTreeMap::new(), None);
         let next = self.kept.remove(path);
         let next = next.unwrap_or_else(|| Kept {
-            eye: Eye::default(),
-            first: Some(Eye::default()),
-            scene: DocumentWorld3D::new(&self.root),
-            extractor: extractor(&self.meshes),
+            scene: DocumentWorld3D::new(&self.library.root),
+            stage: Stage3D::new(&self.library.meshes, stage3d::SCENE),
         });
-        let before = Kept {
-            eye: std::mem::replace(&mut self.eye, next.eye),
-            first: std::mem::replace(&mut self.first, next.first),
+        let mut before = Kept {
             scene: std::mem::replace(&mut self.scene, next.scene),
-            extractor: std::mem::replace(&mut self.extractor, next.extractor),
+            stage: std::mem::replace(&mut self.stage, next.stage),
         };
         let light = before.scene.light();
         self.scene.set_light(light);
-        self.extractor.cut();
+        self.stage.take_over(&mut before.stage);
         let before_path = std::mem::replace(&mut self.path, path.to_owned());
         if self.kept.len() >= MOST_KEPT
             && let Some(any) = self.kept.keys().next().cloned()
@@ -674,7 +566,7 @@ impl Viewport3D {
         self.bend = None;
         self.copied = None;
         self.trial = None;
-        self.extractor.mark([]);
+        self.stage.extractor.mark([]);
         self.let_go();
     }
 
@@ -685,6 +577,7 @@ impl Viewport3D {
         chosen: Vec<usize>,
         painting: bool,
         area: Rect,
+        card: Option<&Card>,
         frame: &mut Frame,
     ) {
         let read = self.scene.read(document);
@@ -697,49 +590,24 @@ impl Viewport3D {
             self.ground_known = false;
         }
         self.ground_known &= !read;
-        self.models.read(document);
-        self.look_as_the_game();
+        self.library.models.borrow_mut().read(stage3d::SCENE, document);
         if self.marked.as_ref().is_none_or(|(old, revision)| *old != chosen || *revision != document.revision()) {
-            self.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
+            self.stage.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
             self.marked = Some((chosen, document.revision()));
         }
         let chosen = self.marked.as_ref().map_or(vec![], |(chosen, _)| chosen.clone());
         self.act(&chosen);
         self.try_on(&chosen);
-        let extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
-        self.extent = extent;
-        let view = ViewRequest3D {
-            layer: LAYER,
-            extent,
-            camera: Some(self.eye.camera()),
-            for_card: self.for_card,
-            mesh_room: self.mesh_room,
-            detail: self.own_detail.then(|| self.detail.chosen()),
-            debug: self.debug,
-            freeze_culling: self.frozen,
-            outline: Some(OUTLINE),
-            ..ViewRequest3D::default()
-        };
-        if let Some(seconds) = self.wind.time(Instant::now()) {
-            self.extractor.set_time(seconds);
-        }
-        let mut world = self.extractor.extract(&self.scene.world, 1.0, std::slice::from_ref(&view));
-        if !self.extractor.is_loading() && self.look_at_all(area.size()) {
-            self.extractor.cut();
-            let view = ViewRequest3D { camera: Some(self.eye.camera()), ..view };
-            world = self.extractor.extract(&self.scene.world, 1.0, &[view]);
-        }
-        if let (false, Some(shown)) = (self.own_detail, world.views.first()) {
+        self.stage.detail = self.own_detail.then(|| self.detail.chosen());
+        self.stage.draw(&self.scene.world, area, &[], card, frame);
+        let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
+        if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
         }
-        frame.world3d = Some(world);
-        let provide = |world: &mut World| {
-            if let Ok(mut library) = self.library.lock() {
-                library.provide_collisions(world);
-            }
-        };
-        let grows = !self.extractor.grass().is_empty()
-            || self.extractor.needs_ground()
+        let library = &self.library;
+        let provide = |world: &mut World| library.provide(world);
+        let grows = !self.stage.extractor.grass().is_empty()
+            || self.stage.extractor.needs_ground()
             || self.scene.world.resources.contains::<Plants3D>();
         // A point of a river goes over the ground.
         if grows || painting || self.bend.is_some() {
@@ -751,27 +619,26 @@ impl Viewport3D {
                 }
             }
             // The shape of a model is there with its mesh.
-            self.ground_known = !self.extractor.is_loading();
-            if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
+            self.ground_known = !self.stage.extractor.is_loading();
+            if grass3d::grow(&mut self.scene, self.stage.extractor.grass(), changed, provide) {
                 frame.wake_after = Some(0.0);
             }
         }
         if let Some(next) = self.next_picture() {
-            frame.wake_after = Some(frame.wake_after.map_or(next, |after| after.min(next)));
+            stage3d::wake(frame, next);
         }
     }
 
     /// In how many seconds another picture is due although nobody does anything.
     fn next_picture(&self) -> Option<f32> {
-        let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
         let acts = (!self.acting.0.is_empty() || self.tries.is_some()).then_some(ACTING);
-        acts.or(sways).or(self.extractor.is_loading().then_some(LOADING))
+        acts.or(self.stage.next_frame())
     }
 
     /// Where a ground over the mesh of an entity lies, its size and its middle seen from the entity in metres.
     pub(super) fn lies(&self, index: usize) -> Option<(Vec2, Vec2)> {
         let id = self.scene.id_of(index)?;
-        let (low, high) = self.extractor.bounds(id)?;
+        let (low, high) = self.stage.extractor.bounds(id)?;
         let frame = Ground3D::default().frame(&self.scene.world.world_matrix(id)?);
         let corners = [low, Vec3::new(low.x, 0.0, high.z), Vec3::new(high.x, 0.0, low.z), high].map(|at| frame.place(at));
         let (from, to) = corners.iter().fold((corners[0], corners[0]), |(from, to), at| (from.min(*at), to.max(*at)));
@@ -779,66 +646,10 @@ impl Viewport3D {
         Some((round(to - from), round((from + to) * 0.5)))
     }
 
-    /// Whether it still stands where it was put when the document was opened.
-    fn is_untouched(&self) -> bool {
-        self.hold.is_none() && self.first.as_ref() == Some(&self.eye)
-    }
-
-    /// Starts where the scene's own camera is. That is known before any mesh is there.
-    fn look_as_the_game(&mut self) {
-        if !self.is_untouched() {
-            return;
-        }
-        let Some((_, camera)) = self.extractor.own_camera(&self.scene.world, 1.0) else { return };
-        let ahead = camera.rotation * Vec3::NEG_Z;
-        let mut eye = Eye::towards(camera.position, camera.position + ahead);
-        (eye.speed, eye.reach) = (self.eye.speed, self.eye.reach);
-        if eye != self.eye {
-            self.extractor.cut();
-        }
-        self.first = Some(eye.clone());
-        self.eye = eye;
-    }
-
-    /// All meshes are there, so a scene without a camera can be shown whole, and one with a camera is turned about its
-    /// middle from now on. Whether it jumped.
-    fn look_at_all(&mut self, size: Vec2) -> bool {
-        let untouched = self.is_untouched();
-        if self.first.take().is_none() || !untouched {
-            return false;
-        }
-        let world = &self.scene.world;
-        let roots = world.iter().filter(|(_, entity)| entity.parent().is_none());
-        let all = join(roots.filter_map(|(id, _)| bounds_of(world, &self.extractor, id)));
-        let Some((low, high)) = all else { return false };
-        if self.extractor.active_camera(world).is_some() {
-            self.eye.reach = self.eye.at.distance((low + high) * 0.5).max(1.0);
-            return false;
-        }
-        self.eye.frame(low, high, size);
-        self.eye.arrive();
-        // So that a hall and a cup are both crossed in some seconds.
-        self.eye.speed = ((high - low).length() * 0.25).clamp(0.5, 20.0);
-        true
-    }
-
     /// Glides to where an entity of the document fills the view, or everything without one.
     pub fn frame(&mut self, index: Option<usize>, size: Vec2) {
-        let world = &self.scene.world;
-        let boxed = match index.and_then(|index| self.scene.id_of(index)) {
-            Some(id) => bounds_of(world, &self.extractor, id).or_else(|| {
-                // A lamp or an empty has a place and no size.
-                let at: Vec3 = world.world_matrix(id)?.translation;
-                Some((at - Vec3::splat(0.5), at + Vec3::splat(0.5)))
-            }),
-            None => {
-                let roots = world.iter().filter(|(_, entity)| entity.parent().is_none());
-                join(roots.filter_map(|(id, _)| bounds_of(world, &self.extractor, id)))
-            }
-        };
-        if let Some((low, high)) = boxed {
-            self.eye.frame(low, high, size);
-        }
+        let entity = index.and_then(|index| self.scene.id_of(index));
+        self.stage.frame(&self.scene.world, entity, size);
     }
 
     /// Where a model that was let go belongs, so that it stands on the surface and isn't half inside it. Nothing
@@ -855,12 +666,12 @@ impl Viewport3D {
             return None;
         }
         let id = self.scene.id_of(landing.index)?;
-        let (low, high) = bounds_of(&self.scene.world, &self.extractor, id)?;
+        let (low, high) = self.stage.bounds(&self.scene.world, id)?;
         let landing = self.landing.take()?;
         self.odd = oddly_sized(&landing.name, high - low);
         let mesh = document.entities[landing.index].component("NaniteMesh3D");
         let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
-        let rig = asset.and_then(|asset| self.models.rig(&document::unquote(asset)));
+        let rig = asset.and_then(|asset| self.library.models.borrow().rig(&document::unquote(asset)));
         let idle = rig.and_then(|rig| {
             rig.clips.iter().map(|clip| clip.name.clone()).find(|name| name.to_ascii_lowercase().contains("idle"))
         });
@@ -914,32 +725,21 @@ impl Viewport3D {
         Stand { at: world.translation.into(), own, axes, block, middle, hole }
     }
 
-    /// The pixel of the picture under a point of the window.
-    fn pixel(&self, point: Vec2, area: Rect) -> [u32; 2] {
-        let share = (point - area.min()) / area.size();
-        let [x, y] = self.extent;
-        [(share.x * x as f32) as u32, (share.y * y as f32) as u32]
-    }
-
-    fn ray(&self, point: Vec2, area: Rect) -> (Vec3, Vec3) {
-        self.eye.ray(point - area.min(), area.size())
-    }
-
     /// Asks what is under the pointer, for something that is let go there.
     fn ask_place(&self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) -> Dropped {
-        let (ticket, ray) = (self.extractor.pick(0, self.pixel(at, area)), self.ray(at, area));
+        let (ticket, ray) = (self.stage.pick(at, area), self.stage.ray(at, area));
         Dropped { path, ticket, ray, aligned: held.shift, free: held.primary() }
     }
 
     /// Where it stands and how it is turned, once it is known what is under it.
     fn answer(&self, dropped: &Dropped) -> Option<(Vec3, Quat)> {
-        let (at, normal) = match self.extractor.picked(dropped.ticket) {
+        let (at, normal) = match self.stage.extractor.picked(dropped.ticket) {
             PickAnswer::Pending => return None,
             PickAnswer::Hit(hit) => (hit.position, hit.normal),
             PickAnswer::Nothing => {
                 let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
-                let near = |place: &Vec3| place.distance(self.eye.at) < 200.0;
-                (ground.filter(near).unwrap_or(self.eye.at + dropped.ray.1 * self.eye.reach), Vec3::Y)
+                let near = |place: &Vec3| place.distance(self.stage.eye.at) < 200.0;
+                (ground.filter(near).unwrap_or(self.stage.eye.at + dropped.ray.1 * self.stage.eye.reach), Vec3::Y)
             }
         };
         // The height is the surface's own. On a slope it is another one a step of the grid further.
@@ -968,11 +768,11 @@ impl Viewport3D {
 
     /// Where something new is put: on the ground in the middle of the picture, or else ahead.
     fn free_place(&self) -> Vec3 {
-        let ahead = (self.eye.at, self.eye.ahead());
-        let ground = gizmos3d::meets(ahead, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(self.eye.at) < 60.0);
-        let mut place = ground.unwrap_or(self.eye.at + ahead.1 * self.eye.reach);
+        let ahead = (self.stage.eye.at, self.stage.eye.ahead());
+        let ground = gizmos3d::meets(ahead, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(self.stage.eye.at) < 60.0);
+        let mut place = ground.unwrap_or(self.stage.eye.at + ahead.1 * self.stage.eye.reach);
         // Who stands on the ground and looks straight on wants it there too, and not in the air before the eyes.
-        if ground.is_none() && (0.0..self.eye.reach).contains(&self.eye.at.y) {
+        if ground.is_none() && (0.0..self.stage.eye.reach).contains(&self.stage.eye.at.y) {
             place.y = 0.0;
         }
         // Half a metre is as fine as one wants to see in the text.
@@ -982,7 +782,7 @@ impl Viewport3D {
     /// The box round a block or a model, along the world's axes.
     fn box_of(&self, id: EntityId) -> Option<Span> {
         let world = &self.scene.world;
-        let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.extractor.bounds(id) };
+        let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.stage.extractor.bounds(id) };
         let place = world.world_matrix(id)?;
         let half = Vec3::from(block.spec().size) * 0.5;
         let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
@@ -999,7 +799,7 @@ impl Viewport3D {
         let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
             Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
         } else {
-            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
             mesh.filter(|mesh| mesh.positions.len() <= MOST)
                 .map(|mesh| mesh.positions.iter().map(|at| Vec3::from(*at)).collect())
         };
@@ -1094,14 +894,14 @@ impl Viewport3D {
             let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
             return of(&|at| mesh.positions[at as usize], &mesh.indices);
         }
-        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
         mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
     /// The corner of what is chosen that is nearest to a point of the picture.
     fn own_corner(&self, chosen: &[usize], point: Vec2, size: Vec2) -> Option<Vec3> {
         let corners: Vec<_> = self.families(chosen).into_iter().flat_map(|id| self.corners(id)).collect();
-        snap3d::corner_at(&self.eye, size, &corners, point, f32::MAX)
+        snap3d::corner_at(&self.stage.eye, size, &corners, point, f32::MAX)
     }
 
     /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
@@ -1119,7 +919,7 @@ impl Viewport3D {
             })
             .collect();
         // Along the axis that goes to the right in the picture, so that the row can be seen.
-        let right = self.eye.ahead().cross(Vec3::Y);
+        let right = self.stage.eye.ahead().cross(Vec3::Y);
         let way = if right.x.abs() >= right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
         let mut moved = Vec3::ZERO;
         // Each step leaves one block behind, so it ends.
@@ -1135,26 +935,13 @@ impl Viewport3D {
         moved
     }
 
-    /// What an orbit turns about: the selection, or what is ahead.
-    fn pivot(&self, index: Option<usize>) -> Vec3 {
-        let id = index.and_then(|index| self.scene.id_of(index));
-        id.and_then(|id| {
-            bounds_of(&self.scene.world, &self.extractor, id)
-                .map(|(low, high)| (low + high) * 0.5)
-                .or_else(|| self.scene.world.world_matrix(id).map(|place| place.translation))
-        })
-        // Something behind the eye would make the view jump.
-        .filter(|place| (*place - self.eye.at).dot(self.eye.ahead()) > 0.05)
-        .unwrap_or(self.eye.at + self.eye.ahead() * self.eye.reach)
-    }
-
     /// What was clicked, once the renderer has said it: an entity of the document, or nothing.
     fn picked(&mut self) -> Option<Option<usize>> {
-        let answer = self.extractor.picked(self.pick?);
+        let answer = self.stage.extractor.picked(self.pick?);
         let found = match answer {
             PickAnswer::Pending => return None,
             PickAnswer::Nothing => None,
-            PickAnswer::Hit(hit) => self.extractor.entity_at(&hit).and_then(|id| self.scene.index_of(id)),
+            PickAnswer::Hit(hit) => self.stage.extractor.entity_at(&hit).and_then(|id| self.scene.index_of(id)),
         };
         self.pick = None;
         Some(found)
@@ -1168,8 +955,8 @@ impl Viewport3D {
             // What comes from a prefab belongs to its instance.
             let parts = world.children_of(id).unwrap_or_default().iter();
             let parts = parts.filter(|part| !self.scene.is_of_the_document(**part));
-            let parts = parts.filter_map(|part| bounds_of(world, &self.extractor, *part));
-            join(self.extractor.bounds(id).into_iter().chain(parts))
+            let parts = parts.filter_map(|part| self.stage.bounds(world, *part));
+            join(self.stage.extractor.bounds(id).into_iter().chain(parts))
         };
         let middle = |index: usize, id: EntityId| match own(id) {
             Some((low, high)) => Some((low + high) * 0.5),
@@ -1181,7 +968,7 @@ impl Viewport3D {
             let node = &document.entities[*index];
             !node.locked(&document.source)
                 && self.scene.id_of(*index).filter(|id| world.hierarchy_enabled(*id)).is_some_and(|id| {
-                    let at = middle(*index, id).and_then(|at| self.eye.on_screen(at, size));
+                    let at = middle(*index, id).and_then(|at| self.stage.eye.on_screen(at, size));
                     at.is_some_and(|at| frame.contains(at))
                 })
         };
@@ -1209,62 +996,49 @@ impl Viewport3D {
         self.dragged.is_some() || self.bend.is_some()
     }
 
+    /// Something other than the camera is held from here on.
+    fn take_hold(&mut self, hold: Hold, at: Vec2) {
+        self.hold = Some((hold, at));
+        self.stage.hold();
+    }
+
     fn let_go(&mut self) {
-        (self.hold, self.flight) = (None, Flight::default());
+        self.hold = None;
+        self.stage.let_go();
     }
+}
 
-    /// Whether something in it moves, and it needs another frame soon.
-    fn step(&mut self, dt: f32) -> bool {
-        let dt = if self.moving { dt } else { dt.min(FIRST_STEP) };
-        self.moving = self.eye.step(self.flight, dt);
-        self.moving
-    }
-
-    fn press(&mut self, key: Key, down: bool) {
-        let flight = &mut self.flight;
-        let held = match key {
-            Key::W | Key::Up => &mut flight.forward,
-            Key::S | Key::Down => &mut flight.back,
-            Key::A | Key::Left => &mut flight.left,
-            Key::D | Key::Right => &mut flight.right,
-            Key::E => &mut flight.up,
-            Key::Q => &mut flight.down,
-            _ => return,
-        };
-        *held = down;
-    }
+/// The middle of an entity of the document, for whoever turns about it.
+fn middle_of(scene: &DocumentWorld3D, stage: &Stage3D, index: Option<usize>) -> Option<Vec3> {
+    let id = scene.id_of(index?)?;
+    let boxed = stage.bounds(&scene.world, id).map(|(low, high)| (low + high) * 0.5);
+    boxed.or_else(|| scene.world.world_matrix(id).map(|place| place.translation))
 }
 
 impl EngineWorkspaceView {
     /// About where an entity of a 3D document is in the view, as far as it is in sight.
     pub(super) fn place_3d(&self, view: Rect, document: &Document, index: usize) -> Option<Rect> {
         let held = self.view3d.borrow();
-        let at = held.as_ref()?.eye.on_screen(document.world3(index).translation.into(), view.size())?;
+        let at = held.as_ref()?.stage.eye.on_screen(document.world3(index).translation.into(), view.size())?;
         Some(Rect::from_min_size(view.min() + at - Vec2::splat(32.0), Vec2::splat(64.0)))
     }
 
-    /// Whether the open document is a 3D one.
+    /// Whether a 3D document is on show. Behind the editor of another file it isn't.
     pub(super) fn is_3d(&self) -> bool {
-        self.document.as_ref().is_some_and(Document::is_3d)
+        !self.editors.is_in_front() && self.document.as_ref().is_some_and(Document::is_3d)
     }
 
     /// Whether a 3D scene is open that isn't on show yet.
     pub(crate) fn is_preparing_3d(&self) -> bool {
-        self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.extractor.was_drawn())
+        self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.stage.extractor.was_drawn())
     }
 
     /// Shows the layer that [`draw_3d`](Self::draw_3d) has filled by the time the canvas is drawn.
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        ctx.canvas.fill_rect(area, ctx.theme.sunken());
-        ctx.canvas.gpu_layer(LAYER, area);
         // What the renderer did comes over the link that drawing uses too, so it is read here and not in a tick.
         let mut held = self.view3d.borrow_mut();
-        let Some(view) = &mut *held else { return };
-        if !view.extractor.was_drawn() {
-            let text = "Preparing the viewport";
-            let at = area.center() - Vec2::new(ctx.font.measure(text, 13.0).x * 0.5, 8.0);
-            label(ctx.canvas, ctx.font, text, at.x, at.y, ctx.theme.text_dim());
-        }
+        let Some(view) = &mut *held else { return stage3d::paint_layer(ctx, stage3d::SCENE, area) };
+        view.stage.paint(ctx, area);
         let light = match view.scene.light() {
             Light::Scene => "Scene light",
             Light::Day => "Day",
@@ -1288,15 +1062,15 @@ impl EngineWorkspaceView {
         }
         let grid = view.grid.map_or("No snapping".to_owned(), |step| format!("{step} m"));
         let axes = if view.own_axes { "Local" } else { "World" };
-        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Lit", |(_, name)| name);
+        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.stage.debug).map_or("Lit", |(_, name)| name);
         x = area.x + 8.0;
         for (name, chip, on, hint) in [
             (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
             (axes, Chip::Axes, view.own_axes, "Gizmo orientation, local or world (X)"),
             ("Arrange", Chip::Arrange, false, "Align, distribute, group or duplicate the selection"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "Viewport lighting: the scene's own, a day or an evening to work in"),
-            (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "View mode, what the viewport shows in place of the lit scene"),
-            ("Realtime", Chip::Wind, view.wind.on, WIND_HINT),
+            (shown, Chip::Views, view.stage.debug != DebugView::Lit || view.stage.frozen, "View mode, what the viewport shows in place of the lit scene"),
+            ("Realtime", Chip::Wind, view.stage.wind.on, WIND_HINT),
             ("Stats", Chip::Counts, view.counts, "Rendering statistics"),
         ] {
             if chip == Chip::Arrange && self.selected().is_none() {
@@ -1316,16 +1090,16 @@ impl EngineWorkspaceView {
             x += width + 4.0;
         }
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
-            let eye = &view.eye;
+            let eye = &view.stage.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
         }
         // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
-            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, &view.eye, area, cut));
+            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, &view.stage.eye, area, cut));
         }
         if let (Some(document), Some(index)) = (&self.document, self.selected())
             && !document.entities[index].locked(&document.source)
-            && matches!(view.hold, None | Some((Hold::Grip, _)))
+            && (!view.stage.is_held() || matches!(view.hold, Some((Hold::Grip, _))))
         {
             let (tool, stand) = (self.viewport.tool, view.stand(document, index));
             let hot = match &view.dragged {
@@ -1333,9 +1107,9 @@ impl EngineWorkspaceView {
                 None => self
                     .hover
                     .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
-                    .and_then(|point| gizmos3d::pick(tool, &view.eye, area.size(), &stand, point - area.min())),
+                    .and_then(|point| gizmos3d::pick(tool, &view.stage.eye, area.size(), &stand, point - area.min())),
             };
-            let eye = &view.eye;
+            let eye = &view.stage.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint(canvas, ctx.theme, tool, eye, area, &stand, hot));
             // What it has met is shown, so that one sees why it stops there.
             for (low, high) in view.dragged.iter().flat_map(|dragged| dragged.met.iter().map(|met| dragged.neighbours.others[*met])) {
@@ -1359,9 +1133,9 @@ impl EngineWorkspaceView {
                     None => self
                         .hover
                         .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
-                        .and_then(|point| line.pick(&view.eye, area.size(), point - area.min())),
+                        .and_then(|point| line.pick(&view.stage.eye, area.size(), point - area.min())),
                 };
-                ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.eye, area, hot));
+                ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.stage.eye, area, hot));
             }
             let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
             if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
@@ -1404,7 +1178,7 @@ impl EngineWorkspaceView {
             && area.contains(point)
             && !hits.iter().any(|region| region.area.contains(point))
         {
-            let eye = &view.eye;
+            let eye = &view.stage.eye;
             let (mut on_ground, layer) = (false, matches!(paints, Paints::Layer(_)));
             ctx.canvas.clipped(area, |canvas| {
                 on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, layer, point);
@@ -1453,7 +1227,7 @@ impl EngineWorkspaceView {
             }
         }
         if view.counts {
-            view.extractor.read_stats(&mut view.stats);
+            view.stage.extractor.read_stats(&mut view.stats);
             let stats = &view.stats;
             let clusters = stats.clusters_hardware + stats.clusters_software;
             let text = format!(
@@ -1487,15 +1261,15 @@ impl EngineWorkspaceView {
                 };
             }
             Chip::View(shown) => {
-                view.debug = shown;
+                view.stage.debug = shown;
                 self.popup = None;
             }
             Chip::Freeze => {
-                view.frozen = !view.frozen;
+                view.stage.frozen = !view.stage.frozen;
                 self.popup = None;
             }
             Chip::Counts => view.counts = !view.counts,
-            Chip::Wind => view.wind.on = !view.wind.on,
+            Chip::Wind => view.stage.wind.on = !view.stage.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
             Chip::AsTheScene => view.own_detail = false,
             Chip::Grid => {
@@ -1520,27 +1294,60 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// The models of the project in this folder, which all 3D viewports share. They are made when the first one asks, and
+    /// those of another project go.
+    pub(super) fn library_3d(&self, root: &Path) -> Rc<Library3D> {
+        let mut held = self.library3d.borrow_mut();
+        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
+            return library.clone();
+        }
+        held.insert(Library3D::new(root)).clone()
+    }
+
+    /// Goes on with the models of the project, tells the cards what is new about them, and returns why some can't be shown.
+    /// Whichever editor is in front calls it in its tick.
+    pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
+        let mut problems = Vec::new();
+        let Some(library) = self.library3d.get_mut() else { return problems };
+        let mut news = Vec::new();
+        let mut models = library.models.borrow_mut();
+        models.show(self.dock.bare.get_mut(), &mut news);
+        if models.poll(&mut news) {
+            ctx.redraw_after(LOADING);
+        }
+        for news in news {
+            match news {
+                News::Says(file, text) => self.dock.say(file, &text),
+                News::Picture(file, picture) => self.thumbs.give(file, picture),
+                News::Problem(problem) => problems.push(problem),
+            }
+            ctx.redraw();
+        }
+        problems
+    }
+
     /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one. A scene that names no
     /// quality is drawn as the game draws it on this `card`.
     pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut Frame) {
+        if self.editors.draw(card, frame) {
+            return;
+        }
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
         let area = self.view_area.get();
         if area.width < 1.0 || area.height < 1.0 {
             return;
         }
-        let root = self.project.as_deref().or(document.path.parent()).unwrap_or(Path::new("."));
+        let library = self.library_3d(self.project.as_deref().or(document.path.parent()).unwrap_or(Path::new(".")));
         let mut held = self.view3d.borrow_mut();
         let view = match &mut *held {
-            Some(view) if view.root == root => view,
-            other => other.insert(Box::new(Viewport3D::new(root, &document.path))),
+            Some(view) if Rc::ptr_eq(&view.library, &library) => view,
+            other => other.insert(Box::new(Viewport3D::new(library, &document.path))),
         };
         view.turn_to(&document.path);
-        view.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
-        view.mesh_room = card.map_or(0, Quality3D::mesh_room);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         let painting = self.chosen_to_paint().is_some();
-        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, frame);
+        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, card, frame);
     }
 
     /// Chooses what was clicked, and opens the menu for it after a right click.
@@ -1566,31 +1373,20 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
-        let mut news = Vec::new();
-        view.models.show(self.dock.bare.get_mut(), &mut news);
-        if view.models.poll(&mut news) {
-            ctx.redraw_after(LOADING);
-        }
-        for news in news {
-            match news {
-                News::Says(file, text) => self.dock.say(file, &text),
-                News::Picture(file, picture) => self.thumbs.give(file, picture),
-                News::Problem(problem) => problems.push(problem),
-            }
-            ctx.redraw();
-        }
+        problems.extend(self.tick_models(ctx));
+        let Some(view) = self.view3d.get_mut() else { return };
         let taken = view.trial.as_mut().and_then(clips::Trial::poll);
         if view.trial.as_ref().is_some_and(clips::Trial::is_busy) {
             ctx.redraw_after(LOADING);
         }
         if let Some(taken) = taken {
             let trial = view.trial.take();
-            view.models.changed(&taken.files);
+            view.library.models.borrow_mut().changed(&taken.files);
             self.took_clip(trial, &taken);
             ctx.redraw();
             return;
         }
-        if view.step(dt) {
+        if view.stage.step(dt) {
             ctx.redraw();
             ctx.request_smooth();
         }
@@ -1697,7 +1493,8 @@ impl EngineWorkspaceView {
     /// Whether the window of Hex is the one that has the keyboard. `true` when that is news.
     pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
         let view = self.view3d.get_mut().as_mut();
-        view.is_some_and(|view| std::mem::replace(&mut view.wind.in_front, yes) != yes)
+        let news = view.is_some_and(|view| std::mem::replace(&mut view.stage.wind.in_front, yes) != yes);
+        self.editors.window_in_front(yes) || news
     }
 
     /// Shows the clips of a file on a figure of the scene.
@@ -1710,7 +1507,7 @@ impl EngineWorkspaceView {
         match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
             Some((index, model)) => {
                 let entity = document.entities[index].name.clone();
-                view.trial = Some(clips::Trial::new(&view.root, file, model, index, entity));
+                view.trial = Some(clips::Trial::new(&view.library.root, file, model, index, entity));
             }
             None => self.push_console(format!("{name} contains animation clips. Choose the character they are for, then drop it again"), true),
         }
@@ -1734,8 +1531,8 @@ impl EngineWorkspaceView {
 
     /// These files of the project are others now, or any of them if there are none.
     pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
-        if let Some(view) = self.view3d.get_mut() {
-            view.models.changed(files);
+        if let Some(library) = self.library3d.get_mut() {
+            library.models.borrow_mut().changed(files);
         }
     }
 
@@ -1779,7 +1576,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        self.view3d.borrow().as_ref()?.models.material(&asset, &taken)
+        self.library3d.borrow().as_ref()?.models.borrow().material(&asset, &taken)
     }
 
     /// Whether the sliders of the detail are open.
@@ -1788,7 +1585,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
-        let frozen = self.view3d.borrow().as_ref().is_some_and(|view| view.frozen);
+        let frozen = self.view3d.borrow().as_ref().is_some_and(|view| view.stage.frozen);
         let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
         let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
         views.chain([(freeze.to_owned(), Hit::View3D(Chip::Freeze))]).collect()
@@ -2023,7 +1820,7 @@ impl EngineWorkspaceView {
         let grip = if view.by_corner {
             view.own_corner(&chosen, point - area.min(), area.size()).map(Grip::Corner)
         } else {
-            gizmos3d::pick(tool, &view.eye, area.size(), &stand, point - area.min())
+            gizmos3d::pick(tool, &view.stage.eye, area.size(), &stand, point - area.min())
         };
         let Some(grip) = grip else {
             return false;
@@ -2070,9 +1867,9 @@ impl EngineWorkspaceView {
             pull: Pull {
                 grip,
                 stand,
-                ray: view.ray(point, area),
-                view: view.eye.rotation(),
-                arrow: gizmos3d::arrow(&view.eye, area.size(), stand.at),
+                ray: view.stage.ray(point, area),
+                view: view.stage.eye.rotation(),
+                arrow: gizmos3d::arrow(&view.stage.eye, area.size(), stand.at),
                 place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
@@ -2104,9 +1901,9 @@ impl EngineWorkspaceView {
             view.forget_drag();
             return;
         }
-        let ray = view.ray(point, area);
+        let ray = view.stage.ray(point, area);
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
-        let (eye, size) = (&view.eye, area.size());
+        let (eye, size) = (&view.stage.eye, area.size());
         let Some(dragged) = &mut view.dragged else { return };
         let typed = dragged.typed.parse::<f32>().ok().and_then(|amount| dragged.pull.by(amount, both));
         let pulled = if !dragged.typed.is_empty() {
@@ -2187,7 +1984,7 @@ impl EngineWorkspaceView {
         if from.distance(to) < CLICK {
             view.picks_also = true;
             view.menu_at = None;
-            view.pick = Some(view.extractor.pick(0, view.pixel(from, area)));
+            view.pick = Some(view.stage.pick(from, area));
             return;
         }
         let frame = selection::frame(from - area.min(), to - area.min());
@@ -2199,7 +1996,7 @@ impl EngineWorkspaceView {
     }
 
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
-    fn release_3d(&mut self, keep: bool) {
+    pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
         if self.end_stroke(keep) || self.end_bend(keep) {
@@ -2277,7 +2074,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
-        self.view3d.borrow().as_ref()?.models.rig(asset)
+        self.library3d.borrow().as_ref()?.models.borrow().rig(asset)
     }
 
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
@@ -2289,7 +2086,7 @@ impl EngineWorkspaceView {
         let taken = match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
-                let free = self.view3d.get_mut().as_ref().is_some_and(|view| view.hold.is_none());
+                let free = self.view3d.get_mut().as_ref().is_some_and(|view| !view.stage.is_held());
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
@@ -2311,8 +2108,10 @@ impl EngineWorkspaceView {
                 let paints = slides.then(|| self.paints()).flatten();
                 let hand = self.space || tool == super::Tool::Hand;
                 let Some(view) = self.view3d.get_mut() else { return false };
+                if view.stage.is_held() {
+                    return true;
+                }
                 let hold = match p.button {
-                    _ if view.hold.is_some() => return true,
                     MouseButton::Left if let (false, Some(Hit::View3D(Chip::Slide(which)))) = (open, &hit) => {
                         view.slide(*which, p.position.x, area);
                         Hold::Slide(*which)
@@ -2324,27 +2123,31 @@ impl EngineWorkspaceView {
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
                     _ if painting => Hold::Brush,
-                    MouseButton::Right => Hold::Look,
-                    MouseButton::Middle => Hold::Pan,
-                    MouseButton::Left if event.modifiers.alt => Hold::Orbit(view.pivot(selected)),
-                    MouseButton::Left if hand => Hold::Pan,
-                    // What it is depends on whether the pointer moves before it is let go.
-                    MouseButton::Left if event.modifiers.shift => Hold::Frame(p.position),
-                    MouseButton::Left => {
-                        view.picks_also = event.modifiers.primary();
-                        view.menu_at = None;
-                        view.pick = Some(view.extractor.pick(0, view.pixel(p.position, area)));
-                        self.popover = None;
-                        ctx.focus();
-                        ctx.consume();
-                        ctx.redraw();
-                        return true;
+                    button => {
+                        view.stage.hand = hand;
+                        let scene = &view.scene;
+                        if view.stage.camera_event(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing {
+                            self.popover = None;
+                            return true;
+                        }
+                        match button {
+                            // What it is depends on whether the pointer moves before it is let go.
+                            MouseButton::Left if event.modifiers.shift => Hold::Frame(p.position),
+                            MouseButton::Left => {
+                                view.picks_also = event.modifiers.primary();
+                                view.menu_at = None;
+                                view.pick = Some(view.stage.pick(p.position, area));
+                                self.popover = None;
+                                ctx.focus();
+                                ctx.consume();
+                                ctx.redraw();
+                                return true;
+                            }
+                            _ => return false,
+                        }
                     }
-                    _ => return false,
                 };
-                view.clicked = matches!(hold, Hold::Look).then_some(p.position);
-                view.hold = Some((hold, p.position));
-                view.flight.fast = event.modifiers.shift;
+                view.take_hold(hold, p.position);
                 self.popover = None;
                 ctx.focus();
                 ctx.capture();
@@ -2352,13 +2155,11 @@ impl EngineWorkspaceView {
             }
             InputEvent::Pointer(p) if p.phase == Phase::Move => {
                 let Some(view) = self.view3d.get_mut() else { return false };
-                let Some((hold, last)) = &mut view.hold else { return false };
-                let by = p.position - std::mem::replace(last, p.position);
-                view.clicked = view.clicked.filter(|from| from.distance(p.position) < CLICK);
+                let Some((hold, last)) = &mut view.hold else {
+                    return view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing;
+                };
+                *last = p.position;
                 match *hold {
-                    Hold::Look => view.eye.look(by),
-                    Hold::Orbit(about) => view.eye.orbit(by, about),
-                    Hold::Pan => view.eye.pan(by, area.height),
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::Frame(_) => {}
@@ -2369,61 +2170,27 @@ impl EngineWorkspaceView {
                 true
             }
             InputEvent::Pointer(p) if matches!(p.phase, Phase::Up | Phase::Cancel) => {
-                if self.view3d.get_mut().as_ref().is_none_or(|view| view.hold.is_none()) {
-                    return false;
+                let Some(view) = self.view3d.get_mut().as_mut().filter(|view| view.stage.is_held()) else { return false };
+                // What the right button was let go on gets its menu.
+                if let CameraInput::Clicked(at) = view.stage.camera_event(ctx, event, area, |_| None) {
+                    view.menu_at = Some(at);
+                    view.pick = Some(view.stage.pick(at, area));
                 }
                 if p.phase == Phase::Up {
                     self.choose_within(p.position, area);
-                    // Nothing was looked at or flown to, so it was a click, and what is there gets its menu.
-                    if let Some(view) = self.view3d.get_mut()
-                        && let Some(at) = view.clicked.take()
-                    {
-                        view.menu_at = Some(at);
-                        view.pick = Some(view.extractor.pick(0, view.pixel(at, area)));
-                    }
                 }
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
-                // What it flew with comes to rest softly.
                 ctx.request_smooth();
                 true
             }
-            InputEvent::Scroll(scroll) => {
-                let looking = self.view3d.get_mut().as_ref().is_some_and(|view| view.hold.is_some());
-                if !looking && (open || !area.contains(event.mouse)) {
+            InputEvent::Scroll(_) | InputEvent::Magnify(_) => {
+                let Some(view) = self.view3d.get_mut() else { return false };
+                if open && (matches!(event.event, InputEvent::Magnify(_)) || !view.stage.is_held()) {
                     return false;
                 }
-                let Some(view) = self.view3d.get_mut() else { return false };
-                let pixels = scroll.pixels(area.size());
-                let steps = match scroll.unit {
-                    ScrollUnit::Lines => scroll.delta.y,
-                    _ => pixels.y / (ROW * 3.0),
-                };
-                // Two fingers move the scene along with them, and turn it with Alt held. A wheel counts in lines.
-                let fingers = scroll.unit != ScrollUnit::Lines
-                    && !(event.modifiers.control || event.modifiers.primary());
-                if (looking || !fingers) && scroll.glides() {
-                    // The fingers are up. Only moving goes on by itself, no zoom and no speed.
-                } else if looking {
-                    view.clicked = None;
-                    view.eye.change_speed(steps);
-                } else if fingers && event.modifiers.alt {
-                    view.eye.orbit(pixels, view.pivot(selected));
-                } else if fingers {
-                    view.eye.pan(pixels, area.height);
-                } else {
-                    view.eye.zoom(steps, event.mouse - area.min(), area.size());
-                }
-                ctx.request_smooth();
-                true
-            }
-            InputEvent::Magnify(amount) if area.contains(event.mouse) && !open => {
-                let Some(view) = self.view3d.get_mut() else { return false };
-                // As many steps of the wheel as make the scene larger by the same share.
-                let steps = *amount / -0.85_f32.ln();
-                view.eye.zoom(steps, event.mouse - area.min(), area.size());
-                ctx.request_smooth();
-                true
+                let scene = &view.scene;
+                view.stage.camera_event(ctx, event, area, |stage| middle_of(scene, stage, selected)) != CameraInput::Nothing
             }
             InputEvent::Key { key, down, .. } => {
                 let Some(view) = self.view3d.get_mut() else { return false };
@@ -2432,12 +2199,8 @@ impl EngineWorkspaceView {
                     view.by_corner = *down;
                     ctx.redraw();
                     *down
-                } else if matches!(view.hold, Some((Hold::Look, _))) {
-                    view.flight.fast = event.modifiers.shift;
-                    view.press(*key, *down);
-                    view.clicked = None;
-                    ctx.request_smooth();
-                    true
+                } else if view.stage.looks_around() {
+                    view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing
                 } else if *down
                     && !event.modifiers.primary()
                     && let Some(dragged) = &mut view.dragged
@@ -2489,20 +2252,7 @@ impl EngineWorkspaceView {
                 } else if *key == Key::Escape && *down && !open && view.sliders {
                     view.sliders = false;
                     true
-                } else if *down
-                    && !open
-                    && !event.modifiers.primary()
-                    && let Some(turn) = match key {
-                        Key::Keypad1 => Some(Vec2::ZERO),
-                        Key::Keypad3 => Some(Vec2::new(std::f32::consts::FRAC_PI_2, 0.0)),
-                        Key::Keypad7 => Some(Vec2::new(0.0, -1.55)),
-                        _ => None,
-                    }
-                {
-                    view.eye.look_along(turn);
-                    true
-                } else if *down && !open && !event.modifiers.primary() && *key == Key::Keypad5 {
-                    view.eye.flat = !view.eye.flat;
+                } else if !open && view.stage.camera_event(ctx, event, area, |_| None) != CameraInput::Nothing {
                     true
                 } else if *down && !open && !event.modifiers.primary() && matches!(key, Key::G | Key::X) {
                     self.press_3d(if *key == Key::G { Chip::Grid } else { Chip::Axes });
@@ -2543,7 +2293,11 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::camera3d::Eye;
+    use super::super::stage3d::SWAYING;
+    use horizon::scene3d::ViewRequest3D;
     use horizon_graphics::Font;
+    use horizon_input::ScrollUnit;
     use horizon_ui::Widget;
 
     const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
@@ -2553,8 +2307,14 @@ mod tests {
         let mut view = EngineWorkspaceView::new();
         let source = "scene 3d\nentity Box {\n  at: (0, 0, -5)\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"))));
+        open_3d(&mut view, Path::new("."));
         view
+    }
+
+    /// Gives it the viewport and the models of a project, as the first frame does.
+    fn open_3d(view: &mut EngineWorkspaceView, root: &Path) {
+        let library = view.library_3d(root);
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, Path::new("Test.scene.hor"))));
     }
 
     fn context() -> EventCtx {
@@ -2576,17 +2336,17 @@ mod tests {
             send(&mut view, InputEvent::key(key, true), middle);
         }
         assert!(view.viewport.tool == tool);
-        let from = view.view3d.get_mut().as_ref().unwrap().eye.at;
+        let from = view.view3d.get_mut().as_ref().unwrap().stage.eye.at;
         let mut ctx = context();
         for _ in 0..30 {
             view.tick_3d(&mut ctx, 1.0 / 60.0);
         }
         let held = view.view3d.get_mut().as_ref().unwrap();
-        assert!(held.eye.at.distance(from) > 0.1);
+        assert!(held.stage.eye.at.distance(from) > 0.1);
         // Up and down were both held, so it goes ahead and to the right.
-        assert!((held.eye.at - from).dot(held.eye.ahead()) > 0.0);
+        assert!((held.stage.eye.at - from).dot(held.stage.eye.ahead()) > 0.0);
         send(&mut view, InputEvent::mouse(MouseButton::Right, false, middle), middle);
-        assert_eq!(view.view3d.get_mut().as_ref().unwrap().flight, Flight::default());
+        assert!(!view.view3d.get_mut().as_ref().unwrap().stage.is_held());
     }
 
     /// Two fingers move the scene along and turn it with Alt, and a pinch and a wheel go towards the pointer.
@@ -2599,7 +2359,7 @@ mod tests {
             let phase = horizon_input::ScrollPhase::Touching;
             InputEvent::Scroll(horizon_input::Scroll { delta: Vec2::new(x, y), unit: ScrollUnit::Pixels, phase })
         };
-        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().eye.clone();
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.eye.clone();
         let before = eye(&mut view);
         let place = before.at + before.ahead() * before.reach;
         send(&mut view, fingers(40.0, -25.0), at);
@@ -2661,7 +2421,7 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
@@ -2692,8 +2452,8 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
         seen.scene.read(document);
-        seen.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
-        let on = |at: Vec3| area.min() + seen.eye.on_screen(at, area.size()).unwrap();
+        seen.stage.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
+        let on = |at: Vec3| area.min() + seen.stage.eye.on_screen(at, area.size()).unwrap();
         let (from, to) = (on(Vec3::new(-0.8, 1.0, -4.5)), on(Vec3::new(0.71, 1.37, -4.9)) + Vec2::new(4.0, -3.0));
         send(&mut view, InputEvent::key(Key::V, true), from);
         let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
@@ -2782,7 +2542,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Rect;
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.5), on(&mut view, 1.0));
@@ -2806,7 +2566,7 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
         let on = |view: &mut EngineWorkspaceView, x: f32| {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
             area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
         };
         let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
@@ -2848,7 +2608,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
-        let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
         let from = area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
         for key in [Key::Number3, Key::Period, Key::Number1, Key::Number7, Key::Number9, Key::Backspace, Key::Minus] {
@@ -2871,7 +2631,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let before = view.document.as_ref().unwrap().source.clone();
-        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
+        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().stage.eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
         let to = from + Vec2::X * 80.0;
         let press = |view: &mut EngineWorkspaceView, key, primary| {
             let modifiers = Modifiers { control: primary, super_key: primary, ..Modifiers::default() };
@@ -2908,12 +2668,12 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let source = view.document.as_ref().unwrap().source.clone();
-        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().eye.at;
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().stage.eye.at;
         let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
         let mut drag = |shift: bool| {
             let before = eye(&mut view);
             // Where the handle is now, because the drag before this one may have turned the view.
-            let handle = view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size());
+            let handle = view.view3d.get_mut().as_ref().unwrap().stage.eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size());
             let from = area.min() + handle.unwrap();
             let to = from + Vec2::X * 60.0;
             for (phase, mouse) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
@@ -2935,11 +2695,11 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
         let handle = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
             area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
         };
         let to = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
             area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
         };
         assert!(view.grab_3d(handle, area, true));
@@ -2976,15 +2736,15 @@ mod tests {
         let document = view.document.as_ref().unwrap();
         let index = view.selected().unwrap();
         assert_eq!(document.entities[index].name, "leaf");
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.scene.read(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
-        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let (low, high) = loop {
-            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
-            if let Some(bounds) = seen.extractor.bounds(id) {
+            seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            if let Some(bounds) = seen.stage.extractor.bounds(id) {
                 break bounds;
             }
             assert!(started.elapsed().as_secs() < 20, "the model never came");
@@ -3012,12 +2772,12 @@ mod tests {
         std::fs::File::create(&large).unwrap().set_len(40 << 20).unwrap();
         let files = [files.as_slice(), &[large.clone()]].concat();
 
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let mut news = Vec::new();
         let started = std::time::Instant::now();
         loop {
-            seen.models.show(&files, &mut news);
-            if !seen.models.poll(&mut news) {
+            seen.library.models.borrow_mut().show(&files, &mut news);
+            if !seen.library.models.borrow_mut().poll(&mut news) {
                 break;
             }
             assert!(started.elapsed().as_secs() < 20, "{news:?}");
@@ -3054,7 +2814,7 @@ mod tests {
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let document = view.document.as_mut().unwrap();
         let before = document.source.clone();
         seen.scene.read(document);
@@ -3089,16 +2849,16 @@ mod tests {
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
-        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
+        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
         seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
         seen.scene.read(document);
-        seen.models.read(document);
+        seen.library.models.borrow_mut().read(stage3d::SCENE, document);
         let started = Instant::now();
         while seen.landing.is_some() {
-            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
             let _ = seen.landed(document);
             assert!(started.elapsed().as_secs() < 60, "the figure never came");
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -3117,7 +2877,7 @@ mod tests {
         assert!(time(&seen) >= 0.5 && seen.next_picture() == Some(ACTING), "{}", time(&seen));
         seen.act(&[]);
         assert!(time(&seen) == 0.0 && seen.next_picture() != Some(ACTING));
-        seen.wind.on = false;
+        seen.stage.wind.on = false;
         seen.act(&[index]);
         assert!(seen.acting.0.is_empty());
 
@@ -3160,13 +2920,13 @@ mod tests {
         view.spawn_3d(&file, None, Some(Vec3::Y * 2.0));
         let index = view.selected().unwrap();
         let document = view.document.as_ref().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
         seen.scene.read(document);
-        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let at = loop {
-            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
             if let Some((_, at)) = seen.landed(document) {
                 break at;
             }
@@ -3257,7 +3017,7 @@ mod tests {
     fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
+        view.view3d.get_mut().as_mut().unwrap().stage.eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
         assert!(view.create_blocks("Block: Room"));
         let document = view.document.as_ref().unwrap();
         assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
@@ -3392,34 +3152,19 @@ mod tests {
     fn a_scene_opens_where_its_game_looks_from() {
         let source = "scene 3d\nentity Player {\n  at: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
-        let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+        let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
         view.scene.read(&document);
         assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
         // No mesh was asked for yet.
-        view.look_as_the_game();
-        assert!(view.eye.at.distance(Vec3::new(0.0, 1.0, 4.0)) < 1e-3, "{}", view.eye.at);
-        assert!(view.eye.ahead().distance(Vec3::NEG_Z) < 1e-3);
+        view.stage.look_as_the_game(&view.scene.world);
+        assert!(view.stage.eye.at.distance(Vec3::new(0.0, 1.0, 4.0)) < 1e-3, "{}", view.stage.eye.at);
+        assert!(view.stage.eye.ahead().distance(Vec3::NEG_Z) < 1e-3);
 
         // Whoever has flown on meanwhile stays there.
-        view.eye.at = Vec3::splat(9.0);
-        view.look_as_the_game();
-        assert!(!view.look_at_all(BOUNDS.size()));
-        assert_eq!(view.eye.at, Vec3::splat(9.0));
-        assert!(view.first.is_none());
-    }
-
-    #[test]
-    fn the_wind_goes_on_from_where_it_was() {
-        let mut wind = Wind { on: true, in_front: true, seconds: 0.0, last: None };
-        let start = Instant::now();
-        let at = |seconds: f32| start + std::time::Duration::from_secs_f32(seconds);
-        assert_eq!(wind.time(at(0.0)), Some(0.0));
-        assert!((wind.time(at(0.125)).unwrap() - 0.125).abs() < 1e-6);
-        wind.in_front = false;
-        assert_eq!(wind.time(at(1.0)), None);
-        wind.in_front = true;
-        assert!((wind.time(at(90.0)).unwrap() - 0.125).abs() < 1e-6);
-        assert!((wind.time(at(90.125)).unwrap() - 0.25).abs() < 1e-6);
+        view.stage.eye.at = Vec3::splat(9.0);
+        view.stage.look_as_the_game(&view.scene.world);
+        assert!(!view.stage.look_at_all(&view.scene.world, BOUNDS.size()));
+        assert_eq!(view.stage.eye.at, Vec3::splat(9.0));
     }
 
     #[test]
@@ -3430,14 +3175,14 @@ mod tests {
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
             let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
-            let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+            let mut view = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
             view.scene.read(&document);
             assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
-            let look = ViewRequest3D { camera: Some(view.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let until = Instant::now() + std::time::Duration::from_secs(20);
             loop {
-                view.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
-                if !view.extractor.is_loading() {
+                view.stage.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
+                if !view.stage.extractor.is_loading() {
                     break;
                 }
                 assert!(Instant::now() < until, "the tree never comes");
@@ -3446,7 +3191,7 @@ mod tests {
             assert_eq!(view.next_picture(), goes_on.then_some(SWAYING), "{wind} {strength}");
             // Without the switch, and behind another window, it rests.
             for (on, in_front) in [(false, true), (true, false)] {
-                (view.wind.on, view.wind.in_front) = (on, in_front);
+                (view.stage.wind.on, view.stage.wind.in_front) = (on, in_front);
                 assert_eq!(view.next_picture(), None, "{wind} {strength}");
             }
         }
@@ -3458,26 +3203,26 @@ mod tests {
         let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         for moved in [false, true] {
-            let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+            let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
             view.scene.read(&document);
-            let look = ViewRequest3D { camera: Some(view.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             // The wall is cooked on another thread.
             let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
             loop {
-                view.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
-                if !view.extractor.is_loading() {
+                view.stage.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
+                if !view.stage.extractor.is_loading() {
                     break;
                 }
                 assert!(std::time::Instant::now() < until, "the wall never comes");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            view.look_as_the_game();
-            assert_eq!(view.eye, Eye::default());
+            view.stage.look_as_the_game(&view.scene.world);
+            assert_eq!(view.stage.eye, Eye::default());
             if moved {
-                view.eye.look(Vec2::ONE);
+                view.stage.eye.look(Vec2::ONE);
             }
-            assert_eq!(view.look_at_all(BOUNDS.size()), !moved);
-            assert_eq!(view.eye.at.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.eye.at);
+            assert_eq!(view.stage.look_at_all(&view.scene.world, BOUNDS.size()), !moved);
+            assert_eq!(view.stage.eye.at.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.stage.eye.at);
         }
     }
 
@@ -3493,11 +3238,11 @@ mod tests {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(document);
-            let look = ViewRequest3D { camera: Some(held.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let mut changed = true;
             for _ in 0..50 {
-                let grass = held.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look)).grass.clone();
-                if !grass3d::grow(&mut held.scene, held.extractor.grass(), changed, |_| {}) {
+                let grass = held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look)).grass.clone();
+                if !grass3d::grow(&mut held.scene, held.stage.extractor.grass(), changed, |_| {}) {
                     return grass;
                 }
                 changed = false;
@@ -3513,7 +3258,7 @@ mod tests {
 
         let area = view.layout(BOUNDS).view;
         let held = view.view3d.get_mut().as_mut().unwrap();
-        held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         let (from, to) = (area.center(), area.center() + Vec2::new(90.0, 0.0));
         let ctrl = Modifiers { control: true, super_key: true, ..Modifiers::default() };
         for event in [
@@ -3550,7 +3295,7 @@ mod tests {
                     PlantField3D grass { size: (8, 8, 8) },\n";
         let rest = "}\nentity Crate { at: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
         let mut view = view();
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(&root, Path::new("Test.scene.hor"))));
+        open_3d(&mut view, &root);
         let area = view.layout(BOUNDS).view;
         // What the view does with each picture, until the model is there.
         let show = |view: &mut EngineWorkspaceView, text: String| {
@@ -3559,23 +3304,23 @@ mod tests {
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
             seen.scene.read(document);
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
-            seen.models.read(document);
-            seen.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
-            let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            seen.library.models.borrow_mut().read(stage3d::SCENE, document);
+            seen.stage.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
+            let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let started = Instant::now();
             loop {
-                seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
-                if !seen.models.poll(&mut vec![]) && !seen.extractor.is_loading() {
+                seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+                if !seen.library.models.borrow_mut().poll(&mut vec![]) && !seen.stage.extractor.is_loading() {
                     break;
                 }
                 assert!(started.elapsed().as_secs() < 20, "the model never came");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let library = seen.library.clone();
-            let provide = |world: &mut World| library.lock().unwrap().provide_collisions(world);
+            let provide = |world: &mut World| library.provide(world);
             seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), provide);
             for first in [true, false, false] {
-                grass3d::grow(&mut seen.scene, seen.extractor.grass(), first, provide);
+                grass3d::grow(&mut seen.scene, seen.stage.extractor.grass(), first, provide);
             }
         };
         show(&mut view, format!("{hill}{rest}"));
@@ -3618,10 +3363,10 @@ mod tests {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(document);
-            let look = ViewRequest3D { camera: Some(held.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
-            held.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
-            grass3d::grow(&mut held.scene, held.extractor.grass(), true, |_| {});
-            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
+            grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         }
         let dab = |view: &mut EngineWorkspaceView, at: Vec2| {
             send(view, InputEvent::mouse(MouseButton::Left, true, at), at);
@@ -3677,13 +3422,13 @@ mod tests {
         let fresh = view.document.as_ref().unwrap().source.clone();
         assert!(fresh.contains("size: (20, 10)") && fresh.contains("paint: red"), "{fresh}");
         let look = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(&root, &path)));
+            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(document);
             document.masks.show(&mut held.scene.world);
             grass3d::grow(&mut held.scene, &[], true, |_| {});
-            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
         };
         look(&mut view);
         assert_eq!(view.paints(), Some(Paints::Layer(GroundPart3D::Red)));
@@ -3764,17 +3509,17 @@ mod tests {
         let mut view = view();
         let middle = view.layout(BOUNDS).view.center();
         let held = view.view3d.get_mut().as_mut().unwrap();
-        assert!(!held.step(1.0 / 60.0), "it moves on its own");
+        assert!(!held.stage.step(1.0 / 60.0), "it moves on its own");
         send(&mut view, InputEvent::mouse(MouseButton::Right, true, middle), middle);
         send(&mut view, InputEvent::key(Key::W, true), middle);
-        assert!(view.view3d.get_mut().as_mut().unwrap().step(1.0 / 60.0));
+        assert!(view.view3d.get_mut().as_mut().unwrap().stage.step(1.0 / 60.0));
         send(&mut view, InputEvent::mouse(MouseButton::Right, false, middle), middle);
         let held = view.view3d.get_mut().as_mut().unwrap();
-        let frames = (0..240).take_while(|_| held.step(1.0 / 60.0)).count();
+        let frames = (0..240).take_while(|_| held.stage.step(1.0 / 60.0)).count();
         assert!(frames < 120, "it still moves after {frames} frames");
-        let at = held.eye.at;
-        assert!(!held.step(1.0 / 60.0));
-        assert_eq!(held.eye.at, at);
+        let at = held.stage.eye.at;
+        assert!(!held.stage.step(1.0 / 60.0));
+        assert_eq!(held.stage.eye.at, at);
     }
 
     #[test]

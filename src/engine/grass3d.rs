@@ -371,7 +371,7 @@ impl EngineWorkspaceView {
         let before = document.source.clone();
         let on = if let Paints::Layer(layer) = paints {
             let Some(ground) = world.get::<Ground3D>(id) else { return false };
-            let begun = ground3d::begin(document, (index, component), &view.root, ground, ground.frame(&place), layer);
+            let begun = ground3d::begin(document, (index, component), &view.library.root, ground, ground.frame(&place), layer);
             begun.map(On::Ground)
         } else {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
@@ -419,7 +419,7 @@ impl EngineWorkspaceView {
         self.hover = Some(point);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
-        let ray = view.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.eye.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
         let radius = view.brush.radius;
         let Some(stroke) = &mut view.brush.stroke else { return };
@@ -517,7 +517,8 @@ mod tests {
                       entity Meadow {\n  PlantField3D grass { size: (16, 4, 16), density: 0 },\n}\n";
         let mut view = EngineWorkspaceView::new();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(Path::new(""), Path::new("Test.scene.hor"))));
+        let library = view.library_3d(Path::new(""));
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, Path::new("Test.scene.hor"))));
         view.viewport.tool = Tool::Rect;
         view.select(Some(1));
         view.spawn_3d(Path::new("fern.glb"), None, Some(Vec3::ZERO));
@@ -531,7 +532,7 @@ mod tests {
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(view.document.as_ref().unwrap());
             grow(&mut held.scene, &[], true, |_| {});
-            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
             held.brush.paints = paints;
             held.brush.strength = 1.0;
             assert!(view.begin_stroke(area.center(), area, erase));

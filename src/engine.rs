@@ -9,6 +9,7 @@ mod clips;
 mod color_popover;
 mod conditions;
 mod document;
+mod file_editor;
 mod blockout;
 pub(crate) mod character;
 mod gizmos;
@@ -20,6 +21,7 @@ mod prefab_picture;
 mod models;
 pub(crate) mod incoming;
 mod inspector;
+mod library3d;
 pub(crate) mod listing;
 mod masks;
 pub(crate) mod morph;
@@ -39,6 +41,7 @@ mod scene_tree;
 mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
+mod stage3d;
 pub(crate) mod states;
 pub(crate) mod thumbs;
 mod together;
@@ -573,6 +576,10 @@ pub(crate) struct EngineWorkspaceView {
     tree: SceneTree,
     viewport: Viewport,
     view3d: viewport3d::Held,
+    /// Those of files that are no scenes. One of them may be in front of the document.
+    editors: file_editor::FileEditors,
+    /// The models of the project, for everything that shows them. Empty until something does.
+    library3d: RefCell<Option<Rc<library3d::Library3D>>>,
     inspector: Inspector,
     dock: AssetsDock,
     widths: [f32; 3],
@@ -651,6 +658,8 @@ impl EngineWorkspaceView {
             tree: SceneTree::default(),
             viewport: Viewport::default(),
             view3d: Default::default(),
+            editors: Default::default(),
+            library3d: Default::default(),
             inspector: Inspector::default(),
             dock: AssetsDock::default(),
             widths: [244.0, 306.0, 202.0],
@@ -746,6 +755,7 @@ impl EngineWorkspaceView {
         self.thumbs.clear();
         self.models_changed(&[]);
         self.scene_files_changed_3d(&[], true);
+        self.editors.files_changed(&[]);
         self.scripts.clear();
         self.behaviours.clear();
         self.inspector.scripts.clear();
@@ -808,6 +818,10 @@ impl EngineWorkspaceView {
             let is = |path: &&PathBuf| Category::path(path).is_some_and(|kind| kinds.contains(&kind));
             changes.written.iter().chain(&changes.gone).filter(is).cloned().collect::<Vec<_>>()
         };
+        let others: Vec<_> = changes.written.iter().chain(&changes.gone).cloned().collect();
+        if !others.is_empty() {
+            self.editors.files_changed(&others);
+        }
         // The cooked models know their textures only by the files.
         let models = of(&[Category::Models, Category::Sprites]);
         if !models.is_empty() {
@@ -957,6 +971,7 @@ impl EngineWorkspaceView {
 
     pub(crate) fn set_runtime(&mut self, running: bool, paused: bool) {
         if running && !self.running {
+            self.editors.go_behind();
             self.play_document = self.document.clone();
             self.play_keep = false;
             self.elsewhere = None;
@@ -1255,11 +1270,9 @@ impl EngineWorkspaceView {
         ) {
             return;
         }
-        if !self
-            .document
-            .as_ref()
-            .is_some_and(|document| document.path == path)
-        {
+        if self.document.as_ref().is_some_and(|document| document.path == path) {
+            self.editors.go_behind();
+        } else {
             self.load(path.clone());
         }
         if let Some(doc) = self.document.as_ref().filter(|doc| doc.path == path)
@@ -1303,6 +1316,7 @@ impl EngineWorkspaceView {
             self.push_console("Stop the preview before switching documents.".into(), true);
             return;
         }
+        self.editors.go_behind();
         if self.document.as_ref().is_some_and(|doc| doc.path == path) {
             return;
         }
@@ -1382,11 +1396,16 @@ impl EngineWorkspaceView {
             .into_iter()
             .chain(self.open_documents.values())
             .filter(|document| document.dirty())
-            .filter_map(|document| Some(document.path.file_name()?.to_string_lossy().into_owned()))
+            .map(|document| &document.path)
+            .chain(&self.editors.unsaved())
+            .filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
             .collect()
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
+        if self.editors.history(redo) {
+            return;
+        }
         self.remember_choice();
         let said = match self.step_prefab(redo) {
             Ok(said) => said,
@@ -1495,7 +1514,9 @@ impl EngineWorkspaceView {
             return None;
         }
         let layout = self.layout(bounds);
-        if SceneTree::list(layout.tree).contains(point) {
+        if self.editors.is_in_front() && !layout.dock.contains(point) {
+            None
+        } else if SceneTree::list(layout.tree).contains(point) {
             (self.tree.max_scroll(self.document.as_ref(), layout.tree) > 0.0).then_some(Pane::Tree)
         } else if layout.inspect.contains(point) {
             (self.inspector.overflow.get() > 0.0).then_some(Pane::Inspector)
@@ -1550,16 +1571,13 @@ impl EngineWorkspaceView {
             ctx.theme.surface,
         );
         let mut x = bounds.x + 7.0;
-        let name = self
-            .document
-            .as_ref()
-            .and_then(|d| d.path.file_name())
-            .map_or_else(|| "Scene / Prefab".into(), |n| n.to_string_lossy());
-        let title = if self.document.as_ref().is_some_and(Document::dirty) {
-            format!("{name} * ⌄")
-        } else {
-            format!("{name} ⌄")
-        };
+        let document = self.document.as_ref();
+        let shown = self.editors.title().or_else(|| {
+            let document = document?;
+            Some((document.path.file_name()?.to_string_lossy().into_owned(), document.dirty()))
+        });
+        let (name, dirty) = shown.unwrap_or_else(|| ("Scene / Prefab".into(), false));
+        let title = format!("{name}{} ⌄", if dirty { " *" } else { "" });
         // Wide enough for the name with room around it, within reason.
         let wide = (ctx.font.measure(&title, 13.0).x + 28.0)
             .clamp(140.0, 250.0)
@@ -1687,7 +1705,7 @@ impl EngineWorkspaceView {
             x += width + 4.0;
         }
         let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
-        if self.document.is_some() && render.right() + 62.0 <= bounds.right() - 96.0 {
+        if self.document.is_some() && !self.editors.is_in_front() && render.right() + 62.0 <= bounds.right() - 96.0 {
             if self.is_3d() {
                 // The presets of the 2D renderer mean nothing there.
                 tool_button(ctx, render, "3D detail ⌄", toggle(self.shows_detail_3d()), over(render));
@@ -3305,6 +3323,93 @@ impl EngineWorkspaceView {
     }
 }
 
+impl EngineWorkspaceView {
+    /// The scene or prefab that is open: its tree, what it looks like, and what is chosen in it. `drag` is where a row of the tree
+    /// is dragged, and `dragged` where an asset is.
+    fn paint_document(
+        &self,
+        ctx: &mut Paint<'_>,
+        layout: &Regions,
+        drag: Option<Vec2>,
+        dragged: Option<Vec2>,
+        hits: &mut Vec<Region>,
+    ) {
+        let selected = self.selected();
+        let doc = self.document.as_ref();
+        let pictures = self.tree_pictures();
+        self.tree.paint(
+            ctx,
+            layout.tree,
+            doc,
+            &pictures,
+            &self.thumbs,
+            selected,
+            &self.also(),
+            self.running,
+            drag,
+            dragged,
+            hits,
+        );
+        let arc = self.predicted_arc();
+        let tuning = self.tuning();
+        let overlay = Overlay {
+            live: self.live_transforms(),
+            drag: self
+                .ghost
+                .as_ref()
+                .zip(dragged.filter(|point| layout.view.contains(*point)))
+                .map(|(ghost, point)| {
+                    let world = self.viewport.to_world(layout.view, point);
+                    (ghost, self.viewport.snapped(world))
+                }),
+            // The way of the last run is there to be compared with this one. Beside a game that has ended it would look
+            // like something of the scene.
+            trails: self.running.then_some(&self.play.trails),
+            followed: self.followed(),
+            arc: arc.as_ref(),
+            arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
+        };
+        if self.is_3d() {
+            self.paint_3d(ctx, layout.view, hits);
+        } else {
+            self.viewport.paint(
+                ctx,
+                layout.view,
+                doc,
+                self.project.as_deref(),
+                self.unread.as_ref(),
+                selected,
+                &self.also(),
+                self.eject,
+                &overlay,
+                hits,
+            );
+            if let (Some(Drag::Frame(from)), Some(to)) = (&self.drag, self.hover) {
+                let frame = selection::frame(*from, to);
+                ctx.canvas.clipped(layout.view, |canvas| {
+                    canvas.fill_rect(frame, ctx.theme.accent.with_alpha(0.12));
+                    canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
+                });
+            }
+            self.paint_view_tools(ctx, layout.view, hits);
+            self.paint_timeline(ctx, layout.view, hits);
+        }
+        self.paint_refused(ctx, layout.view, hits);
+        let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
+        self.inspector.plain_size.set(plain_size);
+        self.inspector.paint(
+            ctx,
+            layout.inspect,
+            doc,
+            selected,
+            &self.also(),
+            self.project.as_deref(),
+            &self.thumbs,
+            hits,
+        );
+    }
+}
+
 impl Widget for EngineWorkspaceView {
     fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
         available
@@ -3340,80 +3445,19 @@ impl Widget for EngineWorkspaceView {
         self.view_area.set(layout.view);
         self.tree_area.set(layout.tree);
         self.paint_toolbar(ctx, area, &mut hits);
-        let pictures = self.tree_pictures();
-        self.tree.paint(
-            ctx,
-            layout.tree,
-            doc,
-            &pictures,
-            &self.thumbs,
-            selected,
-            &self.also(),
-            self.running,
-            drag,
-            dragged,
-            &mut hits,
-        );
-        let arc = self.predicted_arc();
-        let tuning = self.tuning();
-        let overlay = Overlay {
-            live: self.live_transforms(),
-            drag: self
-                .ghost
-                .as_ref()
-                .zip(dragged.filter(|point| layout.view.contains(*point)))
-                .map(|(ghost, point)| {
-                    let world = self.viewport.to_world(layout.view, point);
-                    (ghost, self.viewport.snapped(world))
-                }),
-            // The way of the last run is there to be compared with this one. Beside a game that has ended it would look
-            // like something of the scene.
-            trails: self.running.then_some(&self.play.trails),
-            followed: self.followed(),
-            arc: arc.as_ref(),
-            arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
-        };
-        if self.is_3d() {
-            self.paint_3d(ctx, layout.view, &mut hits);
+        let in_front = self.editors.is_in_front();
+        if in_front {
+            self.editors.paint(ctx, Self::room_in_front(&layout));
         } else {
-            self.viewport.paint(
-                ctx,
-                layout.view,
-                doc,
-                self.project.as_deref(),
-                self.unread.as_ref(),
-                selected,
-                &self.also(),
-                self.eject,
-                &overlay,
-                &mut hits,
-            );
-            if let (Some(Drag::Frame(from)), Some(to)) = (&self.drag, self.hover) {
-                let frame = selection::frame(*from, to);
-                ctx.canvas.clipped(layout.view, |canvas| {
-                    canvas.fill_rect(frame, ctx.theme.accent.with_alpha(0.12));
-                    canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
-                });
-            }
-            self.paint_view_tools(ctx, layout.view, &mut hits);
-            self.paint_timeline(ctx, layout.view, &mut hits);
+            self.paint_document(ctx, &layout, drag, dragged, &mut hits);
         }
-        self.paint_refused(ctx, layout.view, &mut hits);
-        let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
-        self.inspector.plain_size.set(plain_size);
-        self.inspector.paint(
-            ctx,
-            layout.inspect,
-            doc,
-            selected,
-            &self.also(),
-            self.project.as_deref(),
-            &self.thumbs,
-            &mut hits,
-        );
         self.dock
             .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
         for (i, splitter) in layout.splits.into_iter().enumerate() {
+            // The two at the sides belong to the scene.
+            if in_front && i != 2 {
+                continue;
+            }
             let active = self.hover.is_some_and(|p| splitter.contains(p))
                 || matches!(self.drag, Some(Drag::Split(which)) if which == i);
             let width = if active { 2.0 } else { 1.0 };
@@ -3479,7 +3523,9 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if self.is_3d() {
+        if self.editors.is_in_front() {
+            self.tick_in_front(ctx, dt);
+        } else if self.is_3d() {
             self.tick_3d(ctx, dt);
         }
         let layout = self.layout(ctx.bounds);
@@ -3584,6 +3630,9 @@ impl Widget for EngineWorkspaceView {
         self.context.set(None);
         self.context_property.borrow_mut().take();
         let layout = self.layout(bounds);
+        if self.editors.is_in_front() && !layout.dock.contains(point) {
+            return vec![];
+        }
         if let Some(Hit::Property(property)) = self.hit(point) {
             let mut entries = Vec::new();
             if self
@@ -3692,7 +3741,7 @@ impl Widget for EngineWorkspaceView {
         let area = ctx.bounds;
         let layout = self.layout(area);
         self.remember_choice();
-        if self.is_3d() && self.event_3d(ctx, event, layout.view) {
+        if self.event_in_front(ctx, event, &layout) || self.is_3d() && self.event_3d(ctx, event, layout.view) {
             return;
         }
         match &event.event {
