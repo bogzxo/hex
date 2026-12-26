@@ -1259,7 +1259,16 @@ impl EngineWorkspaceView {
                 for (number, tab) in tabs.iter().enumerate() {
                     let x = panel.x + 8.0 + number as f32 * width;
                     let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    pill(ctx, rect, &crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0), active == tab.paints);
+                    let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0);
+                    if active == tab.paints {
+                        // Whoever paints has to see at a glance with what.
+                        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+                        ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
+                        let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+                        label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
+                    } else {
+                        pill(ctx, rect, &name, false);
+                    }
                     hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
                 }
             }
