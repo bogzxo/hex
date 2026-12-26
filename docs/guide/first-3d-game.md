@@ -137,11 +137,13 @@ Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. H
 - `visibility` is how many metres one can see into it, and `color` that of deep water.
 - Whoever has the camera or the `AudioListener3D` below the surface hears everything dull, except what is on the bus `interface`. A sound on the other side of the surface is quiet.
 
-**Brook** makes a `River3D`, a line of points that the water flows along from the first to the last. Pull a point to move it, pull between two points to get a new one, and pull a bank to make the river wider or narrower there.
+**Brook** makes a `Path3D`, a line of points, and a `River3D`, the water that flows along it from the first point to the last. Pull a point to move it, pull between two points to get a new one, and pull a bank to make the river wider or narrower there. A `River3D` that you add to an entity yourself brings its `Path3D` along.
 
-- `width` is how many metres it is wide. `widths` says it for each point, also in metres, and is what a bank writes that you pull.
+- `width` of the path is how many metres it is wide. `widths` says it for each point, also in metres, and is what a bank writes that you pull.
 - `speed` is how fast it flows in the middle, in metres a second, where it is as wide as `width`. It is slower at the banks and carries along whatever floats.
 - `rise` is how many metres it rises after five minutes of the strongest rain.
+
+A `Path3D` without a river is a line for whatever moves in the scene, such as a patrol or a platform. With `closed` it goes on from its last point to its first one. A script gets a place on it with `position_at(distance)`, and with `distance_at(position)` how far along it the nearest place is.
 
 ## Put in a model
 

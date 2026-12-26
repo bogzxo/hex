@@ -10,7 +10,7 @@ use super::document::{
     Component, Document, Entity, Parts, PrefabChange, Write, as_document, field_value, is_place, measure, quoted, unquote,
 };
 use super::inspector::{self, Kind, Property, parts};
-use super::{EngineWorkspaceView, document, place_write, prefabs};
+use super::{EngineWorkspaceView, document, path3d, place_write, prefabs};
 
 /// The prefabs that entities are copies of, each read once.
 #[derive(Default)]
@@ -396,7 +396,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Where a script goes, with the components that each entity lacks and the script expects beside it. Nothing if it isn't a
+    /// Where a script or a component goes, with the components that each entity lacks and it needs beside it. Nothing if it isn't a
     /// script or finds all it needs.
     pub(super) fn places_for_script(&self, kind: &str) -> Option<Vec<(usize, Vec<(String, String)>)>> {
         let doc = self.document.as_ref()?;
@@ -406,8 +406,8 @@ impl EngineWorkspaceView {
         places.iter().any(|(_, parts)| !parts.is_empty()).then_some(places)
     }
 
-    /// What `script` expects and an entity has neither itself nor from its prefab. A part that is a script may expect more.
-    fn lacking(&self, doc: &Document, id: usize, script: &str, bases: &mut Bases) -> Vec<(String, String)> {
+    /// What `kind` expects and an entity has neither itself nor from its prefab. A part that is a script may expect more.
+    fn lacking(&self, doc: &Document, id: usize, kind: &str, bases: &mut Bases) -> Vec<(String, String)> {
         let of_name = |kind: &str| self.scripts.iter().map(|(script, _)| script).find(|script| script.name == kind);
         let of_engine = self.component_kinds();
         let node = &doc.entities[id];
@@ -417,16 +417,17 @@ impl EngineWorkspaceView {
         // Somebody took these out of a copy.
         has.extend(node.removed_names().map(|name| (name.to_owned(), String::new())));
         let mut parts = Vec::new();
-        let mut asks: Vec<_> = of_name(script).into_iter().collect();
-        while let Some(script) = asks.pop() {
-            for part in &script.expects {
+        let mut asks = vec![kind.to_owned()];
+        while let Some(kind) = asks.pop() {
+            let expects = of_name(&kind).map_or_else(|| path3d::beside(&kind), |script| script.expects.clone());
+            for part in &expects {
                 let next = of_name(&part.1);
                 // One of the kind under another name stays the only one, and the Problems panel says what it should be called.
                 let is_there = has.iter().any(|(name, kind)| *name == part.0 || *kind == part.1);
                 if !is_there && (next.is_some() || of_engine.contains(&part.1)) {
                     has.push(part.clone());
                     parts.push(part.clone());
-                    asks.extend(next);
+                    asks.extend(next.map(|script| script.name.clone()));
                 }
             }
         }

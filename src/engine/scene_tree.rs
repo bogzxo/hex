@@ -63,6 +63,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("Weather", "cloud", "☂"),
     ("Water3D", "beaker", "≈"),
     ("River3D", "beaker", "≈"),
+    ("Path3D", "git-commit", "~"),
     ("OmniLight3D", "lightbulb", "✦"),
     ("SpotLight3D", "lightbulb", "✦"),
     ("Light2D", "lightbulb", "✦"),

@@ -101,16 +101,24 @@ pub(super) const WEATHERS: &[(&str, &str)] = &[
     ("Snow", "wind: 0.15\nsnow: 0.5\nclouds: 0.8\ntemperature: -4"),
 ];
 
-/// Waters to begin with, by name, component and fields.
-pub(super) const WATERS: &[(&str, &str, &str)] = &[
-    ("Lake", "Water3D", "size: (40, 4, 30)\nshape: disc"),
-    ("Pool", "Water3D", "size: (8, 1.5, 4)\nvisibility: 20\ncolor: (0.25, 0.54, 0.58)\nfoam: 0"),
+/// Waters to begin with, by name, each with its components and their fields.
+pub(super) const WATERS: &[(&str, &[(&str, &str)])] = &[
+    ("Lake", &[("Water3D water", "size: (40, 4, 30)\nshape: disc")]),
+    ("Pool", &[("Water3D water", "size: (8, 1.5, 4)\nvisibility: 20\ncolor: (0.25, 0.54, 0.58)\nfoam: 0")]),
     (
         "Brook",
-        "River3D",
-        "points: [(-12, 0.3, 0), (-4, 0.2, 2), (4, 0.1, -2), (12, 0, 0)]\nwidth: 3\ndepth: 0.6\nspeed: 1.2\nrise: 0.2",
+        &[
+            ("Path3D path", "points: [(-12, 0.3, 0), (-4, 0.2, 2), (4, 0.1, -2), (12, 0, 0)]\nwidth: 3"),
+            ("River3D river", "depth: 0.6\nspeed: 1.2\nrise: 0.2"),
+        ],
     ),
 ];
+
+/// Components as a scene has them.
+pub(super) fn components(parts: &[(&str, &str)]) -> Vec<String> {
+    let one = |(head, fields): &(&str, &str)| block_text(head, &fields.lines().map(str::to_owned).collect::<Vec<_>>());
+    parts.iter().map(one).collect()
+}
 
 impl Effect {
     /// The fields of its emitter, when it is one alone.

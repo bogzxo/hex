@@ -33,7 +33,7 @@ use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
-use super::river3d::Bend;
+use super::path3d::Bend;
 use super::publish::dialog::wrap;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
@@ -375,7 +375,7 @@ pub(super) struct Viewport3D {
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
-    /// The river whose handle is held.
+    /// The path whose handle is held.
     pub(super) bend: Option<Bend>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
@@ -609,7 +609,7 @@ impl Viewport3D {
         let grows = !self.stage.extractor.grass().is_empty()
             || self.stage.extractor.needs_ground()
             || self.scene.world.resources.contains::<Plants3D>();
-        // A point of a river goes over the ground.
+        // A point of a path goes over the ground.
         if grows || painting || self.bend.is_some() {
             let changed = !self.ground_known;
             if painting {
@@ -1127,15 +1127,15 @@ impl EngineWorkspaceView {
             if let Some(at) = corner.and_then(|corner| eye.on_screen(corner, area.size())) {
                 ctx.canvas.clipped(area, |canvas| canvas.circle(area.min() + at, 5.0, ctx.theme.accent));
             }
-            if let Some((_, line)) = self.chosen_river() {
+            if let Some((_, path)) = self.chosen_path() {
                 let hot = match &view.bend {
                     Some(bend) => Some(bend.held),
                     None => self
                         .hover
                         .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
-                        .and_then(|point| line.pick(&view.stage.eye, area.size(), point - area.min())),
+                        .and_then(|point| path.pick(&view.stage.eye, area.size(), point - area.min())),
                 };
-                ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.stage.eye, area, hot));
+                ctx.canvas.clipped(area, |canvas| path.paint(canvas, ctx.theme, &view.stage.eye, area, hot));
             }
             let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
             if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
@@ -1605,7 +1605,7 @@ impl EngineWorkspaceView {
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| makes("Block", name));
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
-        let waters = particles3d::WATERS.iter().map(|(name, ..)| makes("Water", name));
+        let waters = particles3d::WATERS.iter().map(|(name, _)| makes("Water", name));
         let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
@@ -1654,8 +1654,8 @@ impl EngineWorkspaceView {
                 None => document.create_group(name, at, effect.children()),
             }
         } else if what == "Water" {
-            let Some((_, kind, fields)) = particles3d::WATERS.iter().find(|(known, ..)| *known == name) else { return false };
-            document.create_3d(None, name, Some((kind, fields)), place + Vec3::Y * ABOVE_GROUND, None)
+            let Some((_, parts)) = particles3d::WATERS.iter().find(|(known, _)| *known == name) else { return false };
+            document.create_group(name, place + Vec3::Y * ABOVE_GROUND, particles3d::components(parts))
         } else if what == particles3d::WEATHER {
             let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
             // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
@@ -1805,7 +1805,7 @@ impl EngineWorkspaceView {
     /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
-        if !copy && self.grab_river(point, area) {
+        if !copy && self.grab_path(point, area) {
             return true;
         }
         let Some(mut index) = self.selected() else { return false };
@@ -1893,7 +1893,7 @@ impl EngineWorkspaceView {
     }
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
-        if self.bend_river(point, area, free, both) {
+        if self.bend_path(point, area, free, both) {
             return;
         }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
