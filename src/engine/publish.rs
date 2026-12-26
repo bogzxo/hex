@@ -638,16 +638,7 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
         }
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut candidates = player_candidates(&exe, target);
-    #[cfg(target_os = "windows")]
-    if target.is_host() {
-        candidates.push(PathBuf::from(r"D:\Dev\rust\bin\horizon-player.exe"));
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let base = PathBuf::from(local).join("HorizonNativePhase1");
-            candidates.push(base.join("release").join("horizon-player.exe"));
-            candidates.push(base.join("fast").join("horizon-player.exe"));
-        }
-    }
+    let candidates = player_candidates(&exe, target);
     candidates
         .iter()
         .find(|path| path.is_file())
