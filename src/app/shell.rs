@@ -323,6 +323,9 @@ impl HexApp {
             {
                 continue;
             }
+            if self.shell_state.router.pending().is_none() && self.vcs_merge_takes(stroke) {
+                continue;
+            }
             let outcome = self.shell_state.router.handle_stroke(
                 stroke,
                 &keybindings,

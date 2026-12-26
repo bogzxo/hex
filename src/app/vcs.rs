@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::{CodeEditor, InlineHint, LineChange, LineChangeKind};
+use horizon::ui::commands::KeyStroke;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
@@ -863,6 +864,21 @@ impl super::HexApp {
             _ => return false,
         }
         true
+    }
+
+    /// Whether a key is one that the merge editor has for its answers. The views of the agents are on the same ones, and somebody
+    /// who merges means the answer.
+    pub(super) fn vcs_merge_takes(&self, stroke: KeyStroke) -> bool {
+        let answers = [Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::F5];
+        let only_alt = stroke.alt && !stroke.control && !stroke.raw_control;
+        if !(only_alt && answers.contains(&stroke.key) && self.vcs_merge_visible() && self.ui.focused() == self.workbench_host) {
+            return false;
+        }
+        let workbench = self.workbench_host.and_then(|id| self.ui.get::<DockWorkbenchHost>(id));
+        workbench.is_some_and(|workbench| {
+            workbench.keyboard_pane().is_none()
+                && workbench.read_center_ui(|center| center.focused() == self.vcs_state.merge_widget) == Some(true)
+        })
     }
 
     /// Runs `f` on the mounted merge editor, if it exists.
