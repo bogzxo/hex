@@ -14,17 +14,22 @@ pub(super) const LOCALE_H: f32 = 20.0;
 pub(super) const THUMB_H: f32 = 64.0;
 pub(super) const READOUT_H: f32 = 24.0;
 
-/// A slider being dragged.
+/// A slider being dragged. The layout has each number as soon as the server has written it.
 #[derive(Clone, Debug)]
 pub(super) struct SliderDrag {
     pub owner: String,
     pub key: String,
     pub spec: SliderSpec,
     pub track: Rect,
+    /// The number of this drag. All it writes is one step of undo.
     pub gesture: u64,
     pub existing: Option<WireValue>,
     /// The number the pointer has it at.
     pub live: f64,
+    /// The number that was written last.
+    pub written: Option<f64>,
+    /// The server didn't take a number, so no more are written before the button is let go.
+    pub is_refused: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +51,11 @@ pub(super) struct Picker {
     /// Whether the hex field is being typed into.
     pub typing: bool,
     pub drag: Option<PickerPart>,
+    /// The number of the drag. All it writes is one step of undo.
     pub gesture: u64,
+    /// The colour that was written last in it, and whether the server didn't take one.
+    pub written: Option<[f32; 4]>,
+    pub is_refused: bool,
     pub swatches: Vec<PickerSwatch>,
 }
 
@@ -125,36 +134,48 @@ impl DesignerView {
             gesture,
             existing,
             live,
+            written: None,
+            is_refused: false,
         });
         self.drag = Some(Drag::Slider);
         self.move_slider(x);
     }
 
     pub(super) fn move_slider(&mut self, x: f32) {
-        let Some(drag) = self.slider.clone() else {
+        let Some(slider) = self.slider.as_mut() else {
             return;
         };
-        let value = drag.spec.value_at(drag.track, x);
-        if let Some(slider) = self.slider.as_mut() {
+        let value = slider.spec.value_at(slider.track, x);
+        if value != slider.live {
             slider.live = value;
+            self.write_slider();
+        }
+    }
+
+    /// Writes the number the slider is at, so that the layout shows it while the button is still down.
+    fn write_slider(&mut self) {
+        let Some(drag) = self.slider.as_mut() else {
+            return;
+        };
+        if drag.is_refused || drag.written == Some(drag.live) {
+            return;
+        }
+        drag.written = Some(drag.live);
+        let change = Change::Set {
+            owner: drag.owner.clone(),
+            key: drag.key.clone(),
+            value: inspector::local_to_wire(&values::write_number(drag.live), &drag.key, drag.existing.as_ref()),
+            gesture: Some(drag.gesture),
+        };
+        let is_refused = !self.change(change);
+        if let Some(drag) = self.slider.as_mut() {
+            drag.is_refused = is_refused;
         }
     }
 
     pub(super) fn end_slider(&mut self) {
-        let Some(drag) = self.slider.take() else {
-            return;
-        };
-        let value = inspector::local_to_wire(
-            &values::write_number(drag.live),
-            &drag.key,
-            drag.existing.as_ref(),
-        );
-        self.change(Change::Set {
-            owner: drag.owner,
-            key: drag.key,
-            value,
-            gesture: None,
-        });
+        self.write_slider();
+        self.slider = None;
     }
 
     /* The colour picker */
@@ -197,6 +218,8 @@ impl DesignerView {
             typing: false,
             drag: None,
             gesture,
+            written: None,
+            is_refused: false,
             swatches,
         });
     }
@@ -211,18 +234,30 @@ impl DesignerView {
         });
     }
 
-    /// The colour of a drag of the picker's square or strips, shown at once.
+    /// The colour of a drag of the picker's square or strips, shown at once in the picker and in the layout.
     fn picker_live(&mut self) {
-        let Some(picker) = self.picker.clone() else {
+        let Some(picker) = self.picker.as_mut() else {
             return;
         };
         let rgba = inspector::hsv_to_rgba(picker.hsv);
-        if let Some(open) = self.picker.as_mut() {
-            open.hex = wire::color_literal(rgba);
+        picker.hex = wire::color_literal(rgba);
+        if picker.is_refused || picker.written == Some(rgba) {
+            return;
+        }
+        picker.written = Some(rgba);
+        let change = Change::Set {
+            owner: picker.owner.clone(),
+            key: picker.key.clone(),
+            value: WireValue::Color { rgba, literal: picker.hex.clone() },
+            gesture: Some(picker.gesture),
+        };
+        let is_refused = !self.change(change);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.is_refused = is_refused;
         }
     }
 
-    fn picker_drag_to(&mut self, part: PickerPart, point: Vec2, bounds: Rect) {
+    pub(super) fn picker_drag_to(&mut self, part: PickerPart, point: Vec2, bounds: Rect) {
         let Some(picker) = self.picker.as_mut() else {
             return;
         };
@@ -246,25 +281,11 @@ impl DesignerView {
         }
     }
 
-    /// Lets go of a drag of the picker: the colour is written now.
+    /// Lets go of a drag of the picker. Its last colour is written already.
     pub(super) fn picker_release(&mut self) {
-        let Some(picker) = self.picker.as_mut() else {
-            return;
-        };
-        if picker.drag.take().is_none() {
-            return;
+        if let Some(picker) = self.picker.as_mut() {
+            picker.drag = None;
         }
-        let picker = picker.clone();
-        let rgba = inspector::hsv_to_rgba(picker.hsv);
-        self.change(Change::Set {
-            owner: picker.owner,
-            key: picker.key,
-            value: WireValue::Color {
-                rgba,
-                literal: wire::color_literal(rgba),
-            },
-            gesture: None,
-        });
     }
 
     /// A press while the picker is open. Always handled: a press outside of it closes it.
@@ -287,9 +308,13 @@ impl DesignerView {
             None
         };
         if let Some(part) = drag {
+            let gesture = self.next_gesture();
             if let Some(open) = self.picker.as_mut() {
                 open.drag = Some(part);
                 open.typing = false;
+                open.gesture = gesture;
+                open.written = None;
+                open.is_refused = false;
             }
             self.drag = Some(Drag::Picker);
             ctx.capture();
