@@ -4841,7 +4841,10 @@ mod script_saved_tests {
         let mut shown = Shown::new("scene 2d\nentity A {\n  origin: center\n}\nentity B {\n  origin: center\n}\n");
         let field = shown.field("origin");
         shown.click(field.center());
-        let first = shown.area(|hit| matches!(hit, Hit::Choice(..)));
+        // `area` gives what lies on top, which is the last row of a list. The first one is by the field, however many there are.
+        let rows = shown.view().hits.borrow();
+        let first = rows.iter().find(|region| matches!(region.hit, Hit::Choice(..))).expect("a list").area;
+        drop(rows);
         assert!(first.x < field.right() && first.right() > field.x, "{first:?} at {field:?}");
         assert!(first.y > field.y && first.y < field.bottom() + 120.0, "{first:?} at {field:?}");
 

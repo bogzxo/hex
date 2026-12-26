@@ -1416,8 +1416,15 @@ mod tests {
         assert_eq!(shown, [("main", true, false, "second"), ("new", false, false, "third"), ("old", false, false, "first"), (main, false, true, "second")]);
         let shown: Vec<(&str, &str)> = tags.iter().map(|tag| (&*tag.name, &*tag.subject)).collect();
         assert_eq!(shown, [("heavy", "The words of the tag"), ("light", "first"), ("new", "first")]);
-        assert_eq!(hex.refs(Refs::Branches), Ok((branches.clone(), Vec::new())));
-        assert_eq!(hex.refs(Refs::Tags), Ok((Vec::new(), tags)));
+        // Each kind by itself is the same. How long ago it was isn't compared, a second can end between two questions.
+        let ageless = |(mut branches, mut tags): (Vec<GitBranch>, Vec<GitTag>)| {
+            branches.iter_mut().for_each(|branch| branch.when.clear());
+            tags.iter_mut().for_each(|tag| tag.when.clear());
+            (branches, tags)
+        };
+        let (known, known_tags) = ageless((branches.clone(), tags));
+        assert_eq!(hex.refs(Refs::Branches).map(ageless), Ok((known, Vec::new())));
+        assert_eq!(hex.refs(Refs::Tags).map(ageless), Ok((Vec::new(), known_tags)));
 
         // Where a tag has the name of a branch, each command still gets the one that was picked.
         let new = &branches[1];

@@ -3657,6 +3657,12 @@ impl HexApp {
 }
 
 impl HexApp {
+    /// Whether a panel at the side or at the bottom is still on its way.
+    fn panes_move(&self) -> bool {
+        let host = self.workbench_host.filter(|id| self.ui.is_visible(*id));
+        host.and_then(|id| self.ui.get::<DockWorkbenchHost>(id)).is_some_and(|host| host.dock_host.any_pane_animating())
+    }
+
     fn frame(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         let frame_started = Instant::now();
         // Regaining window focus rescans expanded folders and project files at once.
@@ -3921,12 +3927,7 @@ impl HexApp {
         // painting clears the flag, so without asking here an animation stops half way until the
         // mouse moves. The ticks above only touch the Ui when something changed, so an idle window
         // still sleeps.
-        let panes_moving = self
-            .workbench_host
-            .filter(|id| self.ui.is_visible(*id))
-            .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
-            .is_some_and(|wb| wb.dock_host.any_pane_animating());
-        if panes_moving || self.ui.needs_redraw() {
+        if self.panes_move() || self.ui.needs_redraw() {
             c.request_redraw();
         }
         self.quiet_bottom_tabs();

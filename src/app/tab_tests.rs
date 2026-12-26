@@ -548,11 +548,11 @@ fn enter_never_takes_a_file_from_the_list_of_something_else() {
         app(&mut window).nav_picker_type("two");
         app(&mut window).nav_hold_the_list_back(true);
         at_once(&mut window, "\nzq", false);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        window.frame();
+        // It says so only after a moment, since most lists are there at once.
+        settles(&mut window, |window| hint(window).starts_with("Still searching"));
         assert!(app(&mut window).nav_picker_open());
         assert_eq!(front(&mut window), "main.rs");
-        assert!(hint(&mut window).starts_with("Still searching"));
+        assert!(hint(&mut window).starts_with("Still searching"), "{}", hint(&mut window));
         if found {
             app(&mut window).nav_hold_the_list_back(false);
         } else {

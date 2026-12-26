@@ -2498,7 +2498,8 @@ mod ribbon_tests {
     #[test]
     fn the_ticks_of_a_game_are_shown_while_a_debugger_looks_into_it() {
         let mut tools = Tools::new();
-        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        // With an input that ends at once the session would be over at some moment of the test.
+        let _connection = tools.debug.attach_silent_game();
         let mut bar = TimelineBar::new();
         bar.show_engine(Some((100, 498, 499)));
         bar.sync_from_tools(&tools);
@@ -2527,7 +2528,7 @@ mod ribbon_tests {
     #[test]
     fn a_held_game_can_go_back_and_on_from_the_toolbar() {
         let mut tools = Tools::new();
-        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        let _connection = tools.debug.attach_silent_game();
         let mut bar = DebugToolbar::new();
         let enabled = |bar: &DebugToolbar, tool: Tool| bar.buttons().iter().any(|button| button.tool == tool && button.enabled);
         bar.sync_from_tools(&tools);

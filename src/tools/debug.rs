@@ -1561,6 +1561,14 @@ impl DebugManager {
         self.launch(cfg)
     }
 
+    /// A game that says nothing. It is connected until what is returned is dropped.
+    #[cfg(test)]
+    pub(crate) fn attach_silent_game(&mut self) -> std::io::PipeWriter {
+        let (input, connection) = std::io::pipe().expect("a pipe");
+        self.attach_game(input, std::io::sink());
+        connection
+    }
+
     /// Whether the session is with a game that stands still, but at no line of a script.
     pub fn is_held_game(&self) -> bool {
         self.is_game() && !self.is_stopped() && self.ribbon.game().is_some_and(|game| game.is_held)
@@ -3175,7 +3183,7 @@ mod tests {
     #[test]
     fn a_game_goes_back_by_ticks_while_it_is_held() {
         let mut debug = DebugManager::new();
-        debug.attach_game(std::io::empty(), std::io::sink());
+        let _connection = debug.attach_silent_game();
         assert!(!debug.step_back(), "it says nothing of a history");
         assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Script Execution Settings")));
 

@@ -2132,13 +2132,14 @@ mod tests {
         hex.terminal_reveal();
         window.frame();
         window.frame();
+        window.comes_to_rest();
         let hex = app(&mut window);
+        let panel = hex.terminal_panel.expect("the terminal");
         hex.terminal_with(|term| {
             let pane = term.active_pane_mut().expect("a pane");
             pane.feed_str("one two");
             pane.select((0, 0), (2, 0));
         });
-        let panel = hex.terminal_panel.expect("the terminal");
         let at = hex.with_bottom_ui(|ui| ui.bounds(panel)).flatten().expect("it is on show").center();
         for of_tab in [false, true] {
             if of_tab {
