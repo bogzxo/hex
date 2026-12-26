@@ -735,6 +735,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use horizon::motion::Side;
 
     struct Folder(PathBuf);
 
@@ -885,7 +886,10 @@ mod tests {
     fn a_bone_that_nobody_knows_is_asked_for_once() {
         let (outside, project) = project("asked");
         let file = outside.0.join("wave.bvh");
-        let text = wave().replace("LeftForeArm", "Thing_1").replace("RightUpLeg", "Thing_2");
+        // Both hang lower than on the other side, so that where they lie says nothing either.
+        let text = wave().replace("LeftArm\n{\nOFFSET 18 20 0", "Thing_1\n{\nOFFSET 18 8 0");
+        let text = text.replace("RightUpLeg\n{\nOFFSET -9 -5 0", "Thing_2\n{\nOFFSET -9 -17 0");
+        assert!(text.contains("Thing_1") && text.contains("Thing_2"));
         std::fs::write(&file, text).unwrap();
         let model = "assets/models/figure.glb";
         let mut trial = Trial::new(&project.0, file.clone(), model.into(), 0, "Player".into());
@@ -894,19 +898,18 @@ mod tests {
         let first = asked(&trial).expect("it asks");
         assert!(!trial.can_be_taken() && trial.wrong.is_none() && trial.shown().is_none());
         assert!(trial.says().0.contains(&first.1.says()), "{}", trial.says().0);
+        let bone_for = |role: Role| match role {
+            Role::UpperArm(Side::Left) => "Thing_1",
+            Role::UpperLeg(Side::Right) => "Thing_2",
+            role => panic!("{role:?} has a name that says it"),
+        };
         let mut roles = vec![];
         while let Some((whose, role)) = asked(&trial) {
             assert_eq!(whose, 0, "the figure's own bones are known");
             assert!(roles.len() < 11, "it asks for ever: {roles:?}");
             let ask = trial.ask.as_ref().unwrap();
             let names: Vec<_> = ask.offers.iter().map(|(name, _)| &**name).collect();
-            let wanted = match role {
-                Role::LowerArm(_) => "Thing_1",
-                Role::UpperLeg(_) => "Thing_2",
-                Role::LowerLeg(_) => "RightLeg",
-                Role::Foot(_) => "RightFoot",
-                role => panic!("{role:?} has a name that says it"),
-            };
+            let wanted = bone_for(role);
             assert!(!names.contains(&"Head"), "a head can't be the {}: {names:?}", role.says());
             let number = names.iter().position(|name| *name == wanted);
             trial.press(Press::Bone(number.unwrap_or_else(|| panic!("{wanted} isn't among {names:?}"))));
@@ -914,14 +917,13 @@ mod tests {
         }
         wait(&mut trial);
         assert_eq!(trial.wrong, None);
-        assert!(trial.can_be_taken() && roles.len() >= 2, "{roles:?}");
+        assert!(trial.can_be_taken() && roles.len() == 2, "{roles:?}");
         // The last answer can be taken back, and is asked for again.
         trial.press(Press::Back);
         assert_eq!(asked(&trial).map(|(_, role)| role), roles.last().copied());
         assert!(!trial.can_be_taken());
         let names = &trial.ask.as_ref().unwrap().offers;
-        let again = if matches!(roles.last(), Some(Role::LowerArm(_))) { "Thing_1" } else { "Right" };
-        let number = names.iter().position(|(name, _)| name.starts_with(again) || name == "Thing_2").unwrap();
+        let number = names.iter().position(|(name, _)| name == bone_for(roles[1])).unwrap();
         trial.press(Press::Bone(number));
         wait(&mut trial);
         assert!(trial.can_be_taken(), "{:?}", trial.wrong);
