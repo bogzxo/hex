@@ -21,6 +21,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
+use crate::engine::publish::dialog::{fit, wrap};
 use crate::tools::Tools;
 use crate::tools::debug::{
     BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset,
@@ -262,7 +263,7 @@ enum DebugRow {
         label: String,
         on: bool,
     },
-    /// The fault a HIDL session is stopped on.
+    /// One line of the fault the session is stopped on.
     Trap {
         text: String,
     },
@@ -330,6 +331,18 @@ pub(super) fn copy_if_changed<T: Clone + PartialEq>(mine: &mut Vec<T>, theirs: &
     }
 }
 
+/// Where the words of a fault start, and how many lines of them the panel shows. The tooltip has all of it.
+const TRAP_X: f32 = 10.0;
+const TRAP_LINES: usize = 8;
+
+/// The message of a fault as it was last broken into lines.
+#[derive(Default)]
+struct TrapLines {
+    text: String,
+    width: f32,
+    lines: Vec<String>,
+}
+
 /// Interactive snapshot + widget state for Hex's Debug sidebar (`SidebarView::Tools`).
 pub struct DebugPanel {
     icon_font: Font,
@@ -354,6 +367,7 @@ pub struct DebugPanel {
     is_hidl: bool,
     is_game: bool,
     trap: Option<String>,
+    trap_lines: RefCell<TrapLines>,
 
     // Local UI state
     selected_breakpoint: Option<(PathBuf, u32)>,
@@ -398,6 +412,7 @@ impl DebugPanel {
             is_hidl: false,
             is_game: false,
             trap: None,
+            trap_lines: RefCell::default(),
             selected_breakpoint: None,
             editing: None,
             collapsed_sections: HashSet::new(),
@@ -435,13 +450,7 @@ impl DebugPanel {
         copy_if_changed(&mut self.workspace_roots, tools.workspace_roots());
         self.is_hidl = debug.is_hidl();
         self.is_game = debug.is_game();
-        self.trap = debug.trap().map(|t| {
-            if t.message.is_empty() {
-                t.type_name.clone()
-            } else {
-                format!("{}: {}", t.type_name, t.message)
-            }
-        });
+        self.trap = debug.trap_text();
         if let Some((path, line)) = &self.selected_breakpoint
             && debug.breakpoint_at(path, *line).is_none()
         {
@@ -539,6 +548,26 @@ impl DebugPanel {
         }
     }
 
+    /// Breaks the message of a fault into lines for a list of `width`. The paint calls it, so a click meets the rows
+    /// that were painted.
+    fn wrap_trap(&self, font: &Font, width: f32) {
+        let mut kept = self.trap_lines.borrow_mut();
+        let text = self.trap.as_deref().unwrap_or_default();
+        if kept.text == text && kept.width == width {
+            return;
+        }
+        let room = width - TRAP_X - PAD_X;
+        let mut lines = wrap(font, text, FONT_PX, room);
+        if lines.len() > TRAP_LINES {
+            let rest = lines.split_off(TRAP_LINES - 1).join(" ");
+            lines.push(rest);
+        }
+        for line in &mut lines {
+            *line = fit(font, line, FONT_PX, room);
+        }
+        *kept = TrapLines { text: text.to_owned(), width, lines };
+    }
+
     fn build_rows(&self) -> Vec<DebugRow> {
         let mut rows = Vec::new();
         match self.state {
@@ -550,7 +579,12 @@ impl DebugPanel {
 
         if self.is_stopped() {
             if let Some(trap) = &self.trap {
-                rows.push(DebugRow::Trap { text: trap.clone() });
+                let kept = self.trap_lines.borrow();
+                if kept.text == *trap {
+                    rows.extend(kept.lines.iter().map(|text| DebugRow::Trap { text: text.clone() }));
+                } else {
+                    rows.push(DebugRow::Trap { text: trap.clone() });
+                }
                 if self.is_hidl {
                     rows.push(DebugRow::TrapActions);
                 }
@@ -948,8 +982,9 @@ impl Widget for DebugPanel {
         let bounds = ctx.bounds;
         ctx.canvas.fill_rect(bounds, ctx.theme.background);
 
-        let rows = self.build_rows();
         let tree = self.tree_rect(bounds);
+        self.wrap_trap(ctx.font, tree.width);
+        let rows = self.build_rows();
         ctx.canvas.clipped(tree, |c| {
             let mut y = tree.y - self.scroll_y;
             for (idx, row) in rows.iter().enumerate() {
@@ -1309,14 +1344,11 @@ impl Widget for DebugPanel {
                     }
                     DebugRow::Trap { text } => {
                         c.fill_rect(row_rect, ctx.theme.danger.with_alpha(0.16));
-                        c.fill_rect(
-                            Rect::new(row_rect.x, row_rect.y + 2.0, 2.5, ROW_H - 4.0),
-                            ctx.theme.danger,
-                        );
+                        c.fill_rect(Rect::new(row_rect.x, row_rect.y, 2.5, ROW_H), ctx.theme.danger);
                         c.text(
                             ctx.font,
                             text,
-                            Vec2::new(row_rect.x + 10.0, row_rect.y + 3.0),
+                            Vec2::new(row_rect.x + TRAP_X, row_rect.y + 3.0),
                             FONT_PX,
                             ctx.theme.danger,
                         );
@@ -1480,6 +1512,7 @@ impl Widget for DebugPanel {
             DebugRow::ExternalGroup { expanded, .. } => {
                 Some(format!("{} external frames", toggle(*expanded)))
             }
+            DebugRow::Trap { text } if text.ends_with('\u{2026}') => self.trap.clone(),
             DebugRow::Scope { name, expanded, .. }
             | DebugRow::Variable {
                 name,
@@ -3004,6 +3037,32 @@ mod tests {
         };
         assert_eq!(first(false), (vec![DebugViewAction::FixAndResume], false));
         assert_eq!(first(true), (vec![], true), "the first one asks for the value to go on with");
+    }
+
+    /// The message of a fault is what somebody stopped for, so all of it is there in a narrow panel, and the buttons
+    /// under it are met where they are painted.
+    #[test]
+    fn the_message_of_a_fault_is_broken_into_lines() {
+        let mut panel = DebugPanel::new();
+        panel.state = Some(DapState::Stopped);
+        panel.is_hidl = true;
+        let message = "Index 13 is out of bounds for a list of length 3, and the list was made in Coin.fixed_tick";
+        panel.trap = Some(message.into());
+        let font = Font::ui();
+        let lines = |panel: &DebugPanel, width: f32| {
+            panel.wrap_trap(&font, width);
+            let rows = panel.build_rows().into_iter();
+            rows.filter_map(|row| if let DebugRow::Trap { text } = row { Some(text) } else { None }).collect::<Vec<_>>()
+        };
+        for width in [240.0, 320.0, 2000.0] {
+            let lines = lines(&panel, width);
+            assert_eq!(lines.join(" "), message);
+            assert_eq!(lines.len() == 1, width == 2000.0);
+            assert!(lines.iter().all(|line| font.measure(line, FONT_PX).x <= width - TRAP_X - PAD_X));
+        }
+        panel.trap = Some("word ".repeat(400).trim().into());
+        let lines = lines(&panel, 240.0);
+        assert!(lines.len() == TRAP_LINES && lines[TRAP_LINES - 1].ends_with('\u{2026}'));
     }
 
     /// While a game stands still nothing else asks for a picture, and what a row offers would never be seen.

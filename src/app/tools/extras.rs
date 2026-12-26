@@ -535,7 +535,9 @@ impl super::super::HexApp {
         };
         let mut sidebar = wb.dock_host.ensure_pane_ui(crate::dock::SIDEBAR_ID);
         let visible = self.sidebar_visible && sidebar.is_visible(panel);
-        let needs_trust = !self.tools.is_workspace_trusted()
+        // While something runs there is nothing left to allow, the next start asks again.
+        let needs_trust = !self.tools.debug.is_debugging()
+            && !self.tools.is_workspace_trusted()
             && (self.tools.workspace_root().is_some() || self.tools_state.debug_trust_needed);
 
         if let Some(bar) = sidebar.get_mut::<DebugToolbar>(toolbar) {

@@ -116,6 +116,15 @@ impl super::super::HexApp {
         }
     }
 
+    /// The call stack and the variables come up at the first stop of a run. Whoever goes to another view after that
+    /// isn't taken back at every step, and a mode that hid the panels stays as it is.
+    pub(super) fn tools_show_debug_panel(&mut self) {
+        let wanted = self.settings.borrow().debug_open_panel;
+        if wanted && !self.engine_active() && !self.dawn_chrome_hidden() && !self.sidebar_shows(SidebarView::Tools) {
+            self.reveal_sidebar_view(SidebarView::Tools);
+        }
+    }
+
     /// Returns the active document path, or materializes an unsaved/untitled `.hor` scratchpad
     /// buffer into a temporary `.hor` file so `F5` / `Ctrl+F5` run it immediately.
     fn active_or_scratch_hidl_path(&mut self) -> Option<PathBuf> {

@@ -639,6 +639,7 @@ pub struct DebugManager {
     pin_watches: Vec<String>,
     /// Stops of this run, which stand for positions with an adapter that has no timeline.
     stops: u64,
+    first_stop: bool,
     /// Whether the timeline was answered since the last stop, so positions are current.
     position_known: bool,
     /// Marks waiting for the timeline to say where they happened.
@@ -674,6 +675,14 @@ impl std::fmt::Debug for DebugManager {
             .field("watches", &self.watches.len())
             .field("frames", &self.frames.len())
             .finish()
+    }
+}
+
+fn fault_text(trap: &DebugException, is_hidl: bool) -> String {
+    match trap.message.as_str() {
+        "" => trap.type_name.clone(),
+        message if is_hidl => message.to_owned(),
+        message => format!("{}: {message}", trap.type_name),
     }
 }
 
@@ -730,6 +739,7 @@ impl DebugManager {
             pins: Pins::default(),
             pin_watches: Vec::new(),
             stops: 0,
+            first_stop: false,
             position_known: false,
             pending_stop_mark: None,
             pending_print_mark: false,
@@ -1923,6 +1933,22 @@ impl DebugManager {
         self.trap.as_ref()
     }
 
+    /// The fault in words. HIDL's name of a fault is the value inside the runtime, and its message says the same in a
+    /// sentence. Elsewhere the type is what people look an exception up by.
+    pub fn trap_text(&self) -> Option<String> {
+        self.trap.as_ref().map(|trap| fault_text(trap, self.is_hidl()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stops(&self) -> u64 {
+        self.stops
+    }
+
+    /// Whether the session stopped for the first time since this was last asked.
+    pub fn take_first_stop(&mut self) -> bool {
+        std::mem::take(&mut self.first_stop)
+    }
+
     /// The reason the session last stopped (`breakpoint`, `step`, `exception`, `entry`, ...) as the
     /// adapter worded it.
     pub fn stop_reason(&self) -> &str {
@@ -2583,6 +2609,7 @@ impl DebugManager {
                         self.debug_revision += 1;
                         self.why = None;
                         self.stops += 1;
+                        self.first_stop |= self.stops == 1;
                         self.position_known = false;
                         self.pending_stop_mark = if self.trap.is_some() {
                             Some(MarkKind::Crash)
@@ -2591,16 +2618,8 @@ impl DebugManager {
                         } else {
                             None
                         };
-                        if let Some(trap) = &self.trap {
-                            self.console.push_error(format!(
-                                "Stopped on a fault: {}{}",
-                                trap.type_name,
-                                if trap.message.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(": {}", trap.message)
-                                }
-                            ));
+                        if let Some(text) = self.trap_text() {
+                            self.console.push_error(format!("Stopped on a fault: {text}"));
                         }
                         refresh_on_stop = true;
                         events.push(DebugManagerEvent::SessionEvent(ev));
@@ -3039,6 +3058,7 @@ impl DebugManager {
             self.pins.clear_history();
         }
         self.stops = 0;
+        self.first_stop = false;
         self.position_known = false;
         self.pending_stop_mark = None;
         self.pending_print_mark = false;
@@ -3069,6 +3089,20 @@ pub use horizon_tooling::{
 mod tests {
     use super::*;
     use crate::tools::ribbon::GameTime;
+
+    #[test]
+    fn a_fault_is_told_without_the_inside_of_the_runtime() {
+        let fault = |type_name: &str, message: &str| DebugException {
+            type_name: type_name.into(),
+            message: message.into(),
+            stack_trace: None,
+            unhandled: true,
+        };
+        let of_hidl = fault("Bounds { index: 13, length: 3 }", "Index 13 is out of bounds");
+        assert_eq!(fault_text(&of_hidl, true), "Index 13 is out of bounds");
+        assert_eq!(fault_text(&fault("ValueError", "no number"), false), "ValueError: no number");
+        assert_eq!(fault_text(&fault("KeyboardInterrupt", ""), false), "KeyboardInterrupt");
+    }
 
     #[test]
     fn a_game_goes_back_by_ticks_while_it_is_held() {

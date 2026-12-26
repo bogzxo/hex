@@ -563,6 +563,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(RUN),
         UiSetting::new(
+            "debug_open_panel",
+            "Open Debug Panel on Break",
+            SettingKind::Flag,
+            "Show the call stack and the variables in the side bar when a run stops for the first time.",
+        )
+        .group(RUN),
+        UiSetting::new(
             "run_to_terminal",
             "Run in Terminal",
             SettingKind::Flag,

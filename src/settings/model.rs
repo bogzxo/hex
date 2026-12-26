@@ -855,6 +855,7 @@ pub struct HexSettings {
     pub run_to_terminal: bool,
     pub debugger_path: String,
     pub debug_just_my_code: bool,
+    pub debug_open_panel: bool,
     // ---- HIDL ----
     pub hidl_fix_on_save: bool,
     pub hidl_live_values: bool,
@@ -1138,6 +1139,7 @@ impl Default for HexSettings {
             run_to_terminal: false,
             debugger_path: String::new(),
             debug_just_my_code: true,
+            debug_open_panel: true,
             hidl_fix_on_save: true,
             hidl_live_values: true,
             exception_breakpoints: BTreeMap::new(),

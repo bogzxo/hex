@@ -28,7 +28,7 @@ use crate::app::args::parse_args;
 use crate::app::pointer_tests::{move_to, place, pointer};
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
-use crate::bridge::{AppAction, BottomTab};
+use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
 mod rights;
@@ -1085,6 +1085,16 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
                 let debug = &app.tools.debug;
                 debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line)
             });
+            let hex = app(&mut window);
+            assert!(hex.sidebar_shows(SidebarView::Tools), "the call stack comes up at the first stop");
+            let text = hex.tools.debug.trap_text().expect("the fault");
+            assert!(text.starts_with("Index 1 is out of"), "{text}");
+            // Somebody who goes back to the files stays there at the next stop.
+            hex.reveal_sidebar_view(SidebarView::Explorer);
+            let stops = hex.tools.debug.stops();
+            keys(&mut window, "F5");
+            wait(&mut window, "the fault again", |app| app.tools.debug.stops() > stops);
+            assert!(app(&mut window).sidebar_shows(SidebarView::Explorer));
             keys(&mut window, "Shift+F5");
 
             // Without the debugger it only says what failed.

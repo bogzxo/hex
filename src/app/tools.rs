@@ -917,6 +917,10 @@ impl super::HexApp {
             }
         }
 
+        if self.tools.debug.take_first_stop() {
+            self.tools_show_debug_panel();
+        }
+
         // 4. Drain DebugPanel actions once and refresh only when dirty.
         let mut debug_widgets_dirty = self.tools_state.debug_panel_dirty;
         let dbg_id = self.debug_panel;
