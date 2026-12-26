@@ -249,6 +249,36 @@ fn the_symbols_of_a_file_open_where_the_caret_is_and_go_along() {
 }
 
 #[test]
+fn a_symbol_stays_chosen_when_the_folder_is_read_meanwhile() {
+    let (mut window, folder) = with_a_file("symbols-meanwhile");
+    let file = folder.join("project/four.rs");
+    fs::write(&file, "fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n").expect("a file");
+    app(&mut window).open_file_at(file, Some(3), Some(0));
+    window.frame();
+    window.frame();
+    let _reading = app(&mut window).nav_read_files_slowly();
+    app(&mut window).dispatch(AppAction::OpenGoToSymbol);
+    window.frame();
+    window.frame();
+    assert!(!app(&mut window).nav_files_read());
+
+    // In the same frame as the key, and in one without a key.
+    app(&mut window).nav_files_are_ready();
+    tap(&mut window, Key::Up);
+    assert!(app(&mut window).nav_files_read());
+    assert_eq!(line(&mut window), 2, "the key counts");
+    tap(&mut window, Key::Up);
+    app(&mut window).nav_files_are_ready();
+    window.frame();
+    assert_eq!(line(&mut window), 1, "nothing goes back");
+    tap(&mut window, Key::Enter);
+    window.frame();
+    assert!(!app(&mut window).nav_picker_open());
+    assert_eq!(line(&mut window), 1);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn looking_at_symbols_and_leaving_puts_the_text_back_as_it_was() {
     let (mut window, folder) = with_a_file("looking");
     let long = folder.join("project/long.rs");
