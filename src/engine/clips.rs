@@ -646,7 +646,7 @@ impl Trial {
             return (format!("{why}."), true);
         }
         if self.is_being_taken() {
-            return ("The list of the model is written…".into(), false);
+            return ("The list of the model is written...".into(), false);
         }
         if let Some(ask) = &self.ask {
             let whose = if ask.whose == 0 { name_of(&self.file) } else { self.entity.clone() };
@@ -659,7 +659,7 @@ impl Trial {
                 let name = self.name(&clip.name);
                 (if name == clip.name { from } else { format!("{from}. The model calls it {name}") }, false)
             }
-            None => (format!("Reads {}…", name_of(&self.file)), false),
+            None => (format!("Reads {}...", name_of(&self.file)), false),
         }
     }
 

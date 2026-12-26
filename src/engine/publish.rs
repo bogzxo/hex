@@ -1,4 +1,4 @@
-//! `Publish Game…`: cooks a project into a `.hpak` and packages it with the lean player.
+//! `Publish Game...`: cooks a project into a `.hpak` and packages it with the lean player.
 //!
 //! Six stages run on a worker thread: strict check, bake, reachability strip (D16), cook, bundle
 //! player, platform package. The IDE binary is never part of a package: the player is the

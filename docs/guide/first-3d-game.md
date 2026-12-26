@@ -303,7 +303,7 @@ The game also stops where a script fails. Without a breakpoint the scripts run a
 
 ## Give it to somebody
 
-**Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
+**Publish...** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
 
 If a scene has light probes, Hex bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
 
@@ -311,7 +311,7 @@ An error in a script doesn't end a published game. The rest of it goes on, and t
 
 ### In a browser
 
-Choose **Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
+Choose **Browser** as the platform in **Publish...** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
 
 To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
 

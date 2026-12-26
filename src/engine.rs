@@ -1810,7 +1810,7 @@ impl EngineWorkspaceView {
         }
         let publish = Rect::new(bounds.right() - 96.0, scene.y, 88.0, scene.height);
         if publish.x > scene.right() + 4.0 {
-            tool_button(ctx, publish, "Publish…", Button::Secondary, over(publish));
+            tool_button(ctx, publish, "Publish...", Button::Secondary, over(publish));
             hits.push(Region::new(
                 publish,
                 Hit::Toolbar("engine:publish_game"),
@@ -3917,8 +3917,8 @@ impl Widget for EngineWorkspaceView {
                 }),
         );
         entries.extend([
-            ContextMenuEntry::new("instantiate", "Instantiate Prefab…").with_separator_before(true),
-            ContextMenuEntry::new("save-prefab", "Save as Prefab…").with_enabled(id.is_some()),
+            ContextMenuEntry::new("instantiate", "Instantiate Prefab...").with_separator_before(true),
+            ContextMenuEntry::new("save-prefab", "Save as Prefab...").with_enabled(id.is_some()),
             ContextMenuEntry::new("open", "Open Prefab").with_enabled(prefab),
             ContextMenuEntry::new("apply", "Apply Overrides to Prefab").with_enabled(prefab),
             ContextMenuEntry::new("revert", "Revert Overrides").with_enabled(prefab),
