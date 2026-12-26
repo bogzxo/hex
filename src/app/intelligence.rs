@@ -3188,7 +3188,7 @@ mod tests {
         for (choice, place) in [([(0, 5), (0, 5)], "0:5-0:5"), ([(0, 4), (0, 7)], "0:4-0:7"), ([(1, 2), (0, 8)], "0:8-1:2")] {
             let hex = app(&mut window);
             hex.with_mounted_editor(|code| {
-                code.document_mut().set_text("one two three\nfour\n");
+                code.document_mut().set_text("one two three\nfour\n".to_owned());
                 let [anchor, caret] = choice.map(|(line, column)| TextPosition::new(line, column));
                 code.document_mut().move_to(anchor, false);
                 code.document_mut().move_to(caret, true);
