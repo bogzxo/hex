@@ -3325,7 +3325,7 @@ fn draw_icon_glyph(
     );
 }
 
-pub(super) fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
+pub(crate) fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
     if max_width <= 0.0 || text.is_empty() {
         return String::new();
     }

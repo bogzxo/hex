@@ -1270,6 +1270,11 @@ enum CaretMove {
     End,
 }
 
+/// The name of a file and the folder it is in, `""` for one in the project's own folder.
+fn name_and_folder(relative: &str) -> (&str, &str) {
+    relative.rsplit_once(['/', '\\']).map_or((relative, ""), |(folder, name)| (name, folder))
+}
+
 /// What a row of the list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TreeRow {
@@ -1963,6 +1968,27 @@ impl SearchPanel {
         ctx.canvas.text(&self.icon_font, glyph.encode_utf8(&mut [0; 4]), corner, Self::CHEVRON_PX, ink);
     }
 
+    /// A file as the Explorer shows it, its folder behind its name.
+    fn paint_file(&self, canvas: &mut Canvas, font: &Font, theme: &horizon_ui::Theme, scale: f32, relative: &str, place: Rect) {
+        let (name, folder) = name_and_folder(relative);
+        let path = Path::new(name);
+        let side = Self::CHEVRON_PX;
+        let icon = Rect::new(place.x, (place.y + (place.height - side) * 0.5).round(), side, side);
+        let (logo, tint) = crate::workspace::file_look(path);
+        let ink = tint.unwrap_or(theme.muted);
+        if let Some(logo) = logo {
+            crate::workspace::ExplorerPanel::draw_devicon_glyph(canvas, logo, icon, ink, scale);
+        } else if let Some(glyph) = crate::theme::Theme::codicon(crate::workspace::file_icon_name(path)) {
+            canvas.text(&self.icon_font, glyph.encode_utf8(&mut [0; 4]), icon.min(), side, ink);
+        }
+        let mut x = place.x + side + 5.0;
+        for (text, ink) in [(name, theme.text), (folder, theme.muted)] {
+            let text = crate::vcs::widget::fit_text(font, text, Self::SMALL_PX, place.right() - x);
+            canvas.text(font, &text, Vec2::new(x, place.y + 4.0), Self::SMALL_PX, ink);
+            x += font.measure(&text, Self::SMALL_PX).x + 7.0;
+        }
+    }
+
     /// A fold chevron with its top left corner at `at`: down when `open`, right when folded.
     fn paint_chevron(&self, canvas: &mut Canvas, at: Vec2, open: bool, ink: Color) {
         let name = if open {
@@ -2353,13 +2379,6 @@ impl Widget for SearchPanel {
                         !group.collapsed,
                         ctx.theme.text,
                     );
-                    c.text(
-                        ctx.font,
-                        &group.relative,
-                        Vec2::new(tree.x + Self::PAD + arrow_w, header_y + 4.0),
-                        Self::SMALL_PX,
-                        ctx.theme.text,
-                    );
                     let badge = fmt_uint(group.matches.len(), "", &mut num_buf);
                     let b_sz = ctx.font.measure(badge, Self::SMALL_PX);
                     let badge_r = Rect::new(
@@ -2368,6 +2387,8 @@ impl Widget for SearchPanel {
                         b_sz.x + 8.0,
                         Self::ROW_H - 6.0,
                     );
+                    let place = Rect::new(tree.x + Self::PAD + arrow_w, header_y, badge_r.x - 6.0 - tree.x - Self::PAD - arrow_w, Self::ROW_H);
+                    self.paint_file(c, ctx.font, ctx.theme, ctx.scale, &group.relative, place);
                     c.rounded_rect(badge_r, 8.0, ctx.theme.elevated);
                     c.text(
                         ctx.font,
@@ -2967,6 +2988,13 @@ mod arriving_tests {
         state.remember_search(&[]);
         state.show(vec![hit("a.rs", 1)]);
         assert_eq!(state.results().len(), 1);
+    }
+
+    #[test]
+    fn a_file_is_shown_by_its_name_with_its_folder_behind_it() {
+        assert_eq!(name_and_folder("src/app/main.rs"), ("main.rs", "src/app"));
+        assert_eq!(name_and_folder("src\\main.rs"), ("main.rs", "src"));
+        assert_eq!(name_and_folder("Cargo.toml"), ("Cargo.toml", ""));
     }
 
     #[test]
