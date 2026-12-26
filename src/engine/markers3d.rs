@@ -237,10 +237,6 @@ impl Marks {
         !asking.is_empty()
     }
 
-    pub fn of(&self, kind: &str) -> impl Iterator<Item = (&Mark, &Affine3A)> {
-        self.marks.iter().zip(&self.places).filter(move |(mark, _)| mark.kind.as_deref() == Some(kind))
-    }
-
     pub fn all(&self) -> impl Iterator<Item = (&Mark, &Affine3A)> {
         self.marks.iter().zip(&self.places)
     }
@@ -614,7 +610,9 @@ impl EngineWorkspaceView {
     pub(super) fn put_mark(&mut self, kind: &str, at: Vec3, turn: Option<Quat>) {
         let shape = self.names.index.kind(kind).map(|kind| kind.kind.marker.shape);
         let Some(document) = &mut self.document else { return };
-        let name = document.free_name(None, kind);
+        // In a prefab it is below the root.
+        let under = document.place_for(None);
+        let name = document.free_name(under, kind);
         let mut parts = vec![(kind, vec![])];
         if shape == Some(Shape::Volume) {
             let fields = ["shape: box", "size: (4, 2, 4)", "offset: (0, 1, 0)", "sensor: true"];
@@ -627,7 +625,7 @@ impl EngineWorkspaceView {
         let at = (at * 100.0).round() / 100.0;
         let turn = turn.map(|turn| Place3::angles(turn).round()).filter(|turn| *turn != Vec3::ZERO);
         let result = document.create_with(&name, at, turn, &parts);
-        let added = document.entities.iter().position(|node| node.parent.is_none() && node.name == name);
+        let added = document.entities.iter().position(|node| node.parent == under && node.name == name);
         self.result(result);
         if added.is_some() {
             self.select(added);

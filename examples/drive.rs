@@ -1,4 +1,4 @@
-//! Uses Hex as a person does, without a window, and takes pictures of it.
+//! Uses Hex as a person does, without a window, and takes screenshots and films of it.
 //!
 //! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1]`
 //!
@@ -9,19 +9,22 @@
 //! open src/main.rs:12:4    open a file, with the caret at a line and a column counted from 1
 //! type let a = 1;          type a text, one character in a frame
 //! key cmd+shift+p          press keys, several with spaces between them; `cmd` is Control outside of macOS
-//! move 300 200             put the pointer somewhere
+//! move 300 200 [400]       put the pointer somewhere, or let it glide there in so many milliseconds
 //! click 300 200 [2]        press the left button there, twice if said so; `rightclick` the right one
-//! drag 300 200 400 250     press, move and let go
+//! drag 300 200 400 250 [900]  press, move and let go, in so many milliseconds
 //! hold alt                 keys held for the pointer steps after it; without a name none
 //! scroll -3                turn the wheel over the pointer by lines
 //! wait 500                 milliseconds, in which nothing is drawn
 //! draw 5000                milliseconds in which every frame is drawn, which a 3D scene needs until it is there
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
+//! film out/frames 2        from here on write every second frame into a folder, with the pointer's place in pointer.txt.
+//!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
 //! say done                 print a word and how long the script has run
 //! ```
 //!
 //! Set `HEX_RUST_DATA_DIR` to a folder of its own. Without it nothing starts, so that nobody's settings change.
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use hex_ide::{AppAction, HexApp, LaunchOptions};
@@ -34,6 +37,14 @@ use horizon_input::{Modifiers, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
+/// Where the frames go, which of them are kept, and how many there were.
+struct Film {
+    folder: PathBuf,
+    every: usize,
+    seen: usize,
+    pointer: std::fs::File,
+}
+
 struct Hex {
     engine: GameEngine,
     gpu: GraphicsDevice,
@@ -45,6 +56,7 @@ struct Hex {
     at: Vec2,
     held: Modifiers,
     longest: Duration,
+    film: Option<Film>,
 }
 
 impl Hex {
@@ -69,10 +81,26 @@ impl Hex {
             at: Vec2::ZERO,
             held: Modifiers::default(),
             longest: Duration::ZERO,
+            film: None,
         }
     }
 
     fn frame(&mut self) {
+        self.tick();
+        let Some(mut film) = self.film.take() else { return };
+        if film.seen % film.every == 0 {
+            self.render();
+            let number = film.seen / film.every;
+            let [width, height] = self.target.size();
+            self.save(&film.folder.join(format!("{number:05}.png")), [0, 0, width, height]);
+            let at = self.at * self.scale;
+            writeln!(film.pointer, "{number} {} {}", at.x, at.y).expect("the pointer's place is written");
+        }
+        film.seen += 1;
+        self.film = Some(film);
+    }
+
+    fn tick(&mut self) {
         let began = Instant::now();
         self.engine.tick(FRAME.as_secs_f32());
         self.longest = self.longest.max(began.elapsed());
@@ -80,6 +108,10 @@ impl Hex {
     }
 
     fn wait(&mut self, time: Duration) {
+        // On film a second has sixty frames, also when each takes longer to draw.
+        if self.film.is_some() {
+            return (0..time.as_micros() / FRAME.as_micros()).for_each(|_| self.frame());
+        }
         let began = Instant::now();
         while began.elapsed() < time {
             self.frame();
@@ -87,7 +119,11 @@ impl Hex {
     }
 
     fn draw(&mut self) {
-        self.frame();
+        self.tick();
+        self.render();
+    }
+
+    fn render(&mut self) {
         let frame = self.engine.frame();
         let mut input = FrameInput2D::new(&frame.canvas)
             .with_clear(Some(frame.clear_color))
@@ -121,6 +157,10 @@ impl Hex {
             let (x, y) = (x.min(full_width - 1), y.min(full_height - 1));
             [x, y, width.min(full_width - x), height.min(full_height - y)]
         });
+        self.save(path, [x, y, width, height]);
+    }
+
+    fn save(&self, path: &Path, [x, y, width, height]: [u32; 4]) {
         let read = self.target.read_rgba_region(&self.gpu, x, y, width, height);
         let mut rgba = pollster::block_on(read).expect("the picture");
         rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
@@ -176,6 +216,16 @@ impl Hex {
         self.frame();
     }
 
+    /// Moves the pointer as a hand does, slowly at both ends.
+    fn glide(&mut self, to: Vec2, milliseconds: f32) {
+        let (from, steps) = (self.at, (milliseconds / 1000.0 / FRAME.as_secs_f32()).round().max(1.0) as usize);
+        for step in 1..=steps {
+            let part = step as f32 / steps as f32;
+            let at = from.lerp(to, part * part * (3.0 - 2.0 * part));
+            self.pointer(Phase::Move, at, MouseButton::Left);
+        }
+    }
+
     fn click(&mut self, at: Vec2, button: MouseButton, times: usize) {
         self.pointer(Phase::Move, at, button);
         for _ in 0..times {
@@ -212,15 +262,16 @@ impl Hex {
             // With its spaces, also those at its ends.
             "type" => self.typed(line.split_once(' ').map_or("", |(_, text)| text)),
             "key" => words.iter().for_each(|keys| self.press(keys)),
-            "move" => self.pointer(Phase::Move, at(0), left),
+            "move" => self.glide(at(0), words.get(2).map_or(0.0, |_| number(2))),
             "click" => self.click(at(0), left, words.get(2).map_or(1, |_| number(2) as usize)),
             "rightclick" => self.click(at(0), MouseButton::Right, 1),
             "drag" => {
                 let (from, to) = (at(0), at(2));
                 self.pointer(Phase::Move, from, left);
                 self.pointer(Phase::Down, from, left);
-                for part in 1..=8 {
-                    self.pointer(Phase::Move, from.lerp(to, part as f32 / 8.0), left);
+                match words.get(4) {
+                    Some(_) => self.glide(to, number(4)),
+                    None => (1..=8).for_each(|part| self.pointer(Phase::Move, from.lerp(to, part as f32 / 8.0), left)),
                 }
                 self.pointer(Phase::Up, to, left);
             }
@@ -247,6 +298,15 @@ impl Hex {
                 while began.elapsed() < Duration::from_millis(number(0) as u64) {
                     self.draw();
                 }
+            }
+            "film" => {
+                self.film = words.first().map(|folder| {
+                    std::fs::create_dir_all(folder).expect("a folder for the film");
+                    let pointer = Path::new(folder).join("pointer.txt");
+                    let pointer = std::fs::File::create(pointer).expect("a file for the pointer");
+                    let every = words.get(1).map_or(1, |_| number(1) as usize);
+                    Film { folder: folder.into(), every, seen: 0, pointer }
+                });
             }
             "shot" => {
                 let part = (words.len() == 5).then(|| [number(1), number(2), number(3), number(4)]);

@@ -60,7 +60,7 @@ const TYPES: [(Type, &str); 10] = [
     (Type::YesNo, "Yes or no"),
     (Type::Text, "Text"),
     (Type::OneOf, "One of several"),
-    (Type::Color, "Colour"),
+    (Type::Color, "Color"),
     (Type::File("model"), "Model"),
     (Type::File("texture"), "Image"),
     (Type::File("sound"), "Sound"),
@@ -792,7 +792,11 @@ impl KindDialog {
             InputEvent::Key { key: Key::Backspace | Key::Delete, down: true, .. } => {
                 let all = std::mem::take(&mut self.all);
                 let Some(held) = self.text(spot) else { return false };
-                if all { held.clear() } else { drop(held.pop()) }
+                if all {
+                    held.clear();
+                } else {
+                    held.pop();
+                }
             }
             _ => return false,
         }

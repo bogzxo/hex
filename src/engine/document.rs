@@ -1815,7 +1815,7 @@ impl Document {
         self.create_at(None, name, Some(component), place, None)
     }
 
-    /// A new entity at the top of a 3D document with these components, each with its fields as lines.
+    /// A new entity at a place of the world with these components, each with its fields as lines.
     pub fn create_with(
         &mut self,
         name: &str,
@@ -1823,11 +1823,12 @@ impl Document {
         turn: Option<Vec3>,
         parts: &[(&str, Vec<String>)],
     ) -> Result<(), String> {
-        let mut entries = vec![format!("position: {}", triple(at))];
+        let parent = self.root_of_prefab();
+        let mut entries = vec![format!("position: {}", triple(self.below_the_root(at)))];
         entries.extend(turn.map(|turn| format!("rotation: {}", triple(turn))));
         entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
-        let text = block_text(&entity_head(&self.free_name(None, name), None), &entries);
-        self.patch(self.insertion(None, &text), true)
+        let text = block_text(&entity_head(&self.free_name(parent, name), None), &entries);
+        self.patch(self.insertion(parent, &text), true)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
