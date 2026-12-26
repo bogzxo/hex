@@ -2028,14 +2028,7 @@ impl super::HexApp {
     /// errors would stay after they were repaired. A running game hears of the scripts, also when nobody has looked at the
     /// Engine workspace yet, which hears of them by itself.
     fn engine_follow_project(&mut self) {
-        let is_hidl = |path: &Path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"));
-        if self.engine_state.child.is_none() && !self.editor.active_path().is_some_and(is_hidl) {
-            return;
-        }
-        let Some(root) = self.engine_root() else { return };
-        let changes: Vec<_> = (self.engine_state.project_files.poll(&root).into_iter())
-            .map(|(path, there)| (path, if there { FileChange::Changed } else { FileChange::Deleted }))
-            .collect();
+        let changes = self.engine_project_news();
         if !changes.is_empty() {
             let now = self.now_ms();
             self.tools.on_files_changed(&changes, now);
@@ -2049,6 +2042,20 @@ impl super::HexApp {
         }
         let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
         self.engine_follow_names(&renamed);
+    }
+
+    /// What is new in the folder of the project since the last time. The Engine workspace writes scripts too, those of the
+    /// kinds of markers for one, so what the folder has is looked up as soon as a project is open in either workspace.
+    fn engine_project_news(&mut self) -> Vec<(PathBuf, FileChange)> {
+        let is_hidl = |path: &Path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"));
+        let is_wanted = if self.engine_state.active {
+            !self.engine_state.project_files.has_begun()
+        } else {
+            self.engine_state.child.is_some() || self.editor.active_path().is_some_and(is_hidl)
+        };
+        let Some(root) = self.engine_root().filter(|_| is_wanted) else { return Vec::new() };
+        let news = self.engine_state.project_files.poll(&root).into_iter();
+        news.map(|(path, there)| (path, if there { FileChange::Changed } else { FileChange::Deleted })).collect()
     }
 
     /// Files of the project are called something else now. The scenes, prefabs and scripts that name them go along, in the
@@ -2174,8 +2181,8 @@ impl super::HexApp {
     pub(super) fn engine_tick(&mut self) {
         if !self.engine_state.active {
             self.engine_track_dawn_focus();
-            self.engine_follow_project();
         }
+        self.engine_follow_project();
         self.engine_side_sync();
         let view = self.engine_state.widget.filter(|_| self.engine_state.active);
         let view = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
@@ -2710,6 +2717,40 @@ mod large_scene_tests {
             (false, None, Some(script.clone())),
             "text comes to the front"
         );
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_script_that_the_engine_workspace_writes_is_news_for_the_code() {
+        let folder = std::env::temp_dir().join(format!("hex-news-of-the-engine-{}", std::process::id()));
+        let scene = large_scene(&folder, 4);
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        // The Engine is in front from the first frame on, as after a start that goes on where one was.
+        app(&mut window).open_folder(folder.join("project"));
+        app(&mut window).engine_enter();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !app(&mut window).engine_state.project_files.has_begun() {
+            assert!(std::time::Instant::now() < deadline, "nobody looks at the folder");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let script = scene.with_file_name("Markers.hor");
+        fs::write(&script, "component Start {}\n").expect("written");
+        window.frame();
+        assert!(app(&mut window).engine_project_news().is_empty(), "it is told when the code is in front");
+        app(&mut window).engine_leave();
+        app(&mut window).open_file_at(scene.clone(), None, None);
+        let mut news = Vec::new();
+        while news.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the code hears nothing of the script");
+            news = app(&mut window).engine_project_news();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(&news[..], [(path, FileChange::Changed)] if *path == script), "{news:?}");
         let _ = fs::remove_dir_all(&folder);
     }
 

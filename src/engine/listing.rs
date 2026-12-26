@@ -182,6 +182,11 @@ impl ProjectFiles {
         all.filter(|(path, _)| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"))).collect()
     }
 
+    /// Whether it is known what is there, so that the next look can say what is new.
+    pub fn has_begun(&self) -> bool {
+        self.begun
+    }
+
     /// When the answer of a look is to be fetched. Nothing else wakes the window for this.
     pub fn delay(&self) -> Option<Duration> {
         self.lister.looking.is_some().then_some(SOON)
