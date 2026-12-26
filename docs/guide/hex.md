@@ -87,6 +87,8 @@ The right side of a file that isn't staged can be written in, and **Ctrl+S** sav
 
 `File: Compare Active File With...` compares two files that have nothing to do with Git.
 
+The change of an image is shown as two images. They stand beside each other, or the new one covers the old one up to a line that you can drag. **Difference** marks the pixels that aren't the same and says how many they are. Both are zoomed and moved together. When a program saves the image again, the comparison shows the new version. Two images that are selected in the file tree are compared the same way.
+
 ## Run and look inside
 
 | Key | What it does |

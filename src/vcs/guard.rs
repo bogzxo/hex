@@ -535,7 +535,7 @@ mod tests {
             let git = GitRepository::new(root);
             let file = root.join("a.txt");
             let _ = (git.status(), git.refs(Refs::All), git.log("HEAD", 9), git.file_log(&file, 9));
-            let _ = (git.has_commit(), git.conflict_count(), git.staged_content(&file), git.at_commit(&file, "HEAD"));
+            let _ = (git.has_commit(), git.conflict_count(), git.staged_content(&file), git.diff_texts(&file, true));
             let _ = (git.diff_file(&file, false), git.diff_file(&file, true), git.blame(&file, "six\n"));
             let _ = (git.show_commit("HEAD"), git.stash_list(), git.stash_show(0), git.last_message());
             let _ = (git.standing(), git.unmerged_files(), git.recent_messages(3));

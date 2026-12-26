@@ -35,7 +35,7 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 }
 
 /// A `width` x `height` picture whose pixel `(x, y)` is `pixel(x, y)` as RGBA.
-pub(super) fn encode(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+pub(crate) fn encode(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((height * (width * 4 + 1)) as usize);
     for y in 0..height {
         raw.push(0);

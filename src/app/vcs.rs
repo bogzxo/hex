@@ -59,8 +59,9 @@ use horizon_text::TextPosition;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
+use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::{
-    DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
+    BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
     MergeWorkResult, Notice, OpenRequest, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
@@ -1108,6 +1109,7 @@ impl super::HexApp {
             return;
         };
         self.vcs_state.pending_diff = None;
+        let binary = self.vcs.borrow_mut().take_binary_versions();
         let name = want_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1117,6 +1119,17 @@ impl super::HexApp {
         } else {
             (DiffKind::Changes, format!("{name} (Working Tree)"))
         };
+        match binary {
+            Some(versions) if is_picture_path(&want_path) => {
+                self.previews_compare_versions(&want_path, want_staged, title, versions);
+                return;
+            }
+            Some(versions) => {
+                self.set_status(about_binary(&name, &versions), false);
+                return;
+            }
+            None => {}
+        }
         self.with_editor(|ed| {
             ed.open_diff(&want_path, kind, title, &before, &after, None);
         });
@@ -1124,14 +1137,24 @@ impl super::HexApp {
         self.mount_active_editor();
     }
 
+    /// The file of the comparison in the window was written, which is a change for a comparison that isn't an editor.
+    pub(super) fn vcs_read_versions_again(&mut self) {
+        self.vcs_state.versions_of = None;
+    }
+
     /// The comparison in the window goes along with what is staged and committed, in Hex or by another program.
     fn vcs_follow_versions(&mut self) {
         let loaded = self.vcs.borrow_mut().take_versions();
-        let Some((path, staged)) = self.documents_shown_diff_of_git() else {
+        let shown = self.documents_shown_diff_of_git().or_else(|| self.previews_shown_pair_of_git());
+        let Some((path, staged)) = shown else {
             self.vcs_state.versions_of = None;
             return;
         };
-        for versions in loaded.iter().filter(|versions| versions.staged == staged && versions.path == path) {
+        for versions in loaded.into_iter().filter(|versions| versions.staged == staged && versions.path == path) {
+            if let Some(binary) = versions.binary {
+                self.previews_renew_versions(&path, staged, binary);
+                continue;
+            }
             let after = staged.then_some(versions.after.as_str());
             self.documents_with_shown_diff(|diff| diff.take_versions(&versions.before, after));
         }
@@ -1976,6 +1999,19 @@ impl super::HexApp {
 }
 
 /// File name of `path` for user-facing messages (falls back to the full path).
+/// What is said about a change that can't be shown because the file is no text.
+fn about_binary(name: &str, versions: &BinaryVersions) -> String {
+    let size = |bytes: &Option<Vec<u8>>| bytes.as_ref().map(|bytes| file_size_text(bytes.len() as u64));
+    let how = match (size(&versions.before), size(&versions.after)) {
+        (Some(before), Some(after)) if before == after => format!("It still has {after}."),
+        (Some(before), Some(after)) => format!("It had {before} and has {after} now."),
+        (None, Some(after)) => format!("It's new and has {after}."),
+        (Some(before), None) => format!("It had {before} and was deleted."),
+        (None, None) => String::new(),
+    };
+    format!("{name} isn't a text file, so its changes can't be shown. {how}")
+}
+
 fn merge_file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())

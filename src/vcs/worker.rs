@@ -21,7 +21,7 @@ use super::merge::{
 };
 use super::{guard, process};
 use super::refs::RefsStamp;
-use super::repository::{GitRepository, Refs, Standing};
+use super::repository::{BinaryVersions, GitRepository, Refs, Standing};
 use super::stash::GitStashEntry;
 use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, discover_repositories,
@@ -501,6 +501,8 @@ pub struct FileVersions {
     pub staged: bool,
     pub before: String,
     pub after: String,
+    /// What the versions hold when they aren't texts. `before` and `after` are empty then.
+    pub binary: Option<BinaryVersions>,
 }
 
 /// Event delivered back to the UI thread when a background request completes.
@@ -559,6 +561,8 @@ pub enum VcsEvent {
         after: String,
         unified: UnifiedDiff,
         inline: DiffText,
+        /// What the versions hold when they aren't texts.
+        binary: Option<BinaryVersions>,
         generation: u64,
     },
     VersionsLoaded(FileVersions),
@@ -879,6 +883,13 @@ fn with_trust(req: VcsRequest, is_without: bool, tx: &Sender<VcsEvent>, wake: &W
     None
 }
 
+fn texts_or_bytes(git: &GitRepository, path: &Path, staged: bool) -> (String, String, Option<BinaryVersions>) {
+    match git.diff_texts(path, staged) {
+        Ok((before, after)) => (before, after, None),
+        Err(bytes) => (String::new(), String::new(), Some(bytes)),
+    }
+}
+
 fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
     match req {
         VcsRequest::Discover { paths, generation } => {
@@ -985,8 +996,8 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             }
         }
         VcsRequest::LoadVersions { repo, path, staged } => {
-            let (before, after) = GitRepository::new(&repo).diff_texts(&path, staged);
-            emit(tx, wake, VcsEvent::VersionsLoaded(FileVersions { path, staged, before, after }));
+            let (before, after, binary) = texts_or_bytes(&GitRepository::new(&repo), &path, staged);
+            emit(tx, wake, VcsEvent::VersionsLoaded(FileVersions { path, staged, before, after, binary }));
         }
         VcsRequest::LoadDiff {
             repo,
@@ -997,7 +1008,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             let git = GitRepository::new(&repo);
             match git.diff_file(&path, staged) {
                 Ok(unified) => {
-                    let (before, after) = git.diff_texts(&path, staged);
+                    let (before, after, binary) = texts_or_bytes(&git, &path, staged);
                     let inline = DiffText::of(&before, &after);
                     emit(
                         tx,
@@ -1010,6 +1021,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                             after,
                             unified,
                             inline,
+                            binary,
                             generation,
                         },
                     );

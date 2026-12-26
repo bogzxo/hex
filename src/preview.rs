@@ -7,6 +7,7 @@
 //!
 //! * [`MarkdownPreview`]: the page, link handling, local pictures, collapsible sections.
 //! * [`PicturePreview`] / [`PictureView`]: a picture tab with pan, zoom, fit and its dimensions.
+//! * [`PairView`]: two versions of a picture, to see what changed.
 //! * [`PreviewLayout`] / [`PreviewMode`]: source, preview or side by side, and where each pane goes.
 //! * [`PreviewScope`]: what local paths a preview may read (the document's folder and the
 //!   authorised roots). Nothing here fetches from the network, runs a script or opens an
@@ -19,6 +20,7 @@ mod blocks;
 mod hdr;
 mod links;
 mod markdown;
+mod pair;
 mod picture;
 mod split;
 
@@ -30,10 +32,11 @@ pub use blocks::{Block, ColumnAlign, ImageRef, TableBlock, split_blocks};
 pub use hdr::{HdrBuffer, HdrProbe, Look, Tonemap, exposure_gain, false_color};
 pub use links::{BlockedReason, ImageSource, LinkTarget, PreviewScope, percent_decode};
 pub use markdown::MarkdownPreview;
+pub use pair::{PairMode, PairView, PicturePair, Version};
 pub use picture::{
     LEAST_ZOOM, LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE, MAX_PICTURE_BYTES, MOST_ZOOM, PAN_STEP,
     PICTURE_CLOSE, PICTURE_EXTENSIONS, PictureError, PicturePreview, PictureSummary,
-    PictureTransform, PictureView, SMOOTH_FROM, VIEW_PADDING, ZOOM_STEP, file_size_text,
+    PictureTransform, PictureView, SMOOTH_FROM, VIEW_PADDING, ZOOM_STEP, checker_colors, file_size_text,
     format_name, info_line, is_picture_path,
 };
 pub use split::{

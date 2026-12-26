@@ -83,7 +83,7 @@ pub use rebase::{
     GitCheckpoint, RebaseAction, RebaseCommit, RebasePlan, RebaseView, create_checkpoint,
     execute_rebase, format_rebase_todo, list_checkpoints, load_rebase_plan, restore_checkpoint,
 };
-pub use repository::{GitRepository, Refs, Standing};
+pub use repository::{BinaryVersions, GitRepository, Refs, Standing};
 pub use stash::{GitStashEntry, STASH_LIST_FORMAT};
 pub use status::{
     GitBranch, GitChange, GitCommitOfFile, GitFileState, GitLogCommit, GitStatus, GitSubmodule,
@@ -2243,6 +2243,7 @@ impl SourceControl {
                 after,
                 unified,
                 inline,
+                binary,
                 generation,
             } => {
                 if generation < self.generation {
@@ -2255,6 +2256,7 @@ impl SourceControl {
                 self.diff.after = after;
                 self.diff.unified = unified;
                 self.diff.inline = Some(inline);
+                self.diff.binary = binary;
                 self.diff.active_change = 0;
                 self.diff.loading = false;
                 true
@@ -2654,6 +2656,11 @@ impl SourceControl {
     #[must_use]
     pub fn diff_view(&self) -> &DiffState {
         &self.diff
+    }
+
+    /// What the versions of the comparison hold when they aren't texts.
+    pub fn take_binary_versions(&mut self) -> Option<BinaryVersions> {
+        self.diff.binary.take()
     }
 
     #[must_use]

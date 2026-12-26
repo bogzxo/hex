@@ -11,6 +11,7 @@ use super::blame::GitBlameLine;
 use super::diff::{DiffText, UnifiedDiff};
 use super::graph::{GitGraphCommit, GitGraphRow};
 use super::merge::GitOperation;
+use super::repository::BinaryVersions;
 use super::stash::GitStashEntry;
 use super::trust::Asked;
 use super::status::{
@@ -677,6 +678,8 @@ pub struct DiffState {
     pub after: String,
     pub unified: UnifiedDiff,
     pub inline: Option<DiffText>,
+    /// What the versions hold when they aren't texts. The comparison takes it.
+    pub binary: Option<BinaryVersions>,
     pub active_change: usize,
     pub loading: bool,
 }

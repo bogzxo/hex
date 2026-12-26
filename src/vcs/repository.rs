@@ -25,6 +25,14 @@ use super::status::{
     repo_relative,
 };
 use crate::editor::{TextEncoding, decode_bytes, detect_encoding, encode_text, legacy};
+use crate::preview::is_picture_path;
+
+/// What the two versions in a comparison hold when they aren't texts, `None` for one that the file isn't in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryVersions {
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+}
 
 const MAX_PATHS_PER_CALL: usize = 200;
 /// What [`GitBranch::parse_list`] and [`GitTag::parse_list`] read.
@@ -219,20 +227,23 @@ impl GitRepository {
     }
 
     fn staged(&self, path: &Path) -> Option<(String, TextEncoding)> {
-        self.version(&format!(":{}", self.relative(path)), path)
+        Some(self.text_of(&self.bytes_of(&format!(":{}", self.relative(path)))?, path))
+    }
+
+    /// What a version of a file holds, `None` when the file isn't in it.
+    fn bytes_of(&self, spec: &str) -> Option<Vec<u8>> {
+        process::run_bytes(&self.root, &["show", spec], DEFAULT_TIMEOUT).ok()
     }
 
     /// The text of a version of `path` and its encoding. One from before Unicode is the one the file in the folder has.
-    fn version(&self, spec: &str, path: &Path) -> Option<(String, TextEncoding)> {
-        let bytes = process::run_bytes(&self.root, &["show", spec], DEFAULT_TIMEOUT).ok()?;
-        if (bytes.is_ascii() || (detect_encoding(&bytes) == TextEncoding::Utf8 && std::str::from_utf8(&bytes).is_err()))
+    fn text_of(&self, bytes: &[u8], path: &Path) -> (String, TextEncoding) {
+        if (bytes.is_ascii() || (detect_encoding(bytes) == TextEncoding::Utf8 && std::str::from_utf8(bytes).is_err()))
             && let encoding @ TextEncoding::Legacy(old) = self.encoding_on_disk(path)
-            && let Some(text) = legacy::decode(&bytes, old)
+            && let Some(text) = legacy::decode(bytes, old)
         {
-            return Some((text, encoding));
+            return (text, encoding);
         }
-        let lossy = |_| (String::from_utf8_lossy(&bytes).into_owned(), TextEncoding::Utf8);
-        Some(decode_bytes(&bytes, path).unwrap_or_else(lossy))
+        decode_or_guess(bytes, path)
     }
 
     fn on_disk(&self, path: &Path) -> Option<(String, TextEncoding)> {
@@ -249,13 +260,6 @@ impl GitRepository {
         let staged = if index { self.staged(path) } else { None };
         let there = staged.or_else(|| self.on_disk(path));
         there.map_or((TextEncoding::Utf8, false), |(text, encoding)| (encoding, text.contains("\r\n")))
-    }
-
-    /// Reads `path` as it existed at `commit`.
-    #[must_use]
-    pub fn at_commit(&self, path: &Path, commit: &str) -> Option<String> {
-        process::validate_ref(commit).ok()?;
-        self.version(&format!("{commit}:{}", self.relative(path)), path).map(|(text, _)| text)
     }
 
     /// Reads a unified diff for `path` (staged index vs HEAD when `staged`, else worktree vs index).
@@ -521,33 +525,30 @@ impl GitRepository {
 
     /// Computes an inline [`DiffText`] between the index/HEAD version and current working-tree file.
     pub fn inline_diff_file(&self, path: &Path, staged: bool) -> Result<DiffText, String> {
-        let (before, after) = self.diff_texts(path, staged);
+        let (before, after) = self.diff_texts(path, staged).unwrap_or_default();
         Ok(DiffText::of(&before, &after))
     }
 
     /// Reads the raw `(before, after)` text pair for a file diff (`staged`: HEAD vs index; else index vs worktree).
-    #[must_use]
-    pub fn diff_texts(&self, path: &Path, staged: bool) -> (String, String) {
-        if staged {
-            let before = if self.has_commit() {
-                self.at_commit(path, "HEAD").unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let after = self.staged_content(path).unwrap_or_default();
-            (before, after)
+    /// `Err` with what the versions hold when they are no texts.
+    pub fn diff_texts(&self, path: &Path, staged: bool) -> Result<(String, String), BinaryVersions> {
+        let index = || self.bytes_of(&format!(":{}", self.relative(path)));
+        let (before, after) = if staged {
+            (self.has_commit().then(|| self.bytes_of(&format!("HEAD:{}", self.relative(path)))).flatten(), index())
         } else {
-            let before = self.staged_content(path).unwrap_or_default();
-            // Only to look at. Who saves the right side reads the file itself.
-            let after = std::fs::read(path).map_or_else(
-                |_| String::new(),
-                |bytes| match decode_bytes(&bytes, path) {
-                    Ok((text, _)) => text,
-                    Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
-                },
-            );
-            (before, after)
+            (index(), std::fs::read(path).ok())
+        };
+        if is_picture_path(path) {
+            return Err(BinaryVersions { before, after });
         }
+        let old = before.as_deref().map(|bytes| self.text_of(bytes, path).0).unwrap_or_default();
+        // Only to look at. Who saves the right side reads the file itself.
+        let read = |bytes| if staged { self.text_of(bytes, path) } else { decode_or_guess(bytes, path) };
+        let new = after.as_deref().map(|bytes| read(bytes).0).unwrap_or_default();
+        if old.contains('\0') || new.contains('\0') {
+            return Err(BinaryVersions { before, after });
+        }
+        Ok((old, new))
     }
 
     /// Reads the commit message of HEAD, or `None` if no commits exist yet.
@@ -1244,6 +1245,12 @@ pub(super) fn explain_network(said: String) -> String {
         said
     }
 }
+
+fn decode_or_guess(bytes: &[u8], path: &Path) -> (String, TextEncoding) {
+    let guessed = |_| (String::from_utf8_lossy(bytes).into_owned(), TextEncoding::Utf8);
+    decode_bytes(bytes, path).unwrap_or_else(guessed)
+}
+
 /// The lines of a patch in the encoding and with the line ends of the file they go into, or git would write UTF-8 into it or
 /// not find them there. The names of the files stay as they are.
 fn bytes_of_patch(patch: &str, form_of: impl Fn(&str) -> (TextEncoding, bool)) -> Result<Vec<u8>, String> {

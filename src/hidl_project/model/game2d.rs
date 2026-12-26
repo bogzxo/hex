@@ -1,7 +1,7 @@
 //! The turnkey "2D Game (Horizon + HIDL v1)" project: a manifest with the game keys, a player
 //! prefab with a script, a coin pickup, a playable scene and three procedural sprites.
 
-mod png;
+pub(crate) mod png;
 
 use std::fs;
 use std::path::{Path, PathBuf};

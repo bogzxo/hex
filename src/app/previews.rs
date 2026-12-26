@@ -33,6 +33,8 @@
 //! - Goto line / search result into a Markdown tab: `self.previews_reveal_source()` after the tab is
 //!   active, so the line is seen in the code and not hidden behind the page.
 
+pub(super) mod pairs;
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -97,6 +99,7 @@ pub(super) struct PreviewsState {
     layouts: HashMap<TabId, PreviewLayout>,
     scrolls: HashMap<TabId, f32>,
     pictures: HashMap<TabId, PicturePane>,
+    pairs: HashMap<TabId, pairs::PairPane>,
     handle: Option<WidgetId>,
     handle_rect: Option<Rect>,
     drag: SplitDrag,
@@ -111,6 +114,7 @@ pub(super) struct PreviewsState {
     failed: HashSet<TabId>,
     markdown_bar: Option<Toolbar>,
     picture_bar: Option<Toolbar>,
+    pair_bar: Option<Toolbar>,
 }
 
 /// One button of a floating toolbar.
@@ -129,6 +133,9 @@ enum Tool {
     ExposureDown,
     ExposureUp,
     Tone,
+    Beside,
+    Swipe,
+    Difference,
 }
 
 impl Tool {
@@ -146,6 +153,20 @@ impl Tool {
         Self::Tone,
     ];
 
+    /// The ways to look at two versions of an image.
+    const COMPARING: [Self; 3] = [Self::Beside, Self::Swipe, Self::Difference];
+    const PAIR: [Self; 9] = [
+        Self::Beside,
+        Self::Swipe,
+        Self::Difference,
+        Self::Fit,
+        Self::Actual,
+        Self::ZoomOut,
+        Self::ZoomIn,
+        Self::Checker,
+        Self::Grid,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             Self::Source => "Source",
@@ -161,6 +182,9 @@ impl Tool {
             Self::ExposureDown => "EV-",
             Self::ExposureUp => "EV+",
             Self::Tone => "Tone",
+            Self::Beside => "Side by Side",
+            Self::Swipe => "Swipe",
+            Self::Difference => "Difference",
         }
     }
 
@@ -191,6 +215,9 @@ impl Tool {
             Self::ExposureDown => "HDR: a quarter stop darker, Shift a whole stop ([)",
             Self::ExposureUp => "HDR: a quarter stop brighter, Shift a whole stop (])",
             Self::Tone => "HDR: Reinhard, ACES or Linear tone map (T)",
+            Self::Beside => "Both versions beside each other (S)",
+            Self::Swipe => "The new version over the old one, with a line to drag (W)",
+            Self::Difference => "Mark the pixels that differ (D)",
         }
     }
 }
@@ -417,6 +444,8 @@ enum View {
     /// Nothing of the previews: the editor, a diff or another view owns the center.
     None,
     Picture(TabId),
+    /// Two versions of an image.
+    Pair(TabId),
     Markdown {
         id: TabId,
         path: PathBuf,
@@ -565,6 +594,12 @@ impl Parts<'_> {
             }
         }
 
+        let active_pair = match view {
+            View::Pair(id) if usable => Some(*id),
+            _ => None,
+        };
+        st.place_pairs(ui, active_pair, body);
+
         // ---- the Markdown page --------------------------------------------------------------
         let markdown_shown = match (view, mode) {
             (View::Markdown { id, path }, Some(mode)) if usable && mode.shows_preview() => {
@@ -640,7 +675,7 @@ impl Parts<'_> {
         // ---- the editor slot ------------------------------------------------------------------
         if let Some(slot) = slot {
             let want_visible = match view {
-                View::Picture(_) if usable => Some(false),
+                View::Picture(_) | View::Pair(_) if usable => Some(false),
                 View::Markdown { .. } if usable => mode.map(PreviewMode::shows_editor),
                 _ => None,
             };
@@ -745,6 +780,17 @@ impl Parts<'_> {
                 }
             }
         }
+        if let Some(id) = active_pair {
+            let on = Tool::PAIR.map(|tool| st.is_on_in_pair(ui, id, tool).then_some(tool));
+            let has_two = st.has_two(ui, id);
+            let bar = st.pair_bar.get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::PAIR, false));
+            bar.place(ui, body, |tool| on.contains(&Some(tool)));
+            for (button, ..) in bar.buttons.iter().filter(|(_, tool, _)| Tool::COMPARING.contains(tool)) {
+                ui.set_enabled(*button, has_two);
+            }
+        } else if let Some(bar) = &mut st.pair_bar {
+            bar.show(ui, false);
+        }
         say
     }
 }
@@ -779,6 +825,9 @@ impl super::HexApp {
         if self.previews_state.pictures.contains_key(&id) {
             return View::Picture(id);
         }
+        if self.previews_state.pairs.contains_key(&id) {
+            return View::Pair(id);
+        }
         // The page reads the editor held by the slot: only when that is this tab.
         if self.mounted_tab == Some(id)
             && !self.editor.is_split()
@@ -797,7 +846,7 @@ impl super::HexApp {
     /// unless told this is true.
     pub(super) fn previews_covers_editor(&self) -> bool {
         match self.previews_view() {
-            View::Picture(_) => true,
+            View::Picture(_) | View::Pair(_) => true,
             View::Markdown { id, .. } => {
                 self.previews_state
                     .layouts
@@ -814,6 +863,7 @@ impl super::HexApp {
     pub(super) fn previews_focus_target(&self) -> Option<WidgetId> {
         match self.previews_view() {
             View::Picture(id) => self.previews_state.pictures.get(&id)?.preview.root(),
+            View::Pair(id) => self.previews_state.pairs.get(&id)?.view(),
             View::Markdown { .. } if self.previews_covers_editor() => {
                 self.previews_state.markdown.root()
             }
@@ -833,14 +883,16 @@ impl super::HexApp {
     /// Whether the tab is a picture tab: it has no file text, so the host must not tell language
     /// servers or the session's crash-recovery backups about it.
     pub(super) fn previews_is_picture_tab(&self, id: TabId) -> bool {
-        self.previews_state.pictures.contains_key(&id)
+        self.previews_state.pictures.contains_key(&id) || self.previews_state.pairs.contains_key(&id)
     }
 
     /// `(cursor text, language text)` for the status bar while a picture is shown:
     /// `{width} × {height}   {zoom}%` and `Picture`.
     pub(super) fn previews_status_override(&mut self) -> Option<(String, &'static str)> {
-        let View::Picture(id) = self.previews_view() else {
-            return None;
+        let id = match self.previews_view() {
+            View::Picture(id) => id,
+            View::Pair(id) => return Some((self.previews_pair_info(id)?, "Image")),
+            _ => return None,
         };
         let p = self.previews_parts()?;
         let line = p.state.pictures.get(&id)?.preview.info_line(&*p.ui)?;
@@ -858,7 +910,8 @@ impl super::HexApp {
         for pane in p.state.pictures.values_mut() {
             pane.preview.apply_theme(p.ui, p.theme);
         }
-        for bar in [&p.state.markdown_bar, &p.state.picture_bar]
+        p.state.style_pairs(p.ui, p.theme);
+        for bar in [&p.state.markdown_bar, &p.state.picture_bar, &p.state.pair_bar]
             .into_iter()
             .flatten()
         {
@@ -873,6 +926,7 @@ impl super::HexApp {
             let st = &self.previews_state;
             st.pictures
                 .keys()
+                .chain(st.pairs.keys())
                 .chain(st.layouts.keys())
                 .chain(st.scrolls.keys())
                 .copied()
@@ -888,6 +942,7 @@ impl super::HexApp {
         let Some(p) = self.previews_parts() else {
             for id in &gone {
                 self.previews_state.pictures.remove(id);
+                self.previews_state.pairs.remove(id);
                 self.previews_state.layouts.remove(id);
                 self.previews_state.scrolls.remove(id);
             }
@@ -898,6 +953,7 @@ impl super::HexApp {
                 pane.preview.clear(p.ui);
                 pane.preview.unmount(p.ui);
             }
+            p.state.drop_pair(p.ui, *id);
             p.state.layouts.remove(id);
             p.state.scrolls.remove(id);
             if p.state.markdown_tab == Some(*id) {
@@ -1047,6 +1103,7 @@ impl super::HexApp {
         self.previews_sweep();
         self.previews_adopt_active();
         let view = self.previews_view();
+        self.previews_tick_pairs(&view, dt);
         let slot = self.editor_slot;
         let split = self.editor.is_split();
         let zoom = self.editor.zoom();
@@ -1111,6 +1168,7 @@ impl super::HexApp {
         let tool = [
             &self.previews_state.markdown_bar,
             &self.previews_state.picture_bar,
+            &self.previews_state.pair_bar,
         ]
         .into_iter()
         .flatten()
@@ -1119,6 +1177,9 @@ impl super::HexApp {
             if matches!(action, Action::Pressed) {
                 self.previews_run_tool(tool);
             }
+            return true;
+        }
+        if self.previews_state.owns_pair(widget) {
             return true;
         }
         let event = {
@@ -1239,6 +1300,9 @@ impl super::HexApp {
                 "View: Image Toggle Pixel Grid",
                 "",
             ),
+            command("preview.compare_beside", "View: Compare Images Side by Side", ""),
+            command("preview.compare_swipe", "View: Compare Images with a Swipe", ""),
+            command("preview.compare_difference", "View: Mark the Pixels That Differ", ""),
             command(
                 "preview.picture_exposure_down",
                 "View: HDR Image Exposure Down",
@@ -1294,6 +1358,9 @@ impl super::HexApp {
             "preview.picture_turn" => self.previews_run_tool(Tool::Turn),
             "preview.picture_checkerboard" => self.previews_run_tool(Tool::Checker),
             "preview.picture_grid" => self.previews_run_tool(Tool::Grid),
+            "preview.compare_beside" => self.previews_run_tool(Tool::Beside),
+            "preview.compare_swipe" => self.previews_run_tool(Tool::Swipe),
+            "preview.compare_difference" => self.previews_run_tool(Tool::Difference),
             "preview.picture_exposure_down" => self.previews_run_tool(Tool::ExposureDown),
             "preview.picture_exposure_up" => self.previews_run_tool(Tool::ExposureUp),
             "preview.picture_tonemap" => self.previews_run_tool(Tool::Tone),
@@ -1320,6 +1387,11 @@ impl super::HexApp {
     /// Carries out a toolbar button, or the command that stands for it, and gives the keyboard back
     /// to what the button was beside.
     fn previews_run_tool(&mut self, tool: Tool) {
+        if let View::Pair(id) = self.previews_view() {
+            self.previews_run_pair_tool(id, tool);
+            self.previews_state.focus_pending = true;
+            return;
+        }
         match tool {
             Tool::Source => self.previews_set_mode(PreviewMode::Source),
             Tool::Page => self.previews_set_mode(PreviewMode::Preview),
@@ -1359,6 +1431,9 @@ impl super::HexApp {
                 self.previews_picture_op(|pane, ui| pane.preview.step_exposure(ui, 1, false));
             }
             Tool::Tone => self.previews_picture_op(|pane, ui| pane.preview.cycle_tonemap(ui)),
+            Tool::Beside | Tool::Swipe | Tool::Difference => {
+                self.set_status("Open the change of an image, or compare two images in the Explorer, first.", true);
+            }
         }
         self.previews_state.focus_pending = true;
     }

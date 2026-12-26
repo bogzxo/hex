@@ -10,6 +10,7 @@ use horizon::ui::platform::PlatformDialogs;
 use super::HexApp;
 use super::dawn_extras::DawnPick;
 use crate::editor::{EditorTab, TabId, read_document_file};
+use crate::preview::is_picture_path;
 
 /// A text that is compared, and what it's called.
 struct Side {
@@ -92,6 +93,10 @@ impl HexApp {
 
     /// Compares two files, with what was typed into them if they are open.
     pub(super) fn compare_files(&mut self, first: &Path, second: &Path) {
+        if is_picture_path(first) && is_picture_path(second) {
+            self.previews_compare_files(first, second);
+            return;
+        }
         let Some(first) = self.compare_side_of(first) else {
             return;
         };

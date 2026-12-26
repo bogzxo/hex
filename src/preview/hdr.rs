@@ -211,18 +211,16 @@ impl HdrProbe {
 }
 
 impl HdrBuffer {
-    /// Reads `.hdr`, `.exr` and `.pfm` files. `None` when `path` is none of them, `Some(Err)`
-    /// when it is one that cannot be read.
+    /// Reads the bytes of `.hdr`, `.exr` and `.pfm` files. `None` when `path` is called like none of
+    /// them, `Some(Err)` when it is one that cannot be read.
     #[must_use]
-    pub fn open(path: &Path) -> Option<Result<Self, String>> {
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> Option<Result<Self, String>> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         Some(match ext.as_str() {
-            "hdr" | "exr" => Image::load_float(path)
+            "hdr" | "exr" => Image::decode_float(bytes, &ext)
                 .map(|f| Self::from_float(&f, &ext))
                 .map_err(|e| e.to_string()),
-            "pfm" => std::fs::read(path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| Self::from_pfm(&bytes)),
+            "pfm" => Self::from_pfm(bytes),
             _ => return None,
         })
     }

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod fields;
-mod game2d;
+pub(crate) mod game2d;
 mod game3d;
 #[cfg(test)]
 pub(crate) mod play_tests;

@@ -876,14 +876,24 @@ impl Editor {
             self.select_tab(existing);
             return self.tabs[existing].id;
         }
-        let id = self.alloc_id();
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.push_placeholder(name, Some(path))
+    }
+
+    /// Opens a tab called `name` for something that is no single file, like two versions of an image. It has no
+    /// path, so it doesn't come back with the session.
+    pub fn open_stand_in(&mut self, name: String) -> TabId {
+        self.push_placeholder(name, None)
+    }
+
+    fn push_placeholder(&mut self, name: String, path: Option<&Path>) -> TabId {
+        let id = self.alloc_id();
         let mut widget = CodeEditor::new("");
         widget.read_only = true;
-        self.configure_widget(&mut widget, Some(path));
+        self.configure_widget(&mut widget, path);
         widget.set_language_id(PLAIN_TEXT);
         let prev = self.active_tab().map(EditorTab::id);
         if prev.is_some() {
@@ -892,7 +902,7 @@ impl Editor {
         self.tabs.push(EditorTab {
             id,
             name,
-            path: Some(path.to_path_buf()),
+            path: path.map(Path::to_path_buf),
             pinned: false,
             saved_text: "".into(),
             disk_text: None,
@@ -900,7 +910,7 @@ impl Editor {
             saved_encoding: TextEncoding::Utf8,
             line_ending: LineEnding::Lf,
             saved_line_ending: LineEnding::Lf,
-            disk_stamp: FileStamp::from_path(path),
+            disk_stamp: path.and_then(FileStamp::from_path),
             external_change: ExternalChangeState::Clean,
             language_override: Some(PLAIN_TEXT.to_owned()),
             contains_nul_lossy: false,

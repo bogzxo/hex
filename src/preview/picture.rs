@@ -29,9 +29,9 @@ use std::sync::Arc;
 use glam::Vec2;
 use horizon_core::{Color, Origin, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
-use horizon_input::{Event, InputEvent, Key, MouseButton, NOTCH_POINTS, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, MouseButton, NOTCH_POINTS, Phase, Scroll, ScrollUnit};
 use horizon_layout::Style;
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Ui, Widget, WidgetId};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
 use super::PreviewEvent;
 use super::hdr::{EV_STEP, EV_STOP, HdrBuffer, HdrProbe, Look, MAX_EV, MIN_EV, Tonemap};
@@ -61,10 +61,10 @@ pub const GRID_FROM_ZOOM: f32 = 8.0;
 /// The side of a checkerboard square in screen pixels.
 const CHECKER_CELL: f32 = 16.0;
 /// Space between a HUD card or pill and the corner of the viewport.
-const HUD_MARGIN: f32 = 12.0;
+pub(super) const HUD_MARGIN: f32 = 12.0;
 
-const DOUBLE_CLICK_SECONDS: f64 = 0.4;
-const DOUBLE_CLICK_SLOP: f32 = 6.0;
+pub(super) const DOUBLE_CLICK_SECONDS: f64 = 0.4;
+pub(super) const DOUBLE_CLICK_SLOP: f32 = 6.0;
 
 /// The kinds of picture that open as a picture rather than as text (`DawnScene.PictureKinds` and
 /// the HDR formats).
@@ -138,7 +138,26 @@ impl LoadedPicture {
                 limit: MAX_PICTURE_BYTES,
             });
         }
-        let hdr = match HdrBuffer::open(path) {
+        let data = std::fs::read(path).map_err(|e| PictureError::Unreadable {
+            name,
+            problem: e.to_string(),
+        })?;
+        Self::from_bytes(path, &data, max_edge)
+    }
+
+    /// Reads the picture that `data` is, a version of a file that Git has for example. `path` only
+    /// says what it is called and what kind of picture it is.
+    pub fn from_bytes(path: &Path, data: &[u8], max_edge: Option<u32>) -> Result<Self, PictureError> {
+        let name = file_name(path);
+        let bytes = data.len() as u64;
+        if bytes > MAX_PICTURE_BYTES {
+            return Err(PictureError::TooLarge {
+                name,
+                bytes,
+                limit: MAX_PICTURE_BYTES,
+            });
+        }
+        let hdr = match HdrBuffer::from_bytes(path, data) {
             Some(Ok(buffer)) => Some(Arc::new(buffer)),
             // A float reader that fails leaves the engine's own picture decoder a go
             Some(Err(_)) | None => None,
@@ -152,7 +171,7 @@ impl LoadedPicture {
             };
             buffer.image(0.0, Tonemap::default(), filter)
         } else {
-            Image::load(path, Filter::Linear)
+            Image::decode(data, Filter::Linear)
         }
         .map_err(|e| PictureError::Unreadable {
             name: name.clone(),
@@ -439,6 +458,50 @@ impl PictureTransform {
         }
         Rect::from_min_size(min, size)
     }
+}
+
+/// How much a turn of the wheel zooms by, `None` for one that says nothing. A trackpad's fractions of
+/// a notch zoom by that fraction of a step.
+pub(super) fn wheel_zoom(scroll: &Scroll, room: Vec2) -> Option<f32> {
+    let notches = scroll.pixels(room).y / NOTCH_POINTS;
+    if notches.abs() <= f32::EPSILON || scroll.glides() {
+        return None;
+    }
+    Some(if scroll.unit == ScrollUnit::Pixels {
+        ZOOM_STEP.powf(notches)
+    } else if notches > 0.0 {
+        ZOOM_STEP
+    } else {
+        1.0 / ZOOM_STEP
+    })
+}
+
+/// The keys that zoom and move an image. `false` when `key` is none of them.
+pub(super) fn look_round(transform: &mut PictureTransform, key: &Key, image: Vec2, room: Vec2) -> bool {
+    match key {
+        Key::Equal | Key::KeypadAdd => transform.zoom_by(ZOOM_STEP, None, image, room),
+        Key::Minus | Key::KeypadSubtract => transform.zoom_by(1.0 / ZOOM_STEP, None, image, room),
+        Key::Number0 | Key::Keypad0 => transform.fit(),
+        Key::Number1 | Key::Keypad1 => transform.actual(),
+        Key::Left => transform.pan_by(Vec2::new(PAN_STEP, 0.0)),
+        Key::Right => transform.pan_by(Vec2::new(-PAN_STEP, 0.0)),
+        Key::Up => transform.pan_by(Vec2::new(0.0, -PAN_STEP)),
+        Key::Down => transform.pan_by(Vec2::new(0.0, PAN_STEP)),
+        _ => return false,
+    }
+    true
+}
+
+/// `bounds` without the room that is kept round an image.
+pub(super) fn room_in(bounds: Rect, padding: f32) -> Rect {
+    let pad = padding.max(0.0);
+    let inset = Rect::new(
+        bounds.x + pad,
+        bounds.y + pad,
+        (bounds.width - pad * 2.0).max(0.0),
+        (bounds.height - pad * 2.0).max(0.0),
+    );
+    if inset.is_empty() { bounds } else { inset }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -796,14 +859,7 @@ impl PictureView {
     }
 
     fn room(&self, bounds: Rect) -> Rect {
-        let pad = self.padding.max(0.0);
-        let inset = Rect::new(
-            bounds.x + pad,
-            bounds.y + pad,
-            (bounds.width - pad * 2.0).max(0.0),
-            (bounds.height - pad * 2.0).max(0.0),
-        );
-        if inset.is_empty() { bounds } else { inset }
+        room_in(bounds, self.padding)
     }
 
     /// The picture's size and zoom, C#'s `images.info`, `None` without a picture.
@@ -872,8 +928,18 @@ impl PictureView {
     }
 }
 
+/// The two squares of the checkerboard behind transparent images.
+#[must_use]
+pub fn checker_colors(theme: &crate::theme::Theme) -> (Color, Color) {
+    if theme.is_dark() {
+        (Color::rgb(0.16, 0.17, 0.20), Color::rgb(0.12, 0.13, 0.16))
+    } else {
+        (Color::rgb(0.88, 0.89, 0.91), Color::rgb(0.78, 0.79, 0.82))
+    }
+}
+
 /// The checkerboard behind `picture`, only as far as `view` shows.
-fn paint_checkerboard(canvas: &mut Canvas, picture: Rect, view: Rect, colors: (Color, Color)) {
+pub(super) fn paint_checkerboard(canvas: &mut Canvas, picture: Rect, view: Rect, colors: (Color, Color)) {
     let Some(visible) = picture.intersection(view) else {
         return;
     };
@@ -902,8 +968,21 @@ fn paint_checkerboard(canvas: &mut Canvas, picture: Rect, view: Rect, colors: (C
     }
 }
 
+/// The line with a handle between two pictures that are wiped over each other.
+pub(super) fn paint_wipe(canvas: &mut Canvas, theme: &Theme, picture: Rect, x: f32) {
+    canvas.line(
+        Vec2::new(x, picture.y),
+        Vec2::new(x, picture.bottom()),
+        2.0,
+        theme.text.with_alpha(0.9),
+    );
+    let handle = Rect::new(x - 10.0, picture.center().y - 16.0, 20.0, 32.0);
+    canvas.rounded_rect(handle, 6.0, theme.elevated.with_alpha(0.92));
+    canvas.stroke_rect(handle, 6.0, 1.0, theme.border);
+}
+
 /// Lines between picture pixels, only as far as `view` shows.
-fn paint_pixel_grid(canvas: &mut Canvas, picture: Rect, view: Rect, shown: f32, pixels: Vec2) {
+pub(super) fn paint_pixel_grid(canvas: &mut Canvas, picture: Rect, view: Rect, shown: f32, pixels: Vec2) {
     let Some(visible) = picture.intersection(view) else {
         return;
     };
@@ -970,15 +1049,7 @@ impl Widget for PictureView {
             // Draggable vertical SDR | HDR split-wipe divider line and handle pill.
             if self.hdr.is_some() && self.split {
                 let split_x = rect.x + rect.width * self.split_ratio.clamp(0.05, 0.95);
-                canvas.line(
-                    Vec2::new(split_x, rect.y),
-                    Vec2::new(split_x, rect.bottom()),
-                    2.0,
-                    theme.text.with_alpha(0.9),
-                );
-                let handle = Rect::new(split_x - 10.0, rect.center().y - 16.0, 20.0, 32.0);
-                canvas.rounded_rect(handle, 6.0, theme.elevated.with_alpha(0.92));
-                canvas.stroke_rect(handle, 6.0, 1.0, theme.border);
+                paint_wipe(canvas, theme, rect, split_x);
                 let sdr_pos = Vec2::new(rect.x + 8.0, rect.y + 8.0);
                 let hdr_pos = Vec2::new((split_x + 8.0).min(rect.right() - 40.0), rect.y + 8.0);
                 let _ = canvas.text(&ui_font, "SDR", sdr_pos, self.info_px, theme.text);
@@ -1092,17 +1163,8 @@ impl Widget for PictureView {
         let bounds = ctx.bounds;
         match &event.event {
             InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                let notches = scroll.pixels(bounds.size()).y / NOTCH_POINTS;
-                if notches.abs() <= f32::EPSILON || scroll.glides() {
+                let Some(factor) = wheel_zoom(scroll, bounds.size()) else {
                     return;
-                }
-                // A trackpad's fractions of a notch zoom by that fraction of a step
-                let factor = if scroll.unit == ScrollUnit::Pixels {
-                    ZOOM_STEP.powf(notches)
-                } else if notches > 0.0 {
-                    ZOOM_STEP
-                } else {
-                    1.0 / ZOOM_STEP
                 };
                 self.zoom_at(bounds, factor, event.mouse);
                 Self::changed(ctx);
@@ -1187,14 +1249,7 @@ impl Widget for PictureView {
                 let size = self.image_size();
                 let room = self.room(bounds).size();
                 match key {
-                    Key::Equal | Key::KeypadAdd => {
-                        self.transform.zoom_by(ZOOM_STEP, None, size, room);
-                    }
-                    Key::Minus | Key::KeypadSubtract => {
-                        self.transform.zoom_by(1.0 / ZOOM_STEP, None, size, room);
-                    }
-                    Key::Number0 | Key::Keypad0 => self.transform.fit(),
-                    Key::Number1 | Key::Keypad1 => self.transform.actual(),
+                    _ if look_round(&mut self.transform, key, size, room) => {}
                     Key::LeftBracket if self.hdr.is_some() => {
                         self.step_exposure(-1, event.modifiers.shift);
                     }
@@ -1220,10 +1275,6 @@ impl Widget for PictureView {
                     Key::G => {
                         self.toggle_pixel_grid();
                     }
-                    Key::Left => self.transform.pan_by(Vec2::new(PAN_STEP, 0.0)),
-                    Key::Right => self.transform.pan_by(Vec2::new(-PAN_STEP, 0.0)),
-                    Key::Up => self.transform.pan_by(Vec2::new(0.0, -PAN_STEP)),
-                    Key::Down => self.transform.pan_by(Vec2::new(0.0, PAN_STEP)),
                     Key::Escape if self.close_on_escape => {
                         ctx.emit(Action::Custom(PICTURE_CLOSE.to_owned()));
                         ctx.consume();
@@ -1332,11 +1383,7 @@ impl PicturePreview {
             view.background = colors.editor_bg;
             view.info_color = colors.dim_text;
             view.info_px = px;
-            view.checker_colors = if theme.is_dark() {
-                (Color::rgb(0.16, 0.17, 0.20), Color::rgb(0.12, 0.13, 0.16))
-            } else {
-                (Color::rgb(0.88, 0.89, 0.91), Color::rgb(0.78, 0.79, 0.82))
-            };
+            view.checker_colors = checker_colors(theme);
         }
     }
 
