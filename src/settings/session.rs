@@ -25,6 +25,7 @@ use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_text::{TextDocument, TextPosition};
 use horizon_ui::editor::CodeEditor;
+use horizon_ui::recalled::Recalled;
 use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -529,6 +530,9 @@ pub struct SessionState {
     pub active_bottom_tab: BottomTab,
     /// Hex was closed in the Engine workspace.
     pub engine_open: bool,
+    /// What was searched for, and what was written in its place, the newest last.
+    pub searches: Vec<String>,
+    pub replacements: Vec<String>,
     pub saved_at_utc: String,
 }
 
@@ -550,6 +554,8 @@ impl Default for SessionState {
             active_sidebar_view: SidebarView::Explorer,
             active_bottom_tab: BottomTab::Terminal,
             engine_open: false,
+            searches: Vec::new(),
+            replacements: Vec::new(),
             saved_at_utc: String::new(),
         }
     }
@@ -616,6 +622,8 @@ impl SessionState {
             active_sidebar_view: snapshot.sidebar_view,
             active_bottom_tab: snapshot.bottom_tab,
             engine_open: snapshot.engine_open,
+            searches: Vec::new(),
+            replacements: Vec::new(),
             saved_at_utc: String::new(),
         }
     }
@@ -745,6 +753,11 @@ impl SessionState {
         }
         if let Some(layout_json) = &self.dock_layout_json {
             root = root.add("dock_layout_json", layout_json.as_str());
+        }
+        for (key, texts) in [("searches", &self.searches), ("replacements", &self.replacements)] {
+            if !texts.is_empty() {
+                root = root.add(key, texts.clone());
+            }
         }
         if let Some(split) = self.split {
             root = root.add(
@@ -1039,6 +1052,10 @@ impl SessionState {
             .map(parse_bottom_tab)
             .unwrap_or(BottomTab::Terminal);
         let engine_open = get("engine_open").and_then(|v| v.as_bool()).unwrap_or(false);
+        let texts = |key| match get(key) {
+            Some(Value::Array(items)) => items.iter().filter_map(|item| item.as_str().map(str::to_owned)).collect(),
+            _ => Vec::new(),
+        };
 
         Ok(Self {
             version,
@@ -1056,6 +1073,8 @@ impl SessionState {
             active_sidebar_view,
             active_bottom_tab,
             engine_open,
+            searches: texts("searches"),
+            replacements: texts("replacements"),
             saved_at_utc,
         })
     }
@@ -1068,6 +1087,8 @@ impl SessionState {
             ui_scale: self.ui_scale,
             dock: self.dock,
             dock_layout_json: self.dock_layout_json,
+            searches: self.searches,
+            replacements: self.replacements,
             ..Self::default()
         }
     }
@@ -1090,6 +1111,13 @@ impl SessionState {
         storage.write(path, &text)?;
         Ok(())
     }
+}
+
+/// The texts of the search boxes that go into a session. A whole page that somebody pasted there doesn't.
+fn worth_keeping(texts: Recalled) -> Vec<String> {
+    let mut texts = texts.all();
+    texts.retain(|text| text.len() <= 1000);
+    texts
 }
 
 fn parse_bounds_value(value: &Value) -> Option<WindowBounds> {
@@ -1515,6 +1543,8 @@ impl SessionController {
             active_sidebar_view: snapshot.sidebar_view,
             active_bottom_tab: snapshot.bottom_tab,
             engine_open: snapshot.engine_open,
+            searches: worth_keeping(Recalled::Searches),
+            replacements: worth_keeping(Recalled::Replacements),
             saved_at_utc: String::new(),
         }
     }
@@ -1630,6 +1660,8 @@ impl SessionController {
             report.bottom_tab = Some(session.active_bottom_tab);
             report.engine_open = session.engine_open;
             self.auxiliary_windows = session.auxiliary_windows.clone();
+            Recalled::Searches.restore(session.searches.clone());
+            Recalled::Replacements.restore(session.replacements.clone());
             if let Some(scale) = session.ui_scale {
                 report.ui_scale = scale.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE);
             }

@@ -41,6 +41,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::commands::CaretReach;
+use horizon_ui::recalled::{self, Recall, Recalled};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1411,6 +1412,8 @@ pub struct SearchPanel {
     carets: [usize; 4],
     /// The focused box is all selected, so what is typed replaces it (`FocusSearchBox`'s `SelectAll`).
     select_all: bool,
+    /// Where the query box and the replace box are in what they had before.
+    recall: [Recall; 2],
     scroll_y: f32,
     scroll_ease: horizon_ui::motion::ScrollEase,
     hover_row: Option<usize>,
@@ -1457,6 +1460,7 @@ impl SearchPanel {
             focused_field: None,
             carets: [0; 4],
             select_all: false,
+            recall: Default::default(),
             scroll_y: 0.0,
             scroll_ease: horizon_ui::motion::ScrollEase::new(),
             hover_row: None,
@@ -1547,6 +1551,38 @@ impl SearchPanel {
         self.focused_field = Some(field);
         self.carets[field.slot()] = field_buf(&mut self.state, field).len();
         self.select_all = select_all;
+    }
+
+    /// Shows what the box with the text cursor had before, or after that. `false` when there is nothing else.
+    fn step_back(&mut self, older: bool) -> bool {
+        let (field, texts) = match self.focused_field {
+            Some(field @ SearchField::Query) => (field, Recalled::Searches),
+            Some(field @ SearchField::Replace) => (field, Recalled::Replacements),
+            _ => return false,
+        };
+        let now = field_buf(&mut self.state, field).clone();
+        let Some(text) = self.recall[field.slot()].step(texts, &now, older) else {
+            return false;
+        };
+        *field_buf(&mut self.state, field) = text;
+        self.focus_field(field, false);
+        self.mark_active_field_edited();
+        true
+    }
+
+    /// Notes what is in the boxes, so that it can be searched for once more, here or in the find box of a file.
+    fn note(&mut self, replaced: bool) {
+        recalled::searched(self.state.query(), self.state.options());
+        if replaced {
+            Recalled::Replacements.note(self.state.replace_text());
+        }
+        self.recall = Default::default();
+    }
+
+    /// Whether no other match is listed above the selected one.
+    fn is_at_first(&self) -> bool {
+        let first = (0..self.state.results.len()).find(|index| self.state.is_listed(*index));
+        self.state.selected_index.is_none() || self.state.selected_index == first
     }
 
     // --- Typing into the boxes ---
@@ -2654,6 +2690,7 @@ impl Widget for SearchPanel {
                     && go.contains(pos)
                 {
                     self.pending_confirm_exec = true;
+                    self.note(true);
                     ctx.emit(Action::Pressed);
                     return;
                 }
@@ -2722,6 +2759,7 @@ impl Widget for SearchPanel {
                                 .replace((flat, event.time))
                                 .is_some_and(|(row, at)| row == flat && event.time - at < DOUBLE_CLICK_SECS);
                             if self.state.activate_selected(double).is_some() {
+                                self.note(false);
                                 ctx.emit(Action::Selected(flat));
                             }
                         }
@@ -2809,10 +2847,12 @@ impl Widget for SearchPanel {
                             if self.state.activate_selected(true).is_some()
                                 && let Some(index) = self.state.selected_index
                             {
+                                self.note(false);
                                 ctx.emit(Action::Selected(index));
                             }
                         } else {
                             self.pending_search = true;
+                            self.note(false);
                             ctx.emit(Action::Submitted(self.state.query.clone()));
                         }
                         ctx.consume();
@@ -2829,19 +2869,28 @@ impl Widget for SearchPanel {
                         ctx.consume();
                         ctx.redraw();
                     }
+                    // In a box they go through what was in it before, and Down leads on to the results.
+                    Key::Up | Key::Down if self.step_back(*key == Key::Up) => {
+                        ctx.emit(Action::Changed);
+                        ctx.consume();
+                        ctx.redraw();
+                    }
                     Key::Down => {
                         if self.state.select_next().is_some() {
+                            self.focused_field = None;
                             self.reveal_selected(layout.tree_rect);
                             ctx.consume();
                             ctx.redraw();
                         }
                     }
-                    Key::Up => {
-                        if self.state.select_prev().is_some() {
+                    Key::Up if self.focused_field.is_none() => {
+                        if self.is_at_first() {
+                            self.focus_query();
+                        } else if self.state.select_prev().is_some() {
                             self.reveal_selected(layout.tree_rect);
-                            ctx.consume();
-                            ctx.redraw();
                         }
+                        ctx.consume();
+                        ctx.redraw();
                     }
                     Key::Tab => {
                         let next = match self.focused_field {
