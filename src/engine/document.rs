@@ -2124,6 +2124,20 @@ impl Document {
         self.patch(self.component_edits(index, kind, fields), record)
     }
 
+    /// Adds a script to entities, with the components each lacks that the script expects beside it.
+    pub(super) fn add_script(&mut self, kind: &str, places: &[(usize, Vec<(String, String)>)]) -> Result<(), String> {
+        self.as_one_edit(|document| {
+            for (index, parts) in places {
+                for (name, part) in parts {
+                    let text = block_text(&format!("{part} {name}"), &[]);
+                    document.patch(document.append(&document.entities[*index].block, &[text]), false)?;
+                }
+                document.bring_component(*index, kind, &[], false)?;
+            }
+            Ok(())
+        })
+    }
+
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
         let node = &self.entities[index];
         if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
@@ -2527,6 +2541,8 @@ pub(super) struct Script {
     /// `prefabs.bolt` of a behaviour that is written `for` it.
     pub target: Option<String>,
     pub fields: Vec<SchemaField>,
+    /// The components it expects beside it, each by the name it uses and its kind.
+    pub expects: Vec<(String, String)>,
 }
 
 /// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`. The files of a
@@ -2596,6 +2612,18 @@ fn note_above(source: &str, start: usize) -> String {
         }
     }
     note.trim().to_owned()
+}
+
+/// What the blocks `expects { body: CharacterBody2D }` in the body of a behaviour name.
+fn expected(parser: &Parser<'_>, body: usize) -> Vec<(String, String)> {
+    let members = parser.members(body);
+    let blocks = members.windows(2).filter(|pair| parser.text(pair[0]) == "expects" && parser.text(pair[1]) == "{");
+    let parts = blocks.flat_map(|pair| {
+        let parts = parser.members(pair[1]);
+        let named = parts.windows(3).filter(|part| parser.text(part[1]) == ":");
+        named.map(|part| (parser.text(part[0]).to_owned(), parser.text(part[2]).to_owned())).collect::<Vec<_>>()
+    });
+    parts.collect()
 }
 
 pub(super) fn script_components(source: &str) -> Vec<Script> {
@@ -2711,7 +2739,14 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
             });
             i = end;
         }
-        components.push(Script { name: name.to_owned(), target, fields });
+        let header = |i: &usize| !matches!(parser.text(*i), "" | ";" | "component" | "behaviour" | "behavior");
+        let body = if parser.text(at + 2) == "{" {
+            Some(at + 2)
+        } else {
+            (behind..parser.tokens.len()).take_while(header).find(|&i| parser.text(i) == "{")
+        };
+        let expects = body.filter(|_| !is_component).map_or_else(Vec::new, |body| expected(&parser, body));
+        components.push(Script { name: name.to_owned(), target, fields, expects });
     }
     components
 }
@@ -3538,6 +3573,17 @@ entity Yard {
             fields,
             [("way", "(0, 0)", true), ("mood", "Calm", false), ("off", "(1, 0)", false), ("shot", "prefabs.shot", false)]
         );
+        let source = "behaviour Hero(speed: f32 = 180) for prefabs.hero {
+            expects { body: CharacterBody2D, purse: Purse }
+            on ready { let expects = 1; }
+        }
+        behaviour Bare(speed: f32 = 1) for prefabs.hero;
+        behaviour Lamp { expects { light: OmniLight3D } }";
+        let expects: Vec<_> = script_components(source).into_iter().map(|script| script.expects).collect();
+        let part = |name: &str, kind: &str| (name.to_owned(), kind.to_owned());
+        let of_hero = vec![part("body", "CharacterBody2D"), part("purse", "Purse")];
+        assert_eq!(expects, [of_hero, vec![], vec![part("light", "OmniLight3D")]]);
+
         let inside = script_components("behaviour Bolt { var left: int; }");
         assert!(inside[0].fields.iter().all(|field| !field.is_given && !field.is_needed));
     }

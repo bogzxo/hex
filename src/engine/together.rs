@@ -396,6 +396,43 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Where a script goes, with the components that each entity lacks and the script expects beside it. Nothing if it isn't a
+    /// script or finds all it needs.
+    pub(super) fn places_for_script(&self, kind: &str) -> Option<Vec<(usize, Vec<(String, String)>)>> {
+        let doc = self.document.as_ref()?;
+        let mut bases = Bases::default();
+        let ids = self.chosen().into_iter().filter(|id| doc.entities[*id].component(kind).is_none());
+        let places: Vec<_> = ids.map(|id| (id, self.lacking(doc, id, kind, &mut bases))).collect();
+        places.iter().any(|(_, parts)| !parts.is_empty()).then_some(places)
+    }
+
+    /// What `script` expects and an entity has neither itself nor from its prefab. A part that is a script may expect more.
+    fn lacking(&self, doc: &Document, id: usize, script: &str, bases: &mut Bases) -> Vec<(String, String)> {
+        let of_name = |kind: &str| self.scripts.iter().map(|(script, _)| script).find(|script| script.name == kind);
+        let of_engine = self.component_kinds();
+        let node = &doc.entities[id];
+        let prefab = bases.of(doc, id, self.project.as_deref()).map(|prefab| &prefab.entities[0]);
+        let all = node.components.iter().chain(prefab.into_iter().flat_map(|prefab| &prefab.components));
+        let mut has: Vec<(String, String)> = all.map(|part| (part.name.clone(), part.kind.clone())).collect();
+        // Somebody took these out of a copy.
+        has.extend(node.removed_names().map(|name| (name.to_owned(), String::new())));
+        let mut parts = Vec::new();
+        let mut asks: Vec<_> = of_name(script).into_iter().collect();
+        while let Some(script) = asks.pop() {
+            for part in &script.expects {
+                let next = of_name(&part.1);
+                // One of the kind under another name stays the only one, and the Problems panel says what it should be called.
+                let is_there = has.iter().any(|(name, kind)| *name == part.0 || *kind == part.1);
+                if !is_there && (next.is_some() || of_engine.contains(&part.1)) {
+                    has.push(part.clone());
+                    parts.push(part.clone());
+                    asks.extend(next);
+                }
+            }
+        }
+        parts
+    }
+
     /// Takes a component of the last one chosen out of all that have it.
     pub(super) fn remove_everywhere(&mut self, component: usize) {
         let (Some(id), also) = (self.selected(), self.also()) else { return };

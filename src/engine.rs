@@ -2288,8 +2288,20 @@ impl EngineWorkspaceView {
             Err(why) if also.is_empty() => return self.result(Err(why)),
             own => own.ok().flatten(),
         };
-        match &mut self.document {
-            Some(document) if kind == "Ground3D" => {
+        let script = self.places_for_script(kind);
+        match (&mut self.document, script) {
+            (Some(document), Some(places)) => {
+                let mut came: Vec<_> = places.iter().flat_map(|(_, parts)| parts).map(|(_, kind)| kind.as_str()).collect();
+                came.sort_unstable();
+                came.dedup();
+                let said = format!("{kind} needs {}, so that came along.", came.join(", "));
+                let result = document.add_script(kind, &places);
+                if result.is_ok() {
+                    self.push_console(said, false);
+                }
+                self.result(result);
+            }
+            (Some(document), _) if kind == "Ground3D" => {
                 let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));
                 let result = document.add_ground(id, lies);
                 self.result(result);
