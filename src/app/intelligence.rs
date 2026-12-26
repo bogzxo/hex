@@ -3115,6 +3115,20 @@ mod hover_walk_tests {
                 .with_mounted_editor(|ed| ed.services().hover_card())
                 .flatten()
         }
+
+        /// What can come between a card and the press on its button, for a test that fails.
+        fn told(&mut self, step: &str, range: horizon::ui::editor_services::TextRange) -> String {
+            let app = self.app();
+            let (bar, looking) = (app.guidance_bar_height(), app.guidance_is_looking());
+            let dwell = app.intelligence_state.dwell.target.as_ref().map(|target| (target.range, target.version, target.shown));
+            let editor = app.with_mounted_editor(|ed| {
+                let hover = ed.services().hover().map(|hover| (hover.contents.clone(), hover.action.clone()));
+                let places = (ed.word_bounds(range), ed.services().hover_card(), ed.services().hover_button());
+                let (version, text) = (ed.document().version(), ed.document().text());
+                format!("word, card and button {places:?}, hover {hover:?}, version {version}, text {text:?}")
+            });
+            format!("{step}: line above the text {bar}, still looking {looking}, dwell {dwell:?}, {}", editor.unwrap_or_default())
+        }
     }
 
     /// A name with a Cyrillic letter in it reads like the other one, and no server says why it doesn't know it.
@@ -3131,8 +3145,8 @@ mod hover_walk_tests {
         window.0.set_scene(app);
         window.frame();
         window.app().open_file_at(file.clone(), None, None);
-        // What is missing for Rust is looked for beside all this. The line that says it moves the text down, and on a busy
-        // computer it came between the card and the press on its button. So it is there from the start.
+        // What is missing for Rust is looked for beside all this, and the line that says it moves the text down. So it is there
+        // from the start.
         window.app().guidance_found(&file, false);
         window.frame();
         window.frame();
@@ -3176,14 +3190,19 @@ mod hover_walk_tests {
                 before = now;
                 assert!(std::time::Instant::now() < end, "no button in line {line}");
             };
+            // Once in a whole run the press changed nothing, and nobody knows why. What was on screen at each step says it the
+            // next time.
+            let mut steps = vec![window.told("found", range)];
             window.move_to(button);
+            steps.push(window.told("pointer there", range));
             for phase in [Phase::Down, Phase::Up] {
                 window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, button, MouseButton::Left)));
                 window.frame();
+                steps.push(window.told(&format!("{phase:?}"), range));
             }
             window.frame();
             let text = window.app().with_mounted_editor(|ed| ed.document().line_at(line).to_owned());
-            assert_eq!(text.as_deref(), Some(after));
+            assert_eq!(text.as_deref(), Some(after), "pressed at {button:?}\n{}", steps.join("\n"));
             assert!(window.card().is_none());
         }
         drop(window);
