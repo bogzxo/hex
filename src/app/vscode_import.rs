@@ -254,10 +254,16 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
         ),
         "files.trimTrailingWhitespace" => set!(s.trim_whitespace, flag(value)),
         "files.insertFinalNewline" => set!(s.final_newline, flag(value)),
-        "files.autoSave" => set!(
-            s.auto_save,
-            words(value, &[("afterDelay", true), ("off", false)])
-        ),
+        "files.autoSave" => {
+            let (pause, leaving) = match value.as_str() {
+                Some("afterDelay") => (true, false),
+                Some("onFocusChange" | "onWindowChange") => (false, true),
+                Some("off") => (false, false),
+                _ => return Some(false),
+            };
+            (s.auto_save, s.auto_save_on_focus_change) = (pause, leaving);
+            Some(true)
+        }
         "files.autoSaveDelay" => set!(
             s.auto_save_delay,
             value
@@ -829,5 +835,7 @@ mod tests {
         assert_eq!(s.tab_size, 2);
         assert_eq!(apply_setting(&mut s, "editor.wordWrap", &Value::from("sideways")), Some(false));
         assert_eq!(apply_setting(&mut s, "nope", &Value::from(1)), None);
+        assert_eq!(apply_setting(&mut s, "files.autoSave", &Value::from("onFocusChange")), Some(true));
+        assert_eq!((s.auto_save, s.auto_save_on_focus_change), (false, true));
     }
 }

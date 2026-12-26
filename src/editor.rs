@@ -2024,13 +2024,11 @@ impl Editor {
         self.save_transforms = transforms;
     }
 
-    /// Saves the active tab as it is, without tidying it and without holding up the window. The autosave goes through here, a file
-    /// being typed into is never rewritten behind the caret (`savingQuietly` in the C# save).
-    pub fn save_active_quietly(&mut self) -> Result<SaveOutcome, EditorError> {
-        let Some(index) = self.active else {
-            return Err(EditorError::MissingPath);
-        };
-        self.save_tab_core(index, None, false, false, Wait::Aside { quiet: true })
+    /// Saves a tab as it is, without tidying it. Auto Save goes through here, a file being typed into is never rewritten
+    /// behind the caret. It only waits until the file is on the disk with `here`.
+    pub fn save_tab_quietly(&mut self, index: usize, here: bool) -> Result<SaveOutcome, EditorError> {
+        let wait = if here { Wait::Here } else { Wait::Aside { quiet: true } };
+        self.save_tab_core(index, None, false, false, wait)
     }
 
     /// Writes a tab over whatever its file has now.

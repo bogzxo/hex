@@ -128,7 +128,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
         "preview_tabs" => "single click editor italic replace",
         "unicode_highlight" => "invisible ambiguous characters zero width homoglyph bidirectional",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
-        | "auto_save_delay" => "files",
+        | "auto_save_delay" | "auto_save_on_focus_change" => "files",
         "reopen_last" | "persistent_process" | "persistent_at_login" => "files editor",
         "whats_changed_on_update" => "startup release notes",
         "module_link"
@@ -576,6 +576,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .slider()
         .unit("s")
         .depends_on("auto_save"),
+        UiSetting::new(
+            "auto_save_on_focus_change",
+            "Auto Save on Focus Change",
+            SettingKind::Flag,
+            "Save modified files when you go to another tab, another part of the window or another program.",
+        )
+        .group(SAVE),
         // ---- Editor · Files ----
         UiSetting::new(
             "files_associations",

@@ -3,6 +3,7 @@
 
 pub mod agentic;
 mod ai_edit;
+mod auto_save;
 pub mod args;
 #[cfg(test)]
 mod caret_tests;
@@ -241,6 +242,7 @@ pub struct HexApp {
     typed_ahead: typed_ahead::TypedAhead,
     file_drop: dropped::FileDrop,
     preferences_state: preferences::PreferencesState,
+    auto_save: auto_save::AutoSave,
     intelligence_state: intelligence::IntelligenceState,
     previews_state: previews::PreviewsState,
     designer_state: designer::DesignerState,
@@ -454,6 +456,7 @@ impl HexApp {
             typed_ahead: typed_ahead::TypedAhead::default(),
             file_drop: dropped::FileDrop::default(),
             preferences_state: preferences::PreferencesState::default(),
+            auto_save: auto_save::AutoSave::default(),
             intelligence_state: intelligence::IntelligenceState::default(),
             previews_state: previews::PreviewsState::default(),
             designer_state: designer::DesignerState::default(),
@@ -1873,7 +1876,9 @@ impl HexApp {
         };
         let list = prompt.names.join(", ");
         let question = format!("Save changes to {list} before closing?");
-        let choice = match PlatformDialogs::ask_save_changes(title, &question) {
+        let saved = self.auto_save_to_close(&prompt.tab_ids);
+        let answer = if saved { SaveChoice::Save } else { PlatformDialogs::ask_save_changes(title, &question) };
+        let choice = match answer {
             // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
             SaveChoice::Save
                 if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>

@@ -126,6 +126,8 @@ What is chosen moves, turns and is deleted together. The Inspector then changes 
 
 Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.
 
+**Auto Save** in the settings saves a file a moment after you stop writing. **Auto Save on Focus Change** saves it when you go to another tab, another part of the window or another program. With either of them, closing a file saves it without a question. A file that another program changed meanwhile is never written over.
+
 When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
 
 A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.

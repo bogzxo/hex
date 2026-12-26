@@ -18,7 +18,7 @@
 //! - The `poll_external_changes` result in `update`: `self.documents_handle_external(external);`.
 //! - `RunCommand`: try `self.documents_run_command(&cmd)` first; add
 //!   `commands.extend(HexApp::documents_commands())` to the catalog.
-//! - The autosave (`preferences_autosave`) saves with `ed.save_active_quietly()`, which does not tidy.
+//! - Auto Save (`auto_save.rs`) saves with `ed.save_tab_quietly()`, which does not tidy.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

@@ -27,7 +27,7 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
 use crate::bridge::{AppAction, SidebarView};
-use crate::editor::{DiffLook, EditorViewConfig, SaveOutcome, SaveTransforms, SideBySideDiff, TabId};
+use crate::editor::{DiffLook, EditorViewConfig, SaveTransforms, SideBySideDiff, TabId};
 use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
@@ -51,8 +51,6 @@ const POLL_SECS: f32 = 0.25;
 const DETECT_LINES: usize = 200;
 /// Allowed range of `tab_size` (`1..=16`).
 const TAB_SIZES: (i32, i32) = (1, 16);
-/// Allowed range of `auto_save_delay` seconds.
-const AUTO_SAVE_DELAYS: (f32, f32) = (0.25, 60.0);
 
 /// Settings that decide the workbench's look (a theme is parsed again only when one changes).
 #[derive(Clone, PartialEq)]
@@ -276,16 +274,6 @@ fn whitespace_of(said: &str) -> WhitespaceMode {
     }
 }
 
-/// Auto-save bookkeeping (`autoSaveIn`, `autoSaveVersion`, `autoSaveStill`, `autoSavedVersion`).
-#[derive(Default)]
-struct AutoSave {
-    tab: Option<TabId>,
-    version: u64,
-    still: f32,
-    /// A version is tried once: a save that asked something is not asked again every second.
-    tried: Option<(TabId, u64)>,
-}
-
 /// Per-instance preference state stored as `preferences_state` on [`super::HexApp`].
 ///
 /// Default construction is inert (no disk I/O, no environment reads, nothing applied).
@@ -300,7 +288,6 @@ pub(super) struct PreferencesState {
     keys_seeded: bool,
     applied: Option<Applied>,
     clock: f32,
-    autosave: AutoSave,
     /// Tabs whose indentation (`.editorconfig` / detection / settings) was already worked out.
     indented_tabs: Vec<u64>,
     /// The workspace folder whose stored trust was last put on `Tools` (see
@@ -457,7 +444,7 @@ impl super::HexApp {
         self.preferences_preview_pump();
         self.preferences_sync_center_face();
         self.preferences_text_pass();
-        self.preferences_autosave(dt);
+        self.auto_save_tick(dt);
     }
 
     /// Puts the caret look (`cursor_style`, `caret_glide`) on an editor the app just created or
@@ -1348,78 +1335,6 @@ impl super::HexApp {
             }
         }
         self.preferences_state.indented_tabs.extend(pending);
-        self.mount_active_editor();
-    }
-
-    // ------------------------------------------------------------------------------------------
-    // Auto-save (`UpdateAutoSave`)
-    // ------------------------------------------------------------------------------------------
-
-    /// Saves the active file by itself once it has stood still for `auto_save_delay` seconds
-    /// while `auto_save` is on. Quiet on success; a save that would overwrite a file changed on
-    /// disk is never forced (it is said once in the status bar and left to a manual save).
-    fn preferences_autosave(&mut self, dt: f32) {
-        let (enabled, delay) = {
-            let s = self.settings.borrow();
-            (
-                s.auto_save,
-                s.auto_save_delay
-                    .clamp(AUTO_SAVE_DELAYS.0, AUTO_SAVE_DELAYS.1),
-            )
-        };
-        if !enabled {
-            self.preferences_state.autosave = AutoSave::default();
-            return;
-        }
-
-        let tried = self.preferences_state.autosave.tried;
-        let current = self
-            .read_active_editor(|tab, widget| {
-                let place = (tab.id(), widget.document().version());
-                let file = !tab.is_placeholder() && !tab.is_diff() && tab.path().is_some();
-                // Nothing more is done for a version that was tried, so its text is not compared.
-                (file && !widget.read_only && (tried == Some(place) || tab.is_dirty_in(widget)))
-                    .then_some(place)
-            })
-            .flatten();
-        if self.mounted_tab.is_none() {
-            self.mount_active_editor();
-        }
-
-        let Some((id, version)) = current else {
-            self.preferences_state.autosave.tab = None;
-            return;
-        };
-        let state = &mut self.preferences_state.autosave;
-        if state.tab != Some(id) || state.version != version {
-            state.tab = Some(id);
-            state.version = version;
-            state.still = 0.0;
-            return;
-        }
-        state.still += dt;
-        if state.still < delay || state.tried == Some((id, version)) {
-            return;
-        }
-        state.tried = Some((id, version));
-
-        let outcome = self.with_editor(|ed| ed.save_active_quietly());
-        match outcome {
-            Ok(SaveOutcome::Saved(path)) => {
-                self.after_quiet_save(&path);
-            }
-            Ok(SaveOutcome::ExternalConflict(path)) => {
-                self.set_status(
-                    format!(
-                        "Auto-save skipped: {} changed on disk. Save manually to choose.",
-                        path.display()
-                    ),
-                    true,
-                );
-            }
-            Ok(_) => {}
-            Err(err) => self.set_status(format!("Auto-save failed: {err}"), true),
-        }
         self.mount_active_editor();
     }
 }

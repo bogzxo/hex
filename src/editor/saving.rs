@@ -265,7 +265,7 @@ mod tests {
         let saves: [(&str, Result<SaveOutcome, EditorError>); 7] = [
             ("save", editor.save_active()),
             ("save aside", editor.save_active_aside(true)),
-            ("autosave", editor.save_active_quietly()),
+            ("autosave", editor.save_tab_quietly(0, false)),
             ("save by its place", editor.save_tab(0)),
             ("keep mine", editor.save_tab_force(0)),
             ("save as", editor.save_active_as(&other)),
@@ -288,7 +288,7 @@ mod tests {
         let folder = Folder::new("emptied");
         let (mut editor, file) = opened(&folder);
         editor.active_tab_mut().expect("a tab").widget = CodeEditor::new("");
-        for saved in [editor.save_active(), editor.save_active_aside(true), editor.save_active_quietly()] {
+        for saved in [editor.save_active(), editor.save_active_aside(true), editor.save_tab_quietly(0, false)] {
             assert!(matches!(saved, Err(EditorError::NobodyEmptied(_))), "{saved:?}");
         }
         editor.finish_saves();

@@ -53,6 +53,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "final_newline",
     "auto_save",
     "auto_save_delay",
+    "auto_save_on_focus_change",
     "files_exclude",
     "search_exclude",
     "search_use_ignore_files",

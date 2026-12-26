@@ -817,6 +817,8 @@ pub struct HexSettings {
     pub final_newline: bool,
     pub auto_save: bool,
     pub auto_save_delay: f32,
+    /// Going to another tab, another part of the window or another program saves what was written.
+    pub auto_save_on_focus_change: bool,
     pub wrap_code: bool,
     pub minimap: bool,
     pub spell_check: bool,
@@ -1118,6 +1120,7 @@ impl Default for HexSettings {
             final_newline: false,
             auto_save: false,
             auto_save_delay: 1.0,
+            auto_save_on_focus_change: false,
             wrap_code: false,
             minimap: true,
             spell_check: false,
