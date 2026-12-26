@@ -37,6 +37,7 @@ mod play;
 pub(crate) use play::movement_override;
 pub(crate) use saves::SaveNews;
 mod prefabs;
+mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
@@ -454,6 +455,8 @@ enum Edit {
     /// Another name in every file of the project.
     Rename(project_names::What, String),
     DeclareTag,
+    /// What a new preset of the environment is called.
+    Preset,
 }
 
 struct Pictures {
@@ -921,7 +924,7 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs]);
+        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments]);
         assets.extend(beside);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
@@ -1007,6 +1010,9 @@ impl EngineWorkspaceView {
     /// A script of this project was written. What it declares is read again, so the inspector
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
+        if Category::path(path) == Some(Category::Environments) {
+            self.names.forget();
+        }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
             return;
         }
@@ -2059,6 +2065,10 @@ impl EngineWorkspaceView {
                 let plus = find(&Hit::Listed(marker_list::Press::DeclareTag))?;
                 Some(Rect::new(plus.right() - 200.0, plus.y, 200.0, plus.height))
             }
+            Edit::Preset => {
+                let save = find(&Hit::Environment(environment3d::Press::SavePreset))?;
+                Some(Rect::new(save.right() - 200.0, save.y, 200.0, save.height))
+            }
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -2135,6 +2145,7 @@ impl EngineWorkspaceView {
                 Edit::Find => "Search places",
                 Edit::Rename(..) => "New name in every file",
                 Edit::DeclareTag => "New tag",
+                Edit::Preset => "New preset",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -2274,7 +2285,7 @@ impl EngineWorkspaceView {
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
         let searched = |editor: &Editor| {
             use Edit::*;
-            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag)
+            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
         };
         let done = |editor: &Editor| editor.fault.is_some() || editor.all || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
@@ -2379,6 +2390,13 @@ impl EngineWorkspaceView {
                     }
                     Edit::DeclareTag => {
                         if let Err(why) = self.declare_tag(editor.text.trim()) {
+                            editor.fault = Some(why);
+                            self.edit = Some(editor);
+                            return true;
+                        }
+                    }
+                    Edit::Preset => {
+                        if let Err(why) = self.save_preset(&editor.text) {
                             editor.fault = Some(why);
                             self.edit = Some(editor);
                             return true;
@@ -2807,7 +2825,7 @@ impl EngineWorkspaceView {
                     if let Some(path) = self.dock.files.get(index).cloned() {
                         match Category::path(&path) {
                             Some(Category::Scenes | Category::Prefabs) => self.load(path),
-                            Some(Category::Scripts) => self.files_to_open.push((path, None)),
+                            Some(Category::Scripts | Category::Environments) => self.files_to_open.push((path, None)),
                             Some(Category::Sprites) => self.dock.tab = Tab::Animation,
                             _ if incoming::is_model(&path) => self.open_rig(&path),
                             _ => {}
@@ -3771,6 +3789,10 @@ impl Widget for EngineWorkspaceView {
             self.tick_3d(ctx, dt);
         }
         if let Some(delay) = self.tick_names() {
+            ctx.redraw_after(delay);
+        }
+        let over = self.hover.and_then(|point| self.hit(point));
+        if let Some(delay) = self.rest_on_preset(over) {
             ctx.redraw_after(delay);
         }
         let layout = self.layout(ctx.bounds);

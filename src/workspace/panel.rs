@@ -3375,6 +3375,8 @@ fn hor_kind(name: &str) -> Option<(&'static str, [f32; 3])> {
         Some(("package", [0.66, 0.47, 0.90]))
     } else if ends_with(".layout.hor") {
         Some(("layout", [0.12, 0.66, 0.62]))
+    } else if ends_with(".environment.hor") {
+        Some(("cloud", [0.36, 0.68, 0.86]))
     } else if name.eq_ignore_ascii_case("project.hor") {
         Some(("project", [0.55, 0.59, 0.66]))
     } else {
@@ -3382,7 +3384,7 @@ fn hor_kind(name: &str) -> Option<(&'static str, [f32; 3])> {
     }
 }
 
-/// The icon of a `.scene.hor`, `.prefab.hor`, `.layout.hor` or `project.hor` document.
+/// The icon of a `.scene.hor`, `.prefab.hor`, `.layout.hor`, `.environment.hor` or `project.hor` document.
 pub(crate) fn hor_kind_icon(path: &Path) -> Option<&'static str> {
     // Borrowed, not copied: the toolbar asks on every frame.
     let name = path.file_name()?.to_str()?;

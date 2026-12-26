@@ -30,6 +30,8 @@ pub(super) enum Category {
     Scenes,
     Prefabs,
     Scripts,
+    /// Presets of the environment.
+    Environments,
     Sprites,
     Audio,
     Tilemaps,
@@ -39,11 +41,12 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 9] = [
+    const ALL: [(Self, &str); 10] = [
         (Self::All, "All"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
         (Self::Scripts, "Scripts"),
+        (Self::Environments, "Environments"),
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
@@ -65,6 +68,9 @@ impl Category {
         }
         if file.ends_with(".prefab.hor") {
             return Some(Self::Prefabs);
+        }
+        if file.ends_with(super::presets3d::ENDING) {
+            return Some(Self::Environments);
         }
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),

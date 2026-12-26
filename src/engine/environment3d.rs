@@ -6,16 +6,19 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
-use horizon::components3d::{DayPhase, sun_height};
-use horizon_core::{Color, Rect};
+use horizon::components3d::DayPhase;
+use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::{Paint, Theme};
 
-use super::document::{Document, Write, entries_of, field_value, measure};
+use super::document::{Document, FileChange, Write, entries_of, field_value, measure};
 use super::inspector::{self, Inspector, Item, Property};
-use super::{Drag, EngineWorkspaceView, Hit, Region, label, schema3d};
+use super::presets3d::{self, Preset, Presets, Sky, sky_at};
+use super::project_names::why_no_name;
+use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, label, schema3d};
 
 /// The component that has all of it but the sun and the lens.
 pub(super) const ENVIRONMENT: &str = "Environment3D";
@@ -215,24 +218,26 @@ const LOOKS: [(&str, [f32; 4]); 5] = [
     ("Faded", [0.7, 0.9, 7_000.0, 0.05]),
 ];
 
-/// How the bar of the time looks at an hour, as the sky does then.
-fn sky_at(hours: f32) -> Color {
-    let mixed = |a: [f32; 3], b: [f32; 3], part: f32| std::array::from_fn(|at| a[at] + (b[at] - a[at]) * part.clamp(0.0, 1.0));
-    let (night, low, day) = ([0.08, 0.10, 0.22], [0.86, 0.48, 0.28], [0.42, 0.66, 0.92]);
-    let up = sun_height(hours);
-    let [r, g, b] = if up < 0.0 { mixed(night, low, up / 10.0 + 1.0) } else { mixed(low, day, up / 14.0) };
-    Color { r, g, b, a: 1.0 }
-}
-
 /// Hours as a clock shows them.
 fn clock(hours: f32) -> String {
     let minutes = (hours * 60.0).round() as u32 % (24 * 60);
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// A preset as the tab shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Chip {
+    title: String,
+    hint: Rc<str>,
+    /// None for one that can't be read.
+    sky: Option<Sky>,
+}
+
 /// The large controls at the top of the tab.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Control {
+    /// The presets, and which of them the scene looks like.
+    Presets(Rc<[Chip]>, Option<usize>),
     /// The time of day, if the scene has one.
     Time(Option<f32>),
     /// How far the weather is from clear to a storm, and whether it is one that the control gives.
@@ -252,6 +257,9 @@ pub(super) enum Press {
     NoTime,
     Weather,
     Look(usize),
+    Preset(usize),
+    /// Asks for the name of a new preset.
+    SavePreset,
     Add,
     /// Copies the line below the controls.
     Copy,
@@ -260,9 +268,17 @@ pub(super) enum Press {
 /// The looks have two rows.
 const LOOKS_IN_A_ROW: usize = 3;
 
+const PRESETS_IN_A_ROW: usize = 4;
+/// From a row of presets to the next one, and how high the sky of one is.
+const PRESET: (f32, f32) = (64.0, 42.0);
+
+/// So long the pointer rests on a preset before the viewport shows it. Who goes past them sees no flicker.
+const REST: Duration = Duration::from_millis(140);
+
 impl Control {
     pub fn height(&self) -> f32 {
         match self {
+            Self::Presets(chips, _) => 30.0 + chips.len().div_ceil(PRESETS_IN_A_ROW) as f32 * PRESET.0,
             Self::Time(_) | Self::Weather(..) => 76.0,
             Self::Looks(_) => 88.0,
             Self::Add => 64.0,
@@ -276,6 +292,42 @@ impl Control {
             }
         };
         match *self {
+            Self::Presets(ref chips, now) => {
+                label(canvas, font, "Presets", area.x + 3.0, area.y + 4.0, t.text);
+                let text = "+ Save preset";
+                let wide = font.measure(text, 13.0).x + 16.0;
+                let save = Rect::new(area.right() - wide, area.y + 1.0, wide, 24.0);
+                canvas.rounded_rect(save, 5.0, t.raised());
+                label(canvas, font, text, save.x + 8.0, save.y + 4.0, t.text);
+                press(save, Press::SavePreset, "Makes a preset out of the environment that the scene has now. Scripts can go over to it.");
+                let step = (area.width + 6.0) / PRESETS_IN_A_ROW as f32;
+                for (at, chip) in chips.iter().enumerate() {
+                    let (x, y) = ((at % PRESETS_IN_A_ROW) as f32 * step, (at / PRESETS_IN_A_ROW) as f32 * PRESET.0);
+                    let sky = Rect::new(area.x + x, area.y + 30.0 + y, step - 6.0, PRESET.1);
+                    let whole = Rect::new(sky.x, sky.y, sky.width, PRESET.0 - 4.0);
+                    // A long list is painted in every frame that is drawn.
+                    let Some(seen) = whole.expand(3.0).intersection(clip) else { continue };
+                    match chip.sky {
+                        Some(look) => presets3d::paint_sky(canvas, sky, look),
+                        None => {
+                            canvas.rounded_rect(sky, 4.0, t.sunken());
+                            canvas.stroke_rect(sky, 4.0, 1.0, t.danger);
+                            label(canvas, font, "!", sky.center().x - 2.0, sky.center().y - 9.0, t.danger);
+                        }
+                    }
+                    if now == Some(at) {
+                        canvas.stroke_rect(sky.expand(2.0), 6.0, 2.0, t.accent);
+                    }
+                    let ink = if now == Some(at) { t.text } else { t.readable_muted() };
+                    let wide = font.measure(&chip.title, 11.0).x;
+                    let left = sky.x + ((sky.width - wide) * 0.5).max(0.0);
+                    let below = Rect::new(sky.x - 2.0, sky.bottom() + 2.0, sky.width + 4.0, 16.0);
+                    canvas.clipped(below, |canvas| {
+                        canvas.text(font, &chip.title, Vec2::new(left, sky.bottom() + 4.0), 11.0, ink);
+                    });
+                    hits.push(Region::new(seen, Hit::Environment(Press::Preset(at)), Rc::clone(&chip.hint)));
+                }
+            }
             Self::Time(hours) => {
                 label(canvas, font, "Time of day", area.x + 3.0, area.y + 4.0, t.text);
                 let bar = Self::bar(area);
@@ -374,10 +426,22 @@ enum Changed {
     Time,
     Weather,
     Look,
+    /// The name of a preset that the scene got.
+    Preset(String),
+}
+
+/// The preset that the pointer rests on, and since when.
+#[derive(Clone, Copy, Debug)]
+struct Resting {
+    at: usize,
+    since: Instant,
+    /// It was pressed, so the scene has it. An undo is seen, though the pointer is still there.
+    is_taken: bool,
 }
 
 struct Built {
     revision: u64,
+    presets: Presets,
     folded: HashSet<usize>,
     items: Rc<[Item]>,
 }
@@ -389,6 +453,7 @@ pub(super) struct EnvironmentTab {
     pub scroll: f32,
     pub overflow: Cell<f32>,
     changed: Option<Changed>,
+    resting: Option<Resting>,
     built: RefCell<Option<Built>>,
 }
 
@@ -400,6 +465,7 @@ impl Default for EnvironmentTab {
             scroll: 0.0,
             overflow: Cell::default(),
             changed: None,
+            resting: None,
             built: RefCell::default(),
         }
     }
@@ -479,18 +545,38 @@ impl EnvironmentTab {
         }
     }
 
-    fn items(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>) -> Rc<[Item]> {
+    /// Goes along with the pointer, which is over a preset or over none. When to look again, if it has only just come there.
+    pub fn rest_on(&mut self, preset: Option<usize>) -> Option<f32> {
+        if self.resting.map(|resting| resting.at) != preset {
+            self.resting = preset.map(|at| Resting { at, since: Instant::now(), is_taken: false });
+        }
+        let resting = self.resting.filter(|resting| !resting.is_taken)?;
+        REST.checked_sub(resting.since.elapsed()).map(|left| left.as_secs_f32().max(0.01))
+    }
+
+    /// The preset that the viewport shows in place of the scene's own environment.
+    fn tried(&self) -> Option<usize> {
+        self.resting.filter(|resting| !resting.is_taken && resting.since.elapsed() >= REST).map(|resting| resting.at)
+    }
+
+    fn items(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>, presets: &Presets) -> Rc<[Item]> {
         if let Some(built) = &*self.built.borrow()
             && (built.revision, &built.folded) == (doc.revision(), &self.folded)
+            && built.presets.is(presets)
         {
             return Rc::clone(&built.items);
         }
-        let items: Rc<[Item]> = self.build(inspector, doc, root).into();
-        *self.built.borrow_mut() = Some(Built { revision: doc.revision(), folded: self.folded.clone(), items: Rc::clone(&items) });
+        let items: Rc<[Item]> = self.build(inspector, doc, root, presets).into();
+        *self.built.borrow_mut() = Some(Built {
+            revision: doc.revision(),
+            presets: presets.clone(),
+            folded: self.folded.clone(),
+            items: Rc::clone(&items),
+        });
         items
     }
 
-    fn build(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>) -> Vec<Item> {
+    fn build(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>, presets: &Presets) -> Vec<Item> {
         let Some(place) = find(doc, ENVIRONMENT) else { return vec![Item::Control(Control::Add)] };
         let (share, is_one_of_it) = share_of(numbers(doc, place, WEATHER), freezes(doc, place));
         let look = numbers(doc, place, LOOK);
@@ -498,7 +584,22 @@ impl EnvironmentTab {
         let now = LOOKS.iter().position(|(_, values)| look.iter().zip(values).all(is_near));
         let time = numbers(doc, place, [TIME])[0];
         let has_time = !time.is_nan();
-        let controls = [Control::Time(has_time.then_some(time)), Control::Weather(share, is_one_of_it), Control::Looks(now)];
+        let chip = |preset: &Preset| {
+            let title = preset.title();
+            let hint = match (&preset.wrong, &preset.path) {
+                (Some(why), _) => why.clone(),
+                (None, Some(_)) => format!("{title}. {}\n\nOf this project. Click to give it to the scene.", preset.about),
+                (None, None) => format!("{title}. {}\n\nClick to give it to the scene.", preset.about),
+            };
+            Chip { title, hint: hint.into(), sky: preset.wrong.is_none().then(|| preset.sky()) }
+        };
+        let worn = presets.iter().position(|preset| preset.is_worn(|field| raw(doc, place, field)));
+        let controls = [
+            Control::Presets(presets.iter().map(chip).collect(), worn),
+            Control::Time(has_time.then_some(time)),
+            Control::Weather(share, is_one_of_it),
+            Control::Looks(now),
+        ];
         let mut items: Vec<_> = controls.into_iter().map(Item::Control).collect();
         for (at, section) in SECTIONS.iter().enumerate() {
             let Some((id, component)) = find(doc, section.kind) else { continue };
@@ -563,6 +664,7 @@ impl EnvironmentTab {
             }
             Some(Changed::Time) => all(&[TIME]),
             Some(Changed::Look) => all(&LOOK),
+            Some(Changed::Preset(name)) => vec![format!("environment.blend_to(environments.{name}, 20s);")],
             // All of it at once, over a time.
             Some(Changed::Weather) => {
                 let Some(place) = find(doc, ENVIRONMENT) else { return vec![] };
@@ -604,7 +706,7 @@ impl EngineWorkspaceView {
         ctx.canvas.fill_rect(bounds, t.surface);
         label(ctx.canvas, ctx.font, "Inspector", bounds.x + 12.0, bounds.y + 9.0, t.readable_muted());
         let Some(doc) = &self.document else { return };
-        let items = self.environment.items(&self.inspector, doc, self.project.as_deref());
+        let items = self.environment.items(&self.inspector, doc, self.project.as_deref(), &self.names.index.presets);
         let clip = Rect::new(bounds.x, bounds.y + 38.0, bounds.width, (bounds.height - 77.0).max(0.0));
         let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, hits);
         self.environment.overflow.set((end + self.environment.scroll - clip.bottom()).max(0.0));
@@ -620,7 +722,9 @@ impl EngineWorkspaceView {
         let inside = Rect::new(row.x + 7.0, row.y, row.width - 14.0, row.height);
         ctx.canvas.clipped(inside, |canvas| label(canvas, ctx.font, &text, inside.x, inside.y + 5.0, ink));
         if !lines.is_empty() {
-            hits.push(Region::new(row, Hit::Environment(Press::Copy), format!("{}\n\nClick to copy.", lines.join("\n"))));
+            let is_missing = self.preset_to_bring().is_some();
+            let more = if is_missing { "Click to copy. The preset goes into the project with it." } else { "Click to copy." };
+            hits.push(Region::new(row, Hit::Environment(Press::Copy), format!("{}\n\n{more}", lines.join("\n"))));
         }
     }
 
@@ -676,13 +780,99 @@ impl EngineWorkspaceView {
                 self.result(result);
                 self.environment.changed = Some(Changed::Look);
             }
+            Press::Preset(at) => {
+                let result = self.give_preset(at);
+                self.result(result);
+            }
+            Press::SavePreset => self.begin_edit(Edit::Preset, String::new()),
             Press::Add => {
                 let result = self.document.as_mut()?.create_3d(None, "Environment", Some((ENVIRONMENT, "")), Vec3::ZERO, None);
                 self.result(result);
             }
-            Press::Copy => return Some(self.environment.lines(self.document.as_ref()?).join("\n")),
+            Press::Copy => {
+                if let Some(preset) = self.preset_to_bring().cloned() {
+                    let result = self.write_preset(&preset.name, preset.text);
+                    self.result(result);
+                }
+                return Some(self.environment.lines(self.document.as_ref()?).join("\n"));
+            }
         }
         None
+    }
+
+    /// Goes along with the pointer while it is over a preset. When to come back.
+    pub(super) fn rest_on_preset(&mut self, over: Option<Hit>) -> Option<f32> {
+        let over = over.filter(|_| self.drag.is_none() && self.edit.is_none());
+        self.environment.rest_on(over.and_then(|hit| if let Hit::Environment(Press::Preset(at)) = hit { Some(at) } else { None }))
+    }
+
+    /// The preset that the viewport shows for as long as the pointer rests on it, and the entity that would get it.
+    pub(super) fn preset_to_try(&self) -> Option<(usize, &Preset)> {
+        let preset = self.names.index.presets.get(self.environment.tried().filter(|_| self.shows_environment())?)?;
+        Some((entity(self.document.as_ref()?)?, preset)).filter(|_| preset.wrong.is_none())
+    }
+
+    /// Gives the scene the fields of a preset, as one step.
+    fn give_preset(&mut self, at: usize) -> Result<(), String> {
+        let Some(preset) = self.names.index.presets.get(at).cloned() else { return Ok(()) };
+        if let Some(why) = preset.wrong {
+            return Err(why);
+        }
+        let Some(doc) = &mut self.document else { return Ok(()) };
+        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment")?;
+        let is_new = |(name, value): &(String, String)| raw(doc, place, name).is_none_or(|now| now != *value);
+        let fields: Vec<_> = preset.fields.into_iter().filter(is_new).collect();
+        if !fields.is_empty() {
+            doc.write_fields(place.0, Some(place.1), fields)?;
+        }
+        self.environment.changed = Some(Changed::Preset(preset.name));
+        if let Some(resting) = &mut self.environment.resting {
+            resting.is_taken = true;
+        }
+        Ok(())
+    }
+
+    /// The ready preset that the line below the tab names, when the project doesn't have it yet.
+    fn preset_to_bring(&self) -> Option<&Preset> {
+        let Some(Changed::Preset(name)) = &self.environment.changed else { return None };
+        self.names.index.presets.iter().find(|preset| preset.name == *name && preset.path.is_none())
+    }
+
+    /// Makes a preset out of the environment of the scene. One of the project that is called like that gets the new values.
+    pub(super) fn save_preset(&mut self, typed: &str) -> Result<(), String> {
+        let name = presets3d::file_name(typed);
+        if let Some(why) = why_no_name(&name) {
+            return Err(why);
+        }
+        let doc = self.document.as_ref().ok_or("There is no scene.")?;
+        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment.")?;
+        let written = doc.entities[place.0].components[place.1].fields.iter().map(|field| field.name.clone());
+        let mut keys: Vec<_> = presets3d::always().collect();
+        for key in written.filter(|key| presets3d::can_have(key)) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        // The time of a scene without one is no time.
+        let value = |key: &String| raw(doc, place, key).filter(|value| value != "none" && value != "null");
+        let fields = keys.iter().filter_map(|key| Some((key.as_str(), value(key)?))).collect();
+        let text = presets3d::text_of(&name, fields);
+        self.write_preset(&name, text)?;
+        self.environment.changed = Some(Changed::Preset(name));
+        Ok(())
+    }
+
+    /// Writes the file of a preset, as a step that can be undone.
+    fn write_preset(&mut self, name: &str, after: String) -> Result<(), String> {
+        let root = self.root.clone().ok_or("A preset is a file of a project, and none is open.")?;
+        let there = self.names.index.presets.iter().find(|preset| preset.name == name).and_then(|preset| preset.path.clone());
+        let path = there.unwrap_or_else(|| root.join(presets3d::FOLDER).join(format!("{name}{}", presets3d::ENDING)));
+        let before = std::fs::read_to_string(&path).unwrap_or_default();
+        if before != after {
+            self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))?;
+            self.refresh_files();
+        }
+        Ok(())
     }
 
     /// Sets the time or the weather to where `x` is on its large control, as part of a drag.
@@ -840,7 +1030,7 @@ mod tests {
         let mut shown = open();
         let has_sun = |shown: &mut Shown| {
             let (doc, view) = (shown.view().document.as_ref().unwrap().clone(), shown.view());
-            let items = view.environment.items(&view.inspector, &doc, None);
+            let items = view.environment.items(&view.inspector, &doc, None, &Presets::default());
             items.iter().any(|item| matches!(item, Item::Section { title, .. } if title.contains("Sun")))
         };
         assert!(has_sun(&mut shown));
@@ -899,6 +1089,127 @@ mod tests {
         assert!(shown.view_mut().create_blocks("Weather: Rain"));
         assert_eq!((value(&shown, "weather.snow"), value(&shown, "weather.temperature")), (0.0, 15.0));
         assert_eq!(shown.source().matches("Environment3D").count(), 1);
+    }
+
+    fn preset(shown: &Shown, name: &str) -> usize {
+        shown.view().names.index.presets.iter().position(|preset| preset.name == name).expect("there is one")
+    }
+
+    #[test]
+    fn a_preset_is_one_step_and_its_line_goes_over_to_it() {
+        let mut shown = open();
+        let storm = preset(&shown, "storm");
+        let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(storm))).center();
+        shown.click(chip);
+        assert_eq!((value(&shown, "weather.rain"), value(&shown, TIME)), (0.95, 15.5), "{}", shown.source());
+        let source = shown.source();
+        assert_eq!((source.matches("fog:").count(), value(&shown, "fog.density")), (1, 0.012), "{source}");
+        let worn = |shown: &Shown| {
+            let (view, doc) = (shown.view(), shown.view().document.as_ref().unwrap());
+            let items = view.environment.items(&view.inspector, doc, None, &view.names.index.presets);
+            items.iter().find_map(|item| if let Item::Control(Control::Presets(_, worn)) = item { Some(*worn) } else { None }).unwrap()
+        };
+        assert_eq!(worn(&shown), Some(storm));
+        let doc = shown.view().document.as_ref().unwrap();
+        assert_eq!(shown.view().environment.lines(doc), ["environment.blend_to(environments.storm, 20s);"]);
+        // The same once more is no step.
+        shown.click(chip);
+        shown.view_mut().document.as_mut().unwrap().undo();
+        shown.frame();
+        assert_eq!((shown.source().as_str(), worn(&shown)), (SCENE, None));
+        // From the storm to the noon no rain is left.
+        shown.click(chip);
+        let noon = preset(&shown, "noon");
+        let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(noon))).center();
+        shown.click(chip);
+        assert_eq!(WEATHER.map(|key| value(&shown, key)), [0.18, 0.25, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_preset_is_tried_while_the_pointer_rests_on_it() {
+        let mut shown = open();
+        let storm = preset(&shown, "storm");
+        let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(storm))).center();
+        let tried = |shown: &Shown| shown.view().preset_to_try().map(|(entity, preset)| (entity, preset.name.clone()));
+        shown.send(InputEvent::moved(chip));
+        assert_eq!(tried(&shown), None, "it has only just come there");
+        std::thread::sleep(REST);
+        shown.frame();
+        assert_eq!(tried(&shown), Some((1, "storm".into())));
+        assert_eq!(shown.source(), SCENE);
+        // The view shows it, and has the scene's own again after the frame.
+        let doc = shown.view().document.as_ref().unwrap().clone();
+        let mut world = super::super::world3d::DocumentWorld3D::new(Path::new("."));
+        world.read(&doc);
+        let own = |world: &super::super::world3d::DocumentWorld3D| {
+            let (id, world) = (world.id_of(1).unwrap(), &world.world);
+            let environment = world.get::<horizon::components3d::Environment3D>(id).unwrap();
+            let rain = world.get::<horizon::nature::Weather>(id).map_or(0.0, |weather| weather.rain);
+            (rain, environment.time_of_day, environment.fog.density)
+        };
+        assert_eq!(own(&world), (0.0, None, 0.01));
+        let held = world.put_on(1, &shown.view().names.index.presets[storm].values).unwrap();
+        assert_eq!(own(&world), (0.95, Some(15.5), 0.012));
+        world.take_off(held);
+        assert_eq!(own(&world), (0.0, None, 0.01));
+        // Once it is pressed the scene has it, and an undo is seen though the pointer is still there.
+        shown.click(chip);
+        assert_eq!(tried(&shown), None);
+        shown.send(InputEvent::moved(Vec2::new(600.0, 300.0)));
+        shown.send(InputEvent::moved(chip));
+        std::thread::sleep(REST);
+        shown.frame();
+        assert_eq!(tried(&shown), Some((1, "storm".into())));
+        shown.send(InputEvent::moved(Vec2::new(600.0, 300.0)));
+        assert_eq!(tried(&shown), None);
+    }
+
+    #[test]
+    fn an_environment_becomes_a_preset_of_the_project() {
+        let root = std::env::temp_dir().join(format!("hex-presets-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut shown = open();
+        (shown.view_mut().root, shown.view_mut().project) = (Some(root.clone()), Some(root.clone()));
+        let read = |shown: &mut Shown| {
+            let files = shown.view().dock.files.clone();
+            shown.view_mut().names.read_now(&root, &files);
+            shown.frame();
+        };
+        let save = shown.area(|hit| *hit == Hit::Environment(Press::SavePreset)).center();
+        shown.click(save);
+        shown.type_in("1st");
+        shown.send(InputEvent::key(horizon_input::Key::Enter, true));
+        assert!(shown.view().edit.as_ref().is_some_and(|edit| edit.fault.is_some()), "a name begins with a letter");
+        shown.send(InputEvent::key(horizon_input::Key::Escape, true));
+        shown.click(save);
+        shown.type_in("Thin mist");
+        shown.send(InputEvent::key(horizon_input::Key::Enter, true));
+        assert!(shown.view().edit.is_none());
+        let path = root.join("environments/thin_mist.environment.hor");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("environment ThinMist {") && text.contains("density: 0.01,"), "{text}");
+        assert!(text.contains("rain: 0,") && !text.contains("time_of_day") && !text.contains("quality"), "{text}");
+        read(&mut shown);
+        let mist = preset(&shown, "thin_mist");
+        assert_eq!(shown.view().names.index.presets[mist].wrong, None, "{text}");
+        let doc = shown.view().document.as_ref().unwrap();
+        assert_eq!(shown.view().environment.lines(doc), ["environment.blend_to(environments.thin_mist, 20s);"]);
+        assert_eq!(shown.source(), SCENE);
+
+        // The line of a ready one brings its file along, or a script would name something that isn't there.
+        let storm = preset(&shown, "storm");
+        let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(storm))).center();
+        shown.click(chip);
+        let bring = root.join("environments/storm.environment.hor");
+        assert!(!bring.exists());
+        let line = shown.view_mut().press_environment(Press::Copy, 0.0);
+        assert_eq!(line.as_deref(), Some("environment.blend_to(environments.storm, 20s);"));
+        assert!(bring.exists());
+        read(&mut shown);
+        assert!(shown.view().names.index.presets[storm].path.is_some());
+        shown.view_mut().history(false);
+        assert!(!bring.exists() && value(&shown, "weather.rain") == 0.95, "the scene keeps it, the file was the last step");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

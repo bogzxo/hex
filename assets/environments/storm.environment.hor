@@ -1,0 +1,23 @@
+// A cloudburst with a gale, lightning and thunder.
+environment Storm {
+    time_of_day: 15.5,
+    weather: {
+        clouds: 1,
+        rain: 0.95,
+        snow: 0,
+        thunder: 0.7,
+        temperature: 13,
+    },
+    wind: { strength: 0.9 },
+    fog: {
+        density: 0.012,
+        height: 0,
+        falloff: 0.01,
+    },
+    exposure: { bias: -0.2 },
+    grading: {
+        white_temperature: 5900,
+        saturation: 0.75,
+        contrast: 1.08,
+    },
+}

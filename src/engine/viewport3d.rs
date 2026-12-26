@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Terrain3D, GroundPart3D, attach_to_bone};
+use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, EnvironmentPreset3D, GroundPart3D, Plants3D, Terrain3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::Frame;
@@ -584,6 +584,7 @@ impl Viewport3D {
         game: Option<&LivePoses>,
         chosen: Vec<usize>,
         painting: bool,
+        tried: Option<(usize, &EnvironmentPreset3D)>,
         area: Rect,
         card: Option<&Card>,
         frame: &mut Frame,
@@ -607,7 +608,11 @@ impl Viewport3D {
         self.act(&chosen);
         self.try_on(&chosen);
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
+        let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
         self.stage.draw(&self.scene.world, area, &[], card, frame);
+        if let Some(own) = own {
+            self.scene.take_off(own);
+        }
         let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
@@ -1385,7 +1390,8 @@ impl EngineWorkspaceView {
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         let painting = self.chosen_to_paint().is_some();
-        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, card, frame);
+        let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
+        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);
     }
 
     /// Chooses what was clicked, and opens the menu for it after a right click.

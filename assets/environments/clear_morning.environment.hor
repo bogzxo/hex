@@ -1,0 +1,23 @@
+// A cool, clear morning with a low sun and a little mist over the ground.
+environment ClearMorning {
+    time_of_day: 7.4,
+    weather: {
+        clouds: 0.15,
+        rain: 0,
+        snow: 0,
+        thunder: 0,
+        temperature: 12,
+    },
+    wind: { strength: 0.12 },
+    fog: {
+        density: 0.004,
+        height: 2,
+        falloff: 0.25,
+    },
+    exposure: { bias: 0 },
+    grading: {
+        white_temperature: 6900,
+        saturation: 1.02,
+        contrast: 1.02,
+    },
+}

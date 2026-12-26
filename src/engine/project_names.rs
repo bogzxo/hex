@@ -1,4 +1,5 @@
-//! The names that the files of a project share: its tags, its kinds of markers and their fields. What names them is read
+//! The names that the files of a project share: its tags, its kinds of markers and their fields, and the presets of its
+//! environment. What names them is read
 //! on a thread, and a name changes in every file at once, as one step back.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -16,6 +17,7 @@ use hidl_syntax::{Ast, NodeKind, TokenKind};
 use super::assets_dock::Category;
 use super::document::{Document, Field, FileChange, Script, field_value, script_enums, unquote};
 use super::prefabs;
+use super::presets3d::Presets;
 use super::tags::{self, TAGS};
 
 /// A file larger than this names nothing that is looked for.
@@ -74,6 +76,7 @@ pub(super) struct Index {
     /// The behaviours that a scene can give to any entity which has the parts that they expect.
     pub rules: Vec<Rule>,
     pub files: BTreeMap<PathBuf, Arc<FileNames>>,
+    pub presets: Presets,
     stamps: HashMap<PathBuf, Stamp>,
     /// What the scripts declared when the scenes were read with them.
     declared: Arc<(Declared, BTreeMap<String, gameplay::Place>)>,
@@ -135,6 +138,12 @@ impl Index {
         }
         let manifest = std::fs::read_to_string(root.join("project.hor")).unwrap_or_default();
         new.tags = horizon::assets2d::project_tags(&manifest);
+
+        let is_preset = |path: &&PathBuf| Category::path(path) == Some(Category::Environments);
+        let read = |path: &PathBuf| Some((path.clone(), std::fs::read_to_string(path).ok().filter(|text| text.len() < LARGEST)?));
+        let presets = Presets::of_files(files.iter().filter(is_preset).filter_map(read).collect());
+        // The tab that shows them is built again only for others.
+        new.presets = if presets.is_like(&self.presets) { self.presets.clone() } else { presets };
 
         let (mut declared, mut types) = (Declared::default(), BTreeMap::new());
         let is_script = |path: &Path| Category::path(path) == Some(Category::Scripts);

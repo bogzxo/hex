@@ -9,9 +9,10 @@ use std::time::SystemTime;
 
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
-use horizon::components3d::{DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D};
+use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
+use horizon::nature::Weather;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
 use super::document::Document;
@@ -137,6 +138,13 @@ pub(super) enum Light {
     Scene,
     Day,
     Evening,
+}
+
+/// What the environment of an entity is while it shows a preset.
+pub(super) struct Own {
+    id: EntityId,
+    environment: Environment3D,
+    weather: Weather,
 }
 
 /// Gives the layers the numbers that the project file at `root` gives them.
@@ -403,6 +411,29 @@ impl DocumentWorld3D {
 
     pub fn id_of(&self, index: usize) -> Option<EntityId> {
         *self.ids.get(index)?
+    }
+
+    /// Lets the environment of an entity look like a preset. The document knows nothing of that, so whoever does it gives back
+    /// what the environment was, see [`Self::take_off`].
+    pub fn put_on(&mut self, index: usize, preset: &EnvironmentPreset3D) -> Option<Own> {
+        let id = self.id_of(index)?;
+        let environment = self.world.get::<Environment3D>(id)?.clone();
+        // One that isn't there yet is one without wind and clouds.
+        let own = Own { id, environment, weather: self.world.get::<Weather>(id).cloned().unwrap_or_default() };
+        for (field, value) in &preset.fields {
+            // The engine's reader has looked at all of them.
+            _ = self.registry.set_property(&mut self.world, id, "Horizon.Rendering.Environment3D", field, value);
+        }
+        Some(own)
+    }
+
+    pub fn take_off(&mut self, own: Own) {
+        if let Some(now) = self.world.get_mut::<Environment3D>(own.id) {
+            *now = own.environment;
+        }
+        if let Some(now) = self.world.get_mut::<Weather>(own.id) {
+            *now = own.weather;
+        }
     }
 
     /// Whether it stands in the document itself, and doesn't come from a prefab.
