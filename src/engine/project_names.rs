@@ -723,8 +723,13 @@ impl ProjectNames {
         self.stale = true;
     }
 
+    /// Whether something was written that the index doesn't have yet.
+    pub fn is_reading(&self) -> bool {
+        self.reading.is_some() || self.stale
+    }
+
     pub fn is_busy(&self) -> bool {
-        self.reading.is_some() || self.stale || self.looking.is_some()
+        self.is_reading() || self.looking.is_some()
     }
 
     /// Looks whether an answer is there, and starts to read when something is new. Whether there is another index.

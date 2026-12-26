@@ -107,7 +107,8 @@ struct Placing {
     asked: super::viewport3d::Dropped,
     from: Vec2,
     spot: Option<Vec3>,
-    toward: Option<Vec3>,
+    /// Where the pointer looks since it was pulled away. The answer about the place can come later than that.
+    pulled: Option<(Vec3, Vec3)>,
     let_go: bool,
 }
 
@@ -127,6 +128,8 @@ pub(super) struct Marks {
     /// The kind that the next click puts down.
     pub placing: Option<String>,
     held: Option<Placing>,
+    /// The kind and the place of one that was put down before the project's names have its kind.
+    waiting: Option<(String, Vec3, Option<Quat>)>,
     pub keeps: Keeps,
 }
 
@@ -177,6 +180,13 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
         out.push(Mark { id: node.id, index: at, name: node.name.to_owned(), kind, icon, color: color_of(color), shape });
     });
     out
+}
+
+impl Placing {
+    /// The place on the level of its foot that it looks toward.
+    fn toward(&self) -> Option<Vec3> {
+        gizmos3d::meets(self.pulled?, self.spot?, Vec3::Y)
+    }
 }
 
 impl Marks {
@@ -465,7 +475,7 @@ impl EngineWorkspaceView {
         if let Some(held) = &marks.held
             && let Some(spot) = held.spot
         {
-            let place = Affine3A::from_rotation_translation(facing(spot, held.toward).unwrap_or(Quat::IDENTITY), spot);
+            let place = Affine3A::from_rotation_translation(facing(spot, held.toward()).unwrap_or(Quat::IDENTITY), spot);
             ctx.canvas.clipped(area, |canvas| {
                 if marker.shape == Shape::Figure {
                     paint_figure(canvas, sight.eye, area, place, color_of(marker.color));
@@ -557,7 +567,7 @@ impl EngineWorkspaceView {
 
     /// Begins to put one down where the pointer is. `asked` is what the view was asked about that place.
     pub(super) fn begin_mark(&mut self, asked: super::viewport3d::Dropped, at: Vec2) {
-        self.marks.get_mut().held = Some(Placing { asked, from: at, spot: None, toward: None, let_go: false });
+        self.marks.get_mut().held = Some(Placing { asked, from: at, spot: None, pulled: None, let_go: false });
     }
 
     /// The pointer moved with the button held. `ray` is where it looks now.
@@ -567,8 +577,15 @@ impl EngineWorkspaceView {
         if held.let_go {
             return;
         }
-        let ground = held.spot.and_then(|spot| gizmos3d::meets(ray, spot, Vec3::Y));
-        held.toward = ground.filter(|_| at.distance(held.from) > PULLED);
+        held.pulled = (at.distance(held.from) > PULLED).then_some(ray);
+    }
+
+    /// How the held one is turned if the renderer says that it stands here.
+    #[cfg(test)]
+    pub(super) fn turn_at(&mut self, spot: Vec3) -> Option<Quat> {
+        let held = self.marks.get_mut().held.as_mut().unwrap();
+        held.spot = Some(spot);
+        facing(spot, held.toward())
     }
 
     pub(super) fn let_mark_go(&mut self, keep: bool) {
@@ -594,7 +611,7 @@ impl EngineWorkspaceView {
                 placing.spot = view.answer(&placing.asked).map(|(at, _)| at);
             }
             match placing.spot {
-                Some(spot) if placing.let_go => done = Some((spot, facing(spot, placing.toward))),
+                Some(spot) if placing.let_go => done = Some((spot, facing(spot, placing.toward()))),
                 _ => {}
             }
             ctx.redraw();
@@ -609,9 +626,23 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Puts down what waited for the names of the project, once they are read.
+    pub(super) fn put_waiting(&mut self) {
+        if self.names.is_reading() {
+            return;
+        }
+        if let Some((kind, at, turn)) = self.marks.get_mut().waiting.take() {
+            self.put_mark(&kind, at, turn);
+        }
+    }
+
     /// A new entity with a component of a kind, with a box for a volume, and with the behaviours that belong to such a
-    /// marker.
+    /// marker. A kind that was made a moment ago isn't known yet, and neither is what belongs to it, so that one waits.
     pub(super) fn put_mark(&mut self, kind: &str, at: Vec3, turn: Option<Quat>) {
+        if self.names.index.kind(kind).is_none() && self.names.is_reading() {
+            self.marks.get_mut().waiting = Some((kind.to_owned(), at, turn));
+            return;
+        }
         let shape = self.names.index.kind(kind).map(|kind| kind.kind.marker.shape);
         let Some(document) = &mut self.document else { return };
         // In a prefab it is below the root.

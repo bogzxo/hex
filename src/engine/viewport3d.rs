@@ -2515,6 +2515,23 @@ mod tests {
         assert_eq!(document.source, before);
     }
 
+    #[test]
+    fn a_marker_turns_by_a_pull_that_was_quicker_than_the_answer() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.marks.get_mut().placing = Some("SpawnPoint".into());
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+        let on = |at: Vec3| area.min() + eye.on_screen(at, area.size()).unwrap();
+        let (spot, away) = (Vec3::new(-1.5, 0.0, -5.0), Vec3::new(1.5, 0.0, -5.0));
+        let (from, to) = (on(spot), on(away));
+        let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+        for (phase, at) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
+            send(&mut view, left(phase, at), at);
+        }
+        let turn = view.turn_at(spot).expect("it was pulled");
+        assert!((turn * Vec3::NEG_Z).distance(Vec3::X) < 1e-2, "{}", turn * Vec3::NEG_Z);
+    }
+
     /// Two blocks of one metre on odd places. V takes the left one by its upper right corner and puts that on the
     /// upper left one of the other.
     #[test]
