@@ -310,7 +310,7 @@ fn push_same<'a>(
     }
 }
 
-fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
+pub(super) fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
     let rest = line.strip_prefix("@@ -")?;
     let end = rest.find(" @@")?;
     let ranges = &rest[..end];

@@ -989,7 +989,7 @@ impl super::HexApp {
                     true,
                     Some((
                         format!(
-                            "'{}' was deleted on disk (buffer kept open)",
+                            "{} was deleted on disk. Save to bring it back.",
                             display_name(path)
                         ),
                         true,
@@ -1058,10 +1058,13 @@ impl super::HexApp {
 
         let notice = if kept_dirty > 0 {
             Some((
-                format!(
-                    "{kept_dirty} unsaved tab(s) kept open after '{}' was removed",
-                    display_name(target)
-                ),
+                match kept_dirty {
+                    1 => format!("{} was deleted. One file with unsaved changes stays open.", display_name(target)),
+                    _ => format!(
+                        "{} was deleted. {kept_dirty} files with unsaved changes stay open.",
+                        display_name(target)
+                    ),
+                },
                 true,
             ))
         } else {

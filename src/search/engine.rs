@@ -3,6 +3,7 @@
 //! Direct Rust port of C# `Hex.Core/Search/{HexSearch,HexSearch.Find,HexSearch.Replace}.cs`.
 
 use crate::bridge::DocumentLocation;
+use crate::editor::legacy;
 use crate::search::glob::{Excludes, IgnoreFile, Scope};
 use horizon_text::FindOptions;
 use regex::{Regex, RegexBuilder};
@@ -643,7 +644,7 @@ pub fn replace_in_file(
     compiled: Option<&Regex>,
 ) -> io::Result<usize> {
     let bytes = fs::read(path)?;
-    let (encoding, bom_len, text) = decode_text_bytes(&bytes);
+    let (encoding, bom_len, text) = decode_text_bytes(&bytes, path);
     let (swapped, count) = replace_in_text(&text, wanted, query, with, options, compiled);
     if count == 0 {
         return Ok(0);
@@ -1393,20 +1394,29 @@ fn search_and_tell(
                     scratch.starts_with(&[0xFF, 0xFE]) || scratch.starts_with(&[0xFE, 0xFF]);
                 local_scanned += 1;
 
-                if let Some(searcher) = &byte_searcher
-                    && !has_utf16_bom
+                let is_utf8 = || std::str::from_utf8(&scratch).is_ok();
+                let by_bytes = byte_searcher
+                    .as_ref()
+                    .filter(|_| !has_utf16_bom && (query.is_ascii() || is_utf8()))
+                    .map(|searcher| {
+                        scan_bytes_for_hits(
+                            &scratch,
+                            &file.path,
+                            roots,
+                            searcher,
+                            options.whole_word,
+                            MOST_FOUND,
+                            &mut file_results,
+                        )
+                    });
+                // In an encoding from before Unicode the bytes of a line don't say where something is in its text.
+                if let Some(found) = by_bytes
+                    && (!found || is_utf8())
                 {
-                    hit = scan_bytes_for_hits(
-                        &scratch,
-                        &file.path,
-                        roots,
-                        searcher,
-                        options.whole_word,
-                        MOST_FOUND,
-                        &mut file_results,
-                    );
+                    hit = found;
                 } else {
-                    let (_, _, text) = decode_text_bytes(&scratch);
+                    file_results.clear();
+                    let (_, _, text) = decode_text_bytes(&scratch, &file.path);
                     if text.contains('\0') {
                         local_scanned -= 1;
                         continue;
@@ -1754,7 +1764,7 @@ fn read_text_if_not_binary(path: &Path) -> Option<String> {
     if !has_utf16_bom && bytes.contains(&0) {
         return None;
     }
-    let (_, _, text) = decode_text_bytes(&bytes);
+    let (_, _, text) = decode_text_bytes(&bytes, path);
     (!text.contains('\0')).then_some(text)
 }
 
@@ -1763,10 +1773,12 @@ enum TextEncoding {
     Utf8,
     Utf16Le,
     Utf16Be,
+    Legacy(&'static encoding_rs::Encoding),
+    /// Bytes that are no text, one character for each.
     Latin1,
 }
 
-fn decode_text_bytes(bytes: &[u8]) -> (TextEncoding, usize, String) {
+fn decode_text_bytes(bytes: &[u8], path: &Path) -> (TextEncoding, usize, String) {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         let text = String::from_utf8_lossy(&bytes[3..]).into_owned();
         return (TextEncoding::Utf8, 3, text);
@@ -1789,11 +1801,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (TextEncoding, usize, String) {
     }
     match std::str::from_utf8(bytes) {
         Ok(s) => (TextEncoding::Utf8, 0, s.to_owned()),
-        Err(_) => (
-            TextEncoding::Latin1,
-            0,
-            bytes.iter().map(|&b| b as char).collect(),
-        ),
+        Err(_) => match legacy::read(bytes, path) {
+            Some((text, encoding)) => (TextEncoding::Legacy(encoding), 0, text),
+            None => (TextEncoding::Latin1, 0, bytes.iter().map(|&b| b as char).collect()),
+        },
     }
 }
 
@@ -1813,11 +1824,16 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Resu
                 out.extend_from_slice(&unit.to_be_bytes());
             }
         }
+        TextEncoding::Legacy(encoding) => {
+            let bytes = legacy::encode(text, encoding).map_err(|ch| {
+                let name = legacy::label(encoding);
+                io::Error::new(io::ErrorKind::InvalidData, format!("it is in {name}, which has no {ch}. Save it as UTF-8 first"))
+            })?;
+            out.extend_from_slice(&bytes);
+        }
         TextEncoding::Latin1 => {
             for ch in text.chars() {
-                out.push(u8::try_from(ch).map_err(|_| {
-                    io::Error::new(io::ErrorKind::InvalidData, format!("it is in Latin-1, which has no {ch}. Save it as UTF-8 first"))
-                })?);
+                out.push(u8::try_from(ch).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?);
             }
         }
     }
@@ -2041,7 +2057,9 @@ mod tests {
         let mut torn = vec![0xFF, 0xFE];
         torn.extend("Tuer dash\r\n".encode_utf16().flat_map(u16::to_le_bytes).chain([0x00, 0xD8]));
         for (bytes, with, replaced) in [
-            (b"T\xfcr dash\r\n".to_vec(), "\u{2014}", None),
+            // Windows 1252 has a dash, but no arrow.
+            (b"T\xfcr dash\r\n".to_vec(), "\u{2014}", Some(b"T\xfcr \x97\r\n".to_vec())),
+            (b"T\xfcr dash\r\n".to_vec(), "\u{2192}", None),
             (b"T\xfcr dash\r\n".to_vec(), "\u{e4}", Some(b"T\xfcr \xe4\r\n".to_vec())),
             (torn, "-", None),
             (b"Tuer dash\r\n".to_vec(), "\u{2014}", Some("Tuer \u{2014}\r\n".as_bytes().to_vec())),
@@ -2050,6 +2068,22 @@ mod tests {
             let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None);
             assert_eq!(done.ok(), replaced.as_ref().map(|_| 1), "{bytes:?}");
             assert_eq!(fs::read(&file).expect("the file"), replaced.unwrap_or(bytes));
+        }
+        fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn text_in_an_encoding_from_before_unicode_is_found_where_it_is() {
+        let folder = std::env::temp_dir().join(format!("hex-search-old-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        fs::write(folder.join("old.txt"), b"// eine lange Zeile\n// die Gr\xf6\xdfe der T\xfcr\n").expect("written");
+        for (query, column) in [("Gr\u{f6}\u{df}e", 7), ("der", 15), ("DER", 15)] {
+            let options = FindOptions { case_sensitive: query != "DER", ..FindOptions::default() };
+            let roots = [folder.clone()];
+            let found = search_workspace(&roots, query, options, "", "", &Excludes::default(), &HashMap::new(), None);
+            let places: Vec<_> = found.results.iter().map(|hit| (hit.line, hit.column, hit.length)).collect();
+            assert_eq!(places, [(1, column, query.len())], "{query}");
+            assert_eq!(found.results[0].line_text, "// die Gr\u{f6}\u{df}e der T\u{fc}r");
         }
         fs::remove_dir_all(folder).expect("removed");
     }

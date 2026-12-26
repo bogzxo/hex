@@ -119,6 +119,8 @@ pub(super) struct DocumentsState {
     typed: [Option<(TabId, u64)>; 2],
     /// The tabs that were unsaved when the strip was last made.
     pub(super) shown_unsaved: Vec<TabId>,
+    /// The tabs whose file was gone when the strip was last made.
+    pub(super) shown_deleted: Vec<TabId>,
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
@@ -1367,6 +1369,9 @@ impl super::HexApp {
                 "Go",
                 "Ctrl+Shift+\\",
             ),
+            // F7 is this in code that has no execution heatmap, see `tools_f7_command`.
+            command("edit.next_symbol_highlight", "Go: Next Symbol Highlight", "Go", ""),
+            command("edit.previous_symbol_highlight", "Go: Previous Symbol Highlight", "Go", "Shift+F7"),
         ]
     }
 
@@ -1664,6 +1669,8 @@ impl super::HexApp {
                 "fold_all" => ed.fold_all(),
                 "toggle_all_folds" => ed.toggle_all_folds(),
                 "go_to_bracket" => ed.go_to_bracket(),
+                "next_symbol_highlight" => ed.go_to_symbol_highlight(true),
+                "previous_symbol_highlight" => ed.go_to_symbol_highlight(false),
                 _ if CHANGES_LINES.contains(&name) => {
                     if let Some(widget) = ed.active_widget_mut()
                         && !widget.read_only

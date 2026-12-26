@@ -997,6 +997,9 @@ impl super::HexApp {
         for req in requests {
             self.vcs_apply_merge_save(req);
         }
+        if let Some(why) = self.vcs_merge_mut(MergeConflictView::take_not_saved).flatten() {
+            self.set_status(why, true);
+        }
     }
 
     /// Unloads the merge session from the single widget and hides it. Callers decide beforehand

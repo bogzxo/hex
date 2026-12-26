@@ -27,6 +27,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+. | A symbol in this file |
 | F12 | Where the name under the cursor comes from |
 | Shift+F12 | Everywhere it is used |
+| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
 | Ctrl+Tab | The tab you used last |
 | Ctrl+Shift+E | The tree of files |
 | F6 | The next part of the window, which are the text, the panel and the side bar |
@@ -56,8 +57,14 @@ All of them show the same project, so a script you save in Code is in the game y
 | Shift+Alt+F | Formats the file |
 | Alt+Up, Alt+Down | Moves the line |
 | Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a cursor above or below |
+| Shift+Alt and a drag | Selects the same columns of every line |
+| Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
+
+`Snippets: Surround with Snippet...` puts something around the lines that are selected, such as an `if` or a loop. Snippets have the form of VS Code, and `Snippets: Configure Snippets for This Language` opens the file for your own. One with `$TM_SELECTED_TEXT` in it can be put around something too. With several cursors a snippet or a suggestion is written at each of them.
+
+`Edit: Toggle Column Selection Mode` makes every drag select columns. While it is on, the status bar says so, and a click there switches it off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
 
@@ -88,7 +95,9 @@ What is chosen moves, turns and is deleted together. The Inspector then changes 
 
 Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.
 
-When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself.
+When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
+
+A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
 
 ## Next
 

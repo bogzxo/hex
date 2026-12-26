@@ -1,11 +1,16 @@
 //! Commands of the palette and their keys, each run once in a window.
 
 use std::fs;
+use std::time::{Duration, Instant};
 
+use horizon_input::Key;
 use horizon_text::TextPosition;
+use horizon_ui::Action;
 use horizon_ui::commands::parse_chord;
+use horizon_ui::panels::StatusBar;
 
-use super::shortcut_tests::{app, press, with_a_file};
+use super::reveal::Feature;
+use super::shortcut_tests::{TEXT, app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::AppAction;
 
@@ -108,26 +113,157 @@ fn a_snippet_is_picked_from_a_list() {
 }
 
 #[test]
+fn a_snippet_goes_around_what_is_selected() {
+    let (mut window, folder) = with_a_file("surround");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().select(TextPosition::new(1, 0), TextPosition::new(3, 0)));
+    run(&mut window, "snippets.surround");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert!(rows.iter().any(|row| row == "loop") && !rows.iter().any(|row| row == "if ( )"), "{rows:?}");
+    let at = rows.iter().position(|row| row == "if").expect("Rust has it");
+    for _ in 0..at {
+        window.key(Key::Down, None);
+    }
+    window.key(Key::Enter, None);
+    window.frame();
+    assert_eq!(window.text(), "fn main() {\n    if true {\n        one(1);\n        two(2);\n    }\n    three(3);\n}\n");
+    // The condition is selected, so it is typed over at once.
+    window.types("ok");
+    assert!(window.text().contains("    if ok {\n"), "{}", window.text());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// The file had no name, the year was 1970 and the clipboard was empty.
+#[test]
+fn a_snippet_knows_the_file_the_day_and_the_clipboard() {
+    let (mut window, folder) = with_a_file("snippet-variables");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(0, 0), false));
+    let before = window.text();
+    let year = chrono::Datelike::year(&chrono::Local::now());
+    app(&mut window).snippets_insert("// ${TM_FILENAME_BASE/(.*)/${1:/upcase}/} $RELATIVE_FILEPATH $CURRENT_YEAR $LINE_COMMENT\n");
+    window.frame();
+    assert_eq!(window.text(), format!("// MAIN main.rs {year} //\n{before}"));
+    let before = window.text();
+    app(&mut window).snippets_insert("<$CLIPBOARD>");
+    window.frame();
+    assert_eq!(window.text(), before, "the desktop has to hand it over first");
+    app(&mut window).shell_clipboard_text("a\r\nb");
+    window.frame();
+    assert_eq!(window.text(), before.replacen("fn main", "<a\nb>fn main", 1));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn what_the_editor_shows_is_switched_and_marked_in_the_menu() {
     let (mut window, folder) = with_a_file("view-switches");
     let shows = |window: &mut Window| {
         let shows = app(window).shell_menu_state().editor_shows;
         app(window).mount_active_editor();
-        [shows.word_wrap, shows.minimap, shows.whitespace, shows.sticky_scroll]
+        let text = [shows.word_wrap, shows.minimap, shows.whitespace, shows.sticky_scroll];
+        (text, shows.breadcrumbs, shows.column_selection)
     };
     let before = shows(&mut window);
     let commands = ["dawn.word_wrap", "view.toggle_minimap", "view.toggle_whitespace", "view.toggle_sticky_scroll"];
     for (at, command) in commands.into_iter().enumerate() {
         run(&mut window, command);
         let mut expected = before;
-        expected[at] = !before[at];
+        expected.0[at] = !before.0[at];
         assert_eq!(shows(&mut window), expected, "{command}");
         run(&mut window, command);
         assert_eq!(shows(&mut window), before, "{command} again");
     }
+    run(&mut window, "view.toggle_breadcrumbs");
+    run(&mut window, "view.toggle_column_selection");
+    assert_eq!(shows(&mut window), (before.0, !before.1, !before.2));
     let hints = app(&mut window).settings.borrow().inlay_hints;
     run(&mut window, "view.toggle_inlay_hints");
     assert_ne!(app(&mut window).settings.borrow().inlay_hints, hints);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_mode_of_the_editor_is_named_in_the_status_bar_and_switched_off_there() {
+    let (mut window, folder) = with_a_file("editor-modes");
+    let shown = |window: &mut Window| -> Vec<String> {
+        let app = app(window);
+        let bar = app.status_bar.and_then(|id| app.ui.get::<StatusBar>(id)).expect("a status bar");
+        bar.items().iter().map(|item| item.text.clone()).collect()
+    };
+    let modes = |window: &mut Window| {
+        app(window).with_mounted_editor(|code| (code.column_selection(), code.tab_moves_focus())).expect("an editor")
+    };
+    for (command, name, on) in [
+        ("view.toggle_column_selection", "Column Selection", (true, false)),
+        ("view.toggle_tab_moves_focus", "Tab Moves Focus", (false, true)),
+    ] {
+        let named = |window: &mut Window| shown(window).iter().position(|text| text == name);
+        assert_eq!((modes(&mut window), named(&mut window)), ((false, false), None));
+        run(&mut window, command);
+        assert_eq!(modes(&mut window), on);
+        let item = named(&mut window).unwrap_or_else(|| panic!("{name} is said"));
+        let app = app(&mut window);
+        let bar = app.status_bar.expect("a status bar");
+        assert!(app.shell_route_menu_action(bar, &Action::Selected(item)));
+        window.frame();
+        window.frame();
+        assert_eq!((modes(&mut window), named(&mut window)), ((false, false), None));
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_breadcrumbs_can_be_switched_off() {
+    let (mut window, folder) = with_a_file("no-breadcrumbs");
+    app(&mut window).guidance_reveal(Feature::Breadcrumbs);
+    window.frame();
+    let height = |window: &mut Window| app(window).outline_crumbs_height();
+    let before = height(&mut window);
+    assert!(before > 0.0);
+    run(&mut window, "view.toggle_breadcrumbs");
+    assert_eq!(height(&mut window), 0.0);
+    run(&mut window, "view.toggle_breadcrumbs");
+    assert_eq!(height(&mut window), before);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn f7_goes_through_the_places_of_the_symbol_at_the_cursor() {
+    let (mut window, folder) = with_a_file("symbol-places");
+    let file = folder.join("project").join("sum.rs");
+    fs::write(&file, "let sum = 1;\nlet summed = sum + 2;\nprint(sum);\n").expect("a file");
+    app(&mut window).open_file_at(file, None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    let caret = |window: &mut Window| app(window).with_mounted_editor(|code| code.document().caret()).expect("an editor");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(0, 5), false));
+    for (keys, line, column) in [("F7", 1, 13), ("F7", 2, 6), ("F7", 0, 4), ("Shift+F7", 2, 6), ("Shift+F7", 1, 13)] {
+        press(&mut window, parse_chord(keys).expect("a shortcut").first);
+        window.frame();
+        assert_eq!(caret(&mut window), TextPosition::new(line, column), "{keys}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn go_to_declaration_asks_the_server_for_it() {
+    let (mut window, folder) = with_a_file("declaration");
+    let file = folder.join("project").join("main.rs");
+    let lines = TEXT.split('\n').map(str::to_owned).collect();
+    let _server = app(&mut window).tools.lsp.open_over_pipes(&file, lines);
+    let caret = |window: &mut Window| app(window).with_mounted_editor(|code| code.document().caret());
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(3, 6), false));
+    run(&mut window, "lsp.go_to_declaration");
+    let start = Instant::now();
+    while caret(&mut window) != Some(TextPosition::new(1, 0)) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}, {}", caret(&mut window), app(&mut window).status.message);
+        window.frame();
+    }
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

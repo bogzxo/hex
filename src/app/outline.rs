@@ -654,6 +654,7 @@ impl HexApp {
         self.editor
             .active_tab()
             .is_some_and(|tab| !tab.is_diff() && !tab.is_placeholder())
+            && self.settings.borrow().breadcrumbs
             && !self.editor.is_split()
             && !self.designer_covers_editor()
             && !self.dawn_chrome_hidden()

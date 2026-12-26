@@ -2,6 +2,46 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 14, not out yet
+
+### What to know first
+
+- **Dawn is called Code and Dusk is called Terminal**, in the switch at the top, the menus, the guide and on the command line. The command palette finds the commands by the earlier names too. Shortcuts, settings and open tabs stay as they are.
+- **`keys.hor` is changed once at the first start.** It names a command by its id now, such as `file.save`, and no longer by its label. The file as it was stays beside it as `dawn_keys.before-14.hor`.
+- Fetching in the background and the blame in the line are off until you turn them on in the settings.
+- About fifty settings never had an effect and are gone from the Settings window. A file that holds them keeps them.
+- What Hex remembers about its panels no longer gets into your settings file.
+
+### New
+
+- **Merge editor:** both versions and the result are real code editors, with colours, line numbers, Undo and Find. Conflicts in the text have their colours and a button for each answer.
+- **Several windows:** New Window, Open Folder in New Window, Open Recent, Close Folder and Full Screen are in the File and View menus. The windows no longer overwrite each other's session.
+- **Git:** a repository can be cloned. Commit, Stage, Unstage, Discard and Open Changes are commands. The commit message is a real text field with several lines and the messages you wrote before. When Git refuses something, Hex says why and lists the files that are in the way.
+- **Column selection:** Ctrl+Shift+Alt and the arrow keys select the same columns of several lines, and a mode in the Edit menu makes every drag do it.
+- **Snippets:** Surround with Snippet puts one around the selected lines. Snippets of VS Code work with their variables, choices and transforms.
+- **Comparing:** the text on the screen can be compared with another tab, a file or the clipboard.
+- Selections can be formatted, ranges fold by level, and breadcrumbs can be hidden. F7 goes to the next place where a symbol is used, and Go to Declaration is a command.
+- Go to Definition works without a language server, from the declarations that Hex finds in the project.
+- Files in an encoding from before Unicode, such as Windows 1252, are opened, searched, compared and saved as they are. The status bar has Reopen with Encoding and Save with Encoding.
+- A rename reaches files that aren't open, and one Undo takes all of it back.
+- Language servers can ask questions and make edits by themselves. Both appear as a card.
+- Files dropped on the file tree are copied into the folder under the pointer.
+- The taskbar names the file and the folder of each window.
+
+### Better
+
+- A tab says when its file was deleted on disk.
+- With several cursors, suggestions come up and are written at every cursor, and so are snippets.
+- Tabs in a text reach to the next tab stop, so columns that are aligned with them line up.
+- Format on Type works. Format Document takes the indentation of the file and not that of the settings.
+- Sliders and colours of the layout designer change the layout while they are dragged, and one Undo takes the drag back.
+- A new game opens with its scene in the Engine workspace.
+- The debugger's words fit Rust, C++, C# and Python and no longer speak of a game there.
+- The status bar and Go to Line count letters and not bytes.
+- The list of breakpoints names the line that the debugger took.
+- The command palette has everything that the menus have.
+- Texts, menus and the guide use the terms of other editors and engines.
+
 ## Release 13, 26 December 2026
 
 ### What to know first

@@ -125,7 +125,7 @@ impl Drop for Open {
 fn a_comparison_of_something_that_is_no_text_is_never_written() {
     let mut open = Open::new("lost-picture");
     let bytes = b"\x89PNG\r\n\x1a\n\x00\xff\xfe picture".to_vec();
-    for (name, bytes) in [("hero.png", bytes), ("latin.txt", b"Gr\xfc\xdfe\r\n".to_vec())] {
+    for (name, bytes) in [("hero.png", bytes), ("noise.txt", b"Gr\xfc\x01\xdfe\r\n".to_vec())] {
         let file = open.write(name, &bytes);
         open.compare(&file, "before\n");
         press(&mut open.window, SAVE);
@@ -144,12 +144,19 @@ fn a_comparison_of_something_that_is_no_text_is_never_written() {
 #[test]
 fn a_comparison_keeps_the_encoding_and_the_ends_of_lines() {
     let mut open = Open::new("lost-lines");
-    for (encoding, text) in [(TextEncoding::Utf8, "one\r\ntwo\r\n"), (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"), (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n")] {
-        let file = open.write("lines.txt", encode_text(text, encoding));
+    let western = TextEncoding::Legacy(encoding_rs::WINDOWS_1252);
+    let bytes = |text: &str, encoding| encode_text(text, encoding).expect("it has all of them");
+    for (encoding, text) in [
+        (TextEncoding::Utf8, "one\r\ntwo\r\n"),
+        (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"),
+        (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n"),
+        (western, "// Gr\u{f6}\u{df}e f\u{fc}r \u{c4}nderungen\r\n"),
+    ] {
+        let file = open.write("lines.txt", bytes(text, encoding));
         open.compare(&file, "before\n");
         open.type_into_the_comparison("new ");
         press(&mut open.window, SAVE);
-        assert_eq!(fs::read(&file).expect("the file"), encode_text(&format!("new {text}"), encoding), "{encoding:?}");
+        assert_eq!(fs::read(&file).expect("the file"), bytes(&format!("new {text}"), encoding), "{encoding:?}");
         assert!(open.tabs().iter().all(|tab| !tab.1));
     }
 }

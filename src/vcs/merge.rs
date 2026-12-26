@@ -8,9 +8,10 @@
 //! no filesystem writes. Saving a resolved file always emits an explicit [`MergeSaveRequest`] for
 //! the host application to mediate.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::diff::diff_lines;
+use crate::editor::{EditorError, TextEncoding, decode_bytes, encode_text, legacy};
 
 const MARKER_START: &str = "<<<<<<<";
 const MARKER_BASE: &str = "|||||||";
@@ -332,86 +333,16 @@ impl LineEnding {
     }
 }
 
-/// Text encoding detected from BOM/UTF-8 validation so merged files round-trip cleanly.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextEncoding {
-    #[default]
-    Utf8,
-    Utf8Bom,
-    Utf16Le,
-    Utf16Be,
-}
-
-impl TextEncoding {
-    /// Decodes bytes to text if they represent valid UTF-8 or BOM-marked UTF-16. Returns `None` for binary data.
-    #[must_use]
-    pub fn decode(bytes: &[u8]) -> Option<(String, Self)> {
-        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            let text = std::str::from_utf8(&bytes[3..]).ok()?;
-            return Some((text.to_owned(), Self::Utf8Bom));
-        }
-        if bytes.starts_with(&[0xFF, 0xFE]) && (bytes.len() - 2) % 2 == 0 {
-            let units: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect();
-            let text = String::from_utf16(&units).ok()?;
-            return Some((text, Self::Utf16Le));
-        }
-        if bytes.starts_with(&[0xFE, 0xFF]) && (bytes.len() - 2) % 2 == 0 {
-            let units: Vec<u16> = bytes[2..]
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                .collect();
-            let text = String::from_utf16(&units).ok()?;
-            return Some((text, Self::Utf16Be));
-        }
-        if bytes.contains(&0) {
-            return None;
-        }
-        let text = std::str::from_utf8(bytes).ok()?;
-        Some((text.to_owned(), Self::Utf8))
+/// The text of one side, or `None` for something that is no text. `like` is the encoding of the side that is kept, which the bytes of
+/// an encoding from before Unicode don't tell.
+pub(super) fn text_of(bytes: &[u8], like: Option<TextEncoding>) -> Option<(String, TextEncoding)> {
+    if let Some(encoding @ TextEncoding::Legacy(old)) = like
+        && std::str::from_utf8(bytes).is_err()
+        && let Some(text) = legacy::decode(bytes, old)
+    {
+        return Some((text, encoding));
     }
-
-    /// Encodes `text` back to bytes using this encoding and BOM.
-    #[must_use]
-    pub fn encode(self, text: &str) -> Vec<u8> {
-        match self {
-            Self::Utf8 => text.as_bytes().to_vec(),
-            Self::Utf8Bom => {
-                let mut out = Vec::with_capacity(3 + text.len());
-                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-                out.extend_from_slice(text.as_bytes());
-                out
-            }
-            Self::Utf16Le => {
-                let mut out = Vec::with_capacity(2 + text.len() * 2);
-                out.extend_from_slice(&[0xFF, 0xFE]);
-                for unit in text.encode_utf16() {
-                    out.extend_from_slice(&unit.to_le_bytes());
-                }
-                out
-            }
-            Self::Utf16Be => {
-                let mut out = Vec::with_capacity(2 + text.len() * 2);
-                out.extend_from_slice(&[0xFE, 0xFF]);
-                for unit in text.encode_utf16() {
-                    out.extend_from_slice(&unit.to_be_bytes());
-                }
-                out
-            }
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Utf8 => "UTF-8",
-            Self::Utf8Bom => "UTF-8 BOM",
-            Self::Utf16Le => "UTF-16 LE",
-            Self::Utf16Be => "UTF-16 BE",
-        }
-    }
+    decode_bytes(bytes, Path::new("")).ok().filter(|(text, _)| !text.contains('\0'))
 }
 
 /// One clean or conflicting stretch in a three-way merge.
@@ -696,11 +627,11 @@ impl MergeModel {
         base_label: &str,
         theirs_label: &str,
     ) -> Self {
-        let (Some((base_s, _)), Some((mine_s, enc)), Some((theirs_s, _))) = (
-            TextEncoding::decode(base),
-            TextEncoding::decode(mine),
-            TextEncoding::decode(theirs),
-        ) else {
+        let mine_read = text_of(mine, None);
+        let like = mine_read.as_ref().map(|(_, encoding)| *encoding);
+        let (Some((base_s, _)), Some((mine_s, enc)), Some((theirs_s, _))) =
+            (text_of(base, like), mine_read, text_of(theirs, like))
+        else {
             return Self::binary(base.to_vec(), mine.to_vec(), theirs.to_vec());
         };
         let line_ending = LineEnding::detect(&mine_s);
@@ -732,9 +663,9 @@ impl MergeModel {
     /// Builds a two-way merge model when no common ancestor exists.
     #[must_use]
     pub fn from_two_bytes(mine: &[u8], theirs: &[u8]) -> Self {
-        let (Some((mine_s, enc)), Some((theirs_s, _))) =
-            (TextEncoding::decode(mine), TextEncoding::decode(theirs))
-        else {
+        let mine_read = text_of(mine, None);
+        let like = mine_read.as_ref().map(|(_, encoding)| *encoding);
+        let (Some((mine_s, enc)), Some((theirs_s, _))) = (mine_read, text_of(theirs, like)) else {
             return Self::binary(Vec::new(), mine.to_vec(), theirs.to_vec());
         };
         let line_ending = LineEnding::detect(&mine_s);
@@ -834,9 +765,10 @@ impl MergeModel {
             .count()
     }
 
-    /// Encodes `edited` preserving this file's encoding, BOM, line endings, and final newline.
+    /// Encodes `edited` preserving this file's encoding, BOM, line endings, and final newline. An error for a character that the
+    /// encoding doesn't have.
     #[must_use]
-    pub fn encode_result(&self, edited: &str) -> (String, Vec<u8>) {
+    pub fn encode_result(&self, edited: &str) -> (String, Result<Vec<u8>, EditorError>) {
         let mut text = normalize_line_endings(edited);
         if !text.is_empty() {
             let ends_nl = text.ends_with('\n');
@@ -856,7 +788,7 @@ impl MergeModel {
         } else {
             text.replace('\n', self.line_ending.as_str())
         };
-        let bytes = self.encoding.encode(&with_endings);
+        let bytes = encode_text(&with_endings, self.encoding);
         (with_endings, bytes)
     }
 }

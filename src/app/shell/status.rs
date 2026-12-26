@@ -13,7 +13,7 @@ use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use crate::bridge::{AppAction, BottomTab};
-use crate::editor::{TextEncoding, line_ending_label};
+use crate::editor::{TextEncoding, legacy, line_ending_label};
 use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
 
 use horizon_text::LineEnding;
@@ -26,6 +26,8 @@ const LANGUAGE_TIP: &str = "Select Language Mode";
 const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
 const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
+const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
+const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
 const BELL_TIP: &str = "Notifications, click for all of them";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
@@ -41,6 +43,9 @@ pub(super) struct StatusState {
     /// The items the shell adds after the host's own: how the file is indented and the bell.
     indent: Option<usize>,
     bell: Option<usize>,
+    /// Column selection and Tab that leaves the text, which are named only while they are on.
+    modes: Option<[usize; 2]>,
+    modes_shown: [bool; 2],
     /// The Hex Link and edit prediction items, and what they were last written with.
     link: Option<usize>,
     link_shown: Option<String>,
@@ -77,6 +82,8 @@ enum Pressed {
     Encoding,
     Problems,
     Indent,
+    Columns,
+    TabMoves,
     Bell,
     Link,
     Predictions,
@@ -172,12 +179,15 @@ impl HexApp {
         if self.shell_state.status.indent.is_none()
             && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
         {
+            let mode = |tip| bar.add_item("", true, true, tip);
+            self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
             self.shell_state.status.indent = Some(bar.add_item("", true, true, INDENT_TIP));
             self.shell_state.status.bell = Some(bar.add_item("$(bell)", true, true, BELL_TIP));
             self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
         }
         self.shell_sync_module_status_items(bar_id);
+        self.shell_sync_modes(bar_id);
         let Some(index) = self.shell_state.status.indent else {
             return;
         };
@@ -205,6 +215,22 @@ impl HexApp {
                 bar.set_text(index, &text);
             }
             self.shell_state.status.indent_shown = Some(now);
+        }
+    }
+
+    fn shell_sync_modes(&mut self, bar_id: WidgetId) {
+        let config = self.editor.config();
+        let on = [config.column_selection, config.tab_moves_focus];
+        let on = on.map(|on| on && self.status_shows_document_fields());
+        let status = &mut self.shell_state.status;
+        if on != status.modes_shown
+            && let Some(items) = status.modes
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            for ((index, on), name) in items.into_iter().zip(on).zip(["Column Selection", "Tab Moves Focus"]) {
+                bar.set_text(index, if on { name } else { "" });
+            }
+            status.modes_shown = on;
         }
     }
 
@@ -258,6 +284,8 @@ impl HexApp {
         let status = &self.shell_state.status;
         let pressed = [
             (status.indent.unwrap_or(usize::MAX), Pressed::Indent),
+            (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
+            (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
             (status.link.unwrap_or(usize::MAX), Pressed::Link),
             (
@@ -293,6 +321,8 @@ impl HexApp {
                 }
             }
             Pressed::Indent => self.queue.push(AppAction::OpenSettings),
+            Pressed::Columns => self.queue.push(AppAction::RunCommand("view.toggle_column_selection".to_owned())),
+            Pressed::TabMoves => self.queue.push(AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned())),
             Pressed::Bell => self.shell_open_notification_history(),
             Pressed::Language => {
                 if self
@@ -400,7 +430,7 @@ impl HexApp {
     }
 
     /// Line endings and encoding in one list: the swap first (a press of the C# item does that),
-    /// then the encoding the file is saved in.
+    /// then the two lists of encodings.
     pub(in crate::app) fn shell_open_encoding_picker(&mut self) {
         let (ending, encoding) =
             self.with_editor(|ed| (ed.active_line_ending(), ed.active_encoding()));
@@ -424,18 +454,39 @@ impl HexApp {
         );
         row.icon = "arrow-swap".to_owned();
         rows.push(row);
-        for candidate in TextEncoding::ALL {
-            let id = format!("encoding.set:{}", candidate.label());
-            let text = if candidate == encoding {
-                format!("Save with Encoding: {}  (current)", candidate.label())
-            } else {
-                format!("Save with Encoding: {}", candidate.label())
-            };
-            let mut row = PaletteCommand::new(id.clone(), text, AppAction::RunCommand(id));
+        for (id, text) in [("encoding.reopen", "Reopen with Encoding..."), ("encoding.save", "Save with Encoding...")] {
+            let mut row = PaletteCommand::new(id, text, AppAction::RunCommand(id.to_owned()));
             row.icon = "file-binary".to_owned();
+            row.detail = encoding.label().to_owned();
             rows.push(row);
         }
         self.shell_open_picker_rows("Line Endings and Encoding", "Pick one", rows);
+    }
+
+    /// The encodings, to read the file again in one of them or to save it in one from now on.
+    fn shell_pick_encoding(&mut self, reopen: bool) {
+        let now = self.with_editor(|ed| ed.active_tab().map(|tab| (tab.encoding(), tab.is_dirty())));
+        self.mount_active_editor();
+        let Some((now, unsaved)) = now else { return };
+        if reopen && unsaved {
+            self.set_status("Save the file first. What isn't saved would be lost when it is read again.", true);
+            return;
+        }
+        let old = legacy::all().map(TextEncoding::Legacy);
+        // One that begins with a mark for its encoding is always read in that one.
+        let unicode = TextEncoding::ALL.into_iter().filter(|encoding| !reopen || !encoding.has_bom());
+        let row = |encoding: TextEncoding| {
+            let id = format!("encoding.{}:{}", if reopen { "open" } else { "set" }, encoding.label());
+            let mut row = PaletteCommand::new(id.clone(), encoding.label(), AppAction::RunCommand(id));
+            row.icon = "file-binary".to_owned();
+            if encoding == now {
+                row.detail = "current".to_owned();
+            }
+            row
+        };
+        let rows = unicode.chain(old).map(row).collect();
+        let title = if reopen { "Reopen with Encoding" } else { "Save with Encoding" };
+        self.shell_open_picker_rows(title, "Pick an encoding", rows);
     }
 
     /// Opens the picker overlay on `rows` (a pick is queued as the row's action).
@@ -462,8 +513,8 @@ impl HexApp {
     }
 
     /// Runs the picker rows and the status bar's own commands: `language.auto`,
-    /// `language.set:<id>`, `line_ending.swap`, `encoding.set:<label>`. Returns `false` for any
-    /// other id.
+    /// `language.set:<id>`, `line_ending.swap`, `encoding.reopen`, `encoding.save`, `encoding.open:<label>`,
+    /// `encoding.set:<label>`. Returns `false` for any other id.
     pub(super) fn shell_run_status_command(&mut self, command: &str) -> bool {
         if command == "language.auto" {
             self.shell_set_language(None);
@@ -475,6 +526,14 @@ impl HexApp {
         }
         if command == "line_ending.swap" {
             self.shell_swap_line_endings();
+            return true;
+        }
+        if command == "encoding.reopen" || command == "encoding.save" {
+            self.shell_pick_encoding(command == "encoding.reopen");
+            return true;
+        }
+        if let Some(label) = command.strip_prefix("encoding.open:") {
+            self.shell_reopen_as(label);
             return true;
         }
         if let Some(label) = command.strip_prefix("encoding.set:") {
@@ -524,6 +583,26 @@ impl HexApp {
                 false,
             );
         }
+    }
+
+    fn shell_reopen_as(&mut self, label: &str) {
+        let Some(encoding) = TextEncoding::from_label(label) else {
+            return;
+        };
+        let read = self.with_editor(|ed| {
+            let name = ed.active_tab().map(|tab| tab.name().to_owned()).unwrap_or_default();
+            (name, ed.reopen_active_as(encoding))
+        });
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        let (text, is_error) = match read {
+            (name, Ok(true)) => (format!("{name} is read as {}", encoding.label()), false),
+            (name, Ok(false)) => {
+                (format!("Not all of {name} can be read as {}, so it can't be saved like this", encoding.label()), true)
+            }
+            (name, Err(error)) => (format!("Could not read {name} again: {error}"), true),
+        };
+        self.set_status(text, is_error);
     }
 
     fn shell_set_encoding(&mut self, label: &str) {
@@ -679,6 +758,112 @@ mod indent_tests {
                 assert_eq!(bar.text(at), said, "{name}");
             }
         }
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
+
+    use horizon_input::Key;
+
+    use super::*;
+
+    /// `Größe`, `Tür` and a line without umlauts.
+    const WESTERN: &[u8] = b"// die Gr\xf6\xdfe der T\xfcr\r\nint x;\r\n";
+
+    fn open(name: &str, bytes: &[u8]) -> (Window, PathBuf, PathBuf) {
+        let (mut window, folder) = with_a_file(name);
+        let file = folder.join("project/old.c");
+        fs::write(&file, bytes).expect("a file");
+        app(&mut window).open_file_at(file.clone(), Some(0), Some(0));
+        window.frame();
+        (window, folder, file)
+    }
+
+    fn run(window: &mut Window, id: &str) -> (String, bool) {
+        assert!(app(window).shell_run_status_command(id), "{id}");
+        window.frame();
+        let status = app(window).status_info();
+        (status.message.clone(), status.is_error)
+    }
+
+    fn save(window: &mut Window) {
+        app(window).dispatch(AppAction::SaveActive);
+        app(window).editor.finish_saves();
+        window.frame();
+    }
+
+    fn shown(window: &mut Window) -> (String, &'static str) {
+        let app = app(window);
+        let shown = app.with_editor(|ed| {
+            let tab = ed.active_tab().expect("a tab");
+            (tab.document().text().to_string(), tab.encoding().label())
+        });
+        app.mount_active_editor();
+        shown
+    }
+
+    #[test]
+    fn a_file_from_before_unicode_is_opened_and_saved_in_its_encoding() {
+        let (mut window, folder, file) = open("old-encoding", WESTERN);
+        let text = "// die Gr\u{f6}\u{df}e der T\u{fc}r\nint x;\n";
+        assert_eq!(shown(&mut window), (text.to_owned(), "Western (Windows 1252)"));
+        window.types("/\u{e4}");
+        save(&mut window);
+        assert_eq!(fs::read(&file).unwrap(), [b"/\xe4", WESTERN].concat());
+
+        // A character that isn't in it is named and nothing is written.
+        window.types("\u{2192}");
+        save(&mut window);
+        assert_eq!(fs::read(&file).unwrap(), [b"/\xe4", WESTERN].concat());
+        let said = app(&mut window).status_info().message.clone();
+        assert!(said.contains('\u{2192}') && said.contains("Western (Windows 1252)"), "{said}");
+
+        // As UTF-8 it goes.
+        run(&mut window, "encoding.set:UTF-8");
+        save(&mut window);
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("/\u{e4}\u{2192}{}", text.replace('\n', "\r\n")));
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_is_read_again_in_the_encoding_that_is_picked() {
+        let (mut window, folder, file) = open("pick-encoding", WESTERN);
+        run(&mut window, "encoding.reopen");
+        let rows = app(&mut window).shell_state.status.picker.all_commands();
+        assert!(rows.iter().any(|row| row.label == "Cyrillic (KOI8-R)") && !rows.iter().any(|row| row.label == "UTF-16 LE"), "{rows:?}");
+        let current: Vec<_> = rows.iter().filter(|row| row.detail == "current").map(|row| row.label.as_str()).collect();
+        assert_eq!(current, ["Western (Windows 1252)"]);
+        window.types("windows 1251");
+        window.key(Key::Enter, None);
+        window.frame();
+        assert_eq!(shown(&mut window), ("// die Gr\u{446}\u{42f}e der T\u{44c}r\nint x;\n".to_owned(), "Cyrillic (Windows 1251)"));
+        window.types("x");
+        save(&mut window);
+        assert_eq!(fs::read(&file).unwrap(), [b"x", WESTERN].concat());
+
+        // What isn't saved would be lost.
+        window.types("y");
+        let (said, failed) = run(&mut window, "encoding.reopen");
+        assert!(failed && said.starts_with("Save the file first."), "{said}");
+        save(&mut window);
+
+        // Bytes that are nothing in it can't be written back.
+        let (said, failed) = run(&mut window, "encoding.open:UTF-8");
+        assert!(failed && said.starts_with("Not all of old.c can be read as UTF-8"), "{said}");
+        window.types("z");
+        save(&mut window);
+        assert_eq!(fs::read(&file).unwrap(), [b"xy", WESTERN].concat());
+        assert!(!run(&mut window, "encoding.open:Western (Windows 1252)").1);
+        assert!(shown(&mut window).0.starts_with("xy// die Gr\u{f6}"));
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }

@@ -65,7 +65,7 @@ pub use merge::{
     DiskKind, DiskStamp, GitConflict, GitConflictPick, GitIndexStage, GitOperation,
     GitUnmergedFile, LineEnding, MergeBinarySides, MergeBlock, MergeChoice, MergeModel,
     MergeRefusal, MergeRefusalKind, MergeRegion, MergeSaveRequest, MergeSessionData, MergeSide,
-    MergeWorkResult, TextEncoding, find_conflicts, merge_three_way, parse_unmerged_stages,
+    MergeWorkResult, find_conflicts, merge_three_way, parse_unmerged_stages,
     settle_conflict,
 };
 pub use merge_widget::{MergeConflictView, MergeDraft, merge_draft_key};

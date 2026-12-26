@@ -180,6 +180,7 @@ impl Applied {
             scroll_past_end: s.scroll_past_end,
             line_numbers: s.line_numbers,
             sticky_scroll: s.sticky_scroll,
+            column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
             ..base.clone()
         };

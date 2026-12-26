@@ -256,6 +256,10 @@ impl HexApp {
             "view.toggle_line_numbers" => self.dawn_switch("Line numbers", |settings| &mut settings.line_numbers),
             "view.toggle_sticky_scroll" => self.dawn_switch("Sticky scroll", |settings| &mut settings.sticky_scroll),
             "view.toggle_inlay_hints" => self.dawn_switch("Inlay hints", |settings| &mut settings.inlay_hints),
+            "view.toggle_breadcrumbs" => self.dawn_switch("Breadcrumbs", |settings| &mut settings.breadcrumbs),
+            "view.toggle_column_selection" => {
+                self.dawn_switch("Column selection", |settings| &mut settings.column_selection);
+            }
             "view.toggle_whitespace" => self.dawn_toggle_whitespace(),
             "file.encoding" => self.shell_open_encoding_picker(),
             "dawn.language_mode" => self.dawn_language_mode(),

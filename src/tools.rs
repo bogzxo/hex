@@ -888,6 +888,10 @@ impl Tools {
         self.lsp.definition(path, line, character)
     }
 
+    pub fn request_declaration(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
+        self.lsp.declaration(path, line, character)
+    }
+
     pub fn request_type_definition(
         &mut self,
         path: &Path,
@@ -1452,6 +1456,13 @@ impl Tools {
                 category: "Language",
                 shortcut: "Ctrl+F12",
                 action: AppAction::RunCommand("lsp.go_to_implementation".into()),
+            },
+            CommandDescriptor {
+                id: "lsp.go_to_declaration",
+                label: "Go to Declaration",
+                category: "Language",
+                shortcut: "",
+                action: AppAction::RunCommand("lsp.go_to_declaration".into()),
             },
             CommandDescriptor {
                 id: "lsp.go_to_type_definition",

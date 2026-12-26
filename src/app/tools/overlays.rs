@@ -893,14 +893,14 @@ impl super::super::HexApp {
         );
     }
 
-    /// Whether `F7` means the execution heatmap: a debug session is on, or the file on screen is
-    /// code. Otherwise a Markdown file has `F7` for its preview.
-    pub(in crate::app) fn tools_f7_is_heatmap(&self) -> bool {
-        self.tools_debug_session_active()
-            || self
-                .editor
-                .active_path()
-                .is_some_and(|path| !crate::preview::is_markdown_path(path))
+    /// What `F7` does other than the preview, which it has in Markdown. While something is debugged and in HIDL it is
+    /// the execution heatmap, and in other code the next place of the symbol at the caret.
+    pub(in crate::app) fn tools_f7_command(&self) -> Option<&'static str> {
+        let path = self.editor.active_path();
+        if self.tools_debug_session_active() || path.is_some_and(is_hor) {
+            return Some("hidl.toggle_heatmap");
+        }
+        path.is_some_and(|path| !crate::preview::is_markdown_path(path)).then_some("edit.next_symbol_highlight")
     }
 }
 

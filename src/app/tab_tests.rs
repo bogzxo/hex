@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use horizon::Typed;
 use horizon_input::{InputEvent, Key, Modifiers};
@@ -11,6 +12,7 @@ use horizon_ui::commands::parse_chord;
 use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::dock::DockWorkbenchHost;
 use crate::workspace::ExplorerPanel;
 
 /// `main.rs`, `one.rs`, `two.rs` and `deep/three.rs`, opened in this order.
@@ -557,5 +559,44 @@ fn the_window_is_named_after_its_file_and_its_folder() {
     hex.with_editor(|editor| editor.close_all(false));
     window.frame();
     assert_eq!(app(&mut window).chrome_window_title(), "project - Hex");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// The names in the row of tabs.
+fn names(window: &mut Window) -> Vec<String> {
+    let app = app(window);
+    let host = app.workbench_host.expect("the row of tabs");
+    let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").center_tabs_mut().expect("the row");
+    row.strip.tabs().iter().map(|tab| tab.label.clone()).collect()
+}
+
+fn until_named(window: &mut Window, wanted: &[&str]) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while names(window) != wanted {
+        assert!(Instant::now() < end, "{:?} instead of {wanted:?}", names(window));
+        window.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Another program deletes a file that is open here, and either it or Hex brings it back.
+#[test]
+fn a_tab_says_that_its_file_was_deleted() {
+    let (mut window, folder) = with_a_file("deleted-tab");
+    let file = folder.join("project/main.rs");
+    let text = fs::read_to_string(&file).expect("the file");
+    until_named(&mut window, &["main.rs"]);
+    fs::remove_file(&file).expect("deleted");
+    until_named(&mut window, &["main.rs (deleted)"]);
+    fs::write(&file, &text).expect("back again");
+    until_named(&mut window, &["main.rs"]);
+
+    fs::remove_file(&file).expect("deleted");
+    until_named(&mut window, &["main.rs (deleted)"]);
+    window.types("x");
+    until_named(&mut window, &["main.rs (deleted) *"]);
+    press(&mut window, parse_chord("Ctrl+S").expect("a shortcut").first);
+    until_named(&mut window, &["main.rs"]);
+    assert_eq!(fs::read_to_string(&file).expect("saved").len(), text.len() + 1);
     let _ = fs::remove_dir_all(&folder);
 }

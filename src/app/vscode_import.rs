@@ -182,6 +182,8 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
             )
         ),
         "editor.stickyScroll.enabled" => set!(s.sticky_scroll, flag(value)),
+        "editor.columnSelection" => set!(s.column_selection, flag(value)),
+        "breadcrumbs.enabled" => set!(s.breadcrumbs, flag(value)),
         "editor.rulers" => set!(
             s.rulers,
             value.as_array().and_then(|a| {

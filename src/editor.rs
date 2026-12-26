@@ -11,6 +11,7 @@ mod diagnostics;
 mod diff;
 mod disk;
 mod file_io;
+pub(crate) mod legacy;
 mod nav;
 mod saving;
 mod split;
@@ -27,6 +28,7 @@ use horizon_tooling::Diagnostic;
 use horizon_ui::editor::{CodeEditor, WhitespaceMode};
 use web_time::Instant;
 
+use self::file_io::{read_again, read_as};
 use crate::bridge::{
     ActionQueue, AppAction, DiagnosticItem, DocumentLocation, Severity, StatusInfo,
 };
@@ -212,6 +214,8 @@ pub struct EditorViewConfig {
     pub problems_in_lines: bool,
     /// Tab leaves the text and goes to the next control, for people who work without a mouse.
     pub tab_moves_focus: bool,
+    /// A drag selects the same columns of every line.
+    pub column_selection: bool,
 }
 
 impl Default for EditorViewConfig {
@@ -232,6 +236,7 @@ impl Default for EditorViewConfig {
             sticky_scroll: true,
             problems_in_lines: true,
             tab_moves_focus: false,
+            column_selection: false,
         }
     }
 }
@@ -1434,7 +1439,7 @@ impl Editor {
         let Some(path) = tab.path.clone() else {
             return Ok(None);
         };
-        let loaded = read_document_file(&path)?;
+        let loaded = read_again(&path, tab.saved_encoding, tab.disk_text.as_deref())?;
         let after = tab.widget.document().text();
         if *after == *loaded.text {
             self.actions.push(AppAction::StatusMessage {
@@ -1964,7 +1969,26 @@ impl Editor {
             // It compares two texts that aren't the file.
             return Ok(());
         }
-        let mut loaded = read_document_file(&path)?;
+        let tab = &self.tabs[index];
+        let loaded = read_again(&path, tab.saved_encoding, tab.disk_text.as_deref())?;
+        self.show_loaded(index, loaded);
+        Ok(())
+    }
+
+    /// Reads the file of the shown tab in another encoding. `false` when not all of its bytes have a character there, and
+    /// then the file can't be saved from here. Nothing happens to a tab with unsaved changes.
+    pub fn reopen_active_as(&mut self, encoding: TextEncoding) -> Result<bool, EditorError> {
+        self.finish_saves();
+        let index = self.active.filter(|&index| !self.tabs[index].is_dirty() && !self.tabs[index].is_diff());
+        let index = index.ok_or(EditorError::MissingPath)?;
+        let path = self.tabs[index].path.clone().ok_or(EditorError::MissingPath)?;
+        let (loaded, lost) = read_as(&path, encoding)?;
+        self.tabs[index].bytes_lost = lost;
+        self.show_loaded(index, loaded);
+        Ok(!lost)
+    }
+
+    fn show_loaded(&mut self, index: usize, mut loaded: LoadedFile) {
         let lossy = loaded.contains_nul;
         if lossy {
             loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string()).into();
@@ -1986,13 +2010,12 @@ impl Editor {
             if lossy {
                 diff.lock_right();
             }
-            return Ok(());
+            return;
         }
         tab.widget.document_mut().replace(&loaded.text);
         tab.widget
             .document_mut()
             .set_line_ending(loaded.line_ending);
-        Ok(())
     }
 
     // ---------------------------------------------------------------------
@@ -2423,6 +2446,13 @@ impl Editor {
         }
     }
 
+    /// The next place, or the one before, where the symbol at the caret is written.
+    pub fn go_to_symbol_highlight(&mut self, forward: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.go_to_symbol_mark(forward);
+        }
+    }
+
     pub fn toggle_fold_at(&mut self, line: usize) {
         if let Some(w) = self.active_widget_mut() {
             w.toggle_fold_at(line);
@@ -2542,6 +2572,12 @@ impl Editor {
             }
         }
         changed
+    }
+
+    /// The tabs whose file was gone at the last look at the disk.
+    pub fn deleted_tabs(&self) -> impl Iterator<Item = TabId> {
+        let deleted = |tab: &&EditorTab| tab.external_change.kind() == Some(ExternalChangeKind::Deleted);
+        self.tabs.iter().filter(deleted).map(|tab| tab.id)
     }
 
     /// Immediately inspects the disk file for `index` and updates its
@@ -3075,7 +3111,8 @@ impl Editor {
                 tab.line_ending,
                 tab.saved_line_ending,
             );
-            let bytes = encode_text(&on_disk, tab.encoding);
+            let bytes = encode_text(&on_disk, tab.encoding)?;
+            legacy::remember(&target, tab.encoding.legacy());
             write_atomic(&target, &bytes)?;
             if same_path {
                 diff.mark_saved();
@@ -3165,7 +3202,8 @@ impl Editor {
             tab.line_ending,
             tab.saved_line_ending,
         );
-        let bytes = encode_text(&on_disk, tab.encoding);
+        let bytes = encode_text(&on_disk, tab.encoding)?;
+        legacy::remember(&target, tab.encoding.legacy());
         if let Wait::Aside { quiet } = wait
             && same_path
         {
@@ -3253,4 +3291,5 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.sticky_scroll = cfg.sticky_scroll;
     widget.problem_text = cfg.problems_in_lines;
     widget.set_tab_moves_focus(cfg.tab_moves_focus);
+    widget.set_column_selection(cfg.column_selection);
 }

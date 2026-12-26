@@ -11,6 +11,7 @@
 //! undo/redo, selection) is read through `HexApp::with_editor`, which unmounts the slot first and
 //! is followed by `HexApp::mount_active_editor`.
 
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 mod frame;
@@ -51,6 +52,15 @@ use crate::theme::{EditorShows, MainMenuController, MenuState};
 /// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
 const PALETTE_GAP: f32 = 56.0;
 
+/// What the text of the clipboard is wanted for. It comes a little after it was asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ClipboardFor {
+    #[default]
+    Pasting,
+    Comparing,
+    Snippets,
+}
+
 /// Per-instance shell state held by `HexApp` as `shell_state`. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct ShellState {
@@ -83,11 +93,10 @@ pub(super) struct ShellState {
     modes: modes::ModeState,
     /// The notice cards and the history behind them.
     toasts: toasts::ToastState,
-    /// Paste was asked for by a menu; the host reads the clipboard and calls
-    /// [`HexApp::shell_clipboard_text`].
-    paste_requested: bool,
-    /// The text of the clipboard is compared when it comes, not pasted.
-    compares_clipboard: bool,
+    /// What waits for the text of the clipboard, in the order it was asked for, and how much of that the desktop hasn't been asked yet.
+    /// [`HexApp::shell_clipboard_text`] gets the answers.
+    clipboard_for: VecDeque<ClipboardFor>,
+    clipboard_to_ask: usize,
     /// The key that started a command which goes on while it is held, and the command.
     held: Option<(Key, AppAction)>,
     /// What the keys would have started, kept instead of started while a test listens.
@@ -241,6 +250,8 @@ impl HexApp {
             minimap: settings.minimap,
             whitespace: settings.render_whitespace == "all",
             sticky_scroll: settings.sticky_scroll,
+            breadcrumbs: settings.breadcrumbs,
+            column_selection: settings.column_selection,
         }
     }
 
@@ -420,11 +431,10 @@ impl HexApp {
             self.shell_state.held = fired_by
                 .filter(|_| goes_on_while_held(&action))
                 .map(|key| (key, action.clone()));
-            // F7 is the Markdown preview in Markdown files and the execution heatmap in code
             if matches!(&action, AppAction::RunCommand(id) if id == "preview.toggle")
-                && self.tools_f7_is_heatmap()
+                && let Some(command) = self.tools_f7_command()
             {
-                action = AppAction::RunCommand("hidl.toggle_heatmap".to_owned());
+                action = AppAction::RunCommand(command.to_owned());
             }
             #[cfg(test)]
             if let Some(heard) = &mut self.shell_state.heard {
@@ -1038,8 +1048,7 @@ impl HexApp {
                 true
             }
             "edit.paste" => {
-                self.shell_state.paste_requested = true;
-                self.shell_state.compares_clipboard = false;
+                self.shell_ask_clipboard(ClipboardFor::Pasting);
                 true
             }
             // The Test menu is the Test Explorer's. The test task has a command of its own, `tasks.run_test_task`.
@@ -1102,28 +1111,31 @@ impl HexApp {
         }
     }
 
-    /// Whether a menu asked for Paste since the last call. **Call** once a frame in
-    /// `Scene::update`: when it is `true`, ask the desktop for the clipboard text
-    /// (`c.commands.request_clipboard_text()`), and hand it to [`Self::shell_clipboard_text`] from
+    /// How often the desktop is to be asked for the text of the clipboard since the last call. **Call** once a frame in
+    /// `Scene::update`, and hand the text to [`Self::shell_clipboard_text`] from
     /// `Scene::desktop_event` (`DesktopEvent::ClipboardText(Ok(text))`).
-    pub(super) fn shell_take_paste_request(&mut self) -> bool {
-        std::mem::take(&mut self.shell_state.paste_requested)
+    pub(super) fn shell_take_clipboard_requests(&mut self) -> usize {
+        std::mem::take(&mut self.shell_state.clipboard_to_ask)
+    }
+
+    pub(super) fn shell_ask_clipboard(&mut self, what_for: ClipboardFor) {
+        self.shell_state.clipboard_for.push_back(what_for);
+        self.shell_state.clipboard_to_ask += 1;
     }
 
     /// Asks for the text of the clipboard to compare it with the one on screen.
     pub(super) fn shell_compare_clipboard(&mut self) {
-        self.shell_state.paste_requested = true;
-        self.shell_state.compares_clipboard = true;
+        self.shell_ask_clipboard(ClipboardFor::Comparing);
     }
 
     /// The text of the clipboard as the desktop answered, empty when it holds none.
     pub(super) fn shell_clipboard_text(&mut self, text: &str) {
-        let compares = std::mem::take(&mut self.shell_state.compares_clipboard);
-        match (compares, text.is_empty()) {
-            (true, true) => self.set_status("The clipboard holds no text to compare.", true),
-            (true, false) => self.compare_with_clipboard(text),
-            (false, true) => {}
-            (false, false) => self.shell_paste_text(text),
+        match self.shell_state.clipboard_for.pop_front().unwrap_or_default() {
+            ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard holds no text to compare.", true),
+            ClipboardFor::Comparing => self.compare_with_clipboard(text),
+            ClipboardFor::Snippets => self.snippets_take_clipboard(text),
+            ClipboardFor::Pasting if text.is_empty() => {}
+            ClipboardFor::Pasting => self.shell_paste_text(text),
         }
     }
 

@@ -948,7 +948,8 @@ impl super::HexApp {
             },
             _ => None,
         };
-        if let Err(err) = write_atomic(&file, &encode_text(&on_disk, loaded.encoding)) {
+        let written = encode_text(&on_disk, loaded.encoding).and_then(|bytes| write_atomic(&file, &bytes));
+        if let Err(err) = written {
             self.set_status(format!("Can't revert {path}: {err}"), true);
             return;
         }

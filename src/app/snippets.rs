@@ -7,25 +7,34 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::{Datelike as _, Timelike as _};
 use horizon::ui::commands::Choice;
+use horizon::ui::snippets::{SnippetContext, SnippetTime};
 use horizon_tooling::Completion;
 use serde_json::Value;
 
 use super::HexApp;
 use super::dawn_extras::DawnPick;
+use super::shell::ClipboardFor;
 use super::tools::RequestMark;
 use super::vscode_import::{read_jsonc, vscode_file};
 use crate::bridge::{AppAction, CommandDescriptor};
 
 const CONFIGURE: &str = "snippets.configure";
 const INSERT: &str = "snippets.insert";
+const SURROUND: &str = "snippets.surround";
+/// The variable for the text that is selected. A snippet with it can be put around something.
+const SELECTED: &str = "TM_SELECTED_TEXT";
+const CLIPBOARD: &str = "CLIPBOARD";
+/// What can be put around a text without snippets of one's own.
+const OWN: &str = include_str!("../../assets/snippets/surround.code-snippets");
 /// How long after a look at the folders they are looked at again, when a list is asked for.
 const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 const SEVERAL: &str = "code-snippets";
 
 #[derive(Debug, Clone, PartialEq)]
 struct Snippet {
-    /// The words it is found by.
+    /// The words it is found by. Without one it is only in the lists.
     prefixes: Vec<String>,
     name: String,
     about: String,
@@ -40,6 +49,25 @@ pub(super) struct SnippetsState {
     looked: Option<Instant>,
     /// What is wrong with a file, said once for each time it is saved.
     wrong: Option<String>,
+    /// The text of the clipboard when a snippet with it was last offered, and the snippet that waits for it.
+    clipboard: Option<String>,
+    waits: Option<String>,
+}
+
+/// The clock of the computer.
+fn local_time() -> SnippetTime {
+    let now = chrono::Local::now();
+    SnippetTime {
+        year: now.year(),
+        month: now.month(),
+        day: now.day(),
+        weekday: now.weekday().num_days_from_sunday(),
+        hour: now.hour(),
+        minute: now.minute(),
+        second: now.second(),
+        unix: now.timestamp(),
+        ahead: now.offset().local_minus_utc() / 60,
+    }
 }
 
 /// The snippets of one file. For `python.json` the language is the name of the file.
@@ -65,7 +93,7 @@ fn read_snippets(path: &Path, text: &str) -> Result<Vec<Snippet>, String> {
             _ => Vec::new(),
         };
         let body = said(entry.get("body"), "\n");
-        if prefixes.is_empty() || body.is_empty() {
+        if body.is_empty() {
             continue;
         }
         let scope = if of_one {
@@ -177,27 +205,39 @@ impl HexApp {
         vec![
             command(CONFIGURE, "Snippets: Configure Snippets for This Language", "Preferences"),
             command(INSERT, "Snippets: Insert Snippet...", "Edit"),
+            command(SURROUND, "Snippets: Surround with Snippet...", "Edit"),
         ]
     }
 
     pub(super) fn snippets_run_command(&mut self, cmd: &str) -> bool {
         match cmd {
             CONFIGURE => self.snippets_edit(),
-            INSERT => self.snippets_list(),
+            INSERT => self.snippets_list(false),
+            SURROUND => self.snippets_list(true),
             _ => return false,
         }
         true
     }
 
-    /// Lists the snippets of the language of the text in front. The one that is picked is written at the caret.
-    fn snippets_list(&mut self) {
+    /// Lists the snippets of the language of the text in front, or those that go around what is selected. The one that is picked is
+    /// written at the caret.
+    fn snippets_list(&mut self, surround: bool) {
         let Some(language) = self.snippets_language() else {
             self.set_status("Open a file to insert a snippet into.", false);
             return;
         };
         self.snippets_look();
         let mut found: Vec<Snippet> = self.snippets.of_language(&language).cloned().collect();
+        if surround {
+            found.retain(|one| one.body.contains(SELECTED));
+            let own = read_snippets(Path::new("surround.code-snippets"), OWN).unwrap_or_default();
+            found.extend(own.into_iter().filter(|one| one.scope.contains(&language)));
+        }
         if self.snippets_say_what_is_wrong() && found.is_empty() {
+            return;
+        }
+        if surround && found.is_empty() {
+            self.set_status("There is nothing for this language yet. A snippet with $TM_SELECTED_TEXT in it goes around what is selected.", false);
             return;
         }
         if found.is_empty() {
@@ -212,11 +252,46 @@ impl HexApp {
             choice.detail = one.about.lines().next().unwrap_or_default().to_owned();
             (choice, DawnPick::Snippet(one.body))
         };
-        self.dawn_pick("Select a snippet to insert", found.into_iter().map(row).collect());
+        let title = if surround { "Select a snippet to put around the selection" } else { "Select a snippet to insert" };
+        self.dawn_pick(title, found.into_iter().map(row).collect());
     }
 
-    /// Writes a snippet at the caret and goes to the first place to fill in.
+    /// Writes a snippet at the caret and goes to the first place to fill in. One with the clipboard in it waits for the desktop to hand
+    /// that over.
     pub(super) fn snippets_insert(&mut self, body: &str) {
+        if body.contains(CLIPBOARD) {
+            self.snippets.waits = Some(body.to_owned());
+            self.shell_ask_clipboard(ClipboardFor::Snippets);
+        } else {
+            self.snippets_write(body);
+        }
+    }
+
+    /// The text of the clipboard, which a snippet asked for.
+    pub(super) fn snippets_take_clipboard(&mut self, text: &str) {
+        self.snippets.clipboard = Some(text.replace("\r\n", "\n"));
+        self.snippets_set_context();
+        if let Some(body) = self.snippets.waits.take() {
+            self.snippets_write(&body);
+        }
+    }
+
+    /// Tells the text in front what the variables of a snippet stand for.
+    fn snippets_set_context(&mut self) {
+        let path = self.editor.active_path().map(Path::to_path_buf);
+        let root = path.as_ref().and_then(|path| self.nav_roots().into_iter().find(|root| path.starts_with(root)));
+        let written = |path: PathBuf| path.to_string_lossy().into_owned();
+        let context = SnippetContext {
+            file_path: path.map(written),
+            workspace: root.or_else(|| self.primary_root()).map(written),
+            clipboard: self.snippets.clipboard.clone(),
+            now: Some(local_time),
+        };
+        self.with_mounted_editor(|code| code.set_snippet_context(context));
+    }
+
+    fn snippets_write(&mut self, body: &str) {
+        self.snippets_set_context();
         self.with_editor(|ed| {
             if let Some(code) = ed.active_widget_mut() {
                 code.insert_snippet(body);
@@ -303,6 +378,18 @@ impl HexApp {
         self.snippets_say_what_is_wrong();
     }
 
+    /// What is suggested can have variables in it, those of a language server too.
+    pub(super) fn snippets_prepare(&mut self, items: &[Completion]) {
+        let mut snippets = items.iter().filter_map(|item| item.snippet.as_deref()).peekable();
+        if snippets.peek().is_none() {
+            return;
+        }
+        if snippets.any(|body| body.contains(CLIPBOARD)) {
+            self.shell_ask_clipboard(ClipboardFor::Snippets);
+        }
+        self.snippets_set_context();
+    }
+
     /// Copies the user's snippets from VS Code. Files that Hex has already stay as they are. How many came over.
     pub(super) fn snippets_import(&mut self) -> usize {
         let from = vscode_file("settings.json").or_else(|| vscode_file("keybindings.json"));
@@ -367,6 +454,15 @@ mod tests {
     fn a_new_file_reads_and_holds_none_yet() {
         assert_eq!(read_snippets(Path::new("rust.json"), &first_text("rust")), Ok(Vec::new()));
         assert!(read_snippets(Path::new("rust.json"), "{ \"a\": ").is_err());
+    }
+
+    #[test]
+    fn everything_that_hex_puts_around_a_text_has_a_place_for_it() {
+        let own = read_snippets(Path::new("surround.code-snippets"), OWN).expect("they can be read");
+        assert!(own.len() > 20);
+        for one in own {
+            assert!(one.body.contains(SELECTED) && !one.scope.is_empty() && one.prefixes.is_empty(), "{}", one.name);
+        }
     }
 
     #[test]

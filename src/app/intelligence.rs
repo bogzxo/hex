@@ -1538,6 +1538,7 @@ impl super::HexApp {
         if items.is_empty() {
             return false;
         }
+        self.snippets_prepare(&items);
         self.tools_state.intelligence.completion = Some(CompletionSession { mark, items, incomplete: false });
         self.ui.request_redraw();
         true
@@ -1632,6 +1633,7 @@ impl super::HexApp {
                 self.mount_active_editor();
                 return;
             }
+            self.snippets_prepare(&list.items);
             self.tools_state.last_completions = list.items.iter().map(|i| i.text.clone()).collect();
             self.tools_state.intelligence.completion = Some(CompletionSession {
                 mark,

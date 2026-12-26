@@ -79,6 +79,7 @@ pub enum LspRequestKind {
     Hover,
     SignatureHelp,
     Definition,
+    Declaration,
     TypeDefinition,
     Implementation,
     References,
@@ -931,6 +932,13 @@ impl LspManager {
         ))
     }
 
+    pub fn declaration(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
+        self.flush_document(path);
+        let (key, srv) = self.server_for_cloned(path)?;
+        let req = srv.declaration(&path.to_string_lossy(), line, character)?;
+        Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::Declaration, req))
+    }
+
     pub fn type_definition(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
         self.flush_document(path);
         let (key, srv) = self.server_for_cloned(path)?;
@@ -1641,11 +1649,17 @@ impl ServerOverPipes {
                     let result = match method {
                         Some("initialize") => serde_json::json!({ "capabilities": {
                             "textDocumentSync": 2, "hoverProvider": true, "documentFormattingProvider": true,
+                            "declarationProvider": true,
                         } }),
                         Some("textDocument/hover") => serde_json::json!({ "contents": format!("{id} {name}") }),
                         Some("textDocument/formatting") => {
                             let start = serde_json::json!({ "line": 0, "character": 0 });
                             serde_json::json!([{ "range": { "start": start, "end": start }, "newText": format!("{id} {name} ") }])
+                        }
+                        // Everything is declared at the start of the second line.
+                        Some("textDocument/declaration") => {
+                            let start = serde_json::json!({ "line": 1, "character": 0 });
+                            serde_json::json!({ "uri": params["textDocument"]["uri"], "range": { "start": start, "end": start } })
                         }
                         Some("test/who") => serde_json::json!(format!("{id} {name}")),
                         _ => Value::Null,

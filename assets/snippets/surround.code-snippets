@@ -1,0 +1,128 @@
+{
+	// What Hex offers to put around the text that is selected, in the form of VS Code's snippets. None has a word it is found by, so they don't
+	// come up while somebody types.
+	"if ( )": {
+		"scope": "hidl,c,cpp,csharp,java,javascript,javascriptreact,typescript,typescriptreact,php,dart,kotlin,glsl,hlsl,wgsl",
+		"body": ["if (${1:true}) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"while ( )": {
+		"scope": "hidl,c,cpp,csharp,java,javascript,javascriptreact,typescript,typescriptreact,php,dart,kotlin,glsl,hlsl,wgsl",
+		"body": ["while (${1:true}) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"for ( in )": {
+		"scope": "hidl,dart,kotlin",
+		"body": ["for (${1:item} in ${2:items}) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"for ( ; ; )": {
+		"scope": "c,cpp,csharp,java,javascript,javascriptreact,typescript,typescriptreact,glsl,hlsl",
+		"body": ["for (${1:int} ${2:i} = 0; $2 < ${3:count}; $2++) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"foreach ( )": {
+		"scope": "csharp",
+		"body": ["foreach (var ${1:item} in ${2:items}) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"for ( of )": {
+		"scope": "javascript,javascriptreact,typescript,typescriptreact",
+		"body": ["for (const ${1:item} of ${2:items}) {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"try … catch": {
+		"scope": "cpp,csharp,java,kotlin,dart",
+		"body": ["try {", "\t$TM_SELECTED_TEXT", "} catch (${1:Exception} ${2:error}) {", "\t$0", "}"]
+	},
+	"try … catch ( )": {
+		"scope": "javascript,javascriptreact,typescript,typescriptreact",
+		"body": ["try {", "\t$TM_SELECTED_TEXT", "} catch (${1:error}) {", "\t$0", "}"]
+	},
+	"#region": {
+		"scope": "csharp",
+		"body": ["#region ${1:Name}", "$TM_SELECTED_TEXT", "#endregion"]
+	},
+	"if": {
+		"scope": "rust,go,swift",
+		"body": ["if ${1:true} {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"while": {
+		"scope": "rust,swift",
+		"body": ["while ${1:true} {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"for … in": {
+		"scope": "rust,swift",
+		"body": ["for ${1:item} in ${2:items} {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"for … range": {
+		"scope": "go",
+		"body": ["for ${1:_}, ${2:item} := range ${3:items} {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"loop": {
+		"scope": "rust",
+		"body": ["loop {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"unsafe": {
+		"scope": "rust",
+		"body": ["// SAFETY: ${1:why this is sound}", "unsafe {", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"if :": {
+		"scope": "python",
+		"body": ["if ${1:True}:", "\t$TM_SELECTED_TEXT"]
+	},
+	"while :": {
+		"scope": "python",
+		"body": ["while ${1:True}:", "\t$TM_SELECTED_TEXT"]
+	},
+	"for … in :": {
+		"scope": "python",
+		"body": ["for ${1:item} in ${2:items}:", "\t$TM_SELECTED_TEXT"]
+	},
+	"with :": {
+		"scope": "python",
+		"body": ["with ${1:open(name)} as ${2:file}:", "\t$TM_SELECTED_TEXT"]
+	},
+	"try … except": {
+		"scope": "python",
+		"body": ["try:", "\t$TM_SELECTED_TEXT", "except ${1:Exception} as ${2:error}:", "\t${0:raise}"]
+	},
+	"if … end": {
+		"scope": "lua",
+		"body": ["if ${1:true} then", "\t$TM_SELECTED_TEXT", "end"]
+	},
+	"while … end": {
+		"scope": "lua",
+		"body": ["while ${1:true} do", "\t$TM_SELECTED_TEXT", "end"]
+	},
+	"for … end": {
+		"scope": "lua",
+		"body": ["for ${1:_}, ${2:item} in ipairs(${3:items}) do", "\t$TM_SELECTED_TEXT", "end"]
+	},
+	"if … fi": {
+		"scope": "shellscript",
+		"body": ["if ${1:true}; then", "\t$TM_SELECTED_TEXT", "fi"]
+	},
+	"for … done": {
+		"scope": "shellscript",
+		"body": ["for ${1:item} in ${2:items}; do", "\t$TM_SELECTED_TEXT", "done"]
+	},
+	"{ }": {
+		"scope": "hidl,c,cpp,csharp,java,javascript,javascriptreact,typescript,typescriptreact,rust,go,php,dart,kotlin,swift,glsl,hlsl,wgsl",
+		"body": ["{", "\t$TM_SELECTED_TEXT", "}"]
+	},
+	"<tag>": {
+		"scope": "html,xml,xaml,vue,svelte,javascriptreact,typescriptreact",
+		"body": ["<${1:div}>", "\t$TM_SELECTED_TEXT", "</${1/^(\\S+).*$/$1/}>"]
+	},
+	"<!-- -->": {
+		"scope": "html,xml,xaml,vue,svelte,markdown",
+		"body": "<!-- $TM_SELECTED_TEXT -->"
+	},
+	"Code block": {
+		"scope": "markdown",
+		"body": ["```${1:text}", "$TM_SELECTED_TEXT", "```"]
+	},
+	"**bold**": {
+		"scope": "markdown",
+		"body": "**$TM_SELECTED_TEXT**"
+	},
+	"[link]( )": {
+		"scope": "markdown",
+		"body": "[$TM_SELECTED_TEXT](${1:address})"
+	}
+}
