@@ -9,7 +9,7 @@ use horizon_ui::EventCtx;
 
 use super::assets_dock::Category;
 use super::color_popover::Popover;
-use super::document::quoted;
+use super::document::{self, quoted};
 use super::inspector::{self, Kind, Property};
 use super::scene_tree::SceneTree;
 use super::{Drag, EngineWorkspaceView, Hit};
@@ -37,7 +37,7 @@ impl EngineWorkspaceView {
 
     /// Opens the picker or the curve editor beside a field.
     pub(super) fn open_popover(&mut self, property: Property, bounds: Rect) {
-        let Some(id) = self.selected() else { return };
+        let Some(id) = self.owner(&property) else { return };
         let anchor = self.property_area(&property, bounds);
         let Some(doc) = &self.document else { return };
         let raw = inspector::value(doc, id, &property);
@@ -61,11 +61,8 @@ impl EngineWorkspaceView {
                 }
                 _ => None,
             });
-        let (Some((property, area)), Some(id), Some(doc)) =
-            (found, self.selected(), &self.document)
-        else {
-            return false;
-        };
+        let Some((property, area)) = found else { return false };
+        let (Some(id), Some(doc)) = (self.owner(&property), &self.document) else { return false };
         let raw = inspector::value(doc, id, &property);
         self.popup = None;
         self.edit = None;
@@ -94,13 +91,11 @@ impl EngineWorkspaceView {
             return;
         };
         let at = ((x - bar.x) / bar.width.max(1.0)).clamp(0.0, 1.0);
-        let steps = if inspector::whole(&property.key) {
-            1.0
-        } else {
-            1000.0
-        };
-        let value = ((minimum + at * (maximum - minimum)) * steps).round() / steps;
-        let _ = self.write_everywhere(id, &property, &value.to_string(), false);
+        let value = inspector::even(minimum + at * (maximum - minimum), (minimum, maximum), inspector::whole(&property.key));
+        // An angle stays one.
+        let now = self.shown_value(id, &property).unwrap_or_default();
+        let unit = document::measure(&now).map_or("", |(_, unit)| unit);
+        let _ = self.write_everywhere(id, &property, &format!("{value}{unit}"), false);
     }
 
     /// The name of a dropped asset's entity: its file's, with a number if that is taken.

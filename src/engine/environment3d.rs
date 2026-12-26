@@ -1,0 +1,917 @@
+//! The tab Environment beside the Inspector: weather, wind, fog, sun, sky, exposure, color grading and the lens of a 3D scene in one
+//! place, whatever is chosen in it. Each of its lines is a field of a component, as in the Inspector, so typing, dragging, undo and
+//! the running game know nothing of the tab.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
+use std::path::Path;
+use std::rc::Rc;
+
+use glam::{Vec2, Vec3};
+use horizon::components3d::{DayPhase, sun_height};
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Font};
+use horizon_ui::{Paint, Theme};
+
+use super::document::{Document, Write, entries_of, field_value, measure};
+use super::inspector::{self, Inspector, Item, Property};
+use super::{Drag, EngineWorkspaceView, Hit, Region, label, schema3d};
+
+/// The component that has all of it but the sun and the lens.
+pub(super) const ENVIRONMENT: &str = "Environment3D";
+const SUN: &str = "DirectionalLight3D";
+const CAMERA: &str = "Camera3D";
+
+/// Who presses the title of a group in the tab folds the number of that group behind this one.
+pub(super) const FOLDS: usize = 20_000;
+
+/// How far the slider of a field goes, and what its number counts. Whoever types can go further.
+const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
+    (
+        ENVIRONMENT,
+        &[
+            ("time_of_day", 0.0, 24.0, "h"),
+            ("day_length", 0.0, 3_600.0, "s"),
+            ("weather.clouds", 0.0, 1.0, ""),
+            ("weather.rain", 0.0, 1.0, ""),
+            ("weather.snow", 0.0, 1.0, ""),
+            ("weather.thunder", 0.0, 1.0, ""),
+            ("weather.temperature", -20.0, 40.0, "\u{b0}C"),
+            ("weather.dry_time", 10.0, 600.0, "s"),
+            ("weather.volume", 0.0, 1.0, ""),
+            ("wind.strength", 0.0, 1.0, ""),
+            ("wind.direction", 0.0, 360.0, ""),
+            ("wind.gusts", 0.0, 1.0, ""),
+            ("fog.density", 0.0, 0.08, ""),
+            ("fog.height", -5.0, 40.0, "m"),
+            ("fog.falloff", 0.0, 1.0, ""),
+            ("fog.anisotropy", -1.0, 1.0, ""),
+            ("sky.intensity", 0.0, 3.0, "\u{d7}"),
+            ("sky.sun_intensity", 0.0, 130_000.0, "lux"),
+            ("gi.intensity", 0.0, 3.0, "\u{d7}"),
+            ("gi.ambient_intensity", 0.0, 20_000.0, "lux"),
+            ("exposure.ev100", -4.0, 18.0, "EV"),
+            ("exposure.bias", -4.0, 4.0, "EV"),
+            ("exposure.speed_up", 0.0, 10.0, ""),
+            ("exposure.speed_down", 0.0, 10.0, ""),
+            ("exposure.histogram_clip", 0.0, 0.4, ""),
+            ("bloom.intensity", 0.0, 1.0, ""),
+            ("bloom.threshold", 0.0, 4.0, ""),
+            ("grading.white_temperature", 2_500.0, 12_000.0, "K"),
+            ("grading.white_tint", -1.0, 1.0, ""),
+            ("grading.saturation", 0.0, 2.0, ""),
+            ("grading.contrast", 0.5, 1.6, ""),
+            ("grading.lut_intensity", 0.0, 1.0, ""),
+            ("foliage_amount", 0.0, 1.0, ""),
+        ],
+    ),
+    (SUN, &[("illuminance", 0.0, 130_000.0, "lux")]),
+    (
+        CAMERA,
+        &[
+            ("focal_length", 12.0, 200.0, "mm"),
+            ("focus_distance", 0.3, 80.0, "m"),
+            ("motion_blur", 0.0, 1.0, ""),
+            ("vignette", 0.0, 1.0, ""),
+            ("chromatic_aberration", 0.0, 1.0, ""),
+            ("lens_dirt_intensity", 0.0, 1.0, ""),
+        ],
+    ),
+];
+
+pub(super) fn shown(kind: &str, field: &str) -> Option<((f32, f32), &'static str)> {
+    let (_, fields) = SLIDERS.iter().find(|(known, _)| *known == kind)?;
+    let (_, from, to, unit) = fields.iter().find(|(name, ..)| *name == field)?;
+    Some(((*from, *to), *unit))
+}
+
+/// What a group of fields is called above them.
+pub(super) fn title(group: &str) -> &str {
+    match group {
+        "sky" => "Sky",
+        "gi" => "Global illumination",
+        "fog" => "Fog",
+        "wind" => "Wind",
+        "weather" => "Weather",
+        "exposure" => "Exposure",
+        "bloom" => "Bloom",
+        "grading" => "Color grading",
+        other => other,
+    }
+}
+
+/// Which fields of a component are below a title.
+enum Of {
+    /// Those of a group of the environment, in the order the engine has them.
+    Group(&'static str),
+    /// These, some of which are the entity's own.
+    Named(&'static [&'static str]),
+    /// Those of the environment that are in no group and in no other section.
+    Rest,
+}
+
+struct Section {
+    title: &'static str,
+    kind: &'static str,
+    of: Of,
+    /// Whether it is folded until somebody opens it.
+    folded: bool,
+}
+
+const fn group(name: &'static str, title: &'static str, folded: bool) -> Section {
+    Section { title, kind: ENVIRONMENT, of: Of::Group(name), folded }
+}
+
+/// The field with the time, and how long a day takes. The first has a control of its own at the top.
+const TIME: &str = "time_of_day";
+const DAY: [&str; 2] = [TIME, "day_length"];
+
+const SECTIONS: &[Section] = &[
+    Section { title: "Time of day", kind: ENVIRONMENT, of: Of::Named(&DAY), folded: true },
+    group("weather", "Weather", false),
+    group("wind", "Wind", false),
+    group("fog", "Fog", false),
+    Section { title: "Sun", kind: SUN, of: Of::Named(&["rotation", "color", "illuminance"]), folded: true },
+    group("sky", "Sky", true),
+    group("gi", "Global illumination", true),
+    group("exposure", "Exposure", true),
+    group("bloom", "Bloom", true),
+    group("grading", "Color grading", true),
+    Section {
+        title: "Camera lens",
+        kind: CAMERA,
+        of: Of::Named(&[
+            "focal_length",
+            "aperture",
+            "focus_distance",
+            "bokeh_blades",
+            "motion_blur",
+            "vignette",
+            "chromatic_aberration",
+            "lens_dirt_intensity",
+            "lens_dirt_texture",
+        ]),
+        folded: true,
+    },
+    Section { title: "Quality", kind: ENVIRONMENT, of: Of::Rest, folded: true },
+];
+
+/// What the large weather control goes through, evenly spread: wind, clouds, rain or snow, and thunder.
+const STATIONS: [(&str, [f32; 4]); 4] = [
+    ("Clear", [0.1, 0.1, 0.0, 0.0]),
+    ("Cloudy", [0.25, 0.75, 0.0, 0.0]),
+    ("Rain", [0.35, 0.9, 0.5, 0.0]),
+    ("Storm", [0.95, 1.0, 0.95, 0.8]),
+];
+
+/// The fields that it changes. Below 0 degrees what falls is snow, and there is no thunder.
+const WEATHER: [&str; 5] = ["wind.strength", "weather.clouds", "weather.rain", "weather.snow", "weather.thunder"];
+
+fn weather_at(share: f32, freezes: bool) -> [f32; 5] {
+    let along = share.clamp(0.0, 1.0) * (STATIONS.len() - 1) as f32;
+    let first = (along as usize).min(STATIONS.len() - 2);
+    let (from, to) = (STATIONS[first].1, STATIONS[first + 1].1);
+    let [wind, clouds, falls, thunder] = std::array::from_fn(|at| {
+        let value = from[at] + (to[at] - from[at]) * (along - first as f32);
+        (value * 100.0).round() / 100.0
+    });
+    if freezes { [wind, clouds, 0.0, falls, 0.0] } else { [wind, clouds, falls, 0.0, thunder] }
+}
+
+/// Where the control stands for a weather, and whether that weather is one it gives.
+fn share_of(weather: [f32; 5], freezes: bool) -> (f32, bool) {
+    let off = |share: f32| {
+        let there = weather_at(share, freezes);
+        weather.iter().zip(there).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max)
+    };
+    let shares = (0..=100).map(|percent| percent as f32 / 100.0);
+    let (share, off) = shares.map(|share| (share, off(share))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default();
+    (share, off <= 0.02)
+}
+
+/// The heading of the weathers in the menu for new entities.
+pub(super) const WEATHER_MENU: &str = "Weather";
+
+/// Weathers to begin with, by name and with their fields. Rain and snow fall around whoever looks, so none has a place.
+pub(super) const WEATHERS: &[(&str, &[(&str, &str)])] = &[
+    ("Wind", &[("wind.strength", "0.3"), ("weather.clouds", "0.3")]),
+    ("Rain", &[("wind.strength", "0.3"), ("weather.clouds", "0.9"), ("weather.rain", "0.6")]),
+    // Above 0 degrees it would melt.
+    (
+        "Snow",
+        &[("wind.strength", "0.15"), ("weather.clouds", "0.8"), ("weather.snow", "0.5"), ("weather.temperature", "-4")],
+    ),
+];
+
+/// What a look sets, in the order of the numbers in [`LOOKS`].
+const LOOK: [&str; 4] = ["grading.saturation", "grading.contrast", "grading.white_temperature", "grading.white_tint"];
+
+/// Ways to grade the colors, to begin with one. A look of one's own is a LUT.
+const LOOKS: [(&str, [f32; 4]); 5] = [
+    ("Neutral", [1.0, 1.0, 6_500.0, 0.0]),
+    ("Warm", [1.05, 1.04, 7_400.0, 0.02]),
+    ("Cool", [0.95, 1.06, 5_600.0, 0.0]),
+    ("Bleached", [0.6, 1.15, 6_200.0, 0.0]),
+    ("Faded", [0.7, 0.9, 7_000.0, 0.05]),
+];
+
+/// How the bar of the time looks at an hour, as the sky does then.
+fn sky_at(hours: f32) -> Color {
+    let mixed = |a: [f32; 3], b: [f32; 3], part: f32| std::array::from_fn(|at| a[at] + (b[at] - a[at]) * part.clamp(0.0, 1.0));
+    let (night, low, day) = ([0.08, 0.10, 0.22], [0.86, 0.48, 0.28], [0.42, 0.66, 0.92]);
+    let up = sun_height(hours);
+    let [r, g, b] = if up < 0.0 { mixed(night, low, up / 10.0 + 1.0) } else { mixed(low, day, up / 14.0) };
+    Color { r, g, b, a: 1.0 }
+}
+
+/// Hours as a clock shows them.
+fn clock(hours: f32) -> String {
+    let minutes = (hours * 60.0).round() as u32 % (24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// The large controls at the top of the tab.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Control {
+    /// The time of day, if the scene has one.
+    Time(Option<f32>),
+    /// How far the weather is from clear to a storm, and whether it is one that the control gives.
+    Weather(f32, bool),
+    /// Which of the looks the scene has.
+    Looks(Option<usize>),
+    /// What there is to do when the scene has no environment.
+    Add,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Press {
+    /// Brings the tab to the front, or the Inspector.
+    Show(bool),
+    Time,
+    /// Takes the time of day out.
+    NoTime,
+    Weather,
+    Look(usize),
+    Add,
+    /// Copies the line below the controls.
+    Copy,
+}
+
+/// The looks have two rows.
+const LOOKS_IN_A_ROW: usize = 3;
+
+impl Control {
+    pub fn height(&self) -> f32 {
+        match self {
+            Self::Time(_) | Self::Weather(..) => 76.0,
+            Self::Looks(_) => 88.0,
+            Self::Add => 64.0,
+        }
+    }
+
+    pub fn paint(&self, canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, clip: Rect, hits: &mut Vec<Region>) {
+        let mut press = |rect: Rect, press: Press, hint: &'static str| {
+            if let Some(rect) = rect.intersection(clip) {
+                hits.push(Region::new(rect, Hit::Environment(press), hint));
+            }
+        };
+        match *self {
+            Self::Time(hours) => {
+                label(canvas, font, "Time of day", area.x + 3.0, area.y + 4.0, t.text);
+                let bar = Self::bar(area);
+                const PARTS: usize = 48;
+                let wide = bar.width / PARTS as f32;
+                for at in 0..PARTS {
+                    let ink = sky_at((at as f32 + 0.5) * 24.0 / PARTS as f32).with_alpha(if hours.is_some() { 1.0 } else { 0.35 });
+                    canvas.fill_rect(Rect::new(bar.x + at as f32 * wide, bar.y - 1.0, wide + 0.25, bar.height + 2.0), ink);
+                }
+                let mut right = area.right() - 3.0;
+                if let Some(hours) = hours {
+                    let knob = Vec2::new(bar.x + bar.width * (hours / 24.0).clamp(0.0, 1.0), bar.center().y);
+                    canvas.circle(knob, 8.0, t.text);
+                    canvas.circle(knob, 6.0, sky_at(hours));
+                    let close = Rect::new(right - 16.0, area.y + 3.0, 18.0, 20.0);
+                    label(canvas, font, "\u{d7}", close.x + 5.0, area.y + 4.0, t.readable_muted());
+                    press(close, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again.");
+                    right = close.x - 4.0;
+                }
+                let phase = |hours: f32| match DayPhase::at(hours) {
+                    DayPhase::Night => "night",
+                    DayPhase::Dawn => "dawn",
+                    DayPhase::Day => "day",
+                    DayPhase::Dusk => "dusk",
+                };
+                let now = hours.map_or("Not set".to_owned(), |hours| format!("{}, {}", clock(hours), phase(hours)));
+                label(canvas, font, &now, right - font.measure(&now, 13.0).x, area.y + 4.0, t.readable_muted());
+                for hour in [0, 6, 12, 18, 24] {
+                    let name = hour.to_string();
+                    let x = bar.x + (bar.width - font.measure(&name, 11.0).x) * hour as f32 / 24.0;
+                    canvas.text(font, &name, Vec2::new(x, bar.bottom() + 11.0), 11.0, t.readable_muted());
+                }
+                press(bar.expand(9.0), Press::Time, "Puts sun, moon and stars where they are at that hour.");
+            }
+            Self::Weather(share, is_one_of_it) => {
+                label(canvas, font, "Weather", area.x + 3.0, area.y + 4.0, t.text);
+                let last = STATIONS.len() - 1;
+                let name = if is_one_of_it { STATIONS[(share * last as f32).round() as usize].0 } else { "Custom" };
+                label(canvas, font, name, area.right() - 3.0 - font.measure(name, 13.0).x, area.y + 4.0, t.readable_muted());
+                let bar = Self::bar(area);
+                canvas.rounded_rect(bar, 3.0, t.raised());
+                let knob = Vec2::new(bar.x + bar.width * share, bar.center().y);
+                if is_one_of_it {
+                    canvas.rounded_rect(Rect::new(bar.x, bar.y, bar.width * share, bar.height), 3.0, t.accent);
+                    canvas.circle(knob, 8.0, t.accent);
+                } else {
+                    // The nearest that it could give, which it doesn't have.
+                    canvas.circle(knob, 8.0, t.readable_muted());
+                    canvas.circle(knob, 6.0, t.surface);
+                }
+                for (at, (name, _)) in STATIONS.iter().enumerate() {
+                    let share = at as f32 / last as f32;
+                    let x = bar.x + (bar.width - font.measure(name, 11.0).x) * share;
+                    canvas.text(font, name, Vec2::new(x, bar.bottom() + 11.0), 11.0, t.readable_muted());
+                }
+                let hint = "From a clear day to a storm: wind, clouds, rain and thunder together. Below 0 \u{b0}C it snows.";
+                press(bar.expand(9.0), Press::Weather, hint);
+            }
+            Self::Looks(now) => {
+                label(canvas, font, "Look", area.x + 3.0, area.y + 4.0, t.text);
+                let (width, step) = ((area.width - 8.0) / LOOKS_IN_A_ROW as f32, 28.0);
+                for (at, (name, _)) in LOOKS.iter().enumerate() {
+                    let (x, y) = ((at % LOOKS_IN_A_ROW) as f32 * (width + 4.0), (at / LOOKS_IN_A_ROW) as f32 * step);
+                    let chip = Rect::new(area.x + x, area.y + 26.0 + y, width, 24.0);
+                    canvas.rounded_rect(chip, 5.0, if now == Some(at) { t.text.with_alpha(0.12) } else { t.raised() });
+                    if now == Some(at) {
+                        canvas.stroke_rect(chip, 5.0, 1.0, t.hairline_strong());
+                    }
+                    let left = (chip.width - font.measure(name, 13.0).x) * 0.5;
+                    label(canvas, font, name, chip.x + left, chip.y + 4.0, t.text);
+                    press(chip, Press::Look(at), "Sets saturation, contrast and white balance of the color grading.");
+                }
+            }
+            Self::Add => {
+                label(canvas, font, "This scene has no environment.", area.x + 3.0, area.y + 4.0, t.readable_muted());
+                let button = Rect::new(area.x, area.y + 28.0, area.width, 26.0);
+                canvas.rounded_rect(button, 5.0, t.raised());
+                let text = "+ Add Environment";
+                let left = (button.width - font.measure(text, 13.0).x) * 0.5;
+                label(canvas, font, text, button.x + left, button.y + 5.0, t.text);
+                press(button, Press::Add, "Adds an entity with an Environment3D.");
+            }
+        }
+    }
+
+    /// The bar of the time and of the weather.
+    fn bar(area: Rect) -> Rect {
+        Rect::new(area.x + 11.0, area.y + 34.0, (area.width - 22.0).max(10.0), 6.0)
+    }
+}
+
+/// What was changed last in the tab, whose line for a script stands below it.
+#[derive(Clone, Debug, PartialEq)]
+enum Changed {
+    Field(Rc<str>, Property),
+    Time,
+    Weather,
+    Look,
+}
+
+struct Built {
+    revision: u64,
+    folded: HashSet<usize>,
+    items: Rc<[Item]>,
+}
+
+pub(super) struct EnvironmentTab {
+    /// Whether it is shown in place of the Inspector.
+    pub is_in_front: bool,
+    folded: HashSet<usize>,
+    pub scroll: f32,
+    pub overflow: Cell<f32>,
+    changed: Option<Changed>,
+    built: RefCell<Option<Built>>,
+}
+
+impl Default for EnvironmentTab {
+    fn default() -> Self {
+        Self {
+            is_in_front: false,
+            folded: (0..SECTIONS.len()).filter(|at| SECTIONS[*at].folded).collect(),
+            scroll: 0.0,
+            overflow: Cell::default(),
+            changed: None,
+            built: RefCell::default(),
+        }
+    }
+}
+
+/// The entity whose component of a kind counts in the scene, and which of its components that is. One that is switched off counts
+/// only when there is no other.
+fn find(doc: &Document, kind: &str) -> Option<(usize, usize)> {
+    let mut found = doc.entities.iter().enumerate().filter_map(|(id, node)| {
+        Some((id, node.components.iter().position(|component| component.kind == kind)?))
+    });
+    let first = found.next()?;
+    let is_on = |id: usize| doc.entities[id].visible(&doc.source);
+    if is_on(first.0) { Some(first) } else { found.find(|(id, _)| is_on(*id)).or(Some(first)) }
+}
+
+/// The entity that has the environment of the scene.
+pub(super) fn entity(doc: &Document) -> Option<usize> {
+    find(doc, ENVIRONMENT).map(|(id, _)| id)
+}
+
+/// Gives the scene one of [`WEATHERS`]. It goes into the environment that is there, or else into a new one. Nothing if there is
+/// no weather of that name.
+pub(super) fn add_weather(doc: &mut Document, name: &str) -> Option<Result<(), String>> {
+    let (_, fields) = WEATHERS.iter().find(|(known, _)| *known == name)?;
+    let Some(place) = find(doc, ENVIRONMENT) else {
+        let fields = entries_of(fields.iter().map(|(key, value)| (*key, (*value).to_owned())).collect(), true);
+        return Some(doc.create_with("Environment", Vec3::ZERO, None, &[(ENVIRONMENT, fields)]));
+    };
+    // Snow that lies where it is to rain now would be of the weather before.
+    let gone = ["weather.rain", "weather.snow", "weather.thunder", "weather.temperature"].into_iter().filter_map(|key| {
+        let plain = schema3d::field(ENVIRONMENT, key, |field| field.value.clone())?;
+        let is_other = !fields.iter().any(|(known, _)| *known == key) && raw(doc, place, key)? != plain;
+        is_other.then(|| (key.to_owned(), plain))
+    });
+    let values = fields.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).chain(gone).collect();
+    Some(doc.write_fields(place.0, Some(place.1), values))
+}
+
+/// What a field of a component is, in the file or by itself.
+fn raw(doc: &Document, (id, component): (usize, usize), key: &str) -> Option<String> {
+    let part = &doc.entities[id].components[component];
+    let written = field_value(&part.fields, &doc.source, &[key]).map(str::to_owned);
+    written.or_else(|| schema3d::field(&part.kind, key, |field| field.value.clone()))
+}
+
+fn numbers<const N: usize>(doc: &Document, place: (usize, usize), keys: [&str; N]) -> [f32; N] {
+    keys.map(|key| raw(doc, place, key).and_then(|raw| measure(&raw).map(|(value, _)| value)).unwrap_or(f32::NAN))
+}
+
+fn freezes(doc: &Document, place: (usize, usize)) -> bool {
+    numbers(doc, place, ["weather.temperature"])[0] < 0.0
+}
+
+/// How a script sets a field of a component of the tab. Nothing for one that has no name there.
+fn script_line(kind: &str, key: &str, raw: &str) -> Option<String> {
+    let root = match kind {
+        ENVIRONMENT => "environment",
+        CAMERA => "camera",
+        _ => return None,
+    };
+    Some(format!("{root}.{key} = {raw};"))
+}
+
+/// The same line in the component of a scene.
+fn scene_line(key: &str, raw: &str) -> String {
+    match key.split_once('.') {
+        Some((group, name)) => format!("{group}: {{ {name}: {raw} }},"),
+        None => format!("{key}: {raw},"),
+    }
+}
+
+impl EnvironmentTab {
+    pub fn fold(&mut self, at: usize) {
+        if !self.folded.remove(&at) {
+            self.folded.insert(at);
+        }
+    }
+
+    fn items(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>) -> Rc<[Item]> {
+        if let Some(built) = &*self.built.borrow()
+            && (built.revision, &built.folded) == (doc.revision(), &self.folded)
+        {
+            return Rc::clone(&built.items);
+        }
+        let items: Rc<[Item]> = self.build(inspector, doc, root).into();
+        *self.built.borrow_mut() = Some(Built { revision: doc.revision(), folded: self.folded.clone(), items: Rc::clone(&items) });
+        items
+    }
+
+    fn build(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>) -> Vec<Item> {
+        let Some(place) = find(doc, ENVIRONMENT) else { return vec![Item::Control(Control::Add)] };
+        let (share, is_one_of_it) = share_of(numbers(doc, place, WEATHER), freezes(doc, place));
+        let look = numbers(doc, place, LOOK);
+        let is_near = |(a, b): (&f32, &f32)| (a - b).abs() <= b.abs().max(1.0) * 0.001;
+        let now = LOOKS.iter().position(|(_, values)| look.iter().zip(values).all(is_near));
+        let time = numbers(doc, place, [TIME])[0];
+        let has_time = !time.is_nan();
+        let controls = [Control::Time(has_time.then_some(time)), Control::Weather(share, is_one_of_it), Control::Looks(now)];
+        let mut items: Vec<_> = controls.into_iter().map(Item::Control).collect();
+        for (at, section) in SECTIONS.iter().enumerate() {
+            let Some((id, component)) = find(doc, section.kind) else { continue };
+            // With a time of day the sun is that of the sky, and the light in the scene doesn't shine.
+            if section.kind == SUN && has_time {
+                continue;
+            }
+            let is_folded = self.folded.contains(&at);
+            let arrow = if is_folded { "\u{203a}" } else { "\u{2304}" };
+            items.push(Item::Section { fold: FOLDS + at, title: format!("{arrow} {}", section.title).into(), remove: None });
+            if is_folded {
+                continue;
+            }
+            let fields = schema3d::fields(section.kind);
+            let all = || fields.iter().flat_map(|fields| fields.iter());
+            let line = |property: Property, raw: &str| {
+                inspector.field((doc, id, root), section.kind, Property { entity: Some(id), ..property }, raw)
+            };
+            let known = |field: &schema3d::Field| {
+                let raw = raw(doc, (id, component), &field.name).unwrap_or_default();
+                line(inspector::known_property(component, section.kind, field, &raw), &raw)
+            };
+            match section.of {
+                Of::Group(group) => {
+                    let is_in = |name: &str| name.strip_prefix(group).is_some_and(|rest| rest.starts_with('.'));
+                    let counts = |name: &str| has_time || !name.starts_with("sky.sun_");
+                    items.extend(all().filter(|field| is_in(&field.name) && counts(&field.name)).map(known));
+                }
+                Of::Rest => {
+                    let is_rest = |name: &str| !name.contains('.') && !DAY.contains(&name);
+                    items.extend(all().filter(|field| is_rest(&field.name)).map(known));
+                }
+                Of::Named(names) => items.extend(names.iter().map(|name| match all().find(|field| field.name == *name) {
+                    Some(field) => known(field),
+                    // One of the entity itself, which is where the sun stands in the sky.
+                    None => {
+                        let raw = inspector::value(doc, id, &Property::new(None, name, "(0, 0, 0)"));
+                        line(Property::new(None, name, &raw), &raw)
+                    }
+                })),
+            }
+        }
+        items
+    }
+
+    /// The lines that make a script do what was changed last.
+    fn lines(&self, doc: &Document) -> Vec<String> {
+        let all = |keys: &[&str]| {
+            let place = find(doc, ENVIRONMENT);
+            let line = |key: &&str| script_line(ENVIRONMENT, key, &raw(doc, place?, key)?);
+            keys.iter().filter_map(line).collect()
+        };
+        match &self.changed {
+            None => vec![],
+            Some(Changed::Field(kind, property)) => {
+                let is_there = property.entity.is_some_and(|id| {
+                    let node = doc.entities.get(id);
+                    node.zip(property.component).is_some_and(|(node, at)| node.components.get(at).is_some_and(|part| part.kind == **kind))
+                });
+                let raw = is_there.then(|| inspector::value(doc, property.entity.unwrap_or_default(), property));
+                raw.and_then(|raw| script_line(kind, &property.key, &raw)).into_iter().collect()
+            }
+            Some(Changed::Time) => all(&[TIME]),
+            Some(Changed::Look) => all(&LOOK),
+            // All of it at once, over a time.
+            Some(Changed::Weather) => {
+                let Some(place) = find(doc, ENVIRONMENT) else { return vec![] };
+                let [wind, clouds, rain, snow, thunder] = numbers(doc, place, WEATHER);
+                let falls = if freezes(doc, place) { format!("snow: {snow}") } else { format!("rain: {rain}, thunder: {thunder}") };
+                vec![format!("weather.change(wind: {wind}, clouds: {clouds}, {falls}, time: 20s);")]
+            }
+        }
+    }
+}
+
+impl EngineWorkspaceView {
+    /// Whether the tab is what stands at the right.
+    pub(super) fn shows_environment(&self) -> bool {
+        self.environment.is_in_front && self.is_3d() && self.document.is_some()
+    }
+
+    /// Whose field a property is: that of the entity it names, or else that of the chosen one.
+    pub(super) fn owner(&self, property: &Property) -> Option<usize> {
+        match property.entity {
+            Some(id) => self.document.as_ref()?.entities.get(id).map(|_| id),
+            None => self.selected(),
+        }
+    }
+
+    /// How far the pane at the right is scrolled, and how far that can go.
+    pub(super) fn side_scroll(&mut self) -> (&mut f32, f32) {
+        if self.shows_environment() {
+            let most = self.environment.overflow.get();
+            (&mut self.environment.scroll, most)
+        } else {
+            let most = self.inspector.overflow.get();
+            (&mut self.inspector.scroll, most)
+        }
+    }
+
+    pub(super) fn paint_environment(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
+        let t = ctx.theme;
+        ctx.canvas.fill_rect(bounds, t.surface);
+        label(ctx.canvas, ctx.font, "Inspector", bounds.x + 12.0, bounds.y + 9.0, t.readable_muted());
+        let Some(doc) = &self.document else { return };
+        let items = self.environment.items(&self.inspector, doc, self.project.as_deref());
+        let clip = Rect::new(bounds.x, bounds.y + 38.0, bounds.width, (bounds.height - 77.0).max(0.0));
+        let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, hits);
+        self.environment.overflow.set((end + self.environment.scroll - clip.bottom()).max(0.0));
+        // What a script writes for what was changed last.
+        let row = Rect::new(bounds.x + 9.0, bounds.bottom() - 33.0, bounds.width - 18.0, 26.0);
+        let lines = self.environment.lines(doc);
+        let (text, ink) = match &*lines {
+            [] => ("Change something to see its line for a script.".to_owned(), t.readable_muted()),
+            [line] => (line.clone(), t.text),
+            [line, more @ ..] => (format!("{line} (+{})", more.len()), t.text),
+        };
+        ctx.canvas.rounded_rect(row, 4.0, t.sunken());
+        let inside = Rect::new(row.x + 7.0, row.y, row.width - 14.0, row.height);
+        ctx.canvas.clipped(inside, |canvas| label(canvas, ctx.font, &text, inside.x, inside.y + 5.0, ink));
+        if !lines.is_empty() {
+            hits.push(Region::new(row, Hit::Environment(Press::Copy), format!("{}\n\nClick to copy.", lines.join("\n"))));
+        }
+    }
+
+    /// The titles above the pane at the right, of which one is in front.
+    pub(super) fn paint_side_tabs(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
+        if !self.is_3d() || self.document.is_none() {
+            return;
+        }
+        let (t, font) = (ctx.theme, ctx.font);
+        let in_front = self.shows_environment();
+        let mut x = bounds.x + 12.0;
+        for (name, is_environment, hint) in [
+            ("Inspector", false, "What is chosen."),
+            ("Environment", true, "Weather, light, wind, fog, exposure and the look of the camera of the whole scene."),
+        ] {
+            let width = font.measure(name, 13.0).x;
+            let tab = Rect::new(x - 6.0, bounds.y + 3.0, width + 12.0, 28.0);
+            if is_environment {
+                let ink = if in_front { t.text } else { t.readable_muted() };
+                ctx.canvas.clipped(bounds, |canvas| label(canvas, font, name, x, bounds.y + 9.0, ink));
+            }
+            if in_front == is_environment {
+                ctx.canvas.fill_rect(Rect::new(x, bounds.y + 29.0, width, 2.0), t.accent);
+            }
+            if let Some(tab) = tab.intersection(bounds) {
+                hits.push(Region::new(tab, Hit::Environment(Press::Show(is_environment)), hint));
+            }
+            x += width + 18.0;
+        }
+    }
+
+    /// Handles a press in the tab. Answers with what goes to the clipboard.
+    pub(super) fn press_environment(&mut self, press: Press, x: f32) -> Option<String> {
+        match press {
+            Press::Show(is_in_front) => {
+                self.environment.is_in_front = is_in_front;
+                (self.popup, self.edit, self.popover) = (None, None, None);
+            }
+            Press::NoTime => {
+                let place = find(self.document.as_ref()?, ENVIRONMENT)?;
+                let result = self.document.as_mut()?.reset_field(place.0, Some(place.1), TIME);
+                self.result(result);
+            }
+            Press::Time | Press::Weather => {
+                let bar = self.hits.borrow().iter().rfind(|region| region.hit == Hit::Environment(press)).map(|region| region.area)?;
+                let before = self.document.as_ref()?.source.clone();
+                self.drag = Some(Drag::Environment { control: press, bar: bar.expand(-9.0), before });
+                self.slide_environment(x);
+            }
+            Press::Look(at) => {
+                let values = LOOK.iter().zip(LOOKS[at].1).map(|(key, value)| (*key, value));
+                let result = self.write_environment(values.collect(), true);
+                self.result(result);
+                self.environment.changed = Some(Changed::Look);
+            }
+            Press::Add => {
+                let result = self.document.as_mut()?.create_3d(None, "Environment", Some((ENVIRONMENT, "")), Vec3::ZERO, None);
+                self.result(result);
+            }
+            Press::Copy => return Some(self.environment.lines(self.document.as_ref()?).join("\n")),
+        }
+        None
+    }
+
+    /// Sets the time or the weather to where `x` is on its large control, as part of a drag.
+    pub(super) fn slide_environment(&mut self, x: f32) {
+        let Some(Drag::Environment { control, bar, .. }) = &self.drag else { return };
+        let share = ((x - bar.x) / bar.width.max(1.0)).clamp(0.0, 1.0);
+        let there = self.document.as_ref().and_then(|doc| Some((doc, find(doc, ENVIRONMENT)?)));
+        let Some((doc, place)) = there else { return };
+        let (values, changed) = if *control == Press::Time {
+            // In steps of six minutes. At 24 it is midnight again, and the knob would be at the other end.
+            (vec![(TIME, ((share * 240.0).round() / 10.0).min(23.9))], Changed::Time)
+        } else {
+            let values = weather_at((share * 100.0).round() / 100.0, freezes(doc, place));
+            (WEATHER.into_iter().zip(values).collect(), Changed::Weather)
+        };
+        // It can't fail for numbers in a component that is there.
+        _ = self.write_environment(values, false);
+        self.environment.changed = Some(changed);
+    }
+
+    /// Gives fields of the environment numbers. One that has its number already isn't written.
+    fn write_environment(&mut self, values: Vec<(&str, f32)>, record: bool) -> Result<(), String> {
+        let Some(doc) = &mut self.document else { return Ok(()) };
+        let place = find(doc, ENVIRONMENT).ok_or("This scene has no environment")?;
+        let is_new = |(key, value): &(&str, f32)| numbers(doc, place, [*key])[0] != *value;
+        let fields: Vec<_> = values.into_iter().filter(is_new).map(|(key, value)| (key.to_owned(), value.to_string())).collect();
+        if fields.is_empty() {
+            return Ok(());
+        }
+        doc.write_all(vec![(place.0, Write::Fields(Some(place.1), fields))], record)
+    }
+
+    /// Remembers whose line stands below the tab.
+    pub(super) fn environment_changes(&mut self, property: &Property) {
+        let kind = |id: usize| -> Option<Rc<str>> {
+            Some(self.document.as_ref()?.entities.get(id)?.components.get(property.component?)?.kind.as_str().into())
+        };
+        if let Some(kind) = property.entity.and_then(kind) {
+            self.environment.changed = Some(Changed::Field(kind, property.clone()));
+        }
+    }
+
+    /// The line of a field for a script or for a scene, for what the environment has.
+    pub(super) fn line_of(&self, property: &Property, for_script: bool) -> Option<String> {
+        let (id, doc) = (self.owner(property)?, self.document.as_ref()?);
+        let kind = &doc.entities[id].components.get(property.component?)?.kind;
+        let raw = inspector::value(doc, id, property);
+        let line = script_line(kind, &property.key, &raw);
+        if for_script { line } else { line.map(|_| scene_line(&property.key, &raw)) }
+    }
+
+    /// Whether the file has a value for a field, so that it can go back to the one it has by itself.
+    pub(super) fn is_written(&self, property: &Property) -> bool {
+        let (Some(id), Some(doc), Some(at)) = (self.owner(property), &self.document, property.component) else { return false };
+        field_value(&doc.entities[id].components[at].fields, &doc.source, &[&*property.key]).is_some()
+    }
+
+    pub(super) fn reset_field(&mut self, property: &Property) {
+        let Some(id) = self.owner(property) else { return };
+        let Some(doc) = &mut self.document else { return };
+        let result = doc.reset_field(id, property.component, &property.key);
+        self.result(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use horizon_input::{InputEvent, MouseButton};
+
+    use super::super::inspector::Kind;
+    use super::super::script_saved_tests::Shown;
+    use super::*;
+
+    const SCENE: &str = "scene 3d\n\nentity Block {\n    position: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n\n\
+        entity Sky {\n    position: (0, 0, 0),\n    Environment3D environment {\n        fog: { density: 0.01 },\n    },\n}\n\n\
+        entity Sun {\n    position: (0, 0, 0),\n    rotation: (-48, 38, 0),\n    DirectionalLight3D light {},\n}\n\n\
+        entity Eye {\n    position: (0, 2, 8),\n    Camera3D camera {},\n}\n";
+
+    fn open() -> Shown {
+        let mut shown = Shown::new(SCENE);
+        let tab = shown.area(|hit| *hit == Hit::Environment(Press::Show(true))).center();
+        shown.click(tab);
+        assert!(shown.view().shows_environment());
+        shown
+    }
+
+    fn drag(shown: &mut Shown, from: Vec2, to: Vec2) {
+        shown.send(InputEvent::mouse(MouseButton::Left, true, from));
+        shown.send(InputEvent::moved(to));
+        shown.send(InputEvent::mouse(MouseButton::Left, false, to));
+    }
+
+    fn value(shown: &Shown, key: &str) -> f32 {
+        let doc = shown.view().document.as_ref().unwrap();
+        numbers(doc, find(doc, ENVIRONMENT).unwrap(), [key])[0]
+    }
+
+    #[test]
+    fn the_weather_control_knows_where_it_stands() {
+        for freezes in [false, true] {
+            for percent in 0..=100 {
+                let share = percent as f32 / 100.0;
+                let (found, is_one_of_it) = share_of(weather_at(share, freezes), freezes);
+                assert!(is_one_of_it && (found - share).abs() < 0.02, "{share} is taken for {found}");
+            }
+        }
+        assert_eq!(weather_at(1.0, false), [0.95, 1.0, 0.95, 0.0, 0.8]);
+        assert_eq!(weather_at(1.0, true), [0.95, 1.0, 0.0, 0.95, 0.0]);
+        assert!(!share_of([0.0, 1.0, 0.0, 0.0, 1.0], false).1);
+    }
+
+    #[test]
+    fn every_slider_is_that_of_a_number_the_engine_has() {
+        for (kind, fields) in SLIDERS {
+            for (name, from, to, _) in *fields {
+                let kind_of = schema3d::field(kind, name, |field| schema3d::editor(field.kind));
+                assert_eq!(kind_of, Some(Kind::Number), "{kind}.{name}");
+                assert!(from < to);
+                let plain = schema3d::field(kind, name, |field| field.value.clone()).unwrap();
+                // One that the engine leaves open has no place on a slider until it is set.
+                let Some((plain, _)) = measure(&plain) else { continue };
+                assert!((*from..=*to).contains(&plain), "{kind}.{name} is {plain} by itself");
+            }
+        }
+        for section in SECTIONS {
+            let fields = schema3d::fields(section.kind).unwrap();
+            let has = |name: &str| fields.iter().any(|field| field.name == name);
+            match section.of {
+                Of::Group(group) => assert!(fields.iter().any(|field| field.name.starts_with(&format!("{group}."))), "{group}"),
+                Of::Named(names) => names.iter().for_each(|name| assert!(*name == "rotation" || has(name), "{name}")),
+                Of::Rest => {}
+            }
+        }
+        assert!(WEATHER.iter().chain(&LOOK).all(|key| shown(ENVIRONMENT, key).is_some()));
+    }
+
+    #[test]
+    fn a_pull_at_the_weather_makes_a_storm_and_undo_takes_all_of_it_back() {
+        let mut shown = open();
+        let bar = shown.area(|hit| *hit == Hit::Environment(Press::Weather)).expand(-9.0);
+        drag(&mut shown, Vec2::new(bar.x, bar.center().y), Vec2::new(bar.right() + 40.0, bar.center().y));
+        let source = shown.source();
+        assert!(source.contains("fog: { density: 0.01 },"), "{source}");
+        assert_eq!(WEATHER.map(|key| value(&shown, key)), weather_at(1.0, false), "{source}");
+        assert_eq!(shown.view().selected(), Some(0), "the block is still what is chosen");
+        let doc = shown.view().document.as_ref().unwrap();
+        let line = shown.view().environment.lines(doc);
+        assert_eq!(line, ["weather.change(wind: 0.95, clouds: 1, rain: 0.95, thunder: 0.8, time: 20s);"]);
+        shown.view_mut().document.as_mut().unwrap().undo();
+        assert_eq!(shown.source(), SCENE);
+    }
+
+    #[test]
+    fn a_pull_at_the_time_moves_the_sun_of_the_sky_and_the_cross_gives_the_scene_its_own_back() {
+        let mut shown = open();
+        let has_sun = |shown: &mut Shown| {
+            let (doc, view) = (shown.view().document.as_ref().unwrap().clone(), shown.view());
+            let items = view.environment.items(&view.inspector, &doc, None);
+            items.iter().any(|item| matches!(item, Item::Section { title, .. } if title.contains("Sun")))
+        };
+        assert!(has_sun(&mut shown));
+        let bar = shown.area(|hit| *hit == Hit::Environment(Press::Time)).expand(-9.0);
+        drag(&mut shown, bar.center(), Vec2::new(bar.x + bar.width * 0.775, bar.center().y));
+        assert_eq!(value(&shown, TIME), 18.6, "{}", shown.source());
+        let doc = shown.view().document.as_ref().unwrap();
+        assert_eq!(shown.view().environment.lines(doc), ["environment.time_of_day = 18.6;"]);
+        assert!(!has_sun(&mut shown), "that light doesn't shine now");
+        let cross = shown.area(|hit| *hit == Hit::Environment(Press::NoTime)).center();
+        shown.click(cross);
+        assert_eq!(shown.source(), SCENE);
+        assert_eq!([0.0, 6.55, 18.6, 23.999].map(clock), ["00:00", "06:33", "18:36", "00:00"]);
+    }
+
+    #[test]
+    fn a_field_of_the_tab_is_that_of_the_environment_whatever_is_chosen() {
+        let mut shown = open();
+        let is_density = |hit: &Hit| matches!(hit, Hit::Property(property) if &*property.key == "fog.density");
+        let bar = inspector::slider(shown.area(is_density));
+        let middle = Vec2::new(bar.center().x, bar.center().y);
+        drag(&mut shown, middle, middle);
+        assert_eq!(value(&shown, "fog.density"), 0.04, "{}", shown.source());
+        assert!(shown.source().contains("fog: { density: 0.04 },"), "{}", shown.source());
+        let view = shown.view();
+        let Some(Hit::Property(property)) = view.hit(middle) else { panic!("no field there") };
+        assert_eq!(view.line_of(&property, true).as_deref(), Some("environment.fog.density = 0.04;"));
+        assert_eq!(view.line_of(&property, false).as_deref(), Some("fog: { density: 0.04 },"));
+        assert_eq!(view.environment.lines(view.document.as_ref().unwrap()), ["environment.fog.density = 0.04;"]);
+        assert!(view.is_written(&property));
+        // The component stays when its last field goes back.
+        shown.view_mut().reset_field(&property);
+        shown.frame();
+        let source = shown.source();
+        assert!(source.contains("Environment3D environment {") && !source.contains("fog"), "{source}");
+        assert_eq!(value(&shown, "fog.density"), 0.0);
+    }
+
+    #[test]
+    fn looks_fold_and_the_menu_of_weathers_work_on_the_one_environment() {
+        let mut shown = open();
+        let look = shown.area(|hit| *hit == Hit::Environment(Press::Look(3))).center();
+        shown.click(look);
+        assert_eq!(LOOK.map(|key| value(&shown, key)), LOOKS[3].1);
+        let is_field = |hit: &Hit| matches!(hit, Hit::Property(property) if &*property.key == "sky.mode");
+        let count = |shown: &Shown| shown.view().hits.borrow().iter().filter(|region| is_field(&region.hit)).count();
+        assert_eq!(count(&shown), 0);
+        let sky = SECTIONS.iter().position(|section| section.title == "Sky").unwrap();
+        shown.view_mut().environment.fold(sky);
+        // There is no room for all of it in this window.
+        shown.view_mut().environment.folded.extend(0..sky);
+        shown.frame();
+        assert_eq!(count(&shown), 1);
+        assert!(shown.view_mut().create_blocks("Weather: Snow"));
+        assert_eq!((value(&shown, "weather.snow"), value(&shown, "weather.temperature")), (0.5, -4.0));
+        assert!(shown.view_mut().create_blocks("Weather: Rain"));
+        assert_eq!((value(&shown, "weather.snow"), value(&shown, "weather.temperature")), (0.0, 15.0));
+        assert_eq!(shown.source().matches("Environment3D").count(), 1);
+    }
+
+    #[test]
+    fn a_scene_without_an_environment_gets_one_by_a_button() {
+        let mut shown = Shown::new("scene 3d\n\nentity Block {\n    position: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n");
+        let tab = shown.area(|hit| *hit == Hit::Environment(Press::Show(true))).center();
+        shown.click(tab);
+        let add = shown.area(|hit| *hit == Hit::Environment(Press::Add)).center();
+        shown.click(add);
+        assert!(entity(shown.view().document.as_ref().unwrap()).is_some(), "{}", shown.source());
+        shown.area(|hit| *hit == Hit::Environment(Press::Weather));
+        // A flat scene has no such tab.
+        let flat = Shown::new("scene 2d\nentity A {\n    position: (0, 0),\n}\n");
+        assert!(!flat.view().hits.borrow().iter().any(|region| matches!(region.hit, Hit::Environment(_))));
+    }
+}

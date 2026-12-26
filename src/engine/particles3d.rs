@@ -90,17 +90,6 @@ pub(super) const EFFECTS: &[Effect] = &[
     },
 ];
 
-/// The component of the one weather that a scene has.
-pub(super) const WEATHER: &str = "Weather";
-
-/// Weathers to begin with, by name and with their fields. Rain and snow fall around whoever looks, so none has a place.
-pub(super) const WEATHERS: &[(&str, &str)] = &[
-    ("Wind", "wind: 0.3\nclouds: 0.3"),
-    ("Rain", "wind: 0.3\nrain: 0.6\nclouds: 0.9"),
-    // Above 0 degrees it would melt.
-    ("Snow", "wind: 0.15\nsnow: 0.5\nclouds: 0.8\ntemperature: -4"),
-];
-
 /// Waters to begin with, by name, each with its components and their fields.
 pub(super) const WATERS: &[(&str, &[(&str, &str)])] = &[
     ("Lake", &[("Water3D water", "size: (40, 4, 30)\nshape: disc")]),

@@ -2,6 +2,21 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 16, not out yet
+
+### New
+
+- **The Environment tab** stands beside the Inspector and has everything that makes the look of a 3D scene in one place: time of day, weather, sun, sky, fog, wind, light, exposure, bloom, colors and the lens of the camera. Three large controls set the time, the weather from clear to storm, and the look with one pull each. It works on a running game too, and a right click on a value copies its line for a script.
+- **Time of day:** a scene can have a time, with a sun, a moon and stars that follow it. Pull at the time in the Environment tab, or let a day pass by itself with `day_length`.
+
+### Changed
+
+- The fields of `Environment3D` stand in groups, such as `fog: { density: 0.02 }`, in scenes, in prefabs and in the Inspector, and the component `Weather` has become part of it.
+
+### Better
+
+- A marker that is put down right after its kind was made has its volume and its behaviour. A quick pull turns a marker too.
+
 ## Release 15, not out yet
 
 ### New

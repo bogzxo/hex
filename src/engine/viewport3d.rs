@@ -25,7 +25,7 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{blockout, clips, particles3d};
+use super::{blockout, clips, environment3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
@@ -1645,7 +1645,7 @@ impl EngineWorkspaceView {
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
         let waters = particles3d::WATERS.iter().map(|(name, _)| makes("Water", name));
-        let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
+        let weathers = environment3d::WEATHERS.iter().map(|(name, _)| makes(environment3d::WEATHER_MENU, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
         let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
@@ -1695,14 +1695,17 @@ impl EngineWorkspaceView {
         } else if what == "Water" {
             let Some((_, parts)) = particles3d::WATERS.iter().find(|(known, _)| *known == name) else { return false };
             document.create_group(name, place + Vec3::Y * ABOVE_GROUND, particles3d::components(parts))
-        } else if what == particles3d::WEATHER {
-            let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
-            // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
-            if let Some(there) = document.entities.iter().position(|node| node.component(what).is_some()) {
-                self.select(Some(there));
+        } else if what == environment3d::WEATHER_MENU {
+            // A scene has one environment, so the one that is there gets this weather.
+            let there = environment3d::entity(document);
+            let Some(result) = environment3d::add_weather(document, name) else { return false };
+            self.environment.is_in_front = true;
+            if there.is_some() {
+                self.result(result);
+                self.select(there);
                 return true;
             }
-            document.create_3d(None, what, Some((what, fields)), Vec3::ZERO, None)
+            result
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -2980,11 +2983,8 @@ mod tests {
         let index = document.entities.iter().position(|node| node.component("Animator3D").is_some()).unwrap();
         let property = |id: usize, kind: &str, key: &str| super::super::inspector::Property {
             component: document.entities[id].components.iter().position(|part| part.kind == kind),
-            key: key.into(),
             kind: super::super::inspector::Kind::Text,
-            range: None,
-            plain: None,
-            words: None,
+            ..super::super::inspector::Property::new(None, key, "")
         };
         let (clip, bone) = (property(index, "Animator3D", "clip"), property(hat, "BoneAttachment3D", "bone"));
         *view.view3d.borrow_mut() = Some(Box::new(seen));

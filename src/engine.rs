@@ -9,6 +9,7 @@ mod clips;
 mod color_popover;
 mod conditions;
 mod document;
+mod environment3d;
 mod file_editor;
 mod blockout;
 pub(crate) mod character;
@@ -186,6 +187,7 @@ enum Hit {
     NewKind,
     Listed(marker_list::Press),
     KindDialog(marker_kinds::Press),
+    Environment(environment3d::Press),
 }
 
 /// A line of a menu that only says what the ones below it are.
@@ -571,6 +573,12 @@ enum Drag {
         others: Vec<(usize, Property, String)>,
         before: String,
     },
+    /// A large control of the tab Environment, the time or the weather.
+    Environment {
+        control: environment3d::Press,
+        bar: Rect,
+        before: String,
+    },
     /// The slider of a bounded field, where `bar` was painted.
     Range {
         id: usize,
@@ -681,6 +689,7 @@ pub(crate) struct EngineWorkspaceView {
     list: marker_list::MarkerList,
     checks: marker_checks::Checks,
     kind_dialog: Option<marker_kinds::KindDialog>,
+    environment: environment3d::EnvironmentTab,
     /// An entity the view moves to once it has the scene.
     goes_to: Option<usize>,
     /// The entity the game is to begin at, for the app to start it.
@@ -760,6 +769,7 @@ impl EngineWorkspaceView {
             list: Default::default(),
             checks: Default::default(),
             kind_dialog: None,
+            environment: Default::default(),
             goes_to: None,
             play_from: None,
             unsaved_tabs: Vec::new(),
@@ -1596,7 +1606,8 @@ impl EngineWorkspaceView {
         } else if SceneTree::list(layout.tree).contains(point) {
             (self.tree.max_scroll(self.document.as_ref(), layout.tree) > 0.0).then_some(Pane::Tree)
         } else if layout.inspect.contains(point) {
-            (self.inspector.overflow.get() > 0.0).then_some(Pane::Inspector)
+            let side = if self.shows_environment() { &self.environment.overflow } else { &self.inspector.overflow };
+            (side.get() > 0.0).then_some(Pane::Inspector)
         } else if AssetsDock::body(layout.dock).contains(point) {
             (self.dock.max_scroll(layout.dock) > 0.0).then_some(Pane::Dock)
         } else {
@@ -2338,7 +2349,8 @@ impl EngineWorkspaceView {
                     }
                     Edit::File => {
                         let filter = editor.text.to_lowercase();
-                        if let (Some(id), Some(Popup::Options(property, files))) = (self.selected(), self.popup.take())
+                        if let Some(Popup::Options(property, files)) = self.popup.take()
+                            && let Some(id) = self.owner(&property)
                             && !filter.is_empty()
                             && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
                         {
@@ -2750,6 +2762,7 @@ impl EngineWorkspaceView {
                 self.popup = None;
                 self.edit = None;
             }
+            Hit::FoldComponent(i) if i >= environment3d::FOLDS => self.environment.fold(i - environment3d::FOLDS),
             Hit::FoldComponent(i) => {
                 let source = self
                     .selected()
@@ -2764,8 +2777,13 @@ impl EngineWorkspaceView {
             }
             Hit::RemoveComponent(i) => self.remove_everywhere(i),
             Hit::Property(property) => self.edit_property(property, point, bounds, double),
+            Hit::Environment(press) => {
+                if let Some(text) = self.press_environment(press, point.x) {
+                    ctx.copy_text(text);
+                }
+            }
             Hit::Choice(property, value) => {
-                if let Some(id) = self.selected() {
+                if let Some(id) = self.owner(&property) {
                     self.write_property(id, &property, &value);
                 }
                 (self.popup, self.edit) = (None, None);
@@ -2883,7 +2901,8 @@ impl EngineWorkspaceView {
     }
 
     fn edit_property(&mut self, property: Property, point: Vec2, bounds: Rect, double: bool) {
-        let Some(id) = self.selected() else { return };
+        let Some(id) = self.owner(&property) else { return };
+        self.environment_changes(&property);
         if property.kind == Kind::Tags {
             let is_open = matches!(self.popup, Some(Popup::Tags(..)));
             if is_open { (self.popup, self.edit) = (None, None) } else { self.open_tags() }
@@ -3204,7 +3223,11 @@ impl EngineWorkspaceView {
                 self.files_to_open.push((path.clone(), None));
                 return true;
             }
-            if let Some(index) = self.selected()
+            if id == "property-reset" {
+                self.reset_field(&property);
+                return true;
+            }
+            if let Some(index) = self.owner(&property)
                 && matches!(id, "property-revert" | "property-apply")
             {
                 let result = match id {
@@ -3316,6 +3339,7 @@ impl EngineWorkspaceView {
         let layout = self.layout(bounds);
         match &self.drag {
             Some(Drag::Range { .. }) => return self.slide(at.x),
+            Some(Drag::Environment { .. }) => return self.slide_environment(at.x),
             Some(Drag::Popover { part, .. }) => {
                 let part = *part;
                 if self
@@ -3448,6 +3472,7 @@ impl EngineWorkspaceView {
                 Drag::Gizmo { before, .. }
                 | Drag::Scrub { before, .. }
                 | Drag::Range { before, .. }
+                | Drag::Environment { before, .. }
                 | Drag::Popover { before, .. },
             ) => {
                 if let Some(doc) = &mut self.document {
@@ -3605,16 +3630,21 @@ impl EngineWorkspaceView {
         self.paint_refused(ctx, layout.view, hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
-        self.inspector.paint(
-            ctx,
-            layout.inspect,
-            doc,
-            selected,
-            &self.also(),
-            self.project.as_deref(),
-            &self.thumbs,
-            hits,
-        );
+        if self.shows_environment() {
+            self.paint_environment(ctx, layout.inspect, hits);
+        } else {
+            self.inspector.paint(
+                ctx,
+                layout.inspect,
+                doc,
+                selected,
+                &self.also(),
+                self.project.as_deref(),
+                &self.thumbs,
+                hits,
+            );
+        }
+        self.paint_side_tabs(ctx, layout.inspect, hits);
     }
 }
 
@@ -3709,7 +3739,7 @@ impl Widget for EngineWorkspaceView {
         }
         self.paint_popup(ctx, area, &mut hits);
         if let Some(popover) = &self.popover
-            && selected == Some(popover.id)
+            && (selected == Some(popover.id) || popover.property.entity.is_some())
         {
             popover.paint(ctx, area, &mut hits);
         }
@@ -3824,8 +3854,8 @@ impl Widget for EngineWorkspaceView {
                 (&mut self.tree.offset, max, delta.y)
             }
             Pane::Inspector => {
-                let max = self.inspector.overflow.get();
-                (&mut self.inspector.scroll, max, delta.y)
+                let (scroll, max) = self.side_scroll();
+                (scroll, max, delta.y)
             }
             Pane::Dock => {
                 let max = self.dock.max_scroll(layout.dock);
@@ -3853,7 +3883,7 @@ impl Widget for EngineWorkspaceView {
         if let Some(Hit::Property(property)) = self.hit(point) {
             let mut entries = Vec::new();
             if self
-                .selected()
+                .owner(&property)
                 .and_then(|i| {
                     self.document
                         .as_ref()
@@ -3866,7 +3896,17 @@ impl Widget for EngineWorkspaceView {
                     ContextMenuEntry::new("property-apply", "Apply to Prefab"),
                 ]);
             }
-            if property.component.is_some() {
+            let has_line = self.line_of(&property, true).is_some();
+            if has_line {
+                entries.extend([
+                    ContextMenuEntry::new("property-script-line", "Copy Line for a Script").with_icon("copy"),
+                    ContextMenuEntry::new("property-scene-line", "Copy Line for a Scene"),
+                ]);
+            }
+            if self.is_3d() && self.is_written(&property) {
+                entries.push(ContextMenuEntry::new("property-reset", "Reset to Default").with_separator_before(has_line));
+            }
+            if property.component.is_some() && !has_line {
                 entries.push(ContextMenuEntry::new("script", "Open Component Source"));
             }
             if property.kind == Kind::Curve {
@@ -3954,6 +3994,12 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if matches!(id, "property-script-line" | "property-scene-line") {
+            let property = self.context_property.borrow_mut().take();
+            let line = property.and_then(|property| self.line_of(&property, id == "property-script-line"));
+            line.into_iter().for_each(|line| ctx.copy_text(line));
+            return true;
+        }
         if self.context_action(id) {
             if let Some(place) = self.play_from.take() {
                 ctx.emit(Action::Custom(format!("engine:run_from:{place}")));
@@ -4008,6 +4054,7 @@ impl Widget for EngineWorkspaceView {
                                 | Drag::Split(_)
                                 | Drag::Scrub { .. }
                                 | Drag::Range { .. }
+                                | Drag::Environment { .. }
                                 | Drag::Popover { .. }
                                 | Drag::Timeline { .. }
                         )
@@ -4186,8 +4233,8 @@ impl Widget for EngineWorkspaceView {
                     let zooms = event.modifiers.control || event.modifiers.primary();
                     self.viewport.scroll(layout.view, event.mouse, scroll, zooms);
                 } else if layout.inspect.contains(event.mouse) {
-                    let max = self.inspector.overflow.get();
-                    self.inspector.scroll = (self.inspector.scroll - delta).clamp(0.0, max);
+                    let (scroll, max) = self.side_scroll();
+                    *scroll = (*scroll - delta).clamp(0.0, max);
                 } else if layout.dock.contains(event.mouse) && self.scroll_kinds(layout.dock, event.mouse, delta) {
                 } else if layout.dock.contains(event.mouse) {
                     let max = self.dock.max_scroll(layout.dock);
