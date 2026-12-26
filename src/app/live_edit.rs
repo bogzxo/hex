@@ -80,7 +80,7 @@ impl HexApp {
         if let Some(old) = self.live_edit_state.window.take() {
             self.ui.remove(old.frame);
         }
-        let frame = FloatingWindow::new("Colour")
+        let frame = FloatingWindow::new("Color")
             .with_icon("symbol-color")
             .with_size(WindowSize::Small)
             .with_height(PICKER_HEIGHT);

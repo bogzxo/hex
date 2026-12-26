@@ -368,7 +368,7 @@ impl DesignerView {
                         self.pick_color(&owner, &key, value);
                     }
                     None => self.say(
-                        "A colour is written 0xRRGGBB, or 0xRRGGBBAA with its alpha.",
+                        "A color is written 0xRRGGBB, or 0xRRGGBBAA with its alpha.",
                         true,
                     ),
                 }

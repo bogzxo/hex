@@ -1489,7 +1489,7 @@ impl PicturePreview {
         let view = self.view.and_then(|id| ui.get_mut::<PictureView>(id))?;
         let on = view.toggle_overlay(which)?;
         let name = [
-            "False colour",
+            "False color",
             "Out-of-gamut zebras",
             "Split with clipped screen",
         ][usize::from(which.min(2))];

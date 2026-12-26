@@ -1256,7 +1256,7 @@ impl super::HexApp {
             ),
             command(
                 "preview.picture_false_color",
-                "View: HDR Image Toggle False Colour",
+                "View: HDR Image Toggle False Color",
                 "",
             ),
             command(

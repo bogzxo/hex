@@ -556,7 +556,7 @@ impl DesignerView {
             }
         }
         let line = match (checked, worst) {
-            (0, _) | (_, None) => "No text colours to check.".to_owned(),
+            (0, _) | (_, None) => "No text colors to check.".to_owned(),
             (_, Some((ratio, name))) if fails.is_empty() => {
                 format!(
                     "Contrast: {checked} checked, all meet WCAG AA. Lowest {ratio:.1}:1 ({name})."

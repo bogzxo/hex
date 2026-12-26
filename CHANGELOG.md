@@ -17,6 +17,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Escape while a slider or a number is dragged puts the old value back.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
 - The commit message has one frame and not two.
+- Lines that a comparison hides are only announced by the bar between them.
 - A rig file that Git or another program changed counts at once, in the scene and in a game that runs.
 - Save All asks when a rig was changed in the Rig Editor and as text, also while the disk is busy.
 
