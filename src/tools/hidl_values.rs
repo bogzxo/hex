@@ -5,10 +5,9 @@
 //! The C# Hex runs the file in-process and reads its runtime. The Rust Hex has no HIDL runtime of its
 //! own; it reads what a real session says and nothing it would have to guess:
 //!
-//! - **Live values** (`hidl/liveValues`) once the HIDL server reports them from a debug session
-//!   ([`HidlValues::apply_live`]). Today the server answers `noSession` ("live values are only
-//!   reported from a real HIDL debug session, never estimated"), which is shown as the pane's status
-//!   ([`HidlValues::mark_unavailable`]) rather than made up.
+//! - **Live values** (`hidl/liveValues`): the HIDL server runs the open file for a moment and says
+//!   what every value was at the end ([`HidlValues::apply_live`]). When it can't, the reason is shown
+//!   as the pane's status ([`HidlValues::mark_unavailable`]) rather than made up.
 //! - **The debug session's variables**, the scopes of the frame it is stopped in
 //!   ([`HidlValues::refresh_from_debug`]), expanded lazily like the Variables section.
 //!
@@ -16,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use horizon_tooling::{LiveValue, LiveValuesResult, LspRange};
+use horizon_tooling::{LiveValue, LiveValuesResult};
 
 use crate::tools::debug::DebugManager;
 
@@ -51,8 +50,6 @@ pub struct ValueRow {
     pub expanded: bool,
     /// The value is not what it was at the previous stop.
     pub changed: bool,
-    /// Where it is written in the document, for a live value that said.
-    pub range: Option<LspRange>,
     /// The path of names from the scope, for keeping what it was and for the Copy menu.
     pub path: String,
 }
@@ -141,13 +138,13 @@ impl HidlValues {
         let before = std::mem::take(&mut self.previous);
         let mut next = HashMap::new();
         self.rows = result
-            .values
-            .iter()
+            .in_order()
+            .into_iter()
             .take(MAX_ROWS)
-            .map(|value| live_row(value, &before, &mut next))
+            .map(|(name, value)| live_row(name, value, &before, &mut next))
             .collect();
         self.previous = next;
-        self.tick = result.tick;
+        self.tick = result.tick();
         self.source = ValuesSource::Live;
         self.revision += 1;
     }
@@ -173,7 +170,6 @@ impl HidlValues {
                 reference: scope.reference,
                 expanded,
                 changed: false,
-                range: None,
                 path: scope.name.clone(),
             });
             if expanded {
@@ -230,7 +226,6 @@ impl HidlValues {
                 reference: child.reference,
                 expanded,
                 changed,
-                range: None,
                 path: path.clone(),
             });
             if expanded {
@@ -278,27 +273,23 @@ impl HidlValues {
 }
 
 fn live_row(
+    name: &str,
     value: &LiveValue,
     before: &HashMap<String, String>,
     next: &mut HashMap<String, String>,
 ) -> ValueRow {
-    let name = value
-        .name
-        .clone()
-        .unwrap_or_else(|| "(value)".to_owned());
     let text = value.display();
-    let changed = before.get(&name).is_some_and(|old| *old != text);
-    next.insert(name.clone(), text.clone());
+    let changed = before.get(name).is_some_and(|old| *old != text);
+    next.insert(name.to_owned(), text.clone());
     ValueRow {
         depth: 0,
-        name: name.clone(),
+        name: name.to_owned(),
         value: text,
         type_name: value.type_name.clone(),
         reference: 0,
         expanded: false,
         changed,
-        range: value.range,
-        path: name,
+        path: name.to_owned(),
     }
 }
 
@@ -310,13 +301,19 @@ mod tests {
     #[test]
     fn live_values_mark_what_changed() {
         let first: LiveValuesResult = serde_json::from_value(json!({
-            "tick": 4,
-            "values": [{ "name": "hp", "value": 10, "type": "int" }]
+            "ok": true,
+            "liveValues": {
+                "hp": { "value": "10", "type": "int", "line": 7, "tick": 4 },
+                "speed": { "value": "2.5", "type": "float", "line": 3, "tick": 4 }
+            }
         }))
         .unwrap();
         let second: LiveValuesResult = serde_json::from_value(json!({
-            "tick": 5,
-            "values": [{ "name": "hp", "value": 9, "type": "int" }]
+            "ok": true,
+            "liveValues": {
+                "hp": { "value": "9", "type": "int", "line": 7, "tick": 5 },
+                "speed": { "value": "2.5", "type": "float", "line": 3, "tick": 5 }
+            }
         }))
         .unwrap();
         let mut values = HidlValues::new();
@@ -324,7 +321,8 @@ mod tests {
         assert_eq!(values.changed_count(), 0);
         values.apply_live(&second);
         assert_eq!(values.changed_count(), 1);
-        assert_eq!(values.rows()[0].line(), "hp = 9");
+        let lines: Vec<String> = values.rows().iter().map(ValueRow::line).collect();
+        assert_eq!(lines, ["speed = 2.5", "hp = 9"], "in the order of the text");
         assert_eq!(values.tick(), Some(5));
     }
 

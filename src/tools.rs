@@ -1639,7 +1639,10 @@ impl Tools {
             "debug.remove_all_breakpoints" => self.debug.remove_all_breakpoints(),
             "hidl.live_values" => {
                 let path = location.map(|l| l.path.as_path());
-                if self.hidl_live_values(path).is_none() {
+                // A stopped program knows its values better than a run of the file does.
+                if self.debug.is_stopped() && !self.debug.scopes().is_empty() {
+                    self.refresh_hidl_values();
+                } else if self.hidl_live_values(path).is_none() {
                     self.hidl_values
                         .mark_unavailable("the HIDL language server is not running");
                     actions.push(say("The HIDL language server is not running.".into(), true));
@@ -1856,8 +1859,8 @@ impl Tools {
         )
     }
 
-    /// `hidl/liveValues`: the values of the running HIDL program. `path` narrows it to a document.
-    /// Answers with an error while no debug session is attached to the server. The answer is
+    /// `hidl/liveValues`: the values of a HIDL document, which the server runs for a moment. Without
+    /// a path it answers with an error while no debug session is attached to it. The answer is
     /// [`LspExtra::LiveValues`], and [`Tools::note_extension_event`] puts it in
     /// [`Tools::hidl_values`].
     pub fn hidl_live_values(&mut self, path: Option<&Path>) -> Option<RequestId> {

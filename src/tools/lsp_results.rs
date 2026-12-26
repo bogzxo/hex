@@ -121,7 +121,7 @@ impl LspExtra {
                 Err(error) => format!("Link failed: {error}"),
             },
             Self::InlineValues { result, .. } => count("Inline values", result),
-            Self::LiveValues(Ok(values)) => format!("Live values: {}", values.values.len()),
+            Self::LiveValues(Ok(values)) => format!("Live values: {}", values.live_values.len()),
             Self::LiveValues(Err(error)) => format!("Live values: {error}"),
             Self::Capabilities(Ok(caps)) => {
                 if caps.live_values_available() {
