@@ -75,7 +75,7 @@ use crate::dock::SIDEBAR_ID;
 use crate::editor::{Editor, TabId};
 use crate::palette::CommandPaletteView;
 use crate::search::{
-    Excludes, FileArena, GO_TO_ALL_MOST, QuickOpenMode, QuickOpenSymbol, SearchPanel, SymbolEntry,
+    Excludes, FileArena, GO_TO_ALL_MOST, OpenText, QuickOpenMode, QuickOpenSymbol, SearchPanel, SymbolEntry,
     SymbolKind, compare_go_to_all, extract_document_symbols, filter_indexed_files,
     filter_symbols_cancellable, fuzzy_score, go_to_all, index_files, index_symbols_in_parts,
     normalize_path_key, parse_quick_open_query, recency_weights, relative_to,
@@ -294,8 +294,8 @@ impl SymbolIndex {
 /// match positions it holds are out of date.
 #[derive(Default)]
 struct OpenBuffers {
-    /// Path key -> buffer text, the `open_buffers` argument of `SearchPanel::tick`.
-    texts: HashMap<String, String>,
+    /// Path key -> file and its text, the `open_buffers` argument of `SearchPanel::tick`.
+    texts: HashMap<String, OpenText>,
     /// Path key -> document version of `texts`.
     versions: HashMap<String, u64>,
 }
@@ -313,7 +313,8 @@ impl OpenBuffers {
             let key = normalize_path_key(path);
             let version = tab.document().version();
             if self.versions.get(&key) != Some(&version) {
-                self.texts.insert(key.clone(), tab.document().text());
+                let text = OpenText { path: path.to_path_buf(), text: tab.document().text() };
+                self.texts.insert(key.clone(), text);
                 self.versions.insert(key.clone(), version);
             }
             seen.insert(key);
