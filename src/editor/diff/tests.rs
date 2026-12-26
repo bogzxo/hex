@@ -274,7 +274,8 @@ fn the_buttons_above_choose_how_every_comparison_looks() {
     let mut rig = Rig::new(DiffKind::Changes, "a\nb\n", "a\nc\n");
     rig.press(Button::Unified);
     assert_eq!(rig.diff().take_actions(), [DiffViewAction::Look(UNIFIED)]);
-    assert_eq!(rig.diff().unified_editor.document().text(), "a\nb\nc");
+    // Both texts end with a newline, so the last line is empty here as it is in an editor.
+    assert_eq!(rig.diff().unified_editor.document().text(), "a\nb\nc\n");
     rig.press(Button::Unified);
     assert_eq!(rig.diff().take_actions(), [], "nothing is new");
     // The change has its buttons beside the one text as well.

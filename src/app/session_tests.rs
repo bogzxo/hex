@@ -1344,17 +1344,26 @@ fn a_hex_with_a_game_to_be_ended() {
     }
 }
 
-#[test]
-fn a_game_ends_with_the_hex_that_started_it() {
-    alone(
-        "a_game_ends_with_the_hex_that_started_it",
-        &["hidl", "horizon-player"],
-        |folder| {
-            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
-            let project = folder.join("game");
-            copy(&sample, &project);
+/// Each has its own minute, since each starts a Hex and a game.
+mod a_game_ends_with_the_hex_that_started_it {
+    use super::*;
 
-            // Hex fails, or a test does.
+    /// Runs `body` in a process of its own with a copy of a game in the folder `game`.
+    fn with_a_game(test: &str, body: fn(&Path)) {
+        alone(&format!("a_game_ends_with_the_hex_that_started_it::{test}"), &["hidl", "horizon-player"], body);
+    }
+
+    fn copied(folder: &Path) -> PathBuf {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+        let project = folder.join("game");
+        copy(&sample, &project);
+        project
+    }
+
+    #[test]
+    fn when_hex_fails() {
+        with_a_game("when_hex_fails", |folder| {
+            let project = copied(folder);
             let mut window = start(folder, &[&project.display().to_string()]);
             keys(&mut window, "F5");
             wait_for_steps(&mut window);
@@ -1362,32 +1371,36 @@ fn a_game_ends_with_the_hex_that_started_it() {
             assert!(runs(game.0));
             drop(window);
             assert!(!runs(game.0), "the game outlives the window");
+        });
+    }
 
-            // Hex is ended from outside and can do nothing about it any more.
-            for at in ["running", "breakpoint"] {
-                let mut hex =
-                    horizon_tooling::process::hidden(std::env::current_exe().expect("me"))
-                        .args([
-                            "--exact",
-                            "app::session_tests::a_hex_with_a_game_to_be_ended",
-                        ])
-                        .args(["--nocapture", "--test-threads=1"])
-                        .env(TO_BE_ENDED, at)
-                        .stdout(Stdio::piped())
-                        .spawn()
-                        .expect("a Hex to end");
-                let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
-                let game = said
-                    .map_while(Result::ok)
-                    .find_map(|line| line.split_once("game ")?.1.trim().parse().ok());
-                hex.kill().expect("ended");
-                hex.wait().expect("gone");
-                let game = Game(game.expect("a game was started"));
-                assert!(
-                    gone(game.0, Duration::from_secs(20)),
-                    "left behind while {at}"
-                );
-            }
-        },
-    );
+    #[test]
+    fn when_hex_is_ended_while_it_runs() {
+        with_a_game("when_hex_is_ended_while_it_runs", |folder| ended_from_outside(folder, "running"));
+    }
+
+    #[test]
+    fn when_hex_is_ended_at_a_breakpoint() {
+        with_a_game("when_hex_is_ended_at_a_breakpoint", |folder| ended_from_outside(folder, "breakpoint"));
+    }
+
+    /// Hex is ended by another program and can do nothing about its game any more.
+    fn ended_from_outside(folder: &Path, at: &str) {
+        copied(folder);
+        let mut hex = horizon_tooling::process::hidden(std::env::current_exe().expect("me"))
+            .args(["--exact", "app::session_tests::a_hex_with_a_game_to_be_ended"])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(TO_BE_ENDED, at)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a Hex to end");
+        let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
+        let game = said
+            .map_while(Result::ok)
+            .find_map(|line| line.split_once("game ")?.1.trim().parse().ok());
+        hex.kill().expect("ended");
+        hex.wait().expect("gone");
+        let game = Game(game.expect("a game was started"));
+        assert!(gone(game.0, Duration::from_secs(20)), "left behind");
+    }
 }
