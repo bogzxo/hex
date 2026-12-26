@@ -23,6 +23,7 @@ use super::markdown::{
     InlineSpan, MdBlock, SyntaxKind, diff_changed_spans, parse_markdown, tokenize_code_line,
 };
 use super::model::{ChatState, PermissionMode, PlanItem, PlanState, ProviderKind, Role, Stage};
+use crate::theme::fit;
 
 mod context;
 mod turns;
@@ -1723,22 +1724,6 @@ fn text_at(ctx: &mut Paint<'_>, text: &str, x: f32, y: f32, px: f32, color: Colo
 fn text_semibold(ctx: &mut Paint<'_>, text: &str, x: f32, y: f32, px: f32, color: Color) {
     let font = ctx.font.semibold();
     ctx.canvas.text(&font, text, Vec2::new(x, y), px, color);
-}
-
-fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
-    if font.measure(text, px).x <= width {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    for c in text.chars() {
-        let candidate = format!("{out}{c}…");
-        if font.measure(&candidate, px).x > width {
-            break;
-        }
-        out.push(c);
-    }
-    out.push('…');
-    out
 }
 
 fn chevron(ctx: &mut Paint<'_>, center: Vec2, open: bool, color: Color) {

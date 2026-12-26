@@ -7,6 +7,20 @@
 use horizon_graphics::Font;
 use horizon_ui::theme::{TextRole, authored_height_to_em};
 
+/// `text` cut to `width` with an ellipsis after it, all of it if it fits. A long text takes long to measure, so the place of the cut
+/// is halved in and not looked for letter by letter.
+pub(crate) fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
+    if width <= 0.0 {
+        return String::new();
+    }
+    if font.measure(text, px).x <= width {
+        return text.to_owned();
+    }
+    let ends: Vec<usize> = text.char_indices().map(|(end, _)| end).collect();
+    let fitting = ends.partition_point(|&end| font.measure(&format!("{}\u{2026}", &text[..end]), px).x <= width);
+    format!("{}\u{2026}", &text[..ends[fitting.saturating_sub(1)]])
+}
+
 /// Code/terminal font choice matching C# Hex (`flat/skin.hor:7-8`, `HexLooks.VisualStudio.cs:39`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CodeFont {
@@ -175,5 +189,27 @@ impl Typography {
     pub fn terminal_px(&self, font: &Font, zoom: f32) -> f32 {
         let z = if zoom.is_finite() { zoom.clamp(0.5, 4.0) } else { 1.0 };
         authored_height_to_em(self.terminal_height_px * z, font)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_keeps_as_many_letters_as_there_is_room_for() {
+        let font = Font::ui();
+        assert_eq!(fit(&font, "short", 13.0, 200.0), "short");
+        assert_eq!(fit(&font, "short", 13.0, 0.0), "");
+        for text in ["A name that is longer than its row", "Größe der Überschrift über allem", &"word ".repeat(2_000)] {
+            for width in [1.0, 40.0, 90.0, 123.4] {
+                let cut = fit(&font, text, 13.0, width);
+                let kept = cut.strip_suffix('\u{2026}').expect("the sign that something is missing");
+                assert!(text.starts_with(kept));
+                assert!(kept.is_empty() || font.measure(&cut, 13.0).x <= width, "{cut:?} in {width}");
+                let next = text[kept.len()..].chars().next().unwrap();
+                assert!(font.measure(&format!("{kept}{next}\u{2026}"), 13.0).x > width, "{cut:?} in {width}");
+            }
+        }
     }
 }

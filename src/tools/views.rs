@@ -21,7 +21,8 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
-use crate::engine::publish::dialog::{fit, wrap};
+use crate::engine::publish::dialog::wrap;
+use crate::theme::fit;
 use crate::tools::Tools;
 use crate::tools::debug::{
     BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset, shown_value,

@@ -1806,21 +1806,6 @@ fn next_boundary(text: &str, from: usize) -> usize {
 }
 
 /// Shortens `text` with an ellipsis so it is at most `max_w` wide at `px`.
-fn clip_text(font: &Font, text: &str, px: f32, max_w: f32) -> String {
-    if font.measure(text, px).x <= max_w {
-        return text.to_owned();
-    }
-    let mut chars: Vec<char> = text.chars().collect();
-    while !chars.is_empty() {
-        chars.pop();
-        let candidate: String = chars.iter().collect::<String>() + "…";
-        if font.measure(&candidate, px).x <= max_w {
-            return candidate;
-        }
-    }
-    String::new()
-}
-
 fn draw_line(ctx: &mut Paint<'_>, text: &str, px: f32, at: Vec2, color: Color) {
     if text.is_empty() {
         return;
@@ -1935,7 +1920,7 @@ impl Widget for PromptWidget {
         ctx.canvas.rounded_rect(inner, 5.0, theme.surface);
 
         let text_w = (bounds.width - Self::PAD * 2.0).max(0.0);
-        let title = clip_text(ctx.font, &self.title, Self::TITLE_PX, text_w);
+        let title = crate::theme::fit(ctx.font, &self.title, Self::TITLE_PX, text_w);
         draw_line(
             ctx,
             &title,
@@ -1944,7 +1929,7 @@ impl Widget for PromptWidget {
             theme.text,
         );
         if !self.message.is_empty() {
-            let message = clip_text(ctx.font, &self.message, Self::BODY_PX, text_w);
+            let message = crate::theme::fit(ctx.font, &self.message, Self::BODY_PX, text_w);
             draw_line(
                 ctx,
                 &message,
@@ -1973,7 +1958,7 @@ impl Widget for PromptWidget {
                 {
                     start = next_boundary(text, start);
                 }
-                let shown = clip_text(ctx.font, &text[start..], Self::BODY_PX, avail);
+                let shown = crate::theme::fit(ctx.font, &text[start..], Self::BODY_PX, avail);
                 let line_h = ctx.font.line_height(Self::BODY_PX);
                 let y = field.y + ((field.height - line_h) * 0.5).max(0.0);
                 draw_line(
@@ -2008,7 +1993,7 @@ impl Widget for PromptWidget {
                             .rounded_rect(rect, 3.0, theme.accent.with_alpha(0.28));
                     }
                     let label =
-                        clip_text(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
+                        crate::theme::fit(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
                     let line_h = ctx.font.line_height(Self::BODY_PX);
                     draw_line(
                         ctx,

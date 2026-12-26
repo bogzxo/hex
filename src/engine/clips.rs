@@ -19,7 +19,8 @@ use horizon::render3d::nanite::mesh3d::rig::Clip;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
-use super::publish::dialog::{fit, wrap};
+use super::publish::dialog::wrap;
+use crate::theme::fit;
 use super::viewport3d::Chip;
 use super::{Button, Hit, Region, label, pill, tool_button};
 

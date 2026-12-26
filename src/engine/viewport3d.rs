@@ -1393,7 +1393,7 @@ impl EngineWorkspaceView {
                 for (number, tab) in tabs.iter().enumerate() {
                     let x = panel.x + 8.0 + number as f32 * width;
                     let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    pill(ctx, rect, &super::publish::dialog::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0), active == tab.paints);
+                    pill(ctx, rect, &crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0), active == tab.paints);
                     hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
                 }
             }

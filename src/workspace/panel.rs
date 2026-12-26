@@ -2571,7 +2571,7 @@ impl ExplorerPanel {
                     } else {
                         ctx.font.clone()
                     };
-                let label = ellipsize(&label_font, &row.label, px, label_clip.width);
+                let label = crate::theme::fit(&label_font, &row.label, px, label_clip.width);
                 canvas.clipped(label_clip, |c| {
                     let ly = (row_rect.y + (row_rect.height - px * 1.15) * 0.5).round();
                     c.text(&label_font, &label, Vec2::new(label_x, ly), px, text_color);
@@ -2785,22 +2785,6 @@ impl ExplorerPanel {
 }
 
 /// `text` cut to fit `max_w` at `px`, ending in `…` when it had to be cut.
-fn ellipsize(font: &Font, text: &str, px: f32, max_w: f32) -> String {
-    if max_w <= 0.0 || font.measure(text, px).x <= max_w {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    for ch in text.chars() {
-        let candidate = format!("{out}{ch}\u{2026}");
-        if font.measure(&candidate, px).x > max_w {
-            break;
-        }
-        out.push(ch);
-    }
-    out.push('\u{2026}');
-    out
-}
-
 impl Widget for ExplorerPanel {
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         if self

@@ -17,6 +17,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use crate::testing::format_duration;
+use crate::theme::fit;
 use super::reach::bytes;
 use super::{Event as Progress, Manifest, Options, Readiness, Report, STAGES, Stage, Target, Tier};
 
@@ -90,18 +91,6 @@ pub(crate) fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> 
         lines.push(line);
     }
     lines
-}
-
-/// `text` cut with an ellipsis so it fits `width`.
-pub(crate) fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
-    if font.measure(text, px).x <= width {
-        return text.to_owned();
-    }
-    let mut out: String = text.to_owned();
-    while !out.is_empty() && font.measure(&format!("{out}…"), px).x > width {
-        out.pop();
-    }
-    format!("{out}…")
 }
 
 impl PublishDialog {

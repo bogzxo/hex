@@ -43,6 +43,7 @@ pub use menus::{
     build_tab_context_menu, menu_index,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
+pub(crate) use typography::fit;
 pub use typography::{CodeFont, Typography};
 pub use welcome::{
     WelcomeStep, WelcomeView, file_icon_for_path, has_layouts_near, middle_truncate,

@@ -21,7 +21,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
 
 use super::model::{StackFrame, TestKind, TestOutcome, format_duration};
-use crate::theme::icon_char;
+use crate::theme::{fit, icon_char};
 
 /// The `Action::Custom` the panel emits when it has [`TestPanelAction`]s to drain.
 pub const ACTION_ID: &str = "test-explorer";
@@ -963,25 +963,6 @@ fn tally_text(tally: &Tally) -> String {
 }
 
 /// `text` cut with an ellipsis so it is no wider than `room`.
-fn fit(font: &Font, text: &str, px: f32, room: f32) -> String {
-    if room <= 0.0 {
-        return String::new();
-    }
-    if font.measure(text, px).x <= room {
-        return text.to_owned();
-    }
-    let mut out = String::new();
-    for c in text.chars() {
-        out.push(c);
-        if font.measure(&out, px).x > room - 8.0 {
-            out.pop();
-            out.push('\u{2026}');
-            break;
-        }
-    }
-    out
-}
-
 /// `text` wrapped on spaces (and mid-word when a word is too wide) into lines of `room`.
 fn wrap_into(font: &Font, text: &str, px: f32, room: f32, out: &mut Vec<String>) {
     if text.trim().is_empty() {

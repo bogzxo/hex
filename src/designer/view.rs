@@ -2443,24 +2443,6 @@ fn next_boundary(text: &str, from: usize) -> usize {
 
 /* Painting */
 
-fn ellipsize(font: &Font, text: &str, px: f32, width: f32) -> String {
-    if width <= 0.0 {
-        return String::new();
-    }
-    if font.measure(text, px).x <= width {
-        return text.to_owned();
-    }
-    let mut kept: Vec<char> = text.chars().collect();
-    while !kept.is_empty() {
-        kept.pop();
-        let candidate: String = kept.iter().collect::<String>() + "\u{2026}";
-        if font.measure(&candidate, px).x <= width {
-            return candidate;
-        }
-    }
-    String::new()
-}
-
 /// Text with its middle on a line, at x.
 fn put(canvas: &mut Canvas, font: &Font, text: &str, x: f32, middle: f32, px: f32, color: Color) {
     if text.is_empty() {
@@ -2471,7 +2453,7 @@ fn put(canvas: &mut Canvas, font: &Font, text: &str, x: f32, middle: f32, px: f3
 }
 
 fn put_in(canvas: &mut Canvas, font: &Font, text: &str, rect: Rect, px: f32, color: Color) {
-    let fitted = ellipsize(font, text, px, rect.width);
+    let fitted = crate::theme::fit(font, text, px, rect.width);
     put(
         canvas,
         font,
