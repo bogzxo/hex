@@ -123,8 +123,7 @@ impl ProjectTemplate {
     pub const fn entry_file(self) -> &'static str {
         match self {
             Self::DesktopApp => "src/app.hor",
-            Self::Scene2d => "scripts/PlayerController.hor",
-            Self::Scene3d => "scenes/Main.scene.hor",
+            Self::Scene2d | Self::Scene3d => "scenes/Main.scene.hor",
             Self::CliScript => "src/main.hor",
             Self::Library => "src/lib.hor",
             Self::SampleSuperSolstice => "scenes/World1_1.scene.hor",

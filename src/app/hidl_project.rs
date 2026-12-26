@@ -126,7 +126,14 @@ impl HexApp {
             .map(|folder| folder.to_string_lossy().into_owned())
             .unwrap_or_default();
         let window = match self.hidl_project_state.wizard {
-            Some(window) => window,
+            Some(window) => {
+                if !self.window_is_open(window)
+                    && let Some(wizard) = self.ui.get_mut::<NewHidlProjectWindow>(window.body)
+                {
+                    wizard.begin();
+                }
+                window
+            }
             None => {
                 let frame = FloatingWindow::new("New Project")
                     .with_icon("new_folder")
@@ -292,8 +299,13 @@ impl HexApp {
                             self.hidl_project_close_wizard();
                             // Hex wrote every file in it.
                             self.tools.policy.set_trust(&root, true);
+                            let is_scene = entry.to_string_lossy().ends_with(".scene.hor");
                             self.queue.push(AppAction::OpenFolder(root));
                             self.queue.push(AppAction::OpenFile(entry));
+                            // A game begins with its scene, which the Engine shows. It has just done so if it was open.
+                            if is_scene && !self.engine_active() && self.module_enabled(crate::modules::ModuleId::Engine) {
+                                self.queue.push(AppAction::RunCommand("engine.open_in_engine".to_owned()));
+                            }
                             self.set_status(format!("Created HIDL project '{name}'."), false);
                         }
                         Err(err) => {
@@ -386,6 +398,61 @@ mod tests {
         }
         window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
         window.frame();
+    }
+
+    /// A game begins with its scene in the Engine workspace, also when that was open already, and a program with its code.
+    #[test]
+    fn a_new_game_shows_its_scene_and_a_new_program_its_code() {
+        let folder = std::env::temp_dir().join(format!("hex-begin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("a folder");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(horizon::GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        let scene = "scenes/Main.scene.hor";
+        for (name, template, engine_before, entry) in [
+            ("Coins", ProjectTemplate::Scene2d, false, scene),
+            ("Yard", ProjectTemplate::Scene3d, false, scene),
+            ("Second", ProjectTemplate::Scene2d, true, scene),
+            ("Lines", ProjectTemplate::CliScript, false, "src/main.hor"),
+        ] {
+            if engine_before {
+                app(&mut window).engine_enter();
+            } else {
+                app(&mut window).engine_leave();
+            }
+            app(&mut window).hidl_project_open_wizard();
+            window.frame();
+            wizard(&mut window).template = template;
+            wizard(&mut window).set_parent_dir(folder.to_string_lossy());
+            window.types(name);
+            press(&mut window, Key::Enter, false);
+            for _ in 0..5 {
+                window.frame();
+            }
+            let entry = folder.join(name).join(entry);
+            assert_eq!(wizard(&mut window).error, None, "{name}");
+            assert!(entry.is_file(), "{name}");
+            let hex = app(&mut window);
+            if template == ProjectTemplate::CliScript {
+                assert!(!hex.engine_active(), "{name}");
+            } else {
+                assert!(hex.engine_active(), "{name}");
+                assert_eq!(hex.engine_shown(), Some(entry.as_path()), "{name}");
+                // Back in the code there is the text of the same scene.
+                hex.engine_leave();
+                window.frame();
+            }
+            let hex = app(&mut window);
+            if !engine_before {
+                assert_eq!(hex.editor.active_path(), Some(entry.as_path()), "{name}");
+            }
+        }
+        app(&mut window).session_shutdown();
+        drop(window);
+        let _ = fs::remove_dir_all(&folder);
     }
 
     /// The way a new person goes: a name, the 3D card, Create. The second one of the same name is refused.

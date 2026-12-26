@@ -101,6 +101,13 @@ impl NewHidlProjectWindow {
         }
     }
 
+    /// Shown again for one more project, whose name is typed first. The other choices stay.
+    pub fn begin(&mut self) {
+        self.active_field = ActiveField::Name;
+        self.name.select_all();
+        self.error = None;
+    }
+
     pub fn set_parent_dir(&mut self, dir: impl Into<String>) {
         self.parent_dir.set_text(dir);
     }

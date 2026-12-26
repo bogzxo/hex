@@ -1273,6 +1273,12 @@ impl super::HexApp {
         dialog.map_or([None; 2], PublishDialog::browser_buttons)
     }
 
+    /// The scene or prefab that the workspace shows.
+    #[cfg(test)]
+    pub(super) fn engine_shown(&self) -> Option<&Path> {
+        self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::document_path)
+    }
+
     /// Whether a game preview child process is still running.
     pub(super) fn engine_has_child(&self) -> bool {
         self.engine_state.child.is_some() || self.engine_state.play_waiting

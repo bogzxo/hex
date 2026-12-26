@@ -280,7 +280,7 @@ pub(super) fn scaffold(
     put(root, "assets/sprites/player_idle.png", player_pixels())?;
     put(root, "assets/sprites/coin.png", coin_pixels())?;
     put(root, "assets/sprites/tiles.png", tiles_pixels())?;
-    Ok((root.to_path_buf(), root.join(ENTRY_SCRIPT)))
+    Ok((root.to_path_buf(), root.join(ENTRY_SCENE)))
 }
 
 #[cfg(test)]
@@ -301,7 +301,7 @@ mod tests {
             "Aero Dark",
         )
         .unwrap();
-        assert_eq!(entry, root.join(ENTRY_SCRIPT));
+        assert_eq!(entry, root.join(ENTRY_SCENE));
         root
     }
 
