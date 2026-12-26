@@ -155,7 +155,7 @@ mod tests {
         let middle = rows.nth(picture.height() as usize / 2).unwrap();
         let row: Vec<[u8; 4]> = middle.iter().copied().filter(|texel| texel[3] == 255).collect();
         let (left, right) = (row[row.len() / 4], row[row.len() * 3 / 4]);
-        assert!(left[0] > left[2] + 60, "red on the left: {left:?}");
-        assert!(right[2] > right[0] + 60, "blue on the right: {right:?}");
+        assert!(left[0] > left[2].saturating_add(60), "red on the left: {left:?}");
+        assert!(right[2] > right[0].saturating_add(60), "blue on the right: {right:?}");
     }
 }

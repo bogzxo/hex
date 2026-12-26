@@ -143,6 +143,8 @@ fn an_error_with_buttons_stays_until_a_start_works() {
     at(&mut window, START);
     let button = || vec![NoticeAction::new("Show Problems", AppAction::RunCommand("tests.nothing".to_owned()))];
     app(&mut window).tools_say_refused(NoticeSeverity::Error, CARD.to_owned(), button());
+    // It comes up first, since an hour before that doesn't count.
+    at(&mut window, START);
     at(&mut window, START + 3_600_000);
     assert!(stands(&mut window));
     // Refused again for the same reason there is still one card.
