@@ -2,7 +2,7 @@
 //! to its page in the browser, and a Markdown link to the file or the heading that it names.
 
 use horizon::ui::Action;
-use horizon::ui::editor::{GO_TO_DEFINITION, OPEN_ADDRESS};
+use horizon::ui::editor::{DEFINITION_BESIDE, GO_TO_DEFINITION, OPEN_ADDRESS};
 
 use super::open_external_url;
 use crate::app::HexApp;
@@ -15,14 +15,17 @@ impl HexApp {
             return false;
         };
         let address = raw.strip_prefix(OPEN_ADDRESS);
-        if address.is_none() && raw != GO_TO_DEFINITION {
+        if address.is_none() && raw != GO_TO_DEFINITION && raw != DEFINITION_BESIDE {
             return false;
         }
         // Of two editors the one that was clicked is meant.
         self.documents_follow_split_focus();
         match address {
             Some(address) => self.follow_address(address),
-            None => self.queue.push(AppAction::RunCommand("lsp.go_to_definition".to_owned())),
+            None => {
+                let command = if raw == DEFINITION_BESIDE { "editor.definition_to_side" } else { "lsp.go_to_definition" };
+                self.queue.push(AppAction::RunCommand(command.to_owned()));
+            }
         }
         true
     }

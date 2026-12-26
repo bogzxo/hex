@@ -463,6 +463,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("editor.foldAllBlockComments", "edit.fold_comments"),
     ("editor.createFoldingRangeFromSelection", "edit.fold_selection"),
     ("editor.action.revealDefinition", "lsp.go_to_definition"),
+    ("editor.action.revealDefinitionAside", "editor.definition_to_side"),
     ("editor.action.peekDefinition", "editor.peek_definition"),
     ("editor.action.revealDeclaration", "lsp.go_to_declaration"),
     ("editor.action.goToTypeDefinition", "lsp.go_to_type_definition"),

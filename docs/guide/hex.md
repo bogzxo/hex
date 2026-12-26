@@ -95,6 +95,8 @@ A click in the file tree, on a search result or on a change in Source Control op
 
 Drag a tab into the other half to move it there, or to the edge of the text to split the editor at that side. **Ctrl+K Shift+Right** and **Ctrl+K Shift+Left** move the tab without the mouse, and **Ctrl+K Ctrl+Right** and **Ctrl+K Ctrl+Left** go to the other half. A file can be open in both. It stays one text, so what you write in one half is in the other at once, and closing its tab in one half leaves the other as it is.
 
+**Ctrl+Enter** opens a file beside the one in use, in the file tree, in Go to File (**Ctrl+P**) and on a search result. **Ctrl+K F12**, or a click with **Ctrl** and **Alt**, does the same with the definition of a name.
+
 ## Compare what changed
 
 A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines.

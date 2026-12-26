@@ -924,7 +924,7 @@ impl super::HexApp {
         }
     }
 
-    fn documents_go_to_other_pane(&mut self) {
+    pub(super) fn documents_go_to_other_pane(&mut self) {
         let group = 1 - self.editor.group_in_use();
         if let Some(tab) = self.editor.shown_in_group(group) {
             self.documents_show_in(group, tab);

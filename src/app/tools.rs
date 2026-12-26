@@ -1154,14 +1154,11 @@ impl super::HexApp {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    if on_it && self.tools_find_references() {
+                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }
-                    self.queue.push(AppAction::OpenFileAt {
-                        path,
-                        line,
-                        column: first.range.start.character as usize,
-                    });
+                    self.queue.push(go);
                 } else {
                     let what = match kind {
                         LspRequestKind::Declaration => "No declaration found",

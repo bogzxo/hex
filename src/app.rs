@@ -2395,6 +2395,7 @@ impl HexApp {
             AppAction::NewFile => self.new_untitled_file(),
             AppAction::OpenFile(path) => self.open_file_to_stay(path, None),
             AppAction::OpenFileAt { path, line, column } => self.open_file_to_stay(path, Some((line, column))),
+            AppAction::OpenBeside { path, at } => self.open_file_beside(path, at),
             AppAction::PreviewFile { path, at } => self.preview_file(path, at),
             AppAction::OpenFileDialog => {
                 let start = self

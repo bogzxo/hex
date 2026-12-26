@@ -170,6 +170,7 @@ fn named(name: String) -> LineEdit {
 #[derive(Debug, Clone)]
 enum MenuCommand {
     Open(PathBuf),
+    OpenBeside(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
     Cut(Vec<PathBuf>),
@@ -1343,6 +1344,13 @@ impl ExplorerPanel {
                     true,
                     MenuCommand::Open(path.clone()),
                 ));
+                entries.push(menu_item(
+                    "Open to the Side",
+                    "Ctrl+Enter",
+                    "split-horizontal",
+                    true,
+                    MenuCommand::OpenBeside(path.clone()),
+                ));
             }
 
             entries.push(menu_item(
@@ -1641,6 +1649,7 @@ impl ExplorerPanel {
             MenuCommand::Open(path) => {
                 self.actions.push(AppAction::OpenFile(path));
             }
+            MenuCommand::OpenBeside(path) => self.actions.push(AppAction::OpenBeside { path, at: None }),
             MenuCommand::NewFile(folder) => {
                 let ext = self.workspace.guess_extension(&folder);
                 self.workspace.expand(&folder);
@@ -2003,7 +2012,11 @@ impl ExplorerPanel {
                     if row.has_children && !row.kind.is_file() {
                         self.workspace.toggle_row(&row.key);
                     } else if let Some(path) = row.path {
-                        self.actions.push(AppAction::OpenFile(path));
+                        self.actions.push(if event.modifiers.primary() {
+                            AppAction::OpenBeside { path, at: None }
+                        } else {
+                            AppAction::OpenFile(path)
+                        });
                     }
                     ctx.consume();
                     ctx.redraw();

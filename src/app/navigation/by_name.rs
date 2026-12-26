@@ -68,7 +68,8 @@ impl HexApp {
             [(path, line, column)] => {
                 let (path, line, column) = (path.clone(), *line, *column);
                 if !self.rooms_take_definition(&path, line) {
-                    self.dispatch(AppAction::OpenFileAt { path, line, column });
+                    let action = self.rooms_way_to_definition(path, line, column);
+                    self.dispatch(action);
                 }
                 // Afterwards, because opening the file has a word of its own.
                 self.set_status(format!("Found {} by its name. {without}", wanted.name), false);

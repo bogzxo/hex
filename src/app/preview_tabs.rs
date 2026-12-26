@@ -50,6 +50,19 @@ impl HexApp {
         self.keep_tab(shown);
     }
 
+    /// Opens a file beside the one in use, in the other half of the editor or in a new one. The keyboard goes there.
+    pub(super) fn open_file_beside(&mut self, path: PathBuf, at: Option<(usize, usize)>) {
+        let is_in_use = self.editor.active_tab().is_some_and(|tab| tab.is_of(&path));
+        if is_in_use && self.editor.is_twin() {
+            // Both halves have it, each with a place of its own.
+            self.documents_go_to_other_pane();
+        } else {
+            self.editor.aim_beside(&path);
+        }
+        self.open_file_to_stay(path, at);
+        self.editor.forget_aim();
+    }
+
     pub(super) fn keep_tab(&mut self, id: Option<TabId>) {
         if id.is_some_and(|id| self.editor.keep_tab(id)) {
             self.tabs_dirty = true;
@@ -65,10 +78,11 @@ mod tests {
 
     use horizon::GameEngine;
     use horizon_core::Vec2;
+    use horizon_ui::commands::parse_chord;
 
     use super::super::HexApp;
     use super::super::args::LaunchOptions;
-    use super::super::shortcut_tests::{app, with_a_file};
+    use super::super::shortcut_tests::{app, press, with_a_file};
     use super::super::tab_tests::names;
     use super::super::typing_tests::Window;
     use crate::bridge::AppAction;
@@ -264,6 +278,18 @@ mod tests {
         assert_eq!(app(&mut window).keyboard_pane(), None, "somebody wants to write in it");
         click(&mut window, "one.rs");
         assert_eq!(names(&mut window), ["main.rs", "two.rs", "one.rs"]);
+
+        // With Ctrl, Enter leaves what is on show and opens the file beside it.
+        app(&mut window).select_tab(0);
+        app(&mut window).dispatch(AppAction::ShowSidebarView(crate::bridge::SidebarView::Explorer));
+        window.frame();
+        press(&mut window, parse_chord("Ctrl+Enter").expect("a shortcut").first);
+        window.frame();
+        let editor = &app(&mut window).editor;
+        let shown = [0, 1].map(|group| editor.tab_by_id(editor.shown_in_group(group)?).map(|(_, tab)| tab.name().to_owned()));
+        let in_front = editor.active_tab().map(|tab| tab.name().to_owned());
+        assert!(editor.is_split() && shown[0] != shown[1], "{shown:?}");
+        assert_eq!((shown[0].as_deref(), &shown[1]), (Some("main.rs"), &in_front));
         let _ = fs::remove_dir_all(project.parent().expect("the folder of the test"));
     }
 }

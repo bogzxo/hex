@@ -628,8 +628,8 @@ pub struct Editor {
     split_focused_secondary: bool,
     /// The active tab is in the left pane.
     split_active_left: bool,
-    /// The group that the next tab comes to the front in, see [`Editor::aim_at_group`].
-    aim: Option<usize>,
+    /// Where the next tab comes to the front, if somebody said so.
+    aim: Option<groups::Aim>,
     twin: Option<Twin>,
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,

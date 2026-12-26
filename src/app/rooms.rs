@@ -35,6 +35,8 @@ const WRAP_GUESS: usize = 90;
 pub(super) struct RoomsState {
     /// The file a peek was asked from, until the server answers.
     peek_from: Option<PathBuf>,
+    /// The definition that was asked for is to come up beside the file in use.
+    goes_beside: bool,
     /// The calls a language server was asked for.
     asked: calls::CallsAsked,
     open: Option<OpenRoom>,
@@ -178,6 +180,7 @@ impl HexApp {
         [
             ("editor.peek_definition", "Peek Definition", "Alt+F12"),
             ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
+            ("editor.definition_to_side", "Open Definition to the Side", "Ctrl+K F12"),
             ("editor.callers", "Show Incoming Calls", "Alt+Shift+H"),
             ("editor.called", "Show Outgoing Calls", ""),
             ("editor.supertypes", "Show Supertypes", ""),
@@ -217,9 +220,24 @@ impl HexApp {
         self.rooms_state.peek_from = self.editor.active_path().map(Path::to_path_buf);
     }
 
-    /// Forgets a peek that was asked for, so `F12` goes to the definition again.
+    /// The next definition the server answers with comes up beside the file in use.
+    pub(super) fn rooms_await_beside(&mut self) {
+        self.rooms_state.goes_beside = true;
+    }
+
+    /// Forgets what a definition was asked for, so `F12` goes to it again.
     pub(super) fn rooms_forget_peek(&mut self) {
         self.rooms_state.peek_from = None;
+        self.rooms_state.goes_beside = false;
+    }
+
+    /// What goes to a definition, beside the file in use if that was asked for.
+    pub(super) fn rooms_way_to_definition(&mut self, path: PathBuf, line: usize, column: usize) -> AppAction {
+        if std::mem::take(&mut self.rooms_state.goes_beside) {
+            AppAction::OpenBeside { path, at: Some((line, column)) }
+        } else {
+            AppAction::OpenFileAt { path, line, column }
+        }
     }
 
     /// Opens `line` of `path` in a room under the caret, if a peek asked for it. `false` when it

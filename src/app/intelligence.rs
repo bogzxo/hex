@@ -1858,6 +1858,12 @@ impl super::HexApp {
                 self.intelligence_request_peek(false);
                 true
             }
+            "editor.definition_to_side" => {
+                if self.tools_go_to_definition() {
+                    self.rooms_await_beside();
+                }
+                true
+            }
             "editor.peek_references" | "lsp.peek_references" => {
                 self.intelligence_request_peek(true);
                 true

@@ -84,6 +84,12 @@ pub enum AppAction {
         line: usize,
         column: usize,
     },
+    /// The file comes up beside the one in use, in the other half of the editor or in a new one, at a line and column if
+    /// there is one.
+    OpenBeside {
+        path: PathBuf,
+        at: Option<(usize, usize)>,
+    },
     /// The file is only looked at, at a line and column if there is one: its tab is the one of the file that was looked
     /// at before.
     PreviewFile {

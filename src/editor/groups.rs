@@ -4,6 +4,8 @@
 //! The first group is the left or the upper one. The active tab is the one that the group with the keyboard shows, and
 //! `split_secondary` is the one that the other group shows.
 
+use std::path::Path;
+
 use horizon_ui::editor::CodeEditor;
 
 use super::{Editor, EditorTab, TabId, Twin};
@@ -15,6 +17,14 @@ pub enum TabPlace {
     Group(usize),
     /// Beside the one editor there is, or above or below it. The group is the one the tab goes into.
     NewGroup { group: usize, stacked: bool },
+}
+
+/// Where the next tab comes to the front.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Aim {
+    Group(usize),
+    /// In a second group, which begins with it. A file that was open before stays in the first group too.
+    NewGroup { was_open: bool },
 }
 
 impl Editor {
@@ -41,7 +51,40 @@ impl Editor {
 
     /// The next tab that comes to the front does so in this group.
     pub fn aim_at_group(&mut self, group: usize) {
-        self.aim = Some(group).filter(|_| self.is_split());
+        self.aim = Some(Aim::Group(group)).filter(|_| self.is_split());
+    }
+
+    /// `path`, which is opened next, comes to the front beside the file in use, in the other group or in a new one.
+    pub fn aim_beside(&mut self, path: &Path) {
+        self.aim = Some(if self.is_split() {
+            Aim::Group(1 - self.group_in_use())
+        } else {
+            Aim::NewGroup { was_open: self.index_to_open(path).is_some() }
+        });
+    }
+
+    /// Nothing was opened after all.
+    pub fn forget_aim(&mut self) {
+        self.aim = None;
+    }
+
+    /// The second group begins with `now`, on the right of the one that shows `before`.
+    fn begin_second_group(&mut self, before: Option<TabId>, now: TabId, was_open: bool) {
+        // Without another file there is nothing to be beside of.
+        let Some(before) = before.filter(|id| self.tab_by_id(*id).is_some()) else { return };
+        self.split_stacked = false;
+        if before == now {
+            self.split_with_itself();
+            return;
+        }
+        self.begin_groups(0);
+        if let Some(tab) = self.tab_by_id_mut(now) {
+            tab.groups = [was_open, true];
+        }
+        self.split_enabled = true;
+        self.split_active_left = false;
+        self.split_focused_secondary = false;
+        self.split_secondary = Some(before);
     }
 
     fn is_in(&self, id: TabId, group: usize) -> bool {
@@ -76,7 +119,14 @@ impl Editor {
     }
 
     pub(super) fn sync_split_after_select(&mut self, before: Option<TabId>, now: TabId) {
-        let aim = self.aim.take();
+        let aim = match self.aim.take() {
+            Some(Aim::NewGroup { was_open }) if !self.split_enabled => {
+                self.begin_second_group(before, now, was_open);
+                return;
+            }
+            Some(Aim::Group(group)) => Some(group),
+            _ => None,
+        };
         if !self.split_enabled {
             return;
         }

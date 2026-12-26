@@ -115,6 +115,17 @@ pub const SEARCH_HINT: &str =
 /// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
 const MOST_ARRIVING: usize = 2_000;
 
+/// Where the file of a result comes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenResult {
+    /// In the tab for looking at files.
+    Preview,
+    /// In a tab that stays.
+    Tab,
+    /// Beside the file in use.
+    Beside,
+}
+
 /// Headless workspace Find & Replace controller matching C# `DawnScene.SearchView` and
 /// `DawnScene.SearchReplace`.
 ///
@@ -738,15 +749,15 @@ impl SearchState {
         Some(self.results[prev].location())
     }
 
-    /// Queues the opening of the selected result, in a tab that stays or in the one for looking at files, and returns it.
-    pub fn activate_selected(&mut self, stays: bool) -> Option<AppAction> {
+    /// Queues the opening of the selected result and returns it.
+    pub fn activate_selected(&mut self, how: OpenResult) -> Option<AppAction> {
         let idx = self.selected_index?;
         let item = self.results.get(idx)?;
         let (path, line, column) = (item.path.clone(), item.line, item.column);
-        let action = if stays {
-            AppAction::OpenFileAt { path, line, column }
-        } else {
-            AppAction::PreviewFile { path, at: Some((line, column)) }
+        let action = match how {
+            OpenResult::Preview => AppAction::PreviewFile { path, at: Some((line, column)) },
+            OpenResult::Tab => AppAction::OpenFileAt { path, line, column },
+            OpenResult::Beside => AppAction::OpenBeside { path, at: Some((line, column)) },
         };
         self.actions.push(action.clone());
         Some(action)
@@ -2560,7 +2571,8 @@ impl Widget for SearchPanel {
                                 .last_click
                                 .replace((flat, event.time))
                                 .is_some_and(|(row, at)| row == flat && event.time - at < DOUBLE_CLICK_SECS);
-                            if self.state.activate_selected(double).is_some() {
+                            let how = if double { OpenResult::Tab } else { OpenResult::Preview };
+                            if self.state.activate_selected(how).is_some() {
                                 self.note(false);
                                 ctx.emit(Action::Selected(flat));
                             }
@@ -2654,8 +2666,10 @@ impl Widget for SearchPanel {
                     }
                     Key::Enter | Key::KeypadEnter => {
                         if self.focused_field.is_none() {
-                            // The results have the keys: Enter opens the selected match.
-                            if self.state.activate_selected(true).is_some()
+                            // The results have the keys: Enter opens the selected match, with Ctrl beside the file in use.
+                            let beside = event.modifiers.primary();
+                            let how = if beside { OpenResult::Beside } else { OpenResult::Tab };
+                            if self.state.activate_selected(how).is_some()
                                 && let Some(index) = self.state.selected_index
                             {
                                 self.note(false);

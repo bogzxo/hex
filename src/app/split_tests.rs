@@ -452,3 +452,109 @@ fn a_comparison_stands_beside_a_text() {
     assert!(app(&mut window).documents_with_shown_diff(|_| ()).is_some());
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// Whoever reads one file and needs another for it doesn't have to lose the first.
+#[test]
+fn a_file_opens_beside_the_one_in_use() {
+    let (mut window, folder) = with_a_file("beside");
+    let project = folder.join("project");
+    std::fs::write(project.join("other.rs"), "fn other() {}\n").expect("a file");
+    // Ctrl+Enter in Go to File.
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    window.frame();
+    app(&mut window).nav_picker_type("other");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !app(&mut window).nav_listed().first().is_some_and(|path| path.ends_with("other.rs")) {
+        assert!(std::time::Instant::now() < until, "the file is never listed");
+        window.frame();
+    }
+    press(&mut window, parse_chord("Ctrl+Enter").expect("a shortcut").first);
+    window.comes_to_rest();
+    assert_eq!(rows(&mut window), ["[main.rs]", "[other.rs]"]);
+    assert_eq!(window.text(), "fn other() {}\n");
+    assert!(!app(&mut window).editor.active_pane_is_left(), "the keyboard went along");
+
+    // From there the file on the left is the one beside, and it is shown once.
+    let beside_at = |window: &mut Window, file: &str, line: usize| {
+        app(window).dispatch(AppAction::OpenBeside { path: project.join(file), at: Some((line, 4)) });
+        window.comes_to_rest();
+        let editor = &app(window).editor;
+        let left = editor.active_pane_is_left();
+        let caret = app(window).with_mounted_editor(|code| code.caret_position()).expect("a text");
+        (rows(window), left, caret)
+    };
+    let shown = ["[main.rs]".to_owned(), "[other.rs]".to_owned()];
+    assert_eq!(beside_at(&mut window, "main.rs", 1), (shown, true, TextPosition::new(1, 4)));
+    // A place in the file itself comes up in the other half, and this one stays where it is. Both rows have the order
+    // of the open files.
+    let shown = ["[main.rs]".to_owned(), "[main.rs] other.rs".to_owned()];
+    assert_eq!(beside_at(&mut window, "main.rs", 3), (shown.clone(), false, TextPosition::new(3, 4)));
+    assert_eq!(beside(&mut window).1, TextPosition::new(1, 4));
+    assert_eq!(beside_at(&mut window, "main.rs", 2), (shown, true, TextPosition::new(2, 4)));
+    assert_eq!(beside(&mut window).1, TextPosition::new(3, 4));
+
+    // A file that was open already stays where it was too.
+    run(&mut window, "editor.split");
+    assert_eq!(rows(&mut window)[1], "");
+    let (rows, left, _) = beside_at(&mut window, "other.rs", 0);
+    assert_eq!((rows, left), (["[main.rs] other.rs".to_owned(), "[other.rs]".to_owned()], false));
+    // What isn't there changes nothing for the next file.
+    run(&mut window, "editor.split");
+    app(&mut window).dispatch(AppAction::OpenBeside { path: project.join("nothing.rs"), at: None });
+    window.frame();
+    app(&mut window).open_file_at(project.join("main.rs"), None, None);
+    window.frame();
+    assert!(!app(&mut window).editor.is_split());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_definition_comes_up_beside_its_use() {
+    let (mut window, folder) = with_a_file("definition-beside");
+    let project = folder.join("project");
+    std::fs::write(project.join("steps.rs"), "// first\npub fn two(step: u32) {}\n").expect("a file");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(2, 5), false));
+    for keys in ["Ctrl+K", "F12"] {
+        press(&mut window, parse_chord(keys).expect("a shortcut").first);
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !app(&mut window).editor.is_split() {
+        assert!(std::time::Instant::now() < until, "{}", app(&mut window).status.message);
+        window.frame();
+    }
+    window.comes_to_rest();
+    assert_eq!(rows(&mut window), ["[main.rs]", "[steps.rs]"]);
+    assert_eq!(app(&mut window).with_mounted_editor(|code| code.caret_position().line), Some(1));
+    assert_eq!(beside(&mut window).1, TextPosition::new(2, 5));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_search_result_opens_beside_the_file_in_use() {
+    use horizon_input::Key;
+
+    let (mut window, folder) = with_a_file("result-beside");
+    std::fs::write(folder.join("project").join("words.txt"), "hay\nhay needle\n").expect("a file");
+    app(&mut window).dispatch(AppAction::OpenFindInFiles);
+    window.frame();
+    window.frame();
+    window.types("needle");
+    window.key(Key::Enter, None);
+    let found = |window: &mut Window| {
+        let app = app(window);
+        let panel = app.search_panel.expect("a search panel");
+        app.with_sidebar_ui(|ui| ui.get::<crate::search::SearchPanel>(panel).map(|panel| panel.state().results().len()))
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while found(&mut window).flatten() != Some(1) {
+        assert!(std::time::Instant::now() < until, "it isn't found");
+        window.frame();
+    }
+    window.key(Key::Down, None);
+    press(&mut window, parse_chord("Ctrl+Enter").expect("a shortcut").first);
+    window.comes_to_rest();
+    assert_eq!(rows(&mut window), ["[main.rs]", "[words.txt]"]);
+    let marked = app(&mut window).with_mounted_editor(|code| code.document().selected_text());
+    assert_eq!(marked.as_deref(), Some("needle"));
+    let _ = std::fs::remove_dir_all(folder);
+}
