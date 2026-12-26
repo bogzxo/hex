@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_layout_is_shown_on_the_screen_it_is_made_for_until_another_is_chosen() {
-        let text = "layout\n@design { size: (1280, 720), fit: stretch }\npanel all { anchor: fill }\n";
+        let text = "layout\n@design { size: (1280, 720), fit: stretch }\npanel all { fill: both }\n";
         let mut view = DesignerView::new(DesignerSession::open(text, None, Trust::Trusted));
         let shown = |view: &DesignerView| {
             view.ensure_static(&Font::ui());

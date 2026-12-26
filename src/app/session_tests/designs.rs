@@ -65,11 +65,16 @@ fn the_desktop_samples_are_designed_and_saved() {
             let new = inserted(&before, &after).unwrap_or_else(|| panic!("{name} lost something:\n{after}"));
             assert!(new.contains(&format!("label {label} ")), "{new}");
             LivePreview::build(&after, Some(&file), (0.0, 0.0)).unwrap_or_else(|why| panic!("{name} isn't shown: {why}"));
-            let parent = app(&mut window).designer_with_view(|view| {
-                let parts = &view.session().shape().parts;
-                parts.iter().find(|part| part.name == label).and_then(|part| part.parent().map(str::to_owned))
-            });
-            assert_eq!(parent.flatten().as_deref(), Some(bar.as_str()), "{name}");
+            let parent = |app: &mut HexApp| {
+                let parent = app.designer_with_view(|view| {
+                    let part = view.session().shape().parts.iter().find(|part| part.name == label)?;
+                    part.parent().map(str::to_owned)
+                });
+                parent.flatten()
+            };
+            // The parts are read from the code a little later than it is changed.
+            wait(&mut window, "the label among the parts", |app| parent(app).is_some());
+            assert_eq!(parent(app(&mut window)).as_deref(), Some(bar.as_str()), "{name}");
         }
         end(window);
     });

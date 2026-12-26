@@ -3218,8 +3218,8 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        // Of the weathers only the first is made, a scene has one.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 26);
+        // Of the weathers only the first is made, a scene has one. The last that came was the brook.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 27);
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.

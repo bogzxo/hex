@@ -3419,12 +3419,14 @@ mod paragraph_tests {
             let with_next = paper.font.measure(&format!("{} {next}", pair[0]), paper.px).x;
             assert!(paper.font.measure(&pair[0], paper.px).x <= room && with_next > room, "{pair:?}");
         }
-        assert!(rows.len() - 1 < lines.len(), "the lines stand closer than rows of a list");
         assert_eq!(rows.last().unwrap().row.text, "after");
         assert_eq!(rows.iter().map(|row| row.part).collect::<Vec<_>>(), [(0..rows.len() - 1).collect(), vec![0]].concat());
         let names: HashSet<&str> = rows.iter().map(|row| row.row.id.as_str()).collect();
         assert_eq!(names.len(), rows.len());
-        assert!(flat(200.0).1.len() > rows.len());
+        // Two lines need two rows of a list. With more of them it shows that they stand closer than rows.
+        let (_, narrow) = flat(200.0);
+        assert!(narrow.len() > rows.len());
+        assert!(narrow.len() - 1 < narrow[0].lines.len(), "{} rows for {:?}", narrow.len() - 1, narrow[0].lines);
     }
 }
 

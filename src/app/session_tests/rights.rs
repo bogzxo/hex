@@ -164,10 +164,13 @@ fn who_asks_a_stopped_game_reaches_nothing_outside_of_it() {
         &["hidl", "horizon-player"],
         |folder| {
             let mark = folder.join("mark.txt");
-            let errors = |app: &mut HexApp| {
+            let said = |app: &mut HexApp, kinds: &[ConsoleEntryKind]| {
                 let entries = app.tools.debug.console().entries();
-                entries.filter(|entry| entry.kind == ConsoleEntryKind::Error).count()
+                entries.filter(|entry| kinds.contains(&entry.kind)).count()
             };
+            // The console shows why it refuses an expression in the place of its value.
+            let answers = |app: &mut HexApp| said(app, &[ConsoleEntryKind::Error, ConsoleEntryKind::Result]);
+            let errors = |app: &mut HexApp| said(app, &[ConsoleEntryKind::Error]);
             let project = folder.join("game");
             game(&project, "machine");
             let file = script(&project, &format!("print(\"{RAN}\")"), "this.ticks += 1");
@@ -187,9 +190,9 @@ fn who_asks_a_stopped_game_reaches_nothing_outside_of_it() {
                 entries.any(|entry| entry.kind == ConsoleEntryKind::Result && entry.text.contains("41"))
             });
             for one in tries(&mark) {
-                let before = errors(app(&mut window));
+                let before = answers(app(&mut window));
                 app(&mut window).tools.debug.submit_console(&one.call, None);
-                wait(&mut window, one.name, |app| errors(app) > before);
+                wait(&mut window, one.name, |app| answers(app) > before);
                 app(&mut window).tools.debug.submit_console(&format!(":watch {}", one.call), None);
                 wait(&mut window, one.name, |app| {
                     app.tools.debug.watches().iter().any(|watch| watch.expression == one.call && watch.error.is_some())

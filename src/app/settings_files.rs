@@ -177,6 +177,14 @@ let keys = {
         window
     }
 
+    /// Ctrl+S. The file is written beside the window, and a busy disk takes its time.
+    fn save(window: &mut Window) {
+        app(window).dispatch(AppAction::SaveActive);
+        app(window).editor.finish_saves();
+        window.frame();
+        window.frame();
+    }
+
     /// Enters `value` for a setting in the Settings window.
     fn enter(window: &mut Window, key: &str, value: Value) {
         app(window).subwindows_open_setting(key);
@@ -198,9 +206,7 @@ let keys = {
             code.document_mut().move_to(TextPosition::new(line, 0), true);
             code.insert_text("");
         });
-        app(window).dispatch(AppAction::SaveActive);
-        window.frame();
-        window.frame();
+        save(window);
     }
 
     fn key_of(window: &mut Window, label: &str) -> Option<String> {
@@ -384,8 +390,7 @@ let keys = {
             code.document_mut().move_to(TextPosition::new(4, 0), true);
             code.insert_text("        trim_whitespace: false,\n");
         });
-        app(&mut window).dispatch(AppAction::SaveActive);
-        window.frame();
+        save(&mut window);
         let text = fs::read_to_string(&file).expect("the settings");
         for part in ["insert_spaces: false", "trim_whitespace: false", "tab_size: 3"] {
             assert!(text.contains(part), "{part} isn't in\n{text}");
@@ -399,12 +404,18 @@ let keys = {
     fn settings_that_are_saved_in_the_editor_count_at_once() {
         let folder = folder("saved");
         let settings = folder.join("data").join("settings.hor");
-        // With the version of the look, as every Hex writes it at its first start. An older file gets it before anybody can open it.
-        let text = "let settings = {\n    editor: {\n        tab_size: 2,\n        wrap_code: true,\n        of_a_newer_hex: 1,\n        appearance_version: 1,\n    },\n};\n";
+        let text = "let settings = {\n    editor: {\n        tab_size: 2,\n        wrap_code: true,\n        of_a_newer_hex: 1,\n    },\n};\n";
         fs::write(&settings, text).expect("written");
+        // The first start puts into an older file what this Hex keeps besides, like the version of the look. After it nothing changes but
+        // what somebody does.
+        let mut window = start(&folder);
+        app(&mut window).session_shutdown();
+        drop(window);
+        let text = fs::read_to_string(&settings).expect("the settings");
         let mut window = start(&folder);
         assert!(app(&mut window).settings.borrow().wrap_code);
-        repair(&mut window, &settings, 4);
+        let line = text.lines().position(|line| line.trim() == "wrap_code: true,").expect("the setting") + 1;
+        repair(&mut window, &settings, line);
         let without = text.replace("        wrap_code: true,\n", "");
         assert_eq!(fs::read_to_string(&settings).expect("the settings"), without);
         {

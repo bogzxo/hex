@@ -83,6 +83,8 @@ mod tests {
             ("finder_start.rs", 1),
             // Only where it isn't Windows, to end a program with everything it started.
             ("tools/programs.rs", 1),
+            // A test that asks git itself, which no user ever starts.
+            ("app/vcs/branch_tests.rs", 1),
         ];
         let mut found = BTreeMap::new();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
