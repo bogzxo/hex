@@ -845,8 +845,9 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
             assert!(app(&mut window).engine_has_child() && app(&mut window).tools.debug.is_stopped());
             keys(&mut window, "F5");
             wait(&mut window, "the game to end", |app| !app.engine_has_child());
-            let kept = fs::read_to_string(project.join(".hex/save.json")).expect("the save");
-            assert!(kept.contains("\"stopped\": 3"), "{kept}");
+            // Hex has let go of the game by then, which writes its save a moment later.
+            let kept = project.join(".hex/save.json");
+            wait(&mut window, "the last save", |_| fs::read_to_string(&kept).is_ok_and(|kept| kept.contains("\"stopped\": 3")));
             assert_eq!(fs::read_to_string(&scene).expect("the scene"), menu, "playing changes nothing");
             end(window);
         },

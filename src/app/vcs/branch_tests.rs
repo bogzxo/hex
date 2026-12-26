@@ -198,7 +198,7 @@ fn a_branch_is_picked_made_and_renamed() {
     let vcs = Rc::clone(&app(&mut window).vcs);
     vcs.borrow_mut().switch_branch(project.clone(), "main".to_owned(), RefKind::Branch);
     let said = vcs.borrow().last_notice().cloned().expect("a notice");
-    assert_eq!(said, Notice { text: "Switching to main…".to_owned(), kind: NoticeKind::UnderWay }, "it hasn't worked yet");
+    assert_eq!(said, Notice { text: "Switching to main...".to_owned(), kind: NoticeKind::UnderWay }, "it hasn't worked yet");
     is_on(&mut window, "main");
     drop(window);
     let _ = fs::remove_dir_all(folder);
