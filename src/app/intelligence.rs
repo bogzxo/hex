@@ -131,6 +131,33 @@ fn action_title(title: &str) -> String {
 
 type BulbKey = (TabId, u64, usize);
 
+/// Where the signature help on show belongs.
+#[derive(Clone, Copy)]
+struct ShownSignature {
+    tab: TabId,
+    line: usize,
+    /// The bracket of the call is in the same line, so its end is seen without the server.
+    opened_here: bool,
+}
+
+/// How many round brackets are open at the end of `text`, which is a line up to the caret. Those in a string don't count.
+fn open_brackets(text: &str) -> usize {
+    let (mut open, mut within) = (0_usize, false);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if within => {
+                chars.next();
+            }
+            '"' => within = !within,
+            '(' if !within => open += 1,
+            ')' if !within => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open
+}
+
 /// Per-instance state of the intelligence UI. Cheap to make and holds nothing until a language server
 /// has been used.
 #[derive(Default)]
@@ -159,7 +186,7 @@ pub(super) struct IntelligenceState {
     hover_fix: Option<DiagnosticItem>,
     signature_due: Option<Due>,
     signature_pending: Option<SignatureRequest>,
-    signature_shown: Option<(TabId, usize)>,
+    signature_shown: Option<ShownSignature>,
     /// The `source.fixAll.hidl` request whose edit is applied without a menu.
     fix_all_pending: Option<RequestId>,
     actions_pending: Option<(RequestId, u64)>,
@@ -865,10 +892,14 @@ impl super::HexApp {
     }
 
     fn intelligence_sync_signature(&mut self, snap: &Snap) {
-        if let Some((tab, line)) = self.intelligence_state.signature_shown {
+        if let Some(shown) = self.intelligence_state.signature_shown {
+            let before = &snap.line[..snap.caret.column.min(snap.line.len())];
+            // The server is asked too, but its answer may take a while, and until then the help would be about a call
+            // that is written already.
+            let ended = shown.opened_here && open_brackets(before) == 0;
             if !snap.signature_open {
                 self.intelligence_state.signature_shown = None;
-            } else if snap.tab != tab || snap.caret.line != line {
+            } else if snap.tab != shown.tab || snap.caret.line != shown.line || ended {
                 self.with_mounted_editor(|ed| ed.services_mut().set_signature_help(None));
                 self.intelligence_state.signature_shown = None;
             }
@@ -1733,19 +1764,23 @@ impl super::HexApp {
             return;
         }
         let line = request.line;
-        let applied = self
+        let opened_here = self
             .with_mounted_editor(|ed| {
-                if ed.caret_position().line != line {
-                    return false;
+                let caret = ed.caret_position();
+                if caret.line != line {
+                    return None;
                 }
                 // More was typed meanwhile, mostly in the same parameter. Where that isn't so the next
                 // answer is on its way.
                 let open = shown.is_some();
                 ed.services_mut().set_signature_help(shown);
-                open
+                let line = ed.document().line_at(caret.line);
+                let before = &line[..caret.column.min(line.len())];
+                open.then(|| open_brackets(before) > 0)
             })
-            .unwrap_or(false);
-        self.intelligence_state.signature_shown = applied.then_some((request.tab, line));
+            .flatten();
+        self.intelligence_state.signature_shown =
+            opened_here.map(|opened_here| ShownSignature { tab: request.tab, line, opened_here });
     }
 
     // -- overlay actions and commands --------------------------------------------------------
@@ -3135,5 +3170,46 @@ mod tests {
         assert!(!hex.intelligence_handle_other_response(&done), "it was asked for once");
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Nobody answers in this test, as when the server has its hands full.
+    #[test]
+    fn signature_help_goes_with_the_end_of_the_call_without_the_server() {
+        let (mut window, folder) = with_a_file("signature-end");
+        let hex = app(&mut window);
+        let tab = hex.editor.active_tab().expect("the tab").id();
+        let line = hex
+            .with_mounted_editor(|code| {
+                let line = code.caret_position().line;
+                code.document_mut().move_to(TextPosition::new(line, 0), false);
+                code.insert_text("spawn(at(1), \"(\", 2");
+                code.services_mut().set_signature_help(Some(EditorSignature {
+                    label: "spawn(what, name, count)".to_owned(),
+                    ..Default::default()
+                }));
+                line
+            })
+            .expect("the editor");
+        let at = ShownSignature { tab, line, opened_here: true };
+        hex.intelligence_state.signature_shown = Some(at);
+        let shown = |window: &mut crate::app::typing_tests::Window| {
+            let hex = app(window);
+            hex.with_mounted_editor(|code| code.services().signature_help().is_some()).expect("the editor")
+        };
+        window.types("3");
+        assert!(shown(&mut window), "the call goes on");
+        window.types(");");
+        assert!(!shown(&mut window), "the call is over");
+        assert!(app(&mut window).intelligence_state.signature_shown.is_none());
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn brackets_in_a_string_do_not_count() {
+        assert_eq!(open_brackets("a(b(c), "), 1);
+        assert_eq!(open_brackets("a(b(c))"), 0);
+        assert_eq!(open_brackets(r#"say("(\"(", "#), 1);
+        assert_eq!(open_brackets(") a("), 1);
     }
 }
