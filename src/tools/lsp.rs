@@ -454,6 +454,18 @@ impl LspManager {
         }
 
         let path_str = path.to_string_lossy().into_owned();
+        match self.documents.get_mut(&doc_key(path)) {
+            // A server is told only once that a file is open. If the text is another one by now, that is an edit.
+            Some(doc) if doc.server_key == key => {
+                (doc.edited, doc.known, doc.send_at_ms) = (None, None, None);
+                if let Some(managed) = self.servers.get(&key) {
+                    managed.server.change_lines(&doc.path.to_string_lossy(), lines);
+                }
+                return Ok(key);
+            }
+            Some(_) => self.close_document(path),
+            None => {}
+        }
         if let Some(managed) = self.servers.get(&key) {
             managed.server.open_lines(&path_str, lines);
         }
@@ -1635,13 +1647,18 @@ impl ServerOverPipes {
         let mut reader = horizon_tooling::ContentLengthReader::new(input);
         let mut writer = horizon_tooling::ContentLengthWriter::new(output);
         let mut text = String::new();
+        let mut open = HashSet::new();
         while let Ok(Some(body)) = reader.read_message(false) {
             let message: Value = serde_json::from_slice(&body).expect("a message");
             let params = &message["params"];
             match message["method"].as_str() {
                 Some("textDocument/didOpen") => {
                     params["textDocument"]["text"].as_str().expect("a text").clone_into(&mut text);
-                    let _ = tells.send(text.clone());
+                    let is_new = open.insert(params["textDocument"]["uri"].to_string());
+                    let _ = tells.send(if is_new { text.clone() } else { "It is open already.".to_owned() });
+                }
+                Some("textDocument/didClose") => {
+                    open.remove(&params["textDocument"]["uri"].to_string());
                 }
                 Some("textDocument/didChange") => {
                     for change in params["contentChanges"].as_array().expect("changes") {
@@ -1844,6 +1861,21 @@ mod tests {
         lsp.flush_document(&path);
         assert_eq!(server.text(), doc.text());
         assert!(lsp.take_behind().is_empty());
+    }
+
+    /// The start of Hex and what runs beside it can both ask for the server of a file.
+    #[test]
+    fn a_file_is_opened_once_in_its_server() {
+        let path = PathBuf::from("once/a.txt");
+        let mut lsp = LspManager::default();
+        let server = lsp.open_over_pipes(&path, vec!["one".to_owned()]);
+        assert_eq!(server.text(), "one");
+        let key = lsp.server_key_of_document(&path).expect("a server");
+        let (spec, root) = (lsp.servers[&key].spec.clone(), lsp.servers[&key].root.clone());
+        let mut again = |text: &str| lsp.start_with_spec(&spec, "", &root, None, &path, vec![text.to_owned()]);
+        assert_eq!(again("one").expect("it is open"), key);
+        assert_eq!(again("another").expect("it is open"), key);
+        assert_eq!(server.text(), "another", "neither the file again nor a text that is the same");
     }
 
     /// A server that is started again counts from one again. An answer that somebody still waits for from before isn't the one to a

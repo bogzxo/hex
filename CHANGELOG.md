@@ -30,9 +30,13 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Save All asks when a rig was changed in the Rig Editor and as text, also while the disk is busy.
 - Source Control follows a switch, a commit or a pull sooner, since Hex starts two git programs for that and no longer eight.
 - A branch that has the name of a tag can be checked out, merged and deleted.
-- Control characters in a text that is pasted into the terminal are left out.
+- A file is given to its language server once when Hex starts. Some servers got it twice and checked it twice.
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
 - When `hidl` is missing, Hex says that it comes with Hex and what to do.
+
+## Release 14.1, not out yet
+
+- A paste into the terminal no longer carries control characters. Only the text, its tabs and the ends of its lines reach the shell. Please take this version if you paste commands from pages or chats.
 
 ## Release 14, not out yet
 

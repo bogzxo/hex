@@ -137,7 +137,8 @@ impl super::HexApp {
     pub(super) fn tools_on_document_opened(&mut self, path: &Path) {
         self.with_editor(|_| ());
         let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path));
-        if let Some(tab) = tab {
+        // The files of the last session go to their servers together, after the first frame.
+        if let Some(tab) = tab.filter(|_| !self.restored_tools_pending) {
             let lines = || tab.document().lines().to_vec();
             let lang = tab.language_id();
             let outcome = self
