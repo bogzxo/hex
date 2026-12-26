@@ -138,6 +138,13 @@ pub enum AppAction {
     NewTerminal,
     RefreshVcs,
     RunCommand(String),
+    /// Takes the last change across files back, a rename for example.
+    UndoWorkspaceEdit,
+    /// The button of that number answers a question of a language server. `None` when its card was closed.
+    AnswerServer {
+        question: u64,
+        answer: Option<usize>,
+    },
 
     // Status & lifecycle
     StatusMessage {

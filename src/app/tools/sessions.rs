@@ -19,9 +19,10 @@ use horizon::ui::editor_services::{apply_lsp_edits, lsp_position_to_text_positio
 use horizon_text::{TextEdit as DocEdit, TextPosition};
 use horizon_tooling::lsp_encoding::column_to_byte;
 use horizon_tooling::{
-    CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind, WorkspaceEdit,
+    CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind,
 };
 
+use super::workspace_edits::{Asked, Edited};
 use crate::tools::lsp::RequestId;
 use crate::tools::{ExtensionEvent, HidlLayoutNode};
 
@@ -102,6 +103,11 @@ pub(in crate::app) struct IntelligenceState {
     pub(in crate::app) rename: Option<RenameSession>,
     pub(in crate::app) layout: Option<LayoutSnapshot>,
     pub(in crate::app) extension_events: Vec<ExtensionEvent>,
+    /// The questions of servers that wait on a card, and how many there have been.
+    pub(in crate::app) asked: Vec<Asked>,
+    pub(in crate::app) asked_so_far: u64,
+    /// The last edit across files, for its Undo.
+    pub(in crate::app) last_edit: Option<Edited>,
 }
 
 impl IntelligenceState {
@@ -140,8 +146,8 @@ pub(in crate::app) enum IntelligenceRefusal {
     BadChoice,
     /// The document changed after the server answered about it.
     Stale,
-    /// The file is not open in the editor, so an edit to it cannot be checked or undone.
-    NotOpen(Vec<PathBuf>),
+    /// The edit was only for a file that isn't open in the editor any more.
+    NotOpen,
     /// The server sent something that cannot be applied as it is, and why.
     Unusable(String),
     /// The new name is empty or the one it has.
@@ -156,11 +162,7 @@ impl fmt::Display for IntelligenceRefusal {
             Self::NoSession => f.write_str("nothing to accept"),
             Self::BadChoice => f.write_str("that is not one of the choices"),
             Self::Stale => f.write_str("the document changed since the server answered; ask again"),
-            Self::NotOpen(files) => write!(
-                f,
-                "open {} file(s) first, the edit touches files that are not open",
-                files.len()
-            ),
+            Self::NotOpen => f.write_str("the file isn't open any more"),
             Self::Unusable(why) => write!(f, "the server's edit cannot be applied: {why}"),
             Self::BadName => f.write_str("give a new name different from the current one"),
             Self::NoServer => f.write_str("no language server runs for this document"),
@@ -297,7 +299,7 @@ impl super::super::HexApp {
         let result = self.with_editor(|ed| {
             let tab = tab_index(ed, &mark.path)
                 .and_then(|i| ed.tab_mut(i))
-                .ok_or_else(|| IntelligenceRefusal::NotOpen(vec![mark.path.clone()]))?;
+                .ok_or(IntelligenceRefusal::NotOpen)?;
             let caret = tab.caret();
             let doc = tab.document_mut();
             let unchanged = doc.version() == mark.doc_version;
@@ -377,7 +379,7 @@ impl super::super::HexApp {
     pub(in crate::app) fn tools_accept_code_action(
         &mut self,
         index: usize,
-    ) -> Result<usize, IntelligenceRefusal> {
+    ) -> Result<Edited, IntelligenceRefusal> {
         let session = self
             .tools_state
             .intelligence
@@ -392,14 +394,15 @@ impl super::super::HexApp {
         if !self.tools_mark_is_current(&session.mark) {
             return Err(IntelligenceRefusal::Stale);
         }
-        let files = self.tools_apply_workspace_edit(&action.edit)?;
+        let encoding = self.tools.lsp.position_encoding_of(&session.mark.path);
+        let edited = self.tools_apply_workspace_edit(&action.edit, encoding)?;
         if let Some(command) = &action.command
             && let Some(key) = self.tools.lsp.server_key_of_document(&session.mark.path)
         {
             let _ = self.tools.lsp.execute_command(&key, command);
         }
         self.tools_state.intelligence.code_actions = None;
-        Ok(files)
+        Ok(edited)
     }
 
     /// Asks the server to rename the symbol the rename session was prepared at, to `new_name`.
@@ -453,7 +456,7 @@ impl super::super::HexApp {
         let applied = self.with_editor(|ed| {
             let tab = tab_index(ed, path)
                 .and_then(|i| ed.tab_mut(i))
-                .ok_or_else(|| IntelligenceRefusal::NotOpen(vec![path.to_path_buf()]))?;
+                .ok_or(IntelligenceRefusal::NotOpen)?;
             if apply_lsp_edits(tab.document_mut(), edits, encoding) {
                 Ok(())
             } else {
@@ -469,70 +472,10 @@ impl super::super::HexApp {
         }
         applied
     }
-
-    /// Applies a workspace edit to the open documents, all or none: every file must be open,
-    /// at the revision the server wrote the edit for (when it said one), and every edit must fit.
-    /// Returns how many files changed. Creating, renaming and deleting files is not done here.
-    pub(in crate::app) fn tools_apply_workspace_edit(
-        &mut self,
-        edit: &WorkspaceEdit,
-    ) -> Result<usize, IntelligenceRefusal> {
-        if edit.invalid {
-            return Err(IntelligenceRefusal::Unusable(
-                "the server sent a malformed edit".into(),
-            ));
-        }
-        if !edit.operations.is_empty() {
-            return Err(IntelligenceRefusal::Unusable(
-                "it creates, renames or deletes files".into(),
-            ));
-        }
-        for (raw, revision) in &edit.versions {
-            let path = PathBuf::from(raw);
-            if self.tools.lsp.document_version_of(&path) != Some(*revision) {
-                return Err(IntelligenceRefusal::Stale);
-            }
-        }
-        let paths: Vec<PathBuf> = edit.edits.keys().map(PathBuf::from).collect();
-        let open: Vec<PathBuf> = self.with_editor(|ed| {
-            (0..ed.tab_count())
-                .filter_map(|i| ed.tab(i).and_then(|t| t.path().map(Path::to_path_buf)))
-                .collect()
-        });
-        let missing: Vec<PathBuf> = paths
-            .iter()
-            .filter(|p| !open.contains(p))
-            .cloned()
-            .collect();
-        if !missing.is_empty() {
-            return Err(IntelligenceRefusal::NotOpen(missing));
-        }
-        // One undo step per file; when a later file does not fit, the earlier ones are taken back
-        let mut done: Vec<&Path> = Vec::new();
-        for (raw, edits) in &edit.edits {
-            let path = Path::new(raw);
-            if let Err(refusal) = self.tools_apply_text_edits(path, edits) {
-                self.with_editor(|ed| {
-                    for applied in &done {
-                        if let Some(tab) = tab_index(ed, applied).and_then(|i| ed.tab_mut(i)) {
-                            tab.document_mut().undo();
-                        }
-                    }
-                });
-                self.tabs_dirty = true;
-                self.mount_active_editor();
-                return Err(refusal);
-            }
-            if !edits.is_empty() {
-                done.push(path);
-            }
-        }
-        Ok(done.len())
-    }
 }
 
 fn tab_index(ed: &crate::editor::Editor, path: &Path) -> Option<usize> {
-    (0..ed.tab_count()).find(|&i| ed.tab(i).and_then(|t| t.path()) == Some(path))
+    ed.index_of_path(path)
 }
 
 /// A position in a line as a server counts it.

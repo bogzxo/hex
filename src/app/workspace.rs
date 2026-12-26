@@ -817,7 +817,7 @@ impl super::HexApp {
         self.workspace_state.search_refresh_pending = true;
     }
 
-    fn workspace_handle_events(&mut self, events: Vec<WorkspaceEvent>) {
+    pub(super) fn workspace_handle_events(&mut self, events: Vec<WorkspaceEvent>) {
         let mut editor_changed = false;
         let mut notice: Option<(String, bool)> = None;
 

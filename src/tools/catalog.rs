@@ -194,6 +194,7 @@ impl LanguageServerSpec {
             .as_ref()
             .map(|value| replace_root_token(value, &root));
         options.pull_diagnostics = self.pull_diagnostics;
+        options.allow_resource_operations = true;
         options.client_name = "Hex".to_owned();
         options.client_version = env!("CARGO_PKG_VERSION").to_owned();
         options

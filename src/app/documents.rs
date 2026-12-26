@@ -492,6 +492,11 @@ impl super::HexApp {
         self.documents_state.mounted_secondary
     }
 
+    /// Whether an editor in the window has the text of `tab` now.
+    pub(super) fn documents_is_mounted(&self, tab: TabId) -> bool {
+        self.mounted_tab == Some(tab) || self.documents_state.mounted_secondary == Some(tab)
+    }
+
     /// Runs `work` on the editor in the second split pane.
     pub(super) fn documents_with_split_editor<R>(
         &mut self,

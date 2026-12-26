@@ -1268,10 +1268,10 @@ impl super::HexApp {
             return;
         }
         match self.tools_accept_code_action(index) {
-            Ok(files) if files > 1 => {
-                self.set_status(format!("{title}: changed {files} files"), false)
+            Ok(edited) if edited.files() > 1 => {
+                self.tools_say_edited(format!("{title}: {}", edited.extent()), edited);
             }
-            Ok(_) => self.set_status(title, false),
+            Ok(edited) => self.tools_say_edited(title, edited),
             Err(refusal) => {
                 self.tools_state.intelligence.code_actions = None;
                 self.set_status(format!("Code action: {refusal}"), true);

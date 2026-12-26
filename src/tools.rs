@@ -1173,10 +1173,10 @@ impl Tools {
             };
             match &ev {
                 LspEvent::Diagnostics(_) => update.diagnostics_changed = true,
-                LspEvent::Message(said) => {
+                LspEvent::Message { server, said } => {
                     self.output.append_line(
                         OutputChannelId::LanguageServers,
-                        said.text.clone(),
+                        format!("[{server}] {}", said.text),
                         OutputStream::System,
                         said.warning,
                     );
@@ -1375,6 +1375,13 @@ impl Tools {
                 category: "Tools",
                 shortcut: "",
                 action: AppAction::RunCommand("tools.show_status".into()),
+            },
+            CommandDescriptor {
+                id: "tools.show_server_output",
+                label: "Show Language Server Output",
+                category: "Tools",
+                shortcut: "",
+                action: AppAction::RunCommand("tools.show_server_output".into()),
             },
             CommandDescriptor {
                 id: "debug.toggle_breakpoint",

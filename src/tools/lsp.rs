@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use web_time::Instant;
 use horizon_text::{TextDocument, TextStamp};
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
-    HierarchyItem, LanguageServer, LspRange, PendingRequest, PublishedDiagnostics, Question,
+    HierarchyItem, LanguageServer, LspRange, PendingRequest, PositionEncodingKind, PublishedDiagnostics, Question,
     Refresh, Said, result_of,
     LineSplice,
 };
@@ -171,13 +171,43 @@ struct InFlightExtension {
     pending: PendingRequest,
 }
 
-/// Typed events emitted by [`LspManager::poll`].
+/// The server that wants an answer. It isn't kept running for that, and one that was started in its place never gets
+/// the answer.
+#[derive(Debug, Clone)]
+pub struct Asker(Weak<LanguageServer>);
+
+impl Asker {
+    /// Whether anybody still waits for the answer.
+    pub fn is_there(&self) -> bool {
+        self.0.upgrade().is_some_and(|server| server.is_running())
+    }
+
+    /// How it counts columns.
+    pub fn position_encoding(&self) -> PositionEncodingKind {
+        self.0.upgrade().map_or(PositionEncodingKind::Utf16, |server| server.position_encoding())
+    }
+
+    /// Answers with the title of an action, or with `None` when nobody chose one.
+    pub fn answer_question(&self, token: u64, action: Option<&str>) {
+        if let Some(server) = self.0.upgrade() {
+            server.answer_question(token, action);
+        }
+    }
+
+    pub fn answer_edit(&self, token: u64, applied: bool, failure: Option<&str>) {
+        if let Some(server) = self.0.upgrade() {
+            server.answer_edit(token, applied, failure);
+        }
+    }
+}
+
+/// Typed events emitted by [`LspManager::poll`]. `server` is the name for a person to read.
 #[derive(Debug, Clone)]
 pub enum LspEvent {
     Diagnostics(PublishedDiagnostics),
-    Message(Said),
-    Question(Question),
-    EditRequest(EditRequest),
+    Message { server: String, said: Said },
+    Question { server: String, question: Question, asker: Asker },
+    EditRequest { server: String, asked: EditRequest, asker: Asker },
     Refresh(Refresh),
     Response(LspCompleted),
     /// A request of a server's own ([`LspManager::extension_request`]) came to a result.
@@ -528,6 +558,11 @@ impl LspManager {
             doc.send_at_ms = Some(now_ms.saturating_add(delay_after(doc.check, now.line_count())));
         }
         self.edited_ms = Some(now_ms);
+    }
+
+    /// Whether the server hasn't got the text of `path` as it is now.
+    pub fn has_edits_to_send(&self, path: &Path) -> bool {
+        self.documents.get(&doc_key(path)).is_some_and(|doc| doc.edited.is_some())
     }
 
     /// The documents whose server has to be given the whole text again, each said once.
@@ -1217,18 +1252,6 @@ impl LspManager {
             .is_some_and(|(_, m)| m.server.pull_diagnostics_now(&path.to_string_lossy()))
     }
 
-    pub fn answer_question(&self, server_key: &str, token: u64, action: Option<&str>) {
-        if let Some(managed) = self.servers.get(server_key) {
-            managed.server.answer_question(token, action);
-        }
-    }
-
-    pub fn answer_edit(&self, server_key: &str, token: u64, applied: bool, failure: Option<&str>) {
-        if let Some(managed) = self.servers.get(server_key) {
-            managed.server.answer_edit(token, applied, failure);
-        }
-    }
-
     /// Drives debounced sync, pull-diagnostics triggers, reload timers, and drains all server events.
     pub fn poll(&mut self, now_ms: u64) -> Vec<LspEvent> {
         let mut events = Vec::new();
@@ -1299,14 +1322,16 @@ impl LspManager {
                 events.push(LspEvent::Diagnostics(pub_diag));
             }
             managed.work = managed.server.progress().map(|work| work.to_string());
+            let server = || managed.spec.name.clone();
+            let asker = || Asker(Arc::downgrade(&managed.server));
             while let Some(said) = managed.server.take_said() {
-                events.push(LspEvent::Message(said));
+                events.push(LspEvent::Message { server: server(), said });
             }
-            while let Some(q) = managed.server.take_question() {
-                events.push(LspEvent::Question(q));
+            while let Some(question) = managed.server.take_question() {
+                events.push(LspEvent::Question { server: server(), question, asker: asker() });
             }
-            while let Some(edit) = managed.server.take_edit_request() {
-                events.push(LspEvent::EditRequest(edit));
+            while let Some(asked) = managed.server.take_edit_request() {
+                events.push(LspEvent::EditRequest { server: server(), asked, asker: asker() });
             }
             while let Some(refresh) = managed.server.take_refresh() {
                 events.push(LspEvent::Refresh(refresh));
@@ -1562,6 +1587,11 @@ impl ServerOverPipes {
         self.0.recv_timeout(Duration::from_secs(10)).expect("the server hears of a change")
     }
 
+    /// What it has heard since, if anything.
+    pub(crate) fn heard(&self) -> Option<String> {
+        self.0.try_recv().ok()
+    }
+
     /// `name` is what the server calls itself in its answers, together with the number of the request.
     fn answer(name: &str, input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
         let mut reader = horizon_tooling::ContentLengthReader::new(input);
@@ -1593,6 +1623,18 @@ impl ServerOverPipes {
                         text.replace_range(range, new);
                     }
                     let _ = tells.send(text.clone());
+                }
+                // The answer to something it was told to ask.
+                None => {
+                    let _ = tells.send(message["result"].to_string());
+                }
+                // Asks what it is told to, `[method, params]`.
+                Some("workspace/executeCommand") => {
+                    let asked = &params["arguments"];
+                    let question = serde_json::json!({ "jsonrpc": "2.0", "id": "asked", "method": asked[0], "params": asked[1] });
+                    if writer.write_message(&question).is_err() {
+                        return;
+                    }
                 }
                 method => {
                     let Some(id) = message.get("id") else { continue };

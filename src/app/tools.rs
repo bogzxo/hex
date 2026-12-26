@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use horizon::prelude::SceneContext;
 use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
-use horizon_tooling::{Answer, CompletionTrigger, LspRange};
+use horizon_tooling::{Answer, CompletionTrigger, LspRange, PositionEncodingKind};
 
+use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
@@ -33,6 +34,9 @@ pub(in crate::app) mod sessions;
 mod setup;
 mod setup_f5;
 pub(in crate::app) mod stop_menu;
+mod workspace_edits;
+#[cfg(test)]
+mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use sessions::{
@@ -406,6 +410,12 @@ impl super::HexApp {
             }
             "tools.show_status" => {
                 self.tools_show_status();
+                true
+            }
+            "tools.show_server_output" => {
+                self.tools.output.set_active_channel(OutputChannelId::LanguageServers);
+                self.tools_state.output_panel_dirty = true;
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
                 true
             }
             "debug.step_over" | "debug.step_into" | "debug.step_out" | "debug.run_to_cursor" => {
@@ -811,6 +821,7 @@ impl super::HexApp {
         for ev in update.lsp_events {
             self.tools_handle_lsp_event(ev);
         }
+        self.tools_forget_ended_askers();
         for ev in update.extensions {
             self.tools_handle_extension_event(ev);
         }
@@ -1039,12 +1050,17 @@ impl super::HexApp {
                     None => self.set_status(format!("Language server '{server_key}' failed: {reason}"), true),
                 }
             }
-            LspEvent::Message(_)
-            | LspEvent::Question(_)
-            | LspEvent::EditRequest(_)
-            | LspEvent::Refresh(_) => {
+            LspEvent::Message { server, said } => {
                 self.tools_state.output_panel_dirty = true;
+                if said.warning {
+                    let show = AppAction::RunCommand("tools.show_server_output".to_owned());
+                    let show = NoticeAction::new("Show Output", show);
+                    self.shell_notify(NoticeSeverity::Warning, format!("{server}: {}", said.text), vec![show]);
+                }
             }
+            LspEvent::Question { server, question, asker } => self.tools_ask(question, &server, asker),
+            LspEvent::EditRequest { server, asked, asker } => self.tools_make_asked_edit(&asked, &server, &asker),
+            LspEvent::Refresh(_) => self.tools_state.output_panel_dirty = true,
             LspEvent::Diagnostics(_) => {
                 self.diagnostics_dirty = true;
             }
@@ -1210,16 +1226,9 @@ impl super::HexApp {
                 if stale {
                     self.set_status("Document changed while renaming; rename again", true);
                 } else {
-                    match self.tools_apply_workspace_edit(&edit) {
-                        Ok(files) => {
-                            let places: usize = edit.edits.values().map(Vec::len).sum();
-                            let count = |count: usize, what: &str| {
-                                let s = if count == 1 { "" } else { "s" };
-                                format!("{count} {what}{s}")
-                            };
-                            let (places, files) = (count(places, "place"), count(files, "file"));
-                            self.set_status(format!("Renamed {places} in {files}"), false);
-                        }
+                    let encoding = done.path.as_deref().map(|path| self.tools.lsp.position_encoding_of(path));
+                    match self.tools_apply_workspace_edit(&edit, encoding.unwrap_or(PositionEncodingKind::Utf16)) {
+                        Ok(edited) => self.tools_say_edited(format!("Renamed {}", edited.extent()), edited),
                         Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
                     }
                 }

@@ -109,6 +109,8 @@ pub(super) struct Notice {
     pub text: String,
     pub severity: NoticeSeverity,
     pub actions: Vec<NoticeAction>,
+    /// Asks for an answer: the card stays, and this happens when it goes without one of its buttons.
+    pub closed: Option<AppAction>,
     pub at: f64,
 }
 
@@ -181,7 +183,7 @@ pub(super) struct ToastState {
     /// What the cards were last placed for: the window and how many there were.
     placed_for: Option<(glam::Vec2, usize)>,
     /// Notices `notify` was asked for, turned into cards by the next frame.
-    pending: Vec<(NoticeSeverity, String, Vec<NoticeAction>)>,
+    pending: Vec<Notice>,
 }
 
 /// How long the status bar keeps a message. The history of the bell has it from then on.
@@ -212,7 +214,7 @@ impl HexApp {
             return;
         }
         let toasts = &mut self.shell_state.toasts;
-        if toasts.pending.iter().any(|(_, waits, _)| *waits == text) {
+        if toasts.pending.iter().any(|waits| waits.text == text) {
             return;
         }
         // The same again is one card that stands longer.
@@ -221,13 +223,25 @@ impl HexApp {
             card.ring_age = 0.0;
             return;
         }
-        toasts.pending.push((severity, text, actions));
+        toasts.pending.push(Notice { text, severity, actions, closed: None, at: 0.0 });
+    }
+
+    /// Asks something on a card that stays until a button of it is pressed. `closed` happens when it goes without that.
+    pub(in crate::app) fn shell_ask(
+        &mut self,
+        severity: NoticeSeverity,
+        text: String,
+        actions: Vec<NoticeAction>,
+        closed: AppAction,
+    ) {
+        let closed = Some(closed);
+        self.shell_state.toasts.pending.push(Notice { text, severity, actions, closed, at: 0.0 });
     }
 
     /// What was `said` isn't true any more: its cards go, and the status line is empty if it still has it.
     pub(in crate::app) fn shell_take_back(&mut self, said: &[String]) {
         let toasts = &mut self.shell_state.toasts;
-        toasts.pending.retain(|(_, text, _)| !said.contains(text));
+        toasts.pending.retain(|notice| !said.contains(&notice.text));
         for card in &mut toasts.cards {
             card.leaving |= said.contains(&card.notice.text);
         }
@@ -255,7 +269,7 @@ impl HexApp {
     pub(in crate::app) fn shell_said(&self) -> String {
         let toasts = &self.shell_state.toasts;
         let history = toasts.history.iter().map(|notice| notice.text.as_str());
-        let pending = toasts.pending.iter().map(|(_, text, _)| text.as_str());
+        let pending = toasts.pending.iter().map(|notice| notice.text.as_str());
         history.chain(pending).collect::<Vec<_>>().join("\n")
     }
 
@@ -266,16 +280,8 @@ impl HexApp {
         self.shell_collect_notice(now);
 
         let pending = std::mem::take(&mut self.shell_state.toasts.pending);
-        for (severity, text, actions) in pending {
-            self.shell_push_notice(
-                Notice {
-                    text,
-                    severity,
-                    actions,
-                    at: now,
-                },
-                now,
-            );
+        for notice in pending {
+            self.shell_push_notice(Notice { at: now, ..notice }, now);
         }
 
         let mut cards_to_remove = Vec::new();
@@ -329,7 +335,7 @@ impl HexApp {
                 // Hover-pause timer hold.
                 if !hovered && !card.dragging {
                     card.elapsed += dt as f64;
-                    if card.elapsed >= card.notice.severity.stays_for() {
+                    if card.notice.closed.is_none() && card.elapsed >= card.notice.severity.stays_for() {
                         card.leaving = true;
                     }
                 }
@@ -343,13 +349,10 @@ impl HexApp {
         }
         let before = self.shell_state.toasts.cards.len();
         if !cards_to_remove.is_empty() {
-            self.shell_state
-                .toasts
-                .cards
-                .retain(|card| !cards_to_remove.contains(&card.panel));
-            for panel in cards_to_remove {
-                self.ui.remove(panel);
-            }
+            let cards = &mut self.shell_state.toasts.cards;
+            let (gone, stay) = std::mem::take(cards).into_iter().partition(|card| cards_to_remove.contains(&card.panel));
+            *cards = stay;
+            self.shell_close_cards(gone);
         }
         let viewport = self.ui.viewport();
         let key = (
@@ -390,6 +393,7 @@ impl HexApp {
             text,
             severity,
             actions: Vec::new(),
+            closed: None,
             at: now,
         };
         self.shell_push_notice(notice, now);
@@ -476,12 +480,24 @@ impl HexApp {
             dragging: false,
             drag_start_x: 0.0,
         });
-        let excess = cards.len().saturating_sub(MAX_CARDS);
-        let dropped: Vec<WidgetId> = cards.drain(..excess).map(|card| card.panel).collect();
-        for panel in dropped {
-            self.ui.remove(panel);
+        let mut dropped = Vec::new();
+        while cards.len() > MAX_CARDS {
+            // One that asks something gives way last.
+            let oldest = cards.iter().position(|card| card.notice.closed.is_none()).unwrap_or(0);
+            dropped.push(cards.remove(oldest));
         }
+        self.shell_close_cards(dropped);
         self.shell_state.toasts.placed_for = None;
+    }
+
+    /// Takes cards away that nobody pressed a button of.
+    fn shell_close_cards(&mut self, cards: Vec<Card>) {
+        for card in cards {
+            self.ui.remove(card.panel);
+            if let Some(closed) = card.notice.closed {
+                self.queue.push(closed);
+            }
+        }
     }
 
     /// Stacks the cards up from the bottom right corner, above the status bar.
@@ -656,10 +672,19 @@ impl HexApp {
         }
         if matches!(action, Action::Pressed) && cards[index].close == widget {
             let card = self.shell_state.toasts.cards.remove(index);
-            self.ui.remove(card.panel);
+            self.shell_close_cards(vec![card]);
             self.shell_state.toasts.placed_for = None;
         }
         true
+    }
+
+    /// Presses the button `label` of the newest card, or its × without one.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_press_card(&mut self, label: Option<&str>) {
+        let card = self.shell_state.toasts.cards.last().expect("a card");
+        let button = |label: &str| card.notice.actions.iter().position(|action| action.label == label);
+        let widget = label.map_or(card.close, |label| card.buttons[button(label).expect("that button")].0);
+        assert!(self.shell_route_toast_action(widget, &Action::Pressed));
     }
 
     /// Opens the history of what was said, the newest first; a pick says it again

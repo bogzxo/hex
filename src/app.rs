@@ -2645,6 +2645,8 @@ impl HexApp {
                     self.set_status(format!("Unknown command: {cmd}"), true);
                 }
             }
+            AppAction::UndoWorkspaceEdit => self.tools_undo_workspace_edit(),
+            AppAction::AnswerServer { question, answer } => self.tools_answer(question, answer),
             AppAction::StatusMessage { text, is_error } => self.set_status(text, is_error),
             AppAction::Quit => {
                 if self.confirm_and_shutdown() {

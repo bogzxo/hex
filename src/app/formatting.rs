@@ -91,7 +91,7 @@ mod tests {
     use super::*;
     use crate::app::shortcut_tests::{app, press, with_a_file};
     use crate::app::typing_tests::Window;
-    use crate::tools::lsp::{LspCompleted, LspRequestKind};
+    use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 
     #[test]
     fn a_file_is_formatted_with_the_steps_it_has() {

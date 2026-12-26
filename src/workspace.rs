@@ -60,11 +60,11 @@ use ops::{
     restore_from_trash,
 };
 pub(crate) use ops::transfer_paths;
-pub(crate) use paths::full_path;
+pub(crate) use paths::{full_path, paths_same};
 use paths::{
     file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
     is_hex_workspace_file, is_project_file, is_solution_file, is_under, name_problem, path_key,
-    paths_same, to_forward_slashes, trim_trailing_sep,
+    to_forward_slashes, trim_trailing_sep,
 };
 use tree::{TreeBuildContext, build_visible_rows};
 

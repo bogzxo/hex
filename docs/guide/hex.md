@@ -47,6 +47,8 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
 
+A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
+
 What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.
 
 ## Run and look inside
