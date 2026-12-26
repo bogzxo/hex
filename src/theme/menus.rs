@@ -1111,6 +1111,10 @@ impl MainMenuController {
             AppAction::Redo,
             Rule::CanRedo,
         );
+        self.add("Edit/clipboard", "Cut", "Ctrl+X", "", run("edit.cut"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Copy", "Ctrl+C", "copy", run("edit.copy"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Paste", "Ctrl+V", "clippy", run("edit.paste"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Copy with Syntax Highlighting", "", "", run("edit.copy_with_colors"), Rule::ActiveFile);
         self.add(
             "Edit/find",
             "Find...",
@@ -1229,6 +1233,13 @@ impl MainMenuController {
                 "",
                 "",
                 "edit.select_to_bracket",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Remove Brackets",
+                "Ctrl+Alt+Backspace",
+                "",
+                "edit.remove_brackets",
             ),
             (
                 "Edit/selection/selection:lines",

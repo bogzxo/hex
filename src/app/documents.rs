@@ -1348,6 +1348,12 @@ impl super::HexApp {
             command("edit.shrink_selection", "Edit: Shrink Selection", "Edit", SHRINK),
             command("edit.grow_selection", "Edit: Expand Selection", "Edit", GROW),
             command("edit.select_to_bracket", "Edit: Select to Bracket", "Edit", ""),
+            // The text answers their keys itself, as every other box does.
+            command("edit.cut", "Edit: Cut", "Edit", ""),
+            command("edit.copy", "Edit: Copy", "Edit", ""),
+            command("edit.paste", "Edit: Paste", "Edit", ""),
+            command("edit.copy_with_colors", "Edit: Copy with Syntax Highlighting", "Edit", ""),
+            command("edit.remove_brackets", "Edit: Remove Brackets", "Edit", "Ctrl+Alt+Backspace"),
             command("edit.sort_lines", "Edit: Sort Lines Ascending", "Edit", ""),
             command("edit.sort_lines_backward", "Edit: Sort Lines Descending", "Edit", ""),
             command("edit.remove_double_lines", "Edit: Delete Duplicate Lines", "Edit", ""),
@@ -1636,6 +1642,10 @@ impl super::HexApp {
 
     /// The editor user commands (`edit.*` ids); `false` for a name that is not one.
     fn documents_edit_command(&mut self, name: &str) -> bool {
+        if name == "copy_with_colors" {
+            self.shell_copy_with_colors();
+            return true;
+        }
         let tab_size = self.settings.borrow().tab_size.max(1) as usize;
         let known = self.with_editor(|ed| {
             let caret = |ed: &mut Editor| Some(ed.active_widget_mut()?.document().caret());
@@ -1671,13 +1681,14 @@ impl super::HexApp {
                 "collapse_carets" => ed.collapse_carets(),
                 "transpose" => ed.transpose_chars(),
                 "skip_occurrence" | "undo_caret" | "redo_caret" | "grow_selection" | "shrink_selection"
-                | "select_to_bracket" => {
+                | "select_to_bracket" | "remove_brackets" => {
                     if let Some(widget) = ed.active_widget_mut() {
                         let _ = match name {
                             "skip_occurrence" => widget.document_mut().skip_occurrence(),
                             "undo_caret" | "redo_caret" => widget.undo_caret_move(name == "redo_caret"),
                             "grow_selection" => widget.grow_selection(),
                             "shrink_selection" => widget.shrink_selection(),
+                            "remove_brackets" => widget.remove_brackets(),
                             _ => widget.select_to_bracket(),
                         };
                     }

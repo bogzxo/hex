@@ -24,6 +24,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Go to Definition works without a language server, from the declarations that Hex finds in the project.
 - **Organize Imports and Fix All** are commands, and the settings can run them before each save, like formatting.
 - The search in files can keep to the open files. Its switch is in the box of the files to include, and Alt+O turns it.
+- Cut, Copy and Paste are in the Edit menu, with Copy with Syntax Highlighting for mails and documents. Remove Brackets takes a pair away and leaves what is between.
 - Files in an encoding from before Unicode, such as Windows 1252, are opened, searched, compared and saved as they are. The status bar has Reopen with Encoding and Save with Encoding.
 - A rename reaches files that aren't open, and one Undo takes all of it back.
 - Language servers can ask questions and make edits by themselves. Both appear as a card.

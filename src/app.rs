@@ -3867,9 +3867,12 @@ impl HexApp {
         }
         // Paste, a comparison or a snippet: ask the desktop for the clipboard, the text comes back
         // through `desktop_event`.
-        let asks = self.shell_take_clipboard_requests();
+        let (asks, copied) = (self.shell_take_clipboard_requests(), self.shell_take_copied_html());
         if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {
             (0..asks).for_each(|_| queue.request_clipboard_text());
+            if let Some((html, text)) = copied {
+                queue.copy_html(html, text);
+            }
         }
         self.sync_title();
         self.chrome_sync_window(c, dt);
