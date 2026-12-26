@@ -2574,8 +2574,14 @@ impl EngineWorkspaceView {
     }
 
     /// What a new component can't do without. A map has no usual file, and a scene with a map of none is refused, so it starts with the
-    /// first one of the project. Without any the console says what is missing.
+    /// first one of the project. Without any the console says what is missing. Plants on a terrain keep to its base, and so off
+    /// painted paths and the bed of a brook. Without a terrain nothing would grow by that.
     fn first_fields(&mut self, kind: &str) -> Vec<(String, String)> {
+        if kind == grass3d::GRASS {
+            let all = self.document.iter().flat_map(|document| &document.entities);
+            let is_on_terrain = all.into_iter().any(|node| node.component("Terrain3D").is_some());
+            return is_on_terrain.then(|| ("grows_on".to_owned(), "base".to_owned())).into_iter().collect();
+        }
         if kind != "Tilemap2D" {
             return vec![];
         }
@@ -4759,6 +4765,27 @@ mod script_saved_tests {
         assert!(view.dock.console.back().is_some_and(|line| line.text.contains("takes a picture")));
         view.name_file(&second, &root.join("maps/cobbles.png"));
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
+    }
+
+    /// Whether it is added to something or as something new.
+    #[test]
+    fn new_plants_keep_to_the_base_of_a_terrain_and_grow_on_anything_without_one() {
+        let grounds = [
+            ("Terrain3D ground { size: (64, 64) }", Some("base")),
+            ("PrototypeBlock3D block { size: (60, 1, 60) }", None),
+        ];
+        for (ground, says) in grounds {
+            let mut shown = Shown::new(&format!("scene 3d\nentity Ground {{\n    {ground},\n}}\nentity Meadow {{}}\n"));
+            let view = shown.view_mut();
+            view.select(Some(1));
+            view.add_component("PlantField3D");
+            view.select(None);
+            view.create_beside(Some("PlantField3D"));
+            let document = view.document.as_ref().unwrap();
+            let fields = document.entities.iter().filter_map(|node| node.component("PlantField3D"));
+            let grows_on = fields.map(|field| document::field_value(&field.fields, &document.source, &["grows_on"]));
+            assert_eq!(grows_on.collect::<Vec<_>>(), [says, says], "{}", document.source);
+        }
     }
 
     #[test]

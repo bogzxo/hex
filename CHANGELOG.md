@@ -50,6 +50,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The menu for new entities and the list of components have first what begins with the typed letters. `rain` finds rain, and no longer the yard terrain.
 - The brush says where a plant field ends, and a click there makes the field larger. It used to paint nothing without a word.
 - The textures of a model are folded below its card in Assets. A click on their number shows them.
+- New grass in a scene with a terrain keeps off painted paths, bridges and the bed of a brook. It begins with `grows_on: base`, and in a scene without a terrain it still grows on everything.
 
 ## Release 15, 26 December 2026
 
