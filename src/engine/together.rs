@@ -287,9 +287,9 @@ impl EngineWorkspaceView {
         }
         let now = self.value_of(id, property, bases).unwrap_or_default();
         let raw = match property.kind {
+            _ if &*property.key == inspector::TAGS => inspector::list_of_tags(&inspector::tags_in(raw)),
             // Whoever knows the script types `Mood.calm`, which is `calm` in a scene.
             _ if inspector::is_name(property, &now) => match as_document(unquote(raw).trim()) {
-                "" if &*property.key == "tag" => "untagged".to_owned(),
                 "" if now.is_empty() => return Ok(None),
                 "" => now,
                 name => name.to_owned(),

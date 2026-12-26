@@ -341,7 +341,7 @@ fn changes_of(
     if entity.visible(&now.source) != old.visible(&was.source) {
         own.push(("enabled".to_owned(), entity.visible(&now.source).to_string()));
     }
-    for (key, none) in [("tag", "\"\""), ("layer", "0")] {
+    for (key, none) in [(super::inspector::TAGS, "[]"), ("layer", "0")] {
         let [now, was] = [(entity, now), (old, was)].map(|(e, doc)| field_value(&e.fields, &doc.source, &[key]));
         if now != was {
             own.push((key.to_owned(), now.unwrap_or(none).to_owned()));
@@ -476,7 +476,7 @@ entity Hero: prefabs.Hero {
         let now = doc(&SCENE
             .replace("(10, 20)", "(11, 20)")
             .replace("roughness: 0.5", "normal_strength: 0.75")
-            .replace("radius: 90", "radius: 120")
+            .replace("range: 90", "range: 120")
             .replace("speed: 2", "speed: 3")
             .replace("metallic: 0.1", "metallic: 0.9"));
         assert_eq!(
@@ -484,7 +484,7 @@ entity Hero: prefabs.Hero {
             [
                 "Torch Transform2D position: (11, 20)",
                 "Torch Sprite2D normal_strength: 0.75, roughness: 1",
-                "Torch Light2D radius: 120",
+                "Torch Light2D range: 120",
                 "Torch TorchFlicker speed: 3",
                 "Hero sprite metallic: 0.9",
             ]
@@ -566,9 +566,9 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
         assert_eq!(gone, ["Hall/Pillar without Material3D#1"]);
         assert_eq!(back, ["Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1"]);
 
-        let (off, on) = edits("position: (1, 0, 2)", "position: (1, 0, 2), enabled: false, tag: wall, layer: actors");
-        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: wall, layer: actors"]);
-        assert_eq!(on, ["Hall/Pillar Entity enabled: true, tag: \"\", layer: 0"]);
+        let (off, on) = edits("position: (1, 0, 2)", "position: (1, 0, 2), enabled: false, tags: [wall], layer: actors");
+        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tags: [wall], layer: actors"]);
+        assert_eq!(on, ["Hall/Pillar Entity enabled: true, tags: [], layer: 0"]);
         let (off, on) = edits("range: 6", "range: 6, enabled: false");
         assert_eq!((off[0].as_str(), on[0].as_str()), ("Lamp OmniLight3D enabled: false", "Lamp OmniLight3D enabled: true"));
     }

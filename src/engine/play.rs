@@ -340,14 +340,14 @@ pub(super) fn world_of(doc: &Document, id: usize, live: &HashMap<usize, Affine2>
     world
 }
 
-/// The entity a game is played with, by its name or tag.
+/// The entity a game is played with, by its name or one of its tags.
 fn player(doc: &Document) -> Option<usize> {
     doc.entities.iter().position(|node| {
         ["player", "hero"].iter().any(|name| {
             node.name.len() >= name.len()
                 && node.name.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-        }) || field_value(&node.fields, &doc.source, &["tag"])
-            .is_some_and(|tag| unquote(tag).eq_ignore_ascii_case("player"))
+        }) || field_value(&node.fields, &doc.source, &[super::inspector::TAGS])
+            .is_some_and(|tags| super::inspector::tags_in(tags).iter().any(|tag| tag.eq_ignore_ascii_case("player")))
     })
 }
 

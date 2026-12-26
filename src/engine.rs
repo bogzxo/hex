@@ -2699,6 +2699,37 @@ impl EngineWorkspaceView {
         ctx.redraw();
     }
 
+    /// The tags of the project and those that other entities of the scene have, each with the list as it is once it is chosen.
+    /// One that the entity has already is marked, and choosing it takes it away.
+    fn tags_to_choose(&self, value: &str) -> Vec<(String, String)> {
+        let own = inspector::tags_in(value);
+        let manifest = self.project.as_ref().and_then(|root| std::fs::read_to_string(root.join("project.hor")).ok());
+        let mut known = horizon::assets2d::project_tags(&manifest.unwrap_or_default());
+        let lists = self.document.iter().flat_map(|doc| {
+            doc.entities.iter().filter_map(|entity| document::field_value(&entity.fields, &doc.source, &[inspector::TAGS]))
+        });
+        for tag in own.iter().cloned().chain(lists.flat_map(inspector::tags_in)) {
+            if !known.contains(&tag) {
+                known.push(tag);
+            }
+        }
+        let choice = |tag: String| {
+            let mut list = own.clone();
+            let shown = match list.iter().position(|has| *has == tag) {
+                Some(at) => {
+                    list.remove(at);
+                    format!("\u{2713} {tag}")
+                }
+                None => {
+                    list.push(tag.clone());
+                    tag
+                }
+            };
+            (shown, inspector::list_of_tags(&list))
+        };
+        known.into_iter().map(choice).collect()
+    }
+
     fn edit_property(&mut self, property: Property, point: Vec2, bounds: Rect, double: bool) {
         let Some(id) = self.selected() else { return };
         // A click picks a colour or shapes a curve; a second one types it.
@@ -2747,6 +2778,7 @@ impl EngineWorkspaceView {
             Kind::Choice if &*property.key == "origin" => {
                 document::ORIGINS.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
             }
+            Kind::Choice if property.component.is_none() && &*property.key == inspector::TAGS => self.tags_to_choose(&value),
             Kind::Choice if matches!(property.key.rsplit('.').next(), Some("layer" | "sorting_layer")) => {
                 let manifest = self.project.as_ref().map(|root| std::fs::read_to_string(root.join("project.hor")));
                 let layers = horizon::assets2d::project_layers(&manifest.and_then(Result::ok).unwrap_or_default());
@@ -4437,6 +4469,40 @@ mod script_saved_tests {
         assert_eq!(offered, ["small", "large"]);
         assert_eq!(view.write_property(0, &field, "small"), None);
         assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
+    }
+
+    /// The game reads a list, so that is what the inspector writes, whether a tag is chosen or typed.
+    #[test]
+    fn an_entity_gets_several_tags_from_the_menu_and_by_typing() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("project.hor"), "project {\n    name: \"Mine\",\n    tags: [player, night],\n}\n").unwrap();
+        let mut shown = Shown::new("scene 2d\nentity Hero {\n    tags: [night],\n}\nentity Coin {\n    tags: [coin],\n}\nentity Post {}\n");
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.project = Some(folder.path().to_path_buf());
+        let tags = Property::new(None, inspector::TAGS, "[]");
+        assert_eq!(tags.kind, Kind::Choice);
+        let offered = |view: &mut EngineWorkspaceView| {
+            view.edit_property(tags.clone(), Vec2::ZERO, Shown::BOUNDS, false);
+            let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
+            offered
+        };
+        let has = |view: &EngineWorkspaceView, id: usize| view.shown_value(id, &tags).unwrap();
+        view.select(Some(0));
+        let first = offered(view);
+        let labels: Vec<_> = first.iter().map(|(label, _)| &**label).collect();
+        assert_eq!(labels, ["player", "\u{2713} night", "coin"]);
+        assert_eq!(view.write_property(0, &tags, &first[0].1), None);
+        assert_eq!(has(view, 0), "[night, player]");
+        let second = offered(view);
+        assert_eq!(view.write_property(0, &tags, &second[1].1), None);
+        assert_eq!(has(view, 0), "[player]");
+        // Typed, with brackets or without, and a name of two words.
+        for (typed, wanted) in [("player, night, player", "[player, night]"), ("[coin]", "[coin]"), ("old coin", "[\"old coin\"]"), ("", "[]")] {
+            assert_eq!(view.write_property(2, &tags, typed), None);
+            assert_eq!(has(view, 2), wanted, "from {typed:?}");
+        }
+        let scene = &view.document.as_ref().unwrap().source;
+        horizon::assets2d::SceneSpec::parse(scene).unwrap_or_else(|error| panic!("{error}\n{scene}"));
     }
 
     #[test]

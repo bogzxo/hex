@@ -189,6 +189,9 @@ pub(super) fn is_picture(key: &str, value: &str) -> bool {
 
 fn classify(key: &str, value: &str) -> Kind {
     let key = last(key);
+    if key == TAGS {
+        return Kind::Choice;
+    }
     if matches!(value, "true" | "false") {
         return Kind::Toggle;
     }
@@ -239,7 +242,7 @@ fn classify(key: &str, value: &str) -> Kind {
     }
     let word = value.starts_with(|c: char| c.is_ascii_alphabetic())
         && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if matches!(key, "tag" | "layer" | "sorting_layer" | "projection" | "mode" | "blend")
+    if matches!(key, "layer" | "sorting_layer" | "projection" | "mode" | "blend")
         || word && (key == "origin" || CHOICES.iter().any(|(_, name, _)| *name == key) || pipeline::choices(key).is_some())
     {
         return Kind::Choice;
@@ -288,12 +291,36 @@ pub(super) fn choices(component: &str, key: &str) -> Option<&'static [&'static s
     CHOICES.iter().find(|(kind, name, _)| *kind == component && *name == key).map(|(_, _, words)| *words)
 }
 
-/// Whether a field holds the name of a tag or a layer.
-fn is_named(key: &str) -> bool {
-    matches!(last(key), "tag" | "layer" | "sorting_layer" | "mask")
+/// The field with the tags of an entity, a list of names.
+pub(super) const TAGS: &str = "tags";
+
+/// The names in a list such as `[player, night]`, each once. Somebody who types may leave out the brackets.
+pub(super) fn tags_in(raw: &str) -> Vec<String> {
+    let raw = raw.trim();
+    let inside = raw.strip_prefix('[').unwrap_or(raw);
+    let mut tags = vec![];
+    for tag in inside.strip_suffix(']').unwrap_or(inside).split(',') {
+        let tag = unquote(tag.trim());
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    tags
 }
 
-/// Whether a scene has the value of a field without quotes, as it does with the names of tags and layers and with the
+/// These names as a scene has them. One that isn't a single word stands in quotes.
+pub(super) fn list_of_tags(tags: &[String]) -> String {
+    let is_word = |tag: &str| tag.starts_with(char::is_alphabetic) && tag.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let tags: Vec<_> = tags.iter().map(|tag| if is_word(tag) { tag.clone() } else { quoted(tag) }).collect();
+    format!("[{}]", tags.join(", "))
+}
+
+/// Whether a field holds the name of a layer.
+fn is_named(key: &str) -> bool {
+    matches!(last(key), "layer" | "sorting_layer" | "mask")
+}
+
+/// Whether a scene has the value of a field without quotes, as it does with the names of layers and with the
 /// words the engine knows. `raw` is what the field is now: a script can have texts to choose from.
 pub(super) fn is_name(property: &Property, raw: &str) -> bool {
     property.words.is_some()
@@ -718,7 +745,7 @@ impl Inspector {
         for (key, raw) in [
             ("enabled", "true"),
             ("name", "\"\""),
-            ("tag", "untagged"),
+            (TAGS, "[]"),
             ("layer", "default"),
         ] {
             let property = Property::new(None, key, raw);
@@ -1099,7 +1126,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         .unwrap_or_else(|| {
             match name {
                 "enabled" => "true",
-                "tag" => "untagged",
+                TAGS => "[]",
                 "layer" => "default",
                 _ => "\"\"",
             }
@@ -1507,6 +1534,10 @@ fn paint_value(
             let said;
             let text = match raw.trim_matches('"') {
                 _ if mixed != 0 => DIFFERENT,
+                list if &*property.key == TAGS => {
+                    said = tags_in(list).join(", ");
+                    if said.is_empty() { "None" } else { said.as_str() }
+                }
                 "" if painted => "Nothing painted yet",
                 text if painted => {
                     said = match PlantPaint::read(text).map(|paint| paint.touched()) {
@@ -1681,7 +1712,7 @@ mod inherited_tests {
         }
         for head in ["scene 2d", "scene 3d"] {
             let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
-            for (key, value) in [("tag", "hero"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
+            for (key, value) in [(TAGS, "[hero, night]"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
                 document.write_field(0, None, key, value.to_owned()).unwrap();
                 look(&document, &format!("{head} {key}"));
             }
