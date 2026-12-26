@@ -230,8 +230,12 @@ impl FileHeat {
             return;
         }
         if let Some(script) = self.files.get_mut(&debug_source_identity(path)) {
+            let text = line_diff::lines(text);
+            // Until the program counts anew, its last counts stand on the same lines of the new text.
+            script.moved = moved_lines(&script.ran, &text);
+            script.place();
             script.rows.clone_from(&script.shown);
-            script.ran = line_diff::lines(text);
+            script.ran = text;
             script.moved.clear();
         }
     }
@@ -777,15 +781,15 @@ impl super::super::HexApp {
                 by_name.entry(path).or_default().push(heat);
             }
         }
-        let files: HashMap<PathBuf, Vec<LineHeat>> = by_name
+        let files: HashMap<PathBuf, (String, Vec<LineHeat>)> = by_name
             .into_iter()
-            .map(|(path, heat)| {
-                let path = PathBuf::from(path);
+            .map(|(name, heat)| {
+                let path = PathBuf::from(&name);
                 let path = match &root {
                     Some(root) if path.is_relative() => root.join(path),
                     _ => path,
                 };
-                (debug_source_identity(&path), heat)
+                (debug_source_identity(&path), (name, heat))
             })
             .collect();
         // Nothing at all is a new run, so the texts of the one before go too.
@@ -797,9 +801,11 @@ impl super::super::HexApp {
             }
             return;
         }
-        for path in files.keys() {
+        for (path, (name, _)) in &files {
             if !self.tools_state.extras.game_heat.files.contains_key(path) {
-                let script = self.tools_script_as_run(path);
+                // Better no counts than some on the wrong lines.
+                let Some(text) = self.engine_script_as_run(name, path) else { continue };
+                let script = self.tools_script_as_run(path, &text);
                 self.tools_state
                     .extras
                     .game_heat
@@ -809,7 +815,7 @@ impl super::super::HexApp {
         }
         let extras = &mut self.tools_state.extras;
         for (path, script) in &mut extras.game_heat.files {
-            let rows = files.get(path).map_or(&[][..], Vec::as_slice);
+            let rows = files.get(path).map_or(&[][..], |(_, rows)| rows.as_slice());
             if script.rows != rows {
                 script.rows.clear();
                 script.rows.extend_from_slice(rows);
@@ -819,15 +825,25 @@ impl super::super::HexApp {
         }
     }
 
-    /// The text the game took `path` from: the file as saved. An open buffer with edits of its own
-    /// is followed from there.
-    fn tools_script_as_run(&mut self, path: &Path) -> ScriptHeat {
-        let mut script = ScriptHeat {
-            ran: std::fs::read_to_string(path)
-                .map(|text| line_diff::lines(&text))
-                .unwrap_or_default(),
-            ..ScriptHeat::default()
-        };
+    /// The running game has taken `text` for the script at `path`. Its counts stay with their lines, also in an open
+    /// buffer that has been edited since.
+    pub(in crate::app) fn tools_game_runs(&mut self, path: &Path, text: &str) {
+        if self.tools_state.extras.game_heat.is_empty() {
+            return;
+        }
+        self.tools_state.extras.game_heat.reloaded(path, text);
+        if let Some((open, buffer)) = self.documents_edit_snapshot()
+            && debug_source_identity(&open) == debug_source_identity(path)
+        {
+            self.tools_state.extras.game_heat.follow(path, &buffer);
+        }
+        self.tools_state.extras.heatmap.dirty = true;
+    }
+
+    /// The counts of the script at `path`, which the program runs as `text`. An open buffer with edits of its own is
+    /// followed from there.
+    fn tools_script_as_run(&mut self, path: &Path, text: &str) -> ScriptHeat {
+        let mut script = ScriptHeat { ran: line_diff::lines(text), ..ScriptHeat::default() };
         if let Some((open, buffer)) = self.documents_edit_snapshot()
             && debug_source_identity(&open) == path
         {
@@ -845,7 +861,10 @@ impl super::super::HexApp {
             self.tools_state.extras.debug_heat_session = session;
         }
         let new = self.tools_state.extras.debug_heat.of(path).is_none();
-        let script = new.then(|| self.tools_script_as_run(&debug_source_identity(path)));
+        let script = new.then(|| {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            self.tools_script_as_run(&debug_source_identity(path), &text)
+        });
         self.tools_state
             .extras
             .debug_heat
@@ -1034,6 +1053,41 @@ mod tests {
         app.tools_take_game_heat(rows);
         let shown = app.tools_state.extras.game_heat.of(&file).expect("kept");
         assert_eq!((shown[0].line, shown[0].count), (2, 7));
+        std::fs::remove_file(folder.join("note.hor")).expect("own file");
+    }
+
+    #[test]
+    fn counts_go_along_when_the_game_takes_a_new_text_and_not_before() {
+        let folder = std::env::temp_dir().join(format!("hex-heat-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("note.hor");
+        std::fs::write(&file, "var a = 0;\nvar b = 0;\n").expect("a script");
+        let mut app = crate::app::HexApp::new(crate::app::LaunchOptions::default());
+        app.session_startup(Some(folder.join("data")), None, None);
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        let name = file.to_string_lossy().into_owned();
+        let shown = |app: &crate::app::HexApp| {
+            let rows = app.tools_state.extras.game_heat.of(&file).expect("counts");
+            rows.iter().map(|row| (row.line, row.count)).collect::<Vec<_>>()
+        };
+        let edited = |app: &mut crate::app::HexApp, text: &str| {
+            app.with_editor(|editor| editor.insert_text(text));
+            let (path, lines) = app.documents_edit_snapshot().expect("the script");
+            app.tools_on_document_edited(&path, lines);
+        };
+        app.tools_take_game_heat(vec![(name.clone(), LineHeat::new(1, 7, 0))]);
+        // Saved, but the game refuses it and goes on counting the lines of the old text.
+        edited(&mut app, "// top\n");
+        app.tools_on_document_saved(&file, None);
+        app.tools_take_game_heat(vec![(name.clone(), LineHeat::new(1, 8, 0))]);
+        assert_eq!(shown(&app), [(2, 8)]);
+        // Edited on before the game took it.
+        edited(&mut app, "// more\n");
+        app.tools_game_runs(&file, "// top\nvar a = 0;\nvar b = 0;\n");
+        assert_eq!(shown(&app), [(3, 8)], "the last count stays with its line");
+        app.tools_take_game_heat(vec![(name, LineHeat::new(2, 9, 0))]);
+        assert_eq!(shown(&app), [(3, 9)]);
         std::fs::remove_file(folder.join("note.hor")).expect("own file");
     }
 

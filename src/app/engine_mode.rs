@@ -108,6 +108,8 @@ pub(super) struct EngineState {
     scanned_root: Option<PathBuf>,
     /// Each script as the running game was last given it.
     pub(super) sent_scripts: HashMap<String, String>,
+    /// Those of them that it has taken, as it runs them.
+    taken_scripts: HashMap<String, String>,
     last_frame_at: Option<Instant>,
     frame_ms: f32,
     runtime: Option<Runtime>,
@@ -1453,16 +1455,9 @@ impl super::HexApp {
     }
 
     /// What the running game calls the script at `path`: its path below the game's folder.
-    /// `None` when no game is connected or the file is not one of its scripts.
+    /// `None` when no game runs or starts, or the file is not one of its scripts.
     pub(super) fn engine_script_name(&self, path: &Path) -> Option<String> {
-        if !self
-            .engine_state
-            .runtime
-            .as_ref()
-            .is_some_and(Runtime::connected)
-        {
-            return None;
-        }
+        self.engine_state.runtime.as_ref()?;
         script_name(&self.engine_root()?, path)
     }
 
@@ -1480,8 +1475,23 @@ impl super::HexApp {
             });
         if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
             self.engine_reload_script(&name, text, false);
-            self.tools_state.extras.game_heat.reloaded(path, text);
         }
+    }
+
+    /// The text the running game has of the script it calls `name`, which is at `path`. `None` while it has not taken
+    /// what it was sent: it runs an older one then, which nobody has kept.
+    pub(super) fn engine_script_as_run(&self, name: &str, path: &Path) -> Option<String> {
+        let state = &self.engine_state;
+        match state.taken_scripts.get(name) {
+            Some(text) => Some(text.clone()),
+            None if state.sent_scripts.contains_key(name) => None,
+            None => std::fs::read_to_string(path).ok(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn engine_is_connected(&self) -> bool {
+        self.engine_state.runtime.as_ref().is_some_and(Runtime::connected)
     }
 
     /// Tells the Engine view that `path` was written, for it to read a script's defaults again.
@@ -1704,6 +1714,7 @@ impl super::HexApp {
                     pump(err, true, tx);
                 }
                 self.engine_state.sent_scripts.clear();
+                self.engine_state.taken_scripts.clear();
                 self.engine_state.last_fault = None;
                 self.engine_state.child = Some(child);
                 self.engine_state.runtime = runtime;
@@ -2198,6 +2209,13 @@ impl super::HexApp {
             } else {
                 self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
             }
+        }
+        // Before the counts, which are of the new lines from then on.
+        for (name, text) in sample.as_mut().map(|sample| std::mem::take(&mut sample.taken)).unwrap_or_default() {
+            if let Some(root) = self.engine_root() {
+                self.tools_game_runs(&root.join(&name), &text);
+            }
+            self.engine_state.taken_scripts.insert(name, text);
         }
         // The editor's gutter and the Engine view both show how hot the lines are.
         if let Some(heat) = sample.as_ref().and_then(|sample| sample.heat.clone()) {

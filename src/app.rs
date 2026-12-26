@@ -2087,7 +2087,6 @@ impl HexApp {
             let text = text.clone().or_else(|| std::fs::read_to_string(p).ok());
             if let Some(text) = text {
                 self.engine_reload_script(&name, &text, false);
-                self.tools_state.extras.game_heat.reloaded(p, &text);
             }
         }
         self.tools_on_document_saved(p, text);

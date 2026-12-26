@@ -375,7 +375,7 @@ fn a_game_is_opened_played_stopped_and_published() {
                 assert!(app(&mut window).engine_has_child(), "{said}");
                 wait(&mut window, "the game to answer", |app| {
                     assert!(app.engine_has_child(), "the game ended in round {round}");
-                    app.engine_script_name(&script).is_some()
+                    app.engine_is_connected()
                 });
                 for _ in 0..60 {
                     window.frame();
@@ -1022,7 +1022,7 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
             };
             for _ in 0..2 {
                 keys(&mut window, "F5");
-                wait(&mut window, "the game", |app| app.engine_script_name(&script).is_some());
+                wait(&mut window, "the game", |app| app.engine_is_connected());
                 // Another program writes it.
                 fs::write(&script, &wrong).expect("a script");
                 wait(&mut window, "the reason", |app| app.engine_state.refused.iter().any(|problem| problem.line == line));
