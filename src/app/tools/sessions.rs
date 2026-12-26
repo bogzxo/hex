@@ -171,9 +171,7 @@ struct Snapshot {
 impl super::super::HexApp {
     fn tools_snapshot(&mut self, path: &Path) -> Option<Snapshot> {
         self.with_editor(|ed| {
-            let tab = (0..ed.tab_count())
-                .filter_map(|i| ed.tab(i))
-                .find(|t| t.path() == Some(path))?;
+            let tab = ed.tab(tab_index(ed, path)?)?;
             let doc = tab.document();
             let caret = tab.caret();
             Some(Snapshot {
@@ -343,8 +341,13 @@ impl super::super::HexApp {
     }
 }
 
+/// The tab in front if it shows `path`, which may be a comparison of it, else the one with its text.
 fn tab_index(ed: &crate::editor::Editor, path: &Path) -> Option<usize> {
-    ed.index_of_path(path)
+    let shows = |index: &usize| {
+        let path_of = ed.tab(*index).and_then(|tab| tab.path());
+        path_of.is_some_and(|it| crate::workspace::paths_same(it, path))
+    };
+    ed.active_index().filter(shows).or_else(|| ed.index_of_path(path))
 }
 
 /// A position in a line as a server counts it.

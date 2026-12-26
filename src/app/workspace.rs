@@ -843,7 +843,7 @@ impl super::HexApp {
                         }
                     }
                 }
-                WorkspaceEvent::FileRemoved { path, is_dir } => {
+                WorkspaceEvent::FileRemoved { path, is_dir, in_hex } => {
                     if is_dir {
                         self.tools_on_folder_deleting(&path);
                     } else {
@@ -853,7 +853,7 @@ impl super::HexApp {
                     }
                     self.workspace_dismiss_search_matches(&path, is_dir);
                     self.workspace_state.search_refresh_pending = true;
-                    let (changed, msg) = self.workspace_handle_removal(&path, is_dir);
+                    let (changed, msg) = self.workspace_handle_removal(&path, is_dir, in_hex);
                     editor_changed |= changed;
                     if msg.is_some() {
                         notice = msg;
@@ -1003,15 +1003,18 @@ impl super::HexApp {
         }
     }
 
+    /// A tab goes with the file that was deleted in Hex. When another program did that, the text stays in its tab, which says
+    /// that the file is gone. What was typed and not saved stays in any case.
     fn workspace_handle_removal(
         &mut self,
         target: &Path,
         is_dir: bool,
+        in_hex: bool,
     ) -> (bool, Option<(String, bool)>) {
         // Whether a tab has unsaved text is read from its editor, which has to be back in it.
         self.unmount_active_editor();
         // By their numbers, because the places change when a comparison closes with its file.
-        let matches: Vec<(crate::editor::TabId, PathBuf, bool)> = self
+        let matches: Vec<(crate::editor::TabId, PathBuf, bool, bool)> = self
             .editor
             .tabs()
             .iter()
@@ -1022,7 +1025,9 @@ impl super::HexApp {
                 } else {
                     same_path(p, target)
                 };
-                hit.then(|| (tab.id(), p.to_path_buf(), tab.is_dirty()))
+                // A comparison, a picture and a notebook have no text to save again.
+                let is_text = !tab.is_diff() && !tab.is_placeholder() && p.extension().is_none_or(|e| !e.eq_ignore_ascii_case("ipynb"));
+                hit.then(|| (tab.id(), p.to_path_buf(), tab.is_dirty(), is_text && !in_hex))
             })
             .collect();
 
@@ -1032,8 +1037,8 @@ impl super::HexApp {
 
         let mut changed = false;
         let mut kept_dirty = 0usize;
-        for (id, tab_path, is_dirty) in matches {
-            if is_dirty {
+        for (id, tab_path, is_dirty, stays) in matches {
+            if is_dirty || stays {
                 // Guard unsaved content: never close a dirty tab when its file disappears.
                 self.with_editor(|ed| {
                     if let Some((idx, _)) = ed.tab_by_id(id) {
@@ -1041,7 +1046,7 @@ impl super::HexApp {
                     }
                 });
                 remember_unique_path(&mut self.workspace_state.conflicted_files, &tab_path);
-                kept_dirty += 1;
+                kept_dirty += usize::from(is_dirty);
                 changed = true;
             } else {
                 self.with_editor(|ed| {
@@ -1436,8 +1441,8 @@ mod removal_tests {
         app.mount_active_editor();
         app.with_mounted_editor(|code| code.document_mut().replace("an hour of work"))
             .expect("the editor is in the window");
-        std::fs::remove_file(&file).expect("deleted by another program");
-        app.workspace_handle_removal(&file, false);
+        std::fs::remove_file(&file).expect("deleted");
+        app.workspace_handle_removal(&file, false, true);
         app.unmount_active_editor();
         let index = app.editor.index_of_path(&file).expect("the tab is still there");
         let text = app.editor.tab(index).expect("the tab").document().text();

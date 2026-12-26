@@ -842,7 +842,10 @@ impl super::HexApp {
     /// Closes every tab without unsaved changes that isn't pinned. Nothing has to be asked for them. The last one goes first, so that
     /// the places of the others stay right.
     pub(super) fn documents_close_saved(&mut self) {
-        for tab in self.editor.tab_summaries().iter().rev().filter(|tab| !tab.dirty && !tab.pinned) {
+        // Whether the tab in front has unsaved text is read from its editor, which has to be back in it.
+        let tabs = self.with_editor(|editor| editor.tab_summaries());
+        self.mount_active_editor();
+        for tab in tabs.iter().rev().filter(|tab| !tab.dirty && !tab.pinned) {
             self.queue.push(AppAction::CloseTab(tab.index));
         }
     }

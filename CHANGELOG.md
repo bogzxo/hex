@@ -30,7 +30,9 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
-- A tab says when its file was deleted on disk.
+- A tab stays when another program deletes its file and says that the file is gone. Saving brings it back.
+- A file opens in its own tab when only a comparison of it is open.
+- Close Saved Tabs closes the tab in front too, and the command palette puts the closest name first.
 - Without the minimap the scroll bar shows where the changes, finds, warnings and errors of the file are.
 - A comparison follows what is staged and committed, also by another program.
 - With several cursors, suggestions come up and are written at every cursor, and so are snippets.

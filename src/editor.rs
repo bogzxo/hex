@@ -423,6 +423,10 @@ impl EditorTab {
         self.diff.is_some()
     }
 
+    fn is_of(&self, path: &Path) -> bool {
+        self.path.as_deref().is_some_and(|it| paths_equal(it, path))
+    }
+
     pub fn diff(&self) -> Option<&SideBySideDiff> {
         self.diff.as_deref()
     }
@@ -709,10 +713,16 @@ impl Editor {
         self.tabs.iter().any(EditorTab::is_dirty)
     }
 
+    /// The tab with the text of `path`. A comparison of the file is another tab, which stays what it is.
     pub fn index_of_path(&self, path: &Path) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|t| t.path.as_deref().is_some_and(|p| paths_equal(p, path)))
+        self.tabs.iter().position(|tab| tab.diff.is_none() && tab.is_of(path))
+    }
+
+    /// The tab that comes forward when `path` is opened. A comparison in which somebody wrote is one too, because the file
+    /// would otherwise be open twice with two different texts.
+    fn index_to_open(&self, path: &Path) -> Option<usize> {
+        self.index_of_path(path)
+            .or_else(|| self.tabs.iter().position(|tab| tab.diff.is_some() && tab.is_of(path) && tab.is_dirty()))
     }
 
     /// The editor with the keyboard in the active tab. A comparison has several of them.
@@ -919,7 +929,7 @@ impl Editor {
 
     /// Opens `path` and distinguishes new tabs, already-open tabs, and binary prompts.
     pub fn open_checked(&mut self, path: &Path) -> Result<OpenOutcome, EditorError> {
-        if let Some(existing) = self.index_of_path(path) {
+        if let Some(existing) = self.index_to_open(path) {
             self.bring_forward(existing);
             return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
         }
@@ -962,7 +972,7 @@ impl Editor {
     /// Opens a file even if it contains NUL bytes, replacing `\0` with `'\u{2400}'`
     /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
     pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {
-        if let Some(existing) = self.index_of_path(path) {
+        if let Some(existing) = self.index_to_open(path) {
             self.bring_forward(existing);
             return Ok(self.tabs[existing].id);
         }

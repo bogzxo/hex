@@ -149,7 +149,7 @@ impl HexApp {
             "notebook.interrupt_kernel" | "notebook.restart_kernel" => {
                 self.notebooks_state.kernel.is_some()
             }
-            _ => self.notebooks_state.open.is_some(),
+            _ => self.notebooks_is_active(),
         }
     }
 

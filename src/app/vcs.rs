@@ -1209,9 +1209,8 @@ impl super::HexApp {
     /// Why `path` cannot be overwritten right now because an editor tab holds unsaved work.
     fn vcs_open_tab_blocks_merge(&mut self, path: &Path) -> Option<String> {
         let dirty = self.with_editor(|ed| {
-            ed.index_of_path(path)
-                .and_then(|idx| ed.tab(idx))
-                .is_some_and(|tab| tab.is_dirty())
+            let is_of = |tab: &crate::editor::EditorTab| tab.path().is_some_and(|it| crate::workspace::paths_same(it, path));
+            ed.tabs().iter().any(|tab| is_of(tab) && tab.is_dirty())
         });
         dirty.then(|| {
             format!(
