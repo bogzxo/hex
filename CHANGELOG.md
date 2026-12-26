@@ -2,10 +2,21 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
-## Release 15, not out yet
+## Release 15, 26 December 2026
+
+### What to know first
+
+- **Layouts say `if` in place of `when`.** A project whose layouts still have a `when` has errors until they are changed, and the Problems panel names the place. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has all the words that are new for scripts.
+- **At the first start of each 3D project all models are cooked again once,** with the textures that have holes, such as leaves. Where there are many trees that takes several minutes. The loading screen says that models are being prepared.
+- Hex 15 needs the `hidl` of release 15, which comes with it. Whoever has set a path to another `hidl` in the settings takes the new one there.
 
 ### New
 
+- **Markers:** M in the 3D viewport puts down a place that a game needs and nobody sees, such as a start, a checkpoint, a kill zone or a place for a sound. These four work without a script. A dialog makes further kinds, with an icon, a colour, a shape and values. The panel Markers at the bottom lists all of them, for the open scene or the whole project, and says which ones stand in a wall, below the ground or in the air, and puts them right.
+- **Play From Here** in the menu of an entity, or Ctrl+F5, begins the game with the player at that place. Nothing is written into the scene.
+- **Tags** are shown as chips in the Inspector. A new name for a tag goes through all scenes, prefabs and scripts, and one Undo takes it back.
+- **What scripts and scenes of release 15 have** is in the Add menu, the Inspector and the suggestions: things that break, figures that walk and find their path by themselves, cutscenes, the lens of a camera and the colours of a scene.
+- The player's character that Hex puts into a scene steps to both sides and walks backwards, and catches itself when it is pushed.
 - **Preview tabs:** a click in the file tree, on a search result or on a change in Source Control opens the file in one tab, which the next click takes over, so that looking through a folder no longer leaves a tab for every file. Its title is in italics. It stays when you write in it, double-click it, drag it, pin it or choose Keep Editor with Ctrl+K Enter. The settings can turn this off.
 - **Linked editing:** whoever renames an opening tag in HTML, XML, Vue, Svelte or JSX renames the closing one with it, and the other way round. The settings can turn it off.
 - **Lists and comments continue:** Enter in a Markdown list begins the next item, with the next number or an empty checkbox, and Enter in an empty item ends the list. Tab moves the item in. In code, Enter goes on with a documentation comment, and with an ordinary one that it cuts in two. Shift+Enter starts a plain line, and the settings can turn it off.
@@ -43,7 +54,9 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Up and Down in a search box bring back what you searched for before, also after a restart. F3 goes on with the last search in every file, not only in the one where it began.
 - Alt+Enter in the find box selects all matches at once, each with a caret of its own.
 - A replacement with a regular expression means the same in the open file and in all files, and `\u$1`, `\U$1`, `\l$1` and `\L$1` write a group with large or small letters.
-- Down in the search in files goes on to the results, where Enter opens one. Up from the first result leads back to the box.
+- Down in the search in files goes on to the results and begins with the first one, which it skipped before. Enter opens a result, and Up from the first one leads back to the box.
+- A full terminal shows its prompt and what you type. The last two rows of the terminal, of Problems, Output, the Debug Console, the Outline and Quick Note were below the edge of the panel.
+- Escape in a menu of the terminal or the editor closes the menu and nothing else. It also took a selection away or reached the program that runs in the terminal.
 - Escape while a slider or a number is dragged puts the old value back.
 - A test that ran has a check mark or a cross beside its line. It was an empty box before.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
