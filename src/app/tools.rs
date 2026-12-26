@@ -136,9 +136,12 @@ impl super::HexApp {
     /// and syncs breakpoint gutter marks + execution line onto the mounted editor.
     pub(super) fn tools_on_document_opened(&mut self, path: &Path) {
         self.with_editor(|_| ());
-        let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path));
+        let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path) && !t.is_diff());
         // The files of the last session go to their servers together, after the first frame.
         if let Some(tab) = tab.filter(|_| !self.restored_tools_pending) {
+            if !self.documents_state.told.contains(&tab.id()) {
+                self.documents_state.told.push(tab.id());
+            }
             let lines = || tab.document().lines().to_vec();
             let lang = tab.language_id();
             let outcome = self

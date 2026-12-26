@@ -35,8 +35,8 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{
-    ChangeStep, DiffKind, DiffViewAction, Editor, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome,
-    SideBySideDiff, SplitDrag, SplitHandle, TabId,
+    ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP,
+    SaveOutcome, SideBySideDiff, SplitDrag, SplitHandle, TabId,
 };
 use crate::theme::ComparisonMenu;
 
@@ -113,6 +113,8 @@ pub(super) struct DocumentsState {
     typed: [Option<(TabId, u64)>; 2],
     /// The tabs that were unsaved when the strip was last made.
     pub(super) shown_unsaved: Vec<TabId>,
+    /// The tabs that the language servers know of, or would if there was one for them.
+    pub(super) told: Vec<TabId>,
     /// The tabs whose file was gone when the strip was last made.
     pub(super) shown_deleted: Vec<TabId>,
     diff_slot: Option<WidgetId>,
@@ -760,9 +762,9 @@ impl super::HexApp {
             return;
         }
         if input.button(MouseButton::Button4).pressed {
-            self.documents_navigate(true);
+            self.documents_run_command("places.back");
         } else if input.button(MouseButton::Button5).pressed {
-            self.documents_navigate(false);
+            self.documents_run_command("places.forward");
         }
     }
 
@@ -1025,21 +1027,20 @@ impl super::HexApp {
             let (Some(slot), Some(tab)) = (slot, tab) else {
                 continue;
             };
-            let Some(version) = self
-                .with_center_ui(|center| {
-                    center
-                        .get::<CodeEditor>(slot)
-                        .map(|e| e.document().version())
-                })
-                .flatten()
-            else {
+            let there = self.with_center_ui(|center| {
+                center.get::<CodeEditor>(slot).map(|code| (code.document().version(), code.caret_position()))
+            });
+            let Some((version, caret)) = there.flatten() else {
                 continue;
             };
             let seen = self.documents_state.typed[pane].replace((tab, version));
             if seen.is_none_or(|(was, at)| was != tab || at == version) {
                 continue;
             }
-            self.documents_follow_unsaved(slot, tab);
+            // A text that is as it was saved was read from the disk again, or is back where it began.
+            if self.documents_follow_unsaved(slot, tab) {
+                self.editor.note_edit(tab, caret);
+            }
             let Some(path) = self
                 .editor
                 .tab_by_id(tab)
@@ -1097,19 +1098,42 @@ impl super::HexApp {
         there.flatten().unwrap_or_else(|| tab.is_dirty())
     }
 
-    /// The first letter of a change puts the unsaved mark on the tab, and undoing it takes it away.
-    fn documents_follow_unsaved(&mut self, slot: WidgetId, id: TabId) {
+    /// Tells the language servers and the extensions about each tab that came in another way than most, by going back,
+    /// by opening a closed tab again or by a rename that changed its file.
+    pub(super) fn documents_tell_of_new_tabs(&mut self) {
+        if self.restored_tools_pending {
+            return;
+        }
+        let open = self.open_tabs();
+        self.documents_state.told.retain(|id| open.contains(id));
+        let told = &self.documents_state.told;
+        let untold = |tab: &&EditorTab| !tab.is_diff() && !tab.is_placeholder() && !told.contains(&tab.id());
+        let new = self.editor.tabs().iter().filter(untold);
+        let new: Vec<_> = new.filter_map(|tab| tab.path().map(std::path::Path::to_path_buf)).collect();
+        if new.is_empty() {
+            return;
+        }
+        for path in &new {
+            self.tools_on_document_opened(path);
+            self.notify_extension_open(path);
+        }
+        self.mount_active_editor();
+    }
+
+    /// The first letter of a change puts the unsaved mark on the tab, and undoing it takes it away. `true` when the
+    /// tab has unsaved changes.
+    fn documents_follow_unsaved(&mut self, slot: WidgetId, id: TabId) -> bool {
         let Some(wb) = self
             .workbench_host
             .and_then(|host| self.ui.get_mut::<DockWorkbenchHost>(host))
         else {
-            return;
+            return false;
         };
         let Some(code) = wb
             .center_ui_mut()
             .and_then(|center| center.get::<CodeEditor>(slot))
         else {
-            return;
+            return false;
         };
         let unsaved = self
             .editor
@@ -1118,6 +1142,7 @@ impl super::HexApp {
         if unsaved != self.documents_state.shown_unsaved.contains(&id) {
             self.tabs_dirty = true;
         }
+        unsaved
     }
 
     // ------------------------------------------------------------------
@@ -1211,6 +1236,7 @@ impl super::HexApp {
                 "Go",
                 crate::settings::GO_FORWARD,
             ),
+            command("places.last_edit", "Go: Last Edit Location", "Go", "Ctrl+K Ctrl+Q"),
             command("diff.compare_saved", "File: Compare with Saved", "File", "Ctrl+K D"),
             command("diff.compare_clipboard", "File: Compare with Clipboard", "File", "Ctrl+K C"),
             command("diff.compare_with", "File: Compare Active File With...", "File", ""),
@@ -1455,8 +1481,9 @@ impl super::HexApp {
             "editor.split_down" => self.documents_toggle_split(true),
             "view.focus_left_editor" | "view.focus_upper_editor" => self.documents_focus_pane(true),
             "view.focus_right_editor" | "view.focus_lower_editor" => self.documents_focus_pane(false),
-            "places.back" => self.documents_navigate(true),
-            "places.forward" => self.documents_navigate(false),
+            "places.back" => self.documents_navigate(Editor::navigate_back, "There is nowhere further back to go."),
+            "places.forward" => self.documents_navigate(Editor::navigate_forward, "There is nowhere further on to go."),
+            "places.last_edit" => self.documents_navigate(Editor::go_to_last_edit, "There is no other edit to go to."),
             "diff.compare_saved" => self.documents_compare_with_saved(),
             "diff.compare_clipboard" => self.shell_compare_clipboard(),
             "diff.compare_with" => self.compare_active_with(),
@@ -1555,35 +1582,16 @@ impl super::HexApp {
         }
     }
 
-    fn documents_navigate(&mut self, back: bool) {
-        let result = self.with_editor(|ed| {
-            if back {
-                ed.navigate_back()
-            } else {
-                ed.navigate_forward()
-            }
-        });
-        match result {
+    /// Goes to a place that the editor remembers, or says that there is none.
+    fn documents_navigate(&mut self, go: fn(&mut Editor) -> Result<bool, EditorError>, nowhere: &str) {
+        let known = self.open_tabs();
+        match self.with_editor(go) {
             Ok(true) => {
-                self.vcs
-                    .borrow_mut()
-                    .set_open_file(self.editor.active_path().map(std::path::Path::to_path_buf));
-                self.sync_editor_visibility();
-                self.mount_active_editor();
-                self.focus_editor_slot();
-                self.tabs_dirty = true;
-                self.layout_dirty = true;
+                // A closed file opens again, as one to look at.
+                self.preview_new_tab(&known);
+                self.after_tab_change();
             }
-            Ok(false) => {
-                self.set_status(
-                    if back {
-                        "There is nowhere further back to go."
-                    } else {
-                        "There is nowhere further on to go."
-                    },
-                    false,
-                );
-            }
+            Ok(false) => self.set_status(nowhere, false),
             Err(err) => self.set_status(format!("Cannot go there: {err}"), true),
         }
     }
@@ -2056,8 +2064,83 @@ impl super::HexApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
     use crate::app::{HexApp, LaunchOptions};
     use crate::tools::lsp::Edited;
+
+    #[test]
+    fn a_file_that_comes_back_is_open_in_its_server_again() {
+        let (mut window, folder) = with_a_file("comes-back");
+        // Files outside of the project go to the server that runs, like the source of a library.
+        let library = folder.join("library");
+        std::fs::create_dir(&library).expect("a folder");
+        let [first, second] = ["first", "second"].map(|name| {
+            let file = library.join(format!("{name}.cs"));
+            std::fs::write(&file, name).expect("a file");
+            file
+        });
+        let hex = app(&mut window);
+        let server = hex.tools.lsp.open_over_pipes(&first, vec!["first".to_owned()]);
+        assert_eq!(server.text(), "first");
+        hex.open_file_at(second.clone(), None, None);
+        assert_eq!(server.text(), "second");
+        window.frame();
+        for way in ["documents.reopen_closed", "places.back"] {
+            app(&mut window).dispatch(AppAction::CloseActiveTab);
+            window.frame();
+            assert_ne!(app(&mut window).editor.active_path(), Some(second.as_path()), "{way}");
+            app(&mut window).dispatch(AppAction::RunCommand(way.to_owned()));
+            window.frame();
+            assert_eq!(app(&mut window).editor.active_path(), Some(second.as_path()), "{way}");
+            assert_eq!(server.text(), "second", "{way}");
+        }
+        for _ in 0..3 {
+            window.frame();
+        }
+        assert_eq!(server.heard(), None, "and only once");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_last_edit_is_found_from_anywhere_and_then_the_one_before_it() {
+        let (mut window, folder) = with_a_file("last-edit");
+        let long = folder.join("project").join("long.rs");
+        std::fs::write(&long, "// a line\n".repeat(200)).expect("a file");
+        let go = |window: &mut Window| {
+            app(window).dispatch(AppAction::RunCommand("places.last_edit".to_owned()));
+            window.frame();
+            let tab = app(window).editor.active_tab().expect("a tab");
+            let (id, name) = (tab.id(), tab.name().to_owned());
+            let line = app(window).dawn_with_code_mut(id, |code| code.caret_position().line).expect("the text");
+            (name, line)
+        };
+        let to_line = |window: &mut Window, line| {
+            app(window).open_file_at(long.clone(), Some(line), None);
+            window.frame();
+        };
+        to_line(&mut window, 7);
+        assert_eq!(go(&mut window), ("long.rs".to_owned(), 7), "nobody wrote anything yet");
+
+        window.types("a");
+        window.frame();
+        for line in [100, 104] {
+            to_line(&mut window, line);
+            window.types("b");
+            window.frame();
+        }
+        to_line(&mut window, 180);
+        let main = folder.join("project").join("main.rs");
+        app(&mut window).open_file_at(main, None, None);
+        window.frame();
+        assert_eq!(go(&mut window), ("long.rs".to_owned(), 104), "the last one");
+        assert_eq!(go(&mut window), ("long.rs".to_owned(), 7), "line 100 is the same place as 104");
+        assert_eq!(go(&mut window), ("long.rs".to_owned(), 7), "there is no other");
+        // From somewhere else it begins with the last one again.
+        to_line(&mut window, 60);
+        assert_eq!(go(&mut window), ("long.rs".to_owned(), 104));
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn the_whole_text_goes_out_after_an_edit_the_server_refused() {

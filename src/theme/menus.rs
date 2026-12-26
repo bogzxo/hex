@@ -1870,6 +1870,14 @@ impl MainMenuController {
         );
         self.add(
             "Go/places",
+            "Last Edit Location",
+            "Ctrl+K Ctrl+Q",
+            "edit",
+            run("places.last_edit"),
+            Rule::Always,
+        );
+        self.add(
+            "Go/places",
             "Next Change",
             "Alt+F5",
             "triangle-down",

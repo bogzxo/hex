@@ -3870,6 +3870,7 @@ impl HexApp {
             self.sync_diagnostics();
         }
         if self.tabs_dirty {
+            self.documents_tell_of_new_tabs();
             self.sync_editor_tabs();
         }
         self.sync_status_bar();

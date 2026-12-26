@@ -27,6 +27,55 @@ impl NavLocation {
     }
 }
 
+/// How many places of edits are remembered.
+const MAX_EDIT_PLACES: usize = 32;
+
+/// Where somebody has written, the newest last. What is close together in one file is one place.
+#[derive(Debug, Default)]
+pub struct EditPlaces {
+    places: Vec<NavLocation>,
+    /// The place that was gone to last. The next step goes on from there, as long as the caret still is there.
+    shown: Option<usize>,
+}
+
+impl EditPlaces {
+    /// How many lines two edits are apart at least to be two places.
+    const APART: usize = 12;
+
+    fn is_near(place: &NavLocation, tab: TabId, path: Option<&Path>, line: usize) -> bool {
+        let same = place.tab_id == tab || place.path.as_deref().zip(path).is_some_and(|(a, b)| paths_equal(a, b));
+        same && place.line.abs_diff(line) < Self::APART
+    }
+
+    pub fn note(&mut self, tab: TabId, path: Option<&Path>, line: usize, column: usize) {
+        self.shown = None;
+        if let Some(last) = self.places.last_mut().filter(|last| Self::is_near(last, tab, path, line)) {
+            (last.tab_id, last.line, last.column) = (tab, line, column);
+            return;
+        }
+        self.places.retain(|place| !Self::is_near(place, tab, path, line));
+        if self.places.len() == MAX_EDIT_PLACES {
+            self.places.remove(0);
+        }
+        self.places.push(NavLocation { tab_id: tab, path: path.map(Path::to_path_buf), line, column });
+    }
+
+    /// The last place that isn't `here`, and asked again from there the one before it.
+    pub fn step_back(
+        &mut self,
+        here: Option<&NavLocation>,
+        is_there: impl Fn(&NavLocation) -> bool,
+    ) -> Option<NavLocation> {
+        let is_here = |place: &NavLocation| {
+            here.is_some_and(|here| Self::is_near(place, here.tab_id, here.path.as_deref(), here.line))
+        };
+        let from = self.shown.filter(|at| is_here(&self.places[*at])).unwrap_or(self.places.len());
+        let found = (0..from).rev().find(|at| !is_here(&self.places[*at]) && is_there(&self.places[*at]))?;
+        self.shown = Some(found);
+        Some(self.places[found].clone())
+    }
+}
+
 /// Bounded back/forward jump stack.
 #[derive(Debug, Default)]
 pub struct NavigationHistory {

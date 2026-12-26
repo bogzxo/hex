@@ -46,7 +46,7 @@ pub use self::file_io::{
     normalize_to_lf, paths_equal, read_binary_lossy, read_document_file, with_line_endings,
     write_atomic,
 };
-pub use self::nav::{NavLocation, NavigationHistory};
+pub use self::nav::{EditPlaces, NavLocation, NavigationHistory};
 pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
 pub use self::saving::Written;
 pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
@@ -601,6 +601,7 @@ pub struct Editor {
     nav_history: NavigationHistory,
     place_was: Option<NavLocation>,
     going_places: bool,
+    edit_places: EditPlaces,
     split_enabled: bool,
     split_secondary: Option<TabId>,
     split_ratio: f32,
@@ -635,6 +636,7 @@ impl Default for Editor {
             nav_history: NavigationHistory::default(),
             place_was: None,
             going_places: false,
+            edit_places: EditPlaces::default(),
             split_enabled: false,
             split_secondary: None,
             split_ratio: 0.5,
@@ -1636,6 +1638,29 @@ impl Editor {
         };
         self.going_places = true;
         self.apply_nav_location(&target)?;
+        Ok(true)
+    }
+
+    /// Remembers that somebody wrote at the caret of a tab.
+    pub fn note_edit(&mut self, id: TabId, caret: TextPosition) {
+        if let Some((_, tab)) = self.tab_by_id(id).filter(|(_, tab)| !tab.is_diff() && !tab.placeholder) {
+            let path = tab.path.clone();
+            self.edit_places.note(id, path.as_deref(), caret.line, caret.column);
+        }
+    }
+
+    /// Goes to where somebody wrote last, and asked again to the place before that. `false` when there is none.
+    pub fn go_to_last_edit(&mut self) -> Result<bool, EditorError> {
+        let open: Vec<TabId> = self.tabs.iter().map(|tab| tab.id).collect();
+        let is_there =
+            |place: &NavLocation| open.contains(&place.tab_id) || place.path.as_deref().is_some_and(Path::exists);
+        let here = self.current_nav_location();
+        let Some(place) = self.edit_places.step_back(here.as_ref(), is_there) else {
+            return Ok(false);
+        };
+        self.record_nav_point();
+        self.going_places = true;
+        self.apply_nav_location(&place)?;
         Ok(true)
     }
 

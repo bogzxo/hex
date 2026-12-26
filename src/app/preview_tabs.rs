@@ -10,14 +10,20 @@ use crate::editor::{EditorTab, TabId};
 impl HexApp {
     pub(super) fn preview_file(&mut self, path: PathBuf, at: Option<(usize, usize)>) {
         let (line, column) = at.unzip();
-        let known: Vec<TabId> = self.editor.tabs().iter().map(EditorTab::id).collect();
+        let known = self.open_tabs();
         self.open_file_at(path, line, column);
-        if !self.settings.borrow().preview_tabs {
-            return;
-        }
-        // A file that was open keeps the tab it has.
+        self.preview_new_tab(&known);
+    }
+
+    pub(super) fn open_tabs(&self) -> Vec<TabId> {
+        self.editor.tabs().iter().map(EditorTab::id).collect()
+    }
+
+    /// Makes the tab in front the one for looking at files if it isn't among the `known` ones. A file that was open
+    /// before keeps the tab it has.
+    pub(super) fn preview_new_tab(&mut self, known: &[TabId]) {
         let shown = self.editor.active_tab().map(EditorTab::id);
-        let Some(new) = shown.filter(|id| !known.contains(id)) else {
+        let Some(new) = shown.filter(|id| !known.contains(id) && self.settings.borrow().preview_tabs) else {
             return;
         };
         if let Some(earlier) = self.with_editor(|ed| ed.begin_preview(new)) {

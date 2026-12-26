@@ -1251,7 +1251,7 @@ impl super::HexApp {
             AppAction::GoToLine(..) => Landing::Now,
             AppAction::Undo | AppAction::Redo => Landing::Edited(self.nav_place()),
             AppAction::RunCommand(command)
-                if command == "places.back" || command == "places.forward" =>
+                if matches!(command.as_str(), "places.back" | "places.forward" | "places.last_edit") =>
             {
                 Landing::Moved(self.nav_place())
             }
