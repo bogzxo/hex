@@ -14,7 +14,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_WORKSPACE_RETRIES: u32 = 8;
 const MAX_RETRY_BACKOFF_SECONDS: u64 = 60;
 
 /// Keys with workspace scope (editor, files, search, git, predictions opt-out, run/debug, canvas).
@@ -525,16 +524,8 @@ impl HexSettings {
             };
         }
 
+        // It is never given up. A file with a mistake may be repaired after an hour, and what waits goes into it then.
         self.workspace_retry_failures = self.workspace_retry_failures.saturating_add(1);
-        if self.workspace_retry_failures >= MAX_WORKSPACE_RETRIES {
-            self.pending_workspace_writes.clear();
-            self.workspace_retry_at_ms = 0;
-            return WorkspaceRetryOutcome {
-                current_saved,
-                retry_in_seconds: None,
-            };
-        }
-
         let exp = (self.workspace_retry_failures - 1).min(6);
         let delay_seconds = (1u64 << exp).min(MAX_RETRY_BACKOFF_SECONDS);
         self.workspace_retry_at_ms = now_ms.saturating_add(delay_seconds * 1000);

@@ -887,8 +887,24 @@ impl super::HexApp {
             }
             self.mount_active_editor();
         }
+        let project = self.session_retry_project_settings();
         let texts = self.session_state.controller.wants_frame_in(now);
-        texts.into_iter().chain(scenes).chain(stops).min()
+        texts.into_iter().chain(scenes).chain(stops).chain(project).min()
+    }
+
+    /// Writes the settings of a project again that couldn't be written, for example since another program held the file.
+    /// How long until the next try is due.
+    fn session_retry_project_settings(&mut self) -> Option<Duration> {
+        if self.settings.borrow().pending_workspace_write_count() == 0 {
+            return None;
+        }
+        let storage = self.session_state.storage.clone()?;
+        let now = self.now_ms();
+        let tried = self.settings.borrow_mut().retry_workspace_writes(storage.as_ref(), now, false);
+        if tried.current_saved {
+            self.set_status("The folder's settings are saved now", false);
+        }
+        tried.retry_in_seconds.map(Duration::from_secs_f64)
     }
 
     /// Copies the unsaved scenes a second after one was changed or saved. How long until the next copy is due.

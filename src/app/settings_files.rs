@@ -123,10 +123,12 @@ fn same_path(a: &Path, b: &Path) -> bool {
 mod tests {
     use std::fs;
     use std::path::Path;
+    use std::rc::Rc;
 
     use horizon::GameEngine;
     use horizon_hidl::Value;
     use horizon_text::TextPosition;
+    use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
@@ -276,6 +278,65 @@ let keys = {
         }
         assert_eq!(key_of(&mut again, "Edit: Find in Files").as_deref(), Some("Ctrl+Alt+F9"));
         drop(again);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// The disk, on which nothing can be written while another program holds the files.
+    #[derive(Clone, Default)]
+    struct Held(Rc<std::cell::Cell<bool>>);
+
+    impl SettingsStorage for Held {
+        fn read(&self, path: &Path) -> std::io::Result<String> {
+            DiskStorage.read(path)
+        }
+
+        fn write(&self, path: &Path, text: &str) -> std::io::Result<()> {
+            if self.0.get() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            DiskStorage.write(path, text)
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            DiskStorage.exists(path)
+        }
+    }
+
+    #[test]
+    fn settings_of_a_project_that_could_not_be_written_are_written_later() {
+        let folder = folder("held");
+        let (first, second) = (folder.join("first"), folder.join("second"));
+        for project in [&first, &second] {
+            fs::create_dir_all(project).expect("a folder");
+        }
+        let mut window = start(&folder);
+        app(&mut window).open_folder(first.clone());
+        window.frame();
+        let held = Held::default();
+        held.0.set(true);
+        app(&mut window).session_state.storage = Some(Rc::new(held.clone()));
+        let failed = app(&mut window).settings.borrow_mut().set_workspace("tab_size", Value::Number(3.0), &held);
+        assert!(failed.is_some());
+        for _ in 0..3 {
+            window.frame();
+        }
+        let file = first.join(".hex").join("settings.hor");
+        assert!(!file.exists());
+
+        // Another folder was opened meanwhile. The change is still one of the first.
+        app(&mut window).open_folder(second.clone());
+        window.frame();
+        held.0.set(false);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !file.exists() {
+            assert!(std::time::Instant::now() < end, "it is never written");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(fs::read_to_string(&file).expect("the settings").contains("tab_size: 3"));
+        assert!(!second.join(".hex").join("settings.hor").exists());
+        assert_eq!(app(&mut window).settings.borrow().pending_workspace_write_count(), 0);
+        drop(window);
         let _ = fs::remove_dir_all(folder);
     }
 
