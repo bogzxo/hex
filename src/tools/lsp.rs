@@ -1661,6 +1661,9 @@ impl ServerOverPipes {
                         Some("initialize") => serde_json::json!({ "capabilities": {
                             "textDocumentSync": 2, "hoverProvider": true, "documentFormattingProvider": true,
                             "declarationProvider": true,
+                            "codeActionProvider": {
+                                "codeActionKinds": ["quickfix", "source.fixAll", "source.organizeImports"], "resolveProvider": true,
+                            },
                         } }),
                         Some("textDocument/hover") => serde_json::json!({ "contents": format!("{id} {name}") }),
                         Some("textDocument/formatting") => {
@@ -1671,6 +1674,22 @@ impl ServerOverPipes {
                         Some("textDocument/declaration") => {
                             let start = serde_json::json!({ "line": 1, "character": 0 });
                             serde_json::json!({ "uri": params["textDocument"]["uri"], "range": { "start": start, "end": start } })
+                        }
+                        // Repairs come with their edit, all others are only named and prepared when they are asked for.
+                        Some("textDocument/codeAction") => {
+                            let edit = |word: &str| first_word(&params["textDocument"]["uri"], word);
+                            match params["context"]["only"][0].as_str() {
+                                Some("source.fixAll") => {
+                                    serde_json::json!([{ "title": "Repair", "kind": "source.fixAll.x", "edit": edit("repaired ") }])
+                                }
+                                Some(kind) => serde_json::json!([{ "title": "Sort", "kind": kind, "data": edit("sorted ") }]),
+                                None => serde_json::json!([{ "title": "Prepare", "kind": "quickfix", "data": edit("prepared ") }]),
+                            }
+                        }
+                        Some("codeAction/resolve") => {
+                            let mut action = params.clone();
+                            action["edit"] = action["data"].take();
+                            action
                         }
                         Some("test/who") => serde_json::json!(format!("{id} {name}")),
                         _ => Value::Null,
@@ -1684,6 +1703,13 @@ impl ServerOverPipes {
             }
         }
     }
+}
+
+/// Writes a word at the start of a file.
+#[cfg(test)]
+fn first_word(uri: &Value, word: &str) -> Value {
+    let start = serde_json::json!({ "line": 0, "character": 0 });
+    serde_json::json!({ "changes": { uri.as_str().expect("a file"): [{ "range": { "start": start, "end": start }, "newText": word }] } })
 }
 
 #[cfg(test)]

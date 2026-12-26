@@ -123,7 +123,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
             "run and debug"
         }
         "format_on_type" => "text",
-        "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
+        "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
         | "auto_save_delay" => "files",
         "reopen_last" | "persistent_process" | "persistent_at_login" => "files editor",
         "whats_changed_on_update" => "startup release notes",
@@ -489,6 +489,20 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Format on Save",
             SettingKind::Flag,
             "Format documents via language server before saving.",
+        )
+        .group(SAVE),
+        UiSetting::new(
+            "organize_imports_on_save",
+            "Organize Imports on Save",
+            SettingKind::Flag,
+            "Sort imports and remove unused ones via language server before saving.",
+        )
+        .group(SAVE),
+        UiSetting::new(
+            "fix_all_on_save",
+            "Fix All on Save",
+            SettingKind::Flag,
+            "Apply all automatic fixes of the language server before saving.",
         )
         .group(SAVE),
         UiSetting::new(
