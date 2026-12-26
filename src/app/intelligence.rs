@@ -86,6 +86,7 @@ use horizon_tooling::{
 
 use super::rename::RenamePrompt;
 use super::tools::data_tip::TipState;
+use super::tools::sessions::character_of;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::editor::TabId;
@@ -1102,19 +1103,24 @@ impl super::HexApp {
 
     // -- code actions ------------------------------------------------------------------------
 
-    /// Asks for the fixes and refactorings of the caret's whole line (`lsp.code_actions`, a press
+    /// Asks for the fixes and refactorings of what is selected, or else of the caret (`lsp.code_actions`, a press
     /// on the lightbulb). The answer opens the menu.
     pub(super) fn intelligence_request_code_actions(&mut self) {
         let Some(mark) = self.tools_request_origin(None) else {
             return;
         };
-        self.mount_active_editor();
         let encoding = self.tools.lsp.position_encoding_of(&mark.path);
-        let line = mark.at.line as u32;
-        let range = LspRange::new(
-            LspPosition::new(line, 0),
-            LspPosition::new(line, lsp_len(&mark.line_text, encoding)),
-        );
+        let selected = self.with_editor(|ed| {
+            let document = ed.active_tab()?.document();
+            let selection = Some(document.selection()).filter(|_| document.has_selection())?;
+            let place = |at: TextPosition| character_of(document.line_at(at.line), at, encoding);
+            Some(LspRange::new(place(selection.start()), place(selection.end())))
+        });
+        self.mount_active_editor();
+        let range = selected.unwrap_or_else(|| {
+            let problems = self.editor.active_tab().map_or(&[][..], |tab| tab.diagnostics());
+            place_of_a_fix(problems, mark.lsp, lsp_len(&mark.line_text, encoding))
+        });
         match self.tools.request_code_actions(&mark.path, range, None) {
             Some(id) => {
                 self.tools_keep_mark(Some(id), mark);
@@ -1270,10 +1276,9 @@ impl super::HexApp {
             return;
         }
         let encoding = self.tools.lsp.position_encoding_of(&snap.path);
-        let range = LspRange::new(
-            LspPosition::new(line as u32, 0),
-            LspPosition::new(line as u32, lsp_len(&snap.line, encoding)),
-        );
+        let problems = self.editor.active_tab().map_or(&[][..], |tab| tab.diagnostics());
+        let caret = character_of(&snap.line, snap.caret, encoding);
+        let range = place_of_a_fix(problems, caret, lsp_len(&snap.line, encoding));
         if let Some(id) = self.tools.request_code_actions(&snap.path, range, None) {
             self.intelligence_state.bulb.pending = Some(BulbRequest { id, key, at: now });
         }
@@ -2917,6 +2922,17 @@ fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
     }
 }
 
+/// Where to ask for a fix: at the caret, or for what is wrong next to it when nothing is under it. `length` is that of the
+/// caret's line.
+fn place_of_a_fix(problems: &[DiagnosticItem], caret: LspPosition, length: u32) -> LspRange {
+    let at = caret.character;
+    let on_line = problems.iter().filter(|one| one.line == caret.line as usize);
+    let ends = on_line.map(|one| [one.column, one.column + one.length].map(|end| (end as u32).min(length)));
+    let nearest = ends.min_by_key(|[start, end]| start.saturating_sub(at).max(at.saturating_sub(*end)));
+    let [start, end] = nearest.filter(|[start, end]| at < *start || at > *end).unwrap_or([at; 2]);
+    LspRange::new(LspPosition::new(caret.line, start), LspPosition::new(caret.line, end))
+}
+
 /// What a hover says as the popup shows it: tabs as spaces, nothing a font cannot draw, the code
 /// fences of the markdown gone, a run of blank lines one blank line (C# `Printable`).
 fn printable(text: &str) -> String {
@@ -3133,6 +3149,60 @@ mod tests {
         assert_eq!(hover, format!("{} first", number(&hover)));
         assert_eq!(formatted, format!("{} second word\n", number(&hover)));
         drop((window, servers));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_fix_is_asked_for_where_something_is_wrong() {
+        let wrong = |line, column, length| DiagnosticItem {
+            path: PathBuf::new(),
+            line,
+            column,
+            length,
+            message: String::new(),
+            severity: crate::bridge::Severity::Error,
+        };
+        let problems = [wrong(3, 2, 4), wrong(3, 10, 5), wrong(4, 0, 200)];
+        let place = |line, character| {
+            let range = place_of_a_fix(&problems, LspPosition::new(line, character), 30);
+            assert_eq!([range.start.line, range.end.line], [line; 2]);
+            (range.start.character, range.end.character)
+        };
+        // In it and at both of its ends it is the caret, which is what a server expects.
+        assert_eq!([2, 4, 6, 10, 15].map(|at| place(3, at)), [(2, 2), (4, 4), (6, 6), (10, 10), (15, 15)]);
+        // Beside it, it is the nearest.
+        assert_eq!([0, 7, 9, 29].map(|at| place(3, at)), [(2, 6), (2, 6), (10, 15), (10, 15)]);
+        // Nothing reaches beyond the end of the line, and where nothing is wrong it is the caret.
+        assert_eq!([place(4, 30), place(5, 7)], [(30, 30), (7, 7)]);
+    }
+
+    /// Asked about a whole line, rust-analyzer says what could be done with all of it, and nothing of a missing import.
+    #[test]
+    fn a_fix_is_asked_for_at_the_caret_or_for_what_is_selected() {
+        let (mut window, folder) = with_a_file("fix-place");
+        let file = folder.join("project/main.rs");
+        std::fs::write(&file, "one two three\nfour\n").expect("a file");
+        let hex = app(&mut window);
+        let _server = hex.tools.lsp.open_over_pipes(&file, vec!["one two three".into(), "four".into(), String::new()]);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for (choice, place) in [([(0, 5), (0, 5)], "0:5-0:5"), ([(0, 4), (0, 7)], "0:4-0:7"), ([(1, 2), (0, 8)], "0:8-1:2")] {
+            let hex = app(&mut window);
+            hex.with_mounted_editor(|code| {
+                code.document_mut().set_text("one two three\nfour\n");
+                let [anchor, caret] = choice.map(|(line, column)| TextPosition::new(line, column));
+                code.document_mut().move_to(anchor, false);
+                code.document_mut().move_to(caret, true);
+            });
+            hex.intelligence_request_code_actions();
+            while app(&mut window).intelligence_state.offered.is_none() {
+                assert!(std::time::Instant::now() < until, "nothing is offered for {place}");
+                window.frame();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let offered = app(&mut window).intelligence_state.offered.take().expect("the fixes");
+            assert_eq!(offered.actions[0].title, format!("Prepare {place}"));
+        }
+        drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }
 

@@ -1683,7 +1683,15 @@ impl ServerOverPipes {
                                     serde_json::json!([{ "title": "Repair", "kind": "source.fixAll.x", "edit": edit("repaired ") }])
                                 }
                                 Some(kind) => serde_json::json!([{ "title": "Sort", "kind": kind, "data": edit("sorted ") }]),
-                                None => serde_json::json!([{ "title": "Prepare", "kind": "quickfix", "data": edit("prepared ") }]),
+                                // Says for which place it was asked.
+                                None => {
+                                    let end = |name: &str| {
+                                        let at = &params["range"][name];
+                                        format!("{}:{}", at["line"], at["character"])
+                                    };
+                                    let title = format!("Prepare {}-{}", end("start"), end("end"));
+                                    serde_json::json!([{ "title": title, "kind": "quickfix", "data": edit("prepared ") }])
+                                }
                             }
                         }
                         Some("codeAction/resolve") => {
