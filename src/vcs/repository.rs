@@ -236,15 +236,20 @@ impl GitRepository {
         Some(decode_bytes(&bytes, path).unwrap_or_else(lossy))
     }
 
-    fn encoding_on_disk(&self, path: &Path) -> TextEncoding {
-        let read = std::fs::read(path).ok().and_then(|bytes| decode_bytes(&bytes, path).ok());
-        read.map_or(TextEncoding::Utf8, |(_, encoding)| encoding)
+    fn on_disk(&self, path: &Path) -> Option<(String, TextEncoding)> {
+        decode_bytes(&std::fs::read(path).ok()?, path).ok()
     }
 
-    /// The encoding that lines need to get into the index, or into the file in the folder.
-    fn encoding_to_write(&self, path: &Path, index: bool) -> TextEncoding {
+    fn encoding_on_disk(&self, path: &Path) -> TextEncoding {
+        self.on_disk(path).map_or(TextEncoding::Utf8, |(_, encoding)| encoding)
+    }
+
+    /// The encoding that lines need to get into the index, or into the file in the folder, and whether they end with
+    /// `\r\n` there.
+    fn form_to_write(&self, path: &Path, index: bool) -> (TextEncoding, bool) {
         let staged = if index { self.staged(path) } else { None };
-        staged.map_or_else(|| self.encoding_on_disk(path), |(_, encoding)| encoding)
+        let there = staged.or_else(|| self.on_disk(path));
+        there.map_or((TextEncoding::Utf8, false), |(text, encoding)| (encoding, text.contains("\r\n")))
     }
 
     /// Reads `path` as it existed at `commit`.
@@ -1064,7 +1069,7 @@ impl GitRepository {
             return Err("Empty patch.".to_owned());
         }
         let index = args.contains(&"--cached");
-        let bytes = bytes_of_patch(patch, |name| self.encoding_to_write(&self.root.join(name), index))?;
+        let bytes = bytes_of_patch(patch, |name| self.form_to_write(&self.root.join(name), index))?;
         let res = process::run_on(&self.root, args, &bytes, DEFAULT_TIMEOUT);
         if res.ok() { Ok(()) } else { Err(res.said()) }
     }
@@ -1211,7 +1216,7 @@ impl GitRepository {
     pub fn stage_text(&self, path: &Path, text: &str) -> Result<(), String> {
         let rel = self.relative(path);
         let path_arg = format!("--path={rel}");
-        let bytes = encode_text(text, self.encoding_to_write(path, true)).map_err(|error| error.to_string())?;
+        let bytes = encode_text(text, self.form_to_write(path, true).0).map_err(|error| error.to_string())?;
         let arguments = ["hash-object", "-w", "--stdin", &path_arg];
         let hashed = process::run_on(&self.root, &arguments, &bytes, DEFAULT_TIMEOUT);
         if !hashed.ok() {
@@ -1294,35 +1299,40 @@ pub(super) fn explain_network(said: String) -> String {
         said
     }
 }
-/// The lines of a patch in the encoding of the file they go into, or git would write UTF-8 into it. The names of the files stay
-/// as they are.
-fn bytes_of_patch(patch: &str, encoding_of: impl Fn(&str) -> TextEncoding) -> Result<Vec<u8>, String> {
+/// The lines of a patch in the encoding and with the line ends of the file they go into, or git would write UTF-8 into it or
+/// not find them there. The names of the files stay as they are.
+fn bytes_of_patch(patch: &str, form_of: impl Fn(&str) -> (TextEncoding, bool)) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(patch.len());
-    let mut encoding = None;
+    let mut form = None;
     // How many lines of the old and of the new text are still to come in this hunk, and which ones are next.
     let (mut old, mut new) = (0, 0);
     let (mut old_at, mut new_at) = (0, 0);
-    for line in patch.split_inclusive('\n') {
+    let mut lines = patch.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
         if (old, new) == (0, 0) {
             if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line) {
                 (old, new) = (old_count, new_count);
                 (old_at, new_at) = (old_start, new_start);
             } else if line.starts_with("diff ") || line.starts_with("--- ") {
-                encoding = None;
+                form = None;
             }
             let name = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/"));
             if let Some(name) = name {
-                encoding = encoding.or_else(|| Some(encoding_of(name.trim_end())));
+                form = form.or_else(|| Some(form_of(name.trim_end())));
             }
             out.extend_from_slice(line.as_bytes());
             continue;
         }
-        let encoding = encoding.unwrap_or(TextEncoding::Utf8);
+        let (encoding, windows_ends) = form.unwrap_or((TextEncoding::Utf8, false));
         let sign = line.chars().next().filter(|sign| matches!(sign, '-' | '+' | '\\'));
         // The first line of a file has the mark for its encoding in front, which no text in Hex shows.
         let marked = encoding == TextEncoding::Utf8Bom;
         let (first_of_old, first_of_new) = (marked && old_at == 1, marked && new_at == 1);
         let rest = line.strip_prefix(['-', '+', ' ']).unwrap_or(line);
+        // A last line without a newline has the one of the patch, and the next line says so.
+        let has_end = windows_ends && lines.peek().is_none_or(|next| !next.starts_with('\\'));
+        let with_end = rest.strip_suffix('\n').filter(|rest| has_end && !rest.ends_with('\r')).map(|rest| format!("{rest}\r\n"));
+        let rest = with_end.as_deref().unwrap_or(rest);
         let mut write = |sign: char, first: bool| {
             out.push(sign as u8);
             if first {
@@ -1371,13 +1381,15 @@ mod tests {
         assert!(done.status.success(), "git {arguments:?}: {done:?}");
     }
 
-    /// What a comparison shows, and the lines that are staged, thrown away or explained, are in the encoding of the file.
+    /// What a comparison shows, and the lines that are staged, thrown away or explained, are in the encoding of the file and
+    /// end like its others.
     #[test]
-    fn lines_go_to_git_in_the_encoding_of_the_file() {
+    fn lines_go_to_git_as_the_file_has_them() {
         let bom = "\u{feff}".as_bytes();
         let western = |text: &str| legacy::encode(text, encoding_rs::WINDOWS_1252).expect("it has all of them");
         let marked = |text: &str| [bom, text.as_bytes()].concat();
-        let to_bytes: [&dyn Fn(&str) -> Vec<u8>; 3] = [&western, &marked, &|text| text.as_bytes().to_vec()];
+        let windows = |text: &str| western(&text.replace('\n', "\r\n"));
+        let to_bytes: [&dyn Fn(&str) -> Vec<u8>; 4] = [&western, &marked, &|text| text.as_bytes().to_vec(), &windows];
         for (at, bytes) in to_bytes.into_iter().enumerate() {
             let root = std::env::temp_dir().join(format!("hex-lines-{}-{at}", std::process::id()));
             let _ = fs::remove_dir_all(&root);
@@ -1395,7 +1407,8 @@ mod tests {
             let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
             fs::write(&file, bytes(after)).expect("written");
             let hex = GitRepository::new(&root);
-            assert_eq!(hex.diff_texts(&file, false), (before.to_owned(), after.to_owned()));
+            let (was, is) = hex.diff_texts(&file, false);
+            assert_eq!([was, is].map(|text| text.replace("\r\n", "\n")), [before, after]);
             let staged = || process::run_bytes(&root, &["show", &format!(":{}", hex.relative(&file))], DEFAULT_TIMEOUT).expect("staged");
 
             hex.stage_line_range(&file, before, after, 0, 0).expect("the first line is staged");
@@ -1403,7 +1416,8 @@ mod tests {
             assert_eq!(staged(), bytes(first));
             hex.unstage_line_range(&file, before, first, 0, 0).expect("and taken back");
             assert_eq!(staged(), bytes(before));
-            hex.stage_text(&file, first).expect("staged as a whole");
+            let ends = if at == 3 { "\r\n" } else { "\n" };
+            hex.stage_text(&file, &first.replace('\n', ends)).expect("staged as a whole");
             assert_eq!(staged(), bytes(first));
             hex.revert_line_range(&file, first, after, 2, 2).expect("a line is thrown away");
             assert_eq!(fs::read(&file).expect("the file"), bytes(first));
@@ -1414,5 +1428,47 @@ mod tests {
             assert!(lines.iter().all(GitBlameLine::committed), "{lines:?}");
             fs::remove_dir_all(root).expect("removed");
         }
+    }
+    /// Git refuses a patch whose surroundings aren't those of the file. Other changes nearby and the end of the file are where
+    /// they are easily wrong.
+    #[test]
+    fn lines_are_staged_beside_other_changes_and_at_the_end_of_the_file() {
+        let root = std::env::temp_dir().join(format!("hex-near-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        let root = dunce::canonicalize(root).expect("a folder");
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "core.autocrlf", "false"]);
+        let file = root.join("a.txt");
+        let hex = GitRepository::new(&root);
+        let staged = || hex.staged_content(&file).expect("staged");
+        // What was, what is, the lines that are picked, and what is staged then.
+        for (before, after, picked, first) in [
+            ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (2, 2), "a\nb\nC\nd\n"),
+            ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (0, 3), "A\nb\nC\nd\n"),
+            // One of two changed lines stays in its place.
+            ("a\nb\n", "A\nB\n", (0, 0), "A\nb\n"),
+            ("a\nb\n", "A\nB\n", (1, 1), "a\nB\n"),
+            ("a\nb\n", "a\nb\nc\n", (2, 2), "a\nb\nc\n"),
+            ("a\nb\n", "a\n", (1, 1), "a\n"),
+            ("a\nb", "a\nb\nc", (2, 2), "a\nb\nc"),
+            ("a\nb\n", "A\nb", (0, 0), "A\nb\n"),
+            // Two deletions with a line between them.
+            ("a\nb\nc\nd\ne\n", "a\nc\ne\n", (1, 1), "a\nc\nd\ne\n"),
+        ] {
+            fs::write(&file, before).expect("written");
+            git(&root, &["add", "."]);
+            fs::write(&file, after).expect("written");
+            let what = format!("{before:?} {after:?} {picked:?}");
+            hex.stage_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(staged(), first, "{what}");
+            // Thrown away in the file, the same lines are as they were and the others stay.
+            hex.revert_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
+            git(&root, &["add", "."]);
+            let left = staged();
+            hex.stage_line_range(&file, &left, after, 0, 9).unwrap_or_else(|error| panic!("{what}, {left:?}: {error}"));
+            assert_eq!(staged(), after, "{what}");
+        }
+        fs::remove_dir_all(root).expect("removed");
     }
 }

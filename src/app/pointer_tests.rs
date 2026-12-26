@@ -81,19 +81,26 @@ fn scrolled(window: &mut Window) -> f32 {
     app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
 }
 
+/// How many frames something has to stand still for besides the time. On a busy computer a tenth of a second is over
+/// after one or two, and what opens a row above the text needs several to come.
+const STILL: usize = 20;
+
 /// Goes on until the text has stood still for a tenth of a second, wherever it was sent.
 fn glides_there(window: &mut Window) {
+    stands_still(window, scrolled);
+}
+
+fn stands_still<T: PartialEq>(window: &mut Window, read: impl Fn(&mut Window) -> T) {
     let end = Instant::now() + Duration::from_secs(60);
-    window.frame();
-    window.frame();
-    let (mut since, mut at) = (Instant::now(), scrolled(window));
-    while since.elapsed() < Duration::from_millis(100) {
+    let (mut since, mut frames, mut at) = (Instant::now(), 0, read(window));
+    while since.elapsed() < Duration::from_millis(100) || frames < STILL {
         assert!(Instant::now() < end, "the text never comes to rest");
-        std::thread::sleep(Duration::from_millis(4));
+        std::thread::sleep(Duration::from_millis(1));
         window.frame();
-        let now = scrolled(window);
+        frames += 1;
+        let now = read(window);
         if now != at {
-            (since, at) = (Instant::now(), now);
+            (since, frames, at) = (Instant::now(), 0, now);
         }
     }
 }
@@ -101,17 +108,7 @@ fn glides_there(window: &mut Window) {
 /// Goes on until a line has stood still for a tenth of a second. How many frames that takes depends on the computer,
 /// since the text glides to its place by the clock.
 fn at_rest(window: &mut Window, line: usize) {
-    let end = Instant::now() + Duration::from_secs(60);
-    let (mut since, mut at) = (Instant::now(), place(window, line, 0));
-    while since.elapsed() < Duration::from_millis(100) {
-        assert!(Instant::now() < end, "the text never comes to rest");
-        std::thread::sleep(Duration::from_millis(4));
-        window.frame();
-        let now = place(window, line, 0);
-        if now != at {
-            (since, at) = (Instant::now(), now);
-        }
-    }
+    stands_still(window, |window| place(window, line, 0));
 }
 
 /// Brings a line to the middle and presses beside or on it, then moves by so many rows with the button held.

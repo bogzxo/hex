@@ -96,6 +96,14 @@ fn mistakes(app: &HexApp) -> Vec<String> {
 
 #[test]
 fn the_extensions_that_come_with_hex_all_run() {
+    // One that is added later is started here too. `move_editor` has the older form, a test in `runtime.rs` loads it.
+    let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
+    let folders = fs::read_dir(own).unwrap().map(|entry| entry.unwrap().path());
+    let mut names: Vec<_> = folders.filter(|folder| folder.join("project.hor").is_file()).collect();
+    names.sort_unstable();
+    let names: Vec<_> = names.iter().map(|folder| folder.file_name().unwrap().to_str().unwrap()).collect();
+    assert_eq!(names, NEW);
+
     let (mut window, folder) = with_extensions("ext-run", "a.txt", "one\n");
     let app = app(&mut window);
     for id in NEW {

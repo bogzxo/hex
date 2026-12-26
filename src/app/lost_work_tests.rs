@@ -146,13 +146,15 @@ fn a_comparison_keeps_the_encoding_and_the_ends_of_lines() {
     let mut open = Open::new("lost-lines");
     let western = TextEncoding::Legacy(encoding_rs::WINDOWS_1252);
     let bytes = |text: &str, encoding| encode_text(text, encoding).expect("it has all of them");
-    for (encoding, text) in [
+    let texts = [
         (TextEncoding::Utf8, "one\r\ntwo\r\n"),
         (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"),
         (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n"),
         (western, "// Gr\u{f6}\u{df}e f\u{fc}r \u{c4}nderungen\r\n"),
-    ] {
-        let file = open.write("lines.txt", bytes(text, encoding));
+    ];
+    for (n, (encoding, text)) in texts.into_iter().enumerate() {
+        // Each has a comparison of its own. One that is open already takes the new text and leaves the caret where it is.
+        let file = open.write(&format!("lines-{n}.txt"), bytes(text, encoding));
         open.compare(&file, "before\n");
         open.type_into_the_comparison("new ");
         press(&mut open.window, SAVE);
@@ -213,12 +215,13 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
         assert!(tabs.len() == 3 && tabs[usize::from(comparison_first)].0 == "main.rs", "{tabs:?}");
         open.look_at_the_folder();
         fs::remove_file(&file).expect("removed");
+        // The comparison goes. The file's own tab stays, since its text is the only one left.
         open.until("noticed", |open| open.tabs().len() < 3);
         for _ in 0..30 {
             open.window.frame();
         }
         let tabs = open.tabs();
-        assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
+        assert_eq!(tabs, [("main.rs".to_owned(), false), ("Untitled".to_owned(), true)]);
     }
 }
 

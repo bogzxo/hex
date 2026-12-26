@@ -119,6 +119,14 @@ fn words(value: &Value, table: &[(&str, bool)]) -> Option<bool> {
     table.iter().find(|(w, _)| *w == word).map(|(_, on)| *on)
 }
 
+/// Whether VS Code runs the actions of a kind before it saves a file.
+fn runs_on_save(value: &Value, kind: &str) -> bool {
+    if let Some(kinds) = value.as_array() {
+        return kinds.iter().any(|it| it.as_str() == Some(kind));
+    }
+    value.get(kind).is_some_and(|when| when.as_bool().unwrap_or(when.as_str() != Some("never")))
+}
+
 /// A word of VS Code's that is one of Hex's.
 fn choice(value: &Value, table: &[(&str, &str)]) -> Option<String> {
     let word = value.as_str()?;
@@ -147,6 +155,14 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
         "editor.insertSpaces" => set!(s.insert_spaces, flag(value)),
         "editor.detectIndentation" => set!(s.detect_indentation, flag(value)),
         "editor.formatOnSave" => set!(s.format_on_save, flag(value)),
+        "editor.codeActionsOnSave" => {
+            if !value.is_array() && !value.is_object() {
+                return Some(false);
+            }
+            s.fix_all_on_save = runs_on_save(value, "source.fixAll");
+            s.organize_imports_on_save = runs_on_save(value, "source.organizeImports");
+            Some(true)
+        }
         "editor.formatOnType" => set!(s.format_on_type, flag(value)),
         "editor.minimap.enabled" => set!(s.minimap, flag(value)),
         "editor.inlayHints.enabled" => set!(

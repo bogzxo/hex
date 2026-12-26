@@ -1051,7 +1051,7 @@ impl super::HexApp {
     }
 
     pub(super) fn tools_handle_lsp_response(&mut self, done: LspCompleted) {
-        if self.documents_format_answered(&done) {
+        if self.whole_file_answered(&done) {
             return;
         }
         if self.rooms_take_calls(&done) || self.tools_handle_extra_response(&done) {

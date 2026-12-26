@@ -55,6 +55,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+. | Offers repairs for what is underlined |
 | F2 | Renames a symbol everywhere |
 | Shift+Alt+F | Formats the file |
+| Shift+Alt+O | Puts the imports in order and removes unused ones |
 | Alt+Up, Alt+Down | Moves the line |
 | Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a cursor above or below |
 | Shift+Alt and a drag | Selects the same columns of every line |

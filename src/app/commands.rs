@@ -1097,7 +1097,8 @@ pub(super) fn changes_the_code(action: &AppAction) -> bool {
         AppAction::Undo | AppAction::Redo | AppAction::FormatActive => true,
         AppAction::RunCommand(id) => match canonical_command_id(id) {
             "edit.find_in_files" | "edit.replace_in_files" => false,
-            "lsp.format_document" | "lsp.rename" | "lsp.code_actions" | "hidl.fix_all_performance" => true,
+            "lsp.format_document" | "lsp.rename" | "lsp.code_actions" => true,
+            "lsp.fix_all" | "lsp.organize_imports" | "hidl.fix_all_performance" => true,
             id => id.starts_with("edit."),
         },
         _ => false,
@@ -1147,6 +1148,8 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "lsp.format_selection"
         | "lsp.trigger_completion"
         | "lsp.code_actions"
+        | "lsp.fix_all"
+        | "lsp.organize_imports"
         | "hidl.fix_all_performance" => ctx.has_active_document && !ctx.engine_active,
         "file.revert"
         | "file.close_tab"

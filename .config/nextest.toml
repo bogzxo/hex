@@ -6,9 +6,17 @@ fail-fast = false
 # A test that takes a minute hangs. It is ended with all that it started, fails under its name, and the others go on.
 slow-timeout = { period = "30s", terminate-after = 2 }
 failure-output = "immediate-final"
-# A test that ends before a program it started is named as a leak.
+# A program that outlives the test that started it is named as a leak. One that is about to end, such as a git that was still
+# reading, gets the time for it on a busy computer.
+leak-timeout = "5s"
 status-level = "leak"
 final-status-level = "slow"
+
+# These start a language server, a game or a second Hex beside their own. With as many of them at once as the processor has
+# threads, each takes four times as long.
+[[profile.default.overrides]]
+filter = "test(/^app::session_tests::/)"
+threads-required = 3
 
 # How long each test took, in `target/nextest/default/junit.xml`.
 [profile.default.junit]

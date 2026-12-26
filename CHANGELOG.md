@@ -22,6 +22,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Comparing:** what is the same in both versions is level, and the words that changed have a colour of their own. Between the two sides each change has buttons that stage, unstage or revert it alone. Whitespace at the ends of lines can be ignored and unchanged lines can be collapsed. The text on the screen can be compared with another tab, a file or the clipboard.
 - Selections can be formatted, ranges fold by level, and breadcrumbs can be hidden. F7 goes to the next place where a symbol is used, and Go to Declaration is a command.
 - Go to Definition works without a language server, from the declarations that Hex finds in the project.
+- **Organize Imports and Fix All** are commands, and the settings can run them before each save, like formatting.
 - Files in an encoding from before Unicode, such as Windows 1252, are opened, searched, compared and saved as they are. The status bar has Reopen with Encoding and Save with Encoding.
 - A rename reaches files that aren't open, and one Undo takes all of it back.
 - Language servers can ask questions and make edits by themselves. Both appear as a card.
@@ -37,6 +38,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A comparison follows what is staged and committed, also by another program.
 - With several cursors, suggestions come up and are written at every cursor, and so are snippets.
 - Tabs in a text reach to the next tab stop, so columns that are aligned with them line up.
+- Quick fixes and refactorings of servers such as rust-analyzer work, which prepare an edit only when it is chosen. Before, Hex said that the server could not prepare the fix.
 - Format on Type works. Format Document takes the indentation of the file and not that of the settings.
 - Sliders and colours of the layout designer change the layout while they are dragged, and one Undo takes the drag back.
 - A new game opens with its scene in the Engine workspace.

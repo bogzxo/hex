@@ -18,13 +18,10 @@
 //! - The `poll_external_changes` result in `update`: `self.documents_handle_external(external);`.
 //! - `RunCommand`: try `self.documents_run_command(&cmd)` first; add
 //!   `commands.extend(HexApp::documents_commands())` to the catalog.
-//! - Save (`AppAction::SaveActive` without a dialog): `if !self.documents_save_formatted() { self.save_active(false) }`.
-//! - First line of `tools_handle_lsp_response`: `if self.documents_format_answered(&done) { return; }`.
 //! - The autosave (`preferences_autosave`) saves with `ed.save_active_quietly()`, which does not tidy.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
@@ -32,8 +29,6 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_text::{LetterCase, TextDocument, TextPosition};
-use horizon_tooling::Answer;
-use web_time::Instant;
 
 use super::saving_words;
 use super::windows::SHEET_Z;
@@ -44,15 +39,9 @@ use crate::editor::{
     SideBySideDiff, SplitDrag, SplitHandle, TabId,
 };
 use crate::theme::ComparisonMenu;
-use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 
 /// Smallest width either split pane may be dragged to.
 const MIN_PANE_W: f32 = 120.0;
-/// How long a save waits for the server's formatting before it writes the file as it is, VS Code's
-/// `formatOnSaveTimeout` (`HexLanguages.FORMAT_ON_SAVE_TIMEOUT`).
-const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_millis(750);
-/// The most late answers remembered so they are dropped rather than applied to a saved file.
-const MAX_DROPPED_FORMATS: usize = 16;
 /// Pointer distance from an even split within which the divider snaps to the middle.
 const SPLIT_SNAP_UNITS: f32 = 12.0;
 
@@ -135,10 +124,6 @@ pub(super) struct DocumentsState {
     handle: Option<WidgetId>,
     drag: SplitDrag,
     applied: Option<AppliedLayout>,
-    /// The format a save is waiting for, at most one.
-    format_save: Option<FormatSave>,
-    /// Formatting requests whose save went ahead without them; their late answers are dropped.
-    format_dropped: Vec<RequestId>,
     /// Active in-compositor top-anchored confirmation sheet (`ShowSheet`).
     sheet: Option<DocumentsSheet>,
     /// What else another program changed, to be asked about when the sheet is gone.
@@ -384,16 +369,6 @@ impl horizon_ui::Widget for DirtyCloseSheetWidget {
             _ => {}
         }
     }
-}
-
-/// A save held up while the language server formats the file (`HexLanguages.FormatThen`).
-struct FormatSave {
-    request: RequestId,
-    tab: TabId,
-    path: PathBuf,
-    /// `TextDocument::version()` it was asked about; typing since makes the answer stale.
-    version: u64,
-    deadline: Instant,
 }
 
 fn fill_both() -> Style {
@@ -742,7 +717,7 @@ impl super::HexApp {
         self.documents_follow_split_focus();
         self.documents_follow_twin();
         self.documents_poll_diff_actions();
-        self.documents_poll_format_save();
+        self.whole_file_tick();
         let caret = self.documents_live_caret();
         self.editor.note_place(caret);
     }
@@ -1766,128 +1741,8 @@ impl super::HexApp {
         known
     }
 
-    // ------------------------------------------------------------------
-    // Format on save
-    // ------------------------------------------------------------------
-
-    /// Save (Ctrl+S) with `format_on_save` on: the active file is formatted by its language server
-    /// first, as one undo step, and then saved, VS Code's `editor.formatOnSave`. The save does not wait
-    /// longer than 750 ms for the server, and an answer for a file that was typed into meanwhile or
-    /// that came late is dropped, never written over newer text.
-    ///
-    /// False, and nothing done, when the setting is off or the file has nothing to format it (no
-    /// path, read-only, a diff, no server that formats): the caller saves straight away. Save As,
-    /// Save All, closing and the autosave save as they are and never come here.
-    pub(super) fn documents_save_formatted(&mut self) -> bool {
-        let (format_on_save, tab_size) = {
-            let settings = self.settings.borrow();
-            (settings.format_on_save, settings.tab_size.max(1) as u32)
-        };
-        if !format_on_save {
-            return false;
-        }
-        let target = self.with_editor(|ed| {
-            let tab = ed.active_tab()?;
-            if tab.is_diff() || tab.is_read_only() {
-                return None;
-            }
-            let document = tab.document();
-            Some((
-                tab.id(),
-                tab.path()?.to_path_buf(),
-                document.version(),
-                super::formatting::steps_of(document, tab_size),
-            ))
-        });
-        self.mount_active_editor();
-        let Some((tab, path, version, (tab_size, insert_spaces))) = target else {
-            return false;
-        };
-        let Some(request) = self.tools.request_format(&path, tab_size, insert_spaces) else {
-            return false;
-        };
-        // A second Ctrl+S while the first waits keeps waiting for the first answer.
-        if let Some(waiting) = self.documents_state.format_save.take() {
-            self.documents_drop_format(waiting.request);
-            self.documents_finish_format_save(waiting.tab);
-        }
-        self.documents_state.format_save = Some(FormatSave {
-            request,
-            tab,
-            path,
-            version,
-            deadline: Instant::now() + FORMAT_ON_SAVE_TIMEOUT,
-        });
-        true
-    }
-
-    /// For `tools_handle_lsp_response`, first thing: the answer to a format that a save waits for
-    /// is applied here when it is still good and the save goes ahead. True when `done` was the
-    /// save's own (or a late one of it, which is dropped) and Tools has nothing to do with it.
-    pub(super) fn documents_format_answered(&mut self, done: &LspCompleted) -> bool {
-        if let Some(late) = self
-            .documents_state
-            .format_dropped
-            .iter()
-            .position(|id| *id == done.id)
-        {
-            self.documents_state.format_dropped.remove(late);
-            return true;
-        }
-        let Some(pending) = self
-            .documents_state
-            .format_save
-            .take_if(|waiting| waiting.request == done.id)
-        else {
-            return false;
-        };
-        let current = self.with_editor(|ed| {
-            ed.tab_by_id(pending.tab)
-                .map(|(_, tab)| tab.document().version())
-        });
-        self.mount_active_editor();
-        // The file was closed while the server thought about it: nothing to save.
-        let Some(version) = current else {
-            return true;
-        };
-        if version == pending.version
-            && matches!(done.kind, LspRequestKind::Format)
-            && let Answer::Edits(Some(edits)) = &done.answer
-            && !edits.is_empty()
-            && let Err(refusal) = self.tools_apply_text_edits(&pending.path, edits)
-        {
-            self.set_status(format!("Format: {refusal}"), true);
-        }
-        self.documents_finish_format_save(pending.tab);
-        true
-    }
-
-    /// Per frame: a save whose server has not answered in 750 ms goes ahead with the file as it is.
-    fn documents_poll_format_save(&mut self) {
-        let due = self
-            .documents_state
-            .format_save
-            .as_ref()
-            .is_some_and(|waiting| Instant::now() >= waiting.deadline);
-        if !due {
-            return;
-        }
-        if let Some(waiting) = self.documents_state.format_save.take() {
-            self.documents_drop_format(waiting.request);
-            self.documents_finish_format_save(waiting.tab);
-        }
-    }
-
-    fn documents_drop_format(&mut self, request: RequestId) {
-        let dropped = &mut self.documents_state.format_dropped;
-        if dropped.len() >= MAX_DROPPED_FORMATS {
-            dropped.remove(0);
-        }
-        dropped.push(request);
-    }
-
-    /// Saves a tab whichever is on screen now, after a format or from a room.
-    pub(super) fn documents_finish_format_save(&mut self, tab: TabId) {
+    /// Saves a tab whichever is on screen now, after the server was asked or from a room.
+    pub(super) fn documents_save_tab(&mut self, tab: TabId) {
         let outcome = self.with_editor(|ed| {
             let index = ed.tab_by_id(tab).map(|(index, _)| index)?;
             Some(ed.save_tab_aside(index, true))

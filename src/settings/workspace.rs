@@ -33,6 +33,8 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "diff_unified",
     "diff_ignore_whitespace",
     "diff_hide_unchanged",
+    "fix_all_on_save",
+    "organize_imports_on_save",
     "format_on_save",
     "format_on_type",
     "wrap_code",
