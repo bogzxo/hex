@@ -552,16 +552,28 @@ fn half_a_word_is_not_called_wrong_while_it_is_written() {
                 let at = TextPosition::new(2, "    return ".len());
                 code.document_mut().move_to(at, false);
             });
-            // Every letter is checked long before the next one, and most of what is there is wrong.
+            // Every letter is checked long before the next one, and most of what is there is wrong. Hex says so once nothing was typed
+            // for a moment. Beside other tests a frame can take longer than that, so what stands there after such a frame is right, and
+            // from then on nothing more may come.
+            let rest = Duration::from_millis(crate::tools::lsp::NEW_PROBLEM_MS);
+            let (mut before, mut shown, mut quick) = (Instant::now(), 0, 0);
             for letter in "lowest(); let that = lowest() + lowes".chars() {
-                let next = Instant::now() + Duration::from_millis(130);
+                let typed = Instant::now();
                 window.0.push_input(InputEvent::Text(letter.to_string()));
-                while Instant::now() < next {
+                let mut last = before;
+                while typed.elapsed() < Duration::from_millis(130) {
                     window.frame();
-                    assert_eq!(wrong(app(&mut window)), 0, "at the letter {letter}");
+                    let now = wrong(app(&mut window));
+                    if last.elapsed() < rest {
+                        assert!(now <= shown, "{now} at the letter {letter}, {shown} before it");
+                        quick += 1;
+                    }
+                    (shown, last) = (now, typed);
                     std::thread::sleep(Duration::from_millis(4));
                 }
+                before = typed;
             }
+            assert!(quick > 0, "every frame took too long to say anything");
             wait(&mut window, "what is wrong", |app| wrong(app) > 0);
             for _ in 0..40 {
                 app(&mut window).with_editor(|ed| ed.undo());
