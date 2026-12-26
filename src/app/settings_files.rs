@@ -519,7 +519,7 @@ let keys = {
             let now = hex.settings.borrow();
             assert_eq!((now.wrap_code, now.tab_size), (false, 2));
         }
-        // The next change of Hex doesn't bring back what was taken out.
+        // The next change in the Settings window is in the file at once, and doesn't bring back what was taken out.
         enter(&mut window, "tab_size", Value::Number(5.0));
         let now = fs::read_to_string(&settings).expect("the settings");
         assert!(now.contains("tab_size: 5") && now.contains("of_a_newer_hex: 1") && !now.contains("wrap_code"), "{now}");

@@ -14,6 +14,7 @@ use super::model::{
     LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, SESSION_FILE, SETTINGS_FILE,
     UnavailableCredentialStore, portable_path_str,
 };
+use super::panel::SettingsPanel;
 use super::persistence::{load_with_legacy, save_to_with_store};
 use super::shared::FileMistake;
 use super::text::load_texts;
@@ -1289,6 +1290,14 @@ impl SessionController {
 
     pub fn paths(&self) -> Option<&SessionPaths> {
         self.paths.as_ref()
+    }
+
+    /// Tells a new Settings window where its files are, so that it writes a change as soon as it is made.
+    pub fn connect(&self, panel: &mut SettingsPanel) {
+        if let (Some(paths), Some(storage)) = (&self.paths, &self.storage) {
+            let (settings, keys) = (paths.settings_file.clone(), paths.keys_file.clone());
+            panel.configure_persistence(Rc::clone(storage), Some(settings), Some(keys), Some(Rc::clone(&self.credential_store)));
+        }
     }
 
     pub fn recent_files(&self) -> &RecentFiles {
