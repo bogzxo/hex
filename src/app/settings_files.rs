@@ -501,12 +501,11 @@ let keys = {
         let settings = folder.join("data").join("settings.hor");
         let text = "let settings = {\n    editor: {\n        tab_size: 2,\n        wrap_code: true,\n        of_a_newer_hex: 1,\n    },\n};\n";
         fs::write(&settings, text).expect("written");
-        // The first start puts into an older file what this Hex keeps besides, like the version of the look, and the second one which
-        // panels were hidden when the first ended. After them nothing changes but what somebody does.
-        for _ in 0..2 {
-            let mut window = start(&folder);
-            app(&mut window).session_shutdown();
-        }
+        // The first start puts into an older file what this Hex keeps besides, like the version of the look. After it nothing changes but
+        // what somebody does. That no panel is open here is something Hex remembers by itself, so it isn't written into the settings.
+        let mut window = start(&folder);
+        app(&mut window).session_shutdown();
+        drop(window);
         let text = fs::read_to_string(&settings).expect("the settings");
         let mut window = start(&folder);
         assert!(app(&mut window).settings.borrow().wrap_code);

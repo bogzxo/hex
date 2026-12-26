@@ -353,23 +353,6 @@ impl DockSnapshot {
         }
     }
 
-    /// Restores dock geometry and visibility flags back onto [`HexSettings`].
-    pub fn apply_to_settings(&self, settings: &mut HexSettings) {
-        settings.side_bar_hidden = !self.sidebar_visible;
-        settings.properties_hidden = !self.properties_visible;
-        settings.panel_hidden = !self.bottom_visible;
-        settings.panel_collapsed = self.panel_collapsed;
-        if self.left_width > 0.0 {
-            settings.left_width = self.left_width.clamp(MIN_SIDE, MAX_SIDE);
-        }
-        if self.right_width > 0.0 {
-            settings.right_width = self.right_width.clamp(MIN_SIDE, MAX_SIDE);
-        }
-        if self.bottom_height > 0.0 {
-            settings.panel_height = self.bottom_height.clamp(MIN_PANEL, MAX_PANEL);
-        }
-    }
-
     /// Computes normalized split ratios matching `DawnScene.BuildDawnDockLayoutState`.
     pub fn ratios(&self, ref_width: f32, ref_height: f32) -> (f32, f32, f32) {
         let safe_w = ref_width.max(640.0);
@@ -605,14 +588,6 @@ impl SessionState {
             active_bottom_tab: snapshot.bottom_tab,
             engine_open: snapshot.engine_open,
             saved_at_utc: String::new(),
-        }
-    }
-
-    /// Applies dock geometry and last workspace onto [`HexSettings`].
-    pub fn restore_into_settings(&self, settings: &mut HexSettings) {
-        self.dock.apply_to_settings(settings);
-        if let Some(ws) = &self.last_workspace {
-            settings.last_workspace = portable_path_str(&ws.to_string_lossy());
         }
     }
 
@@ -1183,6 +1158,8 @@ pub struct StartupReport {
     pub window_bounds: Option<WindowBounds>,
     /// Floating editor windows of the last run, for the host to open again.
     pub auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
+    /// Which panels were open in the last run and how wide they were (`None` without a session, then the settings say it).
+    pub panels: Option<DockSnapshot>,
     /// The side bar view and bottom panel tab of the last run (`None` without a session).
     pub sidebar_view: Option<SidebarView>,
     pub bottom_tab: Option<BottomTab>,
@@ -1234,6 +1211,8 @@ pub struct SessionController {
     copies_due: Option<Instant>,
     session_due: Option<Instant>,
     session_checked: Instant,
+    /// The panels as the last run left them. Nobody chose them in the settings, so they are kept out of the settings file.
+    panels: Option<DockSnapshot>,
     last_saved_session: Option<SessionState>,
     last_saved_dock_json: Option<String>,
     /// Pictures shown in tabs of their own that have no path of their own in the editor (the host
@@ -1264,6 +1243,7 @@ impl SessionController {
             copies_due: None,
             session_due: None,
             session_checked: Instant::now(),
+            panels: None,
             last_saved_session: None,
             last_saved_dock_json: None,
             pictures: Vec::new(),
@@ -1412,7 +1392,7 @@ impl SessionController {
             })
         });
 
-        let mut dock_snap = DockSnapshot::from_settings(settings);
+        let mut dock_snap = self.panels.clone().unwrap_or_else(|| DockSnapshot::from_settings(settings));
         dock_snap.sidebar_visible = snapshot.sidebar_visible;
         dock_snap.bottom_visible = snapshot.bottom_visible;
         dock_snap.active_side = HexSide::from_sidebar_view(snapshot.sidebar_view);
@@ -1530,7 +1510,8 @@ impl SessionController {
         }
 
         if let Some(session) = session_loaded {
-            session.restore_into_settings(settings);
+            self.panels = Some(session.dock.clone());
+            report.panels = Some(session.dock.clone());
             for folder in &session.recent_folders {
                 self.recent_folders.remember(folder.clone(), None);
             }
