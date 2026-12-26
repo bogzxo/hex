@@ -1,7 +1,8 @@
 //! Notice cards in the bottom right corner (C# `HexNotices`): what Hex says as an error comes up
 //! as a card with an accent edge, an icon, the words and a × to dismiss it, and goes by itself
-//! after a while. Everything said, errors or not, is kept in a history the status bar's
-//! notifications item (and the command palette's Show Notifications) opens.
+//! after a while. One that asks something stays, and so does an error with buttons. Everything
+//! said, errors or not, is kept in a history the status bar's notifications item (and the command
+//! palette's Show Notifications) opens.
 //!
 //! The source is the status message of the host (`HexApp::set_status`): a message that changes
 //! is a notice, an error one is also a card.
@@ -29,21 +30,11 @@ const PAD: f32 = 12.0;
 const EDGE: f32 = 3.0;
 /// The side of the icon and of the × (a square).
 const GLYPH: f32 = 24.0;
-/// How long a card stays, in seconds.
-const STAYS_FOR: f64 = 14.0;
 /// Slide-in arrival duration and horizontal offset (C# `HexNotices`).
 const ARRIVE_SECS: f32 = 0.24;
 const ARRIVE_SLIDE: f32 = 36.0;
 /// Fade-out duration when leaving.
 const LEAVE_SECS: f32 = 0.40;
-/// 2-beat attention ring duration on arrival.
-const RING_SECS: f32 = 1.5;
-/// Indeterminate `4px` progress sweep cycle.
-const SWEEP_SECS: f32 = 1.4;
-/// Rightward swipe-to-dismiss thresholds and leftward rubber-band resistance.
-const SWIPE_START: f32 = 5.0;
-const SWIPE_DISMISS: f32 = 88.0;
-const SWIPE_LEFT_RESIST: f32 = 0.22;
 /// How many cards are up at once; the oldest give way.
 const MAX_CARDS: usize = 4;
 /// How many notices the history keeps.
@@ -81,7 +72,7 @@ impl NoticeSeverity {
         match self {
             Self::Info => 8.0,
             Self::Warning => 11.0,
-            Self::Error => STAYS_FOR,
+            Self::Error => 14.0,
         }
     }
 }
@@ -109,9 +100,19 @@ pub(super) struct Notice {
     pub text: String,
     pub severity: NoticeSeverity,
     pub actions: Vec<NoticeAction>,
-    /// Asks for an answer: the card stays, and this happens when it goes without one of its buttons.
+    /// Asks for an answer, so the card stays until there is one.
+    pub asks: bool,
+    /// What happens when the card of a question goes without one of its buttons.
     pub closed: Option<AppAction>,
     pub at: f64,
+}
+
+impl Notice {
+    /// How long its card stays, in seconds. `None` for one that waits for somebody.
+    fn stays_for(&self) -> Option<f64> {
+        let waits = self.asks || (self.severity == NoticeSeverity::Error && !self.actions.is_empty());
+        (!waits).then(|| self.severity.stays_for())
+    }
 }
 
 /// Elevated toast card surface using Horizon.UI `Elevation::E3` (`radius 10.0`).
@@ -150,8 +151,6 @@ struct Card {
     icon: WidgetId,
     label: WidgetId,
     close: WidgetId,
-    /// Optional `4px` indeterminate progress bar along the bottom edge.
-    sweep: WidgetId,
     /// The action buttons, with what each does.
     buttons: Vec<(WidgetId, AppAction)>,
     /// Arrival progress `0.0 -> 1.0` (`0.24s`).
@@ -159,16 +158,10 @@ struct Card {
     /// Leave progress `0.0 -> 1.0` (`0.40s`).
     leaving: bool,
     leave: f32,
-    /// Accumulated un-paused dwell seconds (freezes on hover).
-    elapsed: f64,
-    /// Attention ring elapsed seconds (`0.0 -> 1.5s`).
-    ring_age: f32,
-    /// Indeterminate progress sweep clock (`0.0 -> 1.4s`).
-    sweep_phase: f32,
-    /// Horizontal swipe offset (px) and active drag state.
-    swipe_x: f32,
-    dragging: bool,
-    drag_start_x: f32,
+    /// From when on the time counts that it stays, in seconds since the start.
+    since: f64,
+    /// Somebody points at it or the window isn't in front, so its time doesn't count.
+    held: bool,
 }
 
 /// Per-instance notice state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
@@ -180,6 +173,8 @@ pub(super) struct ToastState {
     seen_message: String,
     /// When that message has been there long enough, in seconds since the start. `None` for one that stays.
     message_ends: Option<f64>,
+    /// When the cards last moved, in seconds since the start.
+    moved: f64,
     /// What the cards were last placed for: the window and how many there were.
     placed_for: Option<(glam::Vec2, usize)>,
     /// Notices `notify` was asked for, turned into cards by the next frame.
@@ -195,9 +190,17 @@ fn message_leaves(text: &str, is_error: bool) -> bool {
 }
 
 impl HexApp {
-    /// When the message in the status bar goes, in milliseconds since the start.
+    /// When the next message or card goes, in milliseconds since the start. A window that rests has to wake for it.
     pub(in crate::app) fn shell_message_ends_ms(&self) -> Option<u64> {
-        self.shell_state.toasts.message_ends.map(|end| (end * 1000.0) as u64)
+        let toasts = &self.shell_state.toasts;
+        let cards = toasts.cards.iter().filter(|card| !card.leaving && !card.held);
+        let ends = cards.filter_map(|card| Some(card.since + card.notice.stays_for()?));
+        ends.chain(toasts.message_ends).min_by(f64::total_cmp).map(|end| (end * 1000.0).ceil() as u64)
+    }
+
+    /// Seconds since the start.
+    fn shell_now(&self) -> f64 {
+        self.now_ms() as f64 / 1000.0
     }
 
     /// Says `text` as a notice of `severity` with optional inline `actions` (C# `HexNotices.Show`).
@@ -209,41 +212,48 @@ impl HexApp {
         text: impl Into<String>,
         actions: Vec<NoticeAction>,
     ) {
-        let text = text.into();
-        if text.is_empty() {
-            return;
-        }
-        let toasts = &mut self.shell_state.toasts;
-        if toasts.pending.iter().any(|waits| waits.text == text) {
-            return;
-        }
-        // The same again is one card that stands longer.
-        if let Some(card) = toasts.cards.iter_mut().find(|card| !card.leaving && card.notice.text == text) {
-            card.elapsed = 0.0;
-            card.ring_age = 0.0;
-            return;
-        }
-        toasts.pending.push(Notice { text, severity, actions, closed: None, at: 0.0 });
+        self.shell_say(Notice { text: text.into(), severity, actions, asks: false, closed: None, at: 0.0 });
     }
 
     /// Asks something on a card that stays until a button of it is pressed. `closed` happens when it goes without that.
     pub(in crate::app) fn shell_ask(
         &mut self,
         severity: NoticeSeverity,
-        text: String,
+        text: impl Into<String>,
         actions: Vec<NoticeAction>,
-        closed: AppAction,
+        closed: Option<AppAction>,
     ) {
-        let closed = Some(closed);
-        self.shell_state.toasts.pending.push(Notice { text, severity, actions, closed, at: 0.0 });
+        self.shell_say(Notice { text: text.into(), severity, actions, asks: true, closed, at: 0.0 });
+    }
+
+    fn shell_say(&mut self, notice: Notice) {
+        if notice.text.is_empty() {
+            return;
+        }
+        let now = self.shell_now();
+        let toasts = &mut self.shell_state.toasts;
+        // Whoever waits for an answer gets one of its own, also when two ask the same.
+        if notice.closed.is_none() {
+            if toasts.pending.iter().any(|waits| waits.text == notice.text) {
+                return;
+            }
+            // The same again is one card that stands longer.
+            if let Some(card) = toasts.cards.iter_mut().find(|card| !card.leaving && card.notice.text == notice.text) {
+                card.since = now;
+                return;
+            }
+        }
+        toasts.pending.push(notice);
     }
 
     /// What was `said` isn't true any more: its cards go, and the status line is empty if it still has it.
     pub(in crate::app) fn shell_take_back(&mut self, said: &[String]) {
         let toasts = &mut self.shell_state.toasts;
         toasts.pending.retain(|notice| !said.contains(&notice.text));
-        for card in &mut toasts.cards {
-            card.leaving |= said.contains(&card.notice.text);
+        for card in toasts.cards.iter_mut().filter(|card| said.contains(&card.notice.text)) {
+            // It isn't the user who closes it.
+            card.notice.closed = None;
+            card.leaving = true;
         }
         if said.contains(&self.status.message) {
             self.set_status(String::new(), false);
@@ -264,6 +274,13 @@ impl HexApp {
         cards.map(|card| card.notice.text.clone()).collect()
     }
 
+    /// Where the newest card is.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_card_bounds(&self) -> horizon_core::Rect {
+        let card = self.shell_state.toasts.cards.last().expect("a card");
+        self.ui.bounds(card.panel).expect("a place")
+    }
+
     /// Everything said as a notice so far.
     #[cfg(test)]
     pub(in crate::app) fn shell_said(&self) -> String {
@@ -275,76 +292,42 @@ impl HexApp {
 
     /// Turns a new status message into a notice and a card, lets old cards go, and keeps the
     /// cards where the window's corner is. Called by [`HexApp::shell_frame`] every frame.
-    pub(super) fn shell_sync_toasts(&mut self) {
-        let now = self.started_at.elapsed().as_secs_f64();
+    pub(super) fn shell_sync_toasts(&mut self, pointer: glam::Vec2) {
+        let now = self.shell_now();
         self.shell_collect_notice(now);
 
         let pending = std::mem::take(&mut self.shell_state.toasts.pending);
         for notice in pending {
-            self.shell_push_notice(Notice { at: now, ..notice }, now);
+            self.shell_push_notice(Notice { at: now, ..notice });
         }
 
         let mut cards_to_remove = Vec::new();
         let mut animate = false;
-        let mouse = glam::Vec2::new(-1.0, -1.0);
-        let mouse_down = false;
-        let dt = (1.0_f32 / 60.0).min(0.05);
-        for card in &mut self.shell_state.toasts.cards {
-            let rect = self
-                .ui
-                .bounds(card.panel)
-                .unwrap_or(horizon_core::Rect::ZERO);
-            let hovered = rect.contains(mouse);
-            if !card.leaving {
-                if card.arrive < 1.0 {
-                    card.arrive = (card.arrive + dt / ARRIVE_SECS).min(1.0);
-                    animate = true;
-                }
-                if card.ring_age < RING_SECS {
-                    card.ring_age = (card.ring_age + dt).min(RING_SECS);
-                    animate = true;
-                }
-                card.sweep_phase = (card.sweep_phase + dt) % SWEEP_SECS;
-                if hovered && mouse_down {
-                    if !card.dragging {
-                        card.dragging = true;
-                        card.drag_start_x = mouse.x;
-                    }
-                    let dx = mouse.x - card.drag_start_x;
-                    if dx.abs() >= SWIPE_START || card.swipe_x.abs() > 0.5 {
-                        card.swipe_x = if dx >= 0.0 {
-                            dx
-                        } else {
-                            dx * SWIPE_LEFT_RESIST
-                        };
-                        animate = true;
-                    }
-                } else if card.dragging {
-                    card.dragging = false;
-                    if card.swipe_x >= SWIPE_DISMISS {
-                        card.leaving = true;
-                    }
-                } else if card.swipe_x.abs() > 0.25 {
-                    // Spring snap-back.
-                    card.swipe_x *= 0.78;
-                    if card.swipe_x.abs() <= 0.25 {
-                        card.swipe_x = 0.0;
-                    }
-                    animate = true;
-                }
-                // Hover-pause timer hold.
-                if !hovered && !card.dragging {
-                    card.elapsed += dt as f64;
-                    if card.notice.closed.is_none() && card.elapsed >= card.notice.severity.stays_for() {
-                        card.leaving = true;
-                    }
-                }
-            } else {
+        let toasts = &mut self.shell_state.toasts;
+        // A rest before this frame is no part of a movement.
+        let dt = (now - std::mem::replace(&mut toasts.moved, now)).clamp(0.0, 0.05) as f32;
+        for card in &mut toasts.cards {
+            if card.leaving {
                 card.leave = (card.leave + dt / LEAVE_SECS).min(1.0);
                 animate = true;
                 if card.leave >= 1.0 {
                     cards_to_remove.push(card.panel);
                 }
+                continue;
+            }
+            if card.arrive < 1.0 {
+                card.arrive = (card.arrive + dt / ARRIVE_SECS).min(1.0);
+                animate = true;
+            }
+            let pointed_at = self.ui.bounds(card.panel).is_some_and(|bounds| bounds.contains(pointer));
+            let held = pointed_at || !self.window_focused;
+            if held || card.held {
+                card.since = now;
+            }
+            card.held = held;
+            if card.notice.stays_for().is_some_and(|stays| now >= card.since + stays) {
+                card.leaving = true;
+                animate = true;
             }
         }
         let before = self.shell_state.toasts.cards.len();
@@ -393,15 +376,16 @@ impl HexApp {
             text,
             severity,
             actions: Vec::new(),
+            asks: false,
             closed: None,
             at: now,
         };
-        self.shell_push_notice(notice, now);
+        self.shell_push_notice(notice);
     }
 
     /// Keeps `notice` in the history and makes a card of it when it is a warning or an error, or
     /// has buttons. A plain info stays a status message.
-    fn shell_push_notice(&mut self, notice: Notice, _now: f64) {
+    fn shell_push_notice(&mut self, notice: Notice) {
         let history = &mut self.shell_state.toasts.history;
         history.push(notice.clone());
         if history.len() > HISTORY_MAX {
@@ -413,6 +397,7 @@ impl HexApp {
     }
 
     fn shell_add_card(&mut self, notice: Notice) {
+        let now = self.shell_now();
         let colors = self.theme.colors();
         let accent = match notice.severity {
             NoticeSeverity::Info => colors.info,
@@ -452,13 +437,6 @@ impl HexApp {
             let id = self.ui.add_child(panel, button);
             buttons.push((id, action.action.clone()));
         }
-        let sweep = self.ui.add_child(
-            panel,
-            Panel::new()
-                .with_color(accent.with_alpha(0.85))
-                .with_radius(2.0),
-        );
-        self.ui.set_visible(sweep, false);
 
         let cards = &mut self.shell_state.toasts.cards;
         cards.push(Card {
@@ -468,30 +446,25 @@ impl HexApp {
             icon,
             label,
             close,
-            sweep,
             buttons,
             arrive: 0.0,
             leaving: false,
             leave: 0.0,
-            elapsed: 0.0,
-            ring_age: 0.0,
-            sweep_phase: 0.0,
-            swipe_x: 0.0,
-            dragging: false,
-            drag_start_x: 0.0,
+            since: now,
+            held: false,
         });
         let mut dropped = Vec::new();
         while cards.len() > MAX_CARDS {
-            // One that asks something gives way last.
-            let oldest = cards.iter().position(|card| card.notice.closed.is_none()).unwrap_or(0);
+            // One that waits for somebody gives way last.
+            let oldest = cards.iter().position(|card| card.notice.stays_for().is_some()).unwrap_or(0);
             dropped.push(cards.remove(oldest));
         }
         self.shell_close_cards(dropped);
-        self.shell_state.toasts.placed_for = None;
     }
 
     /// Takes cards away that nobody pressed a button of.
     fn shell_close_cards(&mut self, cards: Vec<Card>) {
+        self.shell_state.toasts.placed_for = None;
         for card in cards {
             self.ui.remove(card.panel);
             if let Some(closed) = card.notice.closed {
@@ -510,91 +483,34 @@ impl HexApp {
         let mut from_bottom = self.chrome_float_floor() + MARGIN;
 
         // The newest at the bottom, the older ones above it.
-        type Placed = (
-            WidgetId,
-            WidgetId,
-            WidgetId,
-            WidgetId,
-            WidgetId,
-            WidgetId,
-            Vec<(WidgetId, String)>,
-            f32,
-            f32,
-            f32,
-            f32,
-            f32,
-        );
-        let cards: Vec<Placed> = self
-            .shell_state
-            .toasts
-            .cards
-            .iter()
-            .rev()
-            .map(|c| {
-                let buttons = c
-                    .buttons
-                    .iter()
-                    .zip(&c.notice.actions)
-                    .map(|((id, _), action)| (*id, action.label.clone()))
-                    .collect();
-                (
-                    c.panel,
-                    c.edge,
-                    c.icon,
-                    c.label,
-                    c.close,
-                    c.sweep,
-                    buttons,
-                    c.arrive,
-                    c.leave,
-                    c.swipe_x,
-                    c.ring_age,
-                    c.sweep_phase,
-                )
-            })
-            .collect();
-        for (
-            panel,
-            edge,
-            icon,
-            label,
-            close,
-            sweep,
-            buttons,
-            arrive,
-            leave,
-            swipe_x,
-            ring_age,
-            sweep_phase,
-        ) in cards
-        {
+        let cards = std::mem::take(&mut self.shell_state.toasts.cards);
+        for card in cards.iter().rev() {
             // The label says how tall its words are, because it wraps them with its own text size
             // and row pitch. Counting rows here cut the last one of a long notice in half.
             let text_h = self
                 .ui
-                .get::<Label>(label)
+                .get::<Label>(card.label)
                 .map_or(0.0, |l| l.measure(&font, vec2(text_w, f32::INFINITY)).y)
                 .max(font.line_height(px))
                 .ceil();
             let left = EDGE + PAD + GLYPH + 8.0;
             let widths: Vec<f32> =
-                buttons.iter().map(|(_, caption)| (font.measure(caption, px).x + 28.0).ceil()).collect();
+                card.notice.actions.iter().map(|it| (font.measure(&it.label, px).x + 28.0).ceil()).collect();
             let places = button_places(&widths, left, width - PAD);
             let button_room = match places.last() {
                 Some(&(_, last, _)) => (last as f32 + 1.0) * (BUTTON_H + BUTTON_APART) - BUTTON_APART + BUTTON_GAP,
                 None => 0.0,
             };
             let height = (text_h + PAD * 2.0 + button_room).max(56.0);
-            let inv = 1.0 - arrive.clamp(0.0, 1.0);
+            let inv = 1.0 - card.arrive.clamp(0.0, 1.0);
             let ease = 1.0 - inv * inv * inv;
-            let slide_x = ARRIVE_SLIDE * (1.0 - ease) + swipe_x;
-            let alpha = (ease * (1.0 - leave.clamp(0.0, 1.0))).clamp(0.0, 1.0);
-            if let Some(surface) = self.ui.get_mut::<ToastSurface>(panel) {
+            let slide_x = ARRIVE_SLIDE * (1.0 - ease);
+            let alpha = (ease * (1.0 - card.leave.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            if let Some(surface) = self.ui.get_mut::<ToastSurface>(card.panel) {
                 surface.alpha = alpha;
             }
-            let _ = ring_age;
             self.ui.set_style(
-                panel,
+                card.panel,
                 Style {
                     anchor: Origin::BottomRight,
                     pivot: Some(Origin::BottomRight),
@@ -615,35 +531,25 @@ impl HexApp {
                     },
                 );
             };
-            place(&mut self.ui, edge, 0.0, 0.0, EDGE, height);
-            place(&mut self.ui, icon, EDGE + PAD, PAD - 2.0, GLYPH, GLYPH);
+            place(&mut self.ui, card.edge, 0.0, 0.0, EDGE, height);
+            place(&mut self.ui, card.icon, EDGE + PAD, PAD - 2.0, GLYPH, GLYPH);
             place(
                 &mut self.ui,
-                label,
+                card.label,
                 EDGE + PAD + GLYPH + 8.0,
                 PAD,
                 text_w,
                 height - PAD * 2.0 - button_room,
             );
-            place(&mut self.ui, close, width - GLYPH - 6.0, 6.0, GLYPH, GLYPH);
-            // Indeterminate 4px progress sweep bar along the bottom (1.4s cycle).
-            let bar_w = (width * 0.28).max(48.0);
-            let bar_x = (sweep_phase / SWEEP_SECS) * (width + bar_w) - bar_w;
-            place(
-                &mut self.ui,
-                sweep,
-                bar_x.max(0.0),
-                height - 4.0,
-                bar_w.min((width - bar_x.max(0.0)).max(0.0)),
-                4.0,
-            );
+            place(&mut self.ui, card.close, width - GLYPH - 6.0, 6.0, GLYPH, GLYPH);
             let first_y = height - PAD - (button_room - BUTTON_GAP);
-            for ((button, _), (x, row, button_w)) in buttons.into_iter().zip(places) {
+            for ((button, _), (x, row, button_w)) in card.buttons.iter().zip(places) {
                 let y = first_y + row as f32 * (BUTTON_H + BUTTON_APART);
-                place(&mut self.ui, button, x, y, button_w, BUTTON_H);
+                place(&mut self.ui, *button, x, y, button_w, BUTTON_H);
             }
             from_bottom += height + GAP;
         }
+        self.shell_state.toasts.cards = cards;
         self.ui.request_redraw();
     }
 
@@ -673,9 +579,26 @@ impl HexApp {
         if matches!(action, Action::Pressed) && cards[index].close == widget {
             let card = self.shell_state.toasts.cards.remove(index);
             self.shell_close_cards(vec![card]);
-            self.shell_state.toasts.placed_for = None;
         }
         true
+    }
+
+    /// Presses the first button of the newest card that has one, for whoever has the hands on the keyboard.
+    pub(super) fn shell_accept_notice(&mut self) {
+        let cards = self.shell_state.toasts.cards.iter().rev().filter(|card| !card.leaving);
+        match cards.filter_map(|card| card.buttons.first()).map(|(button, _)| *button).next() {
+            Some(button) => {
+                self.shell_route_toast_action(button, &Action::Pressed);
+            }
+            None => self.set_status("There is no notification with a button.", false),
+        }
+    }
+
+    /// Closes all cards, as their × does.
+    pub(super) fn shell_close_notices(&mut self) {
+        let cards = std::mem::take(&mut self.shell_state.toasts.cards);
+        self.shell_close_cards(cards);
+        self.ui.request_redraw();
     }
 
     /// Presses the button `label` of the newest card, or its × without one.
@@ -687,15 +610,15 @@ impl HexApp {
         assert!(self.shell_route_toast_action(widget, &Action::Pressed));
     }
 
-    /// Opens the history of what was said, the newest first; a pick says it again
-    /// (as the status message, not as a new notice).
+    /// Opens the history of what was said, the newest first; a pick says it again (as the status message, not as a new
+    /// notice). One with buttons is a card again.
     pub(super) fn shell_open_notification_history(&mut self) {
         let history = self.shell_state.toasts.history.clone();
         if history.is_empty() {
             self.set_status("There is nothing in the notification history yet.", false);
             return;
         }
-        let now = self.started_at.elapsed().as_secs_f64();
+        let now = self.shell_now();
         let mut rows = Vec::new();
         for (index, notice) in history.iter().enumerate().rev() {
             let id = format!("notifications.said:{index}");
@@ -713,6 +636,14 @@ impl HexApp {
         let Some(notice) = self.shell_state.toasts.history.get(index).cloned() else {
             return;
         };
+        // The buttons of a question answer what was asked then, which may be over.
+        if !notice.asks && !notice.actions.is_empty() {
+            let stands = self.shell_state.toasts.cards.iter().any(|card| !card.leaving && card.notice.text == notice.text);
+            if !stands {
+                self.shell_add_card(notice);
+            }
+            return;
+        }
         self.shell_state.toasts.seen_message = notice.text.clone();
         self.set_status(notice.text, notice.severity == NoticeSeverity::Error);
     }

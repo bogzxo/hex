@@ -421,7 +421,7 @@ impl HexApp {
         let buttons = buttons.collect();
         let (token, answers) = (question.token, question.actions);
         state.asked.push(Asked { number, text: text.clone(), token, answers, asker });
-        self.shell_ask(severity, text, buttons, answer(None));
+        self.shell_ask(severity, text, buttons, Some(answer(None)));
     }
 
     /// Gives the server the answer of that number, `None` when its card was closed without one.

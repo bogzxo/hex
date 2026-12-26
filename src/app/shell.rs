@@ -725,11 +725,11 @@ impl HexApp {
     /// palette in step with the workbench.
     ///
     /// **Add** to `Scene::update`, right after `self.sync_status_bar();`.
-    pub(super) fn shell_frame(&mut self, dt: f32) {
+    pub(super) fn shell_frame(&mut self, dt: f32, pointer: glam::Vec2) {
         self.shell_dress_frame();
         self.shell_sync_chrome(dt);
         self.shell_arm_status_bar();
-        self.shell_sync_toasts();
+        self.shell_sync_toasts(pointer);
         let menu_open = self.shell_state.menus.is_open(&self.ui);
         if !menu_open {
             let probe = self.shell_probe_editor();
@@ -1041,6 +1041,14 @@ impl HexApp {
             }
             "notifications.show" => {
                 self.shell_open_notification_history();
+                true
+            }
+            "notifications.accept" => {
+                self.shell_accept_notice();
+                true
+            }
+            "notifications.close_all" => {
+                self.shell_close_notices();
                 true
             }
             "file.copy_path" | "file.copy_relative_path" | "file.reveal" => {

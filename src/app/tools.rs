@@ -75,6 +75,8 @@ pub(super) struct ToolsState {
     pub(super) debug_trust_needed: bool,
     /// What waits for the user's yes to a folder.
     pub(super) after_trust: Option<run::AfterTrust>,
+    /// What the card says that offers a way on after a start that was refused.
+    refused: Option<String>,
     /// The Python that was found to have debugpy.
     pub(super) python_with_debugpy: Option<String>,
     /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
@@ -107,6 +109,10 @@ impl super::HexApp {
         primary: Option<PathBuf>,
         extra: Vec<PathBuf>,
     ) {
+        if primary.as_deref() != self.tools.workspace_root() {
+            self.tools_start_goes_on();
+            self.tools_forget_trust_question();
+        }
         self.tools
             .set_workspace_roots(primary.clone(), extra.clone());
         self.stops_of_project(primary.as_deref());
@@ -343,6 +349,10 @@ impl super::HexApp {
                         self.tools_notify_no_server(&loc.path, "The list of symbols");
                     }
                 }
+                true
+            }
+            "debug.trust_not_now" => {
+                self.tools_state.after_trust = None;
                 true
             }
             "debug.trust_workspace_and_run" => {

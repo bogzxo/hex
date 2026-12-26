@@ -117,6 +117,7 @@ impl crate::app::HexApp {
                 return true;
             }
         };
+        self.tools_start_goes_on();
         self.save_all_now();
         let name = format!("Build {}", config.name);
         let run = ProgramRun { call, environment: Vec::new() };
@@ -187,7 +188,7 @@ impl crate::app::HexApp {
             NoticeAction::new("Play Anyway", AppAction::RunCommand(again.to_owned())),
         ];
         let (path, line, column) = (first.path.clone(), first.line, first.column);
-        self.shell_notify(NoticeSeverity::Error, text, actions);
+        self.tools_say_refused(NoticeSeverity::Error, text, actions);
         self.queue.push(AppAction::OpenFileAt { path, line, column });
         true
     }
@@ -216,9 +217,9 @@ impl crate::app::HexApp {
             (INSTALL_TAB, 0) => self.debug_installed(),
             // Stopped by hand: whoever did it knows.
             (BUILD_TAB | INSTALL_TAB, -1) => {}
-            (BUILD_TAB, _) => self.shell_notify(
+            (BUILD_TAB, _) => self.tools_say_refused(
                 NoticeSeverity::Error,
-                "The build failed, so nothing was started.",
+                "The build failed, so nothing was started.".to_owned(),
                 vec![
                     NoticeAction::new("Show Problems", AppAction::RevealBottomTab(BottomTab::Problems)),
                     NoticeAction::new(
@@ -328,7 +329,7 @@ impl crate::app::HexApp {
         }
         self.tools_state.debuggers.offered_for = self.debug_chosen();
         self.set_status("Not started: the debugger is missing.", false);
-        self.shell_notify(
+        self.tools_say_refused(
             NoticeSeverity::Warning,
             text,
             vec![

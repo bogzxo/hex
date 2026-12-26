@@ -222,6 +222,8 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("view.focus_panel", "View: Focus Panel", "View", ""),
         ("view.focus_next_part", "View: Focus Next Part", "View", "F6"),
         ("view.focus_previous_part", "View: Focus Previous Part", "View", "Shift+F6"),
+        ("notifications.accept", "Notifications: Accept Primary Action", "View", "Ctrl+Shift+A"),
+        ("notifications.close_all", "Notifications: Close All", "View", ""),
         (
             "dawn.language_mode",
             "View: Change Language Mode",

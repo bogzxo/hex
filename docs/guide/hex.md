@@ -120,6 +120,8 @@ While the program stands still, the values are beside the lines of the code. **C
 
 **Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
 
+When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
+
 ## Try the rules of a game
 
 **Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.

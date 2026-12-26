@@ -61,6 +61,8 @@ mod focus_tests;
 #[cfg(test)]
 mod lost_work_tests;
 #[cfg(test)]
+mod notice_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod panel_tests;
@@ -3882,7 +3884,7 @@ impl HexApp {
         self.rooms_choose(c.input);
         self.rooms_walk_calls(c.input);
         self.rooms_sync();
-        self.shell_frame(dt);
+        self.shell_frame(dt, c.input.mouse);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
             self.dusk_tick(dt);
         }
