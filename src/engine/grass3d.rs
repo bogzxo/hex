@@ -371,7 +371,7 @@ impl EngineWorkspaceView {
         let before = document.source.clone();
         let on = if let Paints::Layer(layer) = paints {
             let Some(ground) = world.get::<Ground3D>(id) else { return false };
-            let begun = ground3d::begin(document, (index, component), &view.root, ground, ground.frame(&place), layer);
+            let begun = ground3d::begin(document, (index, component), &view.library.root, ground, ground.frame(&place), layer);
             begun.map(On::Ground)
         } else {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
@@ -517,7 +517,8 @@ mod tests {
                       entity Meadow {\n  PlantField3D grass { size: (16, 4, 16), density: 0 },\n}\n";
         let mut view = EngineWorkspaceView::new();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(Path::new(""), Path::new("Test.scene.hor"))));
+        let library = view.library_3d(Path::new(""));
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, Path::new("Test.scene.hor"))));
         view.viewport.tool = Tool::Rect;
         view.select(Some(1));
         view.spawn_3d(Path::new("fern.glb"), None, Some(Vec3::ZERO));

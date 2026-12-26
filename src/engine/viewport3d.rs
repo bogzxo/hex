@@ -7,19 +7,18 @@ mod surface;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Ground3D, GroundPart3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
-use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
-use horizon::scene3d::{Detail3D, Meshes3D};
+use horizon::scene3d::Detail3D;
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::{EventCtx, Paint};
@@ -29,7 +28,8 @@ use super::assets_dock::Category;
 use super::{blockout, clips, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
-use super::models::{Models, News};
+use super::library3d::Library3D;
+use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
@@ -355,14 +355,11 @@ struct Kept {
 }
 
 pub(super) struct Viewport3D {
-    /// The folder of the project, which its meshes come from.
-    pub(super) root: PathBuf,
-    meshes: Meshes3D,
-    library: Arc<Mutex<CookService>>,
+    /// The models of the project, which others show too.
+    pub(super) library: Rc<Library3D>,
     pub(super) brush: Brush,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
-    models: Models,
     path: PathBuf,
     pub(super) scene: DocumentWorld3D,
     pub(super) stage: Stage3D,
@@ -417,19 +414,11 @@ pub(super) struct Viewport3D {
 const MOST_KEPT: usize = 4;
 
 impl Viewport3D {
-    pub(super) fn new(root: &Path, path: &Path) -> Self {
-        // Two for the files, and what the machine has to spare for the meshes.
-        let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
-        let library = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
-        let models = Models::new(library.clone(), root);
-        let meshes = Meshes3D::shared(library.clone());
+    pub(super) fn new(library: Rc<Library3D>, path: &Path) -> Self {
         Self {
-            root: root.to_owned(),
             path: path.to_owned(),
-            scene: DocumentWorld3D::new(root),
-            stage: Stage3D::new(&meshes, stage3d::SCENE),
-            meshes,
-            models,
+            scene: DocumentWorld3D::new(&library.root),
+            stage: Stage3D::new(&library.meshes, stage3d::SCENE),
             library,
             brush: Brush::default(),
             ground_known: false,
@@ -540,9 +529,7 @@ impl Viewport3D {
         let held: Vec<_> = self.scene.world.query::<BoneAttachment3D>().map(|(id, _)| id).collect();
         if !held.is_empty() {
             // It brings the bones of the models that are there.
-            if let Ok(mut library) = self.library.lock() {
-                library.provide_collisions(&mut self.scene.world);
-            }
+            self.library.provide(&mut self.scene.world);
             held.into_iter().for_each(|id| attach_to_bone(&mut self.scene.world, id));
         }
     }
@@ -557,8 +544,8 @@ impl Viewport3D {
         self.scene.follow(&BTreeMap::new(), None);
         let next = self.kept.remove(path);
         let next = next.unwrap_or_else(|| Kept {
-            scene: DocumentWorld3D::new(&self.root),
-            stage: Stage3D::new(&self.meshes, stage3d::SCENE),
+            scene: DocumentWorld3D::new(&self.library.root),
+            stage: Stage3D::new(&self.library.meshes, stage3d::SCENE),
         });
         let mut before = Kept {
             scene: std::mem::replace(&mut self.scene, next.scene),
@@ -603,7 +590,7 @@ impl Viewport3D {
             self.ground_known = false;
         }
         self.ground_known &= !read;
-        self.models.read(document);
+        self.library.models.borrow_mut().read(stage3d::SCENE, document);
         if self.marked.as_ref().is_none_or(|(old, revision)| *old != chosen || *revision != document.revision()) {
             self.stage.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
             self.marked = Some((chosen, document.revision()));
@@ -617,11 +604,8 @@ impl Viewport3D {
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
         }
-        let provide = |world: &mut World| {
-            if let Ok(mut library) = self.library.lock() {
-                library.provide_collisions(world);
-            }
-        };
+        let library = &self.library;
+        let provide = |world: &mut World| library.provide(world);
         let grows = !self.stage.extractor.grass().is_empty()
             || self.stage.extractor.needs_ground()
             || self.scene.world.resources.contains::<Plants3D>();
@@ -687,7 +671,7 @@ impl Viewport3D {
         self.odd = oddly_sized(&landing.name, high - low);
         let mesh = document.entities[landing.index].component("NaniteMesh3D");
         let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
-        let rig = asset.and_then(|asset| self.models.rig(&document::unquote(asset)));
+        let rig = asset.and_then(|asset| self.library.models.borrow().rig(&document::unquote(asset)));
         let idle = rig.and_then(|rig| {
             rig.clips.iter().map(|clip| clip.name.clone()).find(|name| name.to_ascii_lowercase().contains("idle"))
         });
@@ -815,7 +799,7 @@ impl Viewport3D {
         let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
             Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
         } else {
-            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
             mesh.filter(|mesh| mesh.positions.len() <= MOST)
                 .map(|mesh| mesh.positions.iter().map(|at| Vec3::from(*at)).collect())
         };
@@ -910,7 +894,7 @@ impl Viewport3D {
             let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
             return of(&|at| mesh.positions[at as usize], &mesh.indices);
         }
-        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.library.models.borrow().mesh(mesh.asset.as_str()));
         mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
@@ -1310,6 +1294,38 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// The models of the project in this folder, which all 3D viewports share. They are made when the first one asks, and
+    /// those of another project go.
+    pub(super) fn library_3d(&self, root: &Path) -> Rc<Library3D> {
+        let mut held = self.library3d.borrow_mut();
+        if let Some(library) = held.as_ref().filter(|library| library.root == root) {
+            return library.clone();
+        }
+        held.insert(Library3D::new(root)).clone()
+    }
+
+    /// Goes on with the models of the project, tells the cards what is new about them, and returns why some can't be shown.
+    /// Whichever editor is in front calls it in its tick.
+    pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
+        let mut problems = Vec::new();
+        let Some(library) = self.library3d.get_mut() else { return problems };
+        let mut news = Vec::new();
+        let mut models = library.models.borrow_mut();
+        models.show(self.dock.bare.get_mut(), &mut news);
+        if models.poll(&mut news) {
+            ctx.redraw_after(LOADING);
+        }
+        for news in news {
+            match news {
+                News::Says(file, text) => self.dock.say(file, &text),
+                News::Picture(file, picture) => self.thumbs.give(file, picture),
+                News::Problem(problem) => problems.push(problem),
+            }
+            ctx.redraw();
+        }
+        problems
+    }
+
     /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one. A scene that names no
     /// quality is drawn as the game draws it on this `card`.
     pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut Frame) {
@@ -1318,11 +1334,11 @@ impl EngineWorkspaceView {
         if area.width < 1.0 || area.height < 1.0 {
             return;
         }
-        let root = self.project.as_deref().or(document.path.parent()).unwrap_or(Path::new("."));
+        let library = self.library_3d(self.project.as_deref().or(document.path.parent()).unwrap_or(Path::new(".")));
         let mut held = self.view3d.borrow_mut();
         let view = match &mut *held {
-            Some(view) if view.root == root => view,
-            other => other.insert(Box::new(Viewport3D::new(root, &document.path))),
+            Some(view) if Rc::ptr_eq(&view.library, &library) => view,
+            other => other.insert(Box::new(Viewport3D::new(library, &document.path))),
         };
         view.turn_to(&document.path);
         // Another scene than the one that is played may have the same names in it.
@@ -1354,26 +1370,15 @@ impl EngineWorkspaceView {
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
-        let mut news = Vec::new();
-        view.models.show(self.dock.bare.get_mut(), &mut news);
-        if view.models.poll(&mut news) {
-            ctx.redraw_after(LOADING);
-        }
-        for news in news {
-            match news {
-                News::Says(file, text) => self.dock.say(file, &text),
-                News::Picture(file, picture) => self.thumbs.give(file, picture),
-                News::Problem(problem) => problems.push(problem),
-            }
-            ctx.redraw();
-        }
+        problems.extend(self.tick_models(ctx));
+        let Some(view) = self.view3d.get_mut() else { return };
         let taken = view.trial.as_mut().and_then(clips::Trial::poll);
         if view.trial.as_ref().is_some_and(clips::Trial::is_busy) {
             ctx.redraw_after(LOADING);
         }
         if let Some(taken) = taken {
             let trial = view.trial.take();
-            view.models.changed(&taken.files);
+            view.library.models.borrow_mut().changed(&taken.files);
             self.took_clip(trial, &taken);
             ctx.redraw();
             return;
@@ -1498,7 +1503,7 @@ impl EngineWorkspaceView {
         match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
             Some((index, model)) => {
                 let entity = document.entities[index].name.clone();
-                view.trial = Some(clips::Trial::new(&view.root, file, model, index, entity));
+                view.trial = Some(clips::Trial::new(&view.library.root, file, model, index, entity));
             }
             None => self.push_console(format!("{name} holds clips. Choose the figure they are for, then drop it again"), true),
         }
@@ -1522,8 +1527,8 @@ impl EngineWorkspaceView {
 
     /// These files of the project are others now, or any of them if there are none.
     pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
-        if let Some(view) = self.view3d.get_mut() {
-            view.models.changed(files);
+        if let Some(library) = self.library3d.get_mut() {
+            library.models.borrow_mut().changed(files);
         }
     }
 
@@ -1567,7 +1572,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        self.view3d.borrow().as_ref()?.models.material(&asset, &taken)
+        self.library3d.borrow().as_ref()?.models.borrow().material(&asset, &taken)
     }
 
     /// Whether the sliders of the detail are open.
@@ -2065,7 +2070,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
-        self.view3d.borrow().as_ref()?.models.rig(asset)
+        self.library3d.borrow().as_ref()?.models.borrow().rig(asset)
     }
 
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
@@ -2298,8 +2303,14 @@ mod tests {
         let mut view = EngineWorkspaceView::new();
         let source = "scene 3d\nentity Box {\n  at: (0, 0, -5)\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"))));
+        open_3d(&mut view, Path::new("."));
         view
+    }
+
+    /// Gives it the viewport and the models of a project, as the first frame does.
+    fn open_3d(view: &mut EngineWorkspaceView, root: &Path) {
+        let library = view.library_3d(root);
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(library, Path::new("Test.scene.hor"))));
     }
 
     fn context() -> EventCtx {
@@ -2721,7 +2732,7 @@ mod tests {
         let document = view.document.as_ref().unwrap();
         let index = view.selected().unwrap();
         assert_eq!(document.entities[index].name, "leaf");
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.scene.read(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
@@ -2757,12 +2768,12 @@ mod tests {
         std::fs::File::create(&large).unwrap().set_len(40 << 20).unwrap();
         let files = [files.as_slice(), &[large.clone()]].concat();
 
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let mut news = Vec::new();
         let started = std::time::Instant::now();
         loop {
-            seen.models.show(&files, &mut news);
-            if !seen.models.poll(&mut news) {
+            seen.library.models.borrow_mut().show(&files, &mut news);
+            if !seen.library.models.borrow_mut().poll(&mut news) {
                 break;
             }
             assert!(started.elapsed().as_secs() < 20, "{news:?}");
@@ -2799,7 +2810,7 @@ mod tests {
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let document = view.document.as_mut().unwrap();
         let before = document.source.clone();
         seen.scene.read(document);
@@ -2834,13 +2845,13 @@ mod tests {
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
         seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
         seen.scene.read(document);
-        seen.models.read(document);
+        seen.library.models.borrow_mut().read(stage3d::SCENE, document);
         let started = Instant::now();
         while seen.landing.is_some() {
             seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
@@ -2905,7 +2916,7 @@ mod tests {
         view.spawn_3d(&file, None, Some(Vec3::Y * 2.0));
         let index = view.selected().unwrap();
         let document = view.document.as_ref().unwrap();
-        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
         seen.scene.read(document);
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
@@ -3137,7 +3148,7 @@ mod tests {
     fn a_scene_opens_where_its_game_looks_from() {
         let source = "scene 3d\nentity Player {\n  at: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
-        let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+        let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
         view.scene.read(&document);
         assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
         // No mesh was asked for yet.
@@ -3160,7 +3171,7 @@ mod tests {
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
             let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
-            let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+            let mut view = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
             view.scene.read(&document);
             assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
             let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
@@ -3188,7 +3199,7 @@ mod tests {
         let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         for moved in [false, true] {
-            let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+            let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
             view.scene.read(&document);
             let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             // The wall is cooked on another thread.
@@ -3280,7 +3291,7 @@ mod tests {
                     PlantField3D grass { size: (8, 8, 8) },\n";
         let rest = "}\nentity Crate { at: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
         let mut view = view();
-        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(&root, Path::new("Test.scene.hor"))));
+        open_3d(&mut view, &root);
         let area = view.layout(BOUNDS).view;
         // What the view does with each picture, until the model is there.
         let show = |view: &mut EngineWorkspaceView, text: String| {
@@ -3289,20 +3300,20 @@ mod tests {
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
             seen.scene.read(document);
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
-            seen.models.read(document);
+            seen.library.models.borrow_mut().read(stage3d::SCENE, document);
             seen.stage.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
             let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let started = Instant::now();
             loop {
                 seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
-                if !seen.models.poll(&mut vec![]) && !seen.stage.extractor.is_loading() {
+                if !seen.library.models.borrow_mut().poll(&mut vec![]) && !seen.stage.extractor.is_loading() {
                     break;
                 }
                 assert!(started.elapsed().as_secs() < 20, "the model never came");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let library = seen.library.clone();
-            let provide = |world: &mut World| library.lock().unwrap().provide_collisions(world);
+            let provide = |world: &mut World| library.provide(world);
             seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), provide);
             for first in [true, false, false] {
                 grass3d::grow(&mut seen.scene, seen.stage.extractor.grass(), first, provide);
@@ -3407,7 +3418,7 @@ mod tests {
         let fresh = view.document.as_ref().unwrap().source.clone();
         assert!(fresh.contains("size: (20, 10)") && fresh.contains("paint: red"), "{fresh}");
         let look = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(&root, &path)));
+            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(document);

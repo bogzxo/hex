@@ -20,6 +20,7 @@ mod prefab_picture;
 mod models;
 pub(crate) mod incoming;
 mod inspector;
+mod library3d;
 pub(crate) mod listing;
 mod masks;
 pub(crate) mod morph;
@@ -574,6 +575,8 @@ pub(crate) struct EngineWorkspaceView {
     tree: SceneTree,
     viewport: Viewport,
     view3d: viewport3d::Held,
+    /// The models of the project, for everything that shows them. Empty until something does.
+    library3d: RefCell<Option<Rc<library3d::Library3D>>>,
     inspector: Inspector,
     dock: AssetsDock,
     widths: [f32; 3],
@@ -652,6 +655,7 @@ impl EngineWorkspaceView {
             tree: SceneTree::default(),
             viewport: Viewport::default(),
             view3d: Default::default(),
+            library3d: Default::default(),
             inspector: Inspector::default(),
             dock: AssetsDock::default(),
             widths: [244.0, 306.0, 202.0],
