@@ -18,7 +18,7 @@ use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_ui::Theme;
 
 use super::document::Document;
-use super::{icon, prefab_picture, prefabs};
+use super::{prefab_picture, prefabs};
 
 /// The longest side of a thumbnail.
 const SIDE: u32 = 64;
@@ -297,6 +297,24 @@ pub(super) fn type_icon(path: &Path) -> (&'static str, &'static str) {
     .map_or(("file", "\u{25a1}"), |(_, icon, glyph)| (icon, glyph))
 }
 
+/// How much of its square the icon of a type fills. Beside the thumbnails of other cards a smaller one looks lost.
+const ICON_SHARE: f32 = 0.7;
+/// While a card grows into the preview of its file, the icon stops growing here.
+const LARGEST_ICON: f32 = 40.0;
+
+/// Draws a codicon, or its fallback glyph, in the middle of `area` and in proportion to it.
+pub(super) fn type_symbol(canvas: &mut Canvas, font: &Font, area: Rect, name: &str, fallback: &str, color: Color) {
+    let px = (area.width.min(area.height) * ICON_SHARE).round().clamp(13.0, LARGEST_ICON);
+    let icons = Font::icons();
+    let mut bytes = [0; 4];
+    let (font, text): (&Font, &str) = match crate::theme::Theme::codicon(name) {
+        Some(sign) => (&icons, sign.encode_utf8(&mut bytes)),
+        None => (font, fallback),
+    };
+    let size = Vec2::new(font.measure(text, px).x, font.line_height(px));
+    canvas.text(font, text, area.min() + (area.size() - size) * 0.5, px, color);
+}
+
 /// A checkerboard behind pictures, so that clear and dark texels are told apart.
 pub(super) fn checkerboard(canvas: &mut Canvas, theme: &Theme, area: Rect) {
     canvas.fill_rect(area, theme.sunken());
@@ -350,7 +368,7 @@ pub(super) fn paint(
                 Color::WHITE.with_alpha(opacity),
             );
         }
-        Thumb::Loading => icon(
+        Thumb::Loading => type_symbol(
             canvas,
             font,
             area,
@@ -358,9 +376,9 @@ pub(super) fn paint(
             glyph,
             muted.with_alpha(0.4 * opacity),
         ),
-        Thumb::Icon => icon(canvas, font, area, name, glyph, muted.with_alpha(opacity)),
+        Thumb::Icon => type_symbol(canvas, font, area, name, glyph, muted.with_alpha(opacity)),
         Thumb::Missing(_) => {
-            icon(canvas, font, area, name, glyph, muted.with_alpha(opacity));
+            type_symbol(canvas, font, area, name, glyph, muted.with_alpha(opacity));
             canvas.circle(
                 Vec2::new(area.right() - 3.0, area.bottom() - 3.0),
                 3.0,
@@ -1159,6 +1177,23 @@ pub(super) mod tests {
         while texel(&ready(wait(&cache, &path)), 2, 2) != WHITE {
             assert!(Instant::now() < end, "the thumbnail stayed stale");
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The icon stands where the thumbnails of the other cards stand and is about as large as they are, on large cards and in the list.
+    #[test]
+    fn the_icon_of_a_type_fills_most_of_its_square() {
+        for side in [40.0, 20.0] {
+            let area = Rect::new(10.0, 30.0, side, side);
+            for name in ["step.wav", "Coin.hor", "hud.layout.hor", "storm.environment.hor"] {
+                let mut canvas = Canvas::new();
+                paint(&mut canvas, &Theme::default(), &Font::default(), area, &Thumb::Icon, Path::new(name), true, 1.0);
+                let ink = canvas.quad_geometry().map(|(_, quad)| quad).reduce(|all, quad| all.union(quad)).expect("an icon");
+                let share = ink.width.max(ink.height) / side;
+                assert!((0.55..0.85).contains(&share), "{name} fills {share} of {side}");
+                let off = (ink.center() - area.center()).abs().max_element() / side;
+                assert!(off < 0.08, "{name} is {off} of its square beside the middle");
+            }
         }
     }
 

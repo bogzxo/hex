@@ -14,7 +14,7 @@ use super::anim_editor::AnimEditor;
 use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, Thumb, ThumbCache};
-use super::{Hint, Hit, Region, icon, label, pill};
+use super::{Hint, Hit, Region, label, pill};
 
 mod clip_files;
 
@@ -667,7 +667,7 @@ impl AssetsDock {
                         {
                             Some(acting) => acting.paint(canvas, t, picture),
                             None if row.category == Some(Category::Animations) => {
-                                icon(canvas, ctx.font, picture, "play-circle", "\u{25b6}", t.readable_muted());
+                                thumbs::type_symbol(canvas, ctx.font, picture, "play-circle", "\u{25b6}", t.readable_muted());
                             }
                             None => thumbs::paint(
                                 canvas, t, ctx.font, picture, &thumb, path, !self.list, 1.0,
