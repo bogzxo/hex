@@ -410,6 +410,20 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::OpenSettings,
         },
         CommandDescriptor {
+            id: "settings.open_file",
+            label: "Preferences: Open User Settings (File)",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("settings.open_file".to_string()),
+        },
+        CommandDescriptor {
+            id: "keybindings.open_file",
+            label: "Preferences: Open Keyboard Shortcuts (File)",
+            category: "View",
+            shortcut: "",
+            action: AppAction::RunCommand("keybindings.open_file".to_string()),
+        },
+        CommandDescriptor {
             id: "view.zoom_in",
             label: "View: Zoom In",
             category: "View",

@@ -457,6 +457,10 @@ impl SettingsPanel {
         self.rebuild_page();
     }
 
+    pub const fn tab(&self) -> SettingsPanelTab {
+        self.tab
+    }
+
     pub fn set_tab(&mut self, tab: SettingsPanelTab) {
         if self.tab != tab {
             self.tab = tab;

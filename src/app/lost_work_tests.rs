@@ -377,6 +377,23 @@ fn the_settings_open_as_text() {
     open.command("settings.open_file");
     let tabs = open.tabs();
     assert!(tabs.iter().any(|tab| tab.0 == "settings.hor"), "{tabs:?}: {}", app(&mut open.window).shell_said());
+    open.command("keybindings.open_file");
+    let tabs = open.tabs();
+    assert!(tabs.iter().any(|tab| tab.0 == crate::settings::KEYS_FILE), "{tabs:?}: {}", app(&mut open.window).shell_said());
+}
+
+/// The button of the Settings window opened a second list of the shortcuts, and a key recorded in that one was never kept.
+#[test]
+fn the_settings_window_leads_to_the_shortcuts_that_are_kept() {
+    use crate::app::subwindows::SETTINGS_KEYS_COMMAND;
+    use crate::settings::{SettingsPanel, SettingsPanelTab};
+    let mut open = Open::new("lost-shortcuts");
+    open.do_it(AppAction::OpenSettings);
+    let app = app(&mut open.window);
+    let frame = app.subwindows_settings_frame().expect("the Settings window");
+    assert!(app.subwindows_handle_ui_action(frame, &horizon_ui::Action::Command(SETTINGS_KEYS_COMMAND)));
+    let id = app.subwindows_settings_widget().expect("the settings");
+    assert_eq!(app.ui.get_mut::<SettingsPanel>(id).expect("the settings").tab(), SettingsPanelTab::KeyboardShortcuts);
 }
 
 #[test]

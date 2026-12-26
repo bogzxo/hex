@@ -1,4 +1,4 @@
-//! Hex's own floating windows: Settings (`Ctrl+,`), Keyboard Shortcuts (`Ctrl+K Ctrl+S`), About,
+//! Hex's own floating windows: Settings (`Ctrl+,`), which has the keyboard shortcuts (`Ctrl+K Ctrl+S`) too, About,
 //! What's Changed and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
 //! widgets below, mounted on first use and ordered by the window stack (`windows.rs`).
 
@@ -8,15 +8,16 @@ use std::rc::Rc;
 use glam::{Vec2, vec2};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, Image};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_input::{Event, InputEvent, Key};
 use horizon_ui::controls::ButtonVariant;
+use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use horizon_ui::{Action, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 
 use super::HexApp;
 use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::windows::{Mounted, mount_window};
 use crate::bridge::AppAction;
-use crate::settings::{SettingsPanel, SettingsPanelTab, save_to};
+use crate::settings::{SettingsPanel, SettingsPanelTab, save_to, write_keys_hor};
 use crate::theme::AppIconVariant;
 
 const SETTINGS_MIN_W: f32 = 640.0;
@@ -24,7 +25,6 @@ const SETTINGS_MIN_H: f32 = 420.0;
 const SETTINGS_MAX_W: f32 = 1500.0;
 const SETTINGS_MAX_H: f32 = 1000.0;
 const ABOUT_H: f32 = 296.0;
-const KEYBINDINGS_H: f32 = 580.0;
 const RELEASE_H: f32 = 460.0;
 const HIDL_REF_H: f32 = 520.0;
 
@@ -36,429 +36,9 @@ pub(in crate::app) const SETTINGS_KEYS_COMMAND: u64 = 0x4845_5802;
 #[derive(Default)]
 pub(in crate::app) struct SubwindowsState {
     settings: Option<Mounted>,
-    keybindings: Option<Mounted>,
     about: Option<Mounted>,
     whats_changed: Option<Mounted>,
     hidl_ref: Option<Mounted>,
-}
-
-// ---- Keyboard Shortcuts 4-column floating subwindow ---------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SortCol {
-    Command,
-    Keybinding,
-    When,
-    Source,
-}
-
-#[derive(Debug, Clone)]
-struct KeyRow {
-    command: String,
-    id: String,
-    keybinding: String,
-    when: String,
-    source: String,
-    modified: bool,
-}
-
-struct KeybindingsWindow {
-    rows: Vec<KeyRow>,
-    query: String,
-    search_focused: bool,
-    recording: Option<usize>,
-    sort: SortCol,
-    ascending: bool,
-    scroll_y: f32,
-    hover: Option<Vec2>,
-    selected: Option<usize>,
-}
-
-impl KeybindingsWindow {
-    fn new(rows: Vec<KeyRow>) -> Self {
-        Self {
-            rows,
-            query: String::new(),
-            search_focused: true,
-            recording: None,
-            sort: SortCol::Command,
-            ascending: true,
-            scroll_y: 0.0,
-            hover: None,
-            selected: None,
-        }
-    }
-
-    fn filtered(&self) -> Vec<usize> {
-        let q = self.query.trim().to_ascii_lowercase();
-        let only_modified = q.contains("@modified");
-        let needle = q.replace("@modified", "").trim().to_owned();
-        let mut idx: Vec<usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| {
-                if only_modified && !r.modified {
-                    return false;
-                }
-                needle.is_empty()
-                    || r.command.to_ascii_lowercase().contains(&needle)
-                    || r.id.to_ascii_lowercase().contains(&needle)
-                    || r.keybinding.to_ascii_lowercase().contains(&needle)
-                    || r.when.to_ascii_lowercase().contains(&needle)
-            })
-            .map(|(i, _)| i)
-            .collect();
-        idx.sort_by(|&a, &b| {
-            let ra = &self.rows[a];
-            let rb = &self.rows[b];
-            let ord = match self.sort {
-                SortCol::Command => ra.command.cmp(&rb.command),
-                SortCol::Keybinding => ra.keybinding.cmp(&rb.keybinding),
-                SortCol::When => ra.when.cmp(&rb.when),
-                SortCol::Source => ra.source.cmp(&rb.source),
-            };
-            if self.ascending { ord } else { ord.reverse() }
-        });
-        idx
-    }
-
-    fn header_rect(bounds: Rect) -> Rect {
-        Rect::new(bounds.x + 12.0, bounds.y + 46.0, bounds.width - 24.0, 26.0)
-    }
-
-    fn search_rect(bounds: Rect) -> Rect {
-        Rect::new(bounds.x + 12.0, bounds.y + 10.0, bounds.width - 130.0, 28.0)
-    }
-
-    fn modified_pill_rect(bounds: Rect) -> Rect {
-        Rect::new(bounds.right() - 108.0, bounds.y + 10.0, 96.0, 28.0)
-    }
-
-    fn col_splits(header: Rect) -> [f32; 4] {
-        [
-            header.width * 0.42,
-            header.width * 0.22,
-            header.width * 0.20,
-            header.width * 0.16,
-        ]
-    }
-}
-
-impl Widget for KeybindingsWindow {
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        true
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        let t = ctx.theme;
-        let c = &mut *ctx.canvas;
-        let list = self.filtered();
-        {
-            let search = Self::search_rect(b);
-            c.rounded_rect(search, 6.0, t.background);
-            c.stroke_rect(
-                search,
-                6.0,
-                1.0,
-                if self.search_focused {
-                    t.accent
-                } else {
-                    t.border
-                },
-            );
-            let st = if self.query.is_empty() {
-                "Type to search commands, keys, or @modified..."
-            } else {
-                &self.query
-            };
-            let sy = search.y + (search.height - ctx.font.line_height(12.0)) * 0.5;
-            c.text(
-                ctx.font,
-                st,
-                Vec2::new(search.x + 10.0, sy),
-                12.0,
-                if self.query.is_empty() {
-                    t.muted
-                } else {
-                    t.text
-                },
-            );
-
-            // @modified filter pill
-            let pill = Self::modified_pill_rect(b);
-            let mod_on = self.query.contains("@modified");
-            c.rounded_rect(pill, 6.0, if mod_on { t.accent } else { t.elevated });
-            let pw = ctx.font.measure("@modified", 11.5).x;
-            c.text(
-                ctx.font,
-                "@modified",
-                Vec2::new(
-                    pill.x + (pill.width - pw) * 0.5,
-                    pill.y + (pill.height - ctx.font.line_height(11.5)) * 0.5,
-                ),
-                11.5,
-                if mod_on { t.on_accent } else { t.text },
-            );
-
-            // 4-column header
-            let header = Self::header_rect(b);
-            c.fill_rect(header, t.background.with_alpha(0.7));
-            let widths = Self::col_splits(header);
-            let cols = [
-                ("Command", SortCol::Command),
-                ("Keybinding", SortCol::Keybinding),
-                ("When", SortCol::When),
-                ("Source", SortCol::Source),
-            ];
-            let mut cx = header.x + 8.0;
-            let hy = header.y + (header.height - ctx.font.line_height(11.5)) * 0.5;
-            for (i, (label, col)) in cols.iter().enumerate() {
-                let arrow = if self.sort == *col {
-                    if self.ascending {
-                        " \u{25B2}"
-                    } else {
-                        " \u{25BC}"
-                    }
-                } else {
-                    ""
-                };
-                c.text(
-                    ctx.font,
-                    &format!("{label}{arrow}"),
-                    Vec2::new(cx, hy),
-                    11.5,
-                    t.muted,
-                );
-                cx += widths[i];
-            }
-            c.line(
-                Vec2::new(header.x, header.bottom()),
-                Vec2::new(header.right(), header.bottom()),
-                1.0,
-                t.border,
-            );
-
-            // Rows
-            let body = Rect::new(
-                header.x,
-                header.bottom(),
-                header.width,
-                (b.bottom() - header.bottom() - 28.0).max(0.0),
-            );
-            let row_h = 26.0;
-            c.clipped(body, |c| {
-                for (vi, &ri) in list.iter().enumerate() {
-                    let ry = body.y + vi as f32 * row_h - self.scroll_y;
-                    if ry + row_h < body.y || ry > body.bottom() {
-                        continue;
-                    }
-                    let rr = Rect::new(body.x, ry, body.width, row_h);
-                    let is_sel = self.selected == Some(ri);
-                    if is_sel {
-                        c.fill_rect(rr, t.selection.with_alpha(0.5));
-                    } else if vi % 2 == 1 {
-                        c.fill_rect(rr, t.hover.with_alpha(0.35));
-                    }
-                    let row = &self.rows[ri];
-                    let ty = ry + (row_h - ctx.font.line_height(11.5)) * 0.5;
-                    let mut x = body.x + 8.0;
-                    c.text(ctx.font, &row.command, Vec2::new(x, ty), 11.5, t.text);
-                    x += widths[0];
-                    let kb = if self.recording == Some(ri) {
-                        "Press desired key..."
-                    } else {
-                        row.keybinding.as_str()
-                    };
-                    c.text(
-                        ctx.font,
-                        kb,
-                        Vec2::new(x, ty),
-                        11.5,
-                        if self.recording == Some(ri) {
-                            t.accent
-                        } else {
-                            t.text.with_alpha(0.9)
-                        },
-                    );
-                    x += widths[1];
-                    c.text(ctx.font, &row.when, Vec2::new(x, ty), 11.0, t.muted);
-                    x += widths[2];
-                    c.text(ctx.font, &row.source, Vec2::new(x, ty), 11.0, t.muted);
-                }
-            });
-
-            // Footer hint
-            let foot = format!(
-                "{} shortcuts  ·  Alt+K to record key  ·  Esc to close",
-                list.len()
-            );
-            c.text(
-                ctx.font,
-                &foot,
-                Vec2::new(b.x + 14.0, b.bottom() - 22.0),
-                11.0,
-                t.muted,
-            );
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match &event.event {
-            InputEvent::Pointer(p) if p.phase == Phase::Move => {
-                self.hover = Some(p.position);
-                if ctx.bounds.contains(p.position) {
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Scroll(scroll) => {
-                if ctx
-                    .bounds
-                    .contains(self.hover.unwrap_or(ctx.bounds.center()))
-                {
-                    let max_scroll = (self.filtered().len() as f32 * 26.0 - 200.0).max(0.0);
-                    let dy = if scroll.unit == horizon_input::ScrollUnit::Lines {
-                        scroll.delta.y * 34.0
-                    } else {
-                        scroll.pixels(ctx.bounds.size()).y
-                    };
-                    self.scroll_y = (self.scroll_y - dy).clamp(0.0, max_scroll);
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(p) if p.button == MouseButton::Left && p.phase == Phase::Down => {
-                let position = &p.position;
-                if !ctx.bounds.contains(*position) {
-                    return;
-                }
-                let pill = Self::modified_pill_rect(ctx.bounds);
-                if pill.contains(*position) {
-                    if self.query.contains("@modified") {
-                        self.query = self.query.replace("@modified", "").trim().to_owned();
-                    } else {
-                        self.query = format!("@modified {}", self.query).trim().to_owned();
-                    }
-                    self.scroll_y = 0.0;
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                let header = Self::header_rect(ctx.bounds);
-                if header.contains(*position) {
-                    let widths = Self::col_splits(header);
-                    let rel = position.x - header.x;
-                    let col = if rel < widths[0] {
-                        SortCol::Command
-                    } else if rel < widths[0] + widths[1] {
-                        SortCol::Keybinding
-                    } else if rel < widths[0] + widths[1] + widths[2] {
-                        SortCol::When
-                    } else {
-                        SortCol::Source
-                    };
-                    if self.sort == col {
-                        self.ascending = !self.ascending;
-                    } else {
-                        self.sort = col;
-                        self.ascending = true;
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                let body = Rect::new(
-                    header.x,
-                    header.bottom(),
-                    header.width,
-                    (ctx.bounds.bottom() - header.bottom() - 28.0).max(0.0),
-                );
-                if body.contains(*position) {
-                    let vi = ((position.y - body.y + self.scroll_y) / 26.0).floor() as isize;
-                    let list = self.filtered();
-                    if vi >= 0 && (vi as usize) < list.len() {
-                        let ri = list[vi as usize];
-                        self.selected = Some(ri);
-                        self.search_focused = false;
-                    }
-                } else if Self::search_rect(ctx.bounds).contains(*position) {
-                    self.search_focused = true;
-                }
-                ctx.consume();
-                ctx.redraw();
-            }
-            InputEvent::Text(text) => {
-                if self.search_focused && self.recording.is_none() {
-                    self.query.push_str(text);
-                    self.scroll_y = 0.0;
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                // `Escape` first gives up a key being recorded; otherwise it is the window's.
-                if *key == Key::Escape {
-                    if self.recording.take().is_some() {
-                        ctx.consume();
-                        ctx.redraw();
-                    }
-                    return;
-                }
-                if event.modifiers.alt && *key == Key::K {
-                    if let Some(ri) = self.selected {
-                        self.recording = Some(ri);
-                        ctx.consume();
-                        ctx.redraw();
-                        return;
-                    }
-                }
-                if let Some(ri) = self.recording {
-                    let mut parts = Vec::new();
-                    if event.modifiers.primary() {
-                        parts.push("Ctrl");
-                    }
-                    if event.modifiers.alt {
-                        parts.push("Alt");
-                    }
-                    if event.modifiers.shift {
-                        parts.push("Shift");
-                    }
-                    let key_name = format!("{key:?}");
-                    parts.push(&key_name);
-                    if let Some(row) = self.rows.get_mut(ri) {
-                        row.keybinding = parts.join("+");
-                        row.modified = true;
-                    }
-                    self.recording = None;
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
-                if self.search_focused && *key == Key::Backspace {
-                    self.query.pop();
-                    self.scroll_y = 0.0;
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 // ---- About Hex (440×296 fixed size) -------------------------------------------------------------
@@ -806,6 +386,11 @@ fn settings_default_rect(viewport: Vec2) -> Rect {
 
 impl HexApp {
     /// Returns the floating [`SettingsPanel`] widget ID if mounted.
+    #[cfg(test)]
+    pub(in crate::app) fn subwindows_settings_frame(&self) -> Option<WidgetId> {
+        self.subwindows_state.settings.map(|window| window.frame)
+    }
+
     pub(in crate::app) fn subwindows_settings_widget(&self) -> Option<WidgetId> {
         self.subwindows_state.settings.map(|window| window.body)
     }
@@ -876,52 +461,6 @@ impl HexApp {
         } else {
             vec2(1440.0, 900.0)
         }
-    }
-
-    /// Opens the floating Keyboard Shortcuts subwindow (`Ctrl+K Ctrl+S`).
-    pub(in crate::app) fn subwindows_open_keybindings(&mut self) {
-        let rows: Vec<KeyRow> = self
-            .commands
-            .iter()
-            .map(|cmd| {
-                let kb = self.keybindings.borrow();
-                let binding = kb
-                    .shortcut_of(cmd.id)
-                    .map(|s| s.to_owned())
-                    .unwrap_or_else(|| cmd.shortcut.to_owned());
-                let modified = kb
-                    .original_of(cmd.label)
-                    .is_some_and(|orig| orig != binding.as_str());
-                KeyRow {
-                    command: cmd.label.to_owned(),
-                    id: cmd.id.to_owned(),
-                    keybinding: binding,
-                    when: String::new(),
-                    source: if modified { "User" } else { "Default" }.to_owned(),
-                    modified,
-                }
-            })
-            .collect();
-        let window = match self.subwindows_state.keybindings {
-            Some(window) => {
-                if let Some(table) = self.ui.get_mut::<KeybindingsWindow>(window.body) {
-                    table.rows = rows;
-                }
-                window
-            }
-            None => {
-                let frame = FloatingWindow::new("Keyboard Shortcuts")
-                    .with_icon("keyboard")
-                    .with_size(WindowSize::Large)
-                    .with_height(KEYBINDINGS_H)
-                    .with_body_padding(0.0)
-                    .with_resizable(vec2(560.0, 340.0));
-                let window = mount_window(&mut self.ui, frame, KeybindingsWindow::new(rows));
-                self.subwindows_state.keybindings = Some(window);
-                window
-            }
-        };
-        self.window_show(window);
     }
 
     /// Opens the About Hex window.
@@ -997,7 +536,7 @@ impl HexApp {
                 true
             }
             Action::Command(SETTINGS_KEYS_COMMAND) => {
-                self.subwindows_open_keybindings();
+                self.shell_open_settings_at(SettingsPanelTab::KeyboardShortcuts, None);
                 true
             }
             _ => false,
@@ -1019,6 +558,21 @@ impl HexApp {
         self.queue.push(AppAction::OpenFile(path));
     }
 
+    /// Opens the keyboard shortcuts as text, in a file without any if none was changed yet.
+    fn subwindows_open_keys_file(&mut self) {
+        let Some(path) = self.session_state.controller.paths().map(|paths| paths.keys_file.clone()) else {
+            return;
+        };
+        if !path.exists() {
+            let empty = write_keys_hor(&[]).map_err(|error| error.to_string());
+            if let Err(error) = empty.and_then(|text| DiskStorage.write(&path, &text).map_err(|error| error.to_string())) {
+                self.set_status(format!("The keyboard shortcuts can't be opened: {error}"), true);
+                return;
+            }
+        }
+        self.queue.push(AppAction::OpenFile(path));
+    }
+
     /// Handles subwindow commands from menus, palette, or Welcome footer links.
     pub(in crate::app) fn subwindows_run_command(&mut self, id: &str) -> bool {
         match id {
@@ -1026,9 +580,7 @@ impl HexApp {
                 self.subwindows_open_settings();
             }
             "settings.open_file" => self.subwindows_open_settings_file(),
-            "keybindings.open" | "workbench.action.openGlobalKeybindings" => {
-                self.subwindows_open_keybindings();
-            }
+            "keybindings.open_file" => self.subwindows_open_keys_file(),
             "help.about" => self.subwindows_open_about(),
             "help.whats_changed" | "help.release_notes" => self.subwindows_open_whats_changed(),
             // `help.hidl` is what the Help menu and the Welcome footer send.

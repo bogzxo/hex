@@ -1053,7 +1053,7 @@ impl HexApp {
 
     /// Opens the Settings window on `tab`, scrolled to `section` when one is given. A search left
     /// over from the last visit is cleared first, because it could be hiding that section.
-    fn shell_open_settings_at(&mut self, tab: SettingsPanelTab, section: Option<&str>) {
+    pub(super) fn shell_open_settings_at(&mut self, tab: SettingsPanelTab, section: Option<&str>) {
         self.subwindows_open_settings();
         let Some(id) = self.subwindows_settings_widget() else {
             return;
