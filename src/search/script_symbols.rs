@@ -48,7 +48,7 @@ fn declares(word: &str) -> Option<(SymbolKind, Ground)> {
 fn goes_before(word: &str) -> bool {
     matches!(
         word,
-        "public" | "private" | "open" | "abstract" | "partial" | "static" | "thread"
+        "public" | "private" | "open" | "abstract" | "partial" | "static" | "thread" | "async" | "once"
     )
 }
 
@@ -391,6 +391,12 @@ entity Player : prefabs.base {
                 "9 Player/feet property",
             ]
         );
+    }
+
+    #[test]
+    fn words_in_front_of_a_function_dont_hide_it() {
+        let source = "class Tea {\n    open async func brew() { }\n}\nonce func table() { once ready { } }\n";
+        assert_eq!(listed(source), ["0 /Tea class", "1 Tea/brew method", "3 /table function"]);
     }
 
     #[test]
