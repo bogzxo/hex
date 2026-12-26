@@ -131,7 +131,7 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
             .collect();
         let truncated = all_lines.len() > MAX_LINES || size_bytes > MAX_READ_BYTES;
         let subtitle = match total {
-            Some(n) => format!("{size_label} \u{b7} {n} lines \u{b7} {encoding}"),
+            Some(n) => format!("{size_label} \u{b7} {} \u{b7} {encoding}", counted(n, "line")),
             None => format!("{size_label} \u{b7} {encoding} (excerpt)"),
         };
         return (

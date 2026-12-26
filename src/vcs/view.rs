@@ -802,7 +802,7 @@ pub fn build_commit_box(
     } else if never {
         "Nothing Staged".to_owned()
     } else {
-        format!("Commit ({change_count} changes)")
+        format!("Commit ({})", crate::words::counted(change_count, "change"))
     };
     let branch = status.branch_display();
     let placeholder = if multiple_repos {
