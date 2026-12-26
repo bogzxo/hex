@@ -47,9 +47,10 @@ pub fn tests_in(source: &str, file: &Path, path: &str) -> Vec<TestCase> {
     let functions = hidl_test_functions(source).into_iter();
     let test = |(at, name): (u32, &str)| {
         let at = at as usize;
-        // The attributes stand above the function, with comments between them.
-        let mut above = lines[..at].iter().rev().take_while(|line| line.starts_with('@') || line.starts_with("//"));
-        let scene = above.find_map(|line| line.strip_prefix("@scene(")?.split([',', ')']).next());
+        // The attributes stand in front of the function or above it, with comments between them.
+        let above = lines[..at].iter().rev().take_while(|line| line.starts_with('@') || line.starts_with("//"));
+        let mut attributes = std::iter::once(&lines[at]).chain(above);
+        let scene = attributes.find_map(|line| line.split_once("@scene(")?.1.split([',', ')']).next());
         TestCase {
             full_name: full_name(path, name),
             suite: path.to_owned(),
@@ -167,6 +168,15 @@ mod tests {
         let found: Vec<_> = project.tests.iter().map(|test| (test.full_name.as_str(), test.scene.as_deref(), test.line)).collect();
         let doors = [("scripts/Doors.hor::test_plain", None, 2), ("scripts/Doors.hor::test_door", Some("scenes.Level"), 6)];
         assert_eq!(found, [doors[0], doors[1], ("A.hor::test_a", None, 1)]);
+    }
+
+    #[test]
+    fn a_scene_may_stand_in_the_line_of_the_function() {
+        let source = "@scene(scenes.Level) async func test_door(): bool {\n    return true;\n}\n@scene(scenes.Cave, limit: 9s) func test_cave(): bool => true;\nfunc test_plain(): bool => true;\n@slow func help(): bool => true;\n";
+        let tests = tests_in(source, Path::new("A.hor"), "A.hor");
+        let found: Vec<_> = tests.iter().map(|test| (test.name.as_str(), test.scene.as_deref(), test.line)).collect();
+        let (door, cave) = (("test_door", Some("scenes.Level"), 1), ("test_cave", Some("scenes.Cave"), 4));
+        assert_eq!(found, [door, cave, ("test_plain", None, 5)]);
     }
 
     #[test]

@@ -297,10 +297,24 @@ impl FunctionCost {
     }
 }
 
+/// A line without the attributes at its start, such as `@scene(scenes.Level, limit: 90s)`.
+pub(crate) fn without_attributes(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    while let Some(attribute) = rest.strip_prefix('@') {
+        let name = attribute.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.'));
+        rest = match name.strip_prefix('(').map(|inside| inside.split_once(')')) {
+            Some(Some((_, after))) => after.trim_start(),
+            // It goes on in the next line.
+            Some(None) => "",
+            None => name.trim_start(),
+        };
+    }
+    rest
+}
+
 /// The name a line declares a function with, `None` for any other line.
 pub(crate) fn function_header(line: &str) -> Option<&str> {
-    let mut words = line
-        .trim_start()
+    let mut words = without_attributes(line)
         .split(|c: char| c.is_whitespace() || c == '(' || c == '<')
         .filter(|word| !word.is_empty())
         .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "static" | "extern"));
