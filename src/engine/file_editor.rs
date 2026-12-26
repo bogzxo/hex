@@ -22,8 +22,29 @@ pub(super) trait FileEditor {
     fn path(&self) -> &Path;
     /// Whether it has changes that its file doesn't have.
     fn is_unsaved(&self) -> bool;
-    /// Writes them, and comes back when they are in the file.
+    /// The file that they go to. It lies beside a model for its rig.
+    fn file(&self) -> PathBuf {
+        self.path().to_owned()
+    }
+    /// Writes them, and comes back when they are in the file, or without having written anything when it [`asks`](Self::asks).
     fn save(&mut self) -> Result<(), String>;
+    /// Whether somebody has to decide which one counts, since another program wrote or deleted the file and there are changes
+    /// here that it doesn't have. It is said once, and again by each try to save.
+    fn asks(&mut self) -> bool {
+        false
+    }
+    /// Writes what is here over what another program left in the file.
+    fn keep_mine(&mut self) -> Result<(), String> {
+        self.save()
+    }
+    /// Goes on with what the file has now. One step back brings the changes made here again.
+    fn take_other(&mut self) -> Result<(), String> {
+        Err("This editor can't take another file.".into())
+    }
+    /// Writes what is here into another file, and goes on with what its own has now.
+    fn save_as(&mut self, _target: &Path) -> Result<(), String> {
+        Err("This editor only writes its own file.".into())
+    }
     fn history(&mut self, redo: bool);
     /// These files of the project were written, came or went, or any of them if there are none.
     fn files_changed(&mut self, files: &[PathBuf]);
@@ -104,6 +125,23 @@ impl FileEditors {
         let front = self.front.borrow();
         let all = front.iter().chain(&self.behind);
         all.filter(|editor| editor.is_unsaved()).map(|editor| editor.path().to_owned()).collect()
+    }
+
+    /// Whether the editor of `path`, or the one whose changes go there, has some that aren't saved.
+    pub fn is_unsaved(&self, path: &Path) -> bool {
+        let front = self.front.borrow();
+        let mut all = front.iter().chain(&self.behind);
+        all.any(|editor| editor.is_unsaved() && (editor.path() == path || editor.file() == path))
+    }
+
+    /// The editor whose changes go to `file`.
+    pub fn of_file(&mut self, file: &Path) -> Option<&mut Box<dyn FileEditor>> {
+        self.all().find(|editor| editor.file() == file)
+    }
+
+    /// The files about which somebody has to be asked now, see [`FileEditor::asks`].
+    pub fn questions(&mut self) -> Vec<PathBuf> {
+        self.all().filter_map(|editor| editor.asks().then(|| editor.file())).collect()
     }
 
     /// Saves the one in front. `None` when the scene is.
