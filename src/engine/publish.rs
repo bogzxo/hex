@@ -278,14 +278,13 @@ pub(crate) enum Stage {
     Running,
     Passed(u64),
     Skipped,
-    Failed(String),
+    Failed,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Report {
     pub output: PathBuf,
     pub bytes: u64,
-    pub sha256: String,
     pub millis: u64,
     pub manifest: Manifest,
     pub entries: usize,
@@ -363,7 +362,7 @@ fn step<T>(
             Ok(value)
         }
         Err(error) => {
-            emit(Event::Stage(index, Stage::Failed(error.clone())));
+            emit(Event::Stage(index, Stage::Failed));
             Err(format!("{}: {error}", STAGES[index]))
         }
     }
@@ -638,16 +637,7 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
         }
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut candidates = player_candidates(&exe, target);
-    #[cfg(target_os = "windows")]
-    if target.is_host() {
-        candidates.push(PathBuf::from(r"D:\Dev\rust\bin\horizon-player.exe"));
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let base = PathBuf::from(local).join("HorizonNativePhase1");
-            candidates.push(base.join("release").join("horizon-player.exe"));
-            candidates.push(base.join("fast").join("horizon-player.exe"));
-        }
-    }
+    let candidates = player_candidates(&exe, target);
     candidates
         .iter()
         .find(|path| path.is_file())
@@ -865,7 +855,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
     let (mut beside, mut files_beside) = (Entries::new(), Files::new());
-    let (entries, is_3d, sha256, tier) = step(options, emit, 3, |emit| {
+    let (entries, is_3d) = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
@@ -959,7 +949,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             reach::bytes(size),
             &sha256[..16]
         )));
-        Ok(Some((count, package::is_3d(&entries), sha256, tier)))
+        Ok(Some((count, package::is_3d(&entries))))
     })?
     .ok_or("No pack")?;
 
@@ -1047,7 +1037,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     Ok(Report {
         bytes: dir_size(&output),
         output,
-        sha256,
         millis: started.elapsed().as_millis() as u64,
         manifest: plan.manifest,
         entries,
@@ -1666,7 +1655,7 @@ mod tests {
         let work = Work::new().unwrap();
         let mut baked = Entries::new();
         baked.insert("scripts/A.hor".into(), b"func a() {}".to_vec());
-        let mut build = |player: &Path| build_image(player, &baked, &work, &mut |_| {});
+        let build = |player: &Path| build_image(player, &baked, &work, &mut |_| {});
         // Never run anything that is not the player.
         let error = build(&work.0.join("hidl")).unwrap_err();
         assert!(error.contains("is not horizon-player"), "{error}");

@@ -714,11 +714,6 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// The folder whose game is open.
-    pub(crate) fn workspace(&self) -> Option<&Path> {
-        self.root.as_deref()
-    }
-
     pub(crate) fn set_workspace_data(&mut self, root: Option<PathBuf>, preferred: Option<PathBuf>) {
         if self.root == root && self.document.is_some() {
             return;

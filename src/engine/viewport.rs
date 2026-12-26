@@ -696,7 +696,7 @@ impl Viewport {
     }
 
     pub fn frame(&mut self, area: Rect, doc: &Document, selected: Option<usize>) {
-        if selected.is_none() {
+        let Some(id) = selected else {
             let root = self.last_root.borrow().clone();
             let (pan, zoom) = self.compute_scene_frame(area, doc, root.as_deref());
             self.pan = pan;
@@ -704,16 +704,8 @@ impl Viewport {
             self.zoom_goal = zoom;
             *self.pending_frame.get_mut() = None;
             return;
-        }
-        let mut extents = Rect::ZERO;
-        for id in selected {
-            let bounds = self.screen_rect(area, doc, id);
-            extents = if extents.is_empty() {
-                bounds
-            } else {
-                extents.union(bounds)
-            };
-        }
+        };
+        let extents = self.screen_rect(area, doc, id);
         if extents.is_empty() {
             self.reset(area);
             return;

@@ -245,13 +245,6 @@ impl AnimEditor {
         self.sheet().map(|(_, source)| source)
     }
 
-    /// The frame size of the slicer.
-    pub fn cell(&self) -> Option<Vec2> {
-        let state = self.state.borrow();
-        state.image.as_ref()?;
-        Some(Vec2::new(state.cell.0 as f32, state.cell.1 as f32))
-    }
-
     /// Writes `<picture>.sheet.hor` beside the picture, and says where and what the sprite is
     /// called. A file someone else wrote is left alone.
     pub fn save_sheet(&self) -> Result<(PathBuf, String), String> {
