@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -46,6 +46,8 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     if let Some(folder) = std::env::var_os(SANDBOX) {
         return body(Path::new(&folder));
     }
+    static OLD: Once = Once::new();
+    OLD.call_once(clear_old_runs);
     let folder = std::env::temp_dir().join(format!("hex-session-{}-{}", test.replace("::", "-"), std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(folder.join("bin")).expect("a temporary folder");
@@ -80,8 +82,28 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         .envs(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home)))
         .status()
         .expect("a process of its own");
-    assert!(status.success(), "{test} failed in {}", folder.display());
+    if !status.success() {
+        // What it wrote is there to be read. Its programs are those of the build and take 350 MB each time.
+        for program in fs::read_dir(folder.join("bin")).into_iter().flatten().flatten() {
+            let _ = fs::remove_file(program.path());
+        }
+        panic!("{test} failed in {}", folder.display());
+    }
     let _ = fs::remove_dir_all(&folder);
+}
+
+/// Takes away what runs left in the folder for temporary files that failed or were stopped more than a day ago. A program
+/// that is ended from outside can't do it itself.
+fn clear_old_runs() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    for entry in fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let ours = name.to_str().is_some_and(|name| ["hex-session-", "hex-test-data-"].iter().any(|start| name.starts_with(start)));
+        let age = entry.metadata().and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
+        if ours && age.is_some_and(|age| age > DAY) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 fn take_along(from: &Path, to: &Path) {
