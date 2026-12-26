@@ -16,8 +16,9 @@ use super::merge::{MergeBlock, MergeModel, MergeRegion};
 
 pub(super) const TITLE_HEIGHT: f32 = 24.0;
 const GAP: f32 = 6.0;
-/// From here on the three texts stand beside each other, below it the sides are over the result.
-const THREE_BESIDE: f32 = 960.0;
+/// From here on the three texts stand beside each other, below it the sides are over the result. Each has room for a line of
+/// usual length then, and the result for the row that answers a conflict.
+const THREE_BESIDE: f32 = 1800.0;
 /// Below this there is only room for the result.
 const TWO_BESIDE: f32 = 480.0;
 
@@ -557,8 +558,9 @@ mod tests {
     #[test]
     fn there_is_room_for_the_result_at_every_width() {
         for (width, base, wanted) in [
-            (1200.0, false, vec![Pane::Current, Pane::Result, Pane::Incoming]),
-            (1200.0, true, vec![Pane::Base, Pane::Result]),
+            (1900.0, false, vec![Pane::Current, Pane::Result, Pane::Incoming]),
+            (1900.0, true, vec![Pane::Base, Pane::Result]),
+            (1470.0, false, vec![Pane::Current, Pane::Incoming, Pane::Result]),
             (700.0, false, vec![Pane::Current, Pane::Incoming, Pane::Result]),
             (700.0, true, vec![Pane::Base, Pane::Result]),
             (300.0, false, vec![Pane::Result]),

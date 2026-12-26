@@ -347,6 +347,9 @@ fn the_merge_editor_is_written_in_like_a_file() {
     window.click(at.x, at.y - 5.0);
     window.types("!");
     assert_eq!(result(&mut window), ("on!e\n".to_owned(), 0), "where the click was");
+    window.frame();
+    let place = app(&mut window).shown_status[3].clone();
+    assert_eq!(place, "Ln 1, Col 4", "of the result and not of the file behind it");
     assert_eq!(window.text(), behind);
 
     press(&mut window, with_control(Key::S));

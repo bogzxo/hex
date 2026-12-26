@@ -882,7 +882,7 @@ impl super::HexApp {
     }
 
     /// Runs `f` on the mounted merge editor, if it exists.
-    fn vcs_merge_mut<R>(&mut self, f: impl FnOnce(&mut MergeConflictView) -> R) -> Option<R> {
+    pub(super) fn vcs_merge_mut<R>(&mut self, f: impl FnOnce(&mut MergeConflictView) -> R) -> Option<R> {
         let id = self.vcs_state.merge_widget?;
         let wb_id = self.workbench_host?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;

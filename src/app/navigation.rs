@@ -65,6 +65,7 @@ use horizon::ui::commands::Choice;
 use horizon::ui::{Action, WidgetId};
 use horizon_input::{InputEvent, InputState, Key, Modifiers};
 use horizon_text::TextPosition;
+use unicode_segmentation::UnicodeSegmentation;
 use web_time::Instant;
 
 use crate::bridge::{AppAction, SidebarView};
@@ -651,10 +652,10 @@ fn line_rows(lines: &[String], rest: &str) -> Vec<NavRow> {
         };
         let mut row = row_for(line, said);
         if let Some(column) = column {
-            row.target = NavTarget::Line {
-                line,
-                column: column.saturating_sub(1),
-            };
+            // The same count as in the status bar.
+            let mut letters = lines[line].grapheme_indices(true);
+            let column = letters.nth(column.saturating_sub(1)).map_or(lines[line].len(), |(at, _)| at);
+            row.target = NavTarget::Line { line, column };
         }
         rows.push(row);
         if column.is_none() && number >= 1 {

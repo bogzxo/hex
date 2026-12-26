@@ -716,6 +716,28 @@ fn the_palette_has_what_the_menus_offer() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Both counted bytes, so behind a word with an umlaut they were a letter too far.
+#[test]
+fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {
+    let (mut window, folder) = with_a_file("columns");
+    let ctrl = |key: Key| KeyStroke { key, control: true, shift: false, alt: false, raw_control: false };
+    press(&mut window, ctrl(Key::Home));
+    window.types("größe ");
+    window.frame();
+    assert_eq!(app(&mut window).shown_status[3], "Ln 1, Col 7");
+
+    press(&mut window, ctrl(Key::G));
+    window.types("1:5");
+    window.frame();
+    window.key(Key::Enter, None);
+    window.frame();
+    assert_eq!(app(&mut window).shown_status[3], "Ln 1, Col 5");
+    window.types("!");
+    assert!(window.text().starts_with("größ!e "), "{}", window.text());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn the_palette_runs_the_commands_of_the_terminal() {
     let (mut window, folder) = with_a_file("terminal-commands");

@@ -2922,7 +2922,8 @@ impl HexApp {
         // `format!` allocations on steady/mouse-move frames.
         let zoom_percent = (self.settings.borrow().code_zoom * 100.0).round() as u32;
         let document_fields = self.status_shows_document_fields();
-        if let Some(tab_id) = self.mounted_tab
+        if !self.vcs_merge_visible()
+            && let Some(tab_id) = self.mounted_tab
             && self
                 .editor
                 .active_tab()
@@ -2935,7 +2936,7 @@ impl HexApp {
                     let pos = w.caret_position();
                     Some((
                         pos.line + 1,
-                        pos.column + 1,
+                        w.document().grapheme_column(pos) + 1,
                         SelectedChars::of(known, tab_id, w),
                     ))
                 })
@@ -3006,7 +3007,7 @@ impl HexApp {
                         let selected = SelectedChars::of(known, tab_id, w);
                         Some((
                             pos.line + 1,
-                            pos.column + 1,
+                            w.document().grapheme_column(pos) + 1,
                             selected.map_or(0, |s| s.count),
                         ))
                     })
@@ -3061,6 +3062,8 @@ impl HexApp {
             }
         };
 
+        let merging = self.vcs_merge_visible().then(|| self.vcs_merge_mut(|view| view.line_and_column())).flatten();
+        let (line, column) = merging.unwrap_or((line, column));
         let cursor_text = format!("Ln {line}, Col {column}");
         let encoding_text = format!("{raw_enc} · {line_ending}");
         let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);

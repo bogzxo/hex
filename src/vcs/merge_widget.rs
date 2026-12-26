@@ -365,6 +365,13 @@ impl MergeConflictView {
         }
     }
 
+    /// The line and the column in the result that the status bar names, both from 1.
+    pub(crate) fn line_and_column(&self) -> (usize, usize) {
+        let document = self.panes.result().document();
+        let caret = document.caret();
+        (caret.line + 1, document.grapheme_column(caret) + 1)
+    }
+
     fn caret_at(&self) -> usize {
         let document = self.panes.result().document();
         document.offset_of(document.caret())

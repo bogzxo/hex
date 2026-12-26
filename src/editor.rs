@@ -438,10 +438,11 @@ impl EditorTab {
         }
     }
 
-    /// 1-based `(line, column)` for status-bar display.
+    /// 1-based `(line, column)` for status-bar display. The column counts what the caret steps over, not bytes.
     pub fn line_col_1based(&self) -> (usize, usize) {
         let pos = self.caret();
-        (pos.line + 1, pos.column + 1)
+        let column = if self.is_diff() { pos.column } else { self.widget.document().grapheme_column(pos) };
+        (pos.line + 1, column + 1)
     }
 
     pub fn language_id(&self) -> String {
