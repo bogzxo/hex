@@ -121,7 +121,7 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use crate::search::{FindBar, SearchPanel};
+use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
 use crate::theme::{Theme as HexTheme, WelcomeView};
@@ -215,7 +215,6 @@ pub struct HexApp {
     editor: Editor,
     mounted_tab: Option<TabId>,
     gutter_tab: Option<TabId>,
-    find_bar: FindBar,
     dock: Dock,
     welcome: WelcomeView,
     vcs: Rc<RefCell<SourceControl>>,
@@ -432,7 +431,6 @@ impl HexApp {
             editor: Editor::default(),
             mounted_tab: None,
             gutter_tab: None,
-            find_bar: FindBar::new(),
             dock: Dock::new(),
             welcome: WelcomeView::new(),
             vcs: Rc::new(RefCell::new(SourceControl::new())),
@@ -933,14 +931,6 @@ impl HexApp {
     fn with_editor<R>(&mut self, f: impl FnOnce(&mut Editor) -> R) -> R {
         self.unmount_active_editor();
         let result = f(&mut self.editor);
-        let actions = self.editor.take_actions();
-        self.queue.extend(actions);
-        result
-    }
-
-    fn with_editor_and_find<R>(&mut self, f: impl FnOnce(&mut Editor, &mut FindBar) -> R) -> R {
-        self.unmount_active_editor();
-        let result = f(&mut self.editor, &mut self.find_bar);
         let actions = self.editor.take_actions();
         self.queue.extend(actions);
         result
@@ -2535,7 +2525,6 @@ impl HexApp {
                 self.mount_active_editor();
             }
             AppAction::FindInFile => {
-                // Use CodeEditor's built-in Find bar directly (no duplicate outer FindBar overlay).
                 self.with_editor(|ed| {
                     if let Some(widget) = ed.active_widget_mut() {
                         widget.open_find(false);
@@ -3850,20 +3839,9 @@ impl HexApp {
         // frame: a window drag runs at the display rate.
         self.external_poll += dt;
         let due = self.external_poll >= 1.5;
-        let external = if due || self.find_bar.is_open() {
-            if due {
-                self.external_poll = 0.0;
-            }
-            self.with_editor_and_find(|ed, find| {
-                if find.is_open() {
-                    find.sync_with_editor(ed);
-                }
-                if due {
-                    ed.poll_external_changes()
-                } else {
-                    Vec::new()
-                }
-            })
+        let external = if due {
+            self.external_poll = 0.0;
+            self.with_editor(Editor::poll_external_changes)
         } else {
             Vec::new()
         };

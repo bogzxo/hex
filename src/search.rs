@@ -1,30 +1,26 @@
 //! Hex Find & Replace across the active editor and workspace files.
 //!
 //! Direct Rust port of C# `Hex.Core/Search/*` and `Hex.Dawn/Code/DawnScene.Search*.cs`.
-//! Exposes pure headless models ([`SearchState`], [`EditorFindState`]), cancellable workspace
+//! Exposes a pure headless model ([`SearchState`]), cancellable workspace
 //! scanning ([`SearchRunner`], [`search_workspace`]), targeted BOM/encoding-preserving replacement
 //! ([`replace_in`]), and a self-contained [`SearchPanel`] widget implementing `horizon_ui::Widget`.
 //!
 //! Actual editor buffer ownership stays with the editor owner: open-buffer searches read snapshots
-//! passed in, and replacements delegate open files to caller callbacks or return explicit
-//! [`EditorEdit`] operations.
+//! passed in, and replacements delegate open files to caller callbacks. The find box of a file is the code editor's own.
 
 mod engine;
-mod find_bar;
 mod glob;
 mod quick_open;
 mod script_symbols;
 
 pub use engine::{
     FileGroup, MAX_READ_BYTES, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome, SearchResult, SearchRunner, SearchSaid,
-    WalkedFile, all_matches, all_matches_into, build_regex, describe_options, first_match,
-    group_results, in_text_or_comment, is_text_file, is_whole_word, is_word_char,
+    WalkedFile, all_matches_into, build_regex, group_results, is_text_file, is_whole_word, is_word_char,
     normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_text,
     replacement_text, search_workspace, walk_quick_open_files, walk_text_files,
 };
-pub use find_bar::{FindBar, FindBarField};
 pub use glob::{Excludes, Glob, IgnoreFile, Scope, USUAL_FILES_EXCLUDE, USUAL_SEARCH_EXCLUDE};
-pub use horizon_text::{FindOptions, TextMatch};
+pub use horizon_text::FindOptions;
 pub use quick_open::{
     FileArena, GO_TO_ALL_MOST, IndexedFile, QuickOpenFile, QuickOpenMode, QuickOpenSymbol,
     SYMBOL_INDEX_MAX_BYTES, SYMBOL_INDEX_MAX_SYMBOLS, SymbolEntry, SymbolKind, compare_go_to_all,
@@ -52,211 +48,6 @@ pub const OPEN_MULTIBUFFER_COMMAND: &str = "search.open_multibuffer";
 
 /// Debounce wait before triggering Find in Files while typing (`DawnScene.SEARCH_WAIT`).
 pub const SEARCH_DEBOUNCE_SECS: f32 = 0.25;
-
-/// Single explicit replacement edit instruction returned by [`EditorFindState`] so the editor
-/// owner keeps full ownership of its document buffer and undo stack.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EditorEdit {
-    /// 0-based line index.
-    pub line: usize,
-    /// 0-based UTF-8 byte column.
-    pub column: usize,
-    /// Length in UTF-8 bytes of the matched slice to replace.
-    pub length: usize,
-    /// Replacement text (with regex groups already expanded when `options.regex` is enabled).
-    pub replacement: String,
-}
-
-/// Headless single-file Find/Replace model (`Ctrl+F` / `Ctrl+H`) keeping buffer ownership with
-/// the editor owner.
-#[derive(Clone, Debug, Default)]
-pub struct EditorFindState {
-    pub open: bool,
-    pub replace_open: bool,
-    pub query: String,
-    pub replace_text: String,
-    pub options: FindOptions,
-    pub matches: Vec<TextMatch>,
-    pub current: Option<usize>,
-    pub error: Option<String>,
-}
-
-impl EditorFindState {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn open_find(&mut self, replace: bool, seed: Option<&str>) {
-        self.open = true;
-        if replace {
-            self.replace_open = true;
-        }
-        if let Some(text) = seed
-            && !text.is_empty()
-            && !text.contains('\n')
-        {
-            self.query = if self.options.regex {
-                regex::escape(text)
-            } else {
-                text.to_owned()
-            };
-        }
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
-    /// Recomputes all matches in `lines` without mutating the editor buffer.
-    pub fn refresh(&mut self, lines: &[String]) {
-        self.matches.clear();
-        self.error = None;
-        if self.query.is_empty() {
-            self.current = None;
-            return;
-        }
-        let compiled = if self.options.regex {
-            match build_regex(&self.query, self.options) {
-                Ok(re) => Some(re),
-                Err(err) => {
-                    self.error = Some(err);
-                    self.current = None;
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-
-        let mut line_hits = Vec::new();
-        for (line_idx, text) in lines.iter().enumerate() {
-            all_matches_into(
-                text,
-                &self.query,
-                self.options,
-                compiled.as_ref(),
-                &mut line_hits,
-            );
-            for &(col, len) in &line_hits {
-                self.matches.push(TextMatch {
-                    line: line_idx,
-                    column: col,
-                    length: len,
-                });
-            }
-        }
-        self.current = if self.matches.is_empty() {
-            None
-        } else {
-            Some(self.current.unwrap_or(0).min(self.matches.len() - 1))
-        };
-    }
-
-    /// Advances to the next match (wrapping around) and returns it.
-    pub fn find_next(&mut self) -> Option<TextMatch> {
-        if self.matches.is_empty() {
-            self.current = None;
-            return None;
-        }
-        let next = match self.current {
-            Some(idx) => (idx + 1) % self.matches.len(),
-            None => 0,
-        };
-        self.current = Some(next);
-        Some(self.matches[next])
-    }
-
-    /// Moves to the previous match (wrapping around) and returns it.
-    pub fn find_prev(&mut self) -> Option<TextMatch> {
-        if self.matches.is_empty() {
-            self.current = None;
-            return None;
-        }
-        let prev = match self.current {
-            Some(0) | None => self.matches.len() - 1,
-            Some(idx) => idx - 1,
-        };
-        self.current = Some(prev);
-        Some(self.matches[prev])
-    }
-
-    /// Returns the explicit edit for the active match, or `None` if no valid match is selected.
-    pub fn compute_replace_current(&self, lines: &[String]) -> Option<EditorEdit> {
-        let idx = self.current?;
-        let m = *self.matches.get(idx)?;
-        let line = lines.get(m.line)?;
-        let compiled = if self.options.regex {
-            build_regex(&self.query, self.options).ok()
-        } else {
-            None
-        };
-        let replacement = replacement_text(
-            line,
-            m.column,
-            m.length,
-            &self.replace_text,
-            compiled.as_ref(),
-            self.options,
-        );
-        Some(EditorEdit {
-            line: m.line,
-            column: m.column,
-            length: m.length,
-            replacement,
-        })
-    }
-
-    /// Returns explicit edits for all matches in reverse document order so sequential application
-    /// preserves earlier offsets.
-    pub fn compute_replace_all(&self, lines: &[String]) -> Vec<EditorEdit> {
-        if self.query.is_empty() || self.matches.is_empty() {
-            return Vec::new();
-        }
-        let compiled = if self.options.regex {
-            match build_regex(&self.query, self.options) {
-                Ok(re) => Some(re),
-                Err(_) => return Vec::new(),
-            }
-        } else {
-            None
-        };
-        let mut edits = Vec::with_capacity(self.matches.len());
-        for m in self.matches.iter().rev() {
-            if let Some(line) = lines.get(m.line) {
-                let replacement = replacement_text(
-                    line,
-                    m.column,
-                    m.length,
-                    &self.replace_text,
-                    compiled.as_ref(),
-                    self.options,
-                );
-                edits.push(EditorEdit {
-                    line: m.line,
-                    column: m.column,
-                    length: m.length,
-                    replacement,
-                });
-            }
-        }
-        edits
-    }
-
-    /// Concise status string (`"1 of 5"`, `"No results"`, or regex error).
-    pub fn status_label(&self) -> String {
-        if let Some(err) = &self.error {
-            return format!("Invalid regex: {err}");
-        }
-        if self.query.is_empty() {
-            return String::new();
-        }
-        match (self.current, self.matches.len()) {
-            (_, 0) => "No results".to_owned(),
-            (Some(idx), total) => format!("{} of {total}", idx + 1),
-            (None, total) => format!("{total} results"),
-        }
-    }
-}
 
 /// Summary of an explicit confirmation prompt before Replace All writes edits.
 #[derive(Clone, Debug, PartialEq, Eq)]

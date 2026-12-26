@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
-use horizon_text::{FindOptions, LineEnding, TextDocument, TextEdit, TextPosition};
+use horizon_text::{LineEnding, TextDocument, TextEdit, TextPosition};
 use horizon_tooling::Diagnostic;
 use horizon_ui::editor::{CodeEditor, WhitespaceMode};
 use web_time::Instant;
@@ -2498,44 +2498,6 @@ impl Editor {
         self.active_widget()
             .map(|w| w.document().selected_text())
             .unwrap_or_default()
-    }
-
-    pub fn open_find(&mut self, replace: bool) {
-        if let Some(w) = self.active_widget_mut() {
-            w.open_find(replace);
-        }
-    }
-
-    pub fn close_find(&mut self) {
-        if let Some(w) = self.active_widget_mut() {
-            w.close_find();
-        }
-    }
-
-    pub fn set_find_query(
-        &mut self,
-        query: &str,
-        replace: &str,
-        options: FindOptions,
-        in_selection: bool,
-    ) {
-        if let Some(w) = self.active_widget_mut() {
-            w.set_find_query(query, replace, options, in_selection);
-        }
-    }
-
-    pub fn find_next(&mut self, forward: bool) -> bool {
-        self.active_widget_mut()
-            .is_some_and(|w| w.find_next(forward))
-    }
-
-    pub fn replace_next(&mut self) -> bool {
-        self.active_widget_mut()
-            .is_some_and(CodeEditor::replace_next)
-    }
-
-    pub fn replace_all(&mut self) -> usize {
-        self.active_widget_mut().map_or(0, CodeEditor::replace_all)
     }
 
     pub fn fold_at_caret(&mut self) -> bool {

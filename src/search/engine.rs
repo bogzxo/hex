@@ -156,20 +156,8 @@ pub fn is_whole_word(line: &str, at: usize, len: usize) -> bool {
     before_ok && after_ok
 }
 
-/// Finds all non-overlapping `(byte_column, byte_length)` matches on one line.
-/// Zero-length regex matches are skipped to match C# `HexSearch.AllMatches`.
-pub fn all_matches(
-    line: &str,
-    query: &str,
-    options: FindOptions,
-    compiled: Option<&Regex>,
-) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    all_matches_into(line, query, options, compiled, &mut out);
-    out
-}
-
-/// Reusable-buffer variant of [`all_matches`].
+/// Finds all non-overlapping `(byte_column, byte_length)` matches on one line. An empty match of a regular expression
+/// counts as none.
 pub fn all_matches_into(
     line: &str,
     query: &str,
@@ -206,18 +194,6 @@ pub fn all_matches_into(
     } else {
         find_case_insensitive_literal(line, query, options.whole_word, into);
     }
-}
-
-/// Finds the first match `(byte_column, byte_length)` on a line, if any.
-pub fn first_match(
-    line: &str,
-    query: &str,
-    options: FindOptions,
-    compiled: Option<&Regex>,
-) -> Option<(usize, usize)> {
-    all_matches(line, query, options, compiled)
-        .into_iter()
-        .next()
 }
 
 /// Fast safe Boyer-Moore-Horspool byte searcher for raw ASCII literal scans.
@@ -1508,65 +1484,6 @@ fn search_and_tell(
     }
     outcome.files_matched = matched_files;
     outcome
-}
-
-/// Formats active find toggles identically to C# `HexSearch.DescribeOptions`.
-pub fn describe_options(options: FindOptions) -> String {
-    let mut on = Vec::new();
-    if options.match_case {
-        on.push("the case matching");
-    }
-    if options.whole_word {
-        on.push("whole words");
-    }
-    if options.regex {
-        on.push("as a regex");
-    }
-    if on.is_empty() {
-        String::new()
-    } else {
-        format!(", {} (the find bar's toggles)", on.join(", "))
-    }
-}
-
-/// Checks whether a byte column on a line of C-like code sits inside a string literal or comment
-/// (single-line check matching C# `HexSearch.InTextOrComment`).
-pub fn in_text_or_comment(line: &str, column: usize) -> bool {
-    let bytes = line.as_bytes();
-    let limit = column.min(bytes.len());
-    let mut quote = 0u8;
-    let mut i = 0usize;
-    while i < limit {
-        let ch = bytes[i];
-        if quote != 0 {
-            if ch == b'\\' && quote != b'`' {
-                i += 2;
-                continue;
-            }
-            if ch == quote {
-                quote = 0;
-            }
-            i += 1;
-            continue;
-        }
-        if matches!(ch, b'"' | b'`' | b'\'') {
-            quote = ch;
-        } else if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            return true;
-        } else if ch == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
-            if let Some(rel) = line[i + 2..].find("*/") {
-                let end = i + 2 + rel + 2;
-                if end > column {
-                    return true;
-                }
-                i = end;
-                continue;
-            }
-            return true;
-        }
-        i += 1;
-    }
-    quote != 0
 }
 
 /// Normalized path key used for deduplicating files and matching open buffers.
