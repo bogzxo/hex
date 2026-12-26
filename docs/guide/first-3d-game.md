@@ -115,9 +115,20 @@ The menu for new entities has fire, smoke, sparks and dust under **Fire and smok
 
 The tab **Environment** beside the Inspector has all that is around a scene in one place, whatever is chosen: weather, wind, fog, sun, sky, exposure, color grading and the lens of the camera. The viewport shows each change at once, and so does a running game.
 
-- **Weather** at the top goes from a clear day to a storm. It moves wind, clouds, rain and thunder together. Below 0 °C it snows.
+- **Presets** at the top are whole environments, from a clear morning to a storm. The viewport shows one while the pointer rests on it, and a click gives it to the scene.
+- **Weather** goes from a clear day to a storm. It moves wind, clouds, rain and thunder together. Below 0 °C it snows.
 - **Look** has some ways to grade the colors to begin with. For one of your own, choose a `.cube` file as the **LUT** under **Color grading**.
 - The line at the bottom is what a script writes for what you changed last, such as `environment.fog.density = 0.02;`. A click copies it. A right click on a field also has the line for a scene, and **Reset to Default**.
+
+**Save preset** makes a file of the environment that the scene has, such as `environments/after_the_rain.environment.hor`. A script goes over to it in a time of its choice:
+
+```hidl
+environment.blend_to(environments.after_the_rain, 20s);
+```
+
+- The line at the bottom of the tab is this one after a click on a preset. Copying it for a preset that comes with Hex puts the file into the project.
+- A preset changes only what its file says, and it can build on another one: `environment Dusk: environments.after_the_rain { time_of_day: 19 }`.
+- A value that a script sets on the way stays as the script has set it.
 
 All of it but the sun and the lens is one component, `Environment3D`, with a block for each group:
 

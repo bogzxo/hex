@@ -7,6 +7,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 ### New
 
 - **The Environment tab** stands beside the Inspector and has everything that makes the look of a 3D scene in one place: time of day, weather, sun, sky, fog, wind, light, exposure, bloom, colors and the lens of the camera. Three large controls set the time, the weather from clear to storm, and the look with one pull each. It works on a running game too, and a right click on a value copies its line for a script.
+- **Presets of the environment:** eight are there from the start, from a clear morning to a storm. The viewport shows one while the pointer rests on it, a click gives it to the scene, and Save preset makes a file of what the scene has. A script goes over to one with `environment.blend_to(environments.storm, 20s)`.
 - **Time of day:** a scene can have a time, with a sun, a moon and stars that follow it. Pull at the time in the Environment tab, or let a day pass by itself with `day_length`.
 
 ### Changed
@@ -15,6 +16,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
+- The code knows a script that the Engine workspace has written, such as that of a new kind of marker, also when the project was opened there.
+- An open list closes when something else is pressed.
 - A marker that is put down right after its kind was made has its volume and its behaviour. A quick pull turns a marker too.
 
 ## Release 15, not out yet
