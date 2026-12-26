@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use glam::Vec2;
 use hidl_compiler::markers::{self, ICONS, Shape};
@@ -302,7 +303,7 @@ fn notes_in(source: &str, range: Range<usize>) -> String {
 
 /// Where a kind stands in its script.
 struct Declared {
-    ast: Ast,
+    ast: Arc<Ast>,
     node: NodeId,
 }
 
@@ -472,9 +473,12 @@ fn patched(source: &str, old: &Kind, new: &Kind, enums: &BTreeMap<String, Vec<St
         let lines: String = added.iter().map(|value| format!("\n{},", value.declared())).collect();
         changes.push((inside.len()..close, format!("{comma}{lines}\n")));
     }
-    let mut made = vec![];
-    for value in new.values.iter().filter(|value| value.ty == Type::OneOf && !made.contains(&value.of)) {
-        made.push(value.of.clone());
+    let mut made: Vec<&str> = vec![];
+    for value in new.values.iter().filter(|value| value.ty == Type::OneOf) {
+        if made.contains(&value.of.as_str()) {
+            continue;
+        }
+        made.push(&value.of);
         let words = value.words();
         match enums.get(&value.of) {
             Some(there) if *there == words => {}

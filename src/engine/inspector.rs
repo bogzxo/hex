@@ -670,7 +670,7 @@ impl Inspector {
                 Item::Field { property, raw, hint, picture, missing, mixed, .. } if is_shared => {
                     if property.kind == Kind::Tags {
                         // Each chip says by itself whether all of them have it.
-                        *raw = tags::of_all((doc, id, root), property, raw, &others, &mut bases).into();
+                        *raw = tags::of_all((doc, root), property, raw, &others, &mut bases).into();
                         shared.push(item);
                         continue;
                     }

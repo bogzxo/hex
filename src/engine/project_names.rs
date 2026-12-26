@@ -175,7 +175,7 @@ impl Index {
     }
 }
 
-fn parsed(text: &str) -> Ast {
+fn parsed(text: &str) -> Arc<Ast> {
     hidl_syntax::parse(text, Default::default()).ast
 }
 
@@ -223,7 +223,7 @@ fn tags_in_script(ast: &Ast) -> Vec<(Range<usize>, String)> {
 }
 
 fn tags_in_document(ast: &Ast, (declared, types): &(Declared, BTreeMap<String, gameplay::Place>)) -> Vec<(Range<usize>, String)> {
-    let around = Surroundings { declared, types, entity: &|_| None, missing: &|_| None };
+    let around = Surroundings { declared, types, entity: &|_| None, missing: &|_| None, names: None };
     let named = world::names_in_document(ast, &around).into_iter().filter(|named| named.of == "tag");
     named.map(|named| (named.span.start..named.span.end, named.name)).collect()
 }

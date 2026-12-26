@@ -55,7 +55,7 @@ pub(super) fn has(raw: &str, tag: &str) -> Has {
 
 /// The tags of all that are chosen, where `raw` is what the last one has.
 pub(super) fn of_all(
-    (doc, id, root): (&Document, usize, Option<&Path>),
+    (doc, root): (&Document, Option<&Path>),
     property: &Property,
     raw: &str,
     others: &[Other],
@@ -125,7 +125,7 @@ impl EngineWorkspaceView {
         let (property, mut bases) = (Self::tags_property(), Bases::default());
         let root = self.project.as_deref();
         let own = together::shown(doc, id, &property, bases.of(doc, id, root));
-        of_all((doc, id, root), &property, &own, &together::others(doc, id, &self.also()), &mut bases)
+        of_all((doc, root), &property, &own, &together::others(doc, id, &self.also()), &mut bases)
     }
 
     /// Opens the list of all tags of the project at the field.
