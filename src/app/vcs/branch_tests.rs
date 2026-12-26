@@ -532,20 +532,33 @@ fn shows(window: &mut Window, project: &Path, changes: usize, staged: &str) {
     assert_eq!(git(project, &["show", ":main.rs"]), staged.trim());
 }
 
-#[test]
-fn single_changes_are_staged_and_unstaged_in_the_comparison() {
-    let (mut window, folder, project) = with_branches("hunks");
-    let lines = |all: [&str; 3]| all.join("\nb\nb\nb\nb\nb\nb\nb\nb\n") + "\n";
+/// A file with three changes that are far from each other, and between them lines that stay.
+fn lines(all: [&str; 3]) -> String {
+    all.join("\nb\nb\nb\nb\nb\nb\nb\nb\n") + "\n"
+}
+
+/// The comparison of such a file, whose first text is what Git has.
+fn with_three_changes(name: &str, staged: bool) -> (Window, PathBuf, PathBuf, [String; 2]) {
+    let (mut window, folder, project) = with_branches(name);
     let (first, last) = (lines(["one", "two", "three"]), lines(["1", "2", "3"]));
     commit(&project, &first, "three lines");
     fs::write(project.join("main.rs"), &last).unwrap();
+    if staged {
+        git(&project, &["add", "main.rs"]);
+    }
     app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
-    compares(&mut window, &project, false);
-    shows(&mut window, &project, 3, &first);
+    compares(&mut window, &project, staged);
+    shows(&mut window, &project, 3, if staged { &last } else { &first });
+    (window, folder, project, [first, last])
+}
 
-    let goes_to = |window: &mut Window, change: usize| {
-        app(window).documents_with_shown_diff(|diff| diff.go_to_hunk(change)).flatten().expect("the change");
-    };
+fn goes_to(window: &mut Window, change: usize) {
+    app(window).documents_with_shown_diff(|diff| diff.go_to_hunk(change)).flatten().expect("the change");
+}
+
+#[test]
+fn single_changes_are_staged_in_the_comparison() {
+    let (mut window, folder, project, [first, last]) = with_three_changes("hunks", false);
     goes_to(&mut window, 1);
     runs(&mut window, "vcs.stage_change");
     shows(&mut window, &project, 2, &lines(["one", "2", "three"]));
@@ -558,16 +571,26 @@ fn single_changes_are_staged_and_unstaged_in_the_comparison() {
     fs::write(project.join("main.rs"), &last).unwrap();
     app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
     shows(&mut window, &project, 3, &first);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
 
+#[test]
+fn a_file_whose_changes_are_all_staged_is_staged() {
+    let (mut window, folder, project, _) = with_three_changes("all-hunks", false);
     for left in [2, 1, 0] {
         goes_to(&mut window, 0);
         runs(&mut window, "vcs.stage_change");
         until(&mut window, |app| app.documents_with_shown_diff(|diff| diff.hunks().len()) == Some(left));
     }
     assert_eq!(git(&project, &["status", "--porcelain"]), "M  main.rs", "all of the file is staged");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
 
-    compares(&mut window, &project, true);
-    shows(&mut window, &project, 3, &last);
+#[test]
+fn single_changes_are_unstaged_in_the_comparison() {
+    let (mut window, folder, project, [_, last]) = with_three_changes("staged-hunks", true);
     goes_to(&mut window, 2);
     runs(&mut window, "vcs.revert_change");
     assert!(app(&mut window).status_info().message_is_error, "what is staged can't be edited");
