@@ -14,7 +14,7 @@ environment MoonlitNight {
         height: 3,
         falloff: 0.2,
     },
-    exposure: { bias: -0.4 },
+    exposure: { bias: 0.3 },
     grading: {
         white_temperature: 5600,
         saturation: 0.8,

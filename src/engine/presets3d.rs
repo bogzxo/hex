@@ -239,8 +239,8 @@ pub(super) fn sky_at(hours: f32) -> Color {
     ink(horizon(hours))
 }
 
-/// Draws a sky over some land, small enough for a button.
-pub(super) fn paint_sky(canvas: &mut Canvas, area: Rect, sky: Sky) {
+/// Draws a sky over some land, small enough for a button. `around` is the color that it lies on.
+pub(super) fn paint_sky(canvas: &mut Canvas, area: Rect, sky: Sky, around: Color) {
     let up = sun_height(sky.hours);
     let light = ((up + 8.0) / 20.0).clamp(0.0, 1.0);
     let at = |x: f32, y: f32| Vec2::new(area.x + area.width * x, area.y + area.height * y);
@@ -291,6 +291,8 @@ pub(super) fn paint_sky(canvas: &mut Canvas, area: Rect, sky: Sky) {
             canvas.circle(at(x, y), 1.0, Color::WHITE.with_alpha(0.9));
         }
     });
+    // What is cut off at the edges of the sky has square corners.
+    canvas.stroke_rect(area.expand(2.0), 6.0, 2.0, around);
 }
 
 #[cfg(test)]
@@ -321,7 +323,7 @@ mod tests {
             }
         }
         assert_eq!(ready[2].title(), "Golden hour");
-        assert_eq!(ready[5].sky(), Sky { hours: 15.5, clouds: 1.0, rain: 0.95, snow: 0.0, thunder: 0.7, fog: 0.012 });
+        assert_eq!(ready[5].sky(), Sky { hours: 15.5, clouds: 1.0, rain: 0.95, snow: 0.0, thunder: 0.8, fog: 0.006 });
         let storm = |name: &str| ready[5].fields.iter().find(|(field, _)| field == name).map(|(_, value)| value.clone());
         assert!(ready[5].is_worn(storm));
         assert!(!ready[4].is_worn(storm));

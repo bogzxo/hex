@@ -46,6 +46,8 @@ pub(super) use arrange::{Arrange, shifted};
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
+/// How long a light that has just changed is new to the view. What bounces of it needs some frames to be there.
+const GETS_USED: Duration = Duration::from_millis(500);
 /// The panel with the sliders, and each of its rows.
 const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
@@ -403,6 +405,8 @@ pub(super) struct Viewport3D {
     own_axes: bool,
     /// The selection that has its line, and the text it was found in.
     marked: Option<(Vec<usize>, u64)>,
+    /// The environments of the last frame, and until when their light is new to the view.
+    lit: (Vec<Environment3D>, Option<Instant>),
     /// What the picture is drawn with, and whether that was chosen here. Otherwise it is what the scene asks for, and the
     /// game shows the same.
     detail: Detail,
@@ -451,6 +455,7 @@ impl Viewport3D {
             grid: Some(0.25),
             own_axes: false,
             marked: None,
+            lit: (vec![], None),
             detail: Detail::default(),
             own_detail: false,
             sliders: false,
@@ -626,6 +631,7 @@ impl Viewport3D {
         self.try_on(&chosen);
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
         let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
+        self.get_used_to_the_light(Instant::now());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
         if let Some(own) = own {
             self.scene.take_off(own);
@@ -657,6 +663,16 @@ impl Viewport3D {
         if let Some(next) = self.next_picture() {
             stage3d::wake(frame, next);
         }
+    }
+
+    /// The exposure follows a new light over some seconds, as it should in a game. Whoever tries presets would look into the
+    /// dark after a bright one, and at a white screen after the night. So it is right at once when the environment changes.
+    fn get_used_to_the_light(&mut self, now: Instant) {
+        let there = || self.scene.world.query::<Environment3D>().map(|(_, environment)| environment);
+        if !there().eq(&self.lit.0) {
+            self.lit = (there().cloned().collect(), Some(now + GETS_USED));
+        }
+        self.stage.extractor.cover(self.lit.1.is_some_and(|until| now < until));
     }
 
     /// In how many seconds another picture is due although nobody does anything.
@@ -3287,6 +3303,24 @@ mod tests {
         view.stage.look_as_the_game(&view.scene.world);
         assert!(!view.stage.look_at_all(&view.scene.world, BOUNDS.size()));
         assert_eq!(view.stage.eye.at, Vec3::splat(9.0));
+    }
+
+    #[test]
+    fn a_new_light_is_right_at_once_and_then_the_exposure_takes_its_time_again() {
+        let source = |hours: f32| format!("scene 3d\nentity Sky {{\n  Environment3D environment {{\n    time_of_day: {hours},\n  }},\n}}\n");
+        let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
+        let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let mut is_covered = |hours: f32, now: Instant| {
+            view.scene.read(&Document::parse("Test.scene.hor".into(), source(hours)).unwrap());
+            assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
+            view.get_used_to_the_light(now);
+            view.stage.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look)).views[0].covered
+        };
+        let start = Instant::now();
+        let later = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        assert!(is_covered(12.0, start) && is_covered(12.0, later(0.4)));
+        assert!(!is_covered(12.0, later(0.6)) && !is_covered(12.0, later(9.0)));
+        assert!(is_covered(1.0, later(9.1)) && is_covered(1.0, later(9.5)) && !is_covered(1.0, later(9.7)));
     }
 
     #[test]

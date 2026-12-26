@@ -345,7 +345,7 @@ impl Control {
                     // A long list is painted in every frame that is drawn.
                     let Some(seen) = whole.expand(3.0).intersection(clip) else { continue };
                     match chip.sky {
-                        Some(look) => presets3d::paint_sky(canvas, sky, look),
+                        Some(look) => presets3d::paint_sky(canvas, sky, look, t.surface),
                         None => {
                             canvas.rounded_rect(sky, 4.0, t.sunken());
                             canvas.stroke_rect(sky, 4.0, 1.0, t.danger);
@@ -357,8 +357,9 @@ impl Control {
                     }
                     let ink = if now == Some(at) { t.text } else { t.readable_muted() };
                     let wide = font.measure(&chip.title, 11.0).x;
-                    let left = sky.x + ((sky.width - wide) * 0.5).max(0.0);
-                    let below = Rect::new(sky.x - 2.0, sky.bottom() + 2.0, sky.width + 4.0, 16.0);
+                    // A long title takes the gaps on both sides too.
+                    let left = sky.x + ((sky.width - wide) * 0.5).max(-3.0);
+                    let below = Rect::new(sky.x - 3.0, sky.bottom() + 2.0, sky.width + 6.0, 16.0);
                     canvas.clipped(below, |canvas| {
                         canvas.text(font, &chip.title, Vec2::new(left, sky.bottom() + 4.0), 11.0, ink);
                     });
@@ -371,8 +372,9 @@ impl Control {
                 const PARTS: usize = 48;
                 let wide = bar.width / PARTS as f32;
                 for at in 0..PARTS {
-                    let ink = sky_at((at as f32 + 0.5) * 24.0 / PARTS as f32).with_alpha(if hours.is_some() { 1.0 } else { 0.35 });
-                    canvas.fill_rect(Rect::new(bar.x + at as f32 * wide, bar.y - 1.0, wide + 0.25, bar.height + 2.0), ink);
+                    let ink = |at: usize| sky_at(at as f32 * 24.0 / PARTS as f32).with_alpha(if hours.is_some() { 1.0 } else { 0.35 });
+                    let part = Rect::new(bar.x + at as f32 * wide, bar.y - 1.0, wide, bar.height + 2.0);
+                    canvas.gradient(part, 0.0, ink(at), ink(at + 1), true);
                 }
                 let mut right = area.right() - 3.0;
                 if let Some(hours) = hours {
@@ -1056,6 +1058,10 @@ mod tests {
         assert_eq!(weather_at(1.0, false), [0.95, 1.0, 0.95, 0.0, 0.8]);
         assert_eq!(weather_at(1.0, true), [0.95, 1.0, 0.0, 0.95, 0.0]);
         assert!(!share_of([0.0, 1.0, 0.0, 0.0, 1.0], false).1);
+        // The ready storm is the one at its end.
+        let storm = Presets::default().iter().find(|preset| preset.name == "storm").unwrap().clone();
+        let of = |field: &str| storm.fields.iter().find(|(name, _)| name == field).unwrap().1.parse().unwrap();
+        assert_eq!(share_of(WEATHER.map(of), false), (1.0, true));
     }
 
     #[test]
@@ -1124,6 +1130,13 @@ mod tests {
     fn a_field_of_the_tab_is_that_of_the_environment_whatever_is_chosen() {
         let mut shown = open();
         let is_density = |hit: &Hit| matches!(hit, Hit::Property(property) if &*property.key == "fog.density");
+        // It is further down than the tab reaches.
+        while !shown.view().hits.borrow().iter().any(|region| is_density(&region.hit) && region.area.height > 20.0) {
+            let (scroll, most) = shown.view_mut().side_scroll();
+            assert!(*scroll < most, "it isn't in the tab");
+            *scroll = (*scroll + 40.0).min(most);
+            shown.frame();
+        }
         let bar = inspector::slider(shown.area(is_density));
         let middle = Vec2::new(bar.center().x, bar.center().y);
         drag(&mut shown, middle, middle);
@@ -1177,7 +1190,7 @@ mod tests {
         shown.click(chip);
         assert_eq!((value(&shown, "weather.rain"), value(&shown, TIME)), (0.95, 15.5), "{}", shown.source());
         let source = shown.source();
-        assert_eq!((source.matches("fog:").count(), value(&shown, "fog.density")), (1, 0.012), "{source}");
+        assert_eq!((source.matches("fog:").count(), value(&shown, "fog.density")), (1, 0.006), "{source}");
         let worn = |shown: &Shown| {
             let (view, doc) = (shown.view(), shown.view().document.as_ref().unwrap());
             let items = view.environment.items(&view.inspector, doc, None, &view.names.index.presets);
@@ -1206,6 +1219,7 @@ mod tests {
         let chip = shown.area(|hit| *hit == Hit::Environment(Press::Preset(storm))).center();
         let tried = |shown: &Shown| shown.view().preset_to_try().map(|(entity, preset)| (entity, preset.name.clone()));
         shown.send(InputEvent::moved(chip));
+        shown.frame();
         assert_eq!(tried(&shown), None, "it has only just come there");
         std::thread::sleep(REST);
         shown.frame();
@@ -1223,7 +1237,7 @@ mod tests {
         };
         assert_eq!(own(&world), (0.0, None, 0.01));
         let held = world.put_on(1, &shown.view().names.index.presets[storm].values).unwrap();
-        assert_eq!(own(&world), (0.95, Some(15.5), 0.012));
+        assert_eq!(own(&world), (0.95, Some(15.5), 0.006));
         world.take_off(held);
         assert_eq!(own(&world), (0.0, None, 0.01));
         // Once it is pressed the scene has it, and an undo is seen though the pointer is still there.
