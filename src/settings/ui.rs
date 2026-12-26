@@ -124,6 +124,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
         }
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
+        "preview_tabs" => "single click editor italic replace",
         "unicode_highlight" => "invisible ambiguous characters zero width homoglyph bidirectional",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
         | "auto_save_delay" => "files",
@@ -298,6 +299,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Breadcrumbs",
             SettingKind::Flag,
             "Show above the text where the file is and what the cursor is in.",
+        )
+        .group(TEXT),
+        UiSetting::new(
+            "preview_tabs",
+            "Preview Tabs",
+            SettingKind::Flag,
+            "Use one tab for the files you click in the file tree or in the search results, until you edit or double-click one.",
         )
         .group(TEXT),
         UiSetting::new(

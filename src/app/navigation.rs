@@ -1245,7 +1245,9 @@ impl super::HexApp {
     /// Remembers that `action` is a jump, so that the spot it lands on glows once.
     pub(super) fn nav_arm_landing(&mut self, action: &AppAction) {
         let landing = match action {
-            AppAction::OpenFileAt { path, .. } => Landing::File(path.clone()),
+            AppAction::OpenFileAt { path, .. } | AppAction::PreviewFile { path, at: Some(_) } => {
+                Landing::File(path.clone())
+            }
             AppAction::GoToLine(..) => Landing::Now,
             AppAction::Undo | AppAction::Redo => Landing::Edited(self.nav_place()),
             AppAction::RunCommand(command)
@@ -2319,7 +2321,7 @@ impl super::HexApp {
         let buffers = std::mem::take(&mut self.navigation_state.buffers.texts);
         let mut started = None;
         let mut confirmed = false;
-        let mut emitted: Vec<(AppAction, Option<usize>)> = Vec::new();
+        let mut emitted: Vec<(AppAction, Option<PendingSelect>)> = Vec::new();
         self.with_sidebar_ui(|ui| {
             let Some(panel) = panel_id.and_then(|id| ui.get_mut::<SearchPanel>(id)) else {
                 return;
@@ -2328,16 +2330,24 @@ impl super::HexApp {
             started = panel.state().scan_started_at();
             confirmed = panel.take_confirmed_replace_all();
             for action in panel.drain_actions() {
-                let length = match &action {
-                    AppAction::OpenFileAt { path, line, column } => panel
-                        .state()
-                        .results()
-                        .iter()
-                        .find(|r| r.path == *path && r.line == *line && r.column == *column)
-                        .map(|r| r.length),
+                let place = match &action {
+                    AppAction::OpenFileAt { path, line, column }
+                    | AppAction::PreviewFile { path, at: Some((line, column)) } => Some((path, *line, *column)),
                     _ => None,
                 };
-                emitted.push((action, length));
+                let found = place.and_then(|(path, line, column)| {
+                    let mut results = panel.state().results().iter();
+                    let result = results.find(|r| r.path == *path && r.line == line && r.column == column)?;
+                    (result.length > 0).then(|| PendingSelect {
+                        path: path.clone(),
+                        line,
+                        column,
+                        length: result.length,
+                        armed: false,
+                        ticks: 0,
+                    })
+                });
+                emitted.push((action, found));
             }
         });
         self.navigation_state.buffers.texts = buffers;
@@ -2348,19 +2358,9 @@ impl super::HexApp {
             self.navigation_state.scan_versions = self.navigation_state.buffers.versions.clone();
         }
 
-        for (action, length) in emitted {
-            if let (AppAction::OpenFileAt { path, line, column }, Some(length)) = (&action, length)
-            {
-                if length > 0 {
-                    self.navigation_state.pending_select = Some(PendingSelect {
-                        path: path.clone(),
-                        line: *line,
-                        column: *column,
-                        length,
-                        armed: false,
-                        ticks: 0,
-                    });
-                }
+        for (action, found) in emitted {
+            if found.is_some() {
+                self.navigation_state.pending_select = found;
             }
             self.queue.push(action);
         }

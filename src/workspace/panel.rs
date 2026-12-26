@@ -85,14 +85,6 @@ pub enum ExplorerFolderRequest {
     Compare { first: PathBuf, second: PathBuf },
 }
 
-/// Metadata for an open-in-editor gesture emitted by [`ExplorerPanel`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExplorerOpenRequest {
-    pub path: PathBuf,
-    /// `false` for single-click preview open, `true` for double-click / Enter promote.
-    pub permanent: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderAction {
     NewFile,
@@ -368,7 +360,6 @@ impl EmptyStack {
 pub struct ExplorerPanel {
     workspace: Workspace,
     actions: ActionQueue,
-    open_requests: Vec<ExplorerOpenRequest>,
     folder_requests: Vec<ExplorerFolderRequest>,
     pending_events: Vec<WorkspaceEvent>,
     scroll_y: f32,
@@ -420,7 +411,6 @@ impl ExplorerPanel {
         Self {
             workspace,
             actions: ActionQueue::new(),
-            open_requests: Vec::new(),
             folder_requests: Vec::new(),
             pending_events: Vec::new(),
             scroll_y: 0.0,
@@ -519,7 +509,6 @@ impl ExplorerPanel {
 
     fn reset_ui_state(&mut self) {
         self.actions = ActionQueue::new();
-        self.open_requests.clear();
         self.folder_requests.clear();
         self.pending_events.clear();
         self.scroll_y = 0.0;
@@ -732,13 +721,8 @@ impl ExplorerPanel {
         self.actions.drain().collect()
     }
 
-    /// Drain open-in-editor requests including preview vs permanent intent.
     pub fn take_folder_requests(&mut self) -> Vec<ExplorerFolderRequest> {
         std::mem::take(&mut self.folder_requests)
-    }
-
-    pub fn take_open_requests(&mut self) -> Vec<ExplorerOpenRequest> {
-        std::mem::take(&mut self.open_requests)
     }
 
     /// Last inline status notice `(message, is_error)`, if any.
@@ -892,6 +876,15 @@ impl ExplorerPanel {
             self.scroll_y = bottom - vp_h;
         }
         self.clamp_scroll(vp_h);
+    }
+
+    /// The middle of the row of a file, in a panel with these bounds.
+    #[cfg(test)]
+    pub(crate) fn place_of(&self, bounds: Rect, file: &Path) -> Option<Vec2> {
+        let rows = self.workspace.visible_rows();
+        let row = rows.iter().position(|row| row.path.as_deref() == Some(file))?;
+        let view = self.tree_viewport(bounds);
+        Some(Vec2::new(view.center().x, view.y - self.scroll_y + (row as f32 + 0.5) * self.row_height))
     }
 
     fn row_at_point(&self, bounds: Rect, point: Vec2) -> Option<usize> {
@@ -1111,10 +1104,6 @@ impl ExplorerPanel {
                 .workspace
                 .create_named_file(&edit.folder, &typed, &edit.default_extension)
                 .map(|path| {
-                    self.open_requests.push(ExplorerOpenRequest {
-                        path: path.clone(),
-                        permanent: true,
-                    });
                     self.actions.push(AppAction::OpenFile(path.clone()));
                     format!("Created '{}'", file_name_str(&path))
                 }),
@@ -1658,10 +1647,6 @@ impl ExplorerPanel {
     fn execute_menu_command(&mut self, ctx: &mut EventCtx, command: MenuCommand) {
         match command {
             MenuCommand::Open(path) => {
-                self.open_requests.push(ExplorerOpenRequest {
-                    path: path.clone(),
-                    permanent: true,
-                });
                 self.actions.push(AppAction::OpenFile(path));
             }
             MenuCommand::NewFile(folder) => {
@@ -2026,10 +2011,6 @@ impl ExplorerPanel {
                     if row.has_children && !row.kind.is_file() {
                         self.workspace.toggle_row(&row.key);
                     } else if let Some(path) = row.path {
-                        self.open_requests.push(ExplorerOpenRequest {
-                            path: path.clone(),
-                            permanent: true,
-                        });
                         self.actions.push(AppAction::OpenFile(path));
                     }
                     ctx.consume();
@@ -2085,13 +2066,16 @@ impl ExplorerPanel {
             return;
         };
 
+        // Whoever selects several files wants to do something with them and not see each one.
         if event.modifiers.shift {
             self.workspace.select_range(&row.key);
-        } else if event.modifiers.primary() {
-            self.workspace.select_toggle(&row.key);
-        } else {
-            self.workspace.select(&row.key);
+            return;
         }
+        if event.modifiers.primary() {
+            self.workspace.select_toggle(&row.key);
+            return;
+        }
+        self.workspace.select(&row.key);
 
         if row.has_children && !row.kind.is_file() {
             self.workspace.toggle_row(&row.key);
@@ -2108,11 +2092,11 @@ impl ExplorerPanel {
                     prev == &row.key && (event.time - *t) < DOUBLE_CLICK_SECS
                 });
                 self.last_click = Some((row.key, event.time));
-                self.open_requests.push(ExplorerOpenRequest {
-                    path: path.clone(),
-                    permanent: double_click,
+                self.actions.push(if double_click {
+                    AppAction::OpenFile(path)
+                } else {
+                    AppAction::PreviewFile { path, at: None }
                 });
-                self.actions.push(AppAction::OpenFile(path));
             }
         }
     }

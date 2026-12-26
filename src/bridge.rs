@@ -82,6 +82,12 @@ pub enum AppAction {
         line: usize,
         column: usize,
     },
+    /// The file is only looked at, at a line and column if there is one: its tab is the one of the file that was looked
+    /// at before.
+    PreviewFile {
+        path: PathBuf,
+        at: Option<(usize, usize)>,
+    },
     OpenFileDialog,
     OpenFolder(PathBuf),
     OpenFolderInNewWindow(PathBuf),

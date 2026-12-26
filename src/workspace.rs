@@ -36,7 +36,7 @@ pub use format::{DEFAULT_CONFIGURATION, RunTarget, RunTargetKind, WORKSPACE_EXTE
 pub use ops::{
     FileClipboard, TransferResult, TrashRecord, UndoEntry, guess_extension, is_leftover,
 };
-pub use panel::{ExplorerFolderRequest, ExplorerOpenRequest, ExplorerPanel};
+pub use panel::{ExplorerFolderRequest, ExplorerPanel};
 pub(crate) use panel::{file_icon_name, file_logo, file_look, file_tint, hor_kind_icon};
 pub use quicklook::{
     QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookContent, QuickLookView, load_quicklook,

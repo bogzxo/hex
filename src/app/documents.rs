@@ -1242,6 +1242,7 @@ impl super::HexApp {
                 "File",
                 "Ctrl+K Shift+Enter",
             ),
+            command("documents.keep_open", "View: Keep Editor", "View", "Ctrl+K Enter"),
             command(
                 "documents.reopen_closed",
                 "File: Reopen Closed Tab",
@@ -1493,6 +1494,7 @@ impl super::HexApp {
                 }
             }
             "documents.pin" => self.documents_toggle_pin(),
+            "documents.keep_open" => self.keep_tab(self.editor.active_tab().map(crate::editor::EditorTab::id)),
             "documents.reopen_closed" => self.documents_reopen_closed(),
             "documents.close_others" => self.documents_close_many(Editor::request_close_others),
             "documents.close_right" => self.documents_close_many(Editor::request_close_right),

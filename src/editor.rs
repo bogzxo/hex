@@ -131,6 +131,8 @@ pub struct TabSummary {
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub pinned: bool,
+    /// The next file that is opened for a look takes the place of this one.
+    pub preview: bool,
     pub read_only: bool,
     pub external_change: Option<ExternalChangeKind>,
     pub language_label: String,
@@ -254,6 +256,8 @@ pub struct EditorTab {
     name: String,
     path: Option<PathBuf>,
     pinned: bool,
+    /// The file was opened for a look, see [`Self::is_preview`].
+    preview: bool,
     saved_text: Arc<str>,
     /// The same copy as `saved_text` when the file has the line ends the editor works with.
     disk_text: Option<Arc<str>>,
@@ -311,6 +315,13 @@ impl EditorTab {
 
     pub fn is_pinned(&self) -> bool {
         self.pinned
+    }
+
+    /// Whether the next file that is opened for a look takes the place of this one. One that somebody wrote in or
+    /// pinned stays, also after it was saved or everything was undone.
+    pub fn is_preview(&self) -> bool {
+        let document = self.widget.document();
+        self.preview && !self.pinned && !self.is_dirty() && !document.can_undo() && !document.can_redo()
     }
 
     pub fn set_pinned(&mut self, pinned: bool) {
@@ -427,7 +438,7 @@ impl EditorTab {
         self.diff.is_some()
     }
 
-    fn is_of(&self, path: &Path) -> bool {
+    pub(crate) fn is_of(&self, path: &Path) -> bool {
         self.path.as_deref().is_some_and(|it| paths_equal(it, path))
     }
 
@@ -531,6 +542,7 @@ impl EditorTab {
             path: self.path.clone(),
             dirty: self.is_dirty(),
             pinned: self.pinned,
+            preview: self.is_preview(),
             read_only: self.is_read_only(),
             external_change: self.external_change.kind(),
             language_label: self.language_label(),
@@ -815,6 +827,7 @@ impl Editor {
             name,
             path: None,
             pinned: false,
+            preview: false,
             saved_text: "".into(),
             disk_text: None,
             encoding: TextEncoding::Utf8,
@@ -907,6 +920,7 @@ impl Editor {
             name,
             path: path.map(Path::to_path_buf),
             pinned: false,
+            preview: false,
             saved_text: "".into(),
             disk_text: None,
             encoding: TextEncoding::Utf8,
@@ -1095,6 +1109,7 @@ impl Editor {
             return false;
         };
         tab.pinned = pinned;
+        tab.preview = false;
         // Keep pinned tabs grouped at the front of the strip, matching C# Hex.
         let active_id = self.active_tab().map(EditorTab::id);
         let tab = self.tabs.remove(index);
@@ -1111,6 +1126,52 @@ impl Editor {
             crate::dock::reorder_tabs(&mut self.tabs, |tab| tab.pinned, false, &mut 0, from, to);
         self.active = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
         moved
+    }
+
+    /// Makes a tab the one for looking at files. Gives the tab that was it before, which is to be closed. One that is to
+    /// stay by now, or that is in the other pane, stays as an ordinary tab.
+    pub fn begin_preview(&mut self, id: TabId) -> Option<TabId> {
+        let beside = self.split_tabs().1;
+        let earlier = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id != id && tab.is_preview() && Some(tab.id) != beside)
+            .map(EditorTab::id);
+        for tab in &mut self.tabs {
+            tab.preview = tab.id == id || Some(tab.id) == earlier;
+        }
+        earlier
+    }
+
+    /// Closes the tab that was only looked at and puts another in its place. It isn't among the closed tabs, which
+    /// would only be a list of everything that was clicked.
+    pub fn replace_preview(&mut self, gone: TabId, by: TabId) {
+        let Some((place, _)) = self.tab_by_id(gone) else { return };
+        let closed_before = self.closed_history.clone();
+        self.close_tab_force(place);
+        self.closed_history = closed_before;
+        if let Some((now, _)) = self.tab_by_id(by) {
+            self.move_tab(now, place);
+        }
+    }
+
+    /// Makes a tab that is for looking at files an ordinary one. Whether it was one.
+    pub fn keep_tab(&mut self, id: TabId) -> bool {
+        self.tab_by_id_mut(id).is_some_and(|tab| std::mem::take(&mut tab.preview))
+    }
+
+    /// The same for the tabs that somebody has written in.
+    pub fn keep_changed_tabs(&mut self) {
+        for tab in &mut self.tabs {
+            tab.preview = tab.is_preview();
+        }
+    }
+
+    /// Marks a tab as one for looking at files, as it was in the last session.
+    pub(crate) fn restore_preview(&mut self, id: TabId) {
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.preview = true;
+        }
     }
 
     pub fn close_active(&mut self) -> CloseOutcome {
@@ -1406,6 +1467,7 @@ impl Editor {
                 name: title,
                 path: Some(path.to_path_buf()),
                 pinned: false,
+                preview: false,
                 saved_text: after.into(),
                 disk_text: None,
                 encoding: TextEncoding::Utf8,
@@ -2863,6 +2925,7 @@ impl Editor {
             name,
             path: Some(path.to_path_buf()),
             pinned: false,
+            preview: false,
             saved_text,
             disk_text: Some(loaded.disk_text),
             encoding: loaded.encoding,

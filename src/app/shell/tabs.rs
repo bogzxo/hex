@@ -244,6 +244,7 @@ impl HexApp {
                 .is_some_and(crate::editor::EditorTab::can_split);
         let facts = TabMenuFacts {
             pinned: tab.pinned,
+            preview: tab.preview,
             has_path: tab.path.is_some(),
             can_open_to_side,
             has_others: summaries.len() > 1,
@@ -473,6 +474,7 @@ impl HexApp {
                 .queue
                 .push(AppAction::RunCommand("documents.close_all".to_owned())),
             TabMenuAction::CloseSaved => self.documents_close_saved(),
+            TabMenuAction::KeepOpen => self.keep_tab(target),
             TabMenuAction::TogglePin => self.shell_toggle_tab_pin(index),
             TabMenuAction::OpenToSide => self.documents_open_to_side(index),
             TabMenuAction::CopyPath => {

@@ -41,8 +41,6 @@ pub(super) struct WorkspaceState {
     pub(super) pending_retargets: Vec<(PathBuf, PathBuf)>,
     /// Dirty tabs with pending external disk modifications or deletions.
     pub(super) conflicted_files: Vec<PathBuf>,
-    /// Tracks the current single-click preview file path when opened via `ExplorerOpenRequest`.
-    pub(super) preview_tab: Option<PathBuf>,
     /// Coalesced flag requesting an async re-scan in `SearchPanel` when an active query exists.
     pub(super) search_refresh_pending: bool,
     /// When git's status was last handed to the explorer for its tints.
@@ -344,33 +342,17 @@ impl super::HexApp {
             let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
             Some((
                 panel.take_actions(),
-                panel.take_open_requests(),
                 panel.take_events(),
                 panel.take_folder_requests(),
             ))
         });
 
-        let Some(Some((actions, open_requests, events, folder_requests))) = drained else {
+        let Some(Some((actions, events, folder_requests))) = drained else {
             return;
         };
 
         for request in folder_requests {
             self.workspace_handle_folder_request(request);
-        }
-
-        for req in open_requests {
-            if req.permanent {
-                if self
-                    .workspace_state
-                    .preview_tab
-                    .as_deref()
-                    .is_some_and(|p| same_path(p, &req.path))
-                {
-                    self.workspace_state.preview_tab = None;
-                }
-            } else {
-                self.workspace_state.preview_tab = Some(req.path);
-            }
         }
 
         // Preserve bridge action routing without double-opening files.
@@ -709,7 +691,6 @@ impl super::HexApp {
         self.workspace_state.tree_behind = true;
         self.workspace_state.pending_retargets.clear();
         self.workspace_state.conflicted_files.clear();
-        self.workspace_state.preview_tab = None;
         self.workspace_state.search_refresh_pending = false;
         self.workspace_state.last_git_serial = None;
         self.workspace_state.git_pushed = None;
@@ -871,14 +852,6 @@ impl super::HexApp {
                             ],
                             now_ms,
                         );
-                    }
-                    if self
-                        .workspace_state
-                        .preview_tab
-                        .as_deref()
-                        .is_some_and(|p| same_path(p, &from))
-                    {
-                        self.workspace_state.preview_tab = Some(to.clone());
                     }
                     let (changed, msg) = self.workspace_handle_rename(&from, &to, is_dir);
                     editor_changed |= changed;

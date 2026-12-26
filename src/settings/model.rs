@@ -800,6 +800,8 @@ pub struct HexSettings {
     pub caret_fast_rate: f32,
     pub sticky_scroll: bool,
     pub breadcrumbs: bool,
+    /// A click in the file tree or on a search result reuses one tab.
+    pub preview_tabs: bool,
     pub column_selection: bool,
     pub problems_in_lines: bool,
     pub diff_unified: bool,
@@ -1099,6 +1101,7 @@ impl Default for HexSettings {
             caret_fast_rate: 80.0,
             sticky_scroll: true,
             breadcrumbs: true,
+            preview_tabs: true,
             column_selection: false,
             problems_in_lines: true,
             diff_unified: false,

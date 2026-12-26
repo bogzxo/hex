@@ -945,14 +945,15 @@ impl SearchState {
         Some(self.results[prev].location())
     }
 
-    /// Queues `AppAction::OpenFileAt` for the currently selected result and returns it.
-    pub fn activate_selected(&mut self) -> Option<AppAction> {
+    /// Queues the opening of the selected result, in a tab that stays or in the one for looking at files, and returns it.
+    pub fn activate_selected(&mut self, stays: bool) -> Option<AppAction> {
         let idx = self.selected_index?;
         let item = self.results.get(idx)?;
-        let action = AppAction::OpenFileAt {
-            path: item.path.clone(),
-            line: item.line,
-            column: item.column,
+        let (path, line, column) = (item.path.clone(), item.line, item.column);
+        let action = if stays {
+            AppAction::OpenFileAt { path, line, column }
+        } else {
+            AppAction::PreviewFile { path, at: Some((line, column)) }
         };
         self.actions.push(action.clone());
         Some(action)
@@ -1394,6 +1395,9 @@ fn caret_at_click(
     text.len()
 }
 
+/// How soon a second click on a result has to follow the first, in seconds.
+const DOUBLE_CLICK_SECS: f64 = 0.5;
+
 /// Self-contained sidebar Search panel widget (`horizon_ui::Widget`) implementing Hex's
 /// `search_view.hor` + grouped results tree.
 ///
@@ -1410,6 +1414,8 @@ pub struct SearchPanel {
     scroll_y: f32,
     scroll_ease: horizon_ui::motion::ScrollEase,
     hover_row: Option<usize>,
+    /// The result that was clicked last, and when, for a double click.
+    last_click: Option<(usize, f64)>,
     /// Set by Enter/click/toggle inside `Widget::event` so the host knows to start a search or
     /// execute an explicit confirmed Replace All.
     pending_search: bool,
@@ -1454,6 +1460,7 @@ impl SearchPanel {
             scroll_y: 0.0,
             scroll_ease: horizon_ui::motion::ScrollEase::new(),
             hover_row: None,
+            last_click: None,
             pending_search: false,
             pending_confirm_exec: false,
             icon_font: crate::theme::Theme::default().icon_font(),
@@ -2710,7 +2717,11 @@ impl Widget for SearchPanel {
                         }
                         TreeRow::Match { flat, .. } => {
                             self.state.select_index(flat);
-                            if self.state.activate_selected().is_some() {
+                            let double = self
+                                .last_click
+                                .replace((flat, event.time))
+                                .is_some_and(|(row, at)| row == flat && event.time - at < DOUBLE_CLICK_SECS);
+                            if self.state.activate_selected(double).is_some() {
                                 ctx.emit(Action::Selected(flat));
                             }
                         }
@@ -2795,7 +2806,7 @@ impl Widget for SearchPanel {
                     Key::Enter | Key::KeypadEnter => {
                         if self.focused_field.is_none() {
                             // The results have the keys: Enter opens the selected match.
-                            if self.state.activate_selected().is_some()
+                            if self.state.activate_selected(true).is_some()
                                 && let Some(index) = self.state.selected_index
                             {
                                 ctx.emit(Action::Selected(index));

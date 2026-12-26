@@ -205,6 +205,7 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
         "diffEditor.ignoreTrimWhitespace" => set!(s.diff_ignore_whitespace, flag(value)),
         "diffEditor.hideUnchangedRegions.enabled" => set!(s.diff_hide_unchanged, flag(value)),
         "breadcrumbs.enabled" => set!(s.breadcrumbs, flag(value)),
+        "workbench.editor.enablePreview" => set!(s.preview_tabs, flag(value)),
         "editor.rulers" => set!(
             s.rulers,
             value.as_array().and_then(|a| {
@@ -307,6 +308,8 @@ fn command_for(vscode: &str) -> Option<&'static str> {
         "workbench.view.scm" => "view.vcs",
         "workbench.action.terminal.toggleTerminal" | "workbench.action.terminal.focus" => "panel.terminal",
         "workbench.action.terminal.new" => "terminal.new",
+        "workbench.action.keepEditor" => "documents.keep_open",
+        "workbench.action.pinEditor" | "workbench.action.unpinEditor" => "documents.pin",
         "workbench.action.terminal.runSelectedText" => "terminal.run_selection",
         "workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup"
         | "workbench.action.quickOpenPreviousRecentlyUsedEditor" => "go.recent_tab",

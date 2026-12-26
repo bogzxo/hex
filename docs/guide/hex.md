@@ -76,6 +76,10 @@ A rename also changes files that aren't open. They get a tab and aren't saved un
 
 What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.
 
+## Look through files
+
+A click in the file tree or on a search result opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the file, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
+
 ## Compare what changed
 
 A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines.

@@ -2980,6 +2980,8 @@ pub enum TabMenuAction {
     CloseSaved,
     /// Close every tab but the pinned ones.
     CloseAll,
+    /// Keep the tab, which the next file would take over.
+    KeepOpen,
     /// Pin the tab, or unpin it.
     TogglePin,
     /// Open the tab beside the active one.
@@ -2997,6 +2999,8 @@ pub enum TabMenuAction {
 pub struct TabMenuFacts {
     /// The tab is pinned, so its pin entry unpins.
     pub pinned: bool,
+    /// The next file that is looked at takes the tab over, so there is an entry to keep it.
+    pub preview: bool,
     /// The tab is a file on disk, not a new one with no path.
     pub has_path: bool,
     /// The tab can be opened beside the active one (a code tab; the active one is then shown twice).
@@ -3077,6 +3081,16 @@ pub fn build_tab_context_menu(
         TabMenuAction::CloseAll,
     );
     model.add_separator();
+    if facts.preview {
+        push(
+            &mut model,
+            "Keep Open",
+            shortcut("documents.keep_open"),
+            "",
+            true,
+            TabMenuAction::KeepOpen,
+        );
+    }
     push(
         &mut model,
         if facts.pinned { "Unpin" } else { "Pin" },

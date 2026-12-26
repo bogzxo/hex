@@ -194,6 +194,7 @@ pub struct DockWorkbenchHost {
     capture_owner: CaptureOwner,
     external_drag_active: bool,
     tab_press: Option<(usize, Vec2)>,
+    tab_clicks: super::TabClickTracker,
     /// The closable tab a middle-button press began on; the release on the same tab closes it.
     middle_press: Option<usize>,
     middle_capture: Option<MiddleCapture>,
@@ -282,6 +283,7 @@ impl DockWorkbenchHost {
             capture_owner: CaptureOwner::None,
             external_drag_active: false,
             tab_press: None,
+            tab_clicks: super::TabClickTracker::default(),
             middle_press: None,
             middle_capture: None,
             takes_back: Cell::new(false),
@@ -1051,6 +1053,18 @@ impl DockWorkbenchHost {
         }
     }
 
+    /// A second click on a tab soon after the first says so with `hex.tab_keep:`. The row is made anew when another tab
+    /// comes to the front, so it can't tell by itself.
+    fn note_tab_click(&mut self, ctx: &mut EventCtx, tab_rect: Rect, point: Vec2, time: f64) {
+        let tab_rect = strip_rect(tab_rect, self.tab_trailing_reserve);
+        let view = self.tabs_widget.and_then(|id| self.tabs_ui.get_mut().get_mut::<TabStripView>(id));
+        let Some(view) = view else { return };
+        let Some(index) = view.strip.tab_at(&ctx.font, tab_rect, point) else { return };
+        if view.strip.tabs().get(index).is_some_and(|tab| self.tab_clicks.record_click(&tab.id, time)) {
+            self.pending_tab_actions.push_back(Action::Custom(format!("hex.tab_keep:{index}")));
+        }
+    }
+
     /// Throws away the strip's own move/tear-off log (the app hears of a move through the
     /// `tab-moved:` action), which would otherwise only grow.
     fn discard_strip_events(&mut self) {
@@ -1683,6 +1697,9 @@ impl Widget for DockWorkbenchHost {
                     if let InputEvent::Pointer(p) = &event.event
                         && p.phase == Phase::Down
                     {
+                        if p.button == MouseButton::Left {
+                            self.note_tab_click(ctx, tab_rect, p.position, event.time);
+                        }
                         self.forward_to_tabs_ui(ctx, tab_rect, event);
                         let active_idx = self.active_tab_index();
                         if let Some(idx) = active_idx {

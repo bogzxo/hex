@@ -172,6 +172,8 @@ pub struct AuxiliaryWindowSnapshot {
 pub struct OpenDocumentRef {
     pub path: PathBuf,
     pub pinned: bool,
+    /// The tab was the one for looking at files.
+    pub preview: bool,
     pub cursor_line: usize,
     pub cursor_column: usize,
     /// How long the text was that the caret stood in, when it was not saved. Its copy can be of a
@@ -189,6 +191,7 @@ impl OpenDocumentRef {
         Self {
             path: path.into(),
             pinned: false,
+            preview: false,
             cursor_line: 0,
             cursor_column: 0,
             unsaved_bytes: None,
@@ -530,6 +533,7 @@ impl SessionState {
                 OpenDocumentRef {
                     path: p,
                     pinned: false,
+                    preview: false,
                     cursor_line: 0,
                     cursor_column: 0,
                     unsaved_bytes: None,
@@ -621,6 +625,9 @@ impl SessionState {
                 }
                 if doc.placeholder {
                     obj = obj.add("placeholder", true);
+                }
+                if doc.preview {
+                    obj = obj.add("preview", true);
                 }
                 obj
             })
@@ -795,6 +802,11 @@ impl SessionState {
                     .find(|(k, _)| k == "pinned")
                     .and_then(|(_, v)| v.as_bool())
                     .unwrap_or(false);
+                let preview = props
+                    .iter()
+                    .find(|(k, _)| k == "preview")
+                    .and_then(|(_, v)| v.as_bool())
+                    .unwrap_or(false);
                 let cursor_line = props
                     .iter()
                     .find(|(k, _)| k == "cursor_line")
@@ -833,6 +845,7 @@ impl SessionState {
                 open_documents.push(OpenDocumentRef {
                     path,
                     pinned,
+                    preview,
                     cursor_line,
                     cursor_column,
                     unsaved_bytes,
@@ -1396,6 +1409,7 @@ impl SessionController {
             open_documents.push(OpenDocumentRef {
                 path,
                 pinned: tab.is_pinned(),
+                preview: tab.is_preview(),
                 cursor_line: caret.line,
                 cursor_column: caret.column,
                 unsaved_bytes: tab.is_dirty().then(|| tab.document().byte_len()),
@@ -1620,6 +1634,8 @@ impl SessionController {
                             // Only pinned tabs: unpinning a tab also moves it, to the front.
                             if doc.pinned {
                                 let _ = editor.pin_tab(tab_pos, true);
+                            } else if doc.preview {
+                                editor.restore_preview(tab_id);
                             }
                             if let Some(lang) = &doc.language_override {
                                 let _ = editor.set_active_language_id(Some(lang));

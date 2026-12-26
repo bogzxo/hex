@@ -40,6 +40,7 @@ mod navigation;
 mod notebooks;
 mod outline;
 mod preferences;
+mod preview_tabs;
 mod previews;
 mod readiness;
 mod snippets;
@@ -1855,6 +1856,8 @@ impl HexApp {
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
+        // Whoever puts a tab somewhere wants to find it there again.
+        self.keep_tab(self.editor.tab(from).map(EditorTab::id));
         if self.with_editor(|ed| ed.move_tab(from, to)) {
             self.session_state.controller.mark_dirty();
         }
@@ -2361,10 +2364,9 @@ impl HexApp {
         }
         match action {
             AppAction::NewFile => self.new_untitled_file(),
-            AppAction::OpenFile(path) => self.open_file_at(path, None, None),
-            AppAction::OpenFileAt { path, line, column } => {
-                self.open_file_at(path, Some(line), Some(column));
-            }
+            AppAction::OpenFile(path) => self.open_file_to_stay(path, None),
+            AppAction::OpenFileAt { path, line, column } => self.open_file_to_stay(path, Some((line, column))),
+            AppAction::PreviewFile { path, at } => self.preview_file(path, at),
             AppAction::OpenFileDialog => {
                 let start = self
                     .primary_root()
@@ -2901,7 +2903,10 @@ impl HexApp {
     }
 
     fn sync_editor_tabs(&mut self) {
-        let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        let (summaries, active) = self.with_editor(|ed| {
+            ed.keep_changed_tabs();
+            (ed.tab_summaries(), ed.active_index())
+        });
         let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
         self.documents_state.shown_unsaved = unsaved.collect();
         self.documents_state.shown_deleted = self.editor.deleted_tabs().collect();
@@ -2929,8 +2934,9 @@ impl HexApp {
                         if s.dirty {
                             label.push_str(" *");
                         }
-                        let item =
-                            TabItem::new(format!("tab-{}", s.id.0), label).with_closable(!s.pinned);
+                        let item = TabItem::new(format!("tab-{}", s.id.0), label)
+                            .with_closable(!s.pinned)
+                            .with_slanted(s.preview);
                         match icon {
                             Some(icon) => item.with_icon(icon),
                             None => item,
@@ -3509,6 +3515,9 @@ impl HexApp {
                         if let Ok(idx) = idx_str.parse::<usize>() {
                             self.queue.push(AppAction::CloseTab(idx));
                         }
+                    } else if let Some(index) = raw.strip_prefix("hex.tab_keep:") {
+                        let index = index.parse().ok();
+                        self.keep_tab(index.and_then(|index: usize| self.editor.tab(index)).map(EditorTab::id));
                     } else if let Some((from, to)) = raw
                         .strip_prefix("tab-moved:")
                         .and_then(|places| places.split_once("->"))
