@@ -50,7 +50,9 @@ struct Hex {
 impl Hex {
     fn new(options: LaunchOptions, size: [u32; 2], scale: f32) -> Self {
         let pixels = size.map(|side| (side as f32 * scale) as u32);
-        let gpu = pollster::block_on(GraphicsDevice::headless()).expect("a graphics card");
+        // The same device as Hex's window has, or its 3D scenes are drawn in another way here.
+        let instance = GraphicsDevice::instance_3d();
+        let (gpu, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).expect("a GPU");
         let target = gpu.target(pixels[0], pixels[1]).expect("a target");
         let pipeline = Pipeline2D::new(&gpu, RenderTarget::FORMAT);
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
