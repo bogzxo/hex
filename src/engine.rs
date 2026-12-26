@@ -636,6 +636,8 @@ pub(crate) struct EngineWorkspaceView {
     edit: Option<Editor>,
     drag: Option<Drag>,
     hover: Option<Vec2>,
+    /// Where the open list is, as it was painted last.
+    popup_area: Cell<Option<Rect>>,
     click: Option<(Hit, f64)>,
     space: bool,
     eject: bool,
@@ -734,6 +736,7 @@ impl EngineWorkspaceView {
             edit: None,
             drag: None,
             hover: None,
+            popup_area: Cell::default(),
             click: None,
             space: false,
             eject: false,
@@ -2097,6 +2100,7 @@ impl EngineWorkspaceView {
 
     fn paint_popup(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         const TITLED: f32 = 64.0;
+        self.popup_area.set(None);
         if let Some(editor) = &self.edit
             && let Some(input) = self.edit_spot(editor, hits)
         {
@@ -2132,6 +2136,7 @@ impl EngineWorkspaceView {
         let height = head + if options.is_empty() { 0.0 } else { 8.0 + options.len().min(max_rows) as f32 * 25.0 };
         let left = anchor.x.min(area.right() - 8.0 - width * columns as f32).max(area.x + 8.0);
         let top = if up { anchor.y - 4.0 - height } else { anchor.bottom() + 4.0 };
+        self.popup_area.set(self.popup.as_ref().map(|_| Rect::new(left, top, width * columns as f32, height)));
         if let Some(editor) = &self.edit {
             let title = match &editor.kind {
                 Edit::Name(_) => "Entity name",
@@ -2274,6 +2279,16 @@ impl EngineWorkspaceView {
     /// What a field has, or would have if nothing is written.
     fn shown_value(&self, id: usize, property: &Property) -> Option<String> {
         self.value_of(id, property, &mut Bases::default())
+    }
+
+    /// Closes the open list when something else is pressed than one of its lines or what opened it, which closes it itself.
+    fn leave_popup(&mut self, hit: &Hit, at: Vec2) {
+        let is_of_it = |popup: &Popup| {
+            self.popup_area.get().is_some_and(|area| area.contains(at)) || popup.opened_by().as_ref() == Some(hit)
+        };
+        if self.popup.as_ref().is_some_and(|popup| !is_of_it(popup)) {
+            (self.popup, self.edit) = (None, None);
+        }
     }
 
     /// Something else was pressed. What was typed counts, as after Enter.
@@ -4162,6 +4177,7 @@ impl Widget for EngineWorkspaceView {
                 ctx.focus();
                 self.leave_edit();
                 if let Some(hit) = self.hit(p.position) {
+                    self.leave_popup(&hit, p.position);
                     self.activate(hit, p.position, area, ctx, event.time);
                     ctx.consume();
                     return;

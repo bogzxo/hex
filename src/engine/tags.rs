@@ -320,6 +320,14 @@ mod tests {
         assert_eq!(shown.source(), TWO.replace("[player, night]", "[night]"));
         shown.send(InputEvent::key(Key::Escape, true));
         assert!(shown.view().popup.is_none());
+        // Whoever goes on somewhere else is through with it too, and what was pressed there counts.
+        shown.click(shown.field(TAGS).center());
+        shown.frame();
+        assert!(matches!(shown.view().popup, Some(Popup::Tags(..))));
+        let tab = shown.area(|hit| *hit == Hit::DockTab(super::super::Tab::Markers)).center();
+        shown.click(tab);
+        assert!(shown.view().popup.is_none() && shown.view().edit.is_none());
+        assert!(shown.view().dock.tab == super::super::Tab::Markers);
     }
 
     #[test]
