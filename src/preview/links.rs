@@ -11,6 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
+use super::PreviewEvent;
+
 /// Where a preview may read local files from: the explicitly opened document's folder and the
 /// authorised roots (workspace folders). Paths are compared after canonicalisation, so `..`
 /// segments and symlinks cannot leave the scope.
@@ -258,6 +260,26 @@ pub enum LinkTarget {
     NotFound(String),
     /// Refused: see [`BlockedReason`].
     Blocked { url: String, reason: BlockedReason },
+}
+
+impl LinkTarget {
+    /// What the app does with a link that somebody clicked, in the page or in its text. A heading of the same document
+    /// is found by whoever shows the document.
+    #[must_use]
+    pub fn into_event(self) -> Option<PreviewEvent> {
+        let error = |text| Some(PreviewEvent::Status { text, is_error: true });
+        match self {
+            Self::Ignored | Self::Anchor(_) => None,
+            Self::External(url) => Some(PreviewEvent::OpenExternal(url)),
+            Self::File { path, line, column } => Some(PreviewEvent::OpenFile { path, line, column }),
+            Self::NotFound(url) => error(format!("Could not find link target '{url}'.")),
+            Self::Blocked { url, reason } => error(match reason {
+                BlockedReason::UnsupportedScheme(scheme) => format!("Links of the kind '{scheme}:' are not opened."),
+                BlockedReason::OutsideScope => format!("'{url}' is outside the opened folders and was not opened."),
+                BlockedReason::ControlCharacters => "That link holds control characters and was not opened.".to_owned(),
+            }),
+        }
+    }
 }
 
 /// Why a link or image was refused.

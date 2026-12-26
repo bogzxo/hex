@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bridge::AppAction;
 
-pub use blocks::{Block, ColumnAlign, ImageRef, TableBlock, split_blocks};
+pub use blocks::{Block, ColumnAlign, ImageRef, TableBlock, line_of_heading, split_blocks};
 pub use hdr::{HdrBuffer, HdrProbe, Look, Tonemap, exposure_gain, false_color};
 pub use links::{BlockedReason, ImageSource, LinkTarget, PreviewScope, percent_decode};
 pub use markdown::MarkdownPreview;

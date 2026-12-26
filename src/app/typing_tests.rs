@@ -66,7 +66,7 @@ impl Window {
     }
 
     /// Holds the key this system gives its shortcuts, Command on macOS and Control elsewhere.
-    fn holding_shortcut_key(&mut self) {
+    pub(super) fn holding_shortcut_key(&mut self) {
         let mac = cfg!(target_os = "macos");
         self.0.push_input(InputEvent::Modifiers(Modifiers {
             control: !mac,

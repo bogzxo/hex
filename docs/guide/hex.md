@@ -26,6 +26,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+G | A line |
 | Ctrl+Shift+. | A symbol in this file |
 | F12 | Where the name under the cursor comes from |
+| Ctrl+click | The same for the name you click. An address opens in the browser, and in Markdown a link leads to its file or its heading |
 | Shift+F12 | Everywhere it is used |
 | F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
 | Alt+Left and Alt+Right | Back to where the cursor was before, and on again |

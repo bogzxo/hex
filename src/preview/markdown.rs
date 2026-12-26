@@ -32,7 +32,7 @@ use super::PreviewEvent;
 use super::blocks::{
     AlertKind, Block, ColumnAlign, ImageRef, TableBlock, extract_headings, split_blocks,
 };
-use super::links::{BlockedReason, ImageSource, LinkTarget, PreviewScope};
+use super::links::{ImageSource, LinkTarget, PreviewScope};
 use super::picture::{LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE};
 
 /// The page is this wide at zoom 1 (`PAGE_WIDTH`).
@@ -547,7 +547,6 @@ impl MarkdownPreview {
     /// event for the host.
     pub fn follow(&mut self, ui: &mut Ui, url: &str) -> Option<PreviewEvent> {
         match self.scope.classify_link(url) {
-            LinkTarget::Ignored => None,
             LinkTarget::Anchor(anchor) => {
                 if self.scroll_to_anchor(ui, &anchor) {
                     None
@@ -558,28 +557,7 @@ impl MarkdownPreview {
                     })
                 }
             }
-            LinkTarget::External(url) => Some(PreviewEvent::OpenExternal(url)),
-            LinkTarget::File { path, line, column } => {
-                Some(PreviewEvent::OpenFile { path, line, column })
-            }
-            LinkTarget::NotFound(url) => Some(PreviewEvent::Status {
-                text: format!("Could not find link target '{url}'."),
-                is_error: true,
-            }),
-            LinkTarget::Blocked { url, reason } => Some(PreviewEvent::Status {
-                text: match reason {
-                    BlockedReason::UnsupportedScheme(scheme) => {
-                        format!("Links of the kind '{scheme}:' are not opened from a preview.")
-                    }
-                    BlockedReason::OutsideScope => {
-                        format!("'{url}' is outside the opened folders and was not opened.")
-                    }
-                    BlockedReason::ControlCharacters => {
-                        "That link holds control characters and was not opened.".to_owned()
-                    }
-                },
-                is_error: true,
-            }),
+            elsewhere => elsewhere.into_event(),
         }
     }
 

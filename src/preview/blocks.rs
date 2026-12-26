@@ -153,11 +153,31 @@ pub fn split_blocks(source: &str) -> Vec<Block> {
 /// frontmatter, for the preview's quick heading jump bar.
 #[must_use]
 pub fn extract_headings(source: &str) -> Vec<(u8, String, String)> {
+    let all = headings(source).into_iter();
+    let shown = all.filter(|heading| heading.level <= 3);
+    shown.map(|heading| (heading.level, heading.title.to_owned(), heading_slug(heading.title))).collect()
+}
+
+/// The line of the heading that a link such as `#the-first-one` names. Upper case, `_` and several dashes make no
+/// difference, because the pages that show Markdown don't agree on them.
+#[must_use]
+pub fn line_of_heading(source: &str, anchor: &str) -> Option<usize> {
+    let wanted = Some(heading_slug(anchor)).filter(|slug| !slug.is_empty())?;
+    headings(source).into_iter().find(|heading| heading_slug(heading.title) == wanted).map(|heading| heading.line)
+}
+
+struct Heading<'a> {
+    line: usize,
+    level: u8,
+    title: &'a str,
+}
+
+fn headings(source: &str) -> Vec<Heading<'_>> {
     let lines: Vec<&str> = source.lines().collect();
     let start = parse_frontmatter(&lines).map_or(0, |(_, next)| next);
     let mut out = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    for &line in &lines[start..] {
+    for (index, line) in lines.iter().enumerate().skip(start) {
         let trimmed = line.trim();
         if let Some((mark, run)) = fence {
             if closes_fence(trimmed, mark, run) {
@@ -170,11 +190,10 @@ pub fn extract_headings(source: &str) -> Vec<(u8, String, String)> {
             continue;
         }
         let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=3).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
+        if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
             let title = trimmed[hashes + 1..].trim().trim_end_matches('#').trim();
             if !title.is_empty() {
-                let slug = heading_slug(title);
-                out.push((hashes as u8, title.to_owned(), slug));
+                out.push(Heading { line: index, level: hashes as u8, title });
             }
         }
     }

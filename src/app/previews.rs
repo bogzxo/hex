@@ -33,6 +33,7 @@
 //! - Goto line / search result into a Markdown tab: `self.previews_reveal_source()` after the tab is
 //!   active, so the line is seen in the code and not hidden behind the page.
 
+mod followed;
 pub(super) mod pairs;
 
 use std::collections::{HashMap, HashSet};

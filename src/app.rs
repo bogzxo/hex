@@ -3578,7 +3578,8 @@ impl HexApp {
                 ActionOrigin::Pane(_) => {}
                 ActionOrigin::Center => {
                     // The merge editor lives in the center Ui.
-                    let _ = self.guidance_handle_center_action(widget, &action)
+                    let _ = self.followed_handle_center_action(&action)
+                        || self.guidance_handle_center_action(widget, &action)
                         || self.previews_handle_center_action(widget, &action)
                         || self.vcs_handle_center_action(widget, &action);
                 }

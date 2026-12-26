@@ -796,7 +796,7 @@ impl super::HexApp {
 
     /// The side with the keyboard is the file Hex is about: once the pointer is released, a click
     /// into the other pane makes that tab the active one (panes keep their sides).
-    fn documents_follow_split_focus(&mut self) {
+    pub(super) fn documents_follow_split_focus(&mut self) {
         let secondary_id = self.documents_state.mounted_secondary;
         let Some(slot) = self.documents_state.secondary_slot else {
             return;
