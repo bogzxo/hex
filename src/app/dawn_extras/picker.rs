@@ -86,7 +86,9 @@ impl HexApp {
         );
         let previous_focus = self.ui.focused();
         let top = self.shell_frame_insets().top + 12.0;
-        let widget = self.ui.add(CommandPalette::new(title, choices));
+        let mut palette = CommandPalette::new(title, choices);
+        palette.set_placeholder(title);
+        let widget = self.ui.add(palette);
         self.ui.set_style(
             widget,
             Style {
@@ -106,6 +108,13 @@ impl HexApp {
             previous_focus,
             targets,
         });
+    }
+
+    /// What the empty field of the open list says.
+    #[cfg(test)]
+    pub(in crate::app) fn dawn_picker_placeholder(&self) -> &str {
+        let open = self.dawn_state.picker.open.as_ref().expect("a list");
+        self.ui.get::<CommandPalette>(open.widget).expect("a list").placeholder()
     }
 
     /// Closes the overlay and gives the keyboard back to what had it.

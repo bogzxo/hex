@@ -260,7 +260,8 @@ impl super::HexApp {
         }
         if let Some(next_notice) = notice {
             self.vcs_state.last_notice_seen = Some(next_notice.clone());
-            self.set_status(next_notice.text, next_notice.is_error);
+            let is_error = next_notice.is_error();
+            self.set_status(next_notice.text, is_error);
         }
 
         for req in open_requests {

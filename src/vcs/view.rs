@@ -307,7 +307,22 @@ pub enum OpenRequest {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub text: String,
-    pub is_error: bool,
+    pub kind: NoticeKind,
+}
+
+impl Notice {
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        self.kind == NoticeKind::Error
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    /// Git did what it could, and the rest is left to the user.
+    Warning,
+    Error,
 }
 
 /// What happens once a commit went in (C# `CommitThen`).

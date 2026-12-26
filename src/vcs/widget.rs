@@ -30,7 +30,7 @@ use super::graph::{GitGraphRow, max_lanes};
 use super::status::GitChange;
 use super::stories::{StoryBoard, StoryFile};
 use super::view::{
-    CommitBoxState, ContextMenuItem, PendingConfirm, RowKind, RowTone, SidebarMode,
+    CommitBoxState, ContextMenuItem, NoticeKind, PendingConfirm, RowKind, RowTone, SidebarMode,
     SourceControlAction, SourceControlRow, commit_menu, commit_row_menu, context_menu_for_row, remote_menu,
 };
 
@@ -45,6 +45,7 @@ const COMMIT_INPUT_HEIGHT: f32 = 32.0;
 const COMMIT_BUTTON_HEIGHT: f32 = 30.0;
 const FILTER_HEIGHT: f32 = 28.0;
 const NOTICE_HEIGHT: f32 = 26.0;
+const MOST_NOTICE_LINES: usize = 3;
 const CONFIRM_HEIGHT: f32 = 66.0;
 const ROW_PAD_X: f32 = 10.0;
 /// The space over and under a paragraph.
@@ -346,7 +347,7 @@ impl SourceControlView {
         }
     }
 
-    fn compute_rects(&self, bounds: Rect, has_notice: bool) -> LayoutRects {
+    fn compute_rects(&self, bounds: Rect) -> LayoutRects {
         let mut y = bounds.y;
         let header = Rect::new(bounds.x, y, bounds.width, HEADER_HEIGHT);
         y += HEADER_HEIGHT;
@@ -442,12 +443,12 @@ impl SourceControlView {
         });
 
         let mut bottom = bounds.bottom();
-        let notice_bar = if has_notice {
-            bottom -= NOTICE_HEIGHT;
-            Some(Rect::new(bounds.x, bottom, bounds.width, NOTICE_HEIGHT))
-        } else {
-            None
-        };
+        let notice_bar = self.controller.borrow().last_notice().map(|notice| {
+            let more = self.notice_lines(&notice.text, bounds.width).len().saturating_sub(1);
+            let height = NOTICE_HEIGHT + more as f32 * self.notice_line_height();
+            bottom -= height;
+            Rect::new(bounds.x, bottom, bounds.width, height)
+        });
 
         let confirm_bar = if self.pending_confirm.is_some() {
             bottom -= CONFIRM_HEIGHT;
@@ -483,6 +484,23 @@ impl SourceControlView {
             confirm_bar,
             notice_bar,
         }
+    }
+
+    /// A notice in lines, the last one cut if it needs more of them than it gets.
+    fn notice_lines(&self, text: &str, width: f32) -> Vec<String> {
+        let paper = self.paper.borrow();
+        let Some(paper) = paper.as_ref() else { return vec![text.to_owned()] };
+        let (px, room) = (self.last_font_px.get(), (width - 16.0).max(60.0));
+        let ranges = paper.font.wrap(text, px, room);
+        let mut lines: Vec<String> = ranges.iter().take(MOST_NOTICE_LINES).map(|range| text[range.clone()].trim().to_owned()).collect();
+        if let (true, Some(last)) = (ranges.len() > MOST_NOTICE_LINES, lines.last_mut()) {
+            *last = fit_text(&paper.font, &text[ranges[MOST_NOTICE_LINES - 1].start..], px, room);
+        }
+        lines
+    }
+
+    fn notice_line_height(&self) -> f32 {
+        self.paper.borrow().as_ref().map_or(0.0, |paper| Paper::line_height(&paper.font, self.last_font_px.get()))
     }
 
     /// The row and the *Stage* button of the suggestion at `index`.
@@ -656,8 +674,7 @@ impl SourceControlView {
     }
 
     fn scroll_body(&self, bounds: Rect) -> Rect {
-        self.compute_rects(bounds, self.controller.borrow().last_notice().is_some())
-            .body
+        self.compute_rects(bounds).body
     }
 
     fn body_row_height(&self) -> f32 {
@@ -809,8 +826,7 @@ impl SourceControlView {
 
     fn handle_pointer_down(&mut self, ctx: &mut EventCtx, pos: Vec2, button: MouseButton) {
         ctx.focus();
-        let has_notice = self.controller.borrow().last_notice().is_some();
-        let rects = self.compute_rects(ctx.bounds, has_notice);
+        let rects = self.compute_rects(ctx.bounds);
 
         // 1. Active context menu intercepts clicks first.
         if let Some(menu) = self.menu.take() {
@@ -1349,8 +1365,7 @@ impl SourceControlView {
         if let Some(i) = next {
             self.controller.borrow_mut().select_graph_row(Some(i));
             let top = i as f32 * GRAPH_ROW_HEIGHT;
-            let has_notice = self.controller.borrow().last_notice().is_some();
-            let body_h = self.compute_rects(ctx.bounds, has_notice).body.height;
+            let body_h = self.compute_rects(ctx.bounds).body.height;
             if top < self.graph_scroll {
                 self.graph_scroll = top;
             } else if top + GRAPH_ROW_HEIGHT > self.graph_scroll + body_h {
@@ -1526,8 +1541,7 @@ impl Widget for SourceControlView {
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let has_notice = self.controller.borrow().last_notice().is_some();
-        let area = self.compute_rects(bounds, has_notice).stories?;
+        let area = self.compute_rects(bounds).stories?;
         self.stories
             .stories()
             .iter()
@@ -1538,8 +1552,7 @@ impl Widget for SourceControlView {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let has_notice = self.controller.borrow().last_notice().is_some();
-        let rects = self.compute_rects(bounds, has_notice);
+        let rects = self.compute_rects(bounds);
         if rects.commit_input.contains(point) || rects.filter_input.contains(point) {
             return Some(Cursor::Text);
         }
@@ -1655,7 +1668,7 @@ impl Widget for SourceControlView {
             .map(|s| s.branch_display())
             .unwrap_or_default();
 
-        let rects = self.compute_rects(ctx.bounds, notice.is_some());
+        let rects = self.compute_rects(ctx.bounds);
         let theme = ctx.theme;
         let font = ctx.font;
         let body_px = theme.text_size(12.5, TextRole::Body);
@@ -1821,7 +1834,10 @@ impl Widget for SourceControlView {
             theme,
             rects.filter_input,
             filter,
-            "Filter changes...",
+            match self.mode {
+                SidebarMode::Graph => "Filter commits...",
+                _ => "Filter changes...",
+            },
             self.focus_target == TextTarget::Filter,
             caption_px,
             radius,
@@ -1964,10 +1980,10 @@ impl Widget for SourceControlView {
 
         // Notice bar
         if let (Some(n), Some(nrect)) = (notice, rects.notice_bar) {
-            let tint = if n.is_error {
-                theme.danger
-            } else {
-                theme.success
+            let tint = match n.kind {
+                NoticeKind::Info => theme.success,
+                NoticeKind::Warning => theme.warning(),
+                NoticeKind::Error => theme.danger,
             };
             ctx.canvas.fill_rect(nrect, tint.with_alpha(0.16));
             ctx.canvas.line(
@@ -1976,16 +1992,10 @@ impl Widget for SourceControlView {
                 1.0,
                 tint.with_alpha(0.6),
             );
-            let text = fit_text(font, &n.text, caption_px, (nrect.width - 16.0).max(0.0));
-            draw_text_centered_y(
-                ctx.canvas,
-                font,
-                &text,
-                nrect.x + 8.0,
-                nrect.center().y,
-                caption_px,
-                tint,
-            );
+            for (index, line) in self.notice_lines(&n.text, nrect.width).iter().enumerate() {
+                let y = nrect.y + NOTICE_HEIGHT * 0.5 + index as f32 * self.notice_line_height();
+                draw_text_centered_y(ctx.canvas, font, line, nrect.x + 8.0, y, caption_px, tint);
+            }
         }
     }
 }
@@ -3333,7 +3343,7 @@ mod question_tests {
             assert!(view.pending_confirm.is_none());
         }
         wait(&|vcs| vcs.last_notice().is_some());
-        let failed = controller.borrow().last_notice().filter(|notice| notice.is_error).map(|notice| notice.text.clone());
+        let failed = controller.borrow().last_notice().filter(|notice| notice.is_error()).map(|notice| notice.text.clone());
         let out = (asked.is_some(), git(&["log", "-1", "--format=%s"]), failed);
         if out.1 == "two" {
             assert_eq!(git(&["status", "--short"]), "");
@@ -3372,6 +3382,25 @@ mod paragraph_tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn a_notice_gets_as_many_lines_as_it_needs_up_to_three() {
+        let controller: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
+        let view = SourceControlView::new(Rc::clone(&controller));
+        *view.paper.borrow_mut() = Some(Paper { font: Font::ui(), width: 390.0, px: 12.5, row_h: 28.0 });
+        let mut bar_for = |text: &str| {
+            controller.borrow_mut().refuse(text);
+            let bar = view.compute_rects(Rect::new(0.0, 0.0, 390.0, 600.0)).notice_bar.expect("a notice");
+            (bar.height, view.notice_lines(text, bar.width))
+        };
+        assert_eq!(bar_for("Pushed main."), (NOTICE_HEIGHT, vec!["Pushed main.".to_owned()]));
+        let stopped = "git merge stopped on 1 conflicted file. Resolve it in Source Control, then continue or abort.";
+        let (height, lines) = bar_for(stopped);
+        assert_eq!((lines.len(), lines.join(" ")), (2, stopped.to_owned()));
+        assert!(height > NOTICE_HEIGHT + 10.0, "{height}");
+        let (_, lines) = bar_for(&[stopped; 4].join(" "));
+        assert!(lines.len() == MOST_NOTICE_LINES && lines[2].ends_with("..."), "{lines:?}");
+    }
 
     #[test]
     fn a_paragraph_uses_the_width_of_the_panel() {

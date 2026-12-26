@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use horizon::ui::Action;
@@ -10,7 +11,7 @@ use horizon_input::Key;
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
-use crate::vcs::{GitGraphCommit, GitOperation, NameFor, RepositoryState, SourceControlAction, commit_row_menu};
+use crate::vcs::{GitGraphCommit, GitOperation, NameFor, NoticeKind, RepositoryState, SourceControlAction, commit_row_menu};
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
     let nowhere = folder.join("no-such-config");
@@ -101,7 +102,12 @@ fn github_is_asked_only_about_a_trusted_folder_whose_repository_is_known() {
 #[test]
 fn a_branch_is_picked_made_and_renamed() {
     let (mut window, folder, project) = with_branches("branches");
-    picks(&mut window, "vcs.switch_branch", "other");
+    assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
+    until(&mut window, |app| app.dawn_picker_open());
+    assert_eq!(app(&mut window).dawn_picker_placeholder(), "Select a branch to switch to, now on main");
+    window.types("other");
+    window.key(Key::Enter, None);
+    window.frame();
     is_on(&mut window, "other");
     assert_eq!(fs::read_to_string(project.join("main.rs")).unwrap(), "theirs\n");
 
@@ -118,6 +124,12 @@ fn a_branch_is_picked_made_and_renamed() {
     window.key(Key::Enter, None);
     is_on(&mut window, "my-new-oneer");
     assert_eq!(git(&project, &["branch", "--format=%(refname:short)"]), "main\nmy-new-oneer\nother");
+
+    // Git may need a while, and until then it is said.
+    let vcs = Rc::clone(&app(&mut window).vcs);
+    vcs.borrow_mut().switch_branch(project.clone(), "main".to_owned(), false);
+    assert_eq!(vcs.borrow().last_notice().unwrap().text, "Switching to main…");
+    is_on(&mut window, "main");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -127,6 +139,11 @@ fn what_git_refuses_comes_with_a_way_to_go_on() {
     let (mut window, folder, project) = with_branches("refused");
     fs::write(project.join("main.rs"), "not committed\n").unwrap();
     picks(&mut window, "vcs.switch_branch", "other");
+    until(&mut window, |app| app.vcs_state.offer.is_some());
+    window.frame();
+    // The card says it all, so nothing says it once more beside it.
+    let cards = app(&mut window).shell_cards();
+    assert!(!cards.iter().any(|card| card.contains("git switch")), "{cards:?}");
     answers(&mut window, "Stash and Switch");
     is_on(&mut window, "other");
     assert_eq!(git(&project, &["stash", "list"]).lines().count(), 1, "nothing is lost");
@@ -198,6 +215,10 @@ fn a_merge_that_stops_can_be_aborted_and_finished() {
     picks(&mut window, "vcs.merge_branch", "other");
     until(&mut window, merging);
     assert!(app(&mut window).vcs_branch_label().ends_with("(merging)"), "{}", app(&mut window).vcs_branch_label());
+    let is_warned = |app: &mut HexApp| app.vcs.borrow().last_notice().is_some_and(|notice| notice.kind == NoticeKind::Warning);
+    until(&mut window, is_warned);
+    let said = app(&mut window).vcs.borrow().last_notice().unwrap().text.clone();
+    assert_eq!(said, "git merge stopped on 1 conflicted file. Resolve it in Source Control, then continue or abort.");
 
     assert!(app(&mut window).vcs_run_command("vcs.abort"));
     answers(&mut window, "Cancel");

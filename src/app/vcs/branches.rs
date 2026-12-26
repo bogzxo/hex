@@ -125,11 +125,11 @@ impl HexApp {
 
         let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
         let (title, none) = match list {
-            List::Branches(BranchPick::Switch) => (format!("On {on}, switch to"), ""),
-            List::Branches(BranchPick::Merge) => (format!("Merge into {on}"), "There is no other branch to merge."),
-            List::Branches(BranchPick::Rebase) => (format!("Rebase {on} onto"), "There is no other branch to rebase onto."),
-            List::Branches(BranchPick::Delete) => ("Delete a branch".to_owned(), "There is no other branch to delete."),
-            List::TagsToDelete => ("Delete a tag here, the remote keeps its own".to_owned(), "There is no tag here."),
+            List::Branches(BranchPick::Switch) => (format!("Select a branch to switch to, now on {on}"), ""),
+            List::Branches(BranchPick::Merge) => (format!("Select a branch to merge into {on}"), "There is no other branch to merge."),
+            List::Branches(BranchPick::Rebase) => (format!("Select a branch to rebase {on} onto"), "There is no other branch to rebase onto."),
+            List::Branches(BranchPick::Delete) => ("Select a branch to delete".to_owned(), "There is no other branch to delete."),
+            List::TagsToDelete => ("Select a tag to delete here, the remote keeps its own".to_owned(), "There is no tag here."),
         };
         let mut rows = Vec::new();
         if list == List::Branches(BranchPick::Switch) {
@@ -236,6 +236,9 @@ impl HexApp {
         } else {
             (format!("\"{}\" was refused", failure.doing), CANCEL)
         };
+        // The card says it with all of git's words.
+        let notice = self.vcs.borrow().last_notice().map(|notice| notice.text.clone());
+        self.shell_take_back(&notice.into_iter().collect::<Vec<_>>());
         self.vcs_offer(&heading, &said.join("\n"), ways, no);
     }
 

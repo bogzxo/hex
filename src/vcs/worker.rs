@@ -635,6 +635,13 @@ pub enum VcsEvent {
         restored_message: Option<String>,
         generation: u64,
     },
+    /// A merge, rebase, cherry-pick or revert waits for the user to resolve what git couldn't.
+    StoppedOnConflicts {
+        repo: PathBuf,
+        action: &'static str,
+        summary: String,
+        generation: u64,
+    },
     ActionFailed {
         repo: PathBuf,
         action: &'static str,
@@ -2065,24 +2072,12 @@ fn finish_branch_work(
         // Without a conflict it is something else, which git says itself.
         let conflicts = git.conflict_count();
         if operation != GitOperation::None && conflicts > 0 {
-            let count = if conflicts == 1 {
-                "1 conflicted file".to_owned()
-            } else {
-                format!("{conflicts} conflicted files")
+            let (count, them) = match conflicts {
+                1 => ("1 conflicted file".to_owned(), "it"),
+                _ => (format!("{conflicts} conflicted files"), "them"),
             };
-            emit(
-                tx,
-                wake,
-                VcsEvent::ActionSucceeded {
-                    repo,
-                    action,
-                    summary: format!(
-                        "{action} stopped on {count}. Resolve them in Source Control, then continue or abort."
-                    ),
-                    restored_message: None,
-                    generation,
-                },
-            );
+            let summary = format!("{action} stopped on {count}. Resolve {them} in Source Control, then continue or abort.");
+            emit(tx, wake, VcsEvent::StoppedOnConflicts { repo, action, summary, generation });
             return;
         }
     }

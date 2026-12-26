@@ -84,7 +84,7 @@ pub use status::{
 pub use trust::Asked;
 pub use view::{
     BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
-    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice,
+    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind,
     OpenRequest, PendingConfirm, RemotePlan, RepositoryState, RowAction, RowKind, RowTone,
     SHORTCUT_COMMIT, SHORTCUT_DISCARD, SHORTCUT_STAGE_TOGGLE, SHORTCUT_VIEW, SectionKind,
     SidebarMode, SmartCommitMode, SourceControlAction, SourceControlRow, StashState,
@@ -686,6 +686,9 @@ impl SourceControl {
             return;
         }
         self.last_switch = Some((repo.clone(), name.clone(), remote));
+        // Git may take some seconds over a large folder.
+        self.last_notice = Some(Notice { text: format!("Switching to {name}…"), kind: NoticeKind::Info });
+        self.dirty = true;
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::SwitchBranch {
             repo,
@@ -1009,7 +1012,7 @@ impl SourceControl {
         if let Some(text) = self.busy.get(&path_key(repo)) {
             self.last_notice = Some(Notice {
                 text: format!("Still busy: {text}"),
-                is_error: false,
+                kind: NoticeKind::Info,
             });
             self.dirty = true;
             return true;
@@ -1241,7 +1244,7 @@ impl SourceControl {
     fn refuse(&mut self, text: &str) {
         self.last_notice = Some(Notice {
             text: text.to_owned(),
-            is_error: true,
+            kind: NoticeKind::Error,
         });
         self.dirty = true;
     }
@@ -1665,7 +1668,7 @@ impl SourceControl {
         } else {
             self.last_notice = Some(Notice {
                 text: "Reverted the change.".to_owned(),
-                is_error: false,
+                kind: NoticeKind::Info,
             });
             self.dirty = true;
         }
@@ -1791,7 +1794,7 @@ impl SourceControl {
                 if message.trim().is_empty() {
                     self.last_notice = Some(Notice {
                         text: "Enter a commit message before amending.".to_owned(),
-                        is_error: true,
+                        kind: NoticeKind::Error,
                     });
                     self.dirty = true;
                 } else {
@@ -1943,7 +1946,7 @@ impl SourceControl {
                     self.refuse(&format!("Hex can't keep that you trust this. {why}"));
                 } else if requests.is_empty() {
                     let text = "It is trusted now. Start it once more.".to_owned();
-                    self.last_notice = Some(Notice { text, is_error: false });
+                    self.last_notice = Some(Notice { text, kind: NoticeKind::Info });
                 }
                 requests.into_iter().for_each(|request| self.worker.send(request));
             }
@@ -1960,7 +1963,7 @@ impl SourceControl {
                         self.merge_results.push(MergeWorkResult::Staged { repo: repo.clone(), path, ticket, result });
                     }
                 }
-                self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), is_error: false });
+                self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), kind: NoticeKind::Info });
             }
         }
         self.dirty = true;
@@ -2020,7 +2023,7 @@ impl SourceControl {
                 *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
                 if is_news {
                     self.news = Some(format!("Hex doesn't run git in {} yet. Source Control says why.", state.name()));
-                    self.last_notice.take_if(|notice| !notice.is_error);
+                    self.last_notice.take_if(|notice| !notice.is_error());
                 }
                 self.amend &= self.can_amend();
                 true
@@ -2051,7 +2054,7 @@ impl SourceControl {
                 }
                 let rk = path_key(&repo);
                 let fetches = self.auto_fetch && has_remote;
-                let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error);
+                let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error());
                 if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.asks = None;
@@ -2068,7 +2071,7 @@ impl SourceControl {
                     if told != state.left_out && (hides_nothing || told.is_none()) {
                         state.left_out.clone_from(&told);
                         if let Some(text) = told {
-                            self.last_notice = Some(Notice { text, is_error: false });
+                            self.last_notice = Some(Notice { text, kind: NoticeKind::Info });
                         }
                     }
                     if !had_merge {
@@ -2310,7 +2313,7 @@ impl SourceControl {
                 let _ = action;
                 self.last_notice = Some(Notice {
                     text,
-                    is_error: false,
+                    kind: NoticeKind::Info,
                 });
                 true
             }
@@ -2408,7 +2411,7 @@ impl SourceControl {
                 }
                 self.last_notice = Some(Notice {
                     text: summary,
-                    is_error: false,
+                    kind: NoticeKind::Info,
                 });
                 if generation >= self.generation || never_stale(action) {
                     if action == "git init" {
@@ -2426,6 +2429,12 @@ impl SourceControl {
                         self.request_refresh(repo);
                     }
                 }
+                true
+            }
+            VcsEvent::StoppedOnConflicts { repo, action, summary, generation } => {
+                let text = summary.clone();
+                self.apply_event(VcsEvent::ActionSucceeded { repo, action, summary, restored_message: None, generation });
+                self.last_notice = Some(Notice { text, kind: NoticeKind::Warning });
                 true
             }
             VcsEvent::ActionFailed {
@@ -2447,7 +2456,7 @@ impl SourceControl {
                 }
                 self.last_notice = Some(Notice {
                     text: format!("{action} failed: {}", the_reason(&error)),
-                    is_error: true,
+                    kind: NoticeKind::Error,
                 });
                 self.record_failure(&repo, action, &error);
                 if self.last_failure.as_ref().is_some_and(|failure| failure.keeps_a_stash) {
@@ -2767,7 +2776,7 @@ mod tests {
             };
             vcs.apply_event(event);
         };
-        vcs.last_notice = Some(Notice { text: "It went wrong".to_owned(), is_error: true });
+        vcs.last_notice = Some(Notice { text: "It went wrong".to_owned(), kind: NoticeKind::Error });
         looked(&mut vcs);
         assert_eq!(vcs.last_notice().unwrap().text, "It went wrong");
         vcs.last_notice = None;
