@@ -44,12 +44,6 @@ fn panes(window: &mut Window) -> (Rect, Rect) {
     (active, other)
 }
 
-/// Nothing is missing for the language of the files, so the line that would say so doesn't move the text.
-fn with_its_tools(window: &mut Window) {
-    app(window).guidance_found(std::path::Path::new("main.rs"), true);
-    window.comes_to_rest();
-}
-
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1.0
 }
@@ -156,7 +150,7 @@ fn another_file_or_closing_ends_the_second_view() {
 #[test]
 fn split_editor_down_puts_the_second_pane_below() {
     let (mut window, _folder) = with_a_file("above");
-    with_its_tools(&mut window);
+    window.comes_to_rest();
     let before = window.text();
     let whole = panes(&mut window).0;
     run(&mut window, "editor.split_down");
@@ -274,7 +268,7 @@ fn with_two_groups(name: &str) -> (Window, std::path::PathBuf) {
         window.frame();
     }
     run(&mut window, "editor.split");
-    with_its_tools(&mut window);
+    window.comes_to_rest();
     (window, folder)
 }
 

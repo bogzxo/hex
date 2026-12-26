@@ -251,6 +251,39 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The text showed its caret while something was typed into the terminal, so there were two of them.
+#[test]
+fn a_caret_is_only_where_the_keyboard_is() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs);
+    let (mut window, folder) = with_a_file("one-caret");
+    let drawn = |window: &mut Window| {
+        window.frame();
+        let host = app(window).workbench_host.expect("the workbench");
+        app(window).ui.get::<DockWorkbenchHost>(host).expect("the workbench").drawn_with_keyboard()
+    };
+    assert_eq!(drawn(&mut window), ["text"]);
+    let mut wrong = Vec::new();
+    for place in PLACES {
+        let expected: &[&str] = match place.name {
+            "find" | "replace" => &["text"],
+            "project search" | "project replace" | "name in the tree" => &[SIDEBAR_ID],
+            "terminal" => &[BOTTOM_ID],
+            // These are over the window.
+            _ => &[],
+        };
+        go_to(&mut window, &folder, place);
+        let there = drawn(&mut window);
+        begin_again(&mut window);
+        let after = drawn(&mut window);
+        if there != expected || after != ["text"] {
+            wrong.push(format!("{} {there:?}, then {after:?}", place.name));
+        }
+    }
+    let _ = fs::remove_dir_all(&folder);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The name of the tab of the bottom panel that is marked.
 fn marked(window: &mut Window) -> String {
     let hex = app(window);

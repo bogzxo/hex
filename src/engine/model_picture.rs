@@ -201,7 +201,8 @@ impl Shape {
                 if normal.dot(back) < 0.0 { -normal } else { normal }
             };
             let paint = self.paints[number];
-            let bright = 0.3 + 0.7 * normal.dot(light).max(0.0);
+            // The colours are as a screen shows them, so the light is too.
+            let bright = (0.3 + 0.7 * normal.dot(light).max(0.0)).powf(1.0 / 2.2);
             let [p, q, r] = [a, b, c].map(|at| at.truncate() * scale + from);
             let area = (q - p).perp_dot(r - p);
             if area.abs() < 1e-9 {
@@ -231,12 +232,17 @@ impl Shape {
             }
         }
 
+        // Dark clothes on a dark card were hardly to be seen, so a dark model gets more light.
+        let drawn = || depth.iter().zip(&shade).filter(|(near, _)| **near > f32::MIN).map(|(_, color)| color.max_element());
+        let mean = drawn().sum::<f32>() / drawn().count().max(1) as f32;
+        let gain = (0.5 / mean.max(0.01)).clamp(1.0, 1.7);
+
         let mut out = Vec::with_capacity(SIDE * SIDE * 4);
         for place in 0..SIDE * SIDE {
             let (x, y) = (place % SIDE * SAMPLES, place / SIDE * SAMPLES);
             let samples = (0..SAMPLES * SAMPLES).map(|i| (y + i / SAMPLES) * wide + x + i % SAMPLES);
             let (sum, count) = samples.filter(|at| depth[*at] > f32::MIN).fold((Vec3::ZERO, 0), |(sum, count), at| (sum + shade[at], count + 1));
-            let shown = if count == 0 { Vec3::ZERO } else { sum / count as f32 };
+            let shown = if count == 0 { Vec3::ZERO } else { sum * gain / count as f32 };
             out.extend(shown.to_array().map(|part| (part * 255.0) as u8));
             out.push((count * 255 / (SAMPLES * SAMPLES)) as u8);
         }
@@ -315,11 +321,12 @@ mod tests {
         let corners: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2 & 1].map(|x| x as f32 * 2.0)).collect();
         let sides = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
         let triangles: Vec<[u32; 3]> = sides.iter().flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]]).collect();
-        let draw = |triangles: &[[u32; 3]]| {
+        let draw_in = |triangles: &[[u32; 3]], color| {
             let mut shape = Shape::default();
-            shape.add(Affine3::IDENTITY, corners.iter().map(|at| Vec3::from(*at)), triangles, GREY);
+            shape.add(Affine3::IDENTITY, corners.iter().map(|at| Vec3::from(*at)), triangles, color);
             shape.draw()
         };
+        let draw = |triangles: &[[u32; 3]]| draw_in(triangles, GREY);
         let picture = draw(&triangles).unwrap();
         let pixels: Vec<[u8; 4]> = picture.rgba().as_chunks::<4>().0.to_vec();
         assert_eq!(pixels.len(), SIDE * SIDE);
@@ -330,6 +337,11 @@ mod tests {
         shades.sort_unstable();
         shades.dedup();
         assert!(shades.len() >= 3, "{shades:?}");
+        // A dark one gets more light and stays darker than the others. Its sides are 0.12 to 0.2 without that.
+        let dark = draw_in(&triangles, [0.2; 3]).unwrap();
+        let brightest = |pixels: &[u8]| pixels.iter().step_by(4).copied().max().unwrap();
+        let (dark, usual) = (brightest(&dark.rgba()), brightest(&picture.rgba()));
+        assert!((70..120).contains(&dark) && usual > 180, "{dark} {usual}");
         assert!(draw(&[]).is_none());
         // Numbers of vertices that don't exist are left out.
         assert!(draw(&[[0, 1, 99]]).is_none());

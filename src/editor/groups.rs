@@ -270,6 +270,9 @@ impl Twin {
         // The other pane has the text. Whoever goes to this one gets the text there first.
         widget.read_only = true;
         widget.set_scroll_offset(tab.widget.scroll_offset());
+        // Either of the two can be the one that is new, so both begin at the same carets.
+        let text = tab.widget.document();
+        widget.document_mut().set_selections(text.selection(), text.extra_carets().iter().copied());
         Self { widget, is_set_up: false }
     }
 }

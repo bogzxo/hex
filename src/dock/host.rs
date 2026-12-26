@@ -525,6 +525,31 @@ impl DockWorkbenchHost {
         self.keyboard_target() == KeyTarget::Center
     }
 
+    /// Tells the document and the panes which of them has the keyboard, so there is one caret on show. This
+    /// widget is without it while something over the window has it, such as the command palette.
+    fn tell_who_has_the_keyboard(&self, focused: bool) {
+        if let Some(pane) = &self.fullscreen_pane {
+            self.dock_host.ensure_pane_ui(pane).set_keyboard_elsewhere(!focused);
+            return;
+        }
+        let in_center = self.center_has_keyboard();
+        self.dock_host.set_center_working(in_center);
+        self.dock_host.set_keyboard_elsewhere(!focused);
+        if let Some(center) = self.center_ui.borrow_mut().as_mut() {
+            center.set_keyboard_elsewhere(!(focused && in_center));
+        }
+    }
+
+    /// The document and the panes that are drawn as having the keyboard.
+    #[cfg(test)]
+    pub(crate) fn drawn_with_keyboard(&self) -> Vec<String> {
+        let panes = self.dock_host.workspace().panes().iter().map(|pane| pane.id.clone()).collect::<Vec<_>>();
+        let has = |id: &String| self.dock_host.has_pane_ui(id) && !self.dock_host.ensure_pane_ui(id).keyboard_elsewhere();
+        let mut drawn: Vec<_> = panes.into_iter().filter(has).collect();
+        drawn.extend(self.read_center_ui(Ui::keyboard_elsewhere).filter(|away| !away).map(|_| "text".to_owned()));
+        drawn
+    }
+
     /// Gives the keyboard to the center document (the same as the user clicking into it).
     pub fn focus_center(&mut self) {
         self.kb_region = KbRegion::Center;
@@ -1482,8 +1507,7 @@ impl Widget for DockWorkbenchHost {
         }
         // 1. Paint dock host (tool panels, splitters, floating windows).
         //    This also ensures the dock layout matches `ctx.bounds` after any toggle/resize.
-        self.dock_host
-            .set_center_working(self.center_has_keyboard());
+        self.tell_who_has_the_keyboard(ctx.focused);
         self.dock_host.paint(ctx);
 
         // 2. Paint center tab strip and embedded document UI inside the freshly arranged
@@ -1906,6 +1930,7 @@ impl Widget for DockWorkbenchHost {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.last_bounds = ctx.bounds;
+        self.tell_who_has_the_keyboard(ctx.focused);
         if let Some(pane_id) = self.fullscreen_pane.clone() {
             self.fullscreen_input.modifiers = self.last_modifiers;
             let (actions, needs_redraw, smooth, redraw_after) = {
