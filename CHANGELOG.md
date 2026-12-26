@@ -12,6 +12,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Files in the search results have their icon, and the folder is behind the name.
 - Reopen with Encoding and Save with Encoding are in the command palette too.
 - The settings have a speed for scrolling with the middle button.
+- **Unicode highlight:** characters in code that can't be seen or that look like others, such as a Cyrillic a or curly quotes from a web page, are marked. Resting the pointer on one says what it is and replaces it, and a command does it for the selection or the whole file. The settings can turn the marks off.
 
 ### Better
 

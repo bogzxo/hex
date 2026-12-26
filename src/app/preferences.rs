@@ -178,6 +178,7 @@ impl Applied {
                 .collect(),
             indent_guides: s.indent_guides,
             linked_editing: s.linked_editing,
+            unicode_highlight: s.unicode_highlight,
             scroll_past_end: s.scroll_past_end,
             line_numbers: s.line_numbers,
             sticky_scroll: s.sticky_scroll,

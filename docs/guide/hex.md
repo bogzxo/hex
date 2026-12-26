@@ -69,6 +69,8 @@ All of them show the same project, so a script you save in Code is in the game y
 
 In HTML, XML and JSX the closing tag gets its new name while you write in the opening one, and the other way round. **Linked Editing** in the settings turns that off.
 
+Code that was copied from a page or a chat often has characters in it that can't be seen, or quotes and letters that only look right. Hex marks them. Rest the pointer on one to read what it is and to replace it. **Replace Ambiguous and Invisible Characters** in the command palette does that for the selection, or for the whole file when nothing is selected. **Unicode Highlight** in the settings turns the marks off.
+
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
 
 What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.

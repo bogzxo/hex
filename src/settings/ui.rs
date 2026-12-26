@@ -124,6 +124,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
         }
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
+        "unicode_highlight" => "invisible ambiguous characters zero width homoglyph bidirectional",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
         | "auto_save_delay" => "files",
         "reopen_last" | "persistent_process" | "persistent_at_login" => "files editor",
@@ -517,6 +518,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Linked Editing",
             SettingKind::Flag,
             "Rename the closing tag together with the opening one in HTML, XML and JSX.",
+        )
+        .group(CODE),
+        UiSetting::new(
+            "unicode_highlight",
+            "Unicode Highlight",
+            SettingKind::Flag,
+            "Mark invisible characters and characters that look like others in code.",
         )
         .group(CODE),
         UiSetting::new(

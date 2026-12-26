@@ -78,6 +78,7 @@ use horizon::ui::editor_services::{
     lsp_range_to_text_range,
 };
 use horizon::ui::{Action, WidgetId};
+use horizon_syntax::{Unusual, UnusualCharacter};
 use horizon_text::TextPosition;
 use horizon_tooling::{
     Answer, Completion, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind,
@@ -182,6 +183,8 @@ pub(super) struct IntelligenceState {
     hover_shown: Option<(TabId, u64, TextPosition)>,
     /// The problem the button on the hover that is up would fix.
     hover_fix: Option<DiagnosticItem>,
+    /// The marked characters that the hover's button replaces, before it would fix a problem.
+    hover_unusual: Option<TextRange>,
     signature_due: Option<Due>,
     signature_pending: Option<SignatureRequest>,
     signature_shown: Option<ShownSignature>,
@@ -780,9 +783,10 @@ impl super::HexApp {
                 .len()
         });
         let span = (session.mark.at.line, start, start + word.len());
-        let contents =
-            self.intelligence_hover_contents(&snap.path, span, &word, &printable(&session.text));
-        let action = self.intelligence_hover_action(&snap.path, span);
+        let declaration = printable(&session.text);
+        let unusual = self.intelligence_unusual(span);
+        let contents = self.intelligence_hover_contents(&snap.path, span, &unusual, &word, &declaration);
+        let action = self.intelligence_hover_action(&snap.path, span, &unusual);
         if contents.is_empty() {
             if self.intelligence_state.hover_shown.take().is_some() {
                 self.with_mounted_editor(|ed| ed.clear_hover());
@@ -808,10 +812,32 @@ impl super::HexApp {
         }
     }
 
+    /// The marked characters in the byte columns `start` to `end` of a line.
+    fn intelligence_unusual(&mut self, (line, start, end): (usize, usize, usize)) -> Vec<UnusualCharacter> {
+        let range = TextRange::new(TextPosition::new(line, start), TextPosition::new(line, end));
+        self.with_mounted_editor(|ed| ed.unusual_in(range)).unwrap_or_default()
+    }
+
     /// The label of the button the hover over `span` offers (empty for none), and remembers the
-    /// problem it fixes.
-    fn intelligence_hover_action(&mut self, path: &Path, span: (usize, usize, usize)) -> String {
+    /// characters it replaces or the problem it fixes.
+    fn intelligence_hover_action(&mut self, path: &Path, span: (usize, usize, usize), unusual: &[UnusualCharacter]) -> String {
         let (line, start, end) = span;
+        self.intelligence_state.hover_unusual = None;
+        let label = match unusual {
+            [] => None,
+            [one] => Some(match one.replacement() {
+                Some(' ') => "Replace with Space".to_owned(),
+                Some(like) => format!("Replace with {like}"),
+                None => "Remove Character".to_owned(),
+            }),
+            several => Some(format!("Fix {} Characters", several.len())),
+        };
+        if let Some(label) = label {
+            let range = TextRange::new(TextPosition::new(line, start), TextPosition::new(line, end));
+            self.intelligence_state.hover_unusual = Some(range);
+            self.intelligence_state.hover_fix = None;
+            return label;
+        }
         let fix = self.guidance_hover_fix(path, line, start, end);
         let (label, item) = fix.map_or_else(Default::default, |(label, item)| (label, Some(item)));
         self.intelligence_state.hover_fix = item;
@@ -823,6 +849,13 @@ impl super::HexApp {
         let pressed = self
             .with_mounted_editor(|ed| ed.services_mut().take_hover_action())
             .unwrap_or(false);
+        if pressed && let Some(range) = self.intelligence_state.hover_unusual.take() {
+            self.with_mounted_editor(|ed| {
+                ed.clear_hover();
+                ed.replace_unusual(Some(range))
+            });
+            return true;
+        }
         let Some(item) = pressed
             .then(|| self.intelligence_state.hover_fix.take())
             .flatten()
@@ -834,21 +867,23 @@ impl super::HexApp {
     }
 
     /// The text of the hover over `word`, which covers the byte columns `start` to `end` of
-    /// `line`: what is known about a problem there, then the value or declaration of the word.
+    /// `line`: which characters aren't what they seem, what is known about a problem there, then the value or
+    /// declaration of the word.
     fn intelligence_hover_contents(
         &self,
         path: &Path,
         (line, start, end): (usize, usize, usize),
+        unusual: &[UnusualCharacter],
         word: &str,
         declaration: &str,
     ) -> String {
-        let problem = self.guidance_hover_text(path, line, start, end);
-        let about_word = self.intelligence_word_contents(path, word, declaration);
-        match (problem.is_empty(), about_word.is_empty()) {
-            (true, _) => about_word,
-            (false, true) => problem,
-            (false, false) => format!("{problem}\n\n{about_word}"),
-        }
+        let mut parts = vec![
+            about_unusual(unusual),
+            self.guidance_hover_text(path, line, start, end),
+            self.intelligence_word_contents(path, word, declaration),
+        ];
+        parts.retain(|part| !part.is_empty());
+        parts.join("\n\n")
     }
 
     fn intelligence_word_contents(&self, path: &Path, word: &str, declaration: &str) -> String {
@@ -2025,7 +2060,7 @@ impl super::HexApp {
                         on_card
                             || ed
                                 .text_position_over(mouse)
-                                .and_then(|pos| ed.word_range_at(pos))
+                                .and_then(|pos| hovered_range(ed, pos))
                                 == Some(range)
                     })
                     .unwrap_or(false);
@@ -2056,17 +2091,18 @@ impl super::HexApp {
         let over = self
             .with_mounted_editor(|ed| {
                 let pos = ed.text_position_over(mouse)?;
-                let range = ed.word_range_at(pos)?;
+                let range = hovered_range(ed, pos)?;
                 let line = ed.document().line_at(pos.line);
                 let word = line.get(range.start.column..range.end.column)?;
-                if word.is_empty() || !word.chars().all(is_identifier) {
+                let is_name = !word.is_empty() && word.chars().all(is_identifier);
+                if !is_name && ed.unusual_in(range).is_empty() {
                     return None;
                 }
                 let before = line.get(..pos.column)?;
-                Some((pos, range, word.to_owned(), before.to_owned(), line.to_owned()))
+                Some((pos, range, word.to_owned(), is_name, before.to_owned(), line.to_owned()))
             })
             .flatten();
-        let Some((pos, range, word, prefix, line)) = over else {
+        let Some((pos, range, word, is_name, prefix, line)) = over else {
             return;
         };
         self.intelligence_state.dwell.target = Some(DwellTarget {
@@ -2077,6 +2113,10 @@ impl super::HexApp {
             declaration: String::new(),
             shown: false,
         });
+        if !is_name {
+            self.intelligence_render_dwell(snap);
+            return;
+        }
         if self.intelligence_server_ready(&snap.path) {
             let encoding = self.tools.lsp.position_encoding_of(&snap.path);
             self.intelligence_state.dwell.pending =
@@ -2114,10 +2154,11 @@ impl super::HexApp {
             target.range.start.column,
             target.range.end.column,
         );
-        let contents =
-            self.intelligence_hover_contents(&snap.path, span, &target.word, &target.declaration);
+        let (word, declaration) = (target.word.clone(), target.declaration.clone());
         let (range, shown) = (target.range, target.shown);
-        let action = self.intelligence_hover_action(&snap.path, span);
+        let unusual = self.intelligence_unusual(span);
+        let contents = self.intelligence_hover_contents(&snap.path, span, &unusual, &word, &declaration);
+        let action = self.intelligence_hover_action(&snap.path, span, &unusual);
         let visible = self
             .with_mounted_editor(|ed| {
                 if shown && ed.services().hover().is_none() {
@@ -2874,6 +2915,60 @@ fn is_identifier(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// What the pointer is over: the word, or a marked character that is in none.
+fn hovered_range(ed: &CodeEditor, pos: TextPosition) -> Option<TextRange> {
+    let word = ed.word_range_at(pos);
+    let marked = ed.unusual_at(pos).filter(|marked| word.is_none_or(|word| marked.start < word.start || marked.end > word.end));
+    marked.or(word)
+}
+
+/// What the hover says about characters that aren't what they seem, each of them once.
+fn about_unusual(found: &[UnusualCharacter]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for one in found {
+        let code = format!("U+{:04X}", u32::from(one.character));
+        let part = match one.unusual {
+            Unusual::Invisible => match name_of(one.character) {
+                Some(name) => format!("There is a character here that can't be seen, {code} ({name})."),
+                None => format!("There is a character here that can't be seen, {code}."),
+            },
+            Unusual::Bidirectional => format!(
+                "There is a character here that can't be seen, {code}. It changes the order in which the text around it is shown, \
+                 so the code may do something else than it seems to."
+            ),
+            Unusual::Ambiguous(' ') => format!("This looks like a space, but it is another character, {code}."),
+            Unusual::Ambiguous(like) => {
+                format!("The {} here looks like {like}, but it is another character, {code}.", one.character)
+            }
+        };
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// The names of the ones that come in with copied text.
+fn name_of(invisible: char) -> Option<&'static str> {
+    Some(match invisible {
+        '\u{0}' => "null",
+        '\u{8}' => "backspace",
+        '\u{1b}' => "escape",
+        '\u{7f}' => "delete",
+        '\u{ad}' => "soft hyphen",
+        '\u{200b}' => "zero-width space",
+        '\u{200c}' => "zero-width non-joiner",
+        '\u{200d}' => "zero-width joiner",
+        '\u{200e}' => "left-to-right mark",
+        '\u{200f}' => "right-to-left mark",
+        '\u{2028}' => "line separator",
+        '\u{2029}' => "paragraph separator",
+        '\u{2060}' => "word joiner",
+        '\u{feff}' => "byte order mark",
+        _ => return None,
+    })
+}
+
 /// The 0-based UTF-8 byte start of the identifier before `column`.
 fn word_start_of(line: &str, column: usize) -> usize {
     let mut clamped = column.min(line.len());
@@ -3014,6 +3109,62 @@ mod hover_walk_tests {
                 .with_mounted_editor(|ed| ed.services().hover_card())
                 .flatten()
         }
+    }
+
+    /// A name with a Cyrillic letter in it reads like the other one, and no server says why it doesn't know it.
+    #[test]
+    fn the_card_names_a_letter_that_looks_like_another_and_its_button_replaces_it() {
+        let folder = std::env::temp_dir().join(format!("hex-hover-letter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
+        let file = folder.join("front.rs");
+        std::fs::write(&file, "// one\n".repeat(12) + "let wаrd = 1;\nlet b\u{200b} = 2;\n").expect("the file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(app);
+        window.frame();
+        window.app().open_file_at(file, None, None);
+        window.frame();
+        window.frame();
+
+        // The word with the letter, then the place of the character that has no width.
+        for (line, columns, says, label, after) in [
+            (12, (4, 9), "looks like a, but it is another character, U+0430", "Replace with a", "let ward = 1;"),
+            (13, (5, 8), "can't be seen, U+200B (zero-width space)", "Remove Character", "let b = 2;"),
+        ] {
+            let at = |column| horizon_text::TextPosition::new(line, column);
+            let range = horizon::ui::editor_services::TextRange::new(at(columns.0), at(columns.1));
+            let bounds = window.app().with_mounted_editor(|ed| ed.word_bounds(range)).flatten().expect("on screen");
+            window.move_to(Vec2::new(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5));
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let hover = loop {
+                window.frame();
+                let hover = window.app().with_mounted_editor(|ed| ed.services().hover().cloned()).flatten();
+                if let Some(hover) = hover.filter(|_| window.card().is_some()) {
+                    break hover;
+                }
+                assert!(std::time::Instant::now() < end, "no card in line {line}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            assert!(hover.contents.contains(says), "{}", hover.contents);
+            assert_eq!(hover.action, label);
+
+            let card = window.card().expect("the card");
+            let button = Vec2::new(card.x + 30.0, card.y + card.height - 18.0);
+            window.move_to(button);
+            for phase in [Phase::Down, Phase::Up] {
+                window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, button, MouseButton::Left)));
+                window.frame();
+            }
+            window.frame();
+            let text = window.app().with_mounted_editor(|ed| ed.document().line_at(line).to_owned());
+            assert_eq!(text.as_deref(), Some(after));
+            assert!(window.card().is_none());
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

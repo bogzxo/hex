@@ -93,6 +93,7 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.remove_double_lines",
     "edit.reverse_lines",
     "edit.trim_line_ends",
+    "edit.replace_unusual",
     "edit.indent_with_spaces",
     "edit.indent_with_tabs",
     "edit.upper_case",
@@ -108,13 +109,14 @@ const CHANGE_THE_TEXT: &[&str] = &[
 const NEED_MESS: &[&str] = &[
     "edit.remove_double_lines",
     "edit.trim_line_ends",
+    "edit.replace_unusual",
     "edit.indent_with_spaces",
     "edit.lower_case",
     "edit.snake_case",
     "edit.camel_case",
     "edit.kebab_case",
 ];
-const MESS: &str = "fn Main_One() {\n\tone(1);  \n\tone(1);  \n}\n";
+const MESS: &str = "fn Main_One() {\n\tone(1);  \n\tone(1);  \n}\u{200b}\n";
 
 /// The keys the text itself changes something for.
 fn writes(stroke: KeyStroke) -> bool {

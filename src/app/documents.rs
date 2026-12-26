@@ -1359,6 +1359,7 @@ impl super::HexApp {
             command("edit.remove_double_lines", "Edit: Delete Duplicate Lines", "Edit", ""),
             command("edit.reverse_lines", "Edit: Reverse Lines", "Edit", ""),
             command("edit.trim_line_ends", "Edit: Trim Trailing Whitespace", "Edit", "Ctrl+K Ctrl+X"),
+            command("edit.replace_unusual", "Edit: Replace Ambiguous and Invisible Characters", "Edit", ""),
             command("edit.indent_with_spaces", "Edit: Convert Indentation to Spaces", "Edit", ""),
             command("edit.indent_with_tabs", "Edit: Convert Indentation to Tabs", "Edit", ""),
             command("edit.upper_case", "Edit: Transform to Uppercase", "Edit", ""),
@@ -1681,7 +1682,7 @@ impl super::HexApp {
                 "collapse_carets" => ed.collapse_carets(),
                 "transpose" => ed.transpose_chars(),
                 "skip_occurrence" | "undo_caret" | "redo_caret" | "grow_selection" | "shrink_selection"
-                | "select_to_bracket" | "remove_brackets" => {
+                | "select_to_bracket" | "remove_brackets" | "replace_unusual" => {
                     if let Some(widget) = ed.active_widget_mut() {
                         let _ = match name {
                             "skip_occurrence" => widget.document_mut().skip_occurrence(),
@@ -1689,6 +1690,7 @@ impl super::HexApp {
                             "grow_selection" => widget.grow_selection(),
                             "shrink_selection" => widget.shrink_selection(),
                             "remove_brackets" => widget.remove_brackets(),
+                            "replace_unusual" => widget.replace_unusual(None) > 0,
                             _ => widget.select_to_bracket(),
                         };
                     }
