@@ -264,6 +264,26 @@ fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
 }
 
 #[test]
+fn commands_for_a_notebook_are_in_the_palette_beside_one() {
+    let mut open = Open::new("palette-notebook");
+    let offered = |open: &mut Open, id: &str| {
+        let app = app(&mut open.window);
+        app.shell_refresh_palette_sources();
+        let runs = |action: &AppAction| matches!(action, AppAction::RunCommand(run) if run == id);
+        app.shell_state.palette.all_commands().iter().any(|command| runs(&command.action))
+    };
+    assert!(!offered(&mut open, "notebook.run_all") && !offered(&mut open, "table.toggle"));
+    assert!(offered(&mut open, "notebook.new"));
+    let notebook = open.write("one.ipynb", NOTEBOOK);
+    open.do_it(AppAction::OpenFile(notebook));
+    open.until("no notebook", |open| offered(open, "notebook.run_all"));
+    let table = open.write("points.csv", "name,points\nAda,3\n");
+    open.do_it(AppAction::OpenFile(table));
+    open.until("no table", |open| offered(open, "table.toggle"));
+    assert!(!offered(&mut open, "notebook.run_all"));
+}
+
+#[test]
 fn a_notebook_is_saved_as_one_and_not_over_another_change() {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());

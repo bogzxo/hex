@@ -901,7 +901,7 @@ impl HexApp {
 
     /// Rebuild the palette's command sources from the live app: the catalog and Tools commands
     /// with the current key bindings, enabled extension commands and the terminal's commands.
-    fn shell_refresh_palette_sources(&mut self) {
+    pub(super) fn shell_refresh_palette_sources(&mut self) {
         self.shell_seed_keybindings();
         let mut descriptors: Vec<CommandDescriptor> = self.commands.clone();
         for tool_command in self.tools.commands() {
@@ -909,6 +909,8 @@ impl HexApp {
                 descriptors.push(tool_command);
             }
         }
+        let known = descriptors;
+        let descriptors: Vec<_> = known.iter().filter(|command| self.shell_command_applies(command.id)).cloned().collect();
         let shortcuts: Vec<String> = {
             let keybindings = self.keybindings.borrow();
             commands::palette_choices_with_keybindings(&descriptors, &keybindings)
@@ -921,7 +923,7 @@ impl HexApp {
         self.mount_active_editor();
         let menu_state = self.shell_menu_state();
         let mut offered = self.shell_state.menus.palette_commands(&menu_state);
-        offered.retain(|row| !descriptors.iter().any(|known| commands::is_same_command(known, &row.action)));
+        offered.retain(|row| !known.iter().any(|known| commands::is_same_command(known, &row.action)));
         for row in &mut offered {
             if let Some(live) = commands::shortcut_for_command_id(&row.id, &self.keybindings.borrow()) {
                 row.shortcut = live.to_owned();
@@ -944,6 +946,15 @@ impl HexApp {
         palette.set_static_commands_with_shortcuts(&descriptors, &shortcuts);
         palette.set_extension_commands(&extension_commands);
         palette.set_source_commands(CommandSource::Terminal, terminal_commands);
+    }
+
+    /// Whether the palette names a command that is only good for what is open now, a cell of a notebook for example.
+    fn shell_command_applies(&self, id: &str) -> bool {
+        match id.split('.').next() {
+            Some("notebook" | "table") => self.notebooks_command_available(id),
+            Some("multibuffer") => self.multibuffer_command_available(id),
+            _ => true,
+        }
     }
 
     /// Selected context for the palette: workspace, active document and its dirty flag, open
