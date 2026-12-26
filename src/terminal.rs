@@ -1832,10 +1832,7 @@ impl Terminal {
                 true
             }
             "clear" => self.clear_active(),
-            "copy" => {
-                self.copy_selection();
-                true
-            }
+            "copy" => self.copy_selection().is_some(),
             "select_all" => self.select_all(),
             "find" => {
                 self.begin_find();
@@ -2004,6 +2001,9 @@ impl Terminal {
         pane.set_on_right_click_paste(move || {
             events.borrow_mut().push(TerminalEvent::PasteRequested { tab: tab_id });
         });
+
+        let events = Rc::clone(&self.events);
+        pane.set_on_menu(move |at| events.borrow_mut().push(TerminalEvent::MenuRequested { at, of_tab: false }));
 
         let events = Rc::clone(&self.events);
         pane.set_on_paste_of_lines(move |text| {
@@ -2399,7 +2399,7 @@ impl Terminal {
                         Some(TabButtonKind::SelectTab(id) | TabButtonKind::CloseTab(id)),
                     ) => {
                         self.select_tab(id);
-                        self.say(TerminalEvent::TabMenuRequested { tab: id, at: point });
+                        self.say(TerminalEvent::MenuRequested { at: point, of_tab: true });
                         ctx.consume();
                         ctx.redraw();
                         true

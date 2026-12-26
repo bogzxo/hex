@@ -59,6 +59,7 @@ use crate::dock::BOTTOM_ID;
 use crate::terminal::{
     ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
 };
+use crate::theme::{TerminalMenu, build_terminal_menu};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
@@ -68,6 +69,9 @@ use crate::vcs::NameFor;
 /// What the palette offers for the terminal in front, beside opening and splitting one.
 pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.run_selection", "Terminal: Run Selected Text"),
+    ("terminal.copy", "Terminal: Copy Selection"),
+    ("terminal.paste", "Terminal: Paste"),
+    ("terminal.select_all", "Terminal: Select All"),
     ("terminal.find", "Terminal: Find..."),
     ("terminal.find_next", "Terminal: Find Next"),
     ("terminal.find_previous", "Terminal: Find Previous"),
@@ -95,8 +99,6 @@ const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 const MAX_URL_LEN: usize = 2048;
 /// Lines of captured task output echoed to the Output panel after a failed task.
 const FAILED_TASK_TAIL_LINES: usize = 40;
-/// Entries of the tab menu, in the order `PromptPurpose::TabMenu` answers by index.
-const TAB_MENU: [&str; 3] = ["Rename", "Split Right", "Kill Terminal"];
 
 /// A history line as one list row (control characters become spaces).
 fn one_line(text: &str) -> String {
@@ -112,8 +114,6 @@ pub(super) enum PromptPurpose {
     Rename(TerminalTabId),
     /// Pick a shell profile; entries are profile ids in list order.
     Shell(Vec<String>),
-    /// The tab menu (C# `OnTabMenu`): rename, split right, kill.
-    TabMenu(TerminalTabId),
     /// Rename the active pane of a tab (empty text resets it).
     RenamePane(TerminalTabId),
     /// Run a terminal command picked from the command list; entries are command names.
@@ -324,7 +324,7 @@ impl super::HexApp {
 
     /// Gives the keyboard to the terminal: the bottom pane of the workbench, then the terminal in
     /// it. Without the first the keys keep going to the editor in the centre.
-    fn terminal_take_keyboard(&mut self) {
+    pub(super) fn terminal_take_keyboard(&mut self) {
         let term = self.terminal_panel;
         self.dock.focus_tool_panel(BOTTOM_ID);
         if let Some(host) = self.workbench_host {
@@ -598,8 +598,15 @@ impl super::HexApp {
             return true;
         }
         self.terminal_show();
+        if name == "paste" {
+            if let Some(tab) = self.terminal_with(|term| term.active_tab_id()).flatten() {
+                self.shell_ask_clipboard(ClipboardFor::Terminal(tab));
+            }
+            return true;
+        }
         if !self.terminal_run_named(name) {
             let said = match name {
+                "copy" => "Nothing is selected in the terminal",
                 "find_next" | "find_previous" => "Nothing found in the terminal",
                 "next_tab" | "previous_tab" => "There is only this one terminal",
                 "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => {
@@ -610,6 +617,30 @@ impl super::HexApp {
             self.set_status(said, false);
         }
         true
+    }
+
+    fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
+        let keybindings = std::rc::Rc::clone(&self.keybindings);
+        let menu = self.terminal_with(|term| {
+            let pane = (!of_tab).then(|| TerminalMenu {
+                has_selection: term.active_pane().is_some_and(|pane| pane.has_selection()),
+                is_split: term.active_tab().is_some_and(|tab| tab.pane_count() > 1),
+            });
+            let keybindings = keybindings.borrow();
+            build_terminal_menu(pane, &|id| {
+                // The terminal has the first word on a key while the keyboard is in it.
+                let own = match id {
+                    "terminal.paste" => "Ctrl+Shift+V",
+                    "terminal.split" => term.key_of("split_right"),
+                    "terminal.new" => term.key_of("new_tab"),
+                    _ => term.key_of(id.trim_start_matches("terminal.")),
+                };
+                if own.is_empty() { keybindings.shortcut_of(id).unwrap_or_default().to_owned() } else { own.to_owned() }
+            })
+        });
+        if let Some((model, actions)) = menu {
+            self.shell_open_terminal_menu_at(at, model, actions);
+        }
     }
 
     /// Runs a terminal command by its name (`next_tab`, `previous_command`, `rename_tab`, ...),
@@ -1051,16 +1082,7 @@ impl super::HexApp {
                 TerminalEvent::TabClosed { tab } => {
                     self.terminal_state.seen_panes.remove(&tab);
                 }
-                TerminalEvent::TabMenuRequested { tab, .. } => {
-                    self.terminal_open_prompt(PromptRequest {
-                        purpose: PromptPurpose::TabMenu(tab),
-                        title: "Terminal".to_owned(),
-                        message: String::new(),
-                        kind: PromptKind::Choice {
-                            items: TAB_MENU.iter().map(|s| (*s).to_owned()).collect(),
-                        },
-                    });
-                }
+                TerminalEvent::MenuRequested { at, of_tab } => self.terminal_open_menu(at, of_tab),
                 TerminalEvent::RenamePaneRequested { tab, current } => {
                     self.terminal_open_prompt(PromptRequest {
                         purpose: PromptPurpose::RenamePane(tab),
@@ -1409,35 +1431,6 @@ impl super::HexApp {
                     let title = text.trim();
                     let title = (!title.is_empty()).then(|| title.to_owned());
                     self.terminal_with(|term| term.rename_tab(tab, title));
-                }
-            }
-            PromptPurpose::TabMenu(tab) => {
-                let picked = answer.and_then(|a| a.parse::<usize>().ok());
-                match picked {
-                    Some(0) => {
-                        let current = self
-                            .terminal_with(|term| {
-                                term.select_tab(tab);
-                                term.tab(tab).map(|t| t.title())
-                            })
-                            .flatten();
-                        if let Some(current) = current {
-                            self.terminal_open_prompt(PromptRequest {
-                                purpose: PromptPurpose::Rename(tab),
-                                title: "Rename Terminal".to_owned(),
-                                message: "Tab name (empty for automatic):".to_owned(),
-                                kind: PromptKind::Text { initial: current },
-                            });
-                        }
-                    }
-                    Some(1) => {
-                        self.terminal_with(|term| term.select_tab(tab));
-                        self.terminal_split(SplitOrientation::Horizontal);
-                    }
-                    Some(2) => {
-                        self.terminal_with(|term| term.close_tab(tab));
-                    }
-                    _ => {}
                 }
             }
             PromptPurpose::Git(repo, name) => {
@@ -2102,7 +2095,71 @@ impl Widget for PromptWidget {
 
 #[cfg(test)]
 mod tests {
+    use horizon_input::{Key, MouseButton, Phase};
+
+    use crate::app::pointer_tests::pointer;
     use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::tab_tests::tap;
+    use crate::terminal::TerminalEvent;
+    use crate::theme::{TerminalMenu, build_terminal_menu};
+
+    #[test]
+    fn a_right_click_opens_the_menu_of_the_terminal() {
+        let (mut window, folder) = with_a_file("terminal-menu");
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        // Without a shell, which the menu doesn't need.
+        hex.terminal_with(|term| term.open_tab(None, None, false));
+        hex.terminal_reveal();
+        window.frame();
+        window.frame();
+        let hex = app(&mut window);
+        hex.terminal_with(|term| {
+            let pane = term.active_pane_mut().expect("a pane");
+            pane.feed_str("one two");
+            pane.select((0, 0), (2, 0));
+        });
+        let panel = hex.terminal_panel.expect("the terminal");
+        let at = hex.with_bottom_ui(|ui| ui.bounds(panel)).flatten().expect("it is on show").center();
+        for of_tab in [false, true] {
+            if of_tab {
+                app(&mut window).terminal_route_events(vec![TerminalEvent::MenuRequested { at, of_tab }]);
+            } else {
+                pointer(&mut window, Phase::Down, at, MouseButton::Right);
+                pointer(&mut window, Phase::Up, at, MouseButton::Right);
+            }
+            window.frame();
+            assert!(app(&mut window).shell_tab_menu_open(), "of a tab {of_tab}");
+            tap(&mut window, Key::Escape);
+            assert!(!app(&mut window).shell_tab_menu_open());
+            assert!(app(&mut window).shell_command_context().terminal_focused, "the keyboard is in the terminal again");
+        }
+        let chosen = |hex: &mut crate::HexApp| hex.terminal_with(|term| term.active_pane().map(|pane| pane.selected_text())).flatten();
+        assert_eq!(chosen(app(&mut window)).as_deref(), Some("one"), "Copy is in the menu");
+        // With the setting a right click copies and pastes, as in the terminal of Windows.
+        app(&mut window).terminal_with(|term| term.active_pane_mut().expect("a pane").set_right_click_pastes(true));
+        pointer(&mut window, Phase::Down, at, MouseButton::Right);
+        assert!(!app(&mut window).shell_tab_menu_open());
+        assert_eq!(chosen(app(&mut window)).as_deref(), Some(""), "it was copied");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_menu_of_the_terminal_has_what_can_be_done_there() {
+        let rows = |pane| {
+            let (menu, actions) = build_terminal_menu(pane, &|_| String::new());
+            let rows: Vec<_> = menu.items.iter().filter(|row| !row.label.is_empty()).map(|row| (row.label.clone(), row.enabled)).collect();
+            assert_eq!(rows.len(), actions.len(), "each does something");
+            rows
+        };
+        let of_pane = rows(Some(TerminalMenu { has_selection: false, is_split: true }));
+        assert_eq!(of_pane[0], ("Copy".to_owned(), false));
+        assert!(of_pane.contains(&("Close Pane".to_owned(), true)));
+        let alone = rows(Some(TerminalMenu { has_selection: true, is_split: false }));
+        assert_eq!((alone[0].1, alone.len()), (true, of_pane.len() - 1));
+        assert_eq!(rows(None)[0].0, "New Terminal", "a tab has nothing to copy");
+    }
 
     #[test]
     fn the_keys_of_the_terminal_are_read_again_when_their_file_is_saved() {

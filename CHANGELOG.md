@@ -13,6 +13,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The search in files can keep to the open files. Its switch is in the box of the files to include, and Alt+O turns it.
 - Cut, Copy and Paste are in the Edit menu, with Copy with Syntax Highlighting for mails and documents. Remove Brackets takes a pair away and leaves what is between.
 - Files in the search results have their icon, and the folder is behind the name.
+- A right click in the terminal opens a menu with Copy, Paste, Select All, Find, Clear and what can be done with terminals and panes. A right click on a tab of the terminal opens a menu at the pointer too. Whoever sets a right click to paste gets no menu, there it copies and pastes as before.
 - Reopen with Encoding and Save with Encoding are in the command palette too.
 - The settings have a speed for scrolling with the middle button.
 - **Unicode highlight:** characters in code that can't be seen or that look like others, such as a Cyrillic a or curly quotes from a web page, are marked. Resting the pointer on one says what it is and replaces it, and a command does it for the selection or the whole file. The settings can turn the marks off.

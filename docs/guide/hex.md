@@ -115,7 +115,7 @@ The change of an image is shown as two images. They stand beside each other, or 
 
 While the program stands still, the values are beside the lines of the code.
 
-**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected.
+**Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
 
 ## Several things in a scene
 

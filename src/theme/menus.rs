@@ -2991,6 +2991,52 @@ pub fn build_comparison_menu(facts: &ComparisonMenu) -> (MenuModel, HashMap<u64,
     (model, actions)
 }
 
+/// What the right-click menu of the terminal needs to know about the pane that was clicked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalMenu {
+    pub has_selection: bool,
+    /// The tab has several panes, so one of them can be closed alone.
+    pub is_split: bool,
+}
+
+/// The right-click menu of the terminal, and of one of its tabs without `pane`. `shortcut` says the keys of a command.
+#[must_use]
+pub fn build_terminal_menu(
+    pane: Option<TerminalMenu>,
+    shortcut: &dyn Fn(&str) -> String,
+) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut model = MenuModel::new("Terminal");
+    let mut actions = HashMap::new();
+    let mut push = |model: &mut MenuModel, label: &str, id: &str, enabled: bool| {
+        let number = actions.len() as u64 + 1;
+        let mut item = MenuItemModel::action(number, label);
+        item.shortcut = shortcut(id);
+        item.enabled = enabled;
+        model.add_item(item);
+        actions.insert(number, run(id));
+    };
+    if let Some(pane) = pane {
+        push(&mut model, "Copy", "terminal.copy", pane.has_selection);
+        push(&mut model, "Paste", "terminal.paste", true);
+        push(&mut model, "Select All", "terminal.select_all", true);
+        model.add_separator();
+        push(&mut model, "Find...", "terminal.find", true);
+        push(&mut model, "Copy Output of Last Command", "terminal.copy_output", true);
+        push(&mut model, "Clear", "terminal.clear", true);
+        model.add_separator();
+    }
+    push(&mut model, "New Terminal", "terminal.new", true);
+    push(&mut model, "Split Terminal", "terminal.split", true);
+    push(&mut model, "Split Terminal Down", "terminal.split_down", true);
+    model.add_separator();
+    push(&mut model, "Rename Terminal...", "terminal.rename_tab", true);
+    if pane.is_some_and(|pane| pane.is_split) {
+        push(&mut model, "Close Pane", "terminal.close_pane", true);
+    }
+    push(&mut model, "Kill Terminal", "terminal.close_tab", true);
+    (model, actions)
+}
+
 /// What a picked entry of an editor tab's context menu does (C# `DawnScene.ShowTabMenu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabMenuAction {

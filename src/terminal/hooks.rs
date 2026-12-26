@@ -254,9 +254,9 @@ pub enum TerminalEvent {
     PasteOfLines { tab: TerminalTabId, text: String },
     /// A terminal command asked for bigger or smaller text by `steps` (0 resets).
     ZoomRequested { steps: f32 },
-    /// The user right-clicked a tab (C# `TerminalPanel.OnTabMenu`: rename, split right, kill).
+    /// The user right-clicked a tab, which is in front now, or a pane, which has the keyboard now.
     /// `at` is the pointer position in window space.
-    TabMenuRequested { tab: TerminalTabId, at: glam::Vec2 },
+    MenuRequested { at: glam::Vec2, of_tab: bool },
     /// The user asked to rename the active pane (not the tab).
     RenamePaneRequested { tab: TerminalTabId, current: String },
     /// `new_tab_with`: the user wants to pick the shell a new tab opens with.

@@ -131,6 +131,8 @@ pub(super) struct TabMenuState {
     /// The editor's own right-click menu (Go to Definition, Undo, Find ...).
     editor_widget: Option<WidgetId>,
     editor_actions: HashMap<u64, AppAction>,
+    /// The menu is the one of the terminal, which has the keyboard again afterwards.
+    of_terminal: bool,
 }
 
 impl HexApp {
@@ -200,11 +202,16 @@ impl HexApp {
         self.shell_state.tabs.target = None;
     }
 
-    /// The text has the keyboard after a menu of the text or of its tabs.
+    /// The text has the keyboard after a menu of the text or of its tabs, and the terminal after one of its own.
     fn shell_menu_gives_keys_back(&mut self, menu: WidgetId) {
         if self.ui.focused() == Some(menu) {
             self.ui.set_focus(None);
-            self.focus_center();
+            let tabs = &self.shell_state.tabs;
+            if tabs.of_terminal && tabs.editor_widget == Some(menu) {
+                self.terminal_take_keyboard();
+            } else {
+                self.focus_center();
+            }
         }
     }
 
@@ -305,6 +312,21 @@ impl HexApp {
             self.mount_active_editor();
             build_editor_context_menu(&state)
         };
+        self.shell_open_menu_at(at, model, actions);
+    }
+
+    /// Opens a menu of the terminal, which gets the keyboard back when it closes.
+    pub(in crate::app) fn shell_open_terminal_menu_at(
+        &mut self,
+        at: Vec2,
+        model: MenuModel,
+        actions: HashMap<u64, AppAction>,
+    ) {
+        self.shell_open_menu_at(at, model, actions);
+        self.shell_state.tabs.of_terminal = true;
+    }
+
+    fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
         let id = self.shell_tab_menu_widget(&model, true);
         let font = self.ui.font.clone();
@@ -314,6 +336,7 @@ impl HexApp {
         }
         self.ui.set_focus(Some(id));
         self.shell_state.tabs.editor_actions = actions;
+        self.shell_state.tabs.of_terminal = false;
     }
 
     /// Opens a menu of the code beneath its line with the caret, the first entry lit.
