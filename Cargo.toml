@@ -32,6 +32,9 @@ hidl-runtime = { path = "../hidl/rust/crates/hidl-runtime", features = ["binding
 hidl-std = { path = "../hidl/rust/crates/hidl-std", default-features = false }
 hidl-compiler = { path = "../hidl/rust/crates/hidl-compiler" }
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
+# Files in an encoding from before Unicode. The first one guesses which.
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
 # The clock of the computer, for the date a snippet writes.
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dunce = "1"

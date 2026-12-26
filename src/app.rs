@@ -1793,7 +1793,7 @@ impl HexApp {
                 let req = ConfirmAlertRequest::new(
                     "Binary File",
                     format!(
-                        "{} contains NUL bytes. Open as text anyway?",
+                        "{} isn't a text file. Open it as text anyway? It can't be saved then.",
                         path.display()
                     ),
                 )

@@ -9,8 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use encoding_rs::Encoding;
 use horizon_text::LineEnding;
 use thiserror::Error;
+
+use super::legacy;
 
 /// Placeholder character shown when a binary file containing NUL bytes is
 /// explicitly opened as text (matches C# `DawnScene.NOTHING_SHOWN = '\u2400'`).
@@ -28,9 +31,12 @@ pub enum TextEncoding {
     Utf16Be,
     Utf32Le,
     Utf32Be,
+    /// One from before Unicode.
+    Legacy(&'static Encoding),
 }
 
 impl TextEncoding {
+    /// Those of Unicode.
     pub const ALL: [Self; 6] = [
         Self::Utf8,
         Self::Utf8Bom,
@@ -40,8 +46,9 @@ impl TextEncoding {
         Self::Utf32Be,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
+            Self::Legacy(encoding) => legacy::label(encoding),
             Self::Utf8 => "UTF-8",
             Self::Utf8Bom => "UTF-8 with BOM",
             Self::Utf16Le => "UTF-16 LE",
@@ -58,9 +65,17 @@ impl TextEncoding {
         )
     }
 
+    /// The one from before Unicode, if it is one.
+    pub const fn legacy(self) -> Option<&'static Encoding> {
+        match self {
+            Self::Legacy(encoding) => Some(encoding),
+            _ => None,
+        }
+    }
+
     pub const fn bom_bytes(self) -> &'static [u8] {
         match self {
-            Self::Utf8 => &[],
+            Self::Utf8 | Self::Legacy(_) => &[],
             Self::Utf8Bom => &[0xEF, 0xBB, 0xBF],
             Self::Utf16Le => &[0xFF, 0xFE],
             Self::Utf16Be => &[0xFE, 0xFF],
@@ -78,7 +93,10 @@ impl TextEncoding {
             "utf-16 be" | "utf-16be" | "utf16be" => Some(Self::Utf16Be),
             "utf-32 le" | "utf-32le" | "utf32le" => Some(Self::Utf32Le),
             "utf-32 be" | "utf-32be" | "utf32be" => Some(Self::Utf32Be),
-            _ => None,
+            _ => {
+                let mut legacy = legacy::all().map(Self::Legacy);
+                legacy.find(|encoding| encoding.label().eq_ignore_ascii_case(&normalized))
+            }
         }
     }
 }
@@ -122,6 +140,12 @@ pub enum EditorError {
         path: PathBuf,
         encoding: TextEncoding,
     },
+    #[error("{encoding} has no '{character}', which is in line {line}. Choose another encoding in the status bar")]
+    NoSuchCharacter {
+        encoding: &'static str,
+        character: char,
+        line: usize,
+    },
     #[error("'{0}' was changed by another program")]
     Changed(PathBuf),
     #[error("nothing was written to '{0}', its text is open in a pane that Hex didn't ask. Save it from there")]
@@ -148,6 +172,15 @@ pub struct LoadedFile {
     pub line_ending: LineEnding,
     pub contains_nul: bool,
     pub stamp: Option<FileStamp>,
+}
+
+impl LoadedFile {
+    fn new(disk_text: String, encoding: TextEncoding, stamp: Option<FileStamp>) -> Self {
+        let contains_nul = disk_text.contains('\0');
+        let line_ending = detect_line_ending(&disk_text);
+        let (disk_text, text) = both_texts(disk_text);
+        Self { disk_text, text, encoding, line_ending, contains_nul, stamp }
+    }
 }
 
 /// Detect a Unicode BOM at the start of `bytes` (matches `DocumentFile.EncodingOf`).
@@ -188,12 +221,18 @@ fn both_texts(disk_text: String) -> (Arc<str>, Arc<str>) {
     (Arc::clone(&text), text)
 }
 
-/// Strictly decode `bytes` using BOM detection.
+/// Strictly decode `bytes` using BOM detection. Bytes without one that are no UTF-8 are a text from before Unicode, if they are any.
 pub fn decode_bytes(bytes: &[u8], path: &Path) -> Result<(String, TextEncoding), EditorError> {
     let encoding = detect_encoding(bytes);
     let payload = &bytes[encoding.bom_bytes().len()..];
+    if encoding == TextEncoding::Utf8
+        && std::str::from_utf8(payload).is_err()
+        && let Some((text, encoding)) = legacy::read(payload, path)
+    {
+        return Ok((text, TextEncoding::Legacy(encoding)));
+    }
     let text = match encoding {
-        TextEncoding::Utf8 | TextEncoding::Utf8Bom => std::str::from_utf8(payload)
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom | TextEncoding::Legacy(_) => std::str::from_utf8(payload)
             .map(str::to_owned)
             .map_err(|err| EditorError::Decode {
                 path: path.to_path_buf(),
@@ -249,10 +288,16 @@ pub fn decode_bytes(bytes: &[u8], path: &Path) -> Result<(String, TextEncoding),
     Ok((text, encoding))
 }
 
-/// Encode `text` into bytes using `encoding`, emitting a BOM if the encoding includes one.
-pub fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
+/// Encode `text` into bytes using `encoding`, emitting a BOM if the encoding includes one. An error for a character that
+/// `encoding` doesn't have.
+pub fn encode_text(text: &str, encoding: TextEncoding) -> Result<Vec<u8>, EditorError> {
     let bom = encoding.bom_bytes();
-    match encoding {
+    Ok(match encoding {
+        TextEncoding::Legacy(old) => legacy::encode(text, old).map_err(|character| EditorError::NoSuchCharacter {
+            encoding: encoding.label(),
+            character,
+            line: text.split(character).next().unwrap_or_default().matches('\n').count() + 1,
+        })?,
         TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
             let mut out = Vec::with_capacity(bom.len() + text.len());
             out.extend_from_slice(bom);
@@ -291,7 +336,7 @@ pub fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
             }
             out
         }
-    }
+    })
 }
 
 /// Returns a short status-bar label for a Horizon [`LineEnding`].
@@ -510,34 +555,62 @@ fn match_line_indices(before: &[&str], after: &[&str]) -> Vec<Option<usize>> {
 
 /// Reads a document file from disk, detecting encoding, BOM, line ending, and NUL bytes.
 pub fn read_document_file(path: &Path) -> Result<LoadedFile, EditorError> {
+    let bytes = bytes_of(path)?;
+    let stamp = FileStamp::from_path(path);
+    let (disk_text, encoding) = decode_owned(bytes, path)?;
+    legacy::remember(path, encoding.legacy());
+    Ok(LoadedFile::new(disk_text, encoding, stamp))
+}
+
+/// [`read_document_file`] for a file whose encoding is known already, with the text it had then. The bytes of an encoding from
+/// before Unicode don't tell which one it is, so it stays that one.
+pub fn read_again(path: &Path, encoding: TextEncoding, known: Option<&str>) -> Result<LoadedFile, EditorError> {
+    let bytes = bytes_of(path)?;
+    let stamp = FileStamp::from_path(path);
+    if let TextEncoding::Legacy(old) = encoding
+        && let Some(text) = legacy::decode(&bytes, old)
+        && (known == Some(text.as_str()) || bytes.is_ascii() || std::str::from_utf8(&bytes).is_err())
+    {
+        return Ok(LoadedFile::new(text, encoding, stamp));
+    }
+    let (disk_text, encoding) = decode_owned(bytes, path)?;
+    legacy::remember(path, encoding.legacy());
+    Ok(LoadedFile::new(disk_text, encoding, stamp))
+}
+
+/// Reads a file in the encoding that somebody chose, and says whether some of its bytes have no character in it.
+pub fn read_as(path: &Path, encoding: TextEncoding) -> Result<(LoadedFile, bool), EditorError> {
+    let bytes = bytes_of(path)?;
+    let stamp = FileStamp::from_path(path);
+    let exact = match encoding {
+        TextEncoding::Legacy(old) => legacy::decode(&bytes, old),
+        _ => std::str::from_utf8(&bytes).ok().map(str::to_owned),
+    };
+    let lost = exact.is_none();
+    legacy::remember(path, encoding.legacy());
+    let text = exact.unwrap_or_else(|| match encoding {
+        TextEncoding::Legacy(old) => legacy::decode_lossy(&bytes, old),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    });
+    Ok((LoadedFile::new(text, encoding, stamp), lost))
+}
+
+fn bytes_of(path: &Path) -> Result<Vec<u8>, EditorError> {
     if !path.exists() {
         return Err(EditorError::NotFound(path.to_path_buf()));
     }
-    let bytes = fs::read(path).map_err(|source| EditorError::Io {
+    fs::read(path).map_err(|source| EditorError::Io {
         path: path.to_path_buf(),
         source,
-    })?;
-    let stamp = FileStamp::from_path(path);
-    let (disk_text, encoding) = decode_owned(bytes, path)?;
-    let contains_nul = disk_text.contains('\0');
-    let line_ending = detect_line_ending(&disk_text);
-    let (disk_text, text) = both_texts(disk_text);
-    Ok(LoadedFile {
-        disk_text,
-        text,
-        encoding,
-        line_ending,
-        contains_nul,
-        stamp,
     })
 }
 
-/// A file with NUL bytes that is no text in any encoding Hex reads, for opening it anyway: what
+/// A file that is no text in any encoding Hex reads, for opening it anyway: what
 /// cannot be read is replaced, so the text no longer holds the file's bytes. `None` for any
 /// other file.
 pub fn read_binary_lossy(path: &Path) -> Option<LoadedFile> {
     let bytes = fs::read(path).ok()?;
-    if !bytes.contains(&0) || decode_bytes(&bytes, path).is_ok() {
+    if decode_bytes(&bytes, path).is_ok() {
         return None;
     }
     let disk_text = String::from_utf8_lossy(&bytes).into_owned();

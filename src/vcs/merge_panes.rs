@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn a_side_known_only_from_markers_has_its_lines() {
         let marked = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\ntoo\n>>>>>>> other\nb\n";
-        let model = MergeModel::from_markers(marked, crate::vcs::merge::TextEncoding::Utf8);
+        let model = MergeModel::from_markers(marked, crate::editor::TextEncoding::Utf8);
         assert_eq!(text_of(&model.regions, Pane::Current), "a\nmine\nb\n");
         assert_eq!(text_of(&model.regions, Pane::Incoming), "a\ntheirs\ntoo\nb\n");
     }

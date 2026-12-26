@@ -119,6 +119,8 @@ pub struct MergeConflictView {
     /// Steps that can't be gone back any more.
     forgotten: usize,
     save_requests: Vec<MergeSaveRequest>,
+    /// Why the last save came to nothing, for the host to say.
+    not_saved: Option<String>,
 }
 
 impl Default for MergeConflictView {
@@ -143,6 +145,7 @@ impl MergeConflictView {
             done: 0,
             forgotten: 0,
             save_requests: Vec::new(),
+            not_saved: None,
         }
     }
 
@@ -411,6 +414,11 @@ impl MergeConflictView {
         MergeBlock::join_all(&self.blocks)
     }
 
+    /// Why a save that was asked for never became a request, once.
+    pub fn take_not_saved(&mut self) -> Option<String> {
+        self.not_saved.take()
+    }
+
     /// Drains explicit user-initiated save requests for the host shell to execute safely.
     pub fn take_save_requests(&mut self) -> Vec<MergeSaveRequest> {
         std::mem::take(&mut self.save_requests)
@@ -518,6 +526,13 @@ impl MergeConflictView {
         }
         let joined = self.result_text();
         let (text, bytes) = session.model.encode_result(&joined);
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.not_saved = Some(format!("The merge wasn't saved: {error}"));
+                return false;
+            }
+        };
         self.save_requests.push(MergeSaveRequest {
             repo: session.repo.clone(),
             path: session.path.clone(),

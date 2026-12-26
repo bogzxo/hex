@@ -144,6 +144,11 @@ pub fn run(folder: &Path, arguments: &[&str], input: Option<&str>, timeout: Dura
     run_env(folder, arguments, input, timeout, &[])
 }
 
+/// Like [`run`], with bytes to read that may be in any encoding.
+pub fn run_on(folder: &Path, arguments: &[&str], input: &[u8], timeout: Duration) -> GitResult {
+    run_with(folder, arguments, Some(input), timeout, &[])
+}
+
 /// Like [`run`], with `environment` set after the defaults (it wins over them). Continuing a
 /// rebase or cherry-pick needs `GIT_EDITOR=true`: `GIT_EDITOR` outranks `-c core.editor`, so the
 /// default `GIT_EDITOR=false` would make git fail asking for a message it already has.
@@ -151,6 +156,16 @@ pub fn run_env(
     folder: &Path,
     arguments: &[&str],
     input: Option<&str>,
+    timeout: Duration,
+    environment: &[(&str, &str)],
+) -> GitResult {
+    run_with(folder, arguments, input.map(str::as_bytes), timeout, environment)
+}
+
+fn run_with(
+    folder: &Path,
+    arguments: &[&str],
+    input: Option<&[u8]>,
     timeout: Duration,
     environment: &[(&str, &str)],
 ) -> GitResult {
@@ -190,7 +205,7 @@ pub fn run_env(
 pub(super) fn finish(
     mut cmd: std::process::Command,
     arguments: &[&str],
-    input: Option<&str>,
+    input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     cmd.stdout(Stdio::piped())
@@ -199,8 +214,8 @@ pub(super) fn finish(
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
     let stdout_handle = child.stdout.take().map(spawn_reader);
     let stderr_handle = child.stderr.take().map(spawn_reader);
-    let stdin_handle = input.map(|text| {
-        let bytes = text.as_bytes().to_vec();
+    let stdin_handle = input.map(|bytes| {
+        let bytes = bytes.to_vec();
         let mut stdin = child.stdin.take();
         thread::spawn(move || {
             if let Some(mut pipe) = stdin.take() {

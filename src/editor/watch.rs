@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use horizon_text::LineEnding;
 
-use crate::editor::file_io::{FileStamp, TextEncoding, read_document_file};
+use crate::editor::file_io::{FileStamp, TextEncoding, read_again};
 
 /// Per-tab external disk change status.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -68,7 +68,7 @@ pub fn check_disk_change(
         return Some(ExternalChangeState::Clean);
     }
 
-    let loaded = read_document_file(path).ok()?;
+    let loaded = read_again(path, last_encoding, last_disk_text).ok()?;
     let unchanged = last_disk_text.is_some_and(|prev| *prev == *loaded.disk_text)
         && loaded.encoding == last_encoding;
     if unchanged {

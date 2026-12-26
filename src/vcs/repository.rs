@@ -8,13 +8,13 @@
 use std::path::{Path, PathBuf};
 
 use super::blame::{GitBlameLine, parse_blame_porcelain};
-use super::diff::{DiffText, UnifiedDiff};
+use super::diff::{DiffText, UnifiedDiff, parse_hunk_header};
 use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphRow, build_graph_layout, parse_graph_log};
 use super::guard;
 use super::line_staging::build_patch_for_line_range;
 use super::merge::{
     DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeModel, MergeRefusal,
-    MergeRefusalKind, MergeSessionData, TextEncoding, parse_unmerged_stages,
+    MergeRefusalKind, MergeSessionData, parse_unmerged_stages,
 };
 use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
 use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
@@ -23,6 +23,7 @@ use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
     repo_relative,
 };
+use crate::editor::{TextEncoding, decode_bytes, detect_encoding, encode_text, legacy};
 
 const MAX_PATHS_PER_CALL: usize = 200;
 
@@ -215,18 +216,42 @@ impl GitRepository {
     /// Reads the staged index contents of `path`, or `None` if absent from the index.
     #[must_use]
     pub fn staged_content(&self, path: &Path) -> Option<String> {
-        let spec = format!(":{}", self.relative(path));
-        let res = process::run(&self.root, &["show", &spec], None, DEFAULT_TIMEOUT);
-        res.ok().then_some(res.output)
+        self.staged(path).map(|(text, _)| text)
+    }
+
+    fn staged(&self, path: &Path) -> Option<(String, TextEncoding)> {
+        self.version(&format!(":{}", self.relative(path)), path)
+    }
+
+    /// The text of a version of `path` and its encoding. One from before Unicode is the one the file in the folder has.
+    fn version(&self, spec: &str, path: &Path) -> Option<(String, TextEncoding)> {
+        let bytes = process::run_bytes(&self.root, &["show", spec], DEFAULT_TIMEOUT).ok()?;
+        if (bytes.is_ascii() || (detect_encoding(&bytes) == TextEncoding::Utf8 && std::str::from_utf8(&bytes).is_err()))
+            && let encoding @ TextEncoding::Legacy(old) = self.encoding_on_disk(path)
+            && let Some(text) = legacy::decode(&bytes, old)
+        {
+            return Some((text, encoding));
+        }
+        let lossy = |_| (String::from_utf8_lossy(&bytes).into_owned(), TextEncoding::Utf8);
+        Some(decode_bytes(&bytes, path).unwrap_or_else(lossy))
+    }
+
+    fn encoding_on_disk(&self, path: &Path) -> TextEncoding {
+        let read = std::fs::read(path).ok().and_then(|bytes| decode_bytes(&bytes, path).ok());
+        read.map_or(TextEncoding::Utf8, |(_, encoding)| encoding)
+    }
+
+    /// The encoding that lines need to get into the index, or into the file in the folder.
+    fn encoding_to_write(&self, path: &Path, index: bool) -> TextEncoding {
+        let staged = if index { self.staged(path) } else { None };
+        staged.map_or_else(|| self.encoding_on_disk(path), |(_, encoding)| encoding)
     }
 
     /// Reads `path` as it existed at `commit`.
     #[must_use]
     pub fn at_commit(&self, path: &Path, commit: &str) -> Option<String> {
         process::validate_ref(commit).ok()?;
-        let spec = format!("{commit}:{}", self.relative(path));
-        let res = process::run(&self.root, &["show", &spec], None, DEFAULT_TIMEOUT);
-        res.ok().then_some(res.output)
+        self.version(&format!("{commit}:{}", self.relative(path)), path).map(|(text, _)| text)
     }
 
     /// Reads a unified diff for `path` (staged index vs HEAD when `staged`, else worktree vs index).
@@ -261,12 +286,10 @@ impl GitRepository {
     /// Runs `git blame --porcelain --contents - -- <path>` against the supplied buffer text.
     pub fn blame(&self, path: &Path, text: &str) -> Result<Vec<GitBlameLine>, String> {
         let rel = self.relative(path);
-        let res = process::run(
-            &self.root,
-            &["blame", "--porcelain", "--contents", "-", "--", &rel],
-            Some(text),
-            DEFAULT_TIMEOUT,
-        );
+        // In the encoding of the file, or every line with an umlaut would count as one that was just written.
+        let bytes = encode_text(text, self.encoding_on_disk(path)).unwrap_or_else(|_| text.as_bytes().to_vec());
+        let arguments = ["blame", "--porcelain", "--contents", "-", "--", &rel];
+        let res = process::run_on(&self.root, &arguments, &bytes, DEFAULT_TIMEOUT);
         if res.ok() {
             Ok(parse_blame_porcelain(&res.output))
         } else {
@@ -512,7 +535,7 @@ impl GitRepository {
             // Only to look at. Who saves the right side reads the file itself.
             let after = std::fs::read(path).map_or_else(
                 |_| String::new(),
-                |bytes| match crate::editor::decode_bytes(&bytes, path) {
+                |bytes| match decode_bytes(&bytes, path) {
                     Ok((text, _)) => text,
                     Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
                 },
@@ -847,8 +870,7 @@ impl GitRepository {
             len: raw.len() as u64,
             ..disk
         };
-        let (text, enc) = TextEncoding::decode(&raw)
-            .ok_or_else(|| "File is not valid UTF-8 or UTF-16 text.".to_owned())?;
+        let (text, enc) = super::merge::text_of(&raw, None).ok_or_else(|| "It isn't a text file.".to_owned())?;
         let model = MergeModel::from_markers(&text, enc);
         if model.conflict_count() == 0 {
             return Err("No merge conflict markers found in file.".to_owned());
@@ -1041,7 +1063,9 @@ impl GitRepository {
         if patch.is_empty() {
             return Err("Empty patch.".to_owned());
         }
-        let res = process::run(&self.root, args, Some(patch), DEFAULT_TIMEOUT);
+        let index = args.contains(&"--cached");
+        let bytes = bytes_of_patch(patch, |name| self.encoding_to_write(&self.root.join(name), index))?;
+        let res = process::run_on(&self.root, args, &bytes, DEFAULT_TIMEOUT);
         if res.ok() { Ok(()) } else { Err(res.said()) }
     }
 
@@ -1187,12 +1211,9 @@ impl GitRepository {
     pub fn stage_text(&self, path: &Path, text: &str) -> Result<(), String> {
         let rel = self.relative(path);
         let path_arg = format!("--path={rel}");
-        let hashed = process::run(
-            &self.root,
-            &["hash-object", "-w", "--stdin", &path_arg],
-            Some(text),
-            DEFAULT_TIMEOUT,
-        );
+        let bytes = encode_text(text, self.encoding_to_write(path, true)).map_err(|error| error.to_string())?;
+        let arguments = ["hash-object", "-w", "--stdin", &path_arg];
+        let hashed = process::run_on(&self.root, &arguments, &bytes, DEFAULT_TIMEOUT);
         if !hashed.ok() {
             return Err(hashed.said());
         }
@@ -1271,5 +1292,127 @@ pub(super) fn explain_network(said: String) -> String {
         )
     } else {
         said
+    }
+}
+/// The lines of a patch in the encoding of the file they go into, or git would write UTF-8 into it. The names of the files stay
+/// as they are.
+fn bytes_of_patch(patch: &str, encoding_of: impl Fn(&str) -> TextEncoding) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(patch.len());
+    let mut encoding = None;
+    // How many lines of the old and of the new text are still to come in this hunk, and which ones are next.
+    let (mut old, mut new) = (0, 0);
+    let (mut old_at, mut new_at) = (0, 0);
+    for line in patch.split_inclusive('\n') {
+        if (old, new) == (0, 0) {
+            if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line) {
+                (old, new) = (old_count, new_count);
+                (old_at, new_at) = (old_start, new_start);
+            } else if line.starts_with("diff ") || line.starts_with("--- ") {
+                encoding = None;
+            }
+            let name = line.strip_prefix("--- a/").or_else(|| line.strip_prefix("+++ b/"));
+            if let Some(name) = name {
+                encoding = encoding.or_else(|| Some(encoding_of(name.trim_end())));
+            }
+            out.extend_from_slice(line.as_bytes());
+            continue;
+        }
+        let encoding = encoding.unwrap_or(TextEncoding::Utf8);
+        let sign = line.chars().next().filter(|sign| matches!(sign, '-' | '+' | '\\'));
+        // The first line of a file has the mark for its encoding in front, which no text in Hex shows.
+        let marked = encoding == TextEncoding::Utf8Bom;
+        let (first_of_old, first_of_new) = (marked && old_at == 1, marked && new_at == 1);
+        let rest = line.strip_prefix(['-', '+', ' ']).unwrap_or(line);
+        let mut write = |sign: char, first: bool| {
+            out.push(sign as u8);
+            if first {
+                out.extend_from_slice(encoding.bom_bytes());
+            }
+            match encoding.legacy() {
+                Some(old) => out.extend(legacy::encode(rest, old).map_err(|ch| format!("{} has no {ch}.", encoding.label()))?),
+                None => out.extend_from_slice(rest.as_bytes()),
+            }
+            Ok::<(), String>(())
+        };
+        match sign {
+            Some('-') => write('-', first_of_old)?,
+            Some('+') => write('+', first_of_new)?,
+            Some(_) => out.extend_from_slice(line.as_bytes()),
+            // A line that stays, but is the first one only before or after the change.
+            None if first_of_old != first_of_new => {
+                write('-', first_of_old)?;
+                write('+', first_of_new)?;
+            }
+            None => write(' ', first_of_old)?,
+        }
+        if matches!(sign, None | Some('-')) {
+            old = old.saturating_sub(1);
+            old_at += 1;
+        }
+        if matches!(sign, None | Some('+')) {
+            new = new.saturating_sub(1);
+            new_at += 1;
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use horizon_tooling::process::hidden;
+
+    use super::*;
+
+    fn git(folder: &Path, arguments: &[&str]) {
+        let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+        let done = hidden("git").args(settings).args(arguments).current_dir(folder).output().expect("git runs");
+        assert!(done.status.success(), "git {arguments:?}: {done:?}");
+    }
+
+    /// What a comparison shows, and the lines that are staged, thrown away or explained, are in the encoding of the file.
+    #[test]
+    fn lines_go_to_git_in_the_encoding_of_the_file() {
+        let bom = "\u{feff}".as_bytes();
+        let western = |text: &str| legacy::encode(text, encoding_rs::WINDOWS_1252).expect("it has all of them");
+        let marked = |text: &str| [bom, text.as_bytes()].concat();
+        let to_bytes: [&dyn Fn(&str) -> Vec<u8>; 3] = [&western, &marked, &|text| text.as_bytes().to_vec()];
+        for (at, bytes) in to_bytes.into_iter().enumerate() {
+            let root = std::env::temp_dir().join(format!("hex-lines-{}-{at}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).expect("a folder");
+            let root = dunce::canonicalize(root).expect("a folder");
+            git(&root, &["init", "-q", "-b", "main"]);
+            git(&root, &["config", "core.autocrlf", "false"]);
+            let file = root.join("gr\u{f6}\u{df}e.c");
+            let before = "Gr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+            fs::write(&file, bytes(before)).expect("written");
+            git(&root, &["add", "."]);
+            git(&root, &["commit", "-qm", "one"]);
+
+            // A line on top, so that another one is the first, and one that changes.
+            let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
+            fs::write(&file, bytes(after)).expect("written");
+            let hex = GitRepository::new(&root);
+            assert_eq!(hex.diff_texts(&file, false), (before.to_owned(), after.to_owned()));
+            let staged = || process::run_bytes(&root, &["show", &format!(":{}", hex.relative(&file))], DEFAULT_TIMEOUT).expect("staged");
+
+            hex.stage_line_range(&file, before, after, 0, 0).expect("the first line is staged");
+            let first = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+            assert_eq!(staged(), bytes(first));
+            hex.unstage_line_range(&file, before, first, 0, 0).expect("and taken back");
+            assert_eq!(staged(), bytes(before));
+            hex.stage_text(&file, first).expect("staged as a whole");
+            assert_eq!(staged(), bytes(first));
+            hex.revert_line_range(&file, first, after, 2, 2).expect("a line is thrown away");
+            assert_eq!(fs::read(&file).expect("the file"), bytes(first));
+
+            git(&root, &["commit", "-qm", "two"]);
+            let lines = hex.blame(&file, first).expect("blame");
+            assert_eq!(lines.len(), 4);
+            assert!(lines.iter().all(GitBlameLine::committed), "{lines:?}");
+            fs::remove_dir_all(root).expect("removed");
+        }
     }
 }

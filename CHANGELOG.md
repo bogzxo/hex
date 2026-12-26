@@ -21,7 +21,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Snippets:** Surround with Snippet puts one around the selected lines. Snippets of VS Code work with their variables, choices and transforms.
 - **Comparing:** the text on the screen can be compared with another tab, a file or the clipboard.
 - Selections can be formatted, ranges fold by level, and breadcrumbs can be hidden. F7 goes to the next place where a symbol is used, and Go to Declaration is a command.
-- Go to Definition works without a language server where the name is declared once in the project.
+- Go to Definition works without a language server, from the declarations that Hex finds in the project.
+- Files in an encoding from before Unicode, such as Windows 1252, are opened, searched, compared and saved as they are. The status bar has Reopen with Encoding and Save with Encoding.
 - A rename reaches files that aren't open, and one Undo takes all of it back.
 - Language servers can ask questions and make edits by themselves. Both appear as a card.
 - Files dropped on the file tree are copied into the folder under the pointer.
@@ -30,6 +31,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 ### Better
 
 - A tab says when its file was deleted on disk.
+- With several cursors, suggestions come up and are written at every cursor, and so are snippets.
 - Tabs in a text reach to the next tab stop, so columns that are aligned with them line up.
 - Format on Type works. Format Document takes the indentation of the file and not that of the settings.
 - Sliders and colours of the layout designer change the layout while they are dragged, and one Undo takes the drag back.
