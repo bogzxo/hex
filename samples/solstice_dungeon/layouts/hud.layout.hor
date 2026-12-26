@@ -17,7 +17,7 @@ stack hud {
     label health {
         text: $"HP {scene.Hero.health.current}/{scene.Hero.health.max}",
         color: 0xf2f0faf2,
-        when scene.Hero.health.current <= 2 { color: 0xff6b5e },
+        if scene.Hero.health.current <= 2 { color: 0xff6b5e },
     },
     label keys { text: $"KEYS {scene.Hero.controller.keys}", color: 0xffd673 },
     label enemies { text: $"ENEMIES {world.query(enemy).length}", color: 0xf2f0faf2 },

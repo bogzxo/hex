@@ -18,7 +18,7 @@ stack hud {
     label time {
         text: $"TIME {ceil(scene.PlayerCar.telemetry.time_left)}",
         color: 0xf5f2fff2,
-        when scene.PlayerCar.telemetry.time_left < 10 { color: 0xff6b5e },
+        if scene.PlayerCar.telemetry.time_left < 10 { color: 0xff6b5e },
     },
     label score { text: $"SCORE {scene.PlayerCar.telemetry.score}", color: 0xf5f2fff2 },
     label controls {

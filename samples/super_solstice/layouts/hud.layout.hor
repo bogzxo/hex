@@ -19,7 +19,7 @@ stack hud {
     label lives {
         text: $"LIVES {scene.Hero.stats.lives}",
         color: 0xf2f7fff2,
-        when scene.Hero.stats.lives <= 1 { color: 0xff6b5e },
+        if scene.Hero.stats.lives <= 1 { color: 0xff6b5e },
     },
     label controls {
         text: "A/D or Arrows: Move  ·  Space/W: Jump  ·  Shift: Run  ·  J/Z: Fire  ·  P: Lighting",
