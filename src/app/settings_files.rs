@@ -150,9 +150,9 @@ let settings = {
 ";
     const KEYS: &str = "\
 let keys = {
-    \"Save All\": \"Ctrl+Alt+F10\",
-    \"Save\": \"Ctrl+Alt+F11\",
-    \"Save All\": \"Ctrl+Alt+F12\",
+    \"File: Save All\": \"Ctrl+Alt+F10\",
+    \"File: Save\": \"Ctrl+Alt+F11\",
+    \"File: Save All\": \"Ctrl+Alt+F12\",
 };
 ";
     const OF_THE_PROJECT: &str = "let settings = {\n    editor: {\n        insert_spaces: false,\n        rulers: vec4(1),\n    },\n};\n";
@@ -221,16 +221,16 @@ let keys = {
             assert_eq!((now.tab_size, now.indent_guides), (7, false));
             assert!(now.extension_settings.contains_key("theirs"));
         }
-        assert_eq!(key_of(&mut window, "Save").as_deref(), Some("Ctrl+Alt+F11"));
-        assert_eq!(key_of(&mut window, "Save All").as_deref(), Some("Ctrl+Alt+F12"));
+        assert_eq!(key_of(&mut window, "File: Save").as_deref(), Some("Ctrl+Alt+F11"));
+        assert_eq!(key_of(&mut window, "File: Save All").as_deref(), Some("Ctrl+Alt+F12"));
         let said = app(&mut window).shell_said();
         assert!(said.contains("settings.hor has a mistake in line 6, "), "{said}");
         assert!(said.contains("dawn_keys.hor has a mistake in line 4, "), "{said}");
 
         // Changes in the Settings window count at once, and neither file is written.
         enter(&mut window, "wrap_code", Value::Bool(true));
-        let all = "Save All";
-        assert!(app(&mut window).keybindings.borrow_mut().rebind("Find in Files", "Ctrl+Alt+F9", true));
+        let all = "File: Save All";
+        assert!(app(&mut window).keybindings.borrow_mut().rebind("Edit: Find in Files", "Ctrl+Alt+F9", true));
         {
             let hex = app(&mut window);
             let id = hex.subwindows_settings_widget().expect("the Settings window");
@@ -274,7 +274,7 @@ let keys = {
             assert_eq!((now.tab_size, now.indent_guides, now.wrap_code), (2, false, true));
             assert_eq!(now.load_error(), None);
         }
-        assert_eq!(key_of(&mut again, "Find in Files").as_deref(), Some("Ctrl+Alt+F9"));
+        assert_eq!(key_of(&mut again, "Edit: Find in Files").as_deref(), Some("Ctrl+Alt+F9"));
         drop(again);
         let _ = fs::remove_dir_all(folder);
     }
@@ -338,7 +338,8 @@ let keys = {
     fn settings_that_are_saved_in_the_editor_count_at_once() {
         let folder = folder("saved");
         let settings = folder.join("data").join("settings.hor");
-        let text = "let settings = {\n    editor: {\n        tab_size: 2,\n        wrap_code: true,\n        of_a_newer_hex: 1,\n    },\n};\n";
+        // With the version of the look, as every Hex writes it at its first start. An older file gets it before anybody can open it.
+        let text = "let settings = {\n    editor: {\n        tab_size: 2,\n        wrap_code: true,\n        of_a_newer_hex: 1,\n        appearance_version: 1,\n    },\n};\n";
         fs::write(&settings, text).expect("written");
         let mut window = start(&folder);
         assert!(app(&mut window).settings.borrow().wrap_code);

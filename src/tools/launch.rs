@@ -1600,7 +1600,8 @@ mod launch_p0_tests {
         let config = tools.chosen_launch(None, Some(outside)).unwrap();
         assert!(config.is_single_file() && tools.runs_without_trust(&config));
 
-        tools.workspace_root = Some(PathBuf::from("/elsewhere"));
+        // As the app does it, a window can have several roots.
+        tools.set_workspace_roots(Some(PathBuf::from("/elsewhere")), Vec::new());
         assert!(!tools.runs_without_trust(&config));
         assert_eq!(
             tools.plan_debug(None, Some(outside)).unwrap_err(),

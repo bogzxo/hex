@@ -728,7 +728,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("settings.hor");
-        for at_first in [Some("let editor = { tab_size: 7"), None] {
+        for at_first in [Some("let editor = {\n    tab_size: 7,\n"), None] {
             let _ = std::fs::remove_file(&file);
             if let Some(text) = at_first {
                 std::fs::write(&file, text).expect("written");

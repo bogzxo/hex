@@ -796,17 +796,17 @@ fn the_panel_says_before_a_push_that_submodules_are_left_out() {
     wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
     let told_of = |vcs: &SourceControl, part: &str| {
         let rows = vcs.rows();
-        rows.iter().filter(|row| row.id.contains(part)).map(|row| row.text.clone()).collect::<Vec<_>>().join(" ")
+        rows.iter().filter(|row| row.id.ends_with(part)).map(|row| row.text.clone()).collect::<Vec<_>>().join(" ")
     };
-    let told = |vcs: &SourceControl| told_of(vcs, ":push:");
-    assert!(told_of(&vcs, ":switch:").is_empty());
+    let told = |vcs: &SourceControl| told_of(vcs, ":push");
+    assert!(told_of(&vcs, ":switch").is_empty());
     assert!(told(&vcs).ends_with("git push --recurse-submodules=check"), "{}", told(&vcs));
     git(&root, &["config", "push.recurseSubmodules", "no"]);
     vcs.request_refresh(root.clone());
     wait(&mut vcs, "status without the line", |vcs| told(vcs).is_empty());
     git(&root, &["config", "submodule.recurse", "true"]);
     vcs.request_refresh(root);
-    wait(&mut vcs, "line about a switch", |vcs| told_of(vcs, ":switch:").ends_with("git submodule update --recursive"));
+    wait(&mut vcs, "line about a switch", |vcs| told_of(vcs, ":switch").ends_with("git submodule update --recursive"));
 }
 
 #[test]

@@ -184,7 +184,11 @@ const ROWS: [Row; 4] = [
     },
     Row {
         name: "history",
-        open: |hex| hex.tools_state.panel_ids.test_history = Some((1, 100, 50)),
+        // The first game mounts the ribbon with the bottom panel, and there is none here.
+        open: |hex| {
+            hex.ensure_bottom_mounted();
+            hex.tools_state.panel_ids.test_history = Some((1, 100, 50));
+        },
         is_open: |hex| hex.tools_ribbon_height() > 0.0,
         close: Some(|hex| hex.tools_state.panel_ids.test_history = None),
     },

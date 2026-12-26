@@ -177,7 +177,8 @@ fn who_asks_a_stopped_game_reaches_nothing_outside_of_it() {
             let line = window.text().lines().position(|line| line.contains("this.ticks += 1")).expect("the line") as u32;
             app(&mut window).tools.debug.toggle_breakpoint(&file, line);
             play(&mut window);
-            wait(&mut window, "the stop", |app| app.tools.debug.is_stopped());
+            // Its place comes a little after the stop, and an expression is worked out there.
+            wait(&mut window, "the stop", |app| app.tools.debug.is_stopped() && app.tools.debug.active_location().is_some());
 
             // It answers what only looks.
             app(&mut window).tools.debug.submit_console("this.ticks + 41", None);

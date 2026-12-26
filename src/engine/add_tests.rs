@@ -63,7 +63,9 @@ fn add_everything(root: &Path, prefab: bool, solid: bool) {
 
     // The list of the Inspector, each on an entity of its own.
     new_file(&mut view);
-    let scripts: Vec<_> = view.scripts.iter().map(|(script, _)| script.name.clone()).collect();
+    // Of one that expects parts beside it the Problems panel says which an empty entity lacks, so that isn't in order.
+    let expects = |file: &Path| std::fs::read_to_string(file).is_ok_and(|text| text.contains("expects {"));
+    let scripts: Vec<_> = view.scripts.iter().filter(|(_, file)| !expects(file)).map(|(script, _)| script.name.clone()).collect();
     for kind in view.component_kinds().into_iter().chain(scripts) {
         view.select(None);
         adds(&mut view, "Empty entity", |view| view.create_beside(None));
