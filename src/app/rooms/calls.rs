@@ -8,11 +8,12 @@ use horizon::ui::editor::{CodeEditor, CodeLensItem, RangeHighlight};
 use horizon_input::{InputState, Key, MouseButton};
 use horizon_text::TextPosition;
 use horizon_tooling::lsp_encoding::column_to_byte;
-use horizon_tooling::{Answer, Call, HierarchyItem, Place, PositionEncodingKind, RequestId};
+use horizon_tooling::{Answer, Call, HierarchyItem, Place, PositionEncodingKind};
 
 use super::{HexApp, LINE_HEIGHT, LINES, PADDING, Reference};
 use crate::bridge::AppAction;
 use crate::tools::LspCompleted;
+use crate::tools::lsp::RequestId;
 
 const CLOSED: &str = "\u{25b8} ";
 const OPEN: &str = "\u{25be} ";
@@ -535,7 +536,7 @@ mod tests {
         app.sync_editor_tabs();
         app.mount_active_editor();
         let answer = |row| Asked {
-            id: 1,
+            id: RequestId::next(),
             from: file.clone(),
             of: call(&file, "one", 0).other,
             incoming: true,

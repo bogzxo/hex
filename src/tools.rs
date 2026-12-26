@@ -54,11 +54,12 @@ use horizon_tooling::{
     DocumentLink, DocumentLinkRequest, DocumentLinkResolveRequest, DocumentRequestParams,
     FileChange, HidlCapabilities, HidlCapabilitiesRequest, INLINE_VALUE_PROVIDER,
     InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LspColor, LspRange,
-    RequestId, decode_result, encode_params, is_no_session,
+    decode_result, encode_params, is_no_session,
 };
 use horizon_ui::editor::CodeEditor;
 use serde_json::{Map, Value, json};
 
+use self::lsp::RequestId;
 use self::programs::Real;
 use crate::bridge::{
     AppAction, BottomTab, CommandDescriptor, DiagnosticItem, DocumentLocation, SidebarView,

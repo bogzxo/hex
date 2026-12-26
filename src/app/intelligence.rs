@@ -80,7 +80,7 @@ use horizon::ui::editor_services::{
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 use horizon_tooling::{
-    Answer, Completion, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind, RequestId,
+    Answer, Completion, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind,
     SemanticKind, SemanticModifiers,
 };
 
@@ -92,7 +92,7 @@ use crate::editor::TabId;
 use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
-use crate::tools::lsp::LspCompleted;
+use crate::tools::lsp::{LspCompleted, RequestId};
 use crate::tools::{ExtensionEvent, ExtensionRoute, LspCodeAction};
 
 /// How long the caret rests on a line with a problem before the lightbulb asks the server for fixes
@@ -2510,7 +2510,7 @@ impl super::HexApp {
         };
         let version = self.with_mounted_editor(|code| code.document().version()).expect("code");
         let done = LspCompleted {
-            id: 0,
+            id: RequestId::next(),
             server_key: String::new(),
             path: self.editor.active_path().map(Path::to_path_buf),
             kind: crate::tools::lsp::LspRequestKind::InlayHints,
@@ -3152,14 +3152,58 @@ mod tests {
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::tools::lsp::LspRequestKind;
 
+    /// Two projects have a server each, and both count their requests from one. What is asked in one project isn't answered by the
+    /// server of the other.
+    #[test]
+    fn two_servers_may_answer_with_the_same_number() {
+        let (mut window, folder) = with_a_file("two-projects");
+        let files = ["first", "second"].map(|name| {
+            let file = folder.join(name).join("a.txt");
+            std::fs::create_dir_all(folder.join(name)).expect("a folder");
+            std::fs::write(&file, "word\n").expect("a file");
+            file
+        });
+        let hex = app(&mut window);
+        let servers = files.each_ref().map(|file| {
+            hex.open_file_at(file.clone(), None, None);
+            hex.tools.lsp.open_over_pipes(file, vec!["word".to_owned(), String::new()])
+        });
+        assert_eq!(servers.each_ref().map(|server| server.text()), ["word\n", "word\n"]);
+        // What a word is in the first project and the format of the second one are both asked for before either is answered.
+        hex.open_file_at(files[0].clone(), Some(0), Some(1));
+        hex.intelligence_request_hover();
+        assert!(hex.intelligence_state.hover_pending.is_some(), "it is asked for");
+        hex.open_file_at(files[1].clone(), Some(0), Some(1));
+        hex.tools_format_active();
+        hex.mount_active_editor();
+        let text = |hex: &mut crate::HexApp| hex.with_mounted_editor(|code| code.document().text()).expect("the second file");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while text(app(&mut window)) == "word\n" || app(&mut window).tools_state.last_hover.is_none() {
+            let hex = app(&mut window);
+            let (hover, text) = (hex.tools_state.last_hover.clone(), text(hex));
+            assert!(std::time::Instant::now() < until, "an answer went to somebody else, {hover:?} and {text:?}");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let hex = app(&mut window);
+        let (hover, formatted) = (hex.tools_state.last_hover.clone().expect("the hover"), text(hex));
+        let number = |of: &str| of.split(' ').next().expect("a number").to_owned();
+        assert_eq!(number(&hover), number(&formatted), "the servers gave them different numbers, so this proves nothing");
+        assert_eq!(hover, format!("{} first", number(&hover)));
+        assert_eq!(formatted, format!("{} second word\n", number(&hover)));
+        drop((window, servers));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// Rename asks where the name stands, which is an answer with places.
     #[test]
     fn the_places_of_a_name_are_taken_from_the_server() {
         let (mut window, folder) = with_a_file("rename-places");
         let hex = app(&mut window);
-        hex.intelligence_state.rename_places = Some(77);
+        let id = RequestId::next();
+        hex.intelligence_state.rename_places = Some(id);
         let done = LspCompleted {
-            id: 77,
+            id,
             server_key: String::new(),
             path: hex.editor.active_path().map(Path::to_path_buf),
             kind: LspRequestKind::References,

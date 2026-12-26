@@ -1351,7 +1351,7 @@ impl super::HexApp {
         route: &crate::tools::ExtensionRoute,
         method: &str,
         params: serde_json::Value,
-    ) -> Vec<Result<horizon_tooling::RequestId, crate::tools::ExtensionRefusal>> {
+    ) -> Vec<Result<crate::tools::lsp::RequestId, crate::tools::ExtensionRefusal>> {
         self.tools.extension_request(route, method, params)
     }
 
