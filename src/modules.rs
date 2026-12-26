@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::app::args::ModuleOverride;
+use crate::tools::is_newer_version;
 
 /// Host ABI identifier matching C# `HexModuleManifest.CURRENT_HOST_ABI`.
 pub const HOST_ABI: &str = "hex-module-v1";
@@ -442,7 +443,7 @@ fn exe_filename(stem: &str) -> String {
 
 fn latest_compatible_version_dir(base: &Path) -> Option<(ModuleManifest, PathBuf)> {
     let entries = fs::read_dir(base).ok()?;
-    let mut best: Option<(String, ModuleManifest, PathBuf)> = None;
+    let mut best: Option<(ModuleManifest, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -451,13 +452,12 @@ fn latest_compatible_version_dir(base: &Path) -> Option<(ModuleManifest, PathBuf
         if let Some(manifest) = ModuleManifest::read_from_dir(&path)
             && manifest.is_compatible()
         {
-            let ver = manifest.version.clone();
-            if best.as_ref().is_none_or(|(prev, _, _)| ver > *prev) {
-                best = Some((ver, manifest, path));
+            if best.as_ref().is_none_or(|(found, _)| is_newer_version(&manifest.version, &found.version)) {
+                best = Some((manifest, path));
             }
         }
     }
-    best.map(|(_, m, p)| (m, p))
+    best
 }
 
 fn discover_one(
@@ -785,6 +785,17 @@ mod tests {
         assert_eq!(
             resolve_module_binary_with(ModuleId::Hidl, "hidl", Some(&modules_root), Some(&exe_dir)),
             Some(ver_bin)
+        );
+
+        // The numbers count and not the letters, by which 1.10 comes before 1.9.
+        for version in ["1.9.0", "1.10.0"] {
+            let dir = modules_root.join("hidl").join(version);
+            ModuleManifest { version: version.to_owned(), ..manifest.clone() }.write_to_dir(&dir).unwrap();
+            fs::write(dir.join(exe_filename("hidl")), version).unwrap();
+        }
+        assert_eq!(
+            resolve_module_binary_with(ModuleId::Hidl, "hidl", Some(&modules_root), Some(&exe_dir)),
+            Some(modules_root.join("hidl").join("1.10.0").join(exe_filename("hidl")))
         );
         let _ = fs::remove_dir_all(&tmp);
     }
