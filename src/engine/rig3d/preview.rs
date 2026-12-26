@@ -125,7 +125,10 @@ impl Preview {
             if let Some(why) = self.wrong.as_ref().filter(|_| view.width >= ROOM.x) {
                 let text = fit(ctx.font, why, 13.0, SIZE.x * 1.6);
                 let size = ctx.font.measure(&text, 13.0);
-                label(ctx.canvas, ctx.font, &text, view.right() - size.x - EDGE, view.bottom() - size.y - EDGE, theme.text_dim());
+                let at = Vec2::new(view.right() - size.x - EDGE - 8.0, view.bottom() - size.y - EDGE - 5.0);
+                // On a floor in the sun nobody could read it without that.
+                ctx.canvas.fill_rect(Rect::new(at.x - 8.0, at.y - 5.0, size.x + 16.0, size.y + 10.0), theme.surface);
+                label(ctx.canvas, ctx.font, &text, at.x, at.y, theme.text_dim());
             }
             return;
         };
