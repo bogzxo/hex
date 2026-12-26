@@ -52,7 +52,7 @@ pub(crate) fn is_for_the_project(file: &Path) -> bool {
 }
 
 /// `%20` and the like in the address of a file.
-fn plain(address: &str) -> String {
+pub(super) fn plain(address: &str) -> String {
     let bytes = address.as_bytes();
     let mut plain = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -74,7 +74,7 @@ fn plain(address: &str) -> String {
 
 /// How far into an `.obj` it is enough to look while somebody waits. It may be large, and most programs name what
 /// belongs to it at its top.
-const TOP: u64 = 1 << 16;
+pub(super) const TOP: u64 = 1 << 16;
 
 /// What stands behind `mtllib` in the first `most` bytes of an `.obj`.
 fn libraries(model: &Path, most: u64) -> Vec<String> {

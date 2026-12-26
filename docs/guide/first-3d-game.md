@@ -198,6 +198,8 @@ The model brings its own materials. Add a `Material3D` to change them: it begins
 
 Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's environment.
 
+The card of a model in Assets has the number of its textures. A click on it shows them behind the card, and **Textures** shows those of all models.
+
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `Mesh3D`.
 
 ## Let grass grow

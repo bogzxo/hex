@@ -156,6 +156,8 @@ enum Hit {
     AssetSearch,
     AssetList,
     Asset(usize),
+    /// The textures below the card of a model.
+    AssetFold(usize),
     Severity(Option<Severity>),
     ConsoleLocation(usize),
     ProfilerHint,
@@ -2861,6 +2863,7 @@ impl EngineWorkspaceView {
                 self.dock.list = !self.dock.list;
                 self.dock.offset = 0.0;
             }
+            Hit::AssetFold(model) => self.dock.fold(model),
             Hit::Asset(index) => {
                 self.dock.selected = Some(index);
                 if double {
@@ -4756,6 +4759,72 @@ mod script_saved_tests {
         assert!(view.dock.console.back().is_some_and(|line| line.text.contains("takes a picture")));
         view.name_file(&second, &root.join("maps/cobbles.png"));
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
+    }
+
+    #[test]
+    fn the_textures_of_a_model_are_folded_below_its_card() {
+        let root = std::env::temp_dir().join(format!("hex-folded-textures-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models/fern/textures")).unwrap();
+        let fern = r#"{"meshes":[{"primitives":[]}],"images":[{"uri":"textures/leaf%20diffuse.jpg"},
+            {"uri":"./textures/leaf_normal.jpg"},{"uri":"../moss.png"},{"uri":"data:image/png;base64,"},{"bufferView":0}]}"#;
+        // In the order of the names, as a project is listed. Nobody names the last texture of the fern.
+        let files = [
+            ("chair.mtl", "newmtl Wood\nmap_Kd oak_diffuse.png\n"),
+            ("models/chair.obj", "mtllib ../chair.mtl\n"),
+            ("models/fern/fern.gltf", fern),
+            ("models/fern/textures/leaf diffuse.jpg", ""),
+            ("models/fern/textures/leaf_normal.jpg", ""),
+            ("models/fern/textures/unused.jpg", ""),
+            ("models/moss.png", ""),
+            ("models/oak_diffuse.png", ""),
+        ];
+        for (file, text) in files {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let mut shown = Shown::new("scene 3d\nentity A {}\n");
+        let view = shown.view_mut();
+        view.dock.set_files(Some(&root), files[1..].iter().map(|(file, _)| root.join(file)).collect());
+        let started = Instant::now();
+        while view.dock.poll_clips().1 {
+            assert!(started.elapsed().as_secs() < 20, "the models are never read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let cards = |shown: &mut Shown| {
+            shown.frame();
+            let view = shown.view();
+            let hits = view.hits.borrow();
+            let names = hits.iter().filter_map(|region| match region.hit {
+                Hit::Asset(index) => view.dock.files[index].file_name()?.to_str(),
+                _ => None,
+            });
+            names.collect::<Vec<_>>().join(", ")
+        };
+        let folded = "chair.obj, fern.gltf, unused.jpg";
+        assert_eq!(cards(&mut shown), folded);
+
+        // A click on the number behind the name of the model shows them behind its card, and a second one puts them away.
+        let chip = shown.area(|hit| matches!(hit, Hit::AssetFold(_))).center();
+        shown.click(chip);
+        let unfolded = "chair.obj, fern.gltf, leaf diffuse.jpg, leaf_normal.jpg, moss.png, unused.jpg";
+        assert_eq!(cards(&mut shown), unfolded);
+        assert_eq!(shown.view().dock.selected, None, "it was no click on the model");
+        shown.view_mut().dock.category = Category::Models;
+        assert_eq!(cards(&mut shown), unfolded.trim_end_matches(", unused.jpg"));
+        shown.view_mut().dock.category = Category::All;
+        shown.frame();
+        shown.click(chip);
+        assert_eq!(cards(&mut shown), folded);
+
+        // Whoever looks for textures sees them all, and a search finds one by its own name.
+        let view = shown.view_mut();
+        view.dock.category = Category::Textures;
+        assert_eq!(cards(&mut shown), "leaf diffuse.jpg, leaf_normal.jpg, unused.jpg, moss.png, oak_diffuse.png");
+        let view = shown.view_mut();
+        (view.dock.category, view.dock.search) = (Category::All, "Leaf".into());
+        assert_eq!(cards(&mut shown), "leaf diffuse.jpg, leaf_normal.jpg");
+        shown.view_mut().dock.search = "fern".into();
+        assert_eq!(cards(&mut shown), "fern.gltf, unused.jpg");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

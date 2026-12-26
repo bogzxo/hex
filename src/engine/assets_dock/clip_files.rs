@@ -1,14 +1,15 @@
-//! Which model files of a project hold nothing but animations. A `.glb` may be either, and its header says so without
-//! the rest being read. The headers are read on a thread, and one again only once its file is another.
+//! Which model files of a project hold nothing but animations, and which textures the others name. A `.glb` may be
+//! either, and its header says so without the rest being read. The headers are read on a thread, and one again only once
+//! its file is another.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::engine::incoming::json_of;
+use crate::engine::incoming::{TOP, json_of, named_by, plain};
 use crate::engine::listing::{Stamp, stamp};
 use crate::words::counted;
 
@@ -41,6 +42,14 @@ struct Header {
     animations: Vec<Animation>,
     #[serde(default)]
     accessors: Vec<Accessor>,
+    #[serde(default)]
+    images: Vec<Image>,
+}
+
+#[derive(Deserialize)]
+struct Image {
+    /// One inside the file has none, or one that begins with `data:`.
+    uri: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -62,9 +71,38 @@ struct Accessor {
     max: Vec<f32>,
 }
 
-/// `None` for a model, and for a header that can't be read, which is said by who shows the model.
-fn clips_in(json: &[u8]) -> Option<Clips> {
-    let header: Header = serde_json::from_slice(json).ok()?;
+/// What the header of a file says about it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct About {
+    /// `None` for a model.
+    clips: Option<Clips>,
+    /// The files with its textures.
+    textures: Vec<PathBuf>,
+}
+
+/// Of a header that can't be read it is nothing, which is said by who shows the model.
+fn about(json: &[u8], folder: &Path) -> About {
+    let Ok(header) = serde_json::from_slice::<Header>(json) else { return About::default() };
+    let names = header.images.iter().filter_map(|image| image.uri.as_deref()).filter(|uri| !uri.starts_with("data:"));
+    About { textures: names.map(|uri| beside(folder, &plain(uri))).collect(), clips: clips_in(&header) }
+}
+
+/// The file with a name that is written from a folder on, as the list of files has it.
+fn beside(folder: &Path, name: &str) -> PathBuf {
+    let mut path = folder.to_owned();
+    for part in Path::new(name).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            part => path.push(part),
+        }
+    }
+    path
+}
+
+fn clips_in(header: &Header) -> Option<Clips> {
     if !header.meshes.is_empty() || header.animations.is_empty() {
         return None;
     }
@@ -74,22 +112,33 @@ fn clips_in(json: &[u8]) -> Option<Clips> {
     Some(Clips { count: header.animations.len(), seconds })
 }
 
+fn ends_with(file: &Path, ending: &str) -> bool {
+    file.extension().is_some_and(|end| end.eq_ignore_ascii_case(ending))
+}
+
+/// Whether a file says what it holds and which others belong to it.
 fn has_header(file: &Path) -> bool {
-    file.extension().is_some_and(|end| end.eq_ignore_ascii_case("glb") || end.eq_ignore_ascii_case("gltf"))
+    ["glb", "gltf", "obj"].iter().any(|ending| ends_with(file, ending))
 }
 
 /// What was read of each file, and which file that was.
-type Known = HashMap<PathBuf, (Stamp, Option<Clips>)>;
+type Known = HashMap<PathBuf, (Stamp, About)>;
 
 fn read(files: Vec<PathBuf>, known: &Known) -> Known {
     let of = |file: PathBuf| {
         let now = std::fs::metadata(&file).map_or((None, 0), |about| stamp(&about));
-        let clips = match known.get(&file) {
-            Some((then, clips)) if *then == now => *clips,
-            _ if now.1 > LARGEST => None,
-            _ => json_of(&file).ok().and_then(|json| clips_in(&json)),
+        let folder = file.parent().unwrap_or(Path::new(""));
+        let about = match known.get(&file) {
+            Some((then, about)) if *then == now => about.clone(),
+            // An `.obj` names its libraries at the beginning, and only they are read whole.
+            _ if ends_with(&file, "obj") => {
+                let textures = named_by(&file, TOP).iter().map(|name| beside(folder, name)).collect();
+                About { clips: None, textures }
+            }
+            _ if now.1 > LARGEST => About::default(),
+            _ => json_of(&file).map(|json| about(&json, folder)).unwrap_or_default(),
         };
-        (file, (now, clips))
+        (file, (now, about))
     };
     files.into_iter().map(of).collect()
 }
@@ -105,7 +154,12 @@ pub(in crate::engine) struct ClipFiles {
 impl ClipFiles {
     /// The animations of a file that has nothing else.
     pub fn of(&self, file: &Path) -> Option<Clips> {
-        self.known.get(file)?.1
+        self.known.get(file)?.1.clips
+    }
+
+    /// The files with the textures of a model, also those that are not there.
+    pub fn textures(&self, file: &Path) -> &[PathBuf] {
+        self.known.get(file).map_or(&[], |(_, about)| &about.textures)
     }
 
     /// Whether a file can still turn out to be one of animations.
@@ -162,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_header_says_whether_a_file_has_only_animations() {
-        let says = |json: &str| clips_in(json.as_bytes()).map(Clips::says);
+        let says = |json: &str| about(json.as_bytes(), Path::new("")).clips.map(Clips::says);
         let one = r#"{"animations":[{"samplers":[{"input":0,"output":2},{"input":1,"output":2}]}],
             "accessors":[{"max":[1.5]},{"max":[3.2999]},{}]}"#;
         assert_eq!(says(one).as_deref(), Some("Animation, 3.3 s"));

@@ -15,6 +15,7 @@ use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, Thumb, ThumbCache};
 use super::{Hint, Hit, Region, label, pill};
+use crate::words::counted;
 
 mod clip_files;
 
@@ -150,6 +151,8 @@ struct Row {
     maps: u8,
     /// The sprite this file is a map of.
     base: Option<usize>,
+    /// The textures of this model, which are folded below its card.
+    textures: Vec<usize>,
 }
 
 /// The name of the surface if the name of a picture says what a surface takes from it, as the exporters of models write
@@ -210,6 +213,7 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
                 category: category(path),
                 maps: 0,
                 base: None,
+                textures: Vec::new(),
             }
         })
         .collect();
@@ -262,7 +266,15 @@ fn on_card<'a>(font: &Font, text: &'a str, room: f32) -> Cow<'a, str> {
 struct Shown {
     category: Category,
     search: String,
-    files: Rc<[usize]>,
+    cards: Rc<[Card]>,
+}
+
+/// A file that is on show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Card {
+    file: usize,
+    /// Whether it is one of the textures below a model that was unfolded.
+    is_below: bool,
 }
 
 #[derive(Default)]
@@ -275,6 +287,8 @@ pub(super) struct AssetsDock {
     pub files: Vec<PathBuf>,
     rows: Vec<Row>,
     shown: RefCell<Option<Shown>>,
+    /// The models whose textures are unfolded.
+    unfolded: HashSet<PathBuf>,
     pub selected: Option<usize>,
     pub severity: Option<Severity>,
     pub console: VecDeque<Line>,
@@ -338,6 +352,33 @@ impl AssetsDock {
                 (Some(Category::Animations), None) => row.category = Some(Category::Models),
                 _ => {}
             }
+        }
+        self.sort_textures();
+        *self.shown.get_mut() = None;
+    }
+
+    /// Puts every texture below the models that name it.
+    fn sort_textures(&mut self) {
+        let is_texture = |row: &Row| row.category == Some(Category::Textures) && row.base.is_none();
+        let files = self.files.iter().map(PathBuf::as_path).zip(&self.rows).enumerate();
+        let places: HashMap<&Path, usize> =
+            files.filter(|(_, (_, row))| is_texture(row)).map(|(index, (file, _))| (file, index)).collect();
+        for (row, file) in self.rows.iter_mut().zip(&self.files) {
+            row.textures.clear();
+            if row.category == Some(Category::Models) {
+                let named = self.clips.textures(file).iter();
+                row.textures.extend(named.filter_map(|texture| places.get(texture.as_path())));
+                row.textures.sort_unstable();
+                row.textures.dedup();
+            }
+        }
+    }
+
+    /// Shows the textures of a model behind its card, or puts them away again.
+    pub fn fold(&mut self, model: usize) {
+        let Some(file) = self.files.get(model) else { return };
+        if !self.unfolded.remove(file) {
+            self.unfolded.insert(file.clone());
         }
         *self.shown.get_mut() = None;
     }
@@ -422,40 +463,43 @@ impl AssetsDock {
         self.sort_clips();
     }
 
-    /// The places in `files` of those the category and the search leave. A texture map stays
-    /// folded into its sprite unless the search names the map and not the sprite.
-    fn shown(&self) -> Rc<[usize]> {
+    /// What the category and the search leave. A texture map stays folded into its sprite unless the search names the map
+    /// and not the sprite, and a texture below its model in the same way, except where only textures are on show.
+    fn shown(&self) -> Rc<[Card]> {
         let mut shown = self.shown.borrow_mut();
         if let Some(shown) = shown.as_ref()
             && shown.category == self.category
             && shown.search == self.search
         {
-            return Rc::clone(&shown.files);
+            return Rc::clone(&shown.cards);
         }
         let needle = self.search.to_ascii_lowercase().replace('\\', "/");
-        let files: Rc<[usize]> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                (self.category == Category::All || row.category == Some(self.category))
-                    && if needle.is_empty() {
-                        row.base.is_none()
-                    } else {
-                        row.lower.contains(&needle)
-                            && row
-                                .base
-                                .is_none_or(|base| !self.rows[base].lower.contains(&needle))
-                    }
-            })
-            .map(|(index, _)| index)
-            .collect();
+        let is_found = |row: &Row| row.lower.contains(&needle);
+        let folded: HashSet<usize> = match self.category {
+            Category::Textures => HashSet::new(),
+            _ => self.rows.iter().filter(|row| is_found(row)).flat_map(|row| row.textures.iter().copied()).collect(),
+        };
+        let mut cards = Vec::new();
+        for (file, row) in self.rows.iter().enumerate() {
+            let is_shown = (self.category == Category::All || row.category == Some(self.category))
+                && is_found(row)
+                && row.base.is_none_or(|base| !is_found(&self.rows[base]))
+                && !folded.contains(&file);
+            if !is_shown {
+                continue;
+            }
+            cards.push(Card { file, is_below: false });
+            if self.unfolded.contains(&self.files[file]) {
+                cards.extend(row.textures.iter().map(|&file| Card { file, is_below: true }));
+            }
+        }
+        let cards: Rc<[Card]> = cards.into();
         *shown = Some(Shown {
             category: self.category,
             search: self.search.clone(),
-            files: Rc::clone(&files),
+            cards: Rc::clone(&cards),
         });
-        files
+        cards
     }
 
     pub fn push(&mut self, text: String, stderr: bool) {
@@ -617,8 +661,8 @@ impl AssetsDock {
                 let mut again = false;
                 ctx.canvas.clipped(body, |canvas| {
                     let first = (offset / pitch) as usize * columns;
-                    for (n, &index) in shown.iter().enumerate().skip(first) {
-                        let card = Rect::new(
+                    for (n, &Card { file: index, is_below }) in shown.iter().enumerate().skip(first) {
+                        let mut card = Rect::new(
                             body.x + (n % columns) as f32 * width,
                             body.y + (n / columns) as f32 * pitch - offset,
                             width - 5.0,
@@ -626,6 +670,9 @@ impl AssetsDock {
                         );
                         if card.y > body.bottom() {
                             break;
+                        }
+                        if is_below && self.list {
+                            (card.x, card.width) = (card.x + 20.0, (card.width - 20.0).max(0.0));
                         }
                         let Some(visible) = card.intersection(body) else {
                             continue;
@@ -637,6 +684,8 @@ impl AssetsDock {
                             6.0,
                             if self.selected == Some(index) {
                                 t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 })
+                            } else if is_below {
+                                t.sunken()
                             } else {
                                 t.raised()
                             },
@@ -673,9 +722,28 @@ impl AssetsDock {
                                 canvas, t, ctx.font, picture, &thumb, path, !self.list, 1.0,
                             ),
                         }
+                        let mut chip = None;
                         canvas.clipped(card, |canvas| {
                             let mut right = card.right() - 6.0;
                             let end = right;
+                            if !row.textures.is_empty() && self.category != Category::Textures {
+                                let count = row.textures.len().to_string();
+                                let wide = ctx.font.measure(&count, 11.0).x + 42.0;
+                                right -= wide;
+                                let area = Rect::new(right, card.bottom() - 21.0, wide, 18.0);
+                                canvas.rounded_rect(area, 3.0, t.sunken());
+                                let is_open = self.unfolded.contains(path);
+                                let (arrow, plain) = if is_open { ("chevron-down", "⌄") } else { ("chevron-right", "›") };
+                                let ink = t.readable_muted();
+                                let sign = Rect::new(area.x + 2.0, area.y, 18.0, 18.0);
+                                thumbs::type_symbol(canvas, ctx.font, sign, "file-media", "", ink);
+                                let down = (area.height - ctx.font.line_height(11.0)) * 0.5;
+                                canvas.text(ctx.font, &count, glam::Vec2::new(area.x + 21.0, area.y + down), 11.0, ink);
+                                let sign = Rect::new(area.right() - 19.0, area.y, 18.0, 18.0);
+                                thumbs::type_symbol(canvas, ctx.font, sign, arrow, plain, ink);
+                                right -= 3.0;
+                                chip = area.intersection(body).map(|area| (area, is_open));
+                            }
                             for (bit, (_, badge)) in MAP_ENDINGS.iter().enumerate().rev() {
                                 if row.maps & (1 << bit) == 0 {
                                     continue;
@@ -716,6 +784,11 @@ impl AssetsDock {
                             _ => Rc::clone(self.reasons.get(path).unwrap_or(&row.relative)).into(),
                         };
                         hits.push(Region::new(visible, Hit::Asset(index), hint));
+                        if let Some((area, is_open)) = chip {
+                            let textures = counted(row.textures.len(), "texture");
+                            let does = if is_open { "Hide" } else { "Show" };
+                            hits.push(Region::new(area, Hit::AssetFold(index), format!("{does} {textures} of this model")));
+                        }
                     }
                 });
                 if again {
@@ -1141,9 +1214,10 @@ mod tests {
         assert_eq!(read(&mut dock), ["Models", "Models", "Animations"]);
         assert_eq!(dock.clips.of(&files[2]).map(Clips::says).as_deref(), Some("Animation, 3.3 s"));
         dock.category = Category::Animations;
-        assert_eq!(*dock.shown(), [2]);
+        let shown = |dock: &AssetsDock| dock.shown().iter().map(|card| card.file).collect::<Vec<_>>();
+        assert_eq!(shown(&dock), [2]);
         dock.category = Category::Models;
-        assert_eq!(*dock.shown(), [0, 1]);
+        assert_eq!(shown(&dock), [0, 1]);
 
         // Another program writes a mesh into it, and takes that of the other one away. Both are longer now, as the time
         // of a file is no finer than some disks keep it.
