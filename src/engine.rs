@@ -4,6 +4,7 @@
 mod add_tests;
 mod anim_editor;
 mod assets_dock;
+mod beside;
 mod camera3d;
 mod clips;
 mod color_popover;
@@ -28,6 +29,7 @@ mod marker_checks;
 mod marker_kinds;
 mod marker_list;
 mod markers3d;
+mod lands;
 mod masks;
 pub(crate) mod morph;
 pub(crate) mod moved;
@@ -46,6 +48,7 @@ pub(crate) mod runtime;
 mod saves;
 mod schema3d;
 mod scene_tree;
+mod sculpt3d;
 mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
@@ -946,7 +949,7 @@ impl EngineWorkspaceView {
                 document.path = new;
             }
             for (old, new) in names.paths() {
-                document.masks.rename(old, new, &root);
+                document.rename_kept(old, new, &root);
             }
         }
         let mut taken = Vec::new();

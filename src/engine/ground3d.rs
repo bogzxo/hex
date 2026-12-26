@@ -8,18 +8,20 @@ use glam::{Vec2, Vec3};
 use horizon::components3d::{Terrain3D, GroundFrame, GroundPaint, GroundPart3D, PixelRect};
 use horizon::scene::Entity;
 
-use super::document::{self, Document, next_revision};
+use super::document::{self, Document, Stroke as Step, next_revision};
 use super::grass3d::{Paints, Tab};
 use super::masks::Painted;
 
 pub(super) const GROUND: &str = "Terrain3D";
+/// What that component is called in a new terrain.
+pub(super) const GROUND_FIELD: &str = "ground";
 
 /// How fine a new mask is, in pixels to a metre, and how small and large it gets.
 const FINE: f32 = 16.0;
 const PIXELS: (f32, f32) = (256.0, 2048.0);
 
 /// The layers one can paint, with the name of the picture each of them has.
-pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
+pub(super) fn tabs(entity: &Entity, named: impl Fn(GroundPart3D) -> Option<String>) -> Vec<Tab> {
     if entity.components::<Terrain3D>().next().is_none_or(|ground| ground.vertex_colors) {
         return vec![];
     }
@@ -33,6 +35,7 @@ pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
     let tabs = layers.filter_map(|((color, part), layer)| {
         let picture = layer?.base_color_map.as_str();
         let picture = Path::new(picture).file_stem().map(|name| spoken(&name.to_string_lossy()));
+        let picture = picture.or_else(|| named(part).filter(|name| !says_nothing(name)).map(|name| spoken(&name)));
         let says = match (&picture, part) {
             (Some(picture), GroundPart3D::Base) => format!("Paint {picture}, the base"),
             (Some(picture), _) => format!("Paint {picture}, where the mask is {}", color.to_lowercase()),
@@ -42,6 +45,11 @@ pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
         Some(Tab { paints: Paints::Layer(part), name: picture.unwrap_or_else(|| color.into()), says })
     });
     tabs.collect()
+}
+
+/// `terrain_layer` and `terrain_layer_2`, which Hex calls one that it adds.
+fn says_nothing(name: &str) -> bool {
+    name.is_empty() || name.starts_with("terrain_layer") || name.starts_with("layer")
 }
 
 /// The name of a picture as one would say it, `cobblestone floor` for `cobblestone_floor_08_diffuse`.
@@ -93,7 +101,7 @@ pub(super) fn begin(
         // What is written is a PNG.
         let own = named.to_ascii_lowercase().ends_with(".png");
         if !own {
-            path = free_path(document, &document.entities[index].name, root);
+            path = free_path(document, Kept::Mask, &document.entities[index].name, root);
         }
         document.masks.open(&path, root.join(&path), paint, next_revision(), !(there && own));
     }
@@ -105,14 +113,27 @@ pub(super) fn begin(
     Ok(Stroke { path, frame, layer, old, changed: None })
 }
 
-/// `paint/Main_Yard.png`, or with a number where that is taken.
-pub(super) fn free_path(document: &Document, ground: &str, root: &Path) -> String {
+/// What a ground keeps beside the text of its scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    Mask,
+    /// The heights of a terrain, in a folder.
+    Land,
+}
+
+/// `paint/Main_Yard.png` or `terrain/Main_Yard`, or with a number where that is taken.
+pub(super) fn free_path(document: &Document, kept: Kept, ground: &str, root: &Path) -> String {
     let scene = document.path.file_name().unwrap_or_default().to_string_lossy();
     let name = format!("{}_{}", scene.split('.').next().unwrap_or_default(), ground);
     let name: String = name.chars().map(|letter| if letter.is_alphanumeric() { letter } else { '_' }).collect();
-    let paths = (1..).map(|number| if number == 1 { format!("paint/{name}.png") } else { format!("paint/{name}_{number}.png") });
+    let (folder, ending) = match kept {
+        Kept::Mask => ("paint", ".png"),
+        Kept::Land => ("terrain", ""),
+    };
+    let numbers = std::iter::once(String::new()).chain((2..).map(|number| format!("_{number}")));
+    let mut paths = numbers.map(|number| format!("{folder}/{name}{number}{ending}"));
     let is_free = |path: &String| !document.source.contains(&**path) && !root.join(path).exists();
-    paths.into_iter().find(is_free).unwrap_or_default()
+    paths.find(is_free).unwrap_or_default()
 }
 
 impl Stroke {
@@ -133,7 +154,7 @@ impl Stroke {
         // Otherwise the next dab copies all of it.
         drop((self.old, new));
         if keep {
-            document.finish_painting(before, painted);
+            document.finish_stroke(before, Step::Painted(Arc::new(painted)));
         } else {
             document.masks.step(&painted, true, next_revision());
             document.cancel_edit(before);

@@ -10,11 +10,14 @@ use std::time::Instant;
 
 use glam::Vec2;
 use horizon::components3d::GroundPaint;
+use horizon::terrain::Heights;
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
 use super::document::{Document, FileChange, Parts, next_revision};
-use super::masks::{MaskFiles, without_notes};
+use super::beside::{Beside, Files, noted, without_notes};
+use super::lands::{self, Land};
+use super::masks::Mask;
 use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay, write_atomic};
 
 /// The text of a document on its way to its file.
@@ -81,8 +84,9 @@ pub(super) struct Saves {
     trouble: HashMap<PathBuf, Vec<String>>,
     /// Whether it was said that a preview has to be kept or stopped before a save.
     waits_for_preview: bool,
-    /// The pictures of grounds, which have threads of their own.
-    masks: MaskFiles,
+    /// The pictures of grounds and the heights of terrains, which have threads of their own.
+    masks: Files<Mask>,
+    lands: Files<Land>,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
     written: HashMap<PathBuf, String>,
 }
@@ -123,14 +127,18 @@ impl Saves {
     }
 
     fn is_busy(&self) -> bool {
-        !self.waiting.is_empty() || self.masks.is_writing()
+        !self.waiting.is_empty() || self.masks.is_writing() || self.lands.is_writing()
+    }
+
+    /// Hands over what was painted and sculpted in `document`.
+    fn save_strokes(&mut self, document: &Document) {
+        document.unsaved_masks().for_each(|(_, mask)| self.masks.save(mask));
+        document.unsaved_lands().for_each(|(_, land)| self.lands.save(land));
     }
 
     /// Writes a file that is gone once more, with what is open here.
     fn write_again(&mut self, document: &Document) -> Result<(), String> {
-        for (_, mask) in document.unsaved_masks() {
-            self.masks.save(mask);
-        }
+        self.save_strokes(document);
         let (path, text) = (document.path.clone(), document.source.clone());
         self.written.insert(path.clone(), text.clone());
         let save = Save { path: path.clone(), text: text.clone(), open: true, said: true };
@@ -140,9 +148,7 @@ impl Saves {
 
     /// Hands over `document` if its file won't have its text anyway.
     pub fn hand_over(&mut self, document: &Document, open: bool) -> Result<(), String> {
-        for (_, mask) in document.unsaved_masks() {
-            self.masks.save(mask);
-        }
+        self.save_strokes(document);
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
         if *before.last().map_or(document.saved(), |save| save.text.as_str()) == *document.source {
             return Ok(());
@@ -202,6 +208,18 @@ impl EngineWorkspaceView {
             let current = self.document.iter_mut().chain(&mut self.play_document);
             for document in current.chain(self.open_documents.values_mut()) {
                 document.masks.now_on_disk(&written);
+            }
+        }
+        for written in self.saves.lands.ended(until.is_none()) {
+            any = true;
+            if let Err(error) = written.result {
+                self.saves.news.push(SaveNews::Failed(error.clone()));
+                errors.push(error);
+                continue;
+            }
+            let current = self.document.iter_mut().chain(&mut self.play_document);
+            for document in current.chain(self.open_documents.values_mut()) {
+                document.lands.now_on_disk(&written);
             }
         }
         (any, errors)
@@ -405,12 +423,14 @@ impl EngineWorkspaceView {
         let save = Save { path: target.clone(), text: text.clone(), open: false, said: false };
         let handed_over = self.saves.waiting.hand_over(save, target.clone(), text.clone().into_bytes(), None);
         handed_over.map_err(|error| why_not_saved(&target, &error))?;
-        for (_, mask) in document.unsaved_masks() {
-            self.saves.masks.save(mask);
-        }
+        self.saves.save_strokes(&document);
         for written in self.saves.masks.ended(true) {
             written.result.as_ref().map_err(String::clone)?;
             document.masks.now_on_disk(&written);
+        }
+        for written in self.saves.lands.ended(true) {
+            written.result.as_ref().map_err(String::clone)?;
+            document.lands.now_on_disk(&written);
         }
         while let Some((_, answer)) = self.saves.waiting.next(None) {
             answer.map_err(|error| why_not_saved(&target, &error))?;
@@ -497,7 +517,7 @@ impl EngineWorkspaceView {
             return Err(format!("{name} has changed in the meantime."));
         }
         prefab.change_text(to.to_owned())?;
-        self.save_masks_of(to)?;
+        self.save_strokes_of(to)?;
         self.saves.hand_over(&prefab, false)?;
         let (_, errors) = self.collect_saves(None);
         Parts::forget_known();
@@ -555,10 +575,16 @@ impl EngineWorkspaceView {
         Err(format!("{name} is open and has changes that aren't saved. Save it first."))
     }
 
-    /// Saves what was painted in the shown scene and stands in `prefab`, the text of one that is written next. Once only
-    /// the prefab names such a picture, the scene can't know any more that it isn't saved.
-    fn save_masks_of(&mut self, prefab: &str) -> Result<(), String> {
+    /// Saves what was painted and sculpted in the shown scene and stands in `prefab`, the text of one that is written next. Once
+    /// only the prefab names such a picture, the scene can't know any more that it isn't saved.
+    fn save_strokes_of(&mut self, prefab: &str) -> Result<(), String> {
         let mut painted = vec![];
+        for (path, land) in self.document.iter().flat_map(Document::unsaved_lands) {
+            if prefab.contains(path) {
+                self.saves.lands.save(land);
+                painted.push(path.to_owned());
+            }
+        }
         for (path, mask) in self.document.iter().flat_map(Document::unsaved_masks) {
             if prefab.contains(path) {
                 self.saves.masks.save(mask);
@@ -569,7 +595,9 @@ impl EngineWorkspaceView {
             return Ok(());
         }
         let (_, errors) = self.collect_saves(None);
-        painted.retain(|path| self.document.iter().flat_map(Document::unsaved_masks).any(|(unsaved, _)| unsaved == path));
+        let masks = self.document.iter().flat_map(Document::unsaved_masks).map(|(path, _)| path);
+        let unsaved: Vec<_> = masks.chain(self.document.iter().flat_map(Document::unsaved_lands).map(|(path, _)| path)).collect();
+        painted.retain(|path| unsaved.contains(&path.as_str()));
         let failed = painted.first().map(|path| path.rsplit('/').next().unwrap_or(path));
         self.ended_with(errors, failed)
     }
@@ -607,12 +635,12 @@ impl EngineWorkspaceView {
     pub(crate) fn unsaved_texts(&self) -> impl Iterator<Item = (&Path, u64, Cow<'_, str>)> {
         self.unsaved_open_documents().map(|document| {
             let (path, source) = (&*document.path, &*document.source);
-            let notes = self.saves.masks.notes(document.unsaved_masks());
+            let notes = self.saves.masks.notes(document.unsaved_masks()) + &self.saves.lands.notes(document.unsaved_lands());
             if notes.is_empty() {
                 return (path, document.revision(), source.into());
             }
             let line = if source.ends_with('\n') { "" } else { "\n" };
-            (path, document.revision().max(self.saves.masks.copied), format!("{source}{line}{notes}").into())
+            (path, document.revision().max(self.saves.masks.copied).max(self.saves.lands.copied), format!("{source}{line}{notes}").into())
         })
     }
 
@@ -621,12 +649,13 @@ impl EngineWorkspaceView {
         shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty())
     }
 
-    /// Copies what was painted and isn't saved, for a Hex after a crash. Whether another copy is due.
-    pub(crate) fn copy_masks(&mut self) -> bool {
+    /// Copies what was painted and sculpted and isn't saved, for a Hex after a crash. Whether another copy is due.
+    pub(crate) fn copy_strokes(&mut self) -> bool {
         let Some(root) = self.project.clone() else { return false };
-        let mut files = std::mem::take(&mut self.saves.masks);
-        let more = files.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_masks));
-        self.saves.masks = files;
+        let (mut masks, mut lands) = (std::mem::take(&mut self.saves.masks), std::mem::take(&mut self.saves.lands));
+        let mut more = masks.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_masks));
+        more |= lands.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_lands));
+        (self.saves.masks, self.saves.lands) = (masks, lands);
         more
     }
 
@@ -639,14 +668,14 @@ impl EngineWorkspaceView {
     /// Shows a scene with the unsaved text that a Hex before this one had of it. `false` when its file has that text.
     pub(crate) fn take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let mut document = Document::load(path)?;
-        let (text, masks) = without_notes(text);
-        if *document.source == *text && masks.is_empty() {
+        let (text, notes) = without_notes(text, &[Mask::NOTE, Land::NOTE]);
+        if *document.source == *text && notes.is_empty() {
             return Ok(false);
         }
         if *document.source != *text {
             document.take_back(text)?;
         }
-        for (mask, copy) in masks {
+        for (mask, copy) in noted::<Mask>(notes) {
             let read = std::fs::read(&copy).map_err(|error| error.to_string());
             match read.and_then(|bytes| GroundPaint::read(&bytes, Vec2::ONE)) {
                 Ok(paint) => {
@@ -656,6 +685,23 @@ impl EngineWorkspaceView {
                 }
                 Err(error) => {
                     self.push_console(format!("What was painted in {mask} before the end of Hex is lost: {error}"), true);
+                }
+            }
+        }
+        for (land, copy) in noted::<Land>(notes) {
+            let folder = self.project.as_deref().unwrap_or(Path::new("")).join(&land);
+            let mut on_disk = Heights::default();
+            let read = lands::read_over(&mut on_disk, &folder).and_then(|()| {
+                let mut heights = on_disk.clone();
+                lands::read_over(&mut heights, &copy).map(|()| heights)
+            });
+            match read {
+                Ok(heights) => {
+                    self.saves.lands.take_up(folder.clone(), copy);
+                    document.lands.open(&land, folder, on_disk, Some(heights), next_revision());
+                }
+                Err(error) => {
+                    self.push_console(format!("What was sculpted in {land} before the end of Hex is lost: {error}"), true);
                 }
             }
         }

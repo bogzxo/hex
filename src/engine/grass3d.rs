@@ -1,5 +1,5 @@
 //! Paints grass and other plants on the ground in the 3D view, and lets them grow there. The tool that pulls the faces of
-//! blocks is a brush where a field of plants or a [ground of layers](super::ground3d) is chosen.
+//! blocks is a brush where a field of plants, a [ground of layers](super::ground3d) or [land](super::sculpt3d) is chosen.
 
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{
@@ -8,6 +8,7 @@ use horizon::components3d::{
 };
 use horizon::physics3d::{Filter, Physics3D};
 use horizon::scene::{EntityId, Spatial, Transform3D, World};
+use horizon::terrain;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key};
@@ -17,6 +18,7 @@ use super::camera3d::Eye;
 use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
+use super::sculpt3d::{self, Lies};
 use super::world3d::DocumentWorld3D;
 use super::EngineWorkspaceView;
 
@@ -41,6 +43,15 @@ pub(super) enum Paints {
     Height,
     /// Where a layer of the ground lies.
     Layer(GroundPart3D),
+    /// How high the land is.
+    Land(terrain::Tool),
+}
+
+impl Paints {
+    /// Whether it is about the ground itself, and not about what stands on it.
+    pub fn is_ground(self) -> bool {
+        matches!(self, Self::Layer(_) | Self::Land(_))
+    }
 }
 
 /// Something the brush can paint on what is chosen.
@@ -52,8 +63,9 @@ pub(super) struct Tab {
 
 pub(super) struct Brush {
     pub paints: Paints,
-    /// Metres.
-    pub radius: f32,
+    /// Metres. Terrain has another one, because hills are larger than what grows on them.
+    radius: f32,
+    wide: f32,
     /// How much of the way to its density it goes at each place of the pointer.
     strength: f32,
     /// How dense the plants get that it paints, from 0 to 1.
@@ -62,6 +74,8 @@ pub(super) struct Brush {
     height: f32,
     /// How much of the layer there is in the end where it paints one, from 0 to 1.
     amount: f32,
+    /// How it gets weaker towards its edge where it sculpts, by its place among [`EDGES`](sculpt3d::EDGES).
+    edge: usize,
     stroke: Option<Stroke>,
     pub canvas: Canvas3D,
 }
@@ -71,10 +85,12 @@ impl Default for Brush {
         Self {
             paints: Paints::Density,
             radius: 2.0,
+            wide: 8.0,
             strength: 0.35,
             density: 1.0,
             height: 0.3,
             amount: 1.0,
+            edge: 0,
             stroke: None,
             canvas: Canvas3D::default(),
         }
@@ -95,6 +111,7 @@ struct Stroke {
 enum On {
     Plants { index: usize, size: Vec3, middle: Vec3, height: bool, painted: Vec<Painted> },
     Ground(ground3d::Stroke),
+    Land(Box<sculpt3d::Stroke>),
 }
 
 /// What a stroke changes in one component.
@@ -110,9 +127,21 @@ impl Brush {
         self.stroke.is_some()
     }
 
-    fn resize(&mut self, larger: bool) {
-        let radius = self.radius * if larger { 1.25 } else { 0.8 };
-        self.radius = radius.clamp(RADIUS.0, RADIUS.1);
+    /// How large it is for what it paints, in metres.
+    pub fn radius(&self, paints: Paints) -> f32 {
+        if matches!(paints, Paints::Land(_)) { self.wide } else { self.radius }
+    }
+
+    fn radius_mut(&mut self, paints: Paints) -> &mut f32 {
+        if matches!(paints, Paints::Land(_)) { &mut self.wide } else { &mut self.radius }
+    }
+
+    fn resize(&mut self, paints: Paints, larger: bool) {
+        let radius = self.radius(paints) * if larger { 1.25 } else { 0.8 };
+        *self.radius_mut(paints) = radius.clamp(RADIUS.0, RADIUS.1);
+        if let Some(Stroke { on: On::Land(land), .. }) = &mut self.stroke {
+            land.resize(self.wide);
+        }
     }
 
     /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with.
@@ -124,9 +153,10 @@ impl Brush {
 
     /// Where its three sliders stand, from 0 to 1, and what they say.
     pub fn sliders(&self, paints: Paints) -> [(f32, String); 3] {
-        let size = (self.radius / RADIUS.0).ln() / (RADIUS.1 / RADIUS.0).ln();
+        let radius = self.radius(paints);
+        let size = (radius / RADIUS.0).ln() / (RADIUS.1 / RADIUS.0).ln();
         [
-            (size, format!("Size  {:.1} m", self.radius)),
+            (size, format!("Size  {radius:.1} m")),
             (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
             match paints {
                 Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
@@ -134,6 +164,7 @@ impl Brush {
                     (self.density, format!("Density  {:.0} %", self.density * 100.0))
                 }
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
+                Paints::Land(_) => (self.edge as f32 / 2.0, format!("Edge  {}", sculpt3d::EDGES[self.edge].1)),
             },
         ]
     }
@@ -142,13 +173,14 @@ impl Brush {
     pub fn slide(&mut self, paints: Paints, which: usize, share: f32) {
         let share = share.clamp(0.0, 1.0);
         match which {
-            0 => self.radius = RADIUS.0 * (RADIUS.1 / RADIUS.0).powf(share),
+            0 => *self.radius_mut(paints) = RADIUS.0 * (RADIUS.1 / RADIUS.0).powf(share),
             // One without any strength would seem broken.
             1 => self.strength = share.max(0.05),
             _ => match paints {
                 Paints::Height => self.height = share,
                 Paints::Density | Paints::Everything | Paints::Kind(_) => self.density = share,
                 Paints::Layer(_) => self.amount = share,
+                Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
         }
     }
@@ -160,6 +192,7 @@ impl Brush {
             Paints::Density => "takes grass away",
             Paints::Everything | Paints::Kind(_) => "takes plants away",
             Paints::Height => "lets it grow again",
+            Paints::Land(tool) => sculpt3d::undoes(tool),
         }
     }
 }
@@ -190,7 +223,18 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
     if has(GROUND)
         && let Some(entity) = scene.id_of(index).and_then(|id| scene.world.entity(id))
     {
-        let mut tabs = ground3d::tabs(entity).into_iter().peekable();
+        if entity.components::<Terrain3D>().next().is_some_and(|ground| !ground.heights.is_empty()) {
+            rows.extend(sculpt3d::tabs());
+        }
+        // A layer without a picture is known by the name it has in the scene.
+        let named = |paint: GroundPart3D| {
+            let mut layers = node.components.iter().filter(|component| component.kind == "TerrainLayer3D");
+            layers.find(|layer| {
+                let own = document::field_value(&layer.fields, &document.source, &["paint"]).unwrap_or("base");
+                own.trim_matches('"').eq_ignore_ascii_case(&format!("{paint:?}"))
+            })
+        };
+        let mut tabs = ground3d::tabs(entity, |paint| Some(named(paint)?.name.clone())).into_iter().peekable();
         while tabs.peek().is_some() {
             rows.push(tabs.by_ref().take(2).collect());
         }
@@ -229,18 +273,22 @@ pub(super) struct Canvas3D {
     is: Option<(AssetPath, EntityId)>,
     /// Where the model stands in the scene.
     place: Affine3,
+    /// Land is touched where its heights are, which are there a frame before anything collides with them.
+    pub land: Option<Lies>,
 }
 
 impl Canvas3D {
     /// Takes the model of the chosen entity. An entity without one is touched where the scene collides.
     pub fn take(&mut self, scene: &World, chosen: Option<EntityId>, provide: impl FnOnce(&mut World)) {
+        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
+        self.land = land.and_then(|(terrain, place)| Lies::of(scene, terrain, place));
         let model = chosen.and_then(|id| {
             scene.get::<Terrain3D>(id)?;
             Some((scene.get::<Mesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
         });
         let Some((asset, place)) = model else {
             if self.is.is_some() {
-                *self = Self::default();
+                *self = Self { land: self.land.take(), ..Self::default() };
             }
             return;
         };
@@ -259,6 +307,13 @@ impl Canvas3D {
 
     /// Whether another entity has been chosen since, or its model is another one.
     pub fn is_of_another(&self, scene: &World, chosen: Option<EntityId>) -> bool {
+        let land = chosen.and_then(|id| Some((scene.get::<Terrain3D>(id)?, scene.world_matrix(id)?)));
+        let land = land.filter(|(terrain, _)| !terrain.heights.is_empty());
+        // Until its heights are read it is asked for in every frame.
+        let same = self.land.as_ref().zip(land).is_some_and(|(own, (terrain, place))| own.is_of(terrain, place));
+        if !same && (self.land.is_some() || land.is_some()) {
+            return true;
+        }
         let model = chosen.filter(|id| scene.get::<Terrain3D>(*id).is_some()).and_then(|id| scene.get::<Mesh3D>(id));
         model.map(|model| &model.asset) != self.is.as_ref().map(|(asset, _)| asset)
     }
@@ -274,6 +329,9 @@ impl Canvas3D {
 
 /// The ground that a ray meets first. Plants grow only where the scene collides, so their brush paints nowhere else.
 fn ground(scene: &DocumentWorld3D, own: &Canvas3D, layer: bool, ray: (Vec3, Vec3)) -> Option<Vec3> {
+    if layer && let Some(land) = &own.land {
+        return land.touch(&scene.world, ray, FAR);
+    }
     if layer && own.is.is_some() {
         return own.touch(ray);
     }
@@ -290,20 +348,27 @@ pub(super) fn paint_ring(
     area: Rect,
     scene: &DocumentWorld3D,
     brush: &Brush,
-    layer: bool,
+    paints: Paints,
     at: Vec2,
 ) -> bool {
+    let (layer, radius) = (paints.is_ground(), brush.radius(paints));
     let Some(middle) = ground(scene, &brush.canvas, layer, eye.ray(at - area.min(), area.size())) else { return false };
-    let ring: Option<Vec<_>> = (0..48)
-        .map(|step| {
-            let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
-            let from = middle + Vec3::new(cos, 0.0, sin) * brush.radius;
-            // It goes up and down with the land.
-            let on = ground(scene, &brush.canvas, layer, (from + Vec3::Y * brush.radius, Vec3::NEG_Y));
-            let on = on.filter(|on| (on.y - middle.y).abs() < brush.radius).unwrap_or(from);
-            eye.on_screen(on + Vec3::Y * 0.02, area.size()).map(|at| area.min() + at)
-        })
-        .collect();
+    let around = (0..48).map(|step| {
+        let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
+        middle + Vec3::new(cos, 0.0, sin) * radius
+    });
+    // It goes up and down with the land.
+    let around = match &brush.canvas.land {
+        Some(land) if layer => land.below(&scene.world, around),
+        _ => around
+            .map(|from| {
+                let on = ground(scene, &brush.canvas, layer, (from + Vec3::Y * radius, Vec3::NEG_Y));
+                on.filter(|on| (on.y - middle.y).abs() < radius).unwrap_or(from)
+            })
+            .collect(),
+    };
+    let ring: Option<Vec<_>> =
+        around.into_iter().map(|on| eye.on_screen(on + Vec3::Y * 0.02, area.size()).map(|at| area.min() + at)).collect();
     let erase = brush.stroke.as_ref().is_some_and(|stroke| stroke.erase);
     if let Some(ring) = ring {
         canvas.stroke_polyline(&ring, 2.0, if erase { theme.danger } else { theme.accent }, true);
@@ -350,17 +415,62 @@ impl EngineWorkspaceView {
         view.brush.active(&rows(document, index, &view.scene))
     }
 
-    /// Begins a stroke at a point of the window. With `erase` it takes plants away, lets them grow again, or brings the base
-    /// of the ground back.
-    pub(super) fn begin_stroke(&mut self, point: Vec2, area: Rect, erase: bool) -> bool {
+    /// Whether the brush sculpts, so that Shift is a tool of it.
+    pub(super) fn sculpts(&mut self) -> bool {
+        matches!(self.paints(), Some(Paints::Land(_)))
+    }
+
+    /// Begins a stroke on the land. Without any under the pointer nothing is held.
+    fn begin_sculpting(&mut self, tool: terrain::Tool, point: Vec2, area: Rect, erase: bool) -> bool {
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let Some(at) = ground(&view.scene, &view.brush.canvas, true, ray) else { return false };
+        let Some(lies) = view.brush.canvas.land.clone() else { return false };
+        let Brush { wide: radius, strength, edge, .. } = view.brush;
+        let brush = terrain::Brush { tool, radius, strength, falloff: sculpt3d::EDGES[edge].0, ..Default::default() };
+        let before = document.source.clone();
+        match sculpt3d::begin(document, &view.library.root, &view.scene.world, lies, brush, at) {
+            Ok(land) => {
+                let on = On::Land(Box::new(land));
+                view.brush.stroke = Some(Stroke { on, erase, strength, wanted: 0.0, last: Some(at), before });
+            }
+            Err(error) => self.push_console(error, true),
+        }
+        true
+    }
+
+    /// Goes on sculpting for the time of a frame, also where the pointer rests. Whether anything is sculpted.
+    pub(super) fn sculpt(&mut self, area: Rect, seconds: f32) -> bool {
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let Some(point) = self.hover else { return false };
+        if !matches!(&view.brush.stroke, Some(Stroke { on: On::Land(_), .. })) {
+            return false;
+        }
+        let ray = view.stage.eye.ray(point - area.min(), area.size());
+        let at = ground(&view.scene, &view.brush.canvas, true, ray);
+        if let Some((Stroke { on: On::Land(land), last, .. }, at)) = view.brush.stroke.as_mut().zip(at) {
+            land.go(document, at, seconds);
+            *last = Some(at);
+        }
+        true
+    }
+
+    /// Begins a stroke at a point of the window. With `erase` it takes plants away, lets them grow again, brings the base
+    /// of the ground back, or does the opposite to the land. `smooth` is for land only.
+    pub(super) fn begin_stroke(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
         let Some((index, paints)) = self.chosen_to_paint().zip(self.paints()) else { return false };
+        if let Paints::Land(tool) = paints {
+            let tool = if smooth { terrain::Tool::Smooth } else if erase { tool.opposite() } else { tool };
+            self.hover = Some(point);
+            return self.begin_sculpting(tool, point, area, erase);
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let of = |kind: &str| {
             let all = document.entities[index].components.iter().enumerate();
             all.filter(|(_, component)| component.kind == kind).map(|(at, _)| at).collect::<Vec<_>>()
         };
         let components = match paints {
-            Paints::Layer(_) => of(GROUND).into_iter().take(1).collect(),
+            Paints::Layer(_) | Paints::Land(_) => of(GROUND).into_iter().take(1).collect(),
             Paints::Density | Paints::Height => of(GRASS).into_iter().take(1).collect(),
             Paints::Kind(at) => of(KIND).into_iter().skip(at).take(1).collect(),
             Paints::Everything => [of(GRASS).into_iter().take(1).collect(), of(KIND)].concat(),
@@ -407,7 +517,7 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Everything | Paints::Kind(_) => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
-            Paints::Layer(_) => amount,
+            Paints::Layer(_) | Paints::Land(_) => amount,
         };
         view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
@@ -418,6 +528,10 @@ impl EngineWorkspaceView {
     pub(super) fn stroke(&mut self, point: Vec2, area: Rect) {
         self.hover = Some(point);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        // Land goes by time, see `sculpt`.
+        if matches!(&view.brush.stroke, Some(Stroke { on: On::Land(_), .. })) {
+            return;
+        }
         let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
         let ray = view.stage.eye.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
@@ -427,6 +541,7 @@ impl EngineWorkspaceView {
         let (wanted, strength) = (stroke.wanted, stroke.strength);
         match &mut stroke.on {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
+            On::Land(_) => {}
             On::Plants { index, size, middle, height, painted } => {
                 let mut result = Ok(());
                 for Painted { component, paint, usual } in painted {
@@ -455,6 +570,7 @@ impl EngineWorkspaceView {
         let (Some(stroke), Some(document)) = (view.brush.stroke.take(), &mut self.document) else { return false };
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
+            On::Land(land) => land.end(document, stroke.before, keep),
             On::Plants { .. } if keep => document.finish_edit(stroke.before),
             On::Plants { .. } => document.cancel_edit(stroke.before),
         }
@@ -467,11 +583,9 @@ impl EngineWorkspaceView {
         let InputEvent::Key { key: key @ (Key::LeftBracket | Key::RightBracket), down: true, .. } = event else {
             return false;
         };
-        if self.chosen_to_paint().is_none() {
-            return false;
-        }
+        let Some(paints) = self.paints() else { return false };
         let Some(view) = self.view3d.get_mut() else { return false };
-        view.brush.resize(*key == Key::RightBracket);
+        view.brush.resize(paints, *key == Key::RightBracket);
         true
     }
 }
@@ -535,7 +649,7 @@ mod tests {
             held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
             held.brush.paints = paints;
             held.brush.strength = 1.0;
-            assert!(view.begin_stroke(area.center(), area, erase));
+            assert!(view.begin_stroke(area.center(), area, erase, false));
             view.end_stroke(true);
             let document = view.document.as_ref().unwrap();
             let painted = document.entities[1].components.iter().map(|component| {

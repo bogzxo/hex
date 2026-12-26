@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 
+use super::ground3d::Kept;
+use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
 use super::schema3d;
 
@@ -1055,6 +1057,8 @@ pub(super) struct Document {
     root: Option<PathBuf>,
     /// The pictures of its grounds that were painted.
     pub masks: Masks,
+    /// The heights of its terrains that were sculpted.
+    pub lands: Lands,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
     pub(super) chosen: Vec<usize>,
@@ -1068,10 +1072,34 @@ struct Step {
     source: String,
     /// What was chosen in `source`.
     chosen: Vec<usize>,
-    /// The stroke on a mask that lies between here and there.
-    painted: Option<Arc<Painted>>,
+    /// The stroke that lies between here and there.
+    stroke: Option<Stroke>,
     /// What was written into other files together with this step.
     files: Option<Arc<[FileChange]>>,
+}
+
+/// What a stroke has changed beside the text.
+#[derive(Clone)]
+pub(super) enum Stroke {
+    Painted(Arc<Painted>),
+    Sculpted(Arc<Sculpted>),
+}
+
+impl Stroke {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Painted(painted) => painted.bytes(),
+            Self::Sculpted(sculpted) => sculpted.patch.bytes(),
+        }
+    }
+
+    /// The file or folder it is about.
+    fn path_mut(&mut self) -> &mut String {
+        match self {
+            Self::Painted(painted) => &mut Arc::make_mut(painted).path,
+            Self::Sculpted(sculpted) => &mut Arc::make_mut(sculpted).path,
+        }
+    }
 }
 
 /// The text of another file before and after a step, as when something is applied to a prefab.
@@ -1082,8 +1110,8 @@ pub(super) struct FileChange {
     pub after: String,
 }
 
-/// How much of what was painted the steps of undo keep, in bytes.
-const PAINTED_LIMIT: usize = 256 << 20;
+/// How much of what was painted and sculpted the steps of undo keep, in bytes.
+const STROKES_LIMIT: usize = 256 << 20;
 
 impl Document {
     /// The line `entity` starts on, counted from 0.
@@ -1150,6 +1178,7 @@ impl Document {
             solid,
             root: None,
             masks: Masks::default(),
+            lands: Lands::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1259,12 +1288,17 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.source != self.saved || self.unsaved_masks().next().is_some()
+        self.source != self.saved || self.unsaved_masks().next().is_some() || self.unsaved_lands().next().is_some()
     }
 
     /// The masks whose files don't have what was painted.
     pub(super) fn unsaved_masks(&self) -> impl Iterator<Item = (&str, &Mask)> {
         self.masks.unsaved(&self.source)
+    }
+
+    /// The terrains whose files don't have what was sculpted.
+    pub(super) fn unsaved_lands(&self) -> impl Iterator<Item = (&str, &Land)> {
+        self.lands.unsaved(&self.source)
     }
 
     /// The text its file has, as far as Hex knows.
@@ -1280,7 +1314,7 @@ impl Document {
 
     /// Another number after each change and after each save.
     pub(super) fn state(&self) -> u64 {
-        self.revision.max(self.kept).max(self.masks.newest())
+        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest())
     }
 
     /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
@@ -1357,8 +1391,8 @@ impl Document {
     }
 
     /// The way back to a text in which was chosen what the view said last.
-    fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
-        Step { source, chosen: self.chosen.clone(), painted, files: None }
+    fn step(&self, source: String, stroke: Option<Stroke>) -> Step {
+        Step { source, chosen: self.chosen.clone(), stroke, files: None }
     }
 
     fn add_step(&mut self, step: Step) {
@@ -1367,10 +1401,10 @@ impl Document {
         }
         self.undo.push(step);
         self.redo.clear();
-        let painted = |step: &Step| step.painted.as_ref().map_or(0, |painted| painted.bytes());
-        let mut bytes: usize = self.undo.iter().map(painted).sum();
-        while bytes > PAINTED_LIMIT && self.undo.len() > 1 {
-            bytes -= painted(&self.undo.remove(0));
+        let kept = |step: &Step| step.stroke.as_ref().map_or(0, Stroke::bytes);
+        let mut bytes: usize = self.undo.iter().map(kept).sum();
+        while bytes > STROKES_LIMIT && self.undo.len() > 1 {
+            bytes -= kept(&self.undo.remove(0));
         }
     }
 
@@ -1390,9 +1424,9 @@ impl Document {
         if redo { &self.redo } else { &self.undo }.last()?.files.clone()
     }
 
-    /// A stroke on a mask is one step, together with what it changed in the text.
-    pub(super) fn finish_painting(&mut self, before: String, painted: Painted) {
-        let step = self.step(before, Some(Arc::new(painted)));
+    /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
+    pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
+        let step = self.step(before, Some(stroke));
         self.add_step(step);
     }
 
@@ -1427,29 +1461,45 @@ impl Document {
         Ok(())
     }
 
-    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, since the
-    /// one it has belongs to the document of the old name.
+    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, and a terrain that is
+    /// sculpted and not saved a folder, since the ones they have belong to the document of the old name.
     pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
-        let painted: Vec<String> = self.unsaved_masks().map(|(mask, _)| mask.to_owned()).collect();
+        let painted = self.unsaved_masks().map(|(mask, _)| (mask.to_owned(), Kept::Mask));
+        let changed: Vec<_> = painted.chain(self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land))).collect();
         self.path = path;
         self.root = None;
-        for old in painted {
+        for (old, kept) in changed {
             let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
             let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
-            let new = super::ground3d::free_path(self, ground, root);
+            let new = super::ground3d::free_path(self, kept, ground, root);
             let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
                 step.source = named(&step.source);
-                if let Some(painted) = step.painted.as_mut().filter(|painted| painted.path == old) {
-                    Arc::make_mut(painted).path.clone_from(&new);
-                }
             }
-            self.masks.rename(&old, &new, root);
+            self.rename_strokes(&old, &new);
+            match kept {
+                Kept::Mask => self.masks.rename(&old, &new, root),
+                Kept::Land => self.lands.move_to(&old, &new, root),
+            }
         }
         // The entities know their places in the text.
         let source = self.source.clone();
         _ = self.replace_source(source);
+    }
+
+    fn rename_strokes(&mut self, old: &str, new: &str) {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        for path in steps.filter_map(|step| step.stroke.as_mut()).map(Stroke::path_mut).filter(|path| **path == *old) {
+            new.clone_into(path);
+        }
+    }
+
+    /// A picture or a terrain of it has another name now, together with its files.
+    pub(super) fn rename_kept(&mut self, old: &str, new: &str, root: &Path) {
+        self.rename_strokes(old, new);
+        self.masks.rename(old, new, root);
+        self.lands.rename(old, new, root);
     }
 
     pub fn undo(&mut self) {
@@ -1467,15 +1517,17 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, chosen, painted, files }: Step, back: bool) -> Step {
-        if let Some(painted) = &painted {
-            self.masks.step(painted, back, next_revision());
+    fn go_to(&mut self, Step { source, chosen, mut stroke, files }: Step, back: bool) -> Step {
+        match &mut stroke {
+            Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
+            Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
+            None => {}
         }
         let here = self.source.clone();
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted, files }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {

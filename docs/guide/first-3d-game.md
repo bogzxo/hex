@@ -153,7 +153,7 @@ entity Cellar {
     position: (0, -4, 0),
     EnvironmentVolume3D volume { preset: "environments/dark_cellar.environment.hor", blend: 1.5 },
     Collider3D shape { shape: box, size: (10, 4, 10), offset: (0, 2, 0), sensor: true },
-},
+}
 ```
 
 - Of the preset, fog, exposure, bloom and color grading count in there. Wind, weather and time are the same everywhere.
@@ -205,6 +205,17 @@ A model that isn't a plant from a library stands still at first. Choose grass, b
 3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
 
 A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
+
+## Sculpt terrain
+
+1. Create a terrain in the menu for new entities, under **Terrain**. A yard is 128 metres wide, a valley 256 and a region 512. It begins flat, with grass on it, and things stand on it from the start.
+2. The brush is in your hand already, and **T** takes it again later. Its panel at the top left of the view has the tools **Raise**, **Lower**, **Smooth**, **Flatten** and **Roughen**.
+3. Hold the left button. The terrain rises for as long as you hold it, also while the pointer stands still. **Ctrl** does the opposite and **Shift** smooths. **[** and **]** change the size of the brush, also in the middle of a stroke.
+4. **Strength** is how fast it goes and **Edge** how the brush ends, soft, round or hard. **Flatten** brings the terrain to the height where the stroke begins, for a road or the floor of a house.
+
+A stroke is one step of undo, and the scene and the terrain are saved together. The heights lie in a folder of their own, such as `terrain/Main_Terrain`, which stands in the `heights` of the `Terrain3D`. Each file in there is a square of 256 heights that image programs can open, and only what isn't flat has a file. A copy of the entity shows the same terrain.
+
+**size** in the Inspector is how large the terrain is, and what lies outside is kept for when you make it larger again. **cell** is how far apart the heights are, half a metre at first. The earth and the grass on it are layers, which the next part paints.
 
 ## Paint the ground
 

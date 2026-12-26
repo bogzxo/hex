@@ -10,6 +10,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Presets of the environment:** eight are there from the start, from a clear morning to a storm. The viewport shows one while the pointer rests on it, a click gives it to the scene, and Save preset makes a file of what the scene has. A script goes over to one with `environment.blend_to(environments.storm, 20s)`.
 - **Fog and colors of one place:** a cellar, a cave or a hollow has fog, exposure, bloom and color grading of its own. Four volumes to begin with are in the menu for new entities, and the viewport shows them when its camera is inside.
 - **Time of day:** a scene can have a time, with a sun, a moon and stars that follow it. Pull at the time in the Environment tab, or let a day pass by itself with `day_length`.
+- **Terrain sculpting:** the menu for new entities has a yard, a valley and a region, flat at first. The brush raises, lowers, smooths, flattens and roughens them, with a ring that lies on the slope. Ctrl does the opposite, Shift smooths, and a stroke is one step of undo. The terrain is saved with the scene, and after a crash Hex brings back what wasn't saved.
 
 ### Changed
 

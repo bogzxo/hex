@@ -75,6 +75,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("PlantField3D", "graph", "≋"),
     ("ParticleEmitter3D", "sparkle", "⁂"),
     ("Mesh3D", "ruby", "◆"),
+    ("Terrain3D", "globe", "▲"),
     ("PrototypeBlock3D", "symbol-method", "■"),
     ("Sprite2D", "file-media", "▣"),
     ("SpriteRenderer", "file-media", "▣"),
