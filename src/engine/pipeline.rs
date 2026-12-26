@@ -163,7 +163,7 @@ pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String
             .entities
             .iter()
             .position(|entity| entity.name == name)
-            .ok_or_else(|| "The render settings were not made".into());
+            .ok_or_else(|| "The render settings weren't created".into());
     };
     let mut values = vec![("preset".to_owned(), preset.name().to_owned())];
     for field in &doc.entities[id].components[index].fields {

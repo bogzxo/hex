@@ -23,7 +23,7 @@ pub(crate) struct Readiness {
     pub performance: usize,
     pub codes: BTreeMap<String, usize>,
     pub sites: Vec<String>,
-    /// `path::function has no machine code (reason)`.
+    /// `path::function has no native code (reason)`.
     pub fallbacks: Vec<String>,
     /// Why the modules do not check.
     pub failure: Option<String>,
@@ -112,7 +112,7 @@ impl Readiness {
         let lines = report.lines().map(str::trim).filter(|line| !line.contains("::<init> "));
         for line in lines {
             if let Some(note) = line.strip_prefix("info[P016]: ") {
-                out.fallbacks.push(project_line(note, stage).replace("stays on VM interpreter", "has no machine code"));
+                out.fallbacks.push(project_line(note, stage).replace("stays on VM interpreter", "has no native code"));
                 continue;
             }
             // `path::name [hot] [AOT+SIMD]: 3/5 static ops (60%), 2 dynamic`
@@ -144,7 +144,7 @@ impl Readiness {
 
     pub(crate) fn coverage(&self) -> String {
         format!(
-            "{} of {} functions can be machine code \u{b7} {} of them run in every frame \u{b7} {} steps have to look up a type",
+            "{} of {} functions can be native code \u{b7} {} of them run in every frame \u{b7} {} steps have to look up a type",
             self.native, self.functions, self.hot, self.dynamic_ops
         )
     }

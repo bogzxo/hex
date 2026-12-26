@@ -144,12 +144,12 @@ impl EngineWorkspaceView {
             Below::Thing(index) => *index,
             Below::Part(index) => {
                 let of = self.document.as_ref().map_or("a prefab", |document| &document.entities[*index].name);
-                let says = format!("{of} comes from a prefab. Open the prefab to cover a part of it with {name}");
+                let says = format!("{of} comes from a prefab. Open the prefab to assign {name} to a part of it");
                 self.push_console(says, true);
                 return;
             }
             Below::Nothing => {
-                self.push_console(format!("There is nothing below the pointer that {name} could cover"), true);
+                self.push_console(format!("There is nothing below the pointer that {name} could be assigned to"), true);
                 return;
             }
         };
@@ -166,7 +166,7 @@ impl EngineWorkspaceView {
             self.select(Some(index));
             if !left.is_empty() && !fields.iter().any(|(field, _)| *field == "orm_map") {
                 let names: Vec<_> = left.iter().map(|path| path.file_name().unwrap_or_default().to_string_lossy()).collect();
-                let says = "A material takes occlusion, roughness and metal from one picture, in red, green and blue. These are left out";
+                let says = "A material takes occlusion, roughness and metallic from one texture, in red, green and blue. These are left out";
                 self.push_console(format!("{says}: {}", names.join(", ")), false);
             }
         }

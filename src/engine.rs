@@ -3664,15 +3664,15 @@ impl Widget for EngineWorkspaceView {
                 .with_enabled(id.is_some()),
         ]);
         if self.is_3d() {
-            let set_down = ContextMenuEntry::new("set-down", "Set Down").with_shortcut("End").with_enabled(id.is_some());
+            let set_down = ContextMenuEntry::new("set-down", "Snap to Floor").with_shortcut("End").with_enabled(id.is_some());
             let is_group = id.is_some_and(|id| self.document.as_ref().is_some_and(|document| document.is_group(id)));
             let at = entries.len() - 2;
             entries.splice(at..at, [
                 set_down,
-                ContextMenuEntry::new("group", "Put into a Group").with_enabled(id.is_some()),
-                ContextMenuEntry::new("ungroup", "Take Out of the Group").with_enabled(is_group),
-                ContextMenuEntry::new("to-view", "Place Where the View Is").with_enabled(id.is_some()),
-                ContextMenuEntry::new("from-view", "Look From There").with_enabled(id.is_some()),
+                ContextMenuEntry::new("group", "Group").with_enabled(id.is_some()),
+                ContextMenuEntry::new("ungroup", "Ungroup").with_enabled(is_group),
+                ContextMenuEntry::new("to-view", "Align with View").with_enabled(id.is_some()),
+                ContextMenuEntry::new("from-view", "Align View to Selection").with_enabled(id.is_some()),
             ]);
         }
         entries

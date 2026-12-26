@@ -46,10 +46,10 @@ const MOST_DIAGNOSTICS: usize = 40;
 pub(crate) const STAGES: [&str; 6] = [
     "Check the scripts",
     "Read the scenes",
-    "Leave out what is not used",
-    "Prepare models and pictures",
-    "Add the program",
-    "Put it together",
+    "Strip unused files",
+    "Cook models and textures",
+    "Add the player",
+    "Package the game",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -886,7 +886,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         let sizes = files.values().filter_map(|path| fs::metadata(path).ok()).map(|file| file.len());
         let total: u64 = entries.values().map(|b| b.len() as u64).chain(sizes).sum();
         if options.target == Target::Web && total > MOST_BYTES {
-            return Err("A game for a browser can't have more than 2 GiB of pictures, sounds and other files".into());
+            return Err("A game for a browser can't have more than 2 GiB of textures, sounds and other files".into());
         }
         let scripts = plan.manifest.scripts;
         if let (Some(exe), Some(stage)) = (&options.hidl, &modules)
@@ -1659,7 +1659,7 @@ mod tests {
         }
         assert_eq!(
             found.fallbacks,
-            ["scripts/go.hor::draw has no machine code (closure)"]
+            ["scripts/go.hor::draw has no native code (closure)"]
         );
         fs::remove_dir_all(root).unwrap();
     }

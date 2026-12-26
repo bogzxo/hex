@@ -383,7 +383,7 @@ impl PublishDialog {
                 lines.push(("Checking the modules\u{2026}".into(), muted));
             }
             None => lines.push((
-                "Nothing to say: this needs the hidl module and a project.hor".into(),
+                "No check: this needs the hidl module and a project.hor".into(),
                 muted,
             )),
             Some(r) => {
@@ -533,7 +533,7 @@ impl PublishDialog {
             ),
             (
                 Tier::AotImage,
-                "Also as machine code \u{2014} faster where scripts calculate a lot",
+                "Also as native code \u{2014} faster where scripts calculate a lot",
                 "Only for computers like this one".to_owned(),
                 t.warning(),
             ),
@@ -650,7 +650,7 @@ impl PublishDialog {
                 let line = if self.hover == Some(Hit::Light) && !running { t.accent } else { t.hairline_strong() };
                 ctx.canvas.stroke_rect(square, 4.0, 1.0, line);
             }
-            let label = "Finish the light of the scenes first. It can take minutes, and without it players see the light come";
+            let label = "Bake the light of the scenes first. It can take minutes, and without it players see the light build up";
             let label = fit(&ui, label, PX, width - 24.0);
             ctx.canvas.text(&ui, &label, Vec2::new(x + 24.0, y + 1.0), PX, t.text);
             if !running {
@@ -665,7 +665,7 @@ impl PublishDialog {
             _ => "Performance".to_owned(),
         };
         let mut tab_x = x;
-        for (label, pane) in [("What goes along", false), (performance.as_str(), true)] {
+        for (label, pane) in [("Included files", false), (performance.as_str(), true)] {
             let selected = self.performance_pane == pane;
             let width = semi.measure(label, SMALL).x;
             ctx.canvas.text(
@@ -738,7 +738,7 @@ impl PublishDialog {
                     ),
                     (
                         m.stripped.to_string(),
-                        format!("Left out \u{b7} {} saved", bytes(m.stripped_bytes)),
+                        format!("Excluded \u{b7} {} saved", bytes(m.stripped_bytes)),
                         t.accent_text(),
                     ),
                 ];
@@ -776,7 +776,7 @@ impl PublishDialog {
                     )
                 } else {
                     format!(
-                        "Starts with {} \u{b7} left out: {}{}",
+                        "Starts with {} \u{b7} excluded: {}{}",
                         m.entry_scene,
                         stripped.join(", "),
                         if more > 0 {
@@ -843,7 +843,7 @@ impl PublishDialog {
             ),
             Some(Err(error)) => (error.clone(), t.danger),
             None => (
-                "Puts all that the game needs into one folder"
+                "Packages the game and all it needs into one folder"
                     .to_owned(),
                 t.readable_muted(),
             ),

@@ -684,7 +684,7 @@ impl SceneTree {
                     hits.push(Region::new(r, Hit::Visibility(id), "Toggle visibility"));
                 }
                 if let Some(r) = lock.intersection(list) {
-                    hits.push(Region::new(r, Hit::Lock(id), "Toggle pick lock"));
+                    hits.push(Region::new(r, Hit::Lock(id), "Toggle selection lock"));
                 }
             }
         });

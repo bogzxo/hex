@@ -58,7 +58,7 @@ impl ExecutionState {
             Self::Running => "Running",
             Self::Paused => "Paused",
             Self::Past => "In the past",
-            Self::Fault => "Fault",
+            Self::Fault => "Error",
         }
     }
 }

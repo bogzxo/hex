@@ -49,15 +49,15 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 
 - Things move in steps, 0.25 m at first. **G** changes the steps.
 - They also stop where they meet a neighbour. A box around the neighbour shows what they have met.
-- Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
-- **End** sets what is chosen down on whatever is below it. Of several things each one goes down by itself.
-- Hold **Ctrl** while you drag to move freely.
+- Hold **V** for vertex snapping. Take a thing by one of its corners and drag it onto the corner of another one.
+- **End** snaps the selection to the floor, or to whatever else is below it. Of several things each one goes down by itself.
+- Hold **Ctrl** while you drag to move without snapping.
 - Hold **Alt** and **Shift** while you drag a handle of **W** and a copy goes along, the original stays.
-- **X** changes whose axes the handles follow, the world's or the thing's own.
+- **X** changes the orientation of the gizmo between local and world.
 - Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
 - **Ctrl+Shift+D** makes one more copy, as far away again as the last one, which is quick for a row of pillars.
 
-**Arrange** over the viewport has what is done to several things at once. They can be lined up with the one you chose last, spread out with the same gap between them, or put into a group that moves as one.
+**Arrange** over the viewport has what is done to several things at once. They can be aligned with the one you chose last, distributed with the same gap between them, or put into a group that moves as one.
 
 To give something a surface, drag a texture from the assets onto it. The textures that belong to it come along if they lie beside it and are named alike, such as `brick_basecolor.png`, `brick_normal.png` and `brick_orm.png`.
 
@@ -104,7 +104,7 @@ Shadows, textures, grass, light probes and reflections have a field each for the
 
 ## Fire and smoke
 
-The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The viewport shows them as long as **Realtime** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
 - `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
 - `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
@@ -151,7 +151,7 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.
 
-Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. The wind is that of the scene's `Weather`.
+Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's `Weather`.
 
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `NaniteMesh3D`.
 
@@ -178,23 +178,23 @@ The player's steps sound like the layer under the foot. `prefabs/player.prefab.h
 
 A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 
-## A figure that moves
+## Animated characters
 
 The player is `models/figure.glb`, a woman dressed for an adventure, with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
-- While **Motion** above the view is on, the figure you choose plays its clip there.
-- A clip can come from another file as well. Choose the figure and drop an `.fbx`, `.bvh` or `.glb` with clips on the view: it plays on your figure at once, and **Take it** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
-- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_share` says, and keeps both in step. `animator.play_on("Chest", "wave", 0.2)` moves only one part of the figure while the rest walks on.
+- While **Realtime** above the viewport is on, the character you select plays its clip there.
+- A clip can come from another file as well. Select the character and drop an `.fbx`, `.bvh` or `.glb` with clips on the viewport: it plays on your character at once, and **Import clip** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
+- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_share` says, and keeps both in step. `animator.play_on("Chest", "wave", 0.2)` moves only one part of the character while the rest walks on.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
 - `animator.look_at("Head", place)` turns a head to something, and `animator.reach("RightHand", place)` puts a hand there. `animator.release("Head")` ends it.
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
-- `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
+- `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the character and choose the **bone** from the list.
 
-- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
+- `Ragdoll3D` beside the animator makes the character a ragdoll that falls. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
-To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
+To play as a character of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
 
 ## Write a script
 
@@ -297,13 +297,13 @@ Often many entities have the same script. **Debug** says beside the call stack i
 
 Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `at` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
 
-The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Stop at faults** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
+The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Stop at runtime errors** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
 
 ## Give it to somebody
 
 **Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
 
-If a scene has light probes, Hex finishes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Finish the light of the scenes first**.
+If a scene has light probes, Hex bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
 
 A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
 

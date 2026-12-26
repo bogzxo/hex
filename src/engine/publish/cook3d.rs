@@ -48,7 +48,7 @@ pub(super) fn cook(
     let game = cook_game(&documents, &mut service, &mut |done, all| {
         if said.elapsed() > Duration::from_secs(2) {
             said = Instant::now();
-            emit(Event::Log(format!("Cooking models and pictures: {done} of {all}")));
+            emit(Event::Log(format!("Cooking models and textures: {done} of {all}")));
         }
         !stopped()
     });
@@ -61,7 +61,7 @@ pub(super) fn cook(
         let found = finish_light(&documents, service, &mut |at| {
             if said.is_none_or(|said| said.elapsed() > Duration::from_secs(5)) {
                 said = Some(Instant::now());
-                emit(Event::Log(format!("Light of {}, scene {} of {}: {}", at.scene, at.number + 1, at.scenes, how_far(at.share, at.left))));
+                emit(Event::Log(format!("Baking the light of {}, scene {} of {}: {}", at.scene, at.number + 1, at.scenes, how_far(at.share, at.left))));
             }
             !stopped()
         });
@@ -69,7 +69,7 @@ pub(super) fn cook(
             return Err("Cancelled".into());
         }
         for (scene, why) in &found.unlit {
-            emit(Event::Log(format!("The light of {scene} isn't finished, so its first players see it come: {why}")));
+            emit(Event::Log(format!("The light of {scene} isn't baked, so its first players see it build up: {why}")));
         }
         game.take_light(&found);
     }
@@ -79,7 +79,7 @@ pub(super) fn cook(
     let (path, index) = game.index;
     entries.insert(path, index);
     emit(Event::Log(format!(
-        "Cooked {} file(s) for 3D, {}. {} of models and pictures stay at home",
+        "Cooked {} file(s) for 3D, {}. {} of source models and textures aren't shipped",
         game.files.len(),
         reach::bytes(size),
         reach::bytes(saved)

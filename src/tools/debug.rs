@@ -97,7 +97,7 @@ pub(crate) fn thread_label(name: &str, id: i32) -> String {
 pub(crate) fn exception_filter_text(label: &str) -> String {
     let lower = label.to_lowercase();
     if lower == FAULTS {
-        return format!("Stop at {lower}");
+        return "Stop at runtime errors".to_owned();
     }
     if label.contains(':') || lower.contains("exception") {
         return label.to_owned();
@@ -3295,7 +3295,7 @@ mod tests {
             assert_eq!(thread_label(name, 7), shown, "{name}");
         }
         for (label, shown) in [
-            ("Faults", "Stop at faults"),
+            ("Faults", "Stop at runtime errors"),
             ("all", "All exceptions"),
             ("user-unhandled", "User-unhandled exceptions"),
             ("Raised Exceptions", "Raised Exceptions"),

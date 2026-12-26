@@ -31,20 +31,20 @@ pub(in super::super) enum Arrange {
 
 /// What can be lined up, with its words.
 const LINES: [(Arrange, &str); 9] = [
-    (Arrange::Low(0), "Line up the left sides (X)"),
-    (Arrange::Middle(0), "Line up the middles from left to right (X)"),
-    (Arrange::High(0), "Line up the right sides (X)"),
-    (Arrange::Low(1), "Line up what they stand on (Y)"),
-    (Arrange::Middle(1), "Line up the middles in height (Y)"),
-    (Arrange::High(1), "Line up the tops (Y)"),
-    (Arrange::Low(2), "Line up the back sides (Z)"),
-    (Arrange::Middle(2), "Line up the middles from back to front (Z)"),
-    (Arrange::High(2), "Line up the front sides (Z)"),
+    (Arrange::Low(0), "Align left (X)"),
+    (Arrange::Middle(0), "Align centers (X)"),
+    (Arrange::High(0), "Align right (X)"),
+    (Arrange::Low(1), "Align bottom (Y)"),
+    (Arrange::Middle(1), "Align middle (Y)"),
+    (Arrange::High(1), "Align top (Y)"),
+    (Arrange::Low(2), "Align back (Z)"),
+    (Arrange::Middle(2), "Align centers (Z)"),
+    (Arrange::High(2), "Align front (Z)"),
 ];
 const SPREADS: [(Arrange, &str); 3] = [
-    (Arrange::Spread(0), "Spread evenly from left to right (X)"),
-    (Arrange::Spread(1), "Spread evenly in height (Y)"),
-    (Arrange::Spread(2), "Spread evenly from back to front (Z)"),
+    (Arrange::Spread(0), "Distribute horizontally (X)"),
+    (Arrange::Spread(1), "Distribute vertically (Y)"),
+    (Arrange::Spread(2), "Distribute in depth (Z)"),
 ];
 
 /// How far each box goes along an axis so that all have their side, or their middle, where the last one has it.
@@ -106,16 +106,16 @@ impl EngineWorkspaceView {
         if several > 2 {
             entries.extend(SPREADS);
         }
-        entries.push((Arrange::SetDown, "Set down on what is below (End)"));
-        entries.push((Arrange::Group, "Put into a group"));
+        entries.push((Arrange::SetDown, "Snap to floor (End)"));
+        entries.push((Arrange::Group, "Group"));
         if chosen.iter().any(|index| document.is_group(*index)) {
-            entries.push((Arrange::Ungroup, "Take out of the group"));
+            entries.push((Arrange::Ungroup, "Ungroup"));
         }
         if self.view3d.borrow().as_ref().is_some_and(|view| view.copied.is_some()) {
-            entries.push((Arrange::Again, "Copy once more, as far as the last time"));
+            entries.push((Arrange::Again, "Duplicate with the last offset"));
         }
-        entries.push((Arrange::ToView, "Place where the view looks from"));
-        entries.push((Arrange::FromView, "Look from there"));
+        entries.push((Arrange::ToView, "Align with view"));
+        entries.push((Arrange::FromView, "Align view to selection"));
         entries.into_iter().map(|(entry, name)| (name.to_owned(), Hit::Arrange(entry))).collect()
     }
 

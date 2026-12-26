@@ -301,7 +301,7 @@ impl Popover {
             ctx.canvas,
             font,
             match self.kind {
-                Kind::Color { .. } => "Colour",
+                Kind::Color { .. } => "Color",
                 Kind::Curve { .. } => "Curve",
             },
             inner.x,

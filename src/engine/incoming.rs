@@ -381,7 +381,7 @@ impl EngineWorkspaceView {
                 Ok(Arrived::Clips(file)) if place.is_some() => self.try_clips(file),
                 Ok(Arrived::Clips(file)) => {
                     let name = file.file_name().unwrap_or_default().to_string_lossy();
-                    self.push_console(format!("{name} holds clips. Drop it by itself to see them on a figure"), true);
+                    self.push_console(format!("{name} contains animation clips. Drop it by itself to see them on a character"), true);
                 }
                 Ok(Arrived::File(file)) => {
                     self.push_console(format!("{} is in the project", self.reference(&file)), false);

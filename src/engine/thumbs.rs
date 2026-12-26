@@ -525,7 +525,7 @@ fn read_sheet(path: &Path) -> Result<SheetClip, String> {
         .and_then(|rest| rest.strip_prefix('"'))
         .and_then(|rest| rest.split_once('"'))
         .map(|(file, _)| file)
-        .ok_or_else(|| format!("{name} names no picture"))?;
+        .ok_or_else(|| format!("{name} names no image"))?;
     let picture = path.parent().unwrap_or(Path::new("")).join(file);
     let (image_part, sprites) = source
         .find("sprites")
@@ -905,7 +905,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             let watched = root.join(&sprite.asset);
             stamps.push((watched.clone(), mtime(&watched)));
             if found.is_none() {
-                return Err(format!("There is no picture '{}'", sprite.asset));
+                return Err(format!("There is no image '{}'", sprite.asset));
             }
             load_picture(&watched).map(|image| {
                 let pixels = image.rgba();

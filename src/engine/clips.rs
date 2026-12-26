@@ -192,7 +192,7 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     let to = motion::read(model, &bytes, &files).map_err(|error| error.to_string())?;
     if to.rig.joints.is_empty() {
-        return Err(format!("{model} has no bones that a clip could move"));
+        return Err(format!("{model} has no bones that a clip could animate"));
     }
     Ok(Pair { from, to, list: read_list(root, model)?, place: place_of(root, file) })
 }
@@ -211,11 +211,11 @@ fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<Clip, Str
     let (body, own) = (list.body_of(&pair.from.rig), list.body_of(&pair.to.rig));
     carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
         MotionError::Unknown { missing } => {
-            let whose = if own.missing().is_empty() { "the file" } else { "the figure" };
+            let whose = if own.missing().is_empty() { "the file" } else { "the character" };
             let named: Vec<_> = missing.iter().take(NAMED).map(|role| role.says()).collect();
             let more = missing.len().saturating_sub(NAMED);
             let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-            format!("The bones of {whose} have names that say nothing. Not found: {}{more}", named.join(", "))
+            format!("The bones of {whose} can't be mapped by their names. Missing: {}{more}", named.join(", "))
         }
         error => error.to_string(),
     })
@@ -618,7 +618,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     label(ctx.canvas, ctx.font, &name, middle, row + 5.0, ctx.theme.text);
     if several {
         for (x, sign, forward, hint) in
-            [(left, "‹", false, "The clip before"), (left + width - 28.0, "›", true, "The next clip")]
+            [(left, "‹", false, "Previous clip"), (left + width - 28.0, "›", true, "Next clip")]
         {
             let rect = Rect::new(x, row, 28.0, 26.0);
             pill(ctx, rect, sign, false);
@@ -629,12 +629,12 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     let half = (width - 6.0) * 0.5;
     let row = row + 34.0;
     let way = Rect::new(left, row, half, 26.0);
-    pill(ctx, way, "Goes its way", trial.goes_its_way());
-    let hint = "On, the clip carries the figure over the ground, for Animator3D's root_motion. Off, the figure stays on its spot, as for a walk that a script moves";
+    pill(ctx, way, "Root motion", trial.goes_its_way());
+    let hint = "On, the clip moves the character over the ground, for Animator3D's root_motion. Off, it plays in place, as for a walk that a script moves";
     hits.push(Region::new(way, hit(Press::Way), hint));
     let feet = Rect::new(left + half + 6.0, row, half, 26.0);
-    pill(ctx, feet, "Feet hold still", trial.holds_feet());
-    hits.push(Region::new(feet, hit(Press::Feet), "Keeps a foot that stands on its place, although this figure has other legs"));
+    pill(ctx, feet, "Foot locking", trial.holds_feet());
+    hits.push(Region::new(feet, hit(Press::Feet), "Keeps a planted foot in its place, although this character has other legs"));
 
     let row = row + 34.0;
     for (number, line) in lines.iter().enumerate() {
@@ -657,7 +657,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
             let back = ask.first.saturating_sub(seen);
             let on = if ask.first + seen < count { ask.first + seen } else { ask.first };
             for (x, sign, first, hint) in
-                [(left, "‹", back, "The bones before"), (left + half + 6.0, "›", on, "More bones")]
+                [(left, "‹", back, "Previous bones"), (left + half + 6.0, "›", on, "More bones")]
             {
                 let rect = Rect::new(x, row, half, 26.0);
                 pill(ctx, rect, sign, false);
@@ -668,20 +668,20 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     }
     if !trial.answers.is_empty() {
         let rect = Rect::new(left, row, width, 26.0);
-        pill(ctx, rect, "Take the last bone back", false);
+        pill(ctx, rect, "Undo last bone", false);
         hits.push(Region::new(rect, hit(Press::Back), "Asks for the bone you chose last once more"));
         row += ROW;
     }
     if let Some(name) = trial.owned() {
         let rect = Rect::new(left, row, width, 26.0);
-        pill(ctx, rect, &fit(ctx.font, &format!("Remove {name} from the figure"), 13.0, width - 12.0), false);
+        pill(ctx, rect, &fit(ctx.font, &format!("Remove {name} from the character"), 13.0, width - 12.0), false);
         hits.push(Region::new(rect, hit(Press::Remove), "The model has this clip already. Its file stays in the project"));
     }
 
     let row = panel.bottom() - 36.0;
     let take = Rect::new(left, row, half, 26.0);
     let look = if trial.can_be_taken() { Button::Go } else { Button::Off };
-    tool_button(ctx, take, "Take it", look, false);
+    tool_button(ctx, take, "Import clip", look, false);
     hits.push(Region::new(take, hit(Press::Take), "Brings the file into the project and gives the model this clip"));
     let close = Rect::new(left + half + 6.0, row, half, 26.0);
     tool_button(ctx, close, "Close", Button::Plain, false);

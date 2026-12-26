@@ -63,14 +63,14 @@ const TABS: f32 = 32.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
-    (DebugView::Lit, "Finished"),
+    (DebugView::Lit, "Lit"),
     (DebugView::Triangles, "Wireframe"),
     (DebugView::Clusters, "Clusters"),
-    (DebugView::Lod, "Level of detail"),
+    (DebugView::Lod, "LOD"),
     (DebugView::Overdraw, "Overdraw"),
     (DebugView::Normals, "Normals"),
-    (DebugView::RoughnessMetallic, "Roughness and metal"),
-    (DebugView::Lighting, "Light only"),
+    (DebugView::RoughnessMetallic, "Roughness and metallic"),
+    (DebugView::Lighting, "Lighting only"),
 ];
 
 /// The buttons over the picture.
@@ -357,11 +357,11 @@ const WATER: &str = "Water3D";
 pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Weather in the scene whose Wind is above 0";
+const WIND_HINT: &str = "Realtime preview. The selected character plays its clip, particles are simulated and plants sway. Plants need a Weather in the scene whose Wind is above 0";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
-    "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
+    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Cmd to move without snapping"
 } else {
-    "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Ctrl to move freely"
+    "Grid snapping (G). Objects also snap to the sides of their neighbours. Hold Ctrl to move without snapping"
 };
 
 /// What a document was seen as when another one took its place.
@@ -1261,7 +1261,7 @@ impl EngineWorkspaceView {
         let mut held = self.view3d.borrow_mut();
         let Some(view) = &mut *held else { return };
         if !view.extractor.was_drawn() {
-            let text = "Preparing the 3D view";
+            let text = "Preparing the viewport";
             let at = area.center() - Vec2::new(ctx.font.measure(text, 13.0).x * 0.5, 8.0);
             label(ctx.canvas, ctx.font, text, at.x, at.y, ctx.theme.text_dim());
         }
@@ -1274,10 +1274,10 @@ impl EngineWorkspaceView {
         for (tool, _, _) in Tool::ALL {
             let (name, key, hint) = match tool {
                 Tool::Hand => ("grabber", "Q", "Hand / Pan (Q)"),
-                Tool::Move => ("move", "W", "Move (W). Hold V to take it by a corner and put that on another corner"),
+                Tool::Move => ("move", "W", "Move (W). Hold V for vertex snapping"),
                 Tool::Rotate => ("sync", "E", "Rotate (E)"),
                 Tool::Scale => ("screen-full", "R", "Scale (R)"),
-                Tool::Rect => ("symbol-ruler", "T", "Push and pull the faces of a block, or paint a field of grass (T)"),
+                Tool::Rect => ("symbol-ruler", "T", "Edit the faces of a block, or paint a plant field (T)"),
                 Tool::Transform => ("target", "Y", "Move and rotate (Y)"),
             };
             let rect = Rect::new(x, area.y + 7.0, 26.0, 26.0);
@@ -1286,18 +1286,18 @@ impl EngineWorkspaceView {
             hits.push(Region::new(rect, Hit::Tool(tool), hint));
             x += 29.0;
         }
-        let grid = view.grid.map_or("No grid".to_owned(), |step| format!("{step} m"));
-        let axes = if view.own_axes { "Own axes" } else { "World axes" };
-        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Finished", |(_, name)| name);
+        let grid = view.grid.map_or("No snapping".to_owned(), |step| format!("{step} m"));
+        let axes = if view.own_axes { "Local" } else { "World" };
+        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Lit", |(_, name)| name);
         x = area.x + 8.0;
         for (name, chip, on, hint) in [
             (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
-            (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
-            ("Arrange", Chip::Arrange, false, "Line up, spread out or group what is chosen, or copy it once more"),
-            (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
-            (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
-            ("Motion", Chip::Wind, view.wind.on, WIND_HINT),
-            ("Counts", Chip::Counts, view.counts, "What the renderer draws"),
+            (axes, Chip::Axes, view.own_axes, "Gizmo orientation, local or world (X)"),
+            ("Arrange", Chip::Arrange, false, "Align, distribute, group or duplicate the selection"),
+            (light, Chip::Light, view.scene.light() != Light::Scene, "Viewport lighting: the scene's own, a day or an evening to work in"),
+            (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "View mode, what the viewport shows in place of the lit scene"),
+            ("Realtime", Chip::Wind, view.wind.on, WIND_HINT),
+            ("Stats", Chip::Counts, view.counts, "Rendering statistics"),
         ] {
             if chip == Chip::Arrange && self.selected().is_none() {
                 continue;
@@ -1449,7 +1449,7 @@ impl EngineWorkspaceView {
             if view.own_detail {
                 let back = Rect::new(panel.x, panel.bottom() + 6.0, panel.width, 26.0);
                 pill(ctx, back, "Only in this view  ·  as the scene has it", false);
-                hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Go back to the quality of the scene's environment, which the game has too"));
+                hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Reset to the quality of the scene's environment, which the game uses too"));
             }
         }
         if view.counts {
@@ -1689,7 +1689,7 @@ impl EngineWorkspaceView {
         // Of a scene that can't be read, or not all of it, nobody knows.
         let knows = |scene: &DocumentWorld3D| scene.unreadable.is_none() && scene.without.is_empty();
         if self.view3d.get_mut().as_ref().is_some_and(|view| knows(&view.scene) && !view.scene.has_light()) {
-            let why = "The scene has no light, so the game is black. This view only lights it to work in. Add a sun or a lamp";
+            let why = "The scene has no light, so the game is black. This viewport only lights it to work in. Add a sun or a lamp";
             self.push_console(why.into(), true);
         }
     }
@@ -1705,14 +1705,14 @@ impl EngineWorkspaceView {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
-            return self.push_console(format!("{name} holds clips. Open a 3D scene with a figure and drop it there"), true);
+            return self.push_console(format!("{name} contains animation clips. Open a 3D scene with a character and drop it there"), true);
         };
         match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
             Some((index, model)) => {
                 let entity = document.entities[index].name.clone();
                 view.trial = Some(clips::Trial::new(&view.root, file, model, index, entity));
             }
-            None => self.push_console(format!("{name} holds clips. Choose the figure they are for, then drop it again"), true),
+            None => self.push_console(format!("{name} contains animation clips. Choose the character they are for, then drop it again"), true),
         }
     }
 
@@ -1789,7 +1789,7 @@ impl EngineWorkspaceView {
 
     pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
         let frozen = self.view3d.borrow().as_ref().is_some_and(|view| view.frozen);
-        let freeze = if frozen { "Cull for this camera again" } else { "Freeze what is culled" };
+        let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
         let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
         views.chain([(freeze.to_owned(), Hit::View3D(Chip::Freeze))]).collect()
     }
@@ -1917,7 +1917,7 @@ impl EngineWorkspaceView {
         let added = document.entities.iter().rposition(|node| node.parent == under && node.name == name);
         self.result(result);
         if hint {
-            let text = "A cut takes its shape out of the block that is its parent. Drag it onto one in the scene tree.";
+            let text = "A subtractive block cuts its shape out of its parent. Drag it onto a block in the scene tree.";
             self.push_console(text.into(), false);
         }
         if added.is_some() {

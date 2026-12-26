@@ -256,7 +256,7 @@ impl AnimEditor {
     /// called. A file someone else wrote is left alone.
     pub fn save_sheet(&self) -> Result<(PathBuf, String), String> {
         let (clip, source) = self.sheet().ok_or("Select a sprite in Assets first")?;
-        let picture = self.state.borrow().path.clone().ok_or("No picture")?;
+        let picture = self.state.borrow().path.clone().ok_or("No image")?;
         let path = picture.with_extension("sheet.hor");
         match std::fs::read_to_string(&path) {
             Ok(existing) if !existing.starts_with(HEADER) => {
@@ -401,7 +401,7 @@ impl AnimEditor {
             (
                 Hit::ClipPlay,
                 if state.paused { "Play" } else { "Pause" },
-                "Play or hold the preview",
+                "Play or pause the preview",
                 58.0,
             ),
             (
@@ -432,7 +432,7 @@ impl AnimEditor {
             (
                 Hit::ClipSave,
                 "Save sheet",
-                "Write <picture>.sheet.hor beside the picture",
+                "Write <image>.sheet.hor beside the image",
                 92.0,
             ),
             (

@@ -1971,7 +1971,7 @@ impl super::HexApp {
     fn engine_hot_reload(&mut self) {
         if !self.engine_state.active {
             self.set_status(
-                "Hot Reload Assets belongs to the Engine workspace (Engine pill)",
+                "Hot Reload Assets works in the Engine workspace",
                 false,
             );
             return;
