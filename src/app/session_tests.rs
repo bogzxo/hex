@@ -31,6 +31,8 @@ use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab};
 use crate::tools::output::OutputChannelId;
 
+mod rights;
+
 const SANDBOX: &str = "HEX_TEST_SESSION";
 /// Where the browser of a test writes the address it was started with.
 const OPENED: &str = "opened.txt";
@@ -43,7 +45,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     if let Some(folder) = std::env::var_os(SANDBOX) {
         return body(Path::new(&folder));
     }
-    let folder = std::env::temp_dir().join(format!("hex-session-{test}-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("hex-session-{}-{}", test.replace("::", "-"), std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(folder.join("bin")).expect("a temporary folder");
     // The way the system gives it, not through a link.

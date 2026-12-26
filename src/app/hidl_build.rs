@@ -312,7 +312,8 @@ impl super::HexApp {
             return;
         }
         let place = PathBuf::from(&self.hidl_build_state.input_path);
-        if self.hidl_build_state.gates.run_tests && !self.tools_may_run("The build with its tests", &place, Self::hidl_build_start) {
+        // Its tests are code of the project, and so are the plugins it may bring, which are built along with it.
+        if !self.tools_may_run("The build", &place, Self::hidl_build_start) {
             return;
         }
         let stub = crate::tools::hidl::sibling_of(&exe, "hidl");
@@ -441,5 +442,29 @@ impl super::HexApp {
             win.set_snapshot(snap);
         }
         self.hidl_build_state.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::shortcut_tests::{app, with_a_file};
+
+    /// A build builds the plugins of the project as well, so it waits for the yes with and without its tests.
+    #[test]
+    fn a_build_waits_until_its_folder_is_trusted() {
+        let (mut window, folder) = with_a_file("build-trust");
+        let project = folder.join("project").join("project.hor");
+        std::fs::write(&project, "project {\n    name: \"Built\",\n    entry: Built.Main.main,\n}\n").expect("a project");
+        for tests in [true, false] {
+            let hex = app(&mut window);
+            hex.hidl_build_state.input_path = project.display().to_string();
+            hex.hidl_build_state.gates.run_tests = tests;
+            hex.tools_state.after_trust = None;
+            hex.hidl_build_start();
+            assert!(hex.tools_state.after_trust.is_some(), "tests {tests}");
+            assert!(hex.hidl_build_state.worker.is_none(), "tests {tests}");
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

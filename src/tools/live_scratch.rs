@@ -458,6 +458,26 @@ mod tests {
         assert!(results.iter().any(|r| r.error));
     }
 
+    /// The pad runs while somebody types, so nothing in it reaches out of it.
+    #[test]
+    fn no_line_starts_a_program_or_writes_a_file() {
+        let mark = std::env::temp_dir().join(format!("hex-pad-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let path = mark.display().to_string().replace('\\', "/");
+        let start = if cfg!(windows) {
+            format!(r#"process.run("cmd", ["/c", "echo x> {path}"])"#)
+        } else {
+            format!(r#"process.run("touch", ["{path}"])"#)
+        };
+        let write = format!(r#"fs.write_text("{path}", "x")"#);
+        let load = format!(r#"ffi.load("{path}")"#);
+        for call in [start, write, load, r#"ffi.plugin("kit")"#.to_owned()] {
+            let results = run(&call);
+            assert!(results.iter().any(|result| result.error), "{call}");
+            assert!(!mark.exists(), "{call}");
+        }
+    }
+
     #[test]
     fn statements_follow_brackets() {
         let parts = statements("let a = [\n  1,\n  2,\n]\na");
