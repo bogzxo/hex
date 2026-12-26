@@ -1082,7 +1082,7 @@ mod tests {
             ),
             (
                 "prefabs/player.prefab.hor",
-                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: \"assets/sprites/player_idle.png\" },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
+                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: \"assets/sprites/player_idle.png\" },\n    entity Drop : prefabs.coin { position: (4, 4) },\n}\n",
             ),
             (
                 "prefabs/coin.prefab.hor",
@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn a_3d_game_ships_cooked_and_without_its_models() {
         let root = project();
-        let scene = "scene 3d\nentity Chair {\n  NaniteMesh3D mesh { asset: \"models/chair.obj\" }\n}\nentity Floor {\n  \
+        let scene = "scene 3d\nentity Chair {\n  Mesh3D mesh { asset: \"models/chair.obj\" }\n}\nentity Floor {\n  \
                      PrototypeBlock3D block { shape: box }\n}\n";
         let chair = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\n\
                      f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
@@ -1218,7 +1218,7 @@ mod tests {
             "project.hor",
             b"project { name: \"Dash\", namespace: Dash, version: 1.2.3, entry_scene: \"scenes/Main.scene.hor\", keep: [\"models/wo*.png\"] }\n",
         );
-        put("scenes/Main.scene.hor", b"scene 3d\nentity Room {\n  NaniteMesh3D mesh { asset: \"models/room.obj\" }\n}\n");
+        put("scenes/Main.scene.hor", b"scene 3d\nentity Room {\n  Mesh3D mesh { asset: \"models/room.obj\" }\n}\n");
         put(
             "scripts/Show.hor",
             b"namespace Dash;\n\nfunc shown(name: text): text => $\"models/{name}.png\";\nfunc hero(): text => \"models/hero.png\";\nfunc tiles(): text => \"maps/a.tmx\";\nfunc list(): text => \"maps/list.json\";\n",
@@ -1261,7 +1261,7 @@ mod tests {
     #[test]
     fn a_3d_game_for_the_browser_has_its_models_beside_the_page() {
         let root = project();
-        let scene = "scene 3d\nentity Chair {\n  NaniteMesh3D mesh { asset: \"models/chair.obj\" }\n}\n";
+        let scene = "scene 3d\nentity Chair {\n  Mesh3D mesh { asset: \"models/chair.obj\" }\n}\n";
         let chair = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\n\
                      f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
         let put = |path: &str, text: &str| {
@@ -1351,7 +1351,7 @@ mod tests {
         assert_eq!(bytes, write(&entries, &Files::new(), true).unwrap(), "nothing here is worth to be squeezed");
         // Files from the disk are the same as those in memory, and what gets smaller is squeezed.
         let file = std::env::temp_dir().join(format!("hex-pack-{}", std::process::id()));
-        let long = "entity Lamp { at: (0, 0, 0) }\n".repeat(20_000).into_bytes();
+        let long = "entity Lamp { position: (0, 0, 0) }\n".repeat(20_000).into_bytes();
         fs::write(&file, &long).unwrap();
         let with_file = |squeezed| write(&entries, &Files::from([("models/long".to_owned(), file.clone())]), squeezed).unwrap();
         let (plain, small) = (with_file(false), with_file(true));
@@ -1447,7 +1447,7 @@ mod tests {
         let root = project();
         for (path, text) in [
             ("scenes/Main.scene.hor", "scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 1, 0) }\n"),
-            ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  at: (0, 0, 0),\n  Feet feet { reach: 1.5 },\n}\n"),
+            ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  position: (0, 0, 0),\n  Feet feet { reach: 1.5 },\n}\n"),
             (
                 "scripts/Feet.hor",
                 "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var stands: bool = false;\n\n  on fixed_tick(dt) {\n    let below = physics3d.raycast(vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0), this.reach);\n    this.stands = below != null;\n  }\n}\n",
@@ -1497,7 +1497,7 @@ mod tests {
         for (path, text) in [
             (
                 "scenes/Main.scene.hor",
-                "scene 2d\nentity Hero { Sprite2D sprite { asset: \"assets/sprites/hero.sheet.hor\", sprite_name: \"idle\" } }\nentity Coin : prefabs.coin { at: (8, 0) }\nentity Cave { Tilemap2D map { asset: \"assets/maps/cave.tiles.hor\" } }\nentity Room { Tilemap2D map { asset: \"assets/maps/room.tmx\" } }\nentity Words { Text2D words { text: \"Dash\", font: \"assets/fonts/own.ttf\" } }\nentity Horn { AudioSource2D horn { audio: \"assets/audio/horn.wav\" }, Sounds sounds {} }\nentity Screen { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\n",
+                "scene 2d\nentity Hero { Sprite2D sprite { asset: \"assets/sprites/hero.sheet.hor\", sprite_name: \"idle\" } }\nentity Coin : prefabs.coin { position: (8, 0) }\nentity Cave { Tilemap2D map { asset: \"assets/maps/cave.tiles.hor\" } }\nentity Room { Tilemap2D map { asset: \"assets/maps/room.tmx\" } }\nentity Words { Text2D words { text: \"Dash\", font: \"assets/fonts/own.ttf\" } }\nentity Horn { AudioSource2D horn { audio: \"assets/audio/horn.wav\" }, Sounds sounds {} }\nentity Screen { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\n",
             ),
             (
                 "layouts/hud.layout.hor",
@@ -1627,7 +1627,7 @@ mod tests {
         let report = [
             json("P001", "info", false, &staged),
             json("P005", "warning", true, "Dash/scripts/go.hor"),
-            json("W002", "warning", false, "Dash/scripts/go.hor"),
+            json("T022", "warning", false, "Dash/scripts/go.hor"),
             "Performance report:".into(),
             "  Dash/scripts/go.hor::step [hot] [AOT+SIMD]: 4/4 static ops (100%), 0 dynamic".into(),
             "  scripts/go.hor::draw [cold] [VM-Fallback: closure]: 1/3 static ops (33%), 2 dynamic"

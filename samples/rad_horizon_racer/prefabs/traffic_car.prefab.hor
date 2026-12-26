@@ -1,6 +1,6 @@
 prefab 2d
 entity TrafficCar {
-    at: (0, 0),
+    position: (0, 0),
     size: (40, 24),
     tag: traffic,
     layer: 6,
@@ -16,7 +16,7 @@ entity TrafficCar {
     },
     Light2D tail {
         offset: (0, -10),
-        radius: 0,
+        range: 0,
         intensity: 0.7,
         color: 0xff3020,
         height: 10,

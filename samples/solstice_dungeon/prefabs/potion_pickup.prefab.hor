@@ -1,6 +1,6 @@
 prefab 2d
 entity PotionPickup {
-    at: (0, 0),
+    position: (0, 0),
     size: (16, 16),
     tag: pickup,
     layer: triggers,
@@ -11,7 +11,7 @@ entity PotionPickup {
         emissive_map: "assets/sprites/heart_potion_e.png",
     },
     Light2D glow {
-        radius: 44,
+        range: 44,
         intensity: 0.7,
         color: 0xff3a5c,
         height: 12,

@@ -1,6 +1,6 @@
 prefab 2d
 entity QuestionBlock {
-    at: (0, 0),
+    position: (0, 0),
     size: (32, 32),
     tag: question_block,
     layer: blocks,
@@ -13,7 +13,7 @@ entity QuestionBlock {
     },
     Light2D glow {
         offset: (0, -20),
-        radius: 72,
+        range: 72,
         intensity: 0.8,
         color: 0xffd060,
         height: 24,

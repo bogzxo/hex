@@ -1,6 +1,6 @@
 prefab 2d
 entity Fireball {
-    at: (0, 0),
+    position: (0, 0),
     size: (16, 16),
     tag: hazard,
     layer: projectiles,
@@ -11,7 +11,7 @@ entity Fireball {
         emissive_map: "assets/sprites/fireball_e.png",
     },
     Light2D glow {
-        radius: 110,
+        range: 110,
         intensity: 1.8,
         color: 0xff8a30,
         height: 18,

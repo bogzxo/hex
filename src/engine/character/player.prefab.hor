@@ -1,6 +1,6 @@
 prefab 3d
 entity {{entity}} {
-    at: (0, 0, 0),
+    position: (0, 0, 0),
     tag: player,
     layer: actors,
     CharacterBody3D body {
@@ -17,32 +17,32 @@ entity {{entity}} {
         offset: (0, 0.9, 0),
         layer: actors,
     },
-    // Heard when a foot comes down. A sound with a `ground` is for whatever is made of it, and two for the same one take
+    // Heard when a foot comes down. A sound with a `surface` is for whatever is made of it, and two for the same one take
     // turns.
     Footsteps3D steps { audio: "audio/steps/step1.wav" },
-    StepSound3D stone { audio: "audio/steps/step2.wav" },
-    StepSound3D grass {
-        ground: grass,
+    FootstepSound3D stone { audio: "audio/steps/step2.wav" },
+    FootstepSound3D grass {
+        surface: grass,
         audio: "audio/steps/grass1.wav",
     },
-    StepSound3D grass_too {
-        ground: grass,
+    FootstepSound3D grass_too {
+        surface: grass,
         audio: "audio/steps/grass2.wav",
     },
-    StepSound3D gravel {
-        ground: gravel,
+    FootstepSound3D gravel {
+        surface: gravel,
         audio: "audio/steps/gravel1.wav",
     },
-    StepSound3D gravel_too {
-        ground: gravel,
+    FootstepSound3D gravel_too {
+        surface: gravel,
         audio: "audio/steps/gravel2.wav",
     },
-    StepSound3D wood {
-        ground: wood,
+    FootstepSound3D wood {
+        surface: wood,
         audio: "audio/steps/wood1.wav",
     },
-    StepSound3D wood_too {
-        ground: wood,
+    FootstepSound3D wood_too {
+        surface: wood,
         audio: "audio/steps/wood2.wav",
     },
     {{script}} controller {
@@ -56,11 +56,11 @@ entity {{entity}} {
     // run, sprint, jump, fall, crouch and crouch_walk, which the script plays and mixes. For a figure of your own, name its
     // file here and its clips in `animate` of the script.
     entity Figure {
-        NaniteMesh3D mesh { asset: "models/figure.glb" },
+        Mesh3D mesh { asset: "models/figure.glb" },
         Animator3D animator { clip: "idle" },
         // Each foot stands on its own step, and flat on a slope.
         FootPlacement3D feet {},
-        // `limp = true` from any script lets it fall, and `false` lets it get up again, with the clip for the side it lies on.
+        // `active = true` from any script lets it fall, and `false` lets it get up again, with the clip for the side it lies on.
         // These two come from other files, which `models/figure.clips.hor` lists.
         Ragdoll3D ragdoll {
             layer: actors,
@@ -70,7 +70,7 @@ entity {{entity}} {
         },
     },
     entity Pivot {
-        at: (0, 1.65, 0),
+        position: (0, 1.65, 0),
         SpringArm3D arm {
             length: 4,
             radius: 0.2,

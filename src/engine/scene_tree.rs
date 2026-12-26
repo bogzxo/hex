@@ -59,7 +59,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("Camera3D", "device-camera-video", "▱"),
     ("Camera2D", "device-camera", "▱"),
     ("DirectionalLight3D", "color-mode", "☼"),
-    ("WorldEnvironment3D", "cloud", "☁"),
+    ("Environment3D", "cloud", "☁"),
     ("Weather", "cloud", "☂"),
     ("Water3D", "beaker", "≈"),
     ("River3D", "beaker", "≈"),
@@ -73,7 +73,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("CharacterBody2D", "symbol-class", "◎"),
     ("PlantField3D", "graph", "≋"),
     ("ParticleEmitter3D", "sparkle", "⁂"),
-    ("NaniteMesh3D", "ruby", "◆"),
+    ("Mesh3D", "ruby", "◆"),
     ("PrototypeBlock3D", "symbol-method", "■"),
     ("Sprite2D", "file-media", "▣"),
     ("SpriteRenderer", "file-media", "▣"),
@@ -83,7 +83,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("AudioSource2D", "unmute", "♫"),
     ("AudioListener3D", "mic", "♫"),
     ("Footsteps3D", "unmute", "♫"),
-    ("StepSound3D", "unmute", "♫"),
+    ("FootstepSound3D", "unmute", "♫"),
     ("RigidBody3D", "symbol-class", "◎"),
     ("RigidBody2D", "symbol-class", "◎"),
     ("SpringArm3D", "link", "◇"),
@@ -702,8 +702,8 @@ mod tests {
 
     #[test]
     fn a_copy_is_marked_only_when_it_says_something_else_than_its_prefab() {
-        let source = "scene 3d\nentity Moved: prefabs.coin {\n    at: (1, 2, 3),\n    locked: true,\n}\n\
-            entity Turned: prefabs.coin {\n    at: (1, 2, 3),\n    rotation: (0, 90, 0),\n}\n\
+        let source = "scene 3d\nentity Moved: prefabs.coin {\n    position: (1, 2, 3),\n    locked: true,\n}\n\
+            entity Turned: prefabs.coin {\n    position: (1, 2, 3),\n    rotation: (0, 90, 0),\n}\n\
             entity Bigger: prefabs.coin {\n    zone.radius: 2,\n}\nentity Plain {\n    scale: (2, 2, 2),\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         let marked: Vec<_> = document.entities.iter().map(differs).collect();

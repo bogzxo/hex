@@ -28,7 +28,7 @@ thread_local! {
         let names = registry.components().into_iter().map(|component| component.short_name);
         let mut names: Vec<_> = names.filter(|name| is_solid(name)).collect();
         // What a scene is mostly made of comes first.
-        let first = ["PrototypeBlock3D", "NaniteMesh3D", "Material3D", "OmniLight3D", "SpotLight3D", "DirectionalLight3D"];
+        let first = ["PrototypeBlock3D", "Mesh3D", "Material3D", "OmniLight3D", "SpotLight3D", "DirectionalLight3D"];
         names.sort_by_key(|name| (first.iter().position(|kind| kind == name).unwrap_or(first.len()), name.clone()));
         names.dedup();
         names.into()
@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn a_block_has_the_engines_fields_and_defaults() {
         let value = |name: &str| field("PrototypeBlock3D", name, |field| field.value.clone());
-        assert_eq!(value("collide").as_deref(), Some("true"));
+        assert_eq!(value("collision").as_deref(), Some("true"));
         assert_eq!(value("shape").as_deref(), Some("box"));
         assert!(value("size").is_some_and(|size| size.matches(',').count() == 2));
         assert!(choices("PrototypeBlock3D", "shape").is_some_and(|words| words.contains(&"wedge")));

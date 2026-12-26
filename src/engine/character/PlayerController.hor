@@ -112,7 +112,7 @@ behaviour {{script}}(
 
     // The figure is out of the way in first person, and while a wall behind it pushes the camera into its head.
     func show_body() {
-        let eye = me.transform.at + nodes.Pivot.transform.at;
+        let eye = me.transform.position + nodes.Pivot.transform.position;
         let back = quat.from_euler(this.pitch * 1deg, this.yaw * 1deg, 0deg) * vec3(0.0, 0.0, 1.0);
         let seen = !this.first_person && physics3d.raycast(eye, back, 1.1, {{solid}}) == null;
         if (nodes.Figure.enabled != seen) nodes.Figure.enabled = seen;
@@ -122,7 +122,7 @@ behaviour {{script}}(
         var wanted = input.held(crouch);
         if (this.crouching && !wanted) {
             // Stay down while something is overhead.
-            let head = me.transform.at + vec3(0.0, this.crouch_height, 0.0);
+            let head = me.transform.position + vec3(0.0, this.crouch_height, 0.0);
             let hit = physics3d.raycast(head, vec3(0.0, 1.0, 0.0), this.stand_height - this.crouch_height, {{solid}});
             if (hit != null) wanted = true;
         }
@@ -130,7 +130,7 @@ behaviour {{script}}(
         let height = move_toward(me.hull.height, wanted ? this.crouch_height : this.stand_height, 6.0 * dt);
         me.hull.height = height;
         me.hull.offset = vec3(0.0, height * 0.5, 0.0);
-        nodes.Pivot.transform.at = vec3(0.0, height - 0.15, 0.0);
+        nodes.Pivot.transform.position = vec3(0.0, height - 0.15, 0.0);
     }
 
     func turn(wish: vec3, asked: f32, dt: f32) {
@@ -175,7 +175,7 @@ behaviour {{script}}(
             animator.play(clip, 150ms, in_step);
         }
         animator.blend = blend;
-        animator.blend_share = share;
+        animator.blend_weight = share;
         animator.speed = made_for > 0.0 && moved > 0.2 ? moved / made_for : 1.0;
     }
 }

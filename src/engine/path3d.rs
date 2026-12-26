@@ -352,7 +352,7 @@ mod tests {
     const SIZE: Vec2 = Vec2::new(1280.0, 720.0);
 
     fn document(fields: &str) -> Document {
-        let source = format!("scene 3d\nentity Brook {{\n    at: (10, 0, 0),\n    River3D river {{}},\n    Path3D path {{\n{fields}    }},\n}}\n");
+        let source = format!("scene 3d\nentity Brook {{\n    position: (10, 0, 0),\n    River3D river {{}},\n    Path3D path {{\n{fields}    }},\n}}\n");
         Document::parse("Test.scene.hor".into(), source).unwrap()
     }
 

@@ -166,7 +166,7 @@ mod tests {
         let prefab = dir.join("player.prefab.hor");
         std::fs::write(
             &prefab,
-            "prefab 2d\nentity Player {\n  at: (0, 0),\n  size: (32, 32)\n}\n",
+            "prefab 2d\nentity Player {\n  position: (0, 0),\n  size: (32, 32)\n}\n",
         )
         .expect("prefab written");
         let mut app = HexApp::new(LaunchOptions::default());
@@ -197,7 +197,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hex-morph-3d-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temporary folder");
         let scene = dir.join("Main.scene.hor");
-        std::fs::write(&scene, "scene 3d\n\nentity A {\n    at: (0, 0, 0),\n}\n").expect("scene written");
+        std::fs::write(&scene, "scene 3d\n\nentity A {\n    position: (0, 0, 0),\n}\n").expect("scene written");
         let mut app = HexApp::new(LaunchOptions::default());
         app.build_ui();
         app.open_file_at(scene.clone(), None, None);

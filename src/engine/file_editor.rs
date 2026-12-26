@@ -296,7 +296,7 @@ mod tests {
     /// The workspace with a scene of one box, which is chosen, and the editor of a model in front.
     fn workspace() -> (EngineWorkspaceView, Said) {
         let mut view = EngineWorkspaceView::new();
-        let source = "scene 3d\nentity Box {\n  at: (0, 0, -5)\n}\n";
+        let source = "scene 3d\nentity Box {\n  position: (0, 0, -5)\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.select(Some(0));
         let said = Said::default();

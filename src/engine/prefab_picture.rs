@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
 use horizon::assets3d::{CookService, CookState, MeshSource};
-use horizon::components3d::{BlockCsg3D, Material3D, NaniteMesh3D, PrototypeBlock3D};
+use horizon::components3d::{BlockCsg3D, Material3D, Mesh3D, PrototypeBlock3D};
 use horizon::content::{ContentStore, DiskSource};
 use horizon::core::threading::WorkScheduler;
 use horizon::render3d::material::PrototypePreset;
@@ -94,7 +94,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
             let color = own.unwrap_or_else(|| shown(preset(&block.material).material().base_color));
             shape.add(place, mesh.positions.iter().copied(), &mesh.indices, |_| color);
         }
-        for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
+        for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
             models.push((mesh.asset.clone(), place, own));
         }
     }
@@ -141,7 +141,7 @@ mod tests {
         std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let file = root.join("prefabs/Post.prefab.hor");
         let text = "prefab 3d\nentity Post {\n  PrototypeBlock3D block { size: (1, 1, 1), material: \"orange\" },\n  entity Top {\n    \
-                    at: (0, 1, 0),\n    PrototypeBlock3D block { size: (1, 1, 1), material: \"blue\" }\n  }\n}\n";
+                    position: (0, 1, 0),\n    PrototypeBlock3D block { size: (1, 1, 1), material: \"blue\" }\n  }\n}\n";
         assert!(is_3d(text) && !is_3d("prefab 2d\nentity A {}") && !is_3d(""));
         std::fs::write(&file, text).unwrap();
         let picture = draw(&root, &file, &mut Vec::new());

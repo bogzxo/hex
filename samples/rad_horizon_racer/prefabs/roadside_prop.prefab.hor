@@ -1,6 +1,6 @@
 prefab 2d
 entity RoadsideProp {
-    at: (0, 0),
+    position: (0, 0),
     size: (32, 56),
     tag: prop,
     layer: 5,
@@ -15,7 +15,7 @@ entity RoadsideProp {
     },
     Light2D glow {
         enabled: false,
-        radius: 0,
+        range: 0,
         intensity: 2.0,
         color: 0xff6ad0,
         height: 20,

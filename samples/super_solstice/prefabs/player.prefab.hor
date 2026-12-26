@@ -1,6 +1,6 @@
 prefab 2d
 entity Player {
-    at: (0, 0),
+    position: (0, 0),
     size: (24, 28),
     tag: player,
     layer: actors,
@@ -35,9 +35,9 @@ entity Player {
         run_speed: 460,
     },
     entity Muzzle {
-        at: (14, 10),
+        position: (14, 10),
     },
     entity GroundProbe {
-        at: (0, -14),
+        position: (0, -14),
     },
 }

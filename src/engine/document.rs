@@ -78,14 +78,14 @@ pub(super) struct Parts {
 }
 
 /// The fields that say where something is, how it is turned and how large.
-const POSE: [&str; 3] = ["at", "rotation", "scale"];
+const POSE: [&str; 3] = ["position", "rotation", "scale"];
 
 /// What a prefab says of each of [`POSE`].
 type Pose = [Option<String>; POSE.len()];
 
 /// Whether a field belongs to a copy itself. It isn't a change of its prefab.
 pub(super) fn is_place(name: &str) -> bool {
-    matches!(name, "at" | "name" | "locked")
+    matches!(name, "position" | "name" | "locked")
 }
 
 /// How many prefabs may stand behind each other.
@@ -267,7 +267,7 @@ impl Entity {
     pub fn transform(&self, source: &str) -> Transform {
         let value = |key: &str| self.pose(source, key);
         Transform {
-            position: value("at").and_then(vector).unwrap_or(Vec2::ZERO),
+            position: value("position").and_then(vector).unwrap_or(Vec2::ZERO),
             rotation: value("rotation").and_then(angle).unwrap_or(0.0),
             scale: value("scale").and_then(vector).unwrap_or(Vec2::ONE),
             size: value("size")
@@ -283,7 +283,7 @@ impl Entity {
         let value = |key: &str| self.pose(source, key).and_then(vector3);
         let none = Place3::default();
         Place3 {
-            position: value("at").unwrap_or(none.position),
+            position: value("position").unwrap_or(none.position),
             rotation: value("rotation").unwrap_or(none.rotation),
             scale: value("scale").unwrap_or(none.scale),
         }
@@ -422,24 +422,24 @@ const NEW_3D: &str = "\
 scene 3d
 
 entity Camera {
-    at: (6, 4, 8),
+    position: (6, 4, 8),
     rotation: (-20, 37, 0),
     Camera3D view {},
 }
 
 entity Sun {
-    at: (0, 10, 0),
+    position: (0, 10, 0),
     rotation: (-48, 38, 0),
     DirectionalLight3D light {},
 }
 
 entity Sky {
-    WorldEnvironment3D environment {},
+    Environment3D environment {},
 }
 
 // Gives what stands in this box the light that floors and walls throw back.
 entity Light {
-    at: (0, 1.5, 0),
+    position: (0, 1.5, 0),
     LightProbeVolume3D probes {
         size: (25, 5, 25),
         spacing: 2,
@@ -886,7 +886,7 @@ fn component_name(word: &str) -> bool {
 pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
-const SEVERAL: [&str; 3] = ["Material3D", "GroundLayer3D", "PlantKind3D"];
+const SEVERAL: [&str; 3] = ["Material3D", "TerrainLayer3D", "PlantKind3D"];
 
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
@@ -1116,8 +1116,8 @@ impl Document {
 
     pub fn new_file(root: &Path, prefab: bool, solid: bool) -> Result<Self, String> {
         let (stem, suffix, source) = match (prefab, solid) {
-            (true, false) => ("New Prefab", "prefab.hor", "prefab 2d\nentity Root {\n    at: (0, 0),\n}\n"),
-            (true, true) => ("New Prefab", "prefab.hor", "prefab 3d\nentity Root {\n    at: (0, 0, 0),\n}\n"),
+            (true, false) => ("New Prefab", "prefab.hor", "prefab 2d\nentity Root {\n    position: (0, 0),\n}\n"),
+            (true, true) => ("New Prefab", "prefab.hor", "prefab 3d\nentity Root {\n    position: (0, 0, 0),\n}\n"),
             (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
             (false, true) => ("New Scene", "scene.hor", NEW_3D),
         };
@@ -1416,7 +1416,7 @@ impl Document {
         let node = &self.entities[index];
         let old = node.place(&self.source);
         let values = [
-            ("at", old.position, value.position, PLACES + tens(larger).max(0)),
+            ("position", old.position, value.position, PLACES + tens(larger).max(0)),
             ("rotation", old.rotation, value.rotation, PLACES),
             ("scale", old.scale, value.scale, PLACES + tens(1.0 / smaller)),
         ];
@@ -1629,7 +1629,7 @@ impl Document {
         let old = node.transform(&self.source);
         let origin = |pivot| origin_near(pivot).0.to_owned();
         let values = [
-            ("at", tuple(old.position), tuple(value.position)),
+            ("position", tuple(old.position), tuple(value.position)),
             ("rotation", format!("{}deg", tidy(old.rotation)), format!("{}deg", tidy(value.rotation))),
             ("scale", tuple(old.scale), tuple(value.scale)),
             ("size", tuple(old.size), tuple(value.size)),
@@ -1764,7 +1764,7 @@ impl Document {
         let above = self.place_for(parent).filter(|_| parent.is_none()).map(|root| self.world(root));
         let above = above.filter(|above| above.matrix2.determinant().abs() > 1e-5);
         let position = above.map_or(position, |above| above.inverse().transform_point2(position));
-        self.create_at(parent, name, component, vec![format!("at: {}", tuple(position))], reference)
+        self.create_at(parent, name, component, vec![format!("position: {}", tuple(position))], reference)
     }
 
     pub fn create_3d(
@@ -1776,7 +1776,7 @@ impl Document {
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
         let position = if parent.is_none() { self.below_the_root(position) } else { position };
-        self.create_at(parent, name, component, vec![format!("at: {}", triple(position))], reference)
+        self.create_at(parent, name, component, vec![format!("position: {}", triple(position))], reference)
     }
 
     /// A place of the world as what is new at the top has it, which in a prefab is below the root.
@@ -1788,7 +1788,7 @@ impl Document {
 
     /// A new entity with a component, at the top of the scene and turned by some degrees.
     pub fn create_turned(&mut self, name: &str, component: (&str, &str), at: Vec3, turn: Vec3) -> Result<(), String> {
-        let place = vec![format!("at: {}", triple(self.below_the_root(at))), format!("rotation: {}", triple(turn))];
+        let place = vec![format!("position: {}", triple(self.below_the_root(at))), format!("rotation: {}", triple(turn))];
         self.create_at(None, name, Some(component), place, None)
     }
 
@@ -1796,7 +1796,7 @@ impl Document {
     pub fn create_group(&mut self, name: &str, position: Vec3, children: Vec<String>) -> Result<(), String> {
         let parent = self.root_of_prefab();
         let head = entity_head(&self.free_name(parent, name), None);
-        let place = format!("at: {}", triple(self.below_the_root(position)));
+        let place = format!("position: {}", triple(self.below_the_root(position)));
         let entries: Vec<_> = std::iter::once(place).chain(children).collect();
         self.patch(self.insertion(parent, &block_text(&head, &entries)), true)
     }
@@ -1976,7 +1976,7 @@ impl Document {
         group.push(name.clone());
         let lost = || "What goes into the group can't be found".to_owned();
         self.as_one_edit(|document| {
-            let place = format!("at: {}", triple(above.inverse().transform_point3(at)));
+            let place = format!("position: {}", triple(above.inverse().transform_point3(at)));
             let text = block_text(&entity_head(&name, None), &[place]);
             document.patch(document.insertion(parent, &text), false)?;
             for path in &paths {
@@ -2154,10 +2154,10 @@ impl Document {
         self.as_one_edit(|document| {
             let texts: Vec<_> = lies.map(|(size, middle)| [("size", tuple(size)), ("center", tuple(middle))]).into_iter().flatten().collect();
             let fields: Vec<_> = texts.iter().map(|(name, value)| (*name, &**value)).collect();
-            document.bring_component(index, "Ground3D", &fields, false)?;
+            document.bring_component(index, "Terrain3D", &fields, false)?;
             let [earth, grass] = GROUND_COLORS;
-            document.bring_component(index, "GroundLayer3D", &[("base_color", earth)], false)?;
-            document.bring_component(index, "GroundLayer3D", &[("paint", "red"), ("base_color", grass)], false)
+            document.bring_component(index, "TerrainLayer3D", &[("base_color", earth)], false)?;
+            document.bring_component(index, "TerrainLayer3D", &[("paint", "red"), ("base_color", grass)], false)
         })
     }
 
@@ -2247,7 +2247,7 @@ impl Document {
         Ok(())
     }
 
-    /// Takes out the values such as `glow.radius` that an entity has for what was `added` to it with a value of its own.
+    /// Takes out the values such as `glow.range` that an entity has for what was `added` to it with a value of its own.
     fn drop_hidden(&mut self, id: usize, added: &[&str]) -> Result<(), String> {
         let node = &self.entities[id];
         let is_hidden = |field: &&Field| {
@@ -2424,7 +2424,7 @@ impl Document {
             || self.children_of(id).any(|child| self.entities[child].name == name && self.entities[child].base.is_none())
     }
 
-    /// Whether `name`, such as `glow.radius` or `Arm.Ring.at`, is a value for something that only the copy has.
+    /// Whether `name`, such as `glow.range` or `Arm.Ring.position`, is a value for something that only the copy has.
     fn is_own_value(&self, id: usize, parts: &Parts, name: &str) -> bool {
         let Some((of, rest)) = name.split_once('.') else { return false };
         if self.entities[id].components.iter().any(|component| component.name == of && !parts.has(component)) {
@@ -2781,7 +2781,7 @@ fn assert_still_formatted(before: &str, after: &str) {
 mod tests {
     #[test]
     fn a_document_follows_its_file_unless_it_was_edited() {
-        let text = |x: u32| format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n");
+        let text = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");
         let mut document = Document::parse("A.scene.hor".into(), text(1)).unwrap();
         assert_eq!(document.follow_file(text(1)), Ok(false));
         assert!(document.follow_file("scene 3d\nentity A {".into()).is_err(), "it is only half written");
@@ -2818,13 +2818,13 @@ mod tests {
 
     #[test]
     fn a_reverted_copy_keeps_its_place_and_what_only_it_has() {
-        let (thing, last) = (thing(), "entity Last {\n    at: (0, 0),\n}\n");
+        let (thing, last) = (thing(), "entity Last {\n    position: (0, 0),\n}\n");
         let source = format!(
             "scene 2d
 
 entity One: prefabs.thing {{
     // Beside the door.
-    at: (5, 5),
+    position: (5, 5),
     rotation: 10deg,
     layer: actors,
     zone.radius: 9,
@@ -2838,21 +2838,21 @@ entity One: prefabs.thing {{
         radius: 2,
     }},
     entity Arm {{
-        at: (3, 0),
+        position: (3, 0),
         Sprite2D hand {{
             tint: 0x444444,
         }},
     }},
     entity Hat {{
-        at: (0, 9),
+        position: (0, 9),
     }},
 }}
 
 entity Two: prefabs.thing {{
     entity Arm {{
-        at: (3, 0),
+        position: (3, 0),
         entity Ring {{
-            at: (1, 1),
+            position: (1, 1),
         }},
     }},
     zone.radius: 3,
@@ -2875,20 +2875,20 @@ entity Three: prefabs.thing {{
 
 entity One: prefabs.thing {{
     // Beside the door.
-    at: (5, 5),
+    position: (5, 5),
     wall.friction: 1,
     Collider2D wall {{
         radius: 2,
     }},
     entity Hat {{
-        at: (0, 9),
+        position: (0, 9),
     }},
 }}
 
 entity Two: prefabs.thing {{
     entity Arm {{
         entity Ring {{
-            at: (1, 1),
+            position: (1, 1),
         }},
     }},
 }}
@@ -2908,12 +2908,12 @@ entity Three: prefabs.thing {{}}
         let root = std::env::temp_dir().join(format!("hex-poses-{}", std::process::id()));
         fs::create_dir_all(root.join("prefabs")).unwrap();
         let prefab = |turn: u32| {
-            let text = format!("prefab 2d\n\nentity Sign {{\n    rotation: {turn}deg,\n    scale: (2, 3),\n    entity Arm {{\n        at: (7, 8),\n    }},\n}}\n");
+            let text = format!("prefab 2d\n\nentity Sign {{\n    rotation: {turn}deg,\n    scale: (2, 3),\n    entity Arm {{\n        position: (7, 8),\n    }},\n}}\n");
             fs::write(root.join("prefabs/sign.prefab.hor"), text).unwrap();
         };
         prefab(10);
         fs::write(root.join("prefabs/tall.prefab.hor"), "prefab 2d\n\nentity Tall: prefabs.sign {\n    scale: (2, 9),\n}\n").unwrap();
-        let source = "scene 2d\n\nentity A: prefabs.sign {\n    at: (1, 2),\n    entity Arm {\n        rotation: 5deg,\n    },\n}\n\nentity B: prefabs.tall {\n    at: (3, 4),\n    rotation: 20deg,\n}\n\nentity Arm {}\n";
+        let source = "scene 2d\n\nentity A: prefabs.sign {\n    position: (1, 2),\n    entity Arm {\n        rotation: 5deg,\n    },\n}\n\nentity B: prefabs.tall {\n    position: (3, 4),\n    rotation: 20deg,\n}\n\nentity Arm {}\n";
         let mut document = Document::parse(root.join("Main.scene.hor"), source.into()).unwrap();
         let shown = |document: &Document, id: usize| {
             let place = document.entities[id].transform(&document.source);
@@ -2944,7 +2944,7 @@ entity Three: prefabs.thing {{}}
         let root = std::env::temp_dir().join(format!("hex-instead-{}", std::process::id()));
         fs::create_dir_all(root.join("prefabs")).unwrap();
         for (kind, at) in [("2d", "(5, 0)"), ("3d", "(5, 0, 0)")] {
-            let lamp = format!("prefab {kind}\n\nentity Lamp {{\n    entity Arm {{\n        at: {at},\n    }},\n}}\n");
+            let lamp = format!("prefab {kind}\n\nentity Lamp {{\n    entity Arm {{\n        position: {at},\n    }},\n}}\n");
             fs::write(root.join(format!("prefabs/lamp{kind}.prefab.hor")), lamp).unwrap();
             let place = |first: &str| {
                 let text = format!("scene {kind}\n\nentity A: prefabs.lamp{kind} {{\n{first}    entity Arm {{}},\n}}\n");
@@ -2973,7 +2973,7 @@ entity Three: prefabs.thing {{}}
     #[test]
     fn a_reverted_copy_keeps_what_it_has_in_the_place_of_a_component() {
         let reverted = |inside: &str| {
-            let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.thing {{\n    at: (1, 2),\n{inside}}}\n"));
+            let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.thing {{\n    position: (1, 2),\n{inside}}}\n"));
             document.revert_copies(&[(0, thing())], &[0]).unwrap();
             document.source.split_once("(1, 2),\n").unwrap().1.strip_suffix("}\n").unwrap().to_owned()
         };
@@ -2985,7 +2985,7 @@ entity Three: prefabs.thing {{}}
         // The same in the arm.
         let hand = "    entity Arm {\n        remove hand,\n        Hitbox2D hand {},\n    },\n    Arm.hand.damage: 3,\n";
         assert_eq!(reverted(hand), hand);
-        let arm = "    remove Arm,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.at: (5, 6),\n";
+        let arm = "    remove Arm,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.position: (5, 6),\n";
         assert_eq!(reverted(arm), arm);
         assert_eq!(reverted("    entity Arm {\n        remove hand,\n    },\n"), "");
 
@@ -2993,15 +2993,15 @@ entity Three: prefabs.thing {{}}
         let source = "prefab 2d\n\nentity Post {\n    entity Arm {\n        entity Ring {},\n    },\n}\n";
         let post = Rc::new(Document::parse("post.prefab.hor".into(), source.into()).unwrap());
         let post = Rc::new(Parts::of("prefabs.post", &mut |_| Ok(Rc::clone(&post))).unwrap());
-        let ring = "    entity Arm {\n        remove Ring,\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";
+        let ring = "    entity Arm {\n        remove Ring,\n        entity Ring {},\n    },\n    Arm.Ring.position: (3, 4),\n";
         let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.post {{\n{ring}}}\n"));
         let before = document.source.clone();
         document.revert_copies(&[(0, post)], &[0]).unwrap();
         assert_eq!(document.source, before);
 
         // A value for what is in the arm of the prefab, and one for what only the arm of this copy has.
-        let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";
-        assert_eq!(reverted(&format!("{ring}    Arm.at: (5, 6),\n    Arm.hand.tint: 0x00ff00,\n")), ring);
+        let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.position: (3, 4),\n";
+        assert_eq!(reverted(&format!("{ring}    Arm.position: (5, 6),\n    Arm.hand.tint: 0x00ff00,\n")), ring);
     }
 
     #[test]
@@ -3019,12 +3019,12 @@ entity Three: prefabs.thing {{}}
             (document.text_of(now).to_owned(), document, now)
         };
         // What the prefab says of turn and scale isn't written into the copy.
-        let (text, document, now) = below(false, "    rotation: 10deg,\n    scale: (2, 3),\n", "    at: (5, 0),\n");
-        assert!(text.contains("at: (-5, 0)") && !text.contains("rotation") && !text.contains("scale"), "{text}");
+        let (text, document, now) = below(false, "    rotation: 10deg,\n    scale: (2, 3),\n", "    position: (5, 0),\n");
+        assert!(text.contains("position: (-5, 0)") && !text.contains("rotation") && !text.contains("scale"), "{text}");
         assert_eq!(document.entities[now].transform(&document.source).scale, Vec2::new(2.0, 3.0));
 
         // What differs from it is, also when it is what an entity without a prefab has by itself.
-        let (text, document, now) = below(true, "    at: (4, 0, 0),\n    scale: (2, 2, 2),\n", "    at: (4, 0, 0),\n    scale: (2, 2, 2),\n");
+        let (text, document, now) = below(true, "    position: (4, 0, 0),\n    scale: (2, 2, 2),\n", "    position: (4, 0, 0),\n    scale: (2, 2, 2),\n");
         let place = document.entities[now].place(&document.source);
         assert!(text.contains("at:") && text.contains("scale:"), "{text}");
         assert!(place.position.length() < 1e-4 && (place.scale - Vec3::ONE).length() < 1e-4, "{text}");
@@ -3040,17 +3040,17 @@ entity Three: prefabs.thing {{}}
             document.source.split_once('{').unwrap().1.trim_end().trim_end_matches('}').to_owned()
         };
         assert_eq!(reverted(" zone.radius: 3 "), "");
-        assert_eq!(reverted(" at: (1, 2), zone.radius: 3 "), " at: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, at: (1, 2), zone.radius: 3, layer: actors "), " at: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, layer: actors, at: (1, 2) "), " at: (1, 2) ");
-        assert_eq!(reverted(" at: (1, 2), Sprite2D look { tint: 0xffffff }, wall.x: 1 "), " at: (1, 2) ");
-        assert_eq!(reverted(" at: (1, 2) "), " at: (1, 2) ");
+        assert_eq!(reverted(" position: (1, 2), zone.radius: 3 "), " position: (1, 2) ");
+        assert_eq!(reverted(" tag: hero, position: (1, 2), zone.radius: 3, layer: actors "), " position: (1, 2) ");
+        assert_eq!(reverted(" tag: hero, layer: actors, position: (1, 2) "), " position: (1, 2) ");
+        assert_eq!(reverted(" position: (1, 2), Sprite2D look { tint: 0xffffff }, wall.x: 1 "), " position: (1, 2) ");
+        assert_eq!(reverted(" position: (1, 2) "), " position: (1, 2) ");
     }
 
     #[test]
     fn a_line_knows_its_entity_and_an_entity_its_line() {
         let document = doc(
-            "scene 2d\n\nentity One {\n    at: (0, 0),\n    entity Inside {\n        at: (1, 1),\n    },\n}\n\nentity Two { at: (2, 2) }\nentity Three {\n}",
+            "scene 2d\n\nentity One {\n    position: (0, 0),\n    entity Inside {\n        position: (1, 1),\n    },\n}\n\nentity Two { position: (2, 2) }\nentity Three {\n}",
         );
         let named = |line| {
             let id = document.entity_at_line(line)?;
@@ -3105,12 +3105,12 @@ entity Three: prefabs.thing {{}}
     #[test]
     fn a_component_on_the_line_of_a_field_is_not_part_of_its_value() {
         // The comma behind the second place is missing, as while somebody types.
-        let input = "scene 3d\nentity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }\nentity Cup { at: (1, 0, 0) Collider3D shape { } }\n";
+        let input = "scene 3d\nentity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }\nentity Cup { position: (1, 0, 0) Collider3D shape { } }\n";
         let mut document = Document::parse("Test.scene.hor".into(), input.into()).unwrap();
         assert_eq!(document.entities[0].place(&document.source).position, Vec3::new(0.0, 3.0, 0.0));
         assert_eq!(document.entities[1].place(&document.source).position, Vec3::X);
         // Moving it used to write over its light.
-        document.write_field(0, None, "at", "(0, 4, 0)".into()).unwrap();
+        document.write_field(0, None, "position", "(0, 4, 0)".into()).unwrap();
         assert_eq!(document.source, input.replace("(0, 3, 0)", "(0, 4, 0)"));
     }
 
@@ -3126,15 +3126,15 @@ entity Three: prefabs.thing {{}}
         assert_eq!(document.source, input);
         document.redo();
         assert_eq!(document.entities[0].transform(&document.source).position.x, 12.0);
-        let prefab = doc("prefab 2d\nentity Player: prefabs.base {\n    at: (1, 2),\n}\n");
+        let prefab = doc("prefab 2d\nentity Player: prefabs.base {\n    position: (1, 2),\n}\n");
         assert_eq!((prefab.format, prefab.is_3d()), (Format::Prefab, false));
         assert_eq!(prefab.entities[0].base.as_deref(), Some("prefabs.base"));
     }
 
     #[test]
     fn a_model_gets_a_material_for_each_of_its_slots() {
-        let mut document = doc("scene 3d\nentity House {\n    NaniteMesh3D mesh {},\n}\n");
-        for kind in ["Material3D", "NaniteMesh3D", "Material3D"] {
+        let mut document = doc("scene 3d\nentity House {\n    Mesh3D mesh {},\n}\n");
+        for kind in ["Material3D", "Mesh3D", "Material3D"] {
             document.add_component(0, kind).unwrap();
         }
         let names: Vec<_> = document.entities[0].components.iter().map(|part| part.name.as_str()).collect();
@@ -3170,7 +3170,7 @@ entity Three: prefabs.thing {{}}
 
     #[test]
     fn a_pose_in_2d_is_in_degrees_and_has_a_named_origin() {
-        let mut document = doc("scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 90deg,\n    origin: bottom_left,\n}\n");
+        let mut document = doc("scene 2d\nentity A {\n    position: (1, 2),\n    rotation: 90deg,\n    origin: bottom_left,\n}\n");
         let mut pose = document.entities[0].transform(&document.source);
         assert_eq!((pose.rotation, pose.pivot), (90.0, Vec2::ZERO));
         let right = pose.affine().transform_vector2(Vec2::X);
@@ -3180,7 +3180,7 @@ entity Three: prefabs.thing {{}}
         document.transform(0, pose, true).unwrap();
         assert_eq!(
             document.source,
-            "scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 45deg,\n    origin: top,\n}\n"
+            "scene 2d\nentity A {\n    position: (1, 2),\n    rotation: 45deg,\n    origin: top,\n}\n"
         );
     }
 
@@ -3192,20 +3192,20 @@ entity Three: prefabs.thing {{}}
         document.create_3d(None, "My Crate", None, Vec3::X, Some(("prefab", "props/crate.prefab.hor"))).unwrap();
         document.add_component(0, "Mover").unwrap();
         let fields: Vec<_> = document.entities[0].fields.iter().map(|field| field.name.as_str()).collect();
-        assert_eq!(fields, ["at"], "a child with a prefab is no field");
+        assert_eq!(fields, ["position"], "a child with a prefab is no field");
         document.write_field(0, None, "layer", "ground".into()).unwrap();
         document.write_field(0, Some(1), "speed", "2".into()).unwrap();
         let wanted = r#"scene 3d
 
 entity Lamp {
-    at: (0, 1, 0),
+    position: (0, 1, 0),
     layer: ground,
     OmniLight3D omniLight3D {
         color: 0xffb46b,
         range: 4,
     },
     entity Shade: prefabs.shade {
-        at: (0, 0, 0),
+        position: (0, 0, 0),
     },
     Mover mover {
         speed: 2,
@@ -3213,7 +3213,7 @@ entity Lamp {
 }
 
 entity "My Crate": "props/crate.prefab.hor" {
-    at: (1, 0, 0),
+    position: (1, 0, 0),
 }
 "#;
         assert_eq!(document.source, wanted);
@@ -3228,26 +3228,26 @@ entity "My Crate": "props/crate.prefab.hor" {
         // The text, and what it is with the field `tag: a` and the component `Mover mover` added.
         let cases = [
             (
-                "entity A { at: (0, 0) }",
-                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A { position: (0, 0) }",
+                "entity A {\n    position: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
             ),
             (
-                "entity A { at: (0, 0), }",
-                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A { position: (0, 0), }",
+                "entity A {\n    position: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
             ),
             ("entity A {}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
             ("entity A {\n}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
             (
-                "entity A {\n    at: (0, 0) // here\n}",
-                "entity A {\n    at: (0, 0), // here\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0) // here\n}",
+                "entity A {\n    position: (0, 0), // here\n    tag: a,\n    Mover mover {},\n}",
             ),
             (
                 "entity A {\n    Sprite2D look {}\n    // more\n}",
                 "entity A {\n    tag: a,\n    Sprite2D look {},\n    // more\n    Mover mover {},\n}",
             ),
             (
-                "entity A {\n    at: (0, 0),\n    size: (1, 1) }",
-                "entity A {\n    at: (0, 0),\n    size: (1, 1),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0),\n    size: (1, 1) }",
+                "entity A {\n    position: (0, 0),\n    size: (1, 1),\n    tag: a,\n    Mover mover {},\n}",
             ),
         ];
         for (source, wanted) in cases {
@@ -3256,11 +3256,11 @@ entity "My Crate": "props/crate.prefab.hor" {
             document.add_component(0, "Mover").unwrap();
             assert_eq!(document.source, format!("scene 2d\n{wanted}\n"), "from {source}");
         }
-        let mut document = doc("scene 2d\nentity A { at: (0, 0), Mover mover { speed: 1 } }\n");
+        let mut document = doc("scene 2d\nentity A { position: (0, 0), Mover mover { speed: 1 } }\n");
         document.add_component_with_fields(0, "Sprite2D", &[("asset", "\"a.png\"")]).unwrap();
         assert_eq!(
             document.source,
-            "scene 2d\nentity A {\n    at: (0, 0),\n    Mover mover { speed: 1 },\n    Sprite2D sprite2D {\n        asset: \"a.png\",\n    },\n}\n"
+            "scene 2d\nentity A {\n    position: (0, 0),\n    Mover mover { speed: 1 },\n    Sprite2D sprite2D {\n        asset: \"a.png\",\n    },\n}\n"
         );
     }
 
@@ -3268,18 +3268,18 @@ entity "My Crate": "props/crate.prefab.hor" {
 scene 3d
 
 entity Room {
-    at: (1, 0, 0),
+    position: (1, 0, 0),
     entity Lamp {
-        at: (0, 2, 0),
+        position: (0, 2, 0),
         OmniLight3D light { range: 6 },
     },
     entity Table {
-        at: (0, 0, 1),
+        position: (0, 0, 1),
     },
 }
 
 entity Yard {
-    at: (0, 0, 0),
+    position: (0, 0, 0),
 }
 ";
 
@@ -3287,43 +3287,43 @@ entity Yard {
     fn what_goes_takes_its_comma_and_its_lines_with_it() {
         let mut document = doc(ROOM);
         document.delete(2).unwrap();
-        assert_eq!(document.source, ROOM.replace("    entity Table {\n        at: (0, 0, 1),\n    },\n", ""));
+        assert_eq!(document.source, ROOM.replace("    entity Table {\n        position: (0, 0, 1),\n    },\n", ""));
         document.undo();
         document.remove_component(1, 0).unwrap();
         assert_eq!(document.source, ROOM.replace("        OmniLight3D light { range: 6 },\n", ""));
         document.undo();
         document.delete_all(&[0, 1, 2]).unwrap();
-        assert_eq!(document.source, "scene 3d\n\nentity Yard {\n    at: (0, 0, 0),\n}\n");
+        assert_eq!(document.source, "scene 3d\n\nentity Yard {\n    position: (0, 0, 0),\n}\n");
         document.undo();
         document.delete_all(&[1, 2, 3]).unwrap();
-        assert_eq!(document.source, "scene 3d\n\nentity Room {\n    at: (1, 0, 0),\n}\n");
-        let mut line = doc("scene 2d\nentity A { at: (0, 0), Sprite2D look { }, Mover mover { } }\n");
+        assert_eq!(document.source, "scene 3d\n\nentity Room {\n    position: (1, 0, 0),\n}\n");
+        let mut line = doc("scene 2d\nentity A { position: (0, 0), Sprite2D look { }, Mover mover { } }\n");
         line.remove_component(0, 1).unwrap();
-        assert_eq!(line.source, "scene 2d\nentity A { at: (0, 0), Sprite2D look { } }\n");
+        assert_eq!(line.source, "scene 2d\nentity A { position: (0, 0), Sprite2D look { } }\n");
         line.undo();
         line.remove_component(0, 0).unwrap();
-        assert_eq!(line.source, "scene 2d\nentity A { at: (0, 0), Mover mover { } }\n");
+        assert_eq!(line.source, "scene 2d\nentity A { position: (0, 0), Mover mover { } }\n");
     }
 
     #[test]
     fn what_moves_is_indented_as_its_new_place_is() {
         let mut document = doc(ROOM);
         document.reparent(1, None, Some(0), true).unwrap();
-        let lamp = "entity Lamp {\n    at: (0, 2, 0),\n    OmniLight3D light { range: 6 },\n}\n\n";
-        let without = ROOM.replace("    entity Lamp {\n        at: (0, 2, 0),\n        OmniLight3D light { range: 6 },\n    },\n", "");
+        let lamp = "entity Lamp {\n    position: (0, 2, 0),\n    OmniLight3D light { range: 6 },\n}\n\n";
+        let without = ROOM.replace("    entity Lamp {\n        position: (0, 2, 0),\n        OmniLight3D light { range: 6 },\n    },\n", "");
         assert_eq!(document.source, without.replace("entity Room", &format!("{lamp}entity Room")));
         document.undo();
         assert_eq!(document.source, ROOM);
         document.reparent(3, Some(0), Some(2), true).unwrap();
         let names: Vec<_> = document.entities.iter().map(|node| (node.name.as_str(), node.parent)).collect();
         assert_eq!(names, [("Room", None), ("Lamp", Some(0)), ("Yard", Some(0)), ("Table", Some(0))]);
-        assert!(document.source.contains("    },\n    entity Yard {\n        at: (0, 0, 0),\n    },\n    entity Table {"));
+        assert!(document.source.contains("    },\n    entity Yard {\n        position: (0, 0, 0),\n    },\n    entity Table {"));
         document.undo();
         assert_eq!(document.source, ROOM, "it is one step");
         document.copy_all(&[1]).unwrap();
-        assert!(document.source.contains("    entity Lamp2 {\n        at: (0, 2, 0),\n"), "{}", document.source);
+        assert!(document.source.contains("    entity Lamp2 {\n        position: (0, 2, 0),\n"), "{}", document.source);
         let source = document.prefab_source(1);
-        assert_eq!(source, "prefab 3d\nentity Lamp {\n    at: (0, 2, 0),\n    OmniLight3D light { range: 6 },\n}\n");
+        assert_eq!(source, "prefab 3d\nentity Lamp {\n    position: (0, 2, 0),\n    OmniLight3D light { range: 6 },\n}\n");
     }
 
     #[test]
@@ -3336,7 +3336,7 @@ entity Yard {
     #[test]
     fn reparent_preserves_world_position_and_undo() {
         let mut document = doc(
-            "scene 2d\nentity Child { at: (7, 5) }\nentity Parent { at: (3, 2), rotation: 30deg, scale: (2, 2) }\n",
+            "scene 2d\nentity Child { position: (7, 5) }\nentity Parent { position: (3, 2), rotation: 30deg, scale: (2, 2) }\n",
         );
         document.reparent(0, Some(1), None, false).unwrap();
         assert_eq!(document.entities[1].parent, Some(0));
@@ -3347,7 +3347,7 @@ entity Yard {
 
     #[test]
     fn a_prefab_keeps_one_entity_at_the_top() {
-        let source = "prefab 3d\nentity Post {\n    at: (0, 2, 0),\n    entity Arm {\n        at: (1, 0, 0),\n        entity Ring {\n            at: (0, 1, 0),\n        },\n    },\n}\n";
+        let source = "prefab 3d\nentity Post {\n    position: (0, 2, 0),\n    entity Arm {\n        position: (1, 0, 0),\n        entity Ring {\n            position: (0, 1, 0),\n        },\n    },\n}\n";
         let roots = |document: &Document| document.entities.iter().filter(|node| node.parent.is_none()).count();
         let named = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).expect(name);
         let mut document = doc(source);
@@ -3383,7 +3383,7 @@ entity Yard {
         scene.create_3d(None, "Lamp", None, Vec3::ZERO, None).unwrap();
         scene.copy_all(&[0]).unwrap();
         assert_eq!(roots(&scene), 3);
-        let mut flat = doc("prefab 2d\nentity Post {\n    at: (10, 0),\n}\n");
+        let mut flat = doc("prefab 2d\nentity Post {\n    position: (10, 0),\n}\n");
         flat.create(None, "Lamp", None, Vec2::new(4.0, 5.0), None).unwrap();
         assert_eq!((flat.entities[1].parent, flat.world(1).translation), (Some(0), Vec2::new(4.0, 5.0)));
     }
@@ -3408,13 +3408,13 @@ entity Yard {
 
     #[test]
     fn a_small_scale_and_a_place_below_a_large_one_keep_their_digits() {
-        let source = "scene 3d\nentity Large {\n  scale: (100, 100, 100),\n\n  entity Child {\n    at: (0.01, 0, 0)\n  }\n}\nentity Small {\n  scale: (0.01, 0.01, 0.01)\n}\nentity Beside {\n  at: (1.234, 0.5, 0)\n}\n";
+        let source = "scene 3d\nentity Large {\n  scale: (100, 100, 100),\n\n  entity Child {\n    position: (0.01, 0, 0)\n  }\n}\nentity Small {\n  scale: (0.01, 0.01, 0.01)\n}\nentity Beside {\n  position: (1.234, 0.5, 0)\n}\n";
         let mut document = doc(source);
         let at = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).unwrap();
         let (child, small) = (at(&document, "Child"), at(&document, "Small"));
         let place = document.entities[child].place(&document.source);
         document.set_place(child, Place3 { position: Vec3::new(0.012345, 0.0, 1e-8), ..place }, true).unwrap();
-        assert!(document.source.contains("at: (0.012345, 0, 0)"), "{}", document.source);
+        assert!(document.source.contains("position: (0.012345, 0, 0)"), "{}", document.source);
         let place = document.entities[small].place(&document.source);
         document.set_place(small, Place3 { scale: place.scale * 0.123, ..place }, true).unwrap();
         assert!(document.source.contains("scale: (0.00123, 0.00123, 0.00123)"), "{}", document.source);
@@ -3426,7 +3426,7 @@ entity Yard {
 
     #[test]
     fn reparenting_in_3d_keeps_the_place_in_the_world() {
-        let input = "scene 3d\nentity Child {\n    at: (7, 5, -2),\n    rotation: (10, 20, 30),\n}\nentity Parent {\n    at: (3, 2, 1),\n    rotation: (0, 90, 0),\n    scale: (2, 2, 2),\n}\n";
+        let input = "scene 3d\nentity Child {\n    position: (7, 5, -2),\n    rotation: (10, 20, 30),\n}\nentity Parent {\n    position: (3, 2, 1),\n    rotation: (0, 90, 0),\n    scale: (2, 2, 2),\n}\n";
         let mut document = doc(input);
         let before = document.world3(0);
         document.reparent(0, Some(1), None, false).unwrap();
@@ -3440,7 +3440,7 @@ entity Yard {
 
     #[test]
     fn a_group_holds_what_is_chosen_and_lets_it_go_where_it_was() {
-        let input = "scene 3d\n\nentity Floor {\n    at: (0, 0, 0),\n}\n\nentity Chair {\n    at: (2, 0, 1),\n    rotation: (0, 30, 0),\n}\n\nentity Room {\n    at: (0, 0, 5),\n    rotation: (0, 90, 0),\n    entity Table {\n        at: (1, 0, 0),\n    },\n}\n";
+        let input = "scene 3d\n\nentity Floor {\n    position: (0, 0, 0),\n}\n\nentity Chair {\n    position: (2, 0, 1),\n    rotation: (0, 30, 0),\n}\n\nentity Room {\n    position: (0, 0, 5),\n    rotation: (0, 90, 0),\n    entity Table {\n        position: (1, 0, 0),\n    },\n}\n";
         let mut document = doc(input);
         let at = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).unwrap();
         let worlds = |document: &Document| ["Chair", "Table"].map(|name| document.world3(at(document, name)));
@@ -3469,7 +3469,7 @@ entity Yard {
 
     #[test]
     fn a_group_never_takes_another_one_of_the_same_name() {
-        let input = "scene 3d\n\nentity Lamp {\n    at: (1, 0, 0),\n}\n\nentity Lamp {\n    at: (2, 0, 0),\n}\n";
+        let input = "scene 3d\n\nentity Lamp {\n    position: (1, 0, 0),\n}\n\nentity Lamp {\n    position: (2, 0, 0),\n}\n";
         let mut document = doc(input);
         assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("another name"));
         assert_eq!(document.source, input);
@@ -3478,7 +3478,7 @@ entity Yard {
 
     #[test]
     fn a_group_of_siblings_stays_below_their_parent() {
-        let mut document = doc("scene 3d\n\nentity Room {\n    at: (0, 1, 0),\n    entity A {\n        at: (1, 0, 0),\n    },\n    entity B {\n        at: (3, 0, 0),\n    },\n}\n");
+        let mut document = doc("scene 3d\n\nentity Room {\n    position: (0, 1, 0),\n    entity A {\n        position: (1, 0, 0),\n    },\n    entity B {\n        position: (3, 0, 0),\n    },\n}\n");
         let group = document.group(&[1, 2], Vec3::new(2.0, 1.0, 0.0)).unwrap();
         assert_eq!(document.entities[group].parent, Some(0));
         assert_eq!(document.entities[group].place(&document.source).position, Vec3::new(2.0, 0.0, 0.0));
@@ -3486,7 +3486,7 @@ entity Yard {
 
     #[test]
     fn a_surface_is_a_material_with_its_maps_and_another_one_takes_its_place() {
-        let mut document = doc("scene 3d\n\nentity Wall {\n    at: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n");
+        let mut document = doc("scene 3d\n\nentity Wall {\n    position: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n");
         let mud = [("base_color_map", quoted("mud.png")), ("normal_map", quoted("mud_n.png"))];
         document.cover(0, &mud, true).unwrap();
         let of = |document: &Document, field: &str| {
@@ -3501,7 +3501,7 @@ entity Yard {
         document.undo();
         assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
 
-        let mut document = doc("scene 3d\n\nentity Wall {\n    at: (0, 0, 0),\n    Material3D material { model_maps: true },\n}\n");
+        let mut document = doc("scene 3d\n\nentity Wall {\n    position: (0, 0, 0),\n    Material3D material { model_maps: true },\n}\n");
         document.cover(0, &mud, false).unwrap();
         let material = document.entities[0].component("Material3D").unwrap();
         assert_eq!(field_value(&material.fields, &document.source, &["model_maps"]), Some("false"));
@@ -3510,13 +3510,13 @@ entity Yard {
 
     #[test]
     fn a_block_on_one_line_takes_new_values_and_new_fields_at_once() {
-        let mut document = doc("scene 3d\n\nentity Lamp { at: (1, 0, 0), Light3D light { range: 4 } }\n");
+        let mut document = doc("scene 3d\n\nentity Lamp { position: (1, 0, 0), Light3D light { range: 4 } }\n");
         let before = document.source.clone();
-        let values = [("rotation", "(0, 90deg, 0)"), ("at", "(2, 0, 0)")].map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let values = [("rotation", "(0, 90deg, 0)"), ("position", "(2, 0, 0)")].map(|(key, value)| (key.to_owned(), value.to_owned()));
         document.write_fields(0, None, values.to_vec()).unwrap();
         assert_eq!(
             document.source,
-            "scene 3d\n\nentity Lamp {\n    at: (2, 0, 0),\n    Light3D light { range: 4 },\n    rotation: (0, 90deg, 0),\n}\n"
+            "scene 3d\n\nentity Lamp {\n    position: (2, 0, 0),\n    Light3D light { range: 4 },\n    rotation: (0, 90deg, 0),\n}\n"
         );
         document.undo();
         assert_eq!(document.source, before, "both are one step");
@@ -3666,12 +3666,12 @@ entity Yard {
     #[test]
     fn unpacking_writes_what_the_prefab_has_and_the_copy_changed() {
         let prefab = doc(
-            "prefab 2d\nentity Base {\n    rotation: 10deg,\n    Sprite2D look {\n        size: (10, 10),\n        tiled: true,\n    },\n    entity Glow {\n        Light2D light {\n            radius: 4,\n        },\n    },\n}\n",
+            "prefab 2d\nentity Base {\n    rotation: 10deg,\n    Sprite2D look {\n        size: (10, 10),\n        tiled: true,\n    },\n    entity Glow {\n        Light2D light {\n            range: 4,\n        },\n    },\n}\n",
         );
-        let input = "scene 2d\n\nentity Room {\n    entity Copy: prefabs.sprite {\n        at: (2, 3),\n        look.size: (20, 30),\n        Glow.light.radius: 9,\n    },\n}\n";
+        let input = "scene 2d\n\nentity Room {\n    entity Copy: prefabs.sprite {\n        position: (2, 3),\n        look.size: (20, 30),\n        Glow.light.range: 9,\n    },\n}\n";
         let mut scene = doc(input);
         scene.unpack_from(1, &prefab).unwrap();
-        let wanted = "scene 2d\n\nentity Room {\n    entity Copy {\n        rotation: 10deg,\n        at: (2, 3),\n        Sprite2D look {\n            size: (20, 30),\n            tiled: true,\n        },\n        entity Glow {\n            Light2D light {\n                radius: 9,\n            },\n        },\n    },\n}\n";
+        let wanted = "scene 2d\n\nentity Room {\n    entity Copy {\n        rotation: 10deg,\n        position: (2, 3),\n        Sprite2D look {\n            size: (20, 30),\n            tiled: true,\n        },\n        entity Glow {\n            Light2D light {\n                range: 9,\n            },\n        },\n    },\n}\n";
         assert_eq!(scene.source, wanted);
         scene.undo();
         assert_eq!(scene.source, input);

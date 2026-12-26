@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use glam::Vec3;
 use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SpawnContext, SpawnReport, Transform3DSpec, project_layers};
-use horizon::components3d::{DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D};
+use horizon::components3d::{DirectionalLight3D, OmniLight3D, SpotLight3D, Environment3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
@@ -167,7 +167,7 @@ impl DocumentWorld3D {
         };
         let (sun, sky) = (place("editor sun"), place("editor sky"));
         world.add(sun, DirectionalLight3D::default());
-        world.add(sky, WorldEnvironment3D::default());
+        world.add(sky, Environment3D::default());
         let mut it = Self {
             root: root.to_path_buf(),
             source,
@@ -424,7 +424,7 @@ impl DocumentWorld3D {
     /// Whether the scene, prefabs included, has any light of its own. Without one a game is black.
     pub fn has_light(&self) -> bool {
         let there = |id: EntityId| self.is_there(id);
-        self.has::<WorldEnvironment3D>(&there)
+        self.has::<Environment3D>(&there)
             || self.has::<DirectionalLight3D>(&there)
             || self.has::<OmniLight3D>(&there)
             || self.has::<SpotLight3D>(&there)
@@ -433,10 +433,10 @@ impl DocumentWorld3D {
     /// Switches the editor's own light on where it is wanted, or where the scene has none.
     fn shine(&mut self) {
         let there = |id: EntityId| self.is_there(id);
-        let sky = self.has::<WorldEnvironment3D>(&there);
+        let sky = self.has::<Environment3D>(&there);
         let lit = self.has_light();
         // How the scene is drawn stays its own under any light.
-        let own = self.world.query::<WorldEnvironment3D>().find(|(id, _)| there(*id)).map(|(_, own)| own.clone());
+        let own = self.world.query::<Environment3D>().find(|(id, _)| there(*id)).map(|(_, own)| own.clone());
         let own = own.unwrap_or_default();
         let (sun, sky) = match self.light {
             Light::Scene => (!lit, !sky),
@@ -456,16 +456,16 @@ impl DocumentWorld3D {
         if let Some(light) = self.world.get_mut::<DirectionalLight3D>(self.sun) {
             (light.color, light.illuminance) = (color, illuminance);
         }
-        if let Some(sky) = self.world.get_mut::<WorldEnvironment3D>(self.sky) {
-            *sky = WorldEnvironment3D {
+        if let Some(sky) = self.world.get_mut::<Environment3D>(self.sky) {
+            *sky = Environment3D {
                 quality: own.quality,
                 ambient_occlusion: own.ambient_occlusion,
                 antialiasing: own.antialiasing,
                 reflections: own.reflections,
-                detail_error: own.detail_error,
+                lod_error: own.lod_error,
                 triangle_budget: own.triangle_budget,
-                detail_distance: own.detail_distance,
-                ..WorldEnvironment3D::default()
+                lod_distance: own.lod_distance,
+                ..Environment3D::default()
             };
         }
         self.world.set_entity_enabled(self.sun, sun);
@@ -666,7 +666,7 @@ mod tests {
         let mut text = String::from("scene 3d\nentity Hall {\n");
         for i in 0..blocks {
             text += &format!(
-                "  entity Block{i} {{\n    at: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }},\n  }},\n"
+                "  entity Block{i} {{\n    position: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }},\n  }},\n"
             );
         }
         text + "}\n"
@@ -705,7 +705,7 @@ mod tests {
         assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [20.0, 30.0, 2.0]);
 
         // What somebody drags follows the hand, and an edit of something else takes nobody away from the game.
-        document.write_field(2, None, "at", "(5, 0, 0)".into()).unwrap();
+        document.write_field(2, None, "position", "(5, 0, 0)".into()).unwrap();
         world.read(&document);
         world.follow(&game, Some(2));
         assert_eq!([at(&world, 1).x, at(&world, 2).x], [20.0, 5.0]);
@@ -724,7 +724,7 @@ mod tests {
         drop(extractor.extract(&world.world, 1.0, &views));
         let before = world.id_of(8);
 
-        document.write_field(8, None, "at", "(7, 3, 0)".into()).unwrap();
+        document.write_field(8, None, "position", "(7, 3, 0)".into()).unwrap();
         assert!(world.read(&document));
         assert_eq!((world.touched, world.id_of(8)), (1, before));
         let id = before.unwrap();
@@ -744,7 +744,7 @@ mod tests {
     #[test]
     fn a_level_in_another_order_has_the_same_entities() {
         let scene = |order: &mut dyn Iterator<Item = usize>| {
-            let blocks: String = order.map(|i| format!("  entity Block{i} {{ at: ({i}, 0, 0) }},\n")).collect();
+            let blocks: String = order.map(|i| format!("  entity Block{i} {{ position: ({i}, 0, 0) }},\n")).collect();
             format!("scene 3d\nentity Hall {{\n{blocks}}}\n")
         };
         let (mut world, document) = open(scene(&mut (0..7200)));
@@ -768,13 +768,13 @@ mod tests {
     #[test]
     fn undo_brings_defaults_back() {
         let (mut world, mut document) = open(room(2));
-        assert!(block(&world, 1).collide);
-        document.write_field(1, Some(0), "collide", "false".into()).unwrap();
+        assert!(block(&world, 1).collision);
+        document.write_field(1, Some(0), "collision", "false".into()).unwrap();
         world.read(&document);
-        assert!(!block(&world, 1).collide);
+        assert!(!block(&world, 1).collision);
         document.undo();
         world.read(&document);
-        assert!(block(&world, 1).collide);
+        assert!(block(&world, 1).collision);
         document.delete(2).unwrap();
         world.read(&document);
         assert_eq!(document.entities.len(), 2);
@@ -799,12 +799,12 @@ mod tests {
         assert_eq!(world.world.entity(world.sun).map(|sun| sun.enabled), Some(true));
 
         // Under each light it is drawn as finely as in the game.
-        document.add_component(0, "WorldEnvironment3D").unwrap();
+        document.add_component(0, "Environment3D").unwrap();
         document.write_field(0, Some(1), "quality", "performance".into()).unwrap();
         world.read(&document);
         for light in [Light::Scene, Light::Day, Light::Evening] {
             world.set_light(light);
-            let there = world.world.query::<WorldEnvironment3D>().filter(|(id, _)| world.world.hierarchy_enabled(*id));
+            let there = world.world.query::<Environment3D>().filter(|(id, _)| world.world.hierarchy_enabled(*id));
             assert!(there.map(|(_, sky)| sky.quality).all(|quality| quality == Quality3D::Performance), "{light:?}");
         }
     }
@@ -835,7 +835,7 @@ mod tests {
         std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let file = root.join("prefabs/lamp.prefab.hor");
         std::fs::write(&file, "prefab 3d\nentity Lamp {\n  OmniLight3D light { range: }\n}\n").unwrap();
-        let text = room(3) + "entity Light : prefabs.lamp {\n  at: (0, 2, 0),\n}\n";
+        let text = room(3) + "entity Light : prefabs.lamp {\n  position: (0, 2, 0),\n}\n";
         let document = Document::parse(root.join("room.scene.hor"), text).unwrap();
         let mut world = DocumentWorld3D::new(&root);
         assert!(world.read(&document));

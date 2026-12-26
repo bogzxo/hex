@@ -1,18 +1,18 @@
 //! Paints the layers of a ground: where the gravel lies, and where the grass. The brush is the one of [`grass3d`], and
-//! what it paints is the mask of the chosen `Ground3D`, see [`masks`](super::masks).
+//! what it paints is the mask of the chosen `Terrain3D`, see [`masks`](super::masks).
 
 use std::path::Path;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
-use horizon::components3d::{Ground3D, GroundFrame, GroundPaint, GroundPart3D, PixelRect};
+use horizon::components3d::{Terrain3D, GroundFrame, GroundPaint, GroundPart3D, PixelRect};
 use horizon::scene::Entity;
 
 use super::document::{self, Document, next_revision};
 use super::grass3d::{Paints, Tab};
 use super::masks::Painted;
 
-pub(super) const GROUND: &str = "Ground3D";
+pub(super) const GROUND: &str = "Terrain3D";
 
 /// How fine a new mask is, in pixels to a metre, and how small and large it gets.
 const FINE: f32 = 16.0;
@@ -20,7 +20,7 @@ const PIXELS: (f32, f32) = (256.0, 2048.0);
 
 /// The layers one can paint, with the name of the picture each of them has.
 pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
-    if entity.components::<Ground3D>().next().is_none_or(|ground| ground.vertex_colors) {
+    if entity.components::<Terrain3D>().next().is_none_or(|ground| ground.vertex_colors) {
         return vec![];
     }
     const NAMES: [(&str, GroundPart3D); 4] = [
@@ -29,7 +29,7 @@ pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
         ("Green", GroundPart3D::Green),
         ("Blue", GroundPart3D::Blue),
     ];
-    let layers = NAMES.into_iter().zip(Ground3D::layers(entity));
+    let layers = NAMES.into_iter().zip(Terrain3D::layers(entity));
     let tabs = layers.filter_map(|((color, part), layer)| {
         let picture = layer?.base_color_map.as_str();
         let picture = Path::new(picture).file_stem().map(|name| spoken(&name.to_string_lossy()));
@@ -71,7 +71,7 @@ pub(super) fn begin(
     document: &mut Document,
     (index, component): (usize, usize),
     root: &Path,
-    ground: &Ground3D,
+    ground: &Terrain3D,
     frame: GroundFrame,
     layer: GroundPart3D,
 ) -> Result<Stroke, String> {

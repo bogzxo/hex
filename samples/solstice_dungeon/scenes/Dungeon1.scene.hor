@@ -6,7 +6,7 @@ settings {
 }
 
 entity Camera {
-    at: (0, 0),
+    position: (0, 0),
     Camera2D view {
         viewport: (544, 340),
         zoom: 1,
@@ -28,7 +28,7 @@ entity RenderPipeline {
 }
 
 entity FloorMain {
-    at: (0, 0),
+    position: (0, 0),
     size: (512, 320),
     layer: floor,
     Sprite2D sprite {
@@ -40,7 +40,7 @@ entity FloorMain {
 }
 
 entity WallNorthLeft {
-    at: (-160, 144),
+    position: (-160, 144),
     size: (256, 32),
     layer: walls,
     Sprite2D sprite {
@@ -56,7 +56,7 @@ entity WallNorthLeft {
 }
 
 entity WallNorthRight {
-    at: (160, 144),
+    position: (160, 144),
     size: (256, 32),
     layer: walls,
     Sprite2D sprite {
@@ -72,7 +72,7 @@ entity WallNorthRight {
 }
 
 entity BossDoor {
-    at: (0, 144),
+    position: (0, 144),
     size: (32, 32),
     tag: door,
     layer: walls,
@@ -88,7 +88,7 @@ entity BossDoor {
 }
 
 entity WallSouth {
-    at: (0, -144),
+    position: (0, -144),
     size: (512, 32),
     layer: walls,
     Sprite2D sprite {
@@ -104,7 +104,7 @@ entity WallSouth {
 }
 
 entity WallWest {
-    at: (-240, 0),
+    position: (-240, 0),
     size: (32, 288),
     layer: walls,
     Sprite2D sprite {
@@ -120,7 +120,7 @@ entity WallWest {
 }
 
 entity WallEast {
-    at: (240, 0),
+    position: (240, 0),
     size: (32, 288),
     layer: walls,
     Sprite2D sprite {
@@ -136,7 +136,7 @@ entity WallEast {
 }
 
 entity PillarWest {
-    at: (-96, 32),
+    position: (-96, 32),
     size: (32, 32),
     layer: walls,
     Sprite2D sprite {
@@ -152,7 +152,7 @@ entity PillarWest {
 }
 
 entity PillarEast {
-    at: (96, -24),
+    position: (96, -24),
     size: (32, 32),
     layer: walls,
     Sprite2D sprite {
@@ -168,39 +168,39 @@ entity PillarEast {
 }
 
 entity TorchNW: prefabs.torch {
-    at: (-192, 112),
+    position: (-192, 112),
 }
 
 entity TorchNE: prefabs.torch {
-    at: (192, 112),
+    position: (192, 112),
 }
 
 entity TorchDoorLeft: prefabs.torch {
-    at: (-48, 110),
+    position: (-48, 110),
 }
 
 entity TorchDoorRight: prefabs.torch {
-    at: (48, 110),
+    position: (48, 110),
 }
 
 entity TorchSW: prefabs.torch {
-    at: (-192, -104),
+    position: (-192, -104),
 }
 
 entity TorchSE: prefabs.torch {
-    at: (192, -104),
+    position: (192, -104),
 }
 
 entity Hero: prefabs.hero {
-    at: (0, -72),
+    position: (0, -72),
 }
 
 entity StalkerWest: prefabs.stalker {
-    at: (-156, 24),
+    position: (-156, 24),
 }
 
 entity StalkerEast: prefabs.stalker {
-    at: (148, 48),
+    position: (148, 48),
     sprite.asset: "assets/sprites/skeleton_mage.png",
     sprite.normal_map: "assets/sprites/skeleton_mage_n.png",
     sprite.orm_map: "assets/sprites/skeleton_mage_orm.png",
@@ -208,7 +208,7 @@ entity StalkerEast: prefabs.stalker {
 }
 
 entity EliteStalker: prefabs.stalker {
-    at: (0, 64),
+    position: (0, 64),
     sprite.tint: 0xff6b8b,
     health.max: 6,
     health.current: 6,
@@ -216,7 +216,7 @@ entity EliteStalker: prefabs.stalker {
 }
 
 entity TreasureChest {
-    at: (-176, 80),
+    position: (-176, 80),
     size: (24, 24),
     tag: chest,
     layer: triggers,
@@ -232,15 +232,15 @@ entity TreasureChest {
 }
 
 entity SanctuaryKey: prefabs.key_pickup {
-    at: (-140, 82),
+    position: (-140, 82),
 }
 
 entity HealingFlask: prefabs.potion_pickup {
-    at: (176, -80),
+    position: (176, -80),
 }
 
 entity Hud {
-    at: (0, 0),
+    position: (0, 0),
     CanvasLayer layer {
         layout: "layouts/hud.layout.hor",
         order: 10,

@@ -207,12 +207,12 @@ fn set(entity: &[String], component: &str, fields: &[(String, String)]) -> Bridg
 fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>) {
     if doc.is_3d() {
         let place = doc.entities[id].place(&doc.source);
-        let fields = [("at", place.position), ("rotation", place.rotation), ("scale", place.scale)];
+        let fields = [("position", place.position), ("rotation", place.rotation), ("scale", place.scale)];
         return ("Transform3D", fields.map(|(key, value)| (key, triple(value))).into());
     }
     let t = doc.entities[id].transform(&doc.source);
     let fields = vec![
-        ("at", tuple(t.position)),
+        ("position", tuple(t.position)),
         ("rotation", format!("{}deg", t.rotation)),
         ("scale", tuple(t.scale)),
         ("size", tuple(t.size)),
@@ -427,12 +427,12 @@ mod tests {
 
     const SCENE: &str = r#"scene 2d
 entity Torch {
-  at: (10, 20),
+  position: (10, 20),
   Sprite2D sprite {
     asset: "torch.png",
     roughness: 0.5,
   },
-  Light2D glow { radius: 90 },
+  Light2D glow { range: 90 },
   TorchFlicker flicker { speed: 2 },
 }
 entity Hero: prefabs.Hero {
@@ -482,7 +482,7 @@ entity Hero: prefabs.Hero {
         assert_eq!(
             told(&news(&was, &now)),
             [
-                "Torch Transform2D at: (11, 20)",
+                "Torch Transform2D position: (11, 20)",
                 "Torch Sprite2D normal_strength: 0.75, roughness: 1",
                 "Torch Light2D radius: 120",
                 "Torch TorchFlicker speed: 3",
@@ -494,15 +494,15 @@ entity Hero: prefabs.Hero {
     const ROOM: &str = r#"scene 3d
 entity Hall {
   entity Pillar {
-    at: (1, 0, 2),
+    position: (1, 0, 2),
     PrototypeBlock3D block { shape: box, size: (1, 3, 1) },
     Material3D wood { slot: "Wood", roughness: 0.8 },
     Material3D iron { slot: "Iron", metallic: 1 },
     Turner turner { speed: 2 },
   },
 }
-entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6, color: 0xFFFFFF } }
-entity Hero: prefabs.Hero { at: (4, 0, 0) }
+entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6, color: 0xFFFFFF } }
+entity Hero: prefabs.Hero { position: (4, 0, 0) }
 "#;
 
     #[test]
@@ -513,9 +513,9 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
             assert!(ROOM.contains(from));
             told(&news(&was, &doc(&ROOM.replace(from, to))))
         };
-        assert_eq!(edits("(1, 0, 2)", "(1, 0.5, 2)"), ["Hall/Pillar Transform3D at: (1, 0.5, 2)"]);
+        assert_eq!(edits("(1, 0, 2)", "(1, 0.5, 2)"), ["Hall/Pillar Transform3D position: (1, 0.5, 2)"]);
         assert_eq!(
-            edits("at: (4, 0, 0)", "at: (4, 0, 0), rotation: (0, 90, 0), scale: (2, 2, 2)"),
+            edits("position: (4, 0, 0)", "position: (4, 0, 0), rotation: (0, 90, 0), scale: (2, 2, 2)"),
             ["Hero Transform3D rotation: (0, 90, 0), scale: (2, 2, 2)"]
         );
         assert_eq!(edits("(1, 3, 1)", "(1, 4, 1)"), ["Hall/Pillar PrototypeBlock3D size: (1, 4, 1)"]);
@@ -529,8 +529,8 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         let walker = |fields: &str| doc(&ROOM.replace("Turner turner { speed: 2 }", &format!("Walker walker {{{fields}}}")));
         assert_eq!(told(&news(&walker(" speed: 9 "), &walker(""))), ["Hall/Pillar Walker speed: 2"]);
         assert_eq!(
-            edits("entity Hero", "entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
-            ["add to '' scene 3d entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]
+            edits("entity Hero", "entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
+            ["add to '' scene 3d entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]
         );
     }
 
@@ -541,15 +541,15 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
             let now = doc(&ROOM.replace(from, to));
             (told(&news(&doc(ROOM), &now)), told(&news(&now, &doc(ROOM))))
         };
-        let (gone, back) = edits("entity Hero: prefabs.Hero { at: (4, 0, 0) }", "");
+        let (gone, back) = edits("entity Hero: prefabs.Hero { position: (4, 0, 0) }", "");
         assert_eq!(gone, ["remove Hero"]);
-        assert_eq!(back, ["add to '' scene 3d entity Hero: prefabs.Hero { at: (4, 0, 0) }"]);
+        assert_eq!(back, ["add to '' scene 3d entity Hero: prefabs.Hero { position: (4, 0, 0) }"]);
         // A new one brings what is in it, and one with another prefab is another one.
-        let (new, gone) = edits("  entity Pillar {", "  entity Shelf { entity Cup { at: (0, 1, 0) } },\n  entity Pillar {");
-        assert_eq!(new, ["add to 'Hall' scene 3d entity Shelf { entity Cup { at: (0, 1, 0) } }"]);
+        let (new, gone) = edits("  entity Pillar {", "  entity Shelf { entity Cup { position: (0, 1, 0) } },\n  entity Pillar {");
+        assert_eq!(new, ["add to 'Hall' scene 3d entity Shelf { entity Cup { position: (0, 1, 0) } }"]);
         assert_eq!(gone, ["remove Hall/Shelf"]);
         let (other, _) = edits("prefabs.Hero", "prefabs.Guard");
-        assert_eq!(other, ["remove Hero", "add to '' scene 3d entity Hero: prefabs.Guard { at: (4, 0, 0) }"]);
+        assert_eq!(other, ["remove Hero", "add to '' scene 3d entity Hero: prefabs.Guard { position: (4, 0, 0) }"]);
 
         // Without the first material the second one is the first.
         let (gone, back) = edits("    Material3D wood { slot: \"Wood\", roughness: 0.8 },\n", "");
@@ -566,7 +566,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         assert_eq!(gone, ["Hall/Pillar without Material3D#1"]);
         assert_eq!(back, ["Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1"]);
 
-        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2), enabled: false, tag: wall, layer: actors");
+        let (off, on) = edits("position: (1, 0, 2)", "position: (1, 0, 2), enabled: false, tag: wall, layer: actors");
         assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: wall, layer: actors"]);
         assert_eq!(on, ["Hall/Pillar Entity enabled: true, tag: \"\", layer: 0"]);
         let (off, on) = edits("range: 6", "range: 6, enabled: false");
@@ -575,12 +575,12 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
 
     #[test]
     fn two_of_one_name_are_told_apart() {
-        let two = "scene 3d\nentity Lamp { at: (1, 0, 0) }\nentity Lamp { at: (2, 0, 0) }\n";
+        let two = "scene 3d\nentity Lamp { position: (1, 0, 0) }\nentity Lamp { position: (2, 0, 0) }\n";
         let was = doc(two);
         assert!(news(&was, &was).is_empty());
         let moved = doc(&two.replace("(2, 0, 0)", "(3, 0, 0)"));
-        assert_eq!(told(&news(&was, &moved)), ["Lamp#1 Transform3D at: (3, 0, 0)"]);
-        let one = doc("scene 3d\nentity Lamp { at: (1, 0, 0) }\n");
+        assert_eq!(told(&news(&was, &moved)), ["Lamp#1 Transform3D position: (3, 0, 0)"]);
+        let one = doc("scene 3d\nentity Lamp { position: (1, 0, 0) }\n");
         assert_eq!(told(&news(&was, &one)), ["remove Lamp#1"]);
     }
 

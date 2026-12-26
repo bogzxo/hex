@@ -435,7 +435,6 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 fn title_of(key: &str) -> String {
     let name = last(key);
     match name {
-        "at" => return "Position".into(),
         "rotation" => return "Rotation (\u{b0})".into(),
         "cast_shadows" => return "Casts shadow".into(),
         "orm_map" => return "ORM map".into(),
@@ -757,7 +756,7 @@ impl Inspector {
             (
                 "Transform3D",
                 &[
-                    ("at", "(0, 0, 0)"),
+                    ("position", "(0, 0, 0)"),
                     ("rotation", "(0, 0, 0)"),
                     ("scale", "(1, 1, 1)"),
                 ],
@@ -766,7 +765,7 @@ impl Inspector {
             (
                 "Transform2D",
                 &[
-                    ("at", "(0, 0)"),
+                    ("position", "(0, 0)"),
                     ("rotation", "0deg"),
                     ("scale", "(1, 1)"),
                     ("size", "(40, 40)"),
@@ -780,7 +779,7 @@ impl Inspector {
                 let property = Property::new(None, key, default);
                 let inline_has = field_value(&node.fields, &doc.source, &[key]).is_some();
                 let shown = if !inline_has
-                    && key != "at"
+                    && key != "position"
                     && let Some(pd) = prefab_doc.as_ref()
                     && !pd.entities.is_empty()
                 {
@@ -989,7 +988,7 @@ fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "Light2D" => &[
             ("type", "point"),
-            ("radius", "128"),
+            ("range", "128"),
             ("intensity", "1"),
             ("color", "0xffffff"),
             ("height", "48"),
@@ -1074,7 +1073,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
     if property.component.is_none() && doc.is_3d() {
         let place = entity.place(&doc.source);
         match name {
-            "at" => return triple(place.position),
+            "position" => return triple(place.position),
             "rotation" => return triple(place.rotation),
             "scale" => return triple(place.scale),
             _ => {}
@@ -1083,7 +1082,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         let transform = entity.transform(&doc.source);
         let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
         match name {
-            "at" => return pair(transform.position),
+            "position" => return pair(transform.position),
             "rotation" => return format!("{}deg", transform.rotation),
             "scale" => return pair(transform.scale),
             "size" => return pair(transform.size),
@@ -1353,9 +1352,9 @@ impl Inspector {
     }
 }
 
-/// What is wrong with the layers of a ground, as the engine's `Ground3D::fault` has it.
+/// What is wrong with the layers of a ground, as the engine's `Terrain3D::fault` has it.
 fn wrong_layers(node: &Entity, source: &str) -> Option<(&'static str, &'static str)> {
-    let layers = node.components.iter().filter(|component| component.kind == "GroundLayer3D");
+    let layers = node.components.iter().filter(|component| component.kind == "TerrainLayer3D");
     let mut parts: Vec<_> =
         layers.map(|layer| field_value(&layer.fields, source, &["paint"]).map_or("base", |part| part.trim_matches('"'))).collect();
     if !parts.contains(&"base") {
@@ -1574,7 +1573,7 @@ mod inherited_tests {
         .unwrap();
         let scene = |body: &str| {
             let source = format!(
-                "scene 2d\nentity Player: prefabs.hero {{\n    at: (0, 0),\n{body}}}\n"
+                "scene 2d\nentity Player: prefabs.hero {{\n    position: (0, 0),\n{body}}}\n"
             );
             Document::parse(root.join("a.scene.hor"), source).unwrap()
         };
@@ -1625,7 +1624,7 @@ mod inherited_tests {
         let has = |fields: &[(String, String)], key: &str| fields.iter().filter(|(name, _)| name == key).count();
         let (lamp, view) = (of(0), of(1));
         // Without these a spot light can't be aimed and a camera can't be made to follow softly.
-        assert_eq!(["type", "radius", "direction", "aperture"].map(|key| has(&lamp, key)), [0, 1, 1, 1], "{lamp:?}");
+        assert_eq!(["type", "range", "direction", "outer_angle"].map(|key| has(&lamp, key)), [0, 1, 1, 1], "{lamp:?}");
         assert_eq!(["zoom", "damping", "deadzone"].map(|key| has(&view, key)), [1, 1, 1], "{view:?}");
         assert_eq!(of_engine(Some(0), "RigidBody2D", "kind", "dynamic").kind, Kind::Choice);
     }

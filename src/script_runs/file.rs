@@ -221,7 +221,7 @@ mod tests {
         let back = back.expect("written");
         assert!(!back.contains("build"), "an empty block goes with its last value: {back}");
         assert_eq!(value(&back, Place::Run, "history"), Value::Number(90));
-        assert_eq!(changed(&back, &[change(Place::Build, "states", None)]).as_ref(), Ok(&back), "it wasn't there");
+        assert_eq!(changed(&back, &[change(Place::Build, "snapshots", None)]).as_ref(), Ok(&back), "it wasn't there");
     }
 
     #[test]

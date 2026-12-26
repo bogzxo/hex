@@ -112,7 +112,7 @@ impl Seed {
         let child = |(name, at, turn, shape, size, more): &Block| {
             let mut block = vec![format!("shape: {shape}"), format!("size: {}", tuple(*size))];
             block.extend(more.lines().map(str::to_owned));
-            let mut entries = vec![format!("at: {}", tuple(*at))];
+            let mut entries = vec![format!("position: {}", tuple(*at))];
             if *turn != 0.0 {
                 entries.push(format!("rotation: (0, {turn}, 0)"));
             }

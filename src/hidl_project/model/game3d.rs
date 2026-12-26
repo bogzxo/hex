@@ -19,7 +19,7 @@ const GAME_FIELDS: &str = r#"    entry_scene: "scenes/Main.scene.hor",
 const COIN_PREFAB: &str = "\
 prefab 3d
 entity Coin {
-    at: (0, 0, 0),
+    position: (0, 0, 0),
     tag: pickup,
     layer: pickups,
     // Nothing bumps into a sensor. It only says who is in it.
@@ -37,7 +37,7 @@ entity Coin {
             shape: cylinder,
             size: (0.6, 0.1, 0.6),
             material: \"orange\",
-            collide: false,
+            collision: false,
         },
     },
 }
@@ -47,18 +47,18 @@ const MAIN_SCENE: &str = "\
 scene 3d
 
 entity Sun {
-    at: (0, 10, 0),
+    position: (0, 10, 0),
     rotation: (-48, 38, 0),
     DirectionalLight3D light {},
 }
 
 entity Sky {
-    WorldEnvironment3D environment {},
+    Environment3D environment {},
 }
 
 // Gives the yard the light that its walls and its ground throw back.
 entity Light {
-    at: (0, 1.5, 0),
+    position: (0, 1.5, 0),
     LightProbeVolume3D probes {
         size: (25, 5, 25),
         spacing: 2,
@@ -67,32 +67,32 @@ entity Light {
 
 entity Yard {
     entity Ground {
-        at: (0, -0.1, 0),
+        position: (0, -0.1, 0),
         PrototypeBlock3D block {
             size: (24, 0.2, 24),
             material: \"slate\",
         },
     },
     entity South {
-        at: (0, 1.5, 11.8),
+        position: (0, 1.5, 11.8),
         PrototypeBlock3D block {
             size: (24, 3, 0.4),
         },
     },
     entity West {
-        at: (-11.8, 1.5, 0),
+        position: (-11.8, 1.5, 0),
         PrototypeBlock3D block {
             size: (0.4, 3, 23.2),
         },
     },
     entity East {
-        at: (11.8, 1.5, 0),
+        position: (11.8, 1.5, 0),
         PrototypeBlock3D block {
             size: (0.4, 3, 23.2),
         },
     },
     entity North {
-        at: (0, 1.5, -11.8),
+        position: (0, 1.5, -11.8),
         PrototypeBlock3D block {
             shape: doorway_wall,
             size: (24, 3, 0.4),
@@ -100,7 +100,7 @@ entity Yard {
         },
     },
     entity Steps {
-        at: (-6, 0, 0),
+        position: (-6, 0, 0),
         PrototypeBlock3D block {
             shape: linear_stairs,
             size: (3, 2, 3),
@@ -108,19 +108,19 @@ entity Yard {
         },
     },
     entity Platform {
-        at: (-6, 1, -5.5),
+        position: (-6, 1, -5.5),
         PrototypeBlock3D block {
             size: (5, 2, 5),
         },
     },
     entity Low {
-        at: (4, 0.5, -3),
+        position: (4, 0.5, -3),
         PrototypeBlock3D block {
             size: (2, 1, 2),
         },
     },
     entity High {
-        at: (7, 1, -5),
+        position: (7, 1, -5),
         PrototypeBlock3D block {
             size: (2, 2, 2),
         },
@@ -129,7 +129,7 @@ entity Yard {
 
 // Sinks into the ground when the last coin is taken.
 entity Gate {
-    at: (0, 1.3, -11.8),
+    position: (0, 1.3, -11.8),
     PrototypeBlock3D block {
         size: (2.9, 2.6, 0.2),
         material: \"orange\",
@@ -138,7 +138,7 @@ entity Gate {
 }
 
 entity Outside {
-    at: (0, -0.1, -20),
+    position: (0, -0.1, -20),
     PrototypeBlock3D block {
         size: (10, 0.2, 16),
         material: \"slate\",
@@ -146,27 +146,27 @@ entity Outside {
 }
 
 entity Player: prefabs.player {
-    at: (0, 0.05, 7),
+    position: (0, 0.05, 7),
 }
 
 entity CoinAhead: prefabs.coin {
-    at: (0, 0.6, 2),
+    position: (0, 0.6, 2),
 }
 
 entity CoinCorner: prefabs.coin {
-    at: (9, 0.6, 8),
+    position: (9, 0.6, 8),
 }
 
 entity CoinUpstairs: prefabs.coin {
-    at: (-6, 2.6, -6),
+    position: (-6, 2.6, -6),
 }
 
 entity CoinLow: prefabs.coin {
-    at: (4, 1.6, -3),
+    position: (4, 1.6, -3),
 }
 
 entity CoinHigh: prefabs.coin {
-    at: (7, 2.6, -5),
+    position: (7, 2.6, -5),
 }
 ";
 
@@ -197,7 +197,7 @@ behaviour Gate(@range(0.1, 10) speed: f32 = 1.5, depth: f32 = 2.7) {
         for (coin in world.query(pickup)) left += 1;
         if (left == 0 && this.sunk < this.depth) {
             this.sunk += this.speed * dt;
-            me.at = me.at - vec3(0.0, this.speed * dt, 0.0);
+            me.position = me.position - vec3(0.0, this.speed * dt, 0.0);
         }
     }
 }

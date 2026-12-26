@@ -235,7 +235,7 @@ fn place_write(doc: &Document, id: usize, key: &str, input: &str) -> Result<Writ
         let mut place = doc.entities[id].place(&doc.source);
         let value = document::vector3(input).ok_or("Enter three numbers as (x, y, z)")?;
         match key {
-            "at" => place.position = value,
+            "position" => place.position = value,
             "rotation" => place.rotation = value,
             "scale" => place.scale = value,
             _ => return Err("A 3D entity has no such field".into()),
@@ -251,7 +251,7 @@ fn place_write(doc: &Document, id: usize, key: &str, input: &str) -> Result<Writ
     } else {
         let vector = vector(input).ok_or("Enter two numbers as (x, y)")?;
         match key {
-            "at" => transform.position = vector,
+            "position" => transform.position = vector,
             "scale" => transform.scale = vector,
             "size" => transform.size = vector.max(Vec2::ONE),
             _ => return Err("Unknown transform field".into()),
@@ -2319,7 +2319,7 @@ impl EngineWorkspaceView {
                 }
                 self.result(result);
             }
-            (Some(document), _) if kind == "Ground3D" => {
+            (Some(document), _) if kind == "Terrain3D" => {
                 let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));
                 let result = document.add_ground(id, lies);
                 self.result(result);
@@ -2365,7 +2365,7 @@ impl EngineWorkspaceView {
         let sun = chosen.is_some_and(|(_, node)| node.parent.is_none()) && has("DirectionalLight3D");
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
-            Some(layer @ "GroundLayer3D") if has("Ground3D") => self.add_component(layer),
+            Some(layer @ "TerrainLayer3D") if has("Terrain3D") => self.add_component(layer),
             Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
             _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
         }
@@ -2858,7 +2858,7 @@ impl EngineWorkspaceView {
         if inspector::is_picture(&property.key, value) {
             return Some((Category::Sprites, "a picture"));
         }
-        if self.is_field_of(id, property, "NaniteMesh3D")
+        if self.is_field_of(id, property, "Mesh3D")
             || &*property.key == "asset" && self.is_field_of(id, property, grass3d::KIND)
         {
             return Some((Category::Models, "a model"));
@@ -2927,7 +2927,7 @@ impl EngineWorkspaceView {
                 "bone" if self.is_field_of(id, property, "BoneAttachment3D") => (false, doc.entities[id].parent?),
                 _ => return None,
             };
-            let mesh = doc.entities[owner].component("NaniteMesh3D")?;
+            let mesh = doc.entities[owner].component("Mesh3D")?;
             let rig = self.rig_of(&unquote(document::field_value(&mesh.fields, &doc.source, &["asset"])?))?;
             let mut names: Vec<String> = match clips {
                 true => rig.clips.iter().map(|clip| clip.name.clone()).collect(),
@@ -4082,7 +4082,7 @@ mod script_saved_tests {
         let root = std::env::temp_dir().join(format!("hex-follows-file-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("Main.scene.hor");
-        let entity = |name: &str, x: u32| format!("entity {name} {{\n  at: ({x}, 0, 0)\n}}\n");
+        let entity = |name: &str, x: u32| format!("entity {name} {{\n  position: ({x}, 0, 0)\n}}\n");
         std::fs::write(&path, format!("scene 3d\n{}{}", entity("A", 1), entity("B", 1))).unwrap();
         let mut view = EngineWorkspaceView::new();
         view.set_workspace_data(Some(root.clone()), None);
@@ -4112,7 +4112,7 @@ mod script_saved_tests {
         let root = std::env::temp_dir().join(format!("hex-game-elsewhere-{}", std::process::id()));
         std::fs::create_dir_all(root.join("scenes")).unwrap();
         let path = root.join("scenes/Menu.scene.hor");
-        std::fs::write(&path, "scene 3d\nentity A {\n  at: (1, 0, 0)\n}\n").unwrap();
+        std::fs::write(&path, "scene 3d\nentity A {\n  position: (1, 0, 0)\n}\n").unwrap();
         std::fs::write(root.join("scenes/Cave.scene.hor"), "scene 3d\nentity A {}\n").unwrap();
         let mut view = EngineWorkspaceView::new();
         view.set_workspace_data(Some(root.clone()), None);
@@ -4124,8 +4124,8 @@ mod script_saved_tests {
         };
         let edit = |view: &mut EngineWorkspaceView, x: u32| {
             let source = view.document.as_ref().unwrap().source.clone();
-            let old = source[source.find("at: (").unwrap()..].split(',').next().unwrap().to_owned();
-            let source = source.replace(&old, &format!("at: ({x}"));
+            let old = source[source.find("position: (").unwrap()..].split(',').next().unwrap().to_owned();
+            let source = source.replace(&old, &format!("position: ({x}"));
             view.document = Some(Document::parse(path.clone(), source).unwrap());
         };
         // What the start tells is no news.
@@ -4205,7 +4205,7 @@ mod script_saved_tests {
 
     #[test]
     fn a_game_with_old_scripts_says_so_and_leads_to_the_reason() {
-        for scene in ["scene 2d\nentity A {\n  at: (1, 2)\n}\n", "scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n"] {
+        for scene in ["scene 2d\nentity A {\n  position: (1, 2)\n}\n", "scene 3d\nentity A {\n    position: (1, 2, 3),\n}\n"] {
             let mut shown = Shown::new(scene);
             let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
             let why = crate::bridge::DiagnosticItem {
@@ -4235,8 +4235,8 @@ mod script_saved_tests {
 
     #[test]
     fn a_number_is_typed_where_it_stands() {
-        let mut shown = Shown::new("scene 2d\nentity A {\n  at: (1, 2)\n  tag: hero\n}\n");
-        let position = shown.field("at");
+        let mut shown = Shown::new("scene 2d\nentity A {\n  position: (1, 2)\n  tag: hero\n}\n");
+        let position = shown.field("position");
         let y = Vec2::new(position.x + position.width * 0.75, position.center().y);
         shown.click(y);
         let editor = shown.view().edit.as_ref().expect("one click is enough");
@@ -4248,11 +4248,11 @@ mod script_saved_tests {
         shown.type_in("8x");
         shown.send(InputEvent::key(Key::Enter, true));
         assert_eq!(shown.view().edit.as_ref().unwrap().fault.as_deref(), Some("8x is no number"));
-        assert!(shown.source().contains("at: (1, 2)"));
+        assert!(shown.source().contains("position: (1, 2)"));
         shown.send(InputEvent::key(Key::Backspace, true));
         shown.send(InputEvent::key(Key::Enter, true));
         assert!(shown.view().edit.is_none());
-        assert!(shown.source().contains("at: (1, 8)"), "{}", shown.source());
+        assert!(shown.source().contains("position: (1, 8)"), "{}", shown.source());
 
         // All of them at once, taken by a click somewhere else.
         shown.click(y);
@@ -4260,13 +4260,13 @@ mod script_saved_tests {
         let empty = shown.view().layout(Shown::BOUNDS).tree;
         shown.click(Vec2::new(empty.center().x, empty.bottom() - 4.0));
         assert!(shown.view().edit.is_none());
-        assert!(shown.source().contains("at: (5, 6)"), "{}", shown.source());
+        assert!(shown.source().contains("position: (5, 6)"), "{}", shown.source());
     }
 
     #[test]
     fn tab_goes_from_one_number_to_the_next() {
-        let mut shown = Shown::new("scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n");
-        let position = shown.field("at");
+        let mut shown = Shown::new("scene 3d\nentity A {\n    position: (1, 2, 3),\n}\n");
+        let position = shown.field("position");
         shown.click(Vec2::new(position.x + position.width * 0.15, position.center().y));
         for (axis, typed) in [(0, "4"), (1, "5"), (2, "6")] {
             assert!(shown.ui.wants_tab_input());
@@ -4275,7 +4275,7 @@ mod script_saved_tests {
             shown.send(InputEvent::key(Key::Tab, true));
         }
         assert!(shown.view().edit.is_none());
-        assert!(shown.source().contains("at: (4, 5, 6)"), "{}", shown.source());
+        assert!(shown.source().contains("position: (4, 5, 6)"), "{}", shown.source());
 
         // And back again. What is no number keeps its box.
         shown.click(Vec2::new(position.x + position.width * 0.5, position.center().y));
@@ -4306,7 +4306,7 @@ mod script_saved_tests {
 
     #[test]
     fn the_menu_for_new_entities_says_what_its_parts_are() {
-        let shown = Shown::new("scene 3d\nentity Thing {\n    at: (0, 0, 0),\n}\n");
+        let shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
         let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
         assert!(at("One block") < at("Room") && at("Room") < at("Several blocks to start with"));
@@ -4320,7 +4320,7 @@ mod script_saved_tests {
 
     #[test]
     fn typing_searches_the_menu_for_new_entities() {
-        let mut shown = Shown::new("scene 3d\nentity Thing {\n    at: (0, 0, 0),\n}\n");
+        let mut shown = Shown::new("scene 3d\nentity Thing {\n    position: (0, 0, 0),\n}\n");
         let button = shown.area(|hit| *hit == Hit::AddEntity);
         shown.click(button.center());
         let names = |view: &EngineWorkspaceView| -> Vec<String> {
@@ -4351,7 +4351,7 @@ mod script_saved_tests {
 
     #[test]
     fn a_picture_of_the_ground_is_searched_by_typing_or_dropped_on_its_field() {
-        let mut shown = Shown::new("scene 3d\nentity Floor {\n    at: (0, 0, 0),\n}\n");
+        let mut shown = Shown::new("scene 3d\nentity Floor {\n    position: (0, 0, 0),\n}\n");
         let root = std::env::temp_dir().join(format!("hex-ground-pictures-{}", std::process::id()));
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         view.document.as_mut().unwrap().add_ground(0, None).unwrap();
@@ -4360,7 +4360,7 @@ mod script_saved_tests {
         view.dock.files = files.iter().map(|file| root.join(file)).collect();
         let layer = |view: &EngineWorkspaceView, nth: usize| {
             let parts = &view.document.as_ref().unwrap().entities[0].components;
-            parts.iter().enumerate().filter(|(_, part)| part.kind == "GroundLayer3D").nth(nth).unwrap().0
+            parts.iter().enumerate().filter(|(_, part)| part.kind == "TerrainLayer3D").nth(nth).unwrap().0
         };
         let map = |part: usize| Property::new(Some(part), "base_color_map", "\"\"");
         let first = map(layer(view, 0));
@@ -4393,7 +4393,7 @@ mod script_saved_tests {
         let script = "enum Kind { small, large }\n\
                       behaviour Many(number: f32, place: vec3, turn: angle, kind: Kind, says: text, wait: duration = 2s, \
                       all: list<int> = [], mood: Kind = Kind.small) {}\n";
-        let mut shown = Shown::new("scene 2d\nentity A {\n    at: (0, 0),\n    Many many {},\n}\n");
+        let mut shown = Shown::new("scene 2d\nentity A {\n    position: (0, 0),\n    Many many {},\n}\n");
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         view.read_script(Path::new("scripts/Many.hor"), script);
         view.inspector.invalidate();
@@ -4482,7 +4482,7 @@ mod script_saved_tests {
                       @when(walks) odd: f32 = 1) {}\n";
         // What has a value in the scene keeps its place in the script.
         let entity = |name: &str| {
-            format!("entity {name} {{\n    at: (0, 0),\n    Slime slime {{\n        reach: 5,\n        way: 7,\n    }},\n}}\n")
+            format!("entity {name} {{\n    position: (0, 0),\n    Slime slime {{\n        reach: 5,\n        way: 7,\n    }},\n}}\n")
         };
         let mut shown = Shown::new(&format!("scene 2d\n{}{}", entity("A"), entity("B")));
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
@@ -4525,7 +4525,7 @@ mod script_saved_tests {
 
     #[test]
     fn the_help_of_a_button_does_not_cover_the_list_it_opened() {
-        let mut shown = Shown::new("scene 2d\nentity A {\n    at: (0, 0),\n}\n");
+        let mut shown = Shown::new("scene 2d\nentity A {\n    position: (0, 0),\n}\n");
         let at = shown.area(|hit| *hit == Hit::AddEntity).center();
         let help = |shown: &Shown| shown.view().tooltip_at(Shown::BOUNDS, at).filter(|text| !text.is_empty());
         assert!(help(&shown).is_some());
@@ -4540,7 +4540,7 @@ mod script_saved_tests {
     fn a_new_component_is_scrolled_to() {
         let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
         let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
-        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    at: (0, 0, 0),\n{parts}}}\n"));
+        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    position: (0, 0, 0),\n{parts}}}\n"));
         let is_there = |shown: &Shown| {
             let hits = shown.view().hits.borrow();
             hits.iter().any(|region| region.hit == Hit::RemoveComponent(4) && region.area.height > 20.0)
@@ -4555,7 +4555,7 @@ mod script_saved_tests {
     #[test]
     fn nothing_new_goes_under_the_sun() {
         let source = "scene 3d\nentity Sun {\n    rotation: (-0.8, 0, 0),\n    DirectionalLight3D light {},\n}\n\
-                      entity Hall {\n    at: (0, 0, 0),\n}\nentity Ground {\n    Ground3D ground {},\n}\n";
+                      entity Hall {\n    position: (0, 0, 0),\n}\nentity Ground {\n    Terrain3D ground {},\n}\n";
         let mut shown = Shown::new(source);
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
         let named = |view: &EngineWorkspaceView, name: &str| {
@@ -4571,7 +4571,7 @@ mod script_saved_tests {
         let lamp = named(view, "OmniLight").unwrap();
         assert_eq!(view.document.as_ref().unwrap().entities[lamp].parent, named(view, "Hall"));
         view.select(named(view, "Ground"));
-        view.create_beside(Some("GroundLayer3D"));
+        view.create_beside(Some("TerrainLayer3D"));
         // A kind of plant goes to the field it grows in, and none stand there until somebody paints them.
         let ground = named(view, "Ground").unwrap();
         view.document.as_mut().unwrap().add_component(ground, "PlantField3D").unwrap();
@@ -4582,7 +4582,7 @@ mod script_saved_tests {
         assert_eq!(ground.components.iter().filter(|component| component.kind == "PlantKind3D").count(), 2);
         let kind = ground.component("PlantKind3D").unwrap();
         assert_eq!(document::field_value(&kind.fields, &document.source, &["density"]), Some("0"));
-        assert!(document.entities[named(view, "Ground").unwrap()].component("GroundLayer3D").is_some());
+        assert!(document.entities[named(view, "Ground").unwrap()].component("TerrainLayer3D").is_some());
         assert_eq!(document.entities.len(), 5);
     }
 
@@ -4592,7 +4592,7 @@ mod script_saved_tests {
         std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let mut view = EngineWorkspaceView::new();
         view.root = Some(root.clone());
-        let source = "scene 3d\nentity Crate {\n    at: (1, 0, 0),\n}\n";
+        let source = "scene 3d\nentity Crate {\n    position: (1, 0, 0),\n}\n";
         view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
         view.save_as_prefab(0).unwrap();
         assert!(root.join("prefabs/Crate.prefab.hor").is_file());
@@ -4710,7 +4710,7 @@ mod script_saved_tests {
         .expect("a prefab");
         std::fs::write(
             root.join("scenes/Main.scene.hor"),
-            "scene 2d\nentity One : prefabs.frog {\n  at: (0, 0)\n}\n",
+            "scene 2d\nentity One : prefabs.frog {\n  position: (0, 0)\n}\n",
         )
         .expect("a scene");
 

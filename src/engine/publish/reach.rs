@@ -381,7 +381,7 @@ impl<'a> Index<'a> {
 
 /// The 3D components whose files are cooked, and the fields that name them. Whatever is named anywhere else is read as
 /// it is.
-const COOKED: [&str; 5] = ["NaniteMesh3D", "Material3D", "ParticleEmitter3D", "GroundLayer3D", "PlantKind3D"];
+const COOKED: [&str; 5] = ["Mesh3D", "Material3D", "ParticleEmitter3D", "TerrainLayer3D", "PlantKind3D"];
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
 
 /// How a document or a script names a file.
@@ -814,8 +814,8 @@ mod tests {
         write(
             "Main.scene.hor",
             r#"scene 3d
-entity Ring { NaniteMesh3D mesh { asset: "models/ring.glb" } }
-entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
+entity Ring { Mesh3D mesh { asset: "models/ring.glb" } }
+entity Chair { Mesh3D mesh { asset: "models/room.gltf#Chair" } }
 "#,
         );
         write("models/ring.glb", "");
@@ -837,7 +837,7 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
     fn a_gltf_ships_with_files_that_have_spaces_in_their_names() {
         let kept = kept("gltf-spaces", &[
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
-            ("Main.scene.hor", "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/old room.gltf\" } }\n"),
+            ("Main.scene.hor", "scene 3d\nentity A { Mesh3D mesh { asset: \"models/old room.gltf\" } }\n"),
             (
                 "models/old room.gltf",
                 r#"{"buffers":[{"uri":"old%20room.bin"}],"images":[{"uri":"my%20maps/dark%20wood.png"},{"uri":"../b%C3%A4r.png"}]}"#,
@@ -859,7 +859,7 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
             (
                 "Main.scene.hor",
-                "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/chair.obj\" } }\nentity B { NaniteMesh3D mesh { asset: \"models/far.obj\" } }\n",
+                "scene 3d\nentity A { Mesh3D mesh { asset: \"models/chair.obj\" } }\nentity B { Mesh3D mesh { asset: \"models/far.obj\" } }\n",
             ),
             ("models/chair.obj", "# a chair\nmtllib \\\r\n old chair.mtl\nv 0 0 0\n"),
             ("models/old chair.mtl", "newmtl seat\nmap_Kd -s 1 1 1 \\\nmy maps\\dark wood.png\nnorm bumps.png\n"),
@@ -892,7 +892,7 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
     fn a_glb_ships_with_the_pictures_outside_of_it() {
         let kept = kept("glb-outside", &[
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
-            ("Main.scene.hor", "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"models/dome.glb\" } }\n"),
+            ("Main.scene.hor", "scene 3d\nentity A { Mesh3D mesh { asset: \"models/dome.glb\" } }\n"),
             ("models/dome.glb", &glb(r#"{"images":[{"uri":"../sky/dark%20sky.png"},{"bufferView":0}]}"#)),
             ("sky/dark sky.png", ""),
             ("sky/other.png", ""),
@@ -907,7 +907,7 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
             (
                 "Main.scene.hor",
-                "scene 3d\nentity A { NaniteMesh3D mesh { asset: \"m/a.gltf\" } }\nentity B { NaniteMesh3D mesh { asset: \"m/b.glb\" } }\nentity C { NaniteMesh3D mesh { asset: \"m/c.obj\" } }\nentity D { NaniteMesh3D mesh { asset: \"m/d.obj\" } }\n",
+                "scene 3d\nentity A { Mesh3D mesh { asset: \"m/a.gltf\" } }\nentity B { Mesh3D mesh { asset: \"m/b.glb\" } }\nentity C { Mesh3D mesh { asset: \"m/c.obj\" } }\nentity D { Mesh3D mesh { asset: \"m/d.obj\" } }\n",
             ),
             ("m/a.gltf", r#"{"buffers":[{"uri":"a.bin"},{"uri":"data:,x"}],"images":[{"uri":"dark%20wood.png"},{"uri":"dark%20wood.png"}]}"#),
             ("m/a.bin", ""),
@@ -938,16 +938,16 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
             (
                 "Main.scene.hor",
                 r#"scene 3d
-entity Room { NaniteMesh3D mesh { asset: "m/room.gltf#Chair" }, Material3D paint { base_color_map: "m/paint.png" } }
-entity Kept { NaniteMesh3D mesh { asset: "kept/box.obj" } }
+entity Room { Mesh3D mesh { asset: "m/room.gltf#Chair" }, Material3D paint { base_color_map: "m/paint.png" } }
+entity Kept { Mesh3D mesh { asset: "kept/box.obj" } }
 entity Table : prefabs.table { mesh.asset: "m/round.obj", paint.base_color_map: "m/red.png", door.asset: "m/door.obj" }
-entity Broken { NaniteMesh3D mesh { asset: "m/broken.gltf" } }
-entity Swap { Swapper swap { asset: "m/swap.obj" }, NaniteMesh3D mesh { asset: "m/swap.obj" } }
+entity Broken { Mesh3D mesh { asset: "m/broken.gltf" } }
+entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap.obj" } }
 "#,
             ),
             (
                 "prefabs/table.prefab.hor",
-                "prefab 3d\nentity Table { NaniteMesh3D mesh { asset: \"m/table.obj\" }, Material3D paint { }, Door door { } }\n",
+                "prefab 3d\nentity Table { Mesh3D mesh { asset: \"m/table.obj\" }, Material3D paint { }, Door door { } }\n",
             ),
             ("Show.hor", "func show(name: text) { sprite.asset = $\"m/{name}.png\"; sprite.asset = \"m/hero.png\"; }\nlet maps = [\"maps/a.tmx\", \"maps/list.json\"];"),
             (
@@ -1010,7 +1010,7 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, NaniteMesh3D mesh { asset: "
         let plan = planned("shared", &[
             ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
             ("Main.scene.hor", scene),
-            ("prefabs/table.prefab.hor", "prefab 3d\nentity Table { NaniteMesh3D mesh { }, Door door { } }\n"),
+            ("prefabs/table.prefab.hor", "prefab 3d\nentity Table { Mesh3D mesh { }, Door door { } }\n"),
             ("prefabs/player.prefab.hor", "prefab 3d\nentity Player { PrototypeBlock3D mesh { } }\n"),
             ("m/round.obj", ""),
             ("m/door.obj", ""),
@@ -1039,7 +1039,7 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, NaniteMesh3D mesh { asset: "
         let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
         write("project.hor", "project { entry_scene: \"scenes/menu.scene.hor\" }");
         for name in ["menu", "level1", "level_2", "secret", "draft"] {
-            write(&format!("scenes/{name}.scene.hor"), &format!("scene 3d\nentity Room {{ NaniteMesh3D mesh {{ asset: \"models/{name}.glb\" }} }}\n"));
+            write(&format!("scenes/{name}.scene.hor"), &format!("scene 3d\nentity Room {{ Mesh3D mesh {{ asset: \"models/{name}.glb\" }} }}\n"));
             write(&format!("models/{name}.glb"), "");
         }
         // A scene is a value, so it need not stand in the call.

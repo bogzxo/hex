@@ -22,7 +22,7 @@ func read_body(body: text, indent: text): Body {
         } else if sign == "\\$" {
             written += "$";
         } else {
-            let number: text = regex.find("\\d+", sign).text;
+            let number: text = regex.find("\\d+", sign)?.text ?? "0";
             let order = number == "0" ? 1000000 : core.text.int(number);
             let colon = core.text.index_of(sign, ":");
             let inside = colon < 0 ? "" : sign[colon + 1..^1];

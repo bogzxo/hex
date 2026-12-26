@@ -18,7 +18,7 @@ use horizon_graphics::Image;
 use super::document::{Document, field_value, unquote};
 use super::model_picture;
 
-const MESH: &str = "NaniteMesh3D";
+const MESH: &str = "Mesh3D";
 /// Above that a file is only prepared for a scene that has the model, and not for its card alone.
 const LARGEST: u64 = 32 << 20;
 

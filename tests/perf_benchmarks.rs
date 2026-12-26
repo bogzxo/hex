@@ -272,7 +272,7 @@ behaviour StalkerAi(speed: f32 = 90.0) for prefabs.stalker {
     func tick(dt: f32) {
         let dir = normalize(scene.Hero.world_position - me.world_position)
         me.body.velocity = dir * speed
-        await wait(12fr)
+        await 12fr
     }
     // Pathfinding runs off-thread inside a worker isolate.
     let path: list<ivec2> = []

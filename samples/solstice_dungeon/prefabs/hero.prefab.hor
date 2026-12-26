@@ -1,6 +1,6 @@
 prefab 2d
 entity Hero {
-    at: (0, 0),
+    position: (0, 0),
     size: (24, 24),
     tag: player,
     layer: actors,
@@ -26,7 +26,7 @@ entity Hero {
         enabled: false,
     },
     Light2D lantern {
-        radius: 150,
+        range: 150,
         intensity: 1.2,
         color: 0xffd27d,
         height: 34,
@@ -41,6 +41,6 @@ entity Hero {
         dash_speed: 840,
     },
     entity AimOrigin {
-        at: (14, 0),
+        position: (14, 0),
     },
 }
