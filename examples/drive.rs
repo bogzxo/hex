@@ -14,7 +14,8 @@
 //! drag 300 200 400 250     press, move and let go
 //! hold alt                 keys held for the pointer steps after it; without a name none
 //! scroll -3                turn the wheel over the pointer by lines
-//! wait 500                 milliseconds
+//! wait 500                 milliseconds, in which nothing is drawn
+//! draw 5000                milliseconds in which every frame is drawn, which a 3D scene needs until it is there
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
 //! say done                 print a word and how long the script has run
 //! ```
@@ -27,6 +28,7 @@ use hex_ide::{AppAction, HexApp, LaunchOptions};
 use horizon::graphics::{GraphicsDevice, RenderTarget};
 use horizon::pipeline2d::{FrameInput2D, Pipeline2D};
 use horizon::prelude::*;
+use horizon::scene3d::SceneRenderer3D;
 use horizon::{Capture, Typed};
 use horizon_input::{Modifiers, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
 
@@ -37,6 +39,8 @@ struct Hex {
     gpu: GraphicsDevice,
     target: RenderTarget,
     pipeline: Pipeline2D,
+    /// Made with the first 3D scene that is on show, like the window does it.
+    scenes: Option<Box<SceneRenderer3D>>,
     scale: f32,
     at: Vec2,
     held: Modifiers,
@@ -58,6 +62,7 @@ impl Hex {
             gpu,
             target,
             pipeline,
+            scenes: None,
             scale,
             at: Vec2::ZERO,
             held: Modifiers::default(),
@@ -79,21 +84,34 @@ impl Hex {
         }
     }
 
+    fn draw(&mut self) {
+        self.frame();
+        let frame = self.engine.frame();
+        let mut input = FrameInput2D::new(&frame.canvas)
+            .with_clear(Some(frame.clear_color))
+            .with_timing(frame.dt, frame.time);
+        if !frame.ui_canvas.is_empty() {
+            input = input.with_ui(&frame.ui_canvas);
+        }
+        if let Some(world) = &frame.world3d {
+            let scenes = self
+                .scenes
+                .get_or_insert_with(|| Box::new(SceneRenderer3D::on(&self.gpu)));
+            let mut encoder = self.gpu.encoder("3D scene");
+            scenes.draw(&mut encoder, world);
+            self.gpu.submit(encoder);
+            input = input.with_layers(scenes.layers());
+        }
+        self.pipeline.apply_presentation(&frame.presentation);
+        self.pipeline
+            .render_target(&self.target, frame.scale_factor, input)
+            .expect("a frame");
+    }
+
     fn shot(&mut self, path: &Path, part: Option<[f32; 4]>) {
         // What is drawn for the first time can need a frame to get its pictures and letters ready.
         for _ in 0..2 {
-            self.frame();
-            let frame = self.engine.frame();
-            let mut input = FrameInput2D::new(&frame.canvas)
-                .with_clear(Some(frame.clear_color))
-                .with_timing(frame.dt, frame.time);
-            if !frame.ui_canvas.is_empty() {
-                input = input.with_ui(&frame.ui_canvas);
-            }
-            self.pipeline.apply_presentation(&frame.presentation);
-            self.pipeline
-                .render_target(&self.target, frame.scale_factor, input)
-                .expect("a frame");
+            self.draw();
         }
         let [full_width, full_height] = self.target.size();
         let [x, y, width, height] = part.map_or([0, 0, full_width, full_height], |part| {
@@ -222,6 +240,12 @@ impl Hex {
                 self.wait(Duration::from_millis(200));
             }
             "wait" => self.wait(Duration::from_millis(number(0) as u64)),
+            "draw" => {
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_millis(number(0) as u64) {
+                    self.draw();
+                }
+            }
             "shot" => {
                 let part = (words.len() == 5).then(|| [number(1), number(2), number(3), number(4)]);
                 self.shot(Path::new(words[0]), part);
