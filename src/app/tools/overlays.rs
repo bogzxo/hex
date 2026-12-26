@@ -380,7 +380,7 @@ impl super::super::HexApp {
     }
 
     /// `f` on the editor of the file on screen, without touching the layout.
-    fn tools_read_code<R>(&self, f: impl FnOnce(&Ui, &CodeEditor) -> R) -> Option<R> {
+    pub(in crate::app) fn tools_read_code<R>(&self, f: impl FnOnce(&Ui, &CodeEditor) -> R) -> Option<R> {
         let tab = self.editor.active_tab()?.id();
         if self.mounted_tab != Some(tab) {
             return None;
@@ -957,7 +957,7 @@ fn test_dots(ui: &Ui, code: &CodeEditor, bounds: Rect, marks: &[FileTestMark]) -
             let at = TextPosition::new(mark.line, 0);
             let at = code.position_screen_pos(bounds, &ui.font, at)?;
             (at.y >= bounds.y + height && at.y <= bounds.bottom()).then_some(TestDot {
-                at: Vec2::new(bounds.x + 6.0, at.y - height * 0.5),
+                at: Vec2::new(bounds.x + 7.0, at.y - height * 0.5),
                 passed: mark.passed,
             })
         })

@@ -231,7 +231,8 @@ mod tests {
         window.frame();
         assert_eq!(in_italics(&mut window), None);
         compare(&mut window, "three.rs");
-        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree)", "three.rs (Working Tree)"]);
+        // The star is right, since nothing saved what was written there.
+        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree) *", "three.rs (Working Tree)"]);
         let _ = fs::remove_dir_all(project.parent().expect("the folder of the test"));
     }
 

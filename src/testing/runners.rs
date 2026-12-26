@@ -181,6 +181,11 @@ pub fn dotnet_filter(names: &[String]) -> String {
 /// Returns the running Hex executable (`hex-ide.exe hidl ...`), which embeds `hidl-cli`.
 #[must_use]
 pub fn hidl_program() -> String {
+    // The tests run the programs that were built with them, and not those of a Hex that is installed.
+    #[cfg(test)]
+    if std::env::var_os("HEX_TEST_PROGRAMS").is_some() {
+        return crate::app::session_tests::built("hidl").to_string_lossy().into_owned();
+    }
     if let Some(path) = crate::tools::hidl::resolve_hidl_binary(None) {
         return path.to_string_lossy().into_owned();
     }

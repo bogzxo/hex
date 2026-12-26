@@ -812,13 +812,15 @@ impl super::HexApp {
         };
         // `restore_sessions` and the folder rules are the user's, applied before the dock decides.
         let terminal_settings = self.settings.borrow().terminal.clone();
+        let own = self.workspace_folders();
+        let is_there = |folder: &str| super::terminal::may_look_for(folder, &own) && Path::new(folder).is_dir();
         let restored = self
             .terminal_with(|term| {
                 term.apply_settings(&terminal_settings);
                 if !term.options().restore_sessions || term.tab_count() > 0 {
                     return false;
                 }
-                term.restore_session(&session, &|folder| Path::new(folder).is_dir(), true)
+                term.restore_session(&session, &is_there, true)
             })
             .unwrap_or(false);
         if restored {

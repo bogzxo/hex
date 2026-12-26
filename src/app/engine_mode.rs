@@ -376,7 +376,7 @@ impl super::HexApp {
             command("engine.run_game", "Engine: Play the Game from Its First Scene", ""),
             command("engine.stop", "Engine: Stop Game Preview", ""),
             command("engine.step", "Engine: Step One Frame", "."),
-            command("engine.publish_game", "Engine: Publish Game\u{2026}", ""),
+            command("engine.publish_game", "Engine: Publish Game...", ""),
             command(
                 "engine.open_in_engine",
                 "Engine: Open This Scene or Prefab in the Engine",

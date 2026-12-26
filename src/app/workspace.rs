@@ -1334,7 +1334,7 @@ fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
 /// shells (no shell starts until one is asked for, as `terminal_show` does).
 #[cfg(not(target_arch = "wasm32"))]
 fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
-    if term.profiles().is_empty() {
+    if term.wants_profiles() {
         term.discover_machine_profiles(true);
     }
     let Some(profile) = term.usual_profile().cloned() else {

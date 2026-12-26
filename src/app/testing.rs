@@ -198,7 +198,8 @@ impl super::HexApp {
             self.testing_run_selected(debug, "Open a test file to run the tests in it.");
             return;
         };
-        let line = self.with_editor(|ed| ed.status_info().line);
+        let caret = self.with_editor(|ed| ed.status_info().line);
+        let line = self.tools_read_code(|_, code| under_attributes(code.document().lines(), caret)).unwrap_or(caret);
         match self.testing_state.controller.tests_at(&path, line) {
             Some(mut request) => {
                 request.debug = debug;
@@ -628,8 +629,29 @@ impl super::HexApp {
     }
 }
 
+/// The line of the function that the attribute in `line` belongs to, or `line` itself. Both count from 1.
+fn under_attributes(lines: &[String], line: usize) -> usize {
+    let text = |at: usize| lines.get(at - 1).map_or("", |line| line.trim_start());
+    let is_attribute = |at: usize| ["@", "#[", "["].iter().any(|start| text(at).starts_with(start));
+    let has_function = |at: usize| crate::tools::debug::function_header(text(at)).is_some();
+    let mut at = line.max(1);
+    while is_attribute(at) && !has_function(at) {
+        at += 1;
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_attribute_belongs_to_the_test_below_it() {
+        let lines = "func test_a(): bool => true;\n@scene(scenes.Level)\n@slow\nfunc test_b(): bool => true;\n@scene(scenes.Level) func test_c(): bool => true;\n#[test]\nfn d() {}\n@end";
+        let lines: Vec<String> = lines.lines().map(str::to_owned).collect();
+        let found: Vec<_> = (1..=9).map(|line| super::under_attributes(&lines, line)).collect();
+        assert_eq!(found, [1, 4, 4, 4, 5, 7, 7, 9, 9]);
+        assert_eq!(super::under_attributes(&[], 0), 1);
+    }
+
     #[test]
     fn the_test_menu_reaches_the_test_explorer() {
         let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());

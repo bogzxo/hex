@@ -163,11 +163,12 @@ impl HexApp {
             .collect();
         for event in input.events() {
             match &event.event {
+                // A menu with the keyboard takes the key itself. Closed here, whoever has the keyboard next would get it too.
                 InputEvent::Key {
                     key: Key::Escape,
                     down: true,
                     ..
-                } if self.shell_tab_menu_open() => self.shell_close_tab_menu(),
+                } if self.shell_tab_menu_open() && !self.shell_tab_menu_has_keys() => self.shell_close_tab_menu(),
                 InputEvent::Pointer(p) if p.phase == Phase::Down => {
                     // The engine hands the pointer over in the units the UI is laid out in.
                     let at = p.position;
@@ -184,6 +185,18 @@ impl HexApp {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn shell_tab_menu_has_keys(&self) -> bool {
+        let tabs = &self.shell_state.tabs;
+        self.ui.focused().is_some_and(|id| [tabs.widget, tabs.editor_widget].contains(&Some(id)))
+    }
+
+    /// Gives the keyboard back once a menu has closed on a key of its own. Call it after `update_ui`.
+    pub(in crate::app) fn shell_leave_closed_menu(&mut self) {
+        if self.shell_tab_menu_has_keys() && !self.shell_tab_menu_open() {
+            self.shell_close_tab_menu();
         }
     }
 

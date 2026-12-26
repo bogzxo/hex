@@ -1159,7 +1159,7 @@ impl ExplorerPanel {
                     facts.size_exact_label.clone()
                 }];
                 if let Some(text) = &facts.text {
-                    parts.push(format!("{} lines", text.lines));
+                    parts.push(counted(text.lines, "line"));
                     parts.push(text.encoding.clone());
                     parts.push(text.line_endings.clone());
                     parts.push(text.indentation.clone());

@@ -297,13 +297,27 @@ impl FunctionCost {
     }
 }
 
+/// A line without the attributes at its start, such as `@scene(scenes.Level, limit: 90s)`.
+pub(crate) fn without_attributes(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    while let Some(attribute) = rest.strip_prefix('@') {
+        let name = attribute.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.'));
+        rest = match name.strip_prefix('(').map(|inside| inside.split_once(')')) {
+            Some(Some((_, after))) => after.trim_start(),
+            // It goes on in the next line.
+            Some(None) => "",
+            None => name.trim_start(),
+        };
+    }
+    rest
+}
+
 /// The name a line declares a function with, `None` for any other line.
 pub(crate) fn function_header(line: &str) -> Option<&str> {
-    let mut words = line
-        .trim_start()
+    let mut words = without_attributes(line)
         .split(|c: char| c.is_whitespace() || c == '(' || c == '<')
         .filter(|word| !word.is_empty())
-        .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "static" | "extern"));
+        .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "once" | "static" | "extern"));
     matches!(words.next(), Some("func" | "fn" | "def" | "function"))
         .then(|| words.next())
         .flatten()
@@ -1545,6 +1559,14 @@ impl DebugManager {
             return Err("no previous debug launch configuration".to_owned());
         };
         self.launch(cfg)
+    }
+
+    /// A game that says nothing. It is connected until what is returned is dropped.
+    #[cfg(test)]
+    pub(crate) fn attach_silent_game(&mut self) -> std::io::PipeWriter {
+        let (input, connection) = std::io::pipe().expect("a pipe");
+        self.attach_game(input, std::io::sink());
+        connection
     }
 
     /// Whether the session is with a game that stands still, but at no line of a script.
@@ -3161,7 +3183,7 @@ mod tests {
     #[test]
     fn a_game_goes_back_by_ticks_while_it_is_held() {
         let mut debug = DebugManager::new();
-        debug.attach_game(std::io::empty(), std::io::sink());
+        let _connection = debug.attach_silent_game();
         assert!(!debug.step_back(), "it says nothing of a history");
         assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Script Execution Settings")));
 
@@ -3272,7 +3294,7 @@ mod tests {
 
     #[test]
     fn adds_line_counts_up_by_function() {
-        let lines: Vec<String> = "func a(): int {\n  let x = 1;\n  x\n}\nfunc b() {\n  a();\n}"
+        let lines: Vec<String> = "func a(): int {\n  let x = 1;\n  x\n}\nonce async func b() {\n  a();\n}"
             .lines()
             .map(str::to_owned)
             .collect();

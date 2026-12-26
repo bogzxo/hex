@@ -969,6 +969,8 @@ fn whoever_saves_with_a_slider_in_the_hand_lets_go_of_it() {
     tab.editor.press(Press::Stage(Stage::Ragdoll), Rect::default(), 0.0);
     tab.editor.select(Some(Part::Role(FOREARMS[0])));
     tab.draw(WINDOW, None, &mut Frame { scale_factor: 1.0, ..Frame::default() });
+    // The panels are painted after the viewport, and only that says where a slider is.
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
     let track = tab.spots.iter().find(|spot| spot.press == Press::Slide(Slider::Radius)).unwrap().area.center();
     send(&mut tab, InputEvent::mouse(MouseButton::Left, true, track), track);
     assert!(tab.editor.is_sliding() && tab.stage.is_held());

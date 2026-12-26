@@ -498,7 +498,7 @@ fn shorten(text: &str, most: usize) -> String {
     out
 }
 
-fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
+pub(super) fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
     let key = normalize_path_key(path);
     roots.iter().any(|root| {
         let mut base = normalize_path_key(root);

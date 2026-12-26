@@ -1948,6 +1948,15 @@ pub struct TestDot {
     pub passed: bool,
 }
 
+impl TestDot {
+    const PX: f32 = 12.0;
+
+    /// The same as in the Test Explorer, a shape as well as a color for those who don't tell green from red.
+    fn icon(self) -> Option<char> {
+        crate::theme::Theme::codicon(if self.passed { "pass" } else { "error" })
+    }
+}
+
 /// What the [`CausalLayer`] asks of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CausalAction {
@@ -2367,21 +2376,15 @@ impl Widget for CausalLayer {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        // A shape as well as a color, for those who do not tell green from red
-        for dot in &self.dots {
-            let (glyph, color) = if dot.passed {
-                ("\u{2713}", ctx.theme.success)
-            } else {
-                ("\u{2717}", ctx.theme.danger)
-            };
-            let size = ctx.font.measure(glyph, SMALL_PX);
-            ctx.canvas.text(
-                ctx.font,
-                glyph,
-                Vec2::new(dot.at.x - size.x * 0.5, dot.at.y - size.y * 0.5),
-                SMALL_PX,
-                color,
-            );
+        // The font of the code has no check mark, so these are icons.
+        let icons = (!self.dots.is_empty()).then(Font::icons);
+        for (dot, icons) in self.dots.iter().zip(icons.iter().cycle()) {
+            let Some(icon) = dot.icon() else { continue };
+            let mut buffer = [0; 4];
+            let icon: &str = icon.encode_utf8(&mut buffer);
+            let size = Vec2::new(icons.measure(icon, TestDot::PX).x, icons.line_height(TestDot::PX));
+            let color = if dot.passed { ctx.theme.success } else { ctx.theme.danger };
+            ctx.canvas.text(icons, icon, (dot.at - size * 0.5).round(), TestDot::PX, color);
         }
         if let Some(panel) = self.pin_rect(ctx.bounds) {
             self.paint_pins(ctx, panel);
@@ -2495,7 +2498,8 @@ mod ribbon_tests {
     #[test]
     fn the_ticks_of_a_game_are_shown_while_a_debugger_looks_into_it() {
         let mut tools = Tools::new();
-        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        // With an input that ends at once the session would be over at some moment of the test.
+        let _connection = tools.debug.attach_silent_game();
         let mut bar = TimelineBar::new();
         bar.show_engine(Some((100, 498, 499)));
         bar.sync_from_tools(&tools);
@@ -2516,9 +2520,15 @@ mod ribbon_tests {
     }
 
     #[test]
+    fn the_marks_of_tests_are_icons_of_two_shapes() {
+        let [passed, failed] = [true, false].map(|passed| TestDot { at: Vec2::ZERO, passed }.icon());
+        assert!(passed.is_some() && failed.is_some() && passed != failed);
+    }
+
+    #[test]
     fn a_held_game_can_go_back_and_on_from_the_toolbar() {
         let mut tools = Tools::new();
-        tools.debug.attach_game(std::io::empty(), std::io::sink());
+        let _connection = tools.debug.attach_silent_game();
         let mut bar = DebugToolbar::new();
         let enabled = |bar: &DebugToolbar, tool: Tool| bar.buttons().iter().any(|button| button.tool == tool && button.enabled);
         bar.sync_from_tools(&tools);

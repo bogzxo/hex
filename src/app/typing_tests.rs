@@ -24,6 +24,17 @@ impl Window {
         self.0.tick(0.016);
     }
 
+    /// Until no panel is on its way any more. A place on the screen that a test reads before that is another one later.
+    pub(super) fn comes_to_rest(&mut self) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        self.frame();
+        while self.0.top_scene_mut::<HexApp>().expect("the app").panes_move() {
+            assert!(std::time::Instant::now() < end, "the panels don't come to rest");
+            self.frame();
+        }
+        self.frame();
+    }
+
     /// A key that types `text`, down and up again.
     pub(super) fn key(&mut self, key: Key, text: Option<&str>) {
         for down in [true, false] {

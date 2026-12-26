@@ -3135,11 +3135,16 @@ mod hover_walk_tests {
         ] {
             let at = |column| horizon_text::TextPosition::new(line, column);
             let range = horizon::ui::editor_services::TextRange::new(at(columns.0), at(columns.1));
-            let bounds = window.app().with_mounted_editor(|ed| ed.word_bounds(range)).flatten().expect("on screen");
-            window.move_to(Vec2::new(bounds.x + bounds.width * 0.5, bounds.y + bounds.height * 0.5));
-            std::thread::sleep(std::time::Duration::from_millis(600));
             let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            // The row above the text comes a moment after the file, and the word goes down with the text. The pointer goes
+            // along, or it would rest over the word that was above.
+            let mut pointer = Vec2::ZERO;
             let hover = loop {
+                let word = window.app().with_mounted_editor(|ed| ed.word_bounds(range)).flatten().expect("on screen").center();
+                if word != pointer {
+                    pointer = word;
+                    window.move_to(word);
+                }
                 window.frame();
                 let hover = window.app().with_mounted_editor(|ed| ed.services().hover().cloned()).flatten();
                 if let Some(hover) = hover.filter(|_| window.card().is_some()) {
@@ -3151,8 +3156,17 @@ mod hover_walk_tests {
             assert!(hover.contents.contains(says), "{}", hover.contents);
             assert_eq!(hover.action, label);
 
-            let card = window.card().expect("the card");
-            let button = Vec2::new(card.x + 30.0, card.y + card.height - 18.0);
+            // It is where it was painted last. The one before was in the line above.
+            let mut before = None;
+            let button = loop {
+                window.frame();
+                let now = window.app().with_mounted_editor(|ed| ed.services().hover_button()).flatten();
+                if let Some(button) = now.filter(|_| now == before) {
+                    break button.center();
+                }
+                before = now;
+                assert!(std::time::Instant::now() < end, "no button in line {line}");
+            };
             window.move_to(button);
             for phase in [Phase::Down, Phase::Up] {
                 window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, button, MouseButton::Left)));
