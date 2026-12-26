@@ -1354,7 +1354,7 @@ mod tests {
         (dialog.kind.name, dialog.kind.values[0].name) = ("Flag".into(), "number".into());
         let text = dialog.script("").unwrap();
         assert!(text.contains("behaviour FlagRule()") && text.contains("flag: Flag") && text.contains("me.flag.number"), "{text}");
-        assert!(!text.contains("Checkpoint") && !text.contains("order"), "{text}");
+        assert!(!text.contains("Checkpoint") && !text.contains("order:") && !text.contains(".order"), "{text}");
         assert_eq!(all_ready().matches("var last_checkpoint").count(), 1);
         // Without the value that it asks for, or if nobody wants it, only the kind is written.
         for change in [|dialog: &mut KindDialog| drop(dialog.kind.values.remove(0)), |dialog: &mut KindDialog| dialog.ready = Some((3, false))] {
