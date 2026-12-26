@@ -443,7 +443,7 @@ impl PublishDialog {
                     t.readable_muted(),
                 );
             }
-            Some(Stage::Failed(_)) => {
+            Some(Stage::Failed) => {
                 ctx.canvas.rounded_rect(rect, r, t.danger);
                 self.icon(
                     ctx,
@@ -902,7 +902,7 @@ impl PublishDialog {
         let failed = self
             .stages
             .iter()
-            .any(|s| matches!(s, Some(Stage::Failed(_))));
+            .any(|s| matches!(s, Some(Stage::Failed)));
         if done > 0.0 || failed {
             ctx.canvas.rounded_rect(
                 Rect::new(bar.x, bar.y, (bar.width * done).max(4.0), bar.height),

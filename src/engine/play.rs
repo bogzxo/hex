@@ -14,7 +14,7 @@ use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
-use super::document::{Document, field_value, unquote, vector};
+use super::document::{Document, field_value, vector};
 use super::world3d::Shown;
 use super::pipeline;
 use super::runtime::{History, Picked};

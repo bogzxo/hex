@@ -1340,7 +1340,7 @@ pub(crate) mod tests {
         let (show, scene) = std::sync::mpsc::channel();
         let game = starting_game(runtime.endpoint().expect("an address"), scene);
         let deadline = Instant::now() + Duration::from_secs(20);
-        let mut until = |runtime: &mut Runtime, is_it: &dyn Fn(&Runtime, &[(String, String)]) -> bool| {
+        let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Runtime, &[(String, String)]) -> bool| {
             let mut taken = Vec::new();
             while !is_it(runtime, &taken) {
                 assert!(Instant::now() < deadline, "the game doesn't answer");
