@@ -854,8 +854,9 @@ impl HexApp {
                         ButtonVariant::Ghost,
                         SETTINGS_KEYS_COMMAND,
                     );
-                let panel =
+                let mut panel =
                     SettingsPanel::new(Rc::clone(&self.settings), Rc::clone(&self.keybindings));
+                self.session_state.controller.connect(&mut panel);
                 let window = mount_window(&mut self.ui, frame, panel);
                 // The first time it takes its share of the screen; after that it is where the
                 // reader left it.
