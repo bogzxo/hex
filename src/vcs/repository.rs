@@ -291,8 +291,10 @@ impl GitRepository {
     /// Runs `git blame --porcelain --contents - -- <path>` against the supplied buffer text.
     pub fn blame(&self, path: &Path, text: &str) -> Result<Vec<GitBlameLine>, String> {
         let rel = self.relative(path);
-        // In the encoding of the file, or every line with an umlaut would count as one that was just written.
-        let bytes = encode_text(text, self.encoding_on_disk(path)).unwrap_or_else(|_| text.as_bytes().to_vec());
+        // As the file has it, or every line with an umlaut or another line end would count as one that was just written.
+        let (encoding, ends_with_return) = self.form_to_write(path, false);
+        let text = if ends_with_return { &text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text };
+        let bytes = encode_text(text, encoding).unwrap_or_else(|_| text.as_bytes().to_vec());
         let arguments = ["blame", "--porcelain", "--contents", "-", "--", &rel];
         let res = process::run_on(&self.root, &arguments, &bytes, DEFAULT_TIMEOUT);
         if res.ok() {
