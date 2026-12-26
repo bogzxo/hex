@@ -307,6 +307,7 @@ fn command_for(vscode: &str) -> Option<&'static str> {
         "workbench.view.scm" => "view.vcs",
         "workbench.action.terminal.toggleTerminal" | "workbench.action.terminal.focus" => "panel.terminal",
         "workbench.action.terminal.new" => "terminal.new",
+        "workbench.action.terminal.runSelectedText" => "terminal.run_selection",
         "workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup"
         | "workbench.action.quickOpenPreviousRecentlyUsedEditor" => "go.recent_tab",
         "workbench.action.quickOpenLeastRecentlyUsedEditorInGroup"

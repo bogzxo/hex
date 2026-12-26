@@ -15,6 +15,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Unicode highlight:** characters in code that can't be seen or that look like others, such as a Cyrillic a or curly quotes from a web page, are marked. Resting the pointer on one says what it is and replaces it, and a command does it for the selection or the whole file. The settings can turn the marks off.
 - **Images in Source Control:** the change of an image is shown as two images, side by side, with a line to swipe or with the pixels that differ marked. Two images of the file tree are compared the same way.
 - **Split Editor Down** puts the second editor below the first one, with Ctrl+K Ctrl+\. The same command again goes back to one editor, and Split Editor turns the two side by side.
+- **Run Selected Text** in the Terminal menu runs what is selected in the code in the terminal, or the line with the caret. The keyboard stays in the code.
 - **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
@@ -29,6 +30,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Save All asks when a rig was changed in the Rig Editor and as text, also while the disk is busy.
 - Source Control follows a switch, a commit or a pull sooner, since Hex starts two git programs for that and no longer eight.
 - A branch that has the name of a tag can be checked out, merged and deleted.
+- Control characters in a text that is pasted into the terminal are left out.
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
 - When `hidl` is missing, Hex says that it comes with Hex and what to do.
 

@@ -285,6 +285,14 @@ pub struct TaskWatch {
     pub before_finished: u32,
 }
 
+/// A text that goes to a shell as soon as it has started.
+#[derive(Clone, Debug)]
+pub struct WaitingText {
+    pub tab: TerminalTabId,
+    pub text: String,
+    pub waited: f32,
+}
+
 /// Tracks a newly opened task shell waiting for OSC 133 marks before sending its command.
 #[derive(Clone, Debug)]
 pub struct PendingTask {

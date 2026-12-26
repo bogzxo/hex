@@ -66,6 +66,7 @@ use crate::vcs::NameFor;
 
 /// What the palette offers for the terminal in front, beside opening and splitting one.
 pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
+    ("terminal.run_selection", "Terminal: Run Selected Text"),
     ("terminal.find", "Terminal: Find..."),
     ("terminal.find_next", "Terminal: Find Next"),
     ("terminal.find_previous", "Terminal: Find Previous"),
@@ -551,15 +552,45 @@ impl super::HexApp {
         self.terminal_with(Terminal::begin_find);
     }
 
+    /// Runs the selected text in a shell, or the line with the caret when nothing is selected. The keyboard stays in the
+    /// code, for the next lines.
+    fn terminal_run_selection(&mut self) {
+        let text = self.with_mounted_editor(|code| {
+            let selected = code.document().selected_text_of_every();
+            if selected.is_empty() { code.document().line_at(code.caret_position().line).to_owned() } else { selected }
+        });
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            self.set_status("There is nothing to run here", false);
+            return;
+        };
+        let only_tasks = self.terminal_with(|term| term.tab_count() > 0 && !term.show_a_shell()).unwrap_or(false);
+        if only_tasks {
+            self.terminal_new_tab(None);
+        } else {
+            self.terminal_show();
+        }
+        if let Some(Err(why)) = self.terminal_with(|term| term.run_text(&text)) {
+            self.set_status(why, false);
+        }
+        self.focus_editor_slot();
+    }
+
     /// Runs an entry of [`TERMINAL_COMMANDS`]. Returns whether `id` was one of them.
     pub(super) fn terminal_run_command(&mut self, id: &str) -> bool {
         if !TERMINAL_COMMANDS.iter().any(|(known, _)| *known == id) {
             return false;
         }
         let name = id.trim_start_matches("terminal.");
-        if name == "find" {
-            self.terminal_find();
-            return true;
+        match name {
+            "find" => {
+                self.terminal_find();
+                return true;
+            }
+            "run_selection" => {
+                self.terminal_run_selection();
+                return true;
+            }
+            _ => {}
         }
         if self.terminal_with(|term| term.active_tab().is_none()).unwrap_or(true) {
             self.set_status("No terminal is open", false);

@@ -811,6 +811,30 @@ fn the_palette_runs_the_commands_of_the_terminal() {
     let _ = fs::remove_dir_all(folder);
 }
 
+#[test]
+fn the_selected_text_is_run_in_the_terminal_and_the_keyboard_stays_in_the_code() {
+    let (mut window, folder) = with_a_file("terminal-selection");
+    let run = |window: &mut Window, text: &str| {
+        app(window).with_mounted_editor(|code| {
+            code.document_mut().set_text(text.to_owned());
+            code.document_mut().move_to(TextPosition::new(0, 0), false);
+        });
+        app(window).queue.push(AppAction::RunCommand("terminal.run_selection".to_owned()));
+        window.frame();
+        window.frame();
+    };
+    run(&mut window, "\necho no\n");
+    assert_eq!(app(&mut window).status.message, "There is nothing to run here");
+    assert!(!app(&mut window).bottom_visible, "and no terminal is opened for it");
+
+    run(&mut window, "echo of-the-code\necho no\n");
+    assert!(app(&mut window).bottom_visible);
+    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.tab_count()), Some(1));
+    assert!(app(&mut window).shell_command_context().editor_focused);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 /// The panel at the bottom is only built when it is first shown, long after the folder was opened.
 #[test]
 fn the_first_terminal_starts_in_the_folder_that_is_open() {

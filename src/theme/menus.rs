@@ -2257,6 +2257,14 @@ impl MainMenuController {
         );
         self.add(
             "Terminal/tasks",
+            "Run Selected Text",
+            "",
+            "run",
+            run("terminal.run_selection"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Terminal/tasks",
             "Configure Tasks",
             "",
             "settings-gear",

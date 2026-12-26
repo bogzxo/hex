@@ -54,7 +54,7 @@ pub use hooks::{
 };
 pub use tab::{TerminalTab, TerminalTabId, title_says_nothing};
 pub use tasks::{
-    PROCESS_EXIT, PendingTask, TASK_SHELL_STARTUP_SECS, TaskRoute, TaskWatch, TerminalProblem,
+    PROCESS_EXIT, PendingTask, TASK_SHELL_STARTUP_SECS, TaskRoute, TaskWatch, TerminalProblem, WaitingText,
     build_task_command, choose_task_route, code_after, code_of, is_task_running,
     missing_marks_reason, same_path, shell_kind_of,
 };
@@ -105,6 +105,43 @@ enum TabButtonKind {
     ReturnLive,
 }
 
+/// What is written at the prompt of a shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptLine {
+    Empty,
+    Begun,
+    /// The shell isn't at its prompt, or never says so.
+    Unknown,
+}
+
+fn line_at(pane: &TerminalWidget) -> PromptLine {
+    let Some(emulator) = pane.emulator() else {
+        return PromptLine::Unknown;
+    };
+    let (terminal, tracker) = (emulator.terminal(), emulator.tracker());
+    match tracker.input(terminal).filter(|_| tracker.at_prompt()) {
+        Some(start) if start == (terminal.scrollback_len() + terminal.cursor_y(), terminal.cursor_x()) => {
+            PromptLine::Empty
+        }
+        Some(_) => PromptLine::Begun,
+        None => PromptLine::Unknown,
+    }
+}
+
+/// Whether the shell has not printed anything yet.
+fn is_silent(pane: &TerminalWidget) -> bool {
+    pane.emulator().is_some_and(|emulator| {
+        let terminal = emulator.terminal();
+        !emulator.tracker().marks_seen()
+            && (terminal.scrollback_len(), terminal.cursor_y(), terminal.cursor_x()) == (0, 0, 0)
+    })
+}
+
+fn paste_and_run(pane: &mut TerminalWidget, text: &str) {
+    pane.paste(text);
+    pane.type_text("\r");
+}
+
 /// Hex's integrated terminal dock: tabs, split panes, profiles, sessions, problems, tasks,
 /// shortcuts, clipboard/clear actions, and clean PTY teardown.
 pub struct Terminal {
@@ -131,6 +168,7 @@ pub struct Terminal {
     problems: Rc<RefCell<Vec<TerminalProblem>>>,
     pending_exits: Rc<RefCell<Vec<(TerminalTabId, Option<i32>)>>>,
     pending_tasks: Vec<PendingTask>,
+    waiting_texts: Vec<WaitingText>,
     task_watches: Vec<TaskWatch>,
     /// What failed and watched commands came to.
     blocks: Summaries,
@@ -198,6 +236,7 @@ impl Terminal {
             problems: Rc::new(RefCell::new(Vec::new())),
             pending_exits: Rc::new(RefCell::new(Vec::new())),
             pending_tasks: Vec::new(),
+            waiting_texts: Vec::new(),
             task_watches: Vec::new(),
             last_session_shape: 0,
             session_dirty_timer: -1.0,
@@ -888,6 +927,7 @@ impl Terminal {
         removed.close_all_transports();
         drop(removed);
         self.pending_tasks.retain(|task| task.tab != id);
+        self.waiting_texts.retain(|waiting| waiting.tab != id);
         self.task_watches.retain(|watch| watch.tab != id);
         self.blocks.forget_tab(id);
         if self.active_tab == Some(id) {
@@ -1223,6 +1263,57 @@ impl Terminal {
         any
     }
 
+    /// Brings a tab with a shell to the front when the one there belongs to a task, which doesn't read what is typed.
+    /// `false` when there is none.
+    pub fn show_a_shell(&mut self) -> bool {
+        if self.active_tab().is_some_and(|tab| tab.tag.is_none()) {
+            return true;
+        }
+        let shell = self.tabs.iter().rev().find(|tab| tab.tag.is_none()).map(|tab| tab.id);
+        shell.is_some_and(|id| self.select_tab(id))
+    }
+
+    /// Runs `text` in the pane in front, as if somebody had pasted it and pressed Enter. A shell that only just started
+    /// gets it with its first prompt. `Err` says why nothing is run.
+    pub fn run_text(&mut self, text: &str) -> Result<(), &'static str> {
+        let text = text.trim_end_matches(['\r', '\n']);
+        let (Some(tab), Some(pane)) = (self.active_tab, self.active_pane_mut()) else {
+            return Err("No terminal is open");
+        };
+        if line_at(pane) == PromptLine::Begun {
+            return Err("Something is already written in the terminal. Run it or delete it first");
+        }
+        if is_silent(pane) {
+            self.waiting_texts.push(WaitingText { tab, text: text.to_owned(), waited: 0.0 });
+        } else {
+            paste_and_run(pane, text);
+        }
+        Ok(())
+    }
+
+    /// Hands on what waited for a shell to start. Whether something still waits.
+    fn give_waiting_texts(&mut self, dt: f32) -> bool {
+        for mut waiting in std::mem::take(&mut self.waiting_texts) {
+            waiting.waited += dt;
+            let Some(pane) = self.tab_mut(waiting.tab).and_then(TerminalTab::active_pane_mut) else {
+                continue;
+            };
+            // Not every shell says when it is at its prompt. One that has printed something reads what is typed.
+            let is_ready = match line_at(pane) {
+                PromptLine::Empty => true,
+                // Somebody was faster, and nothing is added to what they write.
+                PromptLine::Begun => continue,
+                PromptLine::Unknown => waiting.waited >= 1.0 && !is_silent(pane),
+            };
+            if is_ready || waiting.waited >= TASK_SHELL_STARTUP_SECS {
+                paste_and_run(pane, &waiting.text);
+            } else {
+                self.waiting_texts.push(waiting);
+            }
+        }
+        !self.waiting_texts.is_empty()
+    }
+
     /// Types the command of a summary at its tab's prompt. Only at an empty prompt, so that a
     /// line the user is writing is never added to.
     fn rerun_summary(&mut self, at: usize) -> bool {
@@ -1238,17 +1329,7 @@ impl Terminal {
         else {
             return false;
         };
-        let empty_prompt = pane.emulator().is_some_and(|emulator| {
-            let terminal = emulator.terminal();
-            let tracker = emulator.tracker();
-            tracker.at_prompt()
-                && tracker.input(terminal)
-                    == Some((
-                        terminal.scrollback_len() + terminal.cursor_y(),
-                        terminal.cursor_x(),
-                    ))
-        });
-        if !empty_prompt {
+        if line_at(pane) != PromptLine::Empty {
             return false;
         }
         pane.type_text(&line);
@@ -2642,6 +2723,9 @@ impl Widget for Terminal {
 
         self.process_pending_exits();
         self.update_tasks(dt);
+        if self.give_waiting_texts(dt) {
+            ctx.redraw();
+        }
         if self.note_finished_commands() {
             ctx.redraw();
         }
@@ -2930,4 +3014,69 @@ fn to_terminal_key(key: Key) -> Option<horizon_terminal::Key> {
         Key::F24 => TK::F(24),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROMPT: &str = "\u{1b}]133;A\u{7}$ \u{1b}]133;B\u{7}";
+
+    fn prints(terminal: &mut Terminal, text: &str) {
+        terminal.active_pane_mut().expect("a pane").feed_str(text);
+    }
+
+    /// What the shell was given since the last call.
+    fn given(terminal: &mut Terminal) -> String {
+        String::from_utf8(terminal.active_pane_mut().expect("a pane").take_input()).expect("text")
+    }
+
+    #[test]
+    fn a_text_is_run_at_an_empty_prompt_and_waits_for_a_shell_that_starts() {
+        let mut terminal = Terminal::new();
+        assert!(terminal.run_text("one").is_err(), "no terminal is open");
+        terminal.open_default_tab(None, None, false);
+        assert_eq!(terminal.run_text("one\ntwo\n"), Ok(()));
+        assert!(terminal.give_waiting_texts(0.1));
+        assert_eq!(given(&mut terminal), "");
+        prints(&mut terminal, PROMPT);
+        assert!(!terminal.give_waiting_texts(0.1));
+        assert_eq!(given(&mut terminal), "one\rtwo\r");
+
+        // Nothing is added to a line that somebody is writing.
+        prints(&mut terminal, "ls");
+        assert!(terminal.run_text("three").is_err());
+        assert_eq!(given(&mut terminal), "");
+        // A program that reads lines gets them, such as Python.
+        prints(&mut terminal, "\r\n\u{1b}]133;C\u{7}>>> ");
+        assert_eq!(terminal.run_text("three"), Ok(()));
+        assert_eq!(given(&mut terminal), "three\r");
+    }
+
+    #[test]
+    fn a_shell_without_marks_gets_the_text_once_it_has_printed_something() {
+        let mut terminal = Terminal::new();
+        terminal.open_default_tab(None, None, false);
+        assert_eq!(terminal.run_text("one"), Ok(()));
+        prints(&mut terminal, "C:\\>");
+        assert!(terminal.give_waiting_texts(0.5));
+        assert!(!terminal.give_waiting_texts(0.6));
+        assert_eq!(given(&mut terminal), "one\r");
+        // One that never prints anything gets it in the end.
+        terminal.open_default_tab(None, None, false);
+        assert_eq!(terminal.run_text("two"), Ok(()));
+        assert!(!terminal.give_waiting_texts(TASK_SHELL_STARTUP_SECS));
+        assert_eq!(given(&mut terminal), "two\r");
+    }
+
+    #[test]
+    fn a_text_is_not_given_to_a_task() {
+        let mut terminal = Terminal::new();
+        assert!(!terminal.show_a_shell());
+        terminal.prepare_task("build", "Build", "", "cargo build", None);
+        assert!(!terminal.show_a_shell());
+        let shell = terminal.open_default_tab(None, None, true);
+        assert!(terminal.show_a_shell());
+        assert_eq!(terminal.active_tab_id(), Some(shell));
+    }
 }
