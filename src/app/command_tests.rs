@@ -3,6 +3,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use horizon_input::Key;
 use horizon_text::TextPosition;
 use horizon_ui::Action;
 use horizon_ui::commands::parse_chord;
@@ -107,6 +108,48 @@ fn a_snippet_is_picked_from_a_list() {
         .expect("an editor");
     assert!(line.starts_with("print();"), "{line}");
     assert_eq!(caret, TextPosition::new(0, 6));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_snippet_goes_around_what_is_selected() {
+    let (mut window, folder) = with_a_file("surround");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().select(TextPosition::new(1, 0), TextPosition::new(3, 0)));
+    run(&mut window, "snippets.surround");
+    let rows = app(&mut window).dawn_picker_rows();
+    assert!(rows.iter().any(|row| row == "loop") && !rows.iter().any(|row| row == "if ( )"), "{rows:?}");
+    let at = rows.iter().position(|row| row == "if").expect("Rust has it");
+    for _ in 0..at {
+        window.key(Key::Down, None);
+    }
+    window.key(Key::Enter, None);
+    window.frame();
+    assert_eq!(window.text(), "fn main() {\n    if true {\n        one(1);\n        two(2);\n    }\n    three(3);\n}\n");
+    // The condition is selected, so it is typed over at once.
+    window.types("ok");
+    assert!(window.text().contains("    if ok {\n"), "{}", window.text());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// The file had no name, the year was 1970 and the clipboard was empty.
+#[test]
+fn a_snippet_knows_the_file_the_day_and_the_clipboard() {
+    let (mut window, folder) = with_a_file("snippet-variables");
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(0, 0), false));
+    let before = window.text();
+    let year = chrono::Datelike::year(&chrono::Local::now());
+    app(&mut window).snippets_insert("// ${TM_FILENAME_BASE/(.*)/${1:/upcase}/} $RELATIVE_FILEPATH $CURRENT_YEAR $LINE_COMMENT\n");
+    window.frame();
+    assert_eq!(window.text(), format!("// MAIN main.rs {year} //\n{before}"));
+    let before = window.text();
+    app(&mut window).snippets_insert("<$CLIPBOARD>");
+    window.frame();
+    assert_eq!(window.text(), before, "the desktop has to hand it over first");
+    app(&mut window).shell_clipboard_text("a\r\nb");
+    window.frame();
+    assert_eq!(window.text(), before.replacen("fn main", "<a\nb>fn main", 1));
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

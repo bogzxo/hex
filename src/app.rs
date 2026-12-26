@@ -3855,12 +3855,11 @@ impl HexApp {
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
             self.dusk_tick(dt);
         }
-        // The editor context menu's Paste: ask the desktop for the clipboard, the text comes back
+        // Paste, a comparison or a snippet: ask the desktop for the clipboard, the text comes back
         // through `desktop_event`.
-        if self.shell_take_paste_request() {
-            if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {
-                queue.request_clipboard_text();
-            }
+        let asks = self.shell_take_clipboard_requests();
+        if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {
+            (0..asks).for_each(|_| queue.request_clipboard_text());
         }
         self.sync_title();
         self.chrome_sync_window(c, dt);

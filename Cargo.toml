@@ -32,6 +32,8 @@ hidl-runtime = { path = "../hidl/rust/crates/hidl-runtime", features = ["binding
 hidl-std = { path = "../hidl/rust/crates/hidl-std", default-features = false }
 hidl-compiler = { path = "../hidl/rust/crates/hidl-compiler" }
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
+# The clock of the computer, for the date a snippet writes.
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dunce = "1"
 glam = { version = "0.34.3", features = ["bytemuck"] }
 # The samples are part of the program.

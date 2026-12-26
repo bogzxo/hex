@@ -62,6 +62,8 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
 
+`Snippets: Surround with Snippet...` puts something around the lines that are selected, such as an `if` or a loop. Snippets have the form of VS Code, and `Snippets: Configure Snippets for This Language` opens the file for your own. One with `$TM_SELECTED_TEXT` in it can be put around something too.
+
 `Edit: Toggle Column Selection Mode` makes every drag select columns. While it is on, the status bar says so, and a click there switches it off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.

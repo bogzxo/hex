@@ -1313,6 +1313,13 @@ impl MainMenuController {
             ),
             (
                 "Edit/selection/selection:lines",
+                "Surround with Snippet...",
+                "",
+                "",
+                "snippets.surround",
+            ),
+            (
+                "Edit/selection/selection:lines",
                 "Trim Trailing Whitespace",
                 "Ctrl+K Ctrl+X",
                 "",
