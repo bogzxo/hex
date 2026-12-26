@@ -3592,7 +3592,9 @@ impl Widget for EngineWorkspaceView {
             return None;
         }
         let hits = self.hits.borrow();
-        let region = hits.iter().rfind(|region| region.area.contains(point))?;
+        let Some(region) = hits.iter().rfind(|region| region.area.contains(point)) else {
+            return self.tooltip_in_front(bounds, point);
+        };
         // The help of what opened a list or a picker would lie over it.
         let popover = self.popover.as_ref().map(|popover| Hit::Property(popover.property.clone()));
         let list = self.popup.as_ref().and_then(Popup::opened_by);
