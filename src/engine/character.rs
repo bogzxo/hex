@@ -13,6 +13,26 @@ const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
 /// The body with its clips. `character/SOURCES.md` says where it comes from.
 pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
+/// The body without its pictures, for tests that need its bones and clips. In a build without optimisation decoding the pictures and
+/// making their mips takes longer than all the rest.
+#[cfg(test)]
+pub(crate) fn plain_figure() -> Vec<u8> {
+    use serde_json::{Value, json};
+    let end = 20 + u32::from_le_bytes(FIGURE[12..16].try_into().unwrap()) as usize;
+    let mut text: Value = serde_json::from_slice(&FIGURE[20..end]).unwrap();
+    let parts = text.as_object_mut().unwrap();
+    for part in ["images", "textures", "samplers"] {
+        parts.remove(part);
+    }
+    for material in parts["materials"].as_array_mut().unwrap() {
+        *material = json!({ "name": material["name"].take() });
+    }
+    let mut text = text.to_string().into_bytes();
+    text.resize(text.len().next_multiple_of(4), b' ');
+    let rest = &FIGURE[end..];
+    let lengths = [20 + text.len() + rest.len(), text.len()].map(|length| (length as u32).to_le_bytes());
+    [&FIGURE[..8], &lengths[0], &lengths[1], &FIGURE[16..20], &text, rest].concat()
+}
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
 /// The clips it takes from other files, and the list beside it that says so.
@@ -241,7 +261,7 @@ mod tests {
     fn the_figure_has_every_clip_the_script_plays() {
         use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
         let root = std::env::temp_dir().join(format!("hex-character-figure-{}", std::process::id()));
-        for (place, file) in CLIPS.into_iter().chain([(FIGURE_PLACE, FIGURE)]) {
+        for (place, file) in CLIPS.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
             fs::create_dir_all(root.join(place).parent().unwrap()).unwrap();
             fs::write(root.join(place), file).unwrap();
         }
