@@ -17,6 +17,7 @@ pub mod panels;
 mod dawn_extras;
 mod designer;
 mod documents;
+mod dropped;
 mod dusk_mode;
 mod engine_mode;
 mod extensions;
@@ -226,6 +227,7 @@ pub struct HexApp {
     documents_state: documents::DocumentsState,
     navigation_state: navigation::NavigationState,
     typed_ahead: typed_ahead::TypedAhead,
+    file_drop: dropped::FileDrop,
     preferences_state: preferences::PreferencesState,
     intelligence_state: intelligence::IntelligenceState,
     previews_state: previews::PreviewsState,
@@ -427,6 +429,7 @@ impl HexApp {
             documents_state: documents::DocumentsState::default(),
             navigation_state: navigation::NavigationState::default(),
             typed_ahead: typed_ahead::TypedAhead::default(),
+            file_drop: dropped::FileDrop::default(),
             preferences_state: preferences::PreferencesState::default(),
             intelligence_state: intelligence::IntelligenceState::default(),
             previews_state: previews::PreviewsState::default(),
@@ -2054,6 +2057,7 @@ impl HexApp {
         self.agentic_shutdown();
         self.hex_link_shutdown();
         self.ai_edit_shutdown();
+        self.files_shutdown();
         true
     }
 
@@ -3641,6 +3645,10 @@ impl HexApp {
             }
         }
 
+        if self.poll_file_drop(c.input.mouse) {
+            c.commands.request_redraw();
+        }
+
         self.palette = (self.nav_picker_open()
             || self.shell_command_palette_open()
             || self.dawn_picker_open())
@@ -3981,22 +3989,14 @@ impl Scene for HexApp {
         c.commands.request_redraw();
     }
 
+    fn file_hovered(&mut self, c: &mut SceneContext<'_>, path: Option<PathBuf>) {
+        self.files_held(path);
+        c.commands.request_redraw();
+    }
+
     fn file_dropped(&mut self, c: &mut SceneContext<'_>, path: PathBuf) {
-        if self.terminal_handle_file_drop(c.input.mouse, &path) {
-            return;
-        }
-        if path.is_dir() {
-            // Dropping the folder that is already open neither asks nor reloads it (the
-            // explorer keeps its expansion and selection).
-            if self.workspace_open_if_changed(path) {
-                self.reveal_explorer_sidebar();
-            }
-        } else if self.engine_active() && crate::engine::incoming::is_for_the_project(&path) {
-            self.engine_drop_file(path);
-            c.commands.request_redraw();
-        } else {
-            self.queue.push(AppAction::OpenFile(path));
-        }
+        self.file_let_go(c.input.mouse, path);
+        c.commands.request_redraw();
     }
 
     fn close_requested(&mut self, _c: &mut SceneContext<'_>) -> bool {

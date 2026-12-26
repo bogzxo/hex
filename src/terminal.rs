@@ -1477,18 +1477,18 @@ impl Terminal {
         self.pane_at(point).is_some()
     }
 
-    /// A file dropped on the window at `point` (C# `DuskScene.TakeFileDrop`): over a pane its
-    /// path is typed at that shell's prompt quoted the way the shell quotes (never run) and the
+    /// Files dropped on the window at `point` (C# `DuskScene.TakeFileDrop`): over a pane their
+    /// paths are typed at that shell's prompt quoted the way the shell quotes (never run) and the
     /// pane gets the keyboard. `None` when `point` is not over a pane (the host opens the file);
     /// `Some(typed)` when it was, `typed` saying whether anything reached the shell.
-    pub fn handle_file_drop(&mut self, point: Vec2, path: &Path) -> Option<bool> {
+    pub fn handle_file_drop(&mut self, point: Vec2, paths: &[PathBuf]) -> Option<bool> {
         let id = self.pane_at(point)?;
         let tab = self.active_tab_mut()?;
         tab.splits.focus_pane(id);
         let typed = tab
             .splits
             .pane_mut(id)
-            .is_some_and(|pane| pane.drop_path(path));
+            .is_some_and(|pane| pane.drop_paths(paths.iter().filter_map(|path| path.to_str())));
         self.clear_drag_hover();
         Some(typed)
     }

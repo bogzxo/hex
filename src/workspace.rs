@@ -57,8 +57,9 @@ use filter::{EntryFilter, Visibility};
 use format::{WorkspaceDocument, normalize_folder, parse_workspace_hidl, write_workspace_hidl};
 use ops::{
     copy_on_disk, move_on_disk, move_to_trash, parse_typed_segments, recycle_on_system,
-    restore_from_trash, transfer_paths,
+    restore_from_trash,
 };
+pub(crate) use ops::transfer_paths;
 pub(crate) use paths::full_path;
 use paths::{
     file_name_str, file_stem_dotnet, folder_name, free_name, is_fs_root,
@@ -1484,8 +1485,14 @@ impl Workspace {
         from_clipboard: bool,
     ) -> Vec<TransferResult> {
         let results = transfer_paths(sources, folder, cut);
+        self.note_transfer(&results, folder, cut, from_clipboard);
+        results
+    }
+
+    /// Takes over what [`transfer_paths`] did: the steps for Undo, the events and the rows.
+    fn note_transfer(&mut self, results: &[TransferResult], folder: &Path, cut: bool, from_clipboard: bool) {
         let mut any_ok = false;
-        for res in &results {
+        for res in results {
             if let Some(to) = &res.to {
                 any_ok = true;
                 if cut {
@@ -1521,7 +1528,6 @@ impl Workspace {
             self.refresh_tree();
             self.sync_watcher();
         }
-        results
     }
 
     /// Whether Delete goes to the operating system's own trash first.

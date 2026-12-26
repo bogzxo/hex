@@ -387,6 +387,8 @@ pub struct ExplorerPanel {
     menu: Option<ContextMenu>,
     pending_trash: Option<PathBuf>,
     drag: Option<DragState>,
+    /// The folder that files from another program would be copied into, while they are held over it.
+    held_files: Option<PathBuf>,
     last_click: Option<(String, f64)>,
     last_bounds: Rect,
     /// A row that comes into view with the next frame.
@@ -431,6 +433,7 @@ impl ExplorerPanel {
             menu: None,
             pending_trash: None,
             drag: None,
+            held_files: None,
             last_click: None,
             last_bounds: Rect::ZERO,
             show_row: None,
@@ -1014,26 +1017,65 @@ impl ExplorerPanel {
         }
         if drag.active {
             drag.copy = event.modifiers.primary();
-            let vp = self.tree_viewport(bounds);
-            // Rows scroll past when the pointer is held at the edge of the tree.
-            if pos.y < vp.y + 14.0 {
-                self.scroll_y -= self.row_height * 0.5;
-            } else if pos.y > vp.bottom() - 14.0 {
-                self.scroll_y += self.row_height * 0.5;
-            }
-            self.clamp_scroll(vp.height);
-            let over = self
-                .row_at_point(bounds, pos)
-                .and_then(|idx| self.workspace.visible_rows().get(idx))
-                .and_then(|row| row.path.clone());
-            drag.drop = if vp.contains(pos) {
-                self.workspace.drop_target(&drag.paths, over.as_deref())
-            } else {
-                None
-            };
+            self.scroll_at_edge(bounds, pos);
+            drag.drop = self.folder_under(bounds, pos, &drag.paths);
             self.hovered_row = None;
         }
         self.drag = Some(drag);
+    }
+
+    /// Rows scroll past when something is held at the edge of the tree.
+    fn scroll_at_edge(&mut self, bounds: Rect, pos: Vec2) {
+        let vp = self.tree_viewport(bounds);
+        if pos.y < vp.y + 14.0 {
+            self.scroll_y -= self.row_height * 0.5;
+        } else if pos.y > vp.bottom() - 14.0 {
+            self.scroll_y += self.row_height * 0.5;
+        }
+        self.clamp_scroll(vp.height);
+    }
+
+    /// The folder that `paths` would go into at `pos`, `None` beside the rows and where nothing would move.
+    fn folder_under(&self, bounds: Rect, pos: Vec2, paths: &[PathBuf]) -> Option<PathBuf> {
+        if !self.tree_viewport(bounds).contains(pos) {
+            return None;
+        }
+        let row = self.row_at_point(bounds, pos).and_then(|idx| self.workspace.visible_rows().get(idx));
+        self.workspace.drop_target(paths, row.and_then(|row| row.path.as_deref()))
+    }
+
+    /// The folder that files from another program would be copied into at `pos`. With `scrolls` they are still held and
+    /// the rows go past at the edge of the tree.
+    pub fn folder_at(&mut self, bounds: Rect, pos: Vec2, files: &[PathBuf], scrolls: bool) -> Option<PathBuf> {
+        if scrolls && self.tree_viewport(bounds).contains(pos) {
+            self.scroll_at_edge(bounds, pos);
+        }
+        self.folder_under(bounds, pos, files)
+    }
+
+    /// Marks the folder that files held over the window would be copied into.
+    pub fn set_held_files(&mut self, folder: Option<PathBuf>) {
+        self.held_files = folder;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_files(&self) -> Option<&Path> {
+        self.held_files.as_deref()
+    }
+
+    /// Where the row of `path` is in the window.
+    #[cfg(test)]
+    pub(crate) fn place_of(&self, bounds: Rect, path: &Path) -> Option<Vec2> {
+        let is_it = |row: &TreeRow| row.path.as_deref().is_some_and(|at| paths_same(at, path));
+        let row = self.workspace.visible_rows().iter().position(is_it)?;
+        let vp = self.tree_viewport(bounds);
+        Some(Vec2::new(vp.x + 40.0, vp.y + (row as f32 + 0.5) * self.row_height - self.scroll_y))
+    }
+
+    /// Files from another program were copied into `folder`.
+    pub fn files_arrived(&mut self, results: &[crate::workspace::TransferResult], folder: &Path) {
+        self.workspace.note_transfer(results, folder, false, false);
+        self.say_transfer(results, folder, true);
     }
 
     /// The button came up: drop where the drag would land, or nothing when it was only a click
@@ -1219,8 +1261,7 @@ impl ExplorerPanel {
         self.say_transfer(&results, folder, false);
     }
 
-    /// Files and folders dropped on the Explorer from outside (the app's file-drop event) or
-    /// dragged inside it onto `folder`, moved there or copied when `copy`.
+    /// Files and folders dragged inside the Explorer onto `folder`, moved there or copied when `copy`.
     pub fn drop_paths(&mut self, paths: &[PathBuf], folder: &Path, copy: bool) {
         let results = self.workspace.drop_into(paths, folder, copy);
         self.say_transfer(&results, folder, copy);
@@ -2492,18 +2533,18 @@ impl ExplorerPanel {
             }
 
             // Where a drag in progress would drop: its folder's row outlined, the paths named at the pointer.
-            if let Some(drag) = self.drag.as_ref().filter(|d| d.active) {
-                if let Some(folder) = &drag.drop {
-                    if let Some(idx) = rows
-                        .iter()
-                        .position(|r| r.path.as_deref().is_some_and(|p| paths_same(p, folder)))
-                    {
-                        let y = vp.y + idx as f32 * self.row_height - self.scroll_y;
-                        let target = Rect::new(vp.x + 1.0, y, vp.width - 2.0, self.row_height);
-                        canvas.fill_rect(target, ctx.theme.accent.with_alpha(0.18));
-                        canvas.stroke_rect(target, 0.0, 1.0, ctx.theme.accent);
-                    }
-                }
+            let drag = self.drag.as_ref().filter(|d| d.active);
+            if let Some(folder) = drag.and_then(|drag| drag.drop.as_ref()).or(self.held_files.as_ref())
+                && let Some(idx) = rows
+                    .iter()
+                    .position(|r| r.path.as_deref().is_some_and(|p| paths_same(p, folder)))
+            {
+                let y = vp.y + idx as f32 * self.row_height - self.scroll_y;
+                let target = Rect::new(vp.x + 1.0, y, vp.width - 2.0, self.row_height);
+                canvas.fill_rect(target, ctx.theme.accent.with_alpha(0.18));
+                canvas.stroke_rect(target, 0.0, 1.0, ctx.theme.accent);
+            }
+            if let Some(drag) = drag {
                 let name = if drag.paths.len() == 1 {
                     file_name_str(&drag.paths[0])
                 } else {

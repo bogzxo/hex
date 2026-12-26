@@ -7,7 +7,7 @@
 //! `terminal_state: terminal::TerminalState` to `HexApp`).
 //!
 //! # Hooks for `app.rs`, menus and the palette (all `pub(super)` on `HexApp`)
-//! - `terminal_handle_file_drop(point, path) -> bool`: call from `file_dropped` before opening
+//! - `terminal_handle_file_drop(point, paths) -> bool`: call for dropped files before opening
 //!   the file; `true` means a terminal pane took the path (typed at its prompt, quoted for that
 //!   shell). `terminal_file_drag_hover(Some(point), n)` / `(None, 0)` while files are held.
 //! - `terminal_run_command(id)` for the palette, `terminal_find()`, `terminal_kill_active()`,
@@ -510,17 +510,17 @@ impl super::HexApp {
         self.bottom_visible && self.bottom_tab == BottomTab::Terminal
     }
 
-    /// A file dropped on the window at `point` (UI space, the same as the terminal's pane
-    /// bounds): over a terminal pane its path is typed at that shell's prompt quoted the way the
-    /// shell quotes it (never run) and the pane gets the keyboard, as in C# Dusk's `TakeFileDrop`.
+    /// Files dropped on the window at `point` (UI space, the same as the terminal's pane
+    /// bounds): over a terminal pane their paths are typed at that shell's prompt quoted the way the
+    /// shell quotes them (never run) and the pane gets the keyboard, as in C# Dusk's `TakeFileDrop`.
     /// Returns `true` when the drop landed on a pane and was taken (the caller must then not
     /// open the file); `false` leaves it to the caller (open in the editor).
-    pub(super) fn terminal_handle_file_drop(&mut self, point: Vec2, path: &Path) -> bool {
+    pub(super) fn terminal_handle_file_drop(&mut self, point: Vec2, paths: &[PathBuf]) -> bool {
         if !self.terminal_visible() {
             return false;
         }
         let outcome = self
-            .terminal_with(|term| term.handle_file_drop(point, path))
+            .terminal_with(|term| term.handle_file_drop(point, paths))
             .flatten();
         match outcome {
             None => false,
