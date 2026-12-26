@@ -216,6 +216,9 @@ pub struct HexApp {
     /// The profile a test hands to `build_ui`, so its startup runs in the order a launch does.
     #[cfg(test)]
     test_data_dir: Option<PathBuf>,
+    /// What time it is in a test that has stopped the clock.
+    #[cfg(test)]
+    test_clock: Option<u64>,
     extensions_state: extensions::ExtensionsState,
     vcs_state: vcs::VcsState,
     tools_state: tools::ToolsState,
@@ -416,6 +419,8 @@ impl HexApp {
             session_state: session::SessionState::default(),
             #[cfg(test)]
             test_data_dir: None,
+            #[cfg(test)]
+            test_clock: None,
             extensions_state: extensions::ExtensionsState::default(),
             vcs_state: vcs::VcsState::default(),
             tools_state: tools::ToolsState::default(),
@@ -520,6 +525,10 @@ impl HexApp {
     }
 
     fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(now) = self.test_clock {
+            return now;
+        }
         self.started_at.elapsed().as_millis() as u64
     }
 
