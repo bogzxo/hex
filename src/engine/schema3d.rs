@@ -35,9 +35,9 @@ thread_local! {
     });
 }
 
-/// Whether `component` is one of a 3D document. The weather is that of a world and has no number in its name.
+/// Whether `component` is one of a 3D document.
 pub(super) fn is_solid(component: &str) -> bool {
-    component.ends_with("3D") || component == super::particles3d::WEATHER
+    component.ends_with("3D")
 }
 
 /// The components an entity of a 3D document can have.
@@ -89,6 +89,18 @@ pub(super) fn changed<C: horizon::scene::Component>(kind: &str, component: C) ->
         (value != field.value).then(|| (field.name.clone(), value))
     });
     text.collect()
+}
+
+/// Whether a file has some fields of `component` in blocks of their own, `fog: { density: 0.4, },`. Here such a one is called
+/// `fog.density`.
+pub(super) fn has_groups(component: &str) -> bool {
+    all_fields(component).is_some_and(|fields| fields.iter().any(|field| field.name.contains('.')))
+}
+
+/// Whether the environment has such a group of fields.
+pub(super) fn is_group(name: &str) -> bool {
+    let of = |field: &Field| field.name.split_once('.').is_some_and(|(group, _)| group == name);
+    all_fields("Environment3D").is_some_and(|fields| fields.iter().any(of))
 }
 
 pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) -> R) -> Option<R> {

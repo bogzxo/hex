@@ -64,7 +64,7 @@ fn add_everything(root: &Path, prefab: bool, solid: bool) {
         new_file(&mut view);
         for (name, kind) in entries(&view) {
             // A scene has one weather, so each of them gets its own.
-            if kind.as_ref().is_some_and(|kind| kind.starts_with(&format!("{}: ", particles3d::WEATHER))) {
+            if kind.as_ref().is_some_and(|kind| kind.starts_with(&format!("{}: ", environment3d::WEATHER_MENU))) {
                 new_file(&mut view);
             }
             let parent = inside.then(|| view.document.as_ref()?.entities.iter().position(|node| node.parent.is_none()));
