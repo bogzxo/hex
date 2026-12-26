@@ -242,7 +242,7 @@ var coins = 0;
 
 behaviour Door {
     func on_contact(contact: dynamic) {
-        if (contact.began && contact.entity.tag == player) change_scene(scenes.cellar);
+        if (contact.began && player in contact.entity.tags) change_scene(scenes.cellar);
     }
 }
 ```
@@ -276,7 +276,7 @@ var progress: Progress = load("progress") ?? Progress { };
 
 behaviour Exit {
     func on_contact(contact: dynamic) {
-        if (contact.began && contact.entity.tag == player) {
+        if (contact.began && player in contact.entity.tags) {
             progress = progress with { level: progress.level + 1 };
             save("progress", progress);
         }

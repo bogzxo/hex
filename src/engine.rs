@@ -4267,7 +4267,7 @@ mod script_saved_tests {
 
     #[test]
     fn a_number_is_typed_where_it_stands() {
-        let mut shown = Shown::new("scene 2d\nentity A {\n  position: (1, 2)\n  tag: hero\n}\n");
+        let mut shown = Shown::new("scene 2d\nentity A {\n  position: (1, 2)\n  tags: [hero]\n}\n");
         let position = shown.field("position");
         let y = Vec2::new(position.x + position.width * 0.75, position.center().y);
         shown.click(y);
@@ -4669,8 +4669,8 @@ mod script_saved_tests {
 
     #[test]
     fn a_list_opens_at_its_field() {
-        let mut shown = Shown::new("scene 2d\nentity A {\n  tag: hero\n}\nentity B {\n  tag: foe\n}\n");
-        let field = shown.field("tag");
+        let mut shown = Shown::new("scene 2d\nentity A {\n  tags: [hero]\n}\nentity B {\n  tags: [foe]\n}\n");
+        let field = shown.field(inspector::TAGS);
         shown.click(field.center());
         let first = shown.area(|hit| matches!(hit, Hit::Choice(..)));
         assert!(first.x < field.right() && first.right() > field.x, "{first:?} at {field:?}");

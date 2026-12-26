@@ -12,7 +12,8 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
-use super::document::{Document, Entity, field_value, is_place, unquote};
+use super::document::{Document, Entity, field_value, is_place};
+use super::inspector::{TAGS, tags_in};
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hint, Hit, Region, icon, label, pill};
 
@@ -175,8 +176,8 @@ impl SceneTree {
                         .as_ref()
                         .is_some_and(|b| b.to_lowercase().contains(kind))
             } else if let Some(tag) = word.strip_prefix("tag:") {
-                field_value(&node.fields, &doc.source, &["tag"])
-                    .is_some_and(|v| unquote(v).to_lowercase() == tag)
+                field_value(&node.fields, &doc.source, &[TAGS])
+                    .is_some_and(|v| tags_in(v).iter().any(|one| one.to_lowercase() == tag))
             } else {
                 node.name.to_lowercase().contains(&word)
             }
@@ -708,6 +709,17 @@ mod tests {
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         let marked: Vec<_> = document.entities.iter().map(differs).collect();
         assert_eq!(marked, [false, true, true, false]);
+    }
+
+    #[test]
+    fn the_filter_finds_an_entity_by_each_of_its_tags() {
+        let source = "scene 3d\nentity Hero {\n    tags: [player, Night],\n}\nentity Coin {\n    tags: [pickup],\n}\nentity Night {\n}\n";
+        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        for (filter, wanted) in [("tag:player", vec!["Hero"]), ("tag:night", vec!["Hero"]), ("tag:pickup", vec!["Coin"]), ("tag:play", vec![])] {
+            let tree = SceneTree { filter: filter.into(), ..Default::default() };
+            let found: Vec<_> = (0..document.entities.len()).filter(|&id| tree.matching(&document, id)).map(|id| &*document.entities[id].name).collect();
+            assert_eq!(found, wanted, "{filter}");
+        }
     }
 
     #[test]

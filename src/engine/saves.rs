@@ -735,7 +735,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
         });
         is_busy.recv().expect("busy");
-        for (field, value) in [("tag", "one"), ("layer", "two")] {
+        for (field, value) in [("tags", "[one]"), ("layer", "two")] {
             view.change_prefab(&post, |_, prefab| prefab.write_field(0, None, field, value.into())).expect("changed");
         }
         view.finish_saves();
