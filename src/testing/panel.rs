@@ -523,7 +523,7 @@ impl TestExplorerPanel {
             } else if self.status.discovering {
                 "Looking for tests..."
             } else if self.status.discovered {
-                "No tests were found. Rust #[test], .NET [Fact], Python test_* and HIDL *.test.hidl are looked for."
+                "No tests were found. Rust #[test], .NET [Fact], Python and HIDL test_* are looked for."
             } else {
                 "Press Refresh to look for the tests of this workspace."
             };

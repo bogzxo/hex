@@ -1,7 +1,7 @@
 //! Test discovery (C# `DotnetTests.Discover`, `HexTestExplorer.Python`, `.CTest`): the tests are
 //! found by reading the source, so nothing is built or run and it is cheap enough for a
 //! background thread. Rust (`#[test]`), .NET (`[Fact]`, `[Theory]`, `[Test]`, `[TestMethod]`),
-//! Python (`test_*` functions, `Test*` and `TestCase` classes) and HIDL (`*.test.hidl`).
+//! Python (`test_*` functions, `Test*` and `TestCase` classes) and HIDL (`test_*` functions of any script).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -107,7 +107,7 @@ impl Walk {
                 && (lower.starts_with("test_") || lower.ends_with("_test.py"))
             {
                 self.python_files.push(path);
-            } else if lower.ends_with(".test.hidl") || lower.ends_with("_test.hidl") {
+            } else if may_have_hidl_tests(&lower) {
                 self.hidl_files.push(path);
             }
         }
@@ -116,6 +116,11 @@ impl Walk {
             self.visit(&sub, depth + 1);
         }
     }
+}
+
+/// Whether a file of this name is a script. Scenes, prefabs, layouts and the files with data have a second ending, and can be long.
+fn may_have_hidl_tests(name: &str) -> bool {
+    name.strip_suffix(".hor").is_some_and(|stem| !stem.strip_suffix(".test").unwrap_or(stem).contains('.') && stem != "project")
 }
 
 fn read_source(path: &Path) -> Option<String> {
@@ -622,13 +627,13 @@ pub fn python_tests_in(source: &str, file: &Path, root: &Path) -> Vec<TestCase> 
 // HIDL
 // ---------------------------------------------------------------------------------------------
 
+/// A script with a `test_*` function is one test, since `hidl test` runs all of a file.
 fn hidl_project(root: &Path, files: &[PathBuf]) -> Option<TestProject> {
-    if files.is_empty() {
-        return None;
-    }
-    let tests = files
+    let mut tests: Vec<TestCase> = files
         .iter()
-        .map(|file| {
+        .filter_map(|file| {
+            let source = read_source(file)?;
+            let (line, _) = *crate::tools::debug::hidl_test_functions(&source).first()?;
             let rel = file
                 .strip_prefix(root)
                 .map_or_else(|_| forward(file), forward);
@@ -636,7 +641,7 @@ fn hidl_project(root: &Path, files: &[PathBuf]) -> Option<TestProject> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("test")
-                .trim_end_matches(".hidl")
+                .trim_end_matches(".hor")
                 .trim_end_matches(".test")
                 .trim_end_matches("_test")
                 .to_owned();
@@ -645,15 +650,19 @@ fn hidl_project(root: &Path, files: &[PathBuf]) -> Option<TestProject> {
                 .map(forward)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "HIDL".to_owned());
-            TestCase {
+            Some(TestCase {
                 full_name: rel,
                 suite,
                 name: stem,
                 file: Some(file.clone()),
-                line: 1,
-            }
+                line: line as usize + 1,
+            })
         })
         .collect();
+    if tests.is_empty() {
+        return None;
+    }
+    tests.sort_by(|a, b| a.full_name.cmp(&b.full_name));
     let name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -696,6 +705,27 @@ mod tests {
             names,
             ["My.Tests.FooTests.Adds", "My.Tests.FooTests.Subtracts"]
         );
+    }
+
+    #[test]
+    fn finds_hidl_tests_in_any_script() {
+        let folder = std::env::temp_dir().join(format!("hex-hidl-tests-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("scripts")).expect("a folder");
+        for (path, text) in [
+            ("project.hor", "project { name: \"Tests\" }\n"),
+            ("scripts/Points.hor", "namespace Tests.Points;\n\nfunc sum(a: int): int => a;\n\nfunc test_sum(): bool => sum(1) == 1;\n"),
+            ("scripts/More.test.hor", "func test_one(): bool => true;\nfunc test_two(): bool => true;\n"),
+            ("scripts/None.hor", "func tested(): bool => true;\n"),
+            ("scripts/Main.scene.hor", "func test_scene(): bool => true;\n"),
+        ] {
+            fs::write(folder.join(path), text).expect("a file");
+        }
+        let found = discover_projects(std::slice::from_ref(&folder));
+        let tests: Vec<_> = found.iter().flat_map(|project| &project.tests).map(|test| (test.name.as_str(), test.line)).collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(tests, [("More", 1), ("Points", 5)]);
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]

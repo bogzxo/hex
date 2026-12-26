@@ -57,7 +57,7 @@ pub enum TestOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
     /// The name a run is asked for and results come back by (`ns.Class.Method`, `a::b::name`,
-    /// `dir/test_x.py::Class::name`, a `.hidl` file path).
+    /// `dir/test_x.py::Class::name`, the path of a script).
     pub full_name: String,
     /// The group it is shown under (namespace and class, module path, Python class, folder).
     pub suite: String,

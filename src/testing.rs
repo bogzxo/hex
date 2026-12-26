@@ -228,7 +228,7 @@ impl TestController {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let relevant = ["rs", "cs", "py", "hidl"].iter().any(|ext| {
+        let relevant = ["rs", "cs", "py", "hor"].iter().any(|ext| {
             path.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(ext))
