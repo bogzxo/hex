@@ -1269,7 +1269,7 @@ impl super::HexApp {
             .filter(|t| !t.is_diff() && !t.is_placeholder())
             .filter_map(|t| {
                 let p = t.path()?;
-                Some((p.to_string_lossy().into_owned(), t.document().text()))
+                Some((crate::search::normalize_path_key(p), t.document().text()))
             })
             .collect();
         self.mount_active_editor();
