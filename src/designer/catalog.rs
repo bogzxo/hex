@@ -205,9 +205,16 @@ pub fn is_container(kind: &str) -> bool {
             | "window"
             | "group"
             | "title_bar"
+            | "button"
             | "dock_workspace"
             | "form"
     )
+}
+
+/// Whether a component that is added or pasted goes into a selected one of this kind. A button can hold others, but
+/// somebody who adds a part while a button is selected wants it beside the button. Into it goes what is dragged there.
+pub fn takes_new_parts(kind: &str) -> bool {
+    kind != "button" && is_container(kind)
 }
 
 /// Whether the layout language makes this kind itself.

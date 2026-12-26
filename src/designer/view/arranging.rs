@@ -209,7 +209,7 @@ impl DesignerView {
             return;
         };
         let parent = self.session.primary().and_then(|part| {
-            if catalog::is_container(&part.kind) {
+            if catalog::takes_new_parts(&part.kind) {
                 Some(part.name.clone())
             } else {
                 part.parent().map(str::to_owned)

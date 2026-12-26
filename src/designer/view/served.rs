@@ -257,6 +257,29 @@ fn components_are_added_copied_grouped_and_taken_away() {
     );
 }
 
+/// A button can hold a label of its own, which is there for icons and small pictures. Nobody who selects a button and
+/// picks another part means that, so the part goes beside the button.
+#[test]
+fn a_part_that_is_added_or_pasted_at_a_button_goes_beside_it() {
+    let Some(mut page) = Served::new("layout\nstack page {\n    button save { text: \"Save\" },\n}\n") else {
+        return;
+    };
+    let parent = |page: &Served, name: &str| {
+        let shape = page.view.session.shape();
+        shape.find(name).expect("the part").parent().map(str::to_owned)
+    };
+    page.select("save");
+    let code = page.view.copy_selection().unwrap();
+    let added = page.view.add("label").expect("a label");
+    page.settle();
+    assert_eq!(parent(&page, &added).as_deref(), Some("page"));
+    page.select("save");
+    page.view.paste(Some(&code));
+    page.settle();
+    let pasted = page.view.session.selection()[0].clone();
+    assert_eq!(parent(&page, &pasted).as_deref(), Some("page"));
+}
+
 /// Every kind the palette offers can be added, and the engine shows it.
 #[test]
 fn everything_that_can_be_added_is_a_layout() {
