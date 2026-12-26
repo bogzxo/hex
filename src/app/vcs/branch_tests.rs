@@ -445,3 +445,46 @@ fn the_merge_editor_is_written_in_like_a_file() {
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
+
+#[test]
+fn a_repository_is_cloned_into_a_new_folder_and_opened_from_the_card() {
+    let (mut window, folder, project) = with_branches("clone");
+    let beside = folder.join("copies");
+    fs::create_dir(&beside).unwrap();
+    assert!(app(&mut window).vcs_run_command("vcs.clone"));
+    assert!(app(&mut window).terminal_prompt_open(), "the address is asked for");
+    window.key(Key::Escape, None);
+    window.frame();
+
+    let from = project.display().to_string();
+    let hex = app(&mut window);
+    hex.vcs_clone_into(&from, &beside);
+    assert!(hex.vcs_cloning().is_some_and(|text| text.starts_with("Cloning project")), "{:?}", hex.vcs_cloning());
+    // Only one at a time.
+    assert!(hex.vcs_run_command("vcs.clone"));
+    assert!(!hex.terminal_prompt_open());
+    assert!(hex.shell_said().contains("project is still being cloned."));
+    let has_card = |window: &mut Window, text: &str| until(window, |app| app.shell_cards().iter().any(|card| card.contains(text)));
+    has_card(&mut window, "project was cloned into");
+    assert!(app(&mut window).vcs_cloning().is_none());
+    assert_eq!(fs::read_to_string(beside.join("project/main.rs")).unwrap().trim(), "ours");
+    // The card that it was being cloned is gone.
+    until(&mut window, |app| !app.shell_cards().iter().any(|card| card.starts_with("Cloning")));
+    app(&mut window).shell_press_card(Some("Open"));
+    until(&mut window, |app| app.workspace_folders() == [beside.join("project")]);
+
+    // The folder that is there stays what it is.
+    app(&mut window).shell_clear_cards_test();
+    app(&mut window).vcs_clone_into(&from, &beside);
+    has_card(&mut window, "project-2 was cloned into");
+    assert!(beside.join("project-2/.git").is_dir());
+
+    app(&mut window).shell_clear_cards_test();
+    app(&mut window).vcs_clone_into(&folder.join("nowhere").display().to_string(), &beside);
+    has_card(&mut window, "nowhere couldn't be cloned.");
+    assert!(!beside.join("nowhere").exists());
+    app(&mut window).shell_press_card(Some("Try Again"));
+    until(&mut window, |app| app.terminal_prompt_open());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
