@@ -1172,6 +1172,16 @@ pub fn resolve_command_action(
     }
 }
 
+/// Whether `action`, for example of a menu, does what `known` does, also under another name of the same command.
+pub fn is_same_command(known: &CommandDescriptor, action: &AppAction) -> bool {
+    let AppAction::RunCommand(id) = action else { return known.action == *action };
+    let of_terminal = id.strip_prefix("terminal:").zip(known.id.strip_prefix("terminal."));
+    known.action == *action
+        || known.id == id.as_str()
+        || known.id == canonical_command_id(id)
+        || of_terminal.is_some_and(|(mine, theirs)| mine == theirs)
+}
+
 /// Whether `command_id` names an extension command (`ext:`), a view (`ext-view:`) or the question whether it may run.
 pub fn is_extension_command_id(command_id: &str) -> bool {
     command_id
@@ -1182,7 +1192,7 @@ pub fn is_extension_command_id(command_id: &str) -> bool {
 }
 
 /// Look up the active shortcut string in `keybindings` for a command ID (checking aliases).
-fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Keybindings) -> Option<&'a str> {
+pub(super) fn shortcut_for_command_id<'a>(command_id: &str, keybindings: &'a Keybindings) -> Option<&'a str> {
     if let Some(s) = keybindings.shortcut_of(command_id) {
         return Some(s);
     }

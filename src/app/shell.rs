@@ -915,6 +915,15 @@ impl HexApp {
         // The commands of the extensions and the contributed views that apply to this file.
         let extension_commands = self.extension_palette_commands();
         self.mount_active_editor();
+        let menu_state = self.shell_menu_state();
+        let mut offered = self.shell_state.menus.palette_commands(&menu_state);
+        offered.retain(|row| !descriptors.iter().any(|known| commands::is_same_command(known, &row.action)));
+        for row in &mut offered {
+            if let Some(live) = commands::shortcut_for_command_id(&row.id, &self.keybindings.borrow()) {
+                row.shortcut = live.to_owned();
+            }
+        }
+        self.shell_state.palette.set_source_commands(CommandSource::Menu, offered);
         self.shell_register_notification_commands();
         let terminal_id = self.terminal_panel;
         let terminal_commands = self

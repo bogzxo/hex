@@ -16,6 +16,7 @@ use horizon_ui::menus::MenuBar;
 use horizon_ui::{Action, Ui, WidgetId};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::palette::{CommandSource, PaletteCommand};
 use crate::settings::{MAX_RECENT, RecentFiles};
 
 use super::Theme;
@@ -202,6 +203,11 @@ impl Rule {
 struct MenuEntry {
     action: AppAction,
     rule: Rule,
+    /// Its menu, its words, its keys and its icon, for the command palette. Empty words keep it out of there.
+    menu: String,
+    label: String,
+    shortcut: String,
+    icon: String,
 }
 
 /// Top-level menu indices matching the order declared in [`MainMenuController`].
@@ -489,6 +495,30 @@ impl MainMenuController {
         self.entries.len()
     }
 
+    /// What the menus offer, for the command palette, in the order of the menus. The palette is where people look first
+    /// for something they have seen in a menu.
+    #[must_use]
+    pub fn palette_commands(&self, state: &MenuState) -> Vec<PaletteCommand> {
+        let mut entries: Vec<_> = self.entries.iter().filter(|(_, entry)| !entry.label.is_empty()).collect();
+        entries.sort_by_key(|(id, _)| **id);
+        let command = |(_, entry): (&u64, &MenuEntry)| {
+            let id = match &entry.action {
+                AppAction::RunCommand(id) => id.clone(),
+                _ => format!("menu:{}:{}", entry.menu, entry.label),
+            };
+            let mut row = PaletteCommand::new(id, entry.label.as_str(), entry.action.clone())
+                .with_category(entry.menu.as_str())
+                .with_shortcut(entry.shortcut.as_str());
+            if !entry.icon.is_empty() {
+                row = row.with_icon(entry.icon.as_str());
+            }
+            row.source = CommandSource::Menu;
+            row.enabled = entry.rule.is_enabled(state);
+            row
+        };
+        entries.into_iter().map(command).collect()
+    }
+
     /// Access the underlying [`CommandRegistry`].
     #[must_use]
     pub const fn registry(&self) -> &CommandRegistry {
@@ -588,8 +618,17 @@ impl MainMenuController {
         action: AppAction,
         rule: Rule,
     ) {
-        let (where_path, prefix) = self.route(where_path);
         let label: String = label.into();
+        let entry = MenuEntry {
+            action,
+            rule,
+            menu: where_path.split('/').next().unwrap_or_default().to_owned(),
+            // The files that were open last are what Go to File is for.
+            label: if where_path.starts_with("File/open/recent") { String::new() } else { label.clone() },
+            shortcut: shortcut.to_owned(),
+            icon: icon.to_owned(),
+        };
+        let (where_path, prefix) = self.route(where_path);
         let label = match prefix {
             Some(prefix) => format!("{prefix}: {label}"),
             None => label,
@@ -598,7 +637,7 @@ impl MainMenuController {
             self.registry
                 .add_command(&where_path, label, shortcut, icon, KeyUse::Shown, false)
         {
-            self.entries.insert(id, MenuEntry { action, rule });
+            self.entries.insert(id, entry);
         }
     }
 

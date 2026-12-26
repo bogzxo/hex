@@ -15,7 +15,7 @@ use horizon_ui::menus::MenuBar;
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
 use crate::app::commands::{
-    CommandContext, CommandOutcome, CommandRouter, is_command_available, resolve_command_action,
+    CommandContext, CommandOutcome, CommandRouter, is_command_available, is_same_command, resolve_command_action,
 };
 use crate::app::tools::sessions::CompletionSession;
 use crate::app::typing_tests::Window;
@@ -686,6 +686,34 @@ fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
         assert_eq!(keys_of(false), elsewhere, "{keys}");
         assert_eq!(keys_of(true), mac, "{keys} on macOS");
     }
+}
+
+/// Whoever has seen something in a menu looks for it in the palette by its name.
+#[test]
+fn the_palette_has_what_the_menus_offer() {
+    let (mut window, folder) = with_a_file("palette-of-menus");
+    let app = app(&mut window);
+    app.shell_open_command_palette("");
+    let rows = app.shell_state.palette.all_commands();
+    let state = app.shell_menu_state();
+    let offered = app.shell_state.menus.palette_commands(&state);
+    assert!(offered.len() > 90, "{}", offered.len());
+    for entry in &offered {
+        let is_it = |row: &crate::palette::PaletteCommand| {
+            let known = app.commands.iter().find(|known| known.id == row.id);
+            row.action == entry.action || known.is_some_and(|known| is_same_command(known, &entry.action))
+        };
+        assert!(rows.iter().any(is_it), "{} > {} isn't in the palette", entry.category, entry.label);
+    }
+    let keyboard = rows.iter().find(|row| row.label.starts_with("Keyboard Shortcuts")).expect("the shortcuts");
+    assert!(keyboard.enabled && keyboard.shortcut == "Ctrl+K Ctrl+S", "{keyboard:?}");
+    // None of them stands there twice.
+    let mut names: Vec<_> = rows.iter().map(|row| (row.category.as_str(), row.label.trim_end_matches('.'))).collect();
+    names.sort_unstable();
+    let twice: Vec<_> = names.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0]).collect();
+    assert!(twice.is_empty(), "{twice:?}");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
 }
 
 #[test]
