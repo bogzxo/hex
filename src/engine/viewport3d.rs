@@ -2849,7 +2849,7 @@ mod tests {
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
         let index = view.selected().unwrap();
-        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
+        let mut seen = Viewport3D::new(view.library_3d(&root), Path::new("Test.scene.hor"));
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
