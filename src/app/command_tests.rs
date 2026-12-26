@@ -61,6 +61,12 @@ fn ranges_are_folded_with_the_keys_of_vs_code() {
     assert_eq!(folded(&mut window), [1, 2]);
     chord(&mut window, "Ctrl+K Ctrl+]");
     assert!(folded(&mut window).is_empty());
+    // Any lines, up to the one that the selection only touches.
+    app(&mut window).with_mounted_editor(|code| {
+        code.document_mut().set_caret(TextPosition::new(2, 4), TextPosition::new(5, 0));
+    });
+    chord(&mut window, "Ctrl+K Ctrl+,");
+    assert_eq!(folded(&mut window), [2]);
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -314,6 +320,10 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("edit.next_subword", "Ctrl+Alt+Right"),
         ("edit.toggle_fold", "Ctrl+K Ctrl+L"),
         ("edit.fold_level_7", "Ctrl+K Ctrl+7"),
+        ("edit.fold_regions", "Ctrl+K Ctrl+8"),
+        ("edit.unfold_regions", "Ctrl+K Ctrl+9"),
+        ("edit.fold_comments", "Ctrl+K Ctrl+/"),
+        ("edit.fold_selection", "Ctrl+K Ctrl+,"),
     ] {
         let chord = parse_chord(keys);
         assert!(chord.is_some(), "{keys}");

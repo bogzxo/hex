@@ -26,6 +26,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Go to Last Edit Location:** Ctrl+K Ctrl+Q leads from anywhere to where you wrote last, and once more to the place before that.
 - **Auto Save on Focus Change** saves when you go to another tab, another part of the window or another program.
 - **Subwords:** Ctrl+Alt+Left and Ctrl+Alt+Right stop at each part of a name such as `oneTwo` or `one_two`. The command palette has more that select and delete up to there.
+- **Folding without a language server:** Python, YAML, Lua, Ruby, HTML, XML and shell scripts fold by how far in a line begins, Markdown by its headings, lists and code blocks, TOML and INI by their tables, and a patch by its files. Arrays in JSON fold too. What is between `#region` and `#endregion` folds in every language. New commands fold all regions, all comments or the selected lines, with the keys of VS Code.
 - **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
@@ -34,6 +35,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Italics in the terminal and in Markdown are as sharp as the upright text.
 - Of two editors beside each other, each file is on its side again after a restart.
 - A change of a file that is no text, such as a model or a sound, says how large the file was and is. It was shown as text before.
+- The code before an `else` folds without hiding the line with the `else`.
 - Escape while a slider or a number is dragged puts the old value back.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
 - The commit message has one frame and not two.

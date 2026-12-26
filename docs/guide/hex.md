@@ -65,6 +65,9 @@ All of them show the same project, so a script you save in Code is in the game y
 | Shift+Alt and a drag | Selects the same columns of every line |
 | Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
+| Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J | Folds and unfolds everything |
+| Ctrl+K Ctrl+8 and Ctrl+K Ctrl+9 | Folds and unfolds what is between `#region` and `#endregion` |
+| Ctrl+K Ctrl+, | Folds the selected lines |
 | Ctrl+\ | Two files side by side |
 | Ctrl+K Ctrl+\ | Two files, one above the other |
 

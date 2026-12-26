@@ -28,6 +28,7 @@ use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
+use horizon_syntax::FoldKind;
 use horizon_text::{LetterCase, TextDocument, TextPosition};
 
 use super::saving_words;
@@ -1456,6 +1457,10 @@ impl super::HexApp {
             command("edit.fold_level_6", "Edit: Fold Level 6", "Edit", "Ctrl+K Ctrl+6"),
             command("edit.fold_level_7", "Edit: Fold Level 7", "Edit", "Ctrl+K Ctrl+7"),
             command("edit.fold_all", "Edit: Fold All", "Edit", "Ctrl+K Ctrl+0"),
+            command("edit.fold_regions", "Edit: Fold All Regions", "Edit", "Ctrl+K Ctrl+8"),
+            command("edit.unfold_regions", "Edit: Unfold All Regions", "Edit", "Ctrl+K Ctrl+9"),
+            command("edit.fold_comments", "Edit: Fold All Block Comments", "Edit", "Ctrl+K Ctrl+/"),
+            command("edit.fold_selection", "Edit: Fold Selection", "Edit", "Ctrl+K Ctrl+,"),
             command(
                 "edit.unfold_all",
                 "Edit: Unfold All",
@@ -1766,11 +1771,20 @@ impl super::HexApp {
                 "unfold" => {
                     ed.unfold_at_caret();
                 }
-                "toggle_fold" | "fold_inside" | "unfold_inside" => {
+                "toggle_fold" | "fold_inside" | "unfold_inside" | "fold_regions" | "unfold_regions" | "fold_comments"
+                | "fold_selection" => {
                     if let Some(widget) = ed.active_widget_mut() {
                         match name {
                             "fold_inside" => widget.fold_at_caret_and_inside(),
                             "unfold_inside" => widget.unfold_at_caret_and_inside(),
+                            "fold_regions" => widget.fold_kind(FoldKind::Region),
+                            "unfold_regions" => widget.unfold_kind(FoldKind::Region),
+                            "fold_comments" => widget.fold_kind(FoldKind::Comment),
+                            "fold_selection" => {
+                                let (start, end) = (widget.document().selection_start(), widget.document().selection_end());
+                                let over = end.line > start.line && end.column == 0;
+                                widget.fold_lines(&[(start.line, end.line - usize::from(over))]);
+                            }
                             _ => {
                                 let _ = widget.unfold_at_caret() || widget.fold_at_caret();
                             }
