@@ -36,10 +36,13 @@ pub(crate) fn plain_figure() -> Vec<u8> {
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
 /// The clips it takes from other files, and the list beside it that says so.
-pub(crate) const CLIPS: [(&str, &[u8]); 3] = [
+pub(crate) const CLIPS: [(&str, &[u8]); 6] = [
     ("models/figure.clips.hor", include_bytes!("character/figure.clips.hor")),
     ("animations/laytoidle.glb", include_bytes!("character/animations/laytoidle.glb")),
     ("animations/burpee.glb", include_bytes!("character/animations/burpee.glb")),
+    ("animations/strafe_right.glb", include_bytes!("character/animations/strafe_right.glb")),
+    ("animations/strafe_left.glb", include_bytes!("character/animations/strafe_left.glb")),
+    ("animations/walk_backwards.glb", include_bytes!("character/animations/walk_backwards.glb")),
 ];
 /// The sounds of its steps with their places, made by `character/make_steps.py`.
 pub(crate) const STEPS: [(&str, &[u8]); 8] = [
@@ -258,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn the_figure_has_every_clip_the_script_plays() {
+    fn the_figure_has_every_clip_it_walks_with() {
         use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
         let root = std::env::temp_dir().join(format!("hex-character-figure-{}", std::process::id()));
         for (place, file) in CLIPS.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
@@ -278,9 +281,10 @@ mod tests {
         };
         let rig = cooked.mesh.rig().expect("it has bones");
         let has: Vec<&str> = rig.clips.iter().map(|clip| &*clip.name).collect();
-        // The words of the script that name a clip are its only text, beside the one that says there is no second clip.
-        let words: std::collections::BTreeSet<&str> = SCRIPT.split('"').skip(1).step_by(2).filter(|word| !word.is_empty()).collect();
-        assert!(words.len() == 8 && words.iter().all(|word| has.contains(word)), "{words:?} {has:?}");
+        // `Locomotion3D` finds them by these names.
+        for name in ["idle", "walk", "run", "sprint", "walk_back", "step_left", "step_right", "crouch", "crouch_walk", "jump", "fall"] {
+            assert!(has.contains(&name), "{name} {has:?}");
+        }
         for name in ["up_from_back", "up_from_front"] {
             assert!(PREFAB.contains(&format!("{name}: \"{name}\"")) && has.contains(&name), "{name} {has:?}");
         }

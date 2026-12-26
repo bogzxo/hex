@@ -25,11 +25,11 @@ behaviour {{script}}(
     @range(1, 2) crouch_height: f32 = 1.1,
     look_speed: f32 = 0.12,
     invert_y: bool = false,
-    turn_speed: angle = 720deg,
 ) for prefabs.{{prefab}} {
     expects {
         body: CharacterBody3D,
         hull: Collider3D,
+        locomotion: Locomotion3D,
     }
 
     var yaw: f32 = 0.0;
@@ -38,7 +38,6 @@ behaviour {{script}}(
     var since_press: int = 99;
     var crouching: bool = false;
     var first_person: bool = false;
-    var clip: text = "idle";
 
     on ready {
         this.first_person = this.camera_mode == {{view}}.first_person;
@@ -86,10 +85,8 @@ behaviour {{script}}(
             // Letting go early makes a shorter jump.
             if (vy > 0.0 && !input.held(jump)) vy -= this.gravity * dt;
         }
+        // `locomotion` sees how fast the body goes, and does the rest: the clips, and turning the figure.
         me.body.velocity = vec3(vx, vy, vz);
-
-        this.turn(wish, asked, dt);
-        this.animate();
     }
 
     // Whoever puts the character somewhere may turn the whole of it, as a place to start does. The camera and the figure
@@ -138,55 +135,10 @@ behaviour {{script}}(
             if (hit != null) wanted = true;
         }
         this.crouching = wanted;
+        me.locomotion.crouching = wanted;
         let height = move_toward(me.hull.height, wanted ? this.crouch_height : this.stand_height, 6.0 * dt);
         me.hull.height = height;
         me.hull.offset = vec3(0.0, height * 0.5, 0.0);
         nodes.Pivot.transform.position = vec3(0.0, height - 0.15, 0.0);
-    }
-
-    func turn(wish: vec3, asked: f32, dt: f32) {
-        if (this.first_person || asked <= 0.05) return;
-        let facing = quat.look_at(vec3(0.0, 0.0, 0.0), wish);
-        let now = nodes.Figure.transform.orientation;
-        nodes.Figure.transform.orientation = quat.rotate_toward(now, facing, this.turn_speed * dt);
-    }
-
-    // The clip that goes with what the body does. Each was made for a speed, so the feet stay where they stand.
-    func animate() {
-        let velocity = me.body.velocity;
-        let moved = length(vec3(velocity.x, 0.0, velocity.z));
-        var clip = "idle";
-        // Goes over into the clip more and more, in step with it.
-        var blend = "";
-        var share: f32 = 0.0;
-        var made_for: f32 = 0.0;
-        // A step down from a kerb is no fall yet.
-        if (this.since_floor > 4) {
-            clip = velocity.y > 0.5 ? "jump" : "fall";
-        } else if (this.crouching) {
-            clip = moved > 0.2 ? "crouch_walk" : "crouch";
-            made_for = 2.2;
-        } else if (moved > (this.clip == "run" ? 4.4 : 4.7)) {
-            clip = "run";
-            blend = "sprint";
-            share = clamp((moved - 4.5) / 3.0, 0.0, 1.0);
-            made_for = 4.5 + 3.0 * share;
-        } else if (moved > 0.2) {
-            clip = "walk";
-            blend = "run";
-            share = clamp((moved - 1.5) / 3.0, 0.0, 1.0);
-            made_for = 1.5 + 3.0 * share;
-        }
-        let animator = nodes.Figure.animator;
-        if (clip != this.clip) {
-            // From a walk to a run it goes on with the same foot.
-            let in_step = made_for > 0.0 && (this.clip == "walk" || this.clip == "run");
-            this.clip = clip;
-            animator.loop = clip != "jump";
-            animator.play(clip, 150ms, in_step);
-        }
-        animator.blend = blend;
-        animator.blend_weight = share;
-        animator.speed = made_for > 0.0 && moved > 0.2 ? moved / made_for : 1.0;
     }
 }

@@ -16,5 +16,26 @@ let clips = {
             // She goes down there, so it is played backwards.
             part: [3.29, 2.21],
         },
+        {
+            name: "step_left",
+            file: "animations/strafe_right.glb",
+            from: "Strafe_right",
+            way: "in_place",
+            hold_feet: true,
+        },
+        {
+            name: "step_right",
+            file: "animations/strafe_left.glb",
+            from: "Strafe_left",
+            way: "in_place",
+            hold_feet: true,
+        },
+        {
+            name: "walk_back",
+            file: "animations/walk_backwards.glb",
+            from: "Walk_Backwards",
+            way: "in_place",
+            hold_feet: true,
+        },
     ],
 };

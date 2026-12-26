@@ -17,6 +17,9 @@ entity {{entity}} {
         offset: (0, 0.9, 0),
         layer: actors,
     },
+    // Picks the clips that go with how the body moves, turns the figure to where it goes and keeps it on its feet when
+    // something pushes it. A script can order it to go somewhere, as in `await me.locomotion.walk_to(place)`.
+    Locomotion3D locomotion { turn_speed: 720deg },
     // Heard when a foot comes down. A sound with a `surface` is for whatever is made of it, and two for the same one take
     // turns.
     Footsteps3D steps { audio: "audio/steps/step1.wav" },
@@ -53,15 +56,15 @@ entity {{entity}} {
     },
     // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
     // `actors` find the character by it. The figure is only seen. She is 1.77 m tall, and her file has the clips idle, walk,
-    // run, sprint, jump, fall, crouch and crouch_walk, which the script plays and mixes. For a figure of your own, name its
-    // file here and its clips in `animate` of the script.
+    // run, sprint, jump, fall, crouch and crouch_walk. For a figure of your own, name its file here. Clips with other names
+    // than the usual ones are named in `locomotion` above.
     entity Figure {
         Mesh3D mesh { asset: "models/figure.glb" },
         Animator3D animator { clip: "idle" },
         // Each foot stands on its own step, and flat on a slope.
         FootPlacement3D feet {},
         // `active = true` from any script lets it fall, and `false` lets it get up again, with the clip for the side it lies on.
-        // These two come from other files, which `models/figure.clips.hor` lists.
+        // These two come from other files, which `models/figure.clips.hor` lists, and so do the steps to the side.
         Ragdoll3D ragdoll {
             layer: actors,
             mass: 60,
