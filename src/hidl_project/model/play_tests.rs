@@ -1,7 +1,7 @@
 //! Every project the wizard makes is checked by `hidl` and played by the player, as they are
 //! beside Hex, so that nobody's first game is one that doesn't start.
 //!
-//! Both programs of this build are needed, see `session_tests`.
+//! Both programs are needed, see `built` in `session_tests`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,10 +16,7 @@ use crate::app::session_tests::built;
 use crate::engine::runtime::Runtime;
 
 fn command(program: &str) -> Command {
-    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-    let own = std::env::current_exe().expect("this program");
-    let exe = built(&own, &name).unwrap_or_else(|| panic!("{name} is not built, see above"));
-    let mut command = horizon_tooling::process::hidden(&exe);
+    let mut command = horizon_tooling::process::hidden(built(program));
     command.env("HORIZON_WINDOW", "background");
     command
 }

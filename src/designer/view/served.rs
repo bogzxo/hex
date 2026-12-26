@@ -34,18 +34,8 @@ impl Drop for Served {
 }
 
 impl Served {
-    fn new(text: &str) -> Option<Self> {
-        let here = std::env::current_exe().unwrap();
-        let name = format!("hidl{}", std::env::consts::EXE_SUFFIX);
-        let Some(hidl) = here
-            .ancestors()
-            .map(|folder| folder.join(&name))
-            .find(|file| file.is_file())
-        else {
-            eprintln!("skipped, there is no {name} next to {}", here.display());
-            return None;
-        };
-        let mut server = horizon_tooling::process::hidden(hidl);
+    fn new(text: &str) -> Self {
+        let mut server = horizon_tooling::process::hidden(crate::app::session_tests::built("hidl"));
         let server = server
             .args(["lsp", "--stdio"])
             .stdin(Stdio::piped())
@@ -73,7 +63,7 @@ impl Served {
             json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } }),
         );
         served.settle();
-        Some(served)
+        served
     }
 
     fn send(&mut self, mut message: Value) {
@@ -179,11 +169,7 @@ impl Served {
 
 #[test]
 fn values_are_written_the_way_a_layout_is_written() {
-    let Some(mut hud) =
-        Served::new("layout\nstack hud {\n    label coins { text: \"COINS\" },\n}\n")
-    else {
-        return;
-    };
+    let mut hud = Served::new("layout\nstack hud {\n    label coins { text: \"COINS\" },\n}\n");
     let word = |owner: &str, key: &str, word: &str| MenuAction::Word {
         owner: owner.to_owned(),
         key: key.to_owned(),
@@ -208,9 +194,7 @@ fn values_are_written_the_way_a_layout_is_written() {
 #[test]
 fn steps_that_come_faster_than_the_server_are_all_made_and_are_one_step_back() {
     let start = "layout\npanel page {\n    label a { pos: (10, 20) },\n}\n";
-    let Some(mut page) = Served::new(start) else {
-        return;
-    };
+    let mut page = Served::new(start);
     page.select("a");
     for _ in 0..5 {
         page.view.nudge(1.0, 0.0);
@@ -223,9 +207,7 @@ fn steps_that_come_faster_than_the_server_are_all_made_and_are_one_step_back() {
 
 #[test]
 fn components_are_added_copied_grouped_and_taken_away() {
-    let Some(mut page) = Served::new("layout\nstack page {\n    spacing: 4,\n}\n") else {
-        return;
-    };
+    let mut page = Served::new("layout\nstack page {\n    spacing: 4,\n}\n");
     page.view.add("label");
     page.settle();
     page.select("label");
@@ -261,9 +243,7 @@ fn components_are_added_copied_grouped_and_taken_away() {
 /// picks another part means that, so the part goes beside the button.
 #[test]
 fn a_part_that_is_added_or_pasted_at_a_button_goes_beside_it() {
-    let Some(mut page) = Served::new("layout\nstack page {\n    button save { text: \"Save\" },\n}\n") else {
-        return;
-    };
+    let mut page = Served::new("layout\nstack page {\n    button save { text: \"Save\" },\n}\n");
     let parent = |page: &Served, name: &str| {
         let shape = page.view.session.shape();
         shape.find(name).expect("the part").parent().map(str::to_owned)
@@ -284,9 +264,7 @@ fn a_part_that_is_added_or_pasted_at_a_button_goes_beside_it() {
 #[test]
 fn everything_that_can_be_added_is_a_layout() {
     for kind in PALETTE.iter().filter(|kind| **kind != "include") {
-        let Some(mut page) = Served::new("layout\nstack page {\n    spacing: 4,\n}\n") else {
-            return;
-        };
+        let mut page = Served::new("layout\nstack page {\n    spacing: 4,\n}\n");
         page.view.add(kind);
         page.settle();
         assert_eq!(

@@ -1062,6 +1062,7 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     use super::*;
+    use crate::app::session_tests::built;
 
     fn project() -> PathBuf {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1471,21 +1472,11 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// The program that `variable` names, or else the one of the same build.
-    fn program(variable: &str, name: &str) -> PathBuf {
-        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let own = std::env::current_exe().unwrap();
-        std::env::var_os(variable)
-            .map(PathBuf::from)
-            .or_else(|| crate::app::session_tests::built(&own, &name))
-            .unwrap_or_else(|| panic!("{name} is not built, and {variable} names none"))
-    }
-
     #[test]
     fn a_3d_game_whose_script_uses_the_physics_can_be_published() {
         let root = solid_project();
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(program("HIDL", "hidl"));
+        options.hidl = Some(built("hidl"));
         options.tier = Tier::Bytecode;
         let mut log = Vec::new();
         let report = publish(&options, &mut |event| {
@@ -1535,7 +1526,7 @@ mod tests {
             fs::write(root.join(path), text).unwrap();
         }
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(program("HIDL", "hidl"));
+        options.hidl = Some(built("hidl"));
         options.tier = Tier::Bytecode;
         let mut log = Vec::new();
         let report = publish(&options, &mut |event| {
@@ -1575,7 +1566,7 @@ mod tests {
             assert!(kept.contains(path), "{path} is missing in {kept:?}");
         }
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(program("HIDL", "hidl"));
+        options.hidl = Some(built("hidl"));
         options.tier = Tier::Bytecode;
         let report = publish(&options, &mut |_| {}).unwrap_or_else(|e| panic!("{e}"));
         assert!(report.output.is_file());
@@ -1689,11 +1680,11 @@ mod tests {
     /// Publishes the racer, whose course is made by a `thread` function, then plays the pack.
     #[test]
     fn a_published_native_game_runs_its_image() {
-        let player = program("HORIZON_PLAYER", "horizon-player");
+        let player = built("horizon-player");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/rad_horizon_racer");
         let work = Work::new().unwrap();
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(program("HIDL", "hidl"));
+        options.hidl = Some(built("hidl"));
         options.player = Some(player.clone());
         options.tier = Tier::AotImage;
         options.output = work.0.join("dist");
@@ -1729,10 +1720,10 @@ mod tests {
                     this.ticks += 1;\n    if (this.ticks == 60) print(\"still here \");\n    let steps = [1, 2, 3];\n    \
                     this.reach = steps[this.ticks] * 1.0;\n  }\n}\n";
         fs::write(root.join("scripts/Feet.hor"), feet).unwrap();
-        let player = program("HORIZON_PLAYER", "horizon-player");
+        let player = built("horizon-player");
         for tier in [Tier::Bytecode, Tier::AotImage] {
             let mut options = options(&root, Target::PackOnly);
-            options.hidl = Some(program("HIDL", "hidl"));
+            options.hidl = Some(built("hidl"));
             options.player = Some(player.clone());
             options.tier = tier;
             let mut log = Vec::new();

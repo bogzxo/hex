@@ -2,10 +2,10 @@
 //! again. Each runs in a process of its own with its own settings, with `hidl` and the player of
 //! games beside it as in an installed Hex.
 //!
-//! They need both programs of this build:
-//! `cargo build -p hidl-cli` in `hidl/rust` and
-//! `cargo build -p horizon --features nanite --bin horizon-player` in `horizon/rust`, with the same
-//! profile.
+//! They need both programs, best as release builds in one folder that `HEX_TEST_PROGRAMS` names:
+//! `cargo build --release -p hidl-cli` in `hidl/rust` and
+//! `cargo build --release -p horizon --features nanite --bin horizon-player` in `horizon/rust`.
+//! Without that variable they are looked for in the target folder of this build.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -61,8 +61,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     take_along(&own, &exe);
     for program in programs {
         let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-        let found = built(&own, &name).unwrap_or_else(|| panic!("{name} is not built, see above"));
-        take_along(&found, &folder.join("bin").join(name));
+        take_along(&built(program), &folder.join("bin").join(name));
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");
@@ -90,11 +89,31 @@ fn take_along(from: &Path, to: &Path) {
     }
 }
 
-/// A program of the same build: in this target folder or in the one of a repository beside this.
-pub(crate) fn built(own: &Path, name: &str) -> Option<PathBuf> {
+/// The folder with a finished `hidl` and `horizon-player` for the tests, so that nobody has to build them for it. Release builds are the quicker ones.
+const PROGRAMS: &str = "HEX_TEST_PROGRAMS";
+
+/// `hidl` or `horizon-player`, out of the folder that [`PROGRAMS`] names. Without one it is the program that stands beside this
+/// one, in its target folder or in that of a repository beside this.
+#[track_caller]
+pub(crate) fn built(program: &str) -> PathBuf {
+    let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    match std::env::var_os(PROGRAMS) {
+        Some(folder) => {
+            let path = PathBuf::from(folder).join(name);
+            assert!(path.is_file(), "{PROGRAMS} names a folder without {}", path.display());
+            path
+        }
+        None => beside(&name).unwrap_or_else(|| panic!("{name} is not built, and {PROGRAMS} names no folder with it")),
+    }
+}
+
+fn beside(name: &str) -> Option<PathBuf> {
+    let own = std::env::current_exe().expect("this program");
     let beside = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let targets = ["hidl/rust/target", "horizon/rust/target"].map(|path| beside.join(path));
-    let folders = own.ancestors().skip(1).take(6);
+    // The programs stand in the target folder also when cargo keeps what lies between in a build folder.
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(|folder| PathBuf::from(folder).join(if cfg!(debug_assertions) { "debug" } else { "release" }));
+    let folders = target.as_deref().into_iter().chain(own.ancestors().skip(1).take(6));
     folders
         .flat_map(|folder| {
             let profile = folder.file_name();
