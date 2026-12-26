@@ -179,7 +179,7 @@ needle
 
     app(&mut window).session_shutdown();
     Recalled::Searches.restore(Vec::new());
-    let mut window = started_again(window, &folder);
+    let window = started_again(window, &folder);
     assert_eq!(Recalled::Searches.all(), ["hay", "needle"]);
     drop(window);
     let _ = fs::remove_dir_all(folder);
