@@ -501,6 +501,26 @@ fn compares(window: &mut Window, project: &Path, staged: bool) {
     window.frame();
 }
 
+#[test]
+fn a_comparison_asked_for_twice_keeps_its_tab() {
+    let (mut window, folder, project) = with_branches("keeps comparison");
+    fs::write(project.join("main.rs"), "fn other() {}\n").expect("written");
+    for keeps in [false, true] {
+        let mut vcs = app(&mut window).vcs.borrow_mut();
+        vcs.dispatch(SourceControlAction::OpenDiff { repo: project.clone(), path: project.join("main.rs"), staged: false });
+        if keeps {
+            vcs.keep_comparison();
+        }
+        drop(vcs);
+        window.frame();
+        until(&mut window, |app| app.vcs_state.pending_diff.is_none() && app.documents_shown_diff_of_git().is_some());
+        let is_preview = app(&mut window).editor.active_tab().map(crate::editor::EditorTab::is_preview);
+        assert_eq!(is_preview, Some(!keeps));
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 fn runs(window: &mut Window, command: &str) {
     app(window).dispatch(AppAction::RunCommand(command.to_owned()));
     window.frame();

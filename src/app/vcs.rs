@@ -201,6 +201,8 @@ pub(super) struct VcsState {
     /// The file whose history is being loaded for a preview tab.
     pending_file_history: Option<PathBuf>,
     pending_diff: Option<(PathBuf, PathBuf, bool)>,
+    /// Its tab stays when the next one is looked at.
+    keeps_diff: bool,
     last_notice_seen: Option<Notice>,
     /// The single mounted merge editor in the center `Ui` (created on first use, never duplicated).
     merge_widget: Option<WidgetId>,
@@ -297,7 +299,9 @@ impl super::HexApp {
                 }
                 OpenRequest::Diff { repo, path, staged } => {
                     self.vcs_state.pending_diff = Some((repo, path, staged));
+                    self.vcs_state.keeps_diff = false;
                 }
+                OpenRequest::KeepDiff => self.vcs_state.keeps_diff = true,
                 OpenRequest::Name(repo, name) => self.vcs_ask_for_name(repo, name),
                 OpenRequest::Sync(repo) => self.vcs_ask_to_sync(repo),
                 OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
@@ -1143,6 +1147,7 @@ impl super::HexApp {
                 if self.look_at_new_tab(&known) {
                     self.after_tab_change();
                 }
+                self.vcs_keep_diff();
                 return;
             }
             Some(versions) => {
@@ -1158,7 +1163,14 @@ impl super::HexApp {
             self.layout_dirty = true;
         }
         self.tabs_dirty = true;
+        self.vcs_keep_diff();
         self.mount_active_editor();
+    }
+
+    fn vcs_keep_diff(&mut self) {
+        if std::mem::take(&mut self.vcs_state.keeps_diff) {
+            self.keep_tab(self.editor.active_tab().map(crate::editor::EditorTab::id));
+        }
     }
 
     /// The file of the comparison in the window was written, which is a change for a comparison that isn't an editor.

@@ -307,6 +307,8 @@ pub struct StashState {
 /// Request handed back to `app.rs` so the editor opens a file or diff tab.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenRequest {
+    /// The comparison that was asked for last isn't only looked at, so its tab stays.
+    KeepDiff,
     File(PathBuf),
     Diff {
         repo: PathBuf,
