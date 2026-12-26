@@ -212,7 +212,14 @@ impl Viewport3D {
         if aside == Vec3::ZERO {
             return aside;
         }
-        let height = self.height_beside(spot, spot.at + aside, row);
+        let there = spot.at + aside;
+        // Beside a ramp on the terrain there is only the terrain. It stands on that, if it isn't far above or below.
+        let anything = || {
+            let levels = self.levels(there, row).into_iter().map(|(height, _)| height - spot.at.y);
+            let near = levels.filter(|by| spot.on != On::Grid && by.abs() <= AHEAD);
+            Some(spot.at.y + near.min_by(|a, b| a.abs().total_cmp(&b.abs()))?)
+        };
+        let height = self.height_beside(spot, there, row).or_else(anything);
         aside.with_y(height.map_or(0.0, |height| height - spot.at.y))
     }
 }
@@ -346,6 +353,35 @@ mod tests {
         assert_eq!(stands(&view), places[0] + Vec3::Y, "on top of the first one");
     }
 
+    /// Gives the terrain of the scene these heights.
+    fn raise(view: &mut EngineWorkspaceView, heights: &Heights) {
+        let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+        seen.scene.read(document);
+        let path = seen.scene.world.query::<Terrain3D>().next().unwrap().1.heights.clone();
+        seen.scene.world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, heights, None);
+    }
+
+    #[test]
+    fn beside_a_ramp_on_the_terrain_a_block_stands_on_the_terrain() {
+        let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
+        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
+        let mut land = Heights::new(0.5);
+        land.write(area, &vec![2.0; area.count()]);
+        raise(&mut view, &land);
+        view.select(None);
+        assert!(view.create_blocks("Block: Wedge"));
+        assert_eq!(span(&mut view).0.y, 2.0);
+
+        // The middle of its slope is half a metre above the terrain, and there is no room for a pillar on it.
+        let ramp = stands(&view);
+        look(&mut view, ramp + Vec3::new(0.0, 6.0, 6.0), ramp);
+        view.select(None);
+        assert!(view.create_blocks("Block: Pillar"));
+        let (low, _) = span(&mut view);
+        assert!((low.y - 2.0).abs() < 2e-3 && low.x > ramp.x, "{low} beside {ramp}");
+    }
+
     #[test]
     fn a_river_lies_on_the_terrain_with_all_its_points() {
         let mut view = looking("scene 3d\n", Vec3::new(20.0, 60.0, 30.0), Vec3::new(20.0, 30.0, 0.0));
@@ -355,12 +391,7 @@ mod tests {
         let mut hill = Heights::new(0.5);
         let heights: Vec<f32> = (0..area.count()).map(|n| 20.0 + (n % 257) as f32 * 0.125 + (n / 257) as f32 * 0.03125).collect();
         hill.write(area, &heights);
-        {
-            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            seen.scene.read(document);
-            let path = seen.scene.world.query::<Terrain3D>().next().unwrap().1.heights.clone();
-            seen.scene.world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, &hill, None);
-        }
+        raise(&mut view, &hill);
         let on_it = |at: Vec3| hill.height_at(Vec2::new(at.x, at.z));
         // Where the terrain is chosen, as it is right after it was added, new things stand on it as well.
         view.create_3d(view.selected(), Some("OmniLight3D"), None, None);
