@@ -48,10 +48,15 @@ fn is_left(role: Role) -> bool {
     }
 }
 
-/// What it shows of a body: every part that it has a shape for. The chest is the highest bone of the spine.
-pub(super) fn parts(body: &Body) -> Vec<Role> {
-    let chest = (1..=255).map(Role::Spine).take_while(|role| body.get(*role).is_some()).last().unwrap_or(Role::Spine(1));
-    let middle = [Role::Hips, Role::Spine(0), chest, Role::Neck(0), Role::Head];
+/// What it shows of a body: every part that it has a shape for. The chest stands for the whole spine above the lowest bone, and
+/// the neck for all of its bones. `has` says which bones are asked for, such as those with a collider: the highest of them is
+/// the one that is shown. Without any it is the highest of the spine and the lowest of the neck.
+pub(super) fn parts(body: &Body, has: impl Fn(Role) -> bool) -> Vec<Role> {
+    let of = |role: fn(u8) -> Role, first: u8| (first..=255).map(role).take_while(|role| body.get(*role).is_some());
+    let last = |role: fn(u8) -> Role, first: u8| of(role, first).filter(|role| has(*role)).last();
+    let chest = last(Role::Spine, 1).or_else(|| of(Role::Spine, 1).last()).unwrap_or(Role::Spine(1));
+    let neck = last(Role::Neck, 0).unwrap_or(Role::Neck(0));
+    let middle = [Role::Hips, Role::Spine(0), chest, neck, Role::Head];
     let sides = [Side::Right, Side::Left].into_iter().flat_map(|side| {
         [
             Role::Clavicle(side),

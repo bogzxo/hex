@@ -155,6 +155,37 @@ fn a_model_whose_bones_have_names_needs_no_file() {
     assert!(!folder.file().exists());
 }
 
+/// Many models have a bone between the chest and the shoulders that moves hardly any skin, so the collider is on the one below.
+#[test]
+fn the_diagram_shows_the_bone_of_the_chest_that_has_the_collider() {
+    let mut rig = Rig::clone(&person(&[]));
+    let neck = rig.joints.iter().position(|joint| joint.name == "Neck").unwrap();
+    let (chest, added) = (neck as u32 - 1, neck as u32);
+    for joint in &mut rig.joints {
+        joint.parent = joint.parent.map(|parent| if parent == chest { added } else { parent + u32::from(parent >= added) });
+    }
+    rig.bones.iter_mut().for_each(|bone| bone.joint += u32::from(bone.joint >= added));
+    rig.joints.insert(neck, Joint { name: "Spine3".into(), parent: Some(chest), rest: Placement::IDENTITY });
+    assert!(rig.is_sound());
+    let folder = Folder::new("chest");
+    let mut editor = open(&folder, &Arc::new(rig));
+    let shown = |editor: &RigEditor| {
+        let is_spine = |part: &Part| matches!(part, Part::Role(Role::Spine(number)) if *number > 0);
+        // Only a part of the diagram says its title and its bone in one.
+        let spots = spots(editor, WINDOW).into_iter().filter(|spot| spot.hint.starts_with("Spine") && spot.hint.contains(": "));
+        let parts = spots.filter_map(|spot| if let Press::Part(part) = spot.press { Some((part, spot.area)) } else { None });
+        // Those of the list are wide and flat.
+        parts.filter(|(part, area)| is_spine(part) && area.width < area.height * 3.0).map(|(part, _)| part).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&editor), [Part::Role(Role::Spine(2))], "the highest one is mapped to the chest");
+    press(&mut editor, Press::Stage(Stage::Ragdoll));
+    let edit = editor.edit().unwrap();
+    let body = &edit.mapping().body;
+    let has = |role: Role| edit.shapes().iter().any(|shape| Some(shape.joint as usize) == body.get(role));
+    assert_eq!([1, 2].map(|number| has(Role::Spine(number))), [true, false]);
+    assert_eq!(shown(&editor), [Part::Role(Role::Spine(1))]);
+}
+
 #[test]
 fn bones_that_need_review_are_confirmed_one_after_the_other() {
     let folder = Folder::new("review");

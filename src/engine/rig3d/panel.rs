@@ -281,10 +281,12 @@ impl RigEditor {
         for (text, x) in [("right", room.x), ("left", room.right() - ctx.font.measure("left", 13.0).x)] {
             label(ctx.canvas, ctx.font, text, x, room.y, ctx.theme.text_dim());
         }
-        for role in humanoid::parts(&mapping.body) {
+        let has_collider =
+            |role: Role| mapping.body.get(role).is_some_and(|joint| edit.shapes().iter().any(|shape| shape.joint as usize == joint));
+        for role in humanoid::parts(&mapping.body, |role| self.stage == Stage::Ragdoll && has_collider(role)) {
             let Some((shape, area)) = humanoid::placed(role, room) else { continue };
             let state = mapping.state(role);
-            let has_shape = mapping.body.get(role).is_some_and(|joint| edit.shapes().iter().any(|shape| shape.joint as usize == joint));
+            let has_shape = has_collider(role);
             let color = match self.stage {
                 Stage::BoneMapping => sign(state, ctx.theme).0,
                 Stage::Ragdoll if has_shape => ctx.theme.accent,
