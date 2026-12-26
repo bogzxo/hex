@@ -289,6 +289,8 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("panel.output", "Ctrl+Shift+U"),
         ("debug.show_console", "Ctrl+Shift+Y"),
         ("view.focus_left_editor", "Ctrl+K Ctrl+Left"),
+        ("places.last_edit", "Ctrl+K Ctrl+Q"),
+        ("edit.next_subword", "Ctrl+Alt+Right"),
         ("edit.toggle_fold", "Ctrl+K Ctrl+L"),
         ("edit.fold_level_7", "Ctrl+K Ctrl+7"),
     ] {

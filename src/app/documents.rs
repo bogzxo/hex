@@ -1357,6 +1357,12 @@ impl super::HexApp {
                 "Edit",
                 "Ctrl+K Ctrl+U",
             ),
+            command("edit.previous_subword", "Edit: Move to Previous Subword", "Edit", "Ctrl+Alt+Left"),
+            command("edit.next_subword", "Edit: Move to Next Subword", "Edit", "Ctrl+Alt+Right"),
+            command("edit.select_previous_subword", "Edit: Select to Previous Subword", "Edit", ""),
+            command("edit.select_next_subword", "Edit: Select to Next Subword", "Edit", ""),
+            command("edit.delete_previous_subword", "Edit: Delete Previous Subword", "Edit", ""),
+            command("edit.delete_next_subword", "Edit: Delete Next Subword", "Edit", ""),
             command("edit.indent", "Edit: Indent Lines", "Edit", ""),
             command("edit.outdent", "Edit: Outdent Lines", "Edit", ""),
             command("edit.select_all", "Edit: Select All", "Edit", "Ctrl+A"),
@@ -1744,6 +1750,16 @@ impl super::HexApp {
                 }
                 "delete_word_backward" => ed.delete_word_backward(),
                 "delete_word_forward" => ed.delete_word_forward(),
+                _ if name.ends_with("_subword") => {
+                    let direction = if name.contains("previous") { -1 } else { 1 };
+                    if let Some(widget) = ed.active_widget_mut() {
+                        if !name.starts_with("delete_") {
+                            widget.document_mut().move_word_part(direction, name.starts_with("select_"));
+                        } else if !widget.read_only {
+                            widget.document_mut().delete_word_part(direction);
+                        }
+                    }
+                }
                 "fold" => {
                     ed.fold_at_caret();
                 }

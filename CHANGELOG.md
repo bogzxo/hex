@@ -21,6 +21,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Run Selected Text** in the Terminal menu runs what is selected in the code in the terminal, or the line with the caret. The keyboard stays in the code.
 - **Permalinks:** Copy Permalink to Line in the Git menu copies the address of the selected lines on GitHub, GitLab, Bitbucket, Codeberg or SourceHut, at the commit you have, so that it shows the same lines for good. Open Permalink to Line opens the page. Hex says when the commit isn't pushed yet or the file has changed since.
 - **Go to Last Edit Location:** Ctrl+K Ctrl+Q leads from anywhere to where you wrote last, and once more to the place before that.
+- **Subwords:** Ctrl+Alt+Left and Ctrl+Alt+Right stop at each part of a name such as `oneTwo` or `one_two`. The command palette has more that select and delete up to there.
 - **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
@@ -41,6 +42,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The setting for pasting into the terminal with a right click does so. It had no effect before.
 - A file is given to its language server once when Hex starts. Some servers got it twice and checked it twice.
 - A closed file that opens again with Back, Forward or Reopen Closed Tab has its errors and suggestions again.
+- Import VS Code Settings brings over the keys of about 230 commands, and a key that you took away in VS Code is free in Hex too. It knew 60 commands before.
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
 - When `hidl` is missing, Hex says that it comes with Hex and what to do.
 

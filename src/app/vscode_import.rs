@@ -12,11 +12,12 @@
 
 use std::path::PathBuf;
 
+use horizon_ui::commands::tidy_shortcut;
 use serde_json::Value;
 
 use super::HexApp;
 use crate::bridge::AppAction;
-use crate::settings::{KEYS_FILE, Settings, save_to};
+use crate::settings::{KEYS_FILE, Keybindings, Settings, save_to};
 
 /// Code's base editor font size: `editor.fontSize` over it is Hex's code zoom.
 const BASE_FONT_PX: f64 = 14.0;
@@ -281,65 +282,288 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
     }
 }
 
+/// The commands of VS Code that Hex has too, for the keys.
+const COMMANDS: &[(&str, &str)] = &[
+    ("workbench.action.files.save", "file.save"),
+    ("workbench.action.files.saveAs", "file.save_as"),
+    ("workbench.action.files.saveAll", "file.save_all"),
+    ("workbench.action.files.openFile", "file.open"),
+    ("workbench.action.files.openFileFolder", "file.open"),
+    ("workbench.action.files.openFolder", "file.open_folder"),
+    ("workbench.action.files.newUntitledFile", "file.new"),
+    ("workbench.action.closeActiveEditor", "file.close_tab"),
+    ("undo", "edit.undo"),
+    ("redo", "edit.redo"),
+    ("actions.find", "edit.find_in_file"),
+    ("editor.action.startFindReplace", "edit.replace_in_file"),
+    ("workbench.action.findInFiles", "edit.find_in_files"),
+    ("workbench.action.replaceInFiles", "edit.replace_in_files"),
+    ("workbench.action.showCommands", "view.command_palette"),
+    ("workbench.action.quickOpen", "view.quick_open"),
+    ("workbench.action.gotoSymbol", "go.symbol"),
+    ("workbench.action.navigateBack", "places.back"),
+    ("workbench.action.navigateForward", "places.forward"),
+    ("workbench.action.navigateToLastEditLocation", "places.last_edit"),
+    ("workbench.action.gotoLine", "go.line"),
+    ("workbench.action.toggleSidebarVisibility", "view.toggle_sidebar"),
+    ("workbench.action.togglePanel", "view.toggle_bottom"),
+    ("workbench.view.explorer", "view.explorer"),
+    ("workbench.view.search", "view.search"),
+    ("workbench.view.scm", "view.vcs"),
+    ("workbench.action.terminal.toggleTerminal", "panel.terminal"),
+    ("workbench.action.terminal.focus", "panel.terminal"),
+    ("workbench.action.terminal.new", "terminal.new"),
+    ("workbench.action.keepEditor", "documents.keep_open"),
+    ("workbench.action.pinEditor", "documents.pin"),
+    ("workbench.action.unpinEditor", "documents.pin"),
+    ("workbench.action.terminal.runSelectedText", "terminal.run_selection"),
+    ("workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup", "go.recent_tab"),
+    ("workbench.action.quickOpenPreviousRecentlyUsedEditor", "go.recent_tab"),
+    ("workbench.action.quickOpenLeastRecentlyUsedEditorInGroup", "go.recent_tab_back"),
+    ("workbench.action.quickOpenLeastRecentlyUsedEditor", "go.recent_tab_back"),
+    ("workbench.action.nextEditor", "go.next_tab"),
+    ("workbench.action.previousEditor", "go.prev_tab"),
+    ("workbench.action.zoomIn", "view.zoom_in"),
+    ("editor.action.fontZoomIn", "view.zoom_in"),
+    ("workbench.action.zoomOut", "view.zoom_out"),
+    ("editor.action.fontZoomOut", "view.zoom_out"),
+    ("workbench.action.zoomReset", "view.zoom_reset"),
+    ("editor.action.fontZoomReset", "view.zoom_reset"),
+    ("workbench.actions.view.problems", "panel.problems"),
+    ("workbench.action.quit", "app.quit"),
+    ("workbench.action.openRecent", "file.open_recent"),
+    ("workbench.action.clearRecentFiles", "file.clear_recent"),
+    ("workbench.action.newWindow", "file.new_window"),
+    ("workbench.action.closeFolder", "file.close_folder"),
+    ("workbench.action.addRootFolder", "workspace.add_folder"),
+    ("workbench.action.openWorkspace", "workspace.open"),
+    ("workbench.action.saveWorkspaceAs", "workspace.save_as"),
+    ("workbench.action.toggleFullScreen", "view.full_screen"),
+    ("workbench.action.focusActiveEditorGroup", "view.focus_editor"),
+    ("workbench.action.focusFirstEditorGroup", "view.focus_editor"),
+    ("workbench.action.focusSideBar", "view.focus_side_bar"),
+    ("workbench.action.focusPanel", "view.focus_panel"),
+    ("workbench.action.focusNextPart", "view.focus_next_part"),
+    ("workbench.action.focusPreviousPart", "view.focus_previous_part"),
+    ("workbench.action.files.saveWithoutFormatting", "file.save_without_formatting"),
+    ("workbench.action.files.revert", "file.revert"),
+    ("workbench.action.files.copyPathOfActiveFile", "file.copy_path"),
+    ("copyFilePath", "file.copy_path"),
+    ("copyRelativeFilePath", "file.copy_relative_path"),
+    ("workbench.action.files.revealActiveFileInWindows", "file.reveal"),
+    ("revealFileInOS", "file.reveal"),
+    ("workbench.action.reopenClosedEditor", "documents.reopen_closed"),
+    ("workbench.action.closeOtherEditors", "documents.close_others"),
+    ("workbench.action.closeEditorsToTheRight", "documents.close_right"),
+    ("workbench.action.closeUnmodifiedEditors", "documents.close_saved"),
+    ("workbench.action.closeAllEditors", "documents.close_all"),
+    ("workbench.files.action.compareWithClipboard", "diff.compare_clipboard"),
+    ("workbench.files.action.compareWithSaved", "diff.compare_saved"),
+    ("workbench.action.openSettings", "view.settings"),
+    ("workbench.action.splitEditor", "editor.split"),
+    ("workbench.action.splitEditorDown", "editor.split_down"),
+    ("workbench.action.toggleZenMode", "dawn.zen"),
+    ("editor.action.toggleMinimap", "view.toggle_minimap"),
+    ("editor.action.toggleRenderWhitespace", "view.toggle_whitespace"),
+    ("editor.action.toggleStickyScroll", "view.toggle_sticky_scroll"),
+    ("editor.action.toggleTabFocusMode", "view.toggle_tab_moves_focus"),
+    ("editor.action.toggleColumnSelection", "view.toggle_column_selection"),
+    ("editor.action.toggleWordWrap", "dawn.word_wrap"),
+    ("breadcrumbs.toggle", "view.toggle_breadcrumbs"),
+    ("workbench.action.output.toggleOutput", "panel.output"),
+    ("workbench.action.editor.changeLanguageMode", "dawn.language_mode"),
+    ("workbench.action.editor.changeEncoding", "file.encoding"),
+    ("workbench.action.showAllSymbols", "go.all"),
+    ("editor.action.clipboardCutAction", "edit.cut"),
+    ("editor.action.clipboardCopyAction", "edit.copy"),
+    ("editor.action.clipboardPasteAction", "edit.paste"),
+    ("editor.action.clipboardCopyWithSyntaxHighlightingAction", "edit.copy_with_colors"),
+    ("editor.action.selectAll", "edit.select_all"),
+    ("editor.action.copyLinesUpAction", "edit.copy_line_up"),
+    ("editor.action.copyLinesDownAction", "edit.copy_line_down"),
+    ("editor.action.moveLinesUpAction", "edit.move_line_up"),
+    ("editor.action.moveLinesDownAction", "edit.move_line_down"),
+    ("editor.action.duplicateSelection", "edit.duplicate_line"),
+    ("editor.action.deleteLines", "edit.delete_line"),
+    ("editor.action.joinLines", "edit.join_lines"),
+    ("editor.action.insertLineAfter", "edit.open_line_below"),
+    ("editor.action.insertLineBefore", "edit.open_line_above"),
+    ("editor.action.indentLines", "edit.indent"),
+    ("editor.action.outdentLines", "edit.outdent"),
+    ("editor.action.commentLine", "edit.toggle_comment"),
+    ("editor.action.addCommentLine", "edit.comment_selection"),
+    ("editor.action.removeCommentLine", "edit.uncomment_selection"),
+    ("editor.action.blockComment", "edit.toggle_block_comment"),
+    ("editor.action.transposeLetters", "edit.transpose"),
+    ("editor.action.sortLinesAscending", "edit.sort_lines"),
+    ("editor.action.sortLinesDescending", "edit.sort_lines_backward"),
+    ("editor.action.removeDuplicateLines", "edit.remove_double_lines"),
+    ("editor.action.reverseLines", "edit.reverse_lines"),
+    ("editor.action.trimTrailingWhitespace", "edit.trim_line_ends"),
+    ("editor.action.indentationToSpaces", "edit.indent_with_spaces"),
+    ("editor.action.indentationToTabs", "edit.indent_with_tabs"),
+    ("editor.action.transformToUppercase", "edit.upper_case"),
+    ("editor.action.transformToLowercase", "edit.lower_case"),
+    ("editor.action.transformToTitlecase", "edit.title_case"),
+    ("editor.action.transformToSnakecase", "edit.snake_case"),
+    ("editor.action.transformToCamelcase", "edit.camel_case"),
+    ("editor.action.transformToPascalcase", "edit.pascal_case"),
+    ("editor.action.transformToKebabcase", "edit.kebab_case"),
+    ("deleteWordLeft", "edit.delete_word_backward"),
+    ("deleteWordRight", "edit.delete_word_forward"),
+    ("deleteWordPartLeft", "edit.delete_previous_subword"),
+    ("deleteWordPartRight", "edit.delete_next_subword"),
+    ("cursorWordPartLeft", "edit.previous_subword"),
+    ("cursorWordPartRight", "edit.next_subword"),
+    ("cursorWordPartLeftSelect", "edit.select_previous_subword"),
+    ("cursorWordPartRightSelect", "edit.select_next_subword"),
+    ("expandLineSelection", "edit.expand_selection"),
+    ("editor.action.addSelectionToNextFindMatch", "edit.add_next_occurrence"),
+    ("editor.action.moveSelectionToNextFindMatch", "edit.skip_occurrence"),
+    ("editor.action.selectHighlights", "edit.select_all_occurrences"),
+    ("editor.action.changeAll", "edit.select_all_occurrences"),
+    ("editor.action.insertCursorAbove", "edit.add_caret_above"),
+    ("editor.action.insertCursorBelow", "edit.add_caret_below"),
+    ("editor.action.insertCursorAtEndOfEachLineSelected", "dawn.carets_line_ends"),
+    ("removeSecondaryCursors", "edit.collapse_carets"),
+    ("cursorUndo", "edit.undo_caret"),
+    ("cursorRedo", "edit.redo_caret"),
+    ("editor.action.smartSelect.expand", "edit.grow_selection"),
+    ("editor.action.smartSelect.shrink", "edit.shrink_selection"),
+    ("editor.action.jumpToBracket", "edit.go_to_bracket"),
+    ("editor.action.selectToBracket", "edit.select_to_bracket"),
+    ("editor.action.removeBrackets", "edit.remove_brackets"),
+    ("editor.action.wordHighlight.next", "edit.next_symbol_highlight"),
+    ("editor.action.wordHighlight.prev", "edit.previous_symbol_highlight"),
+    ("editor.fold", "edit.fold"),
+    ("editor.unfold", "edit.unfold"),
+    ("editor.toggleFold", "edit.toggle_fold"),
+    ("editor.foldRecursively", "edit.fold_inside"),
+    ("editor.unfoldRecursively", "edit.unfold_inside"),
+    ("editor.foldAll", "edit.fold_all"),
+    ("editor.unfoldAll", "edit.unfold_all"),
+    ("editor.foldLevel1", "edit.fold_level_1"),
+    ("editor.foldLevel2", "edit.fold_level_2"),
+    ("editor.foldLevel3", "edit.fold_level_3"),
+    ("editor.foldLevel4", "edit.fold_level_4"),
+    ("editor.foldLevel5", "edit.fold_level_5"),
+    ("editor.foldLevel6", "edit.fold_level_6"),
+    ("editor.foldLevel7", "edit.fold_level_7"),
+    ("editor.action.revealDefinition", "lsp.go_to_definition"),
+    ("editor.action.peekDefinition", "editor.peek_definition"),
+    ("editor.action.revealDeclaration", "lsp.go_to_declaration"),
+    ("editor.action.goToTypeDefinition", "lsp.go_to_type_definition"),
+    ("editor.action.goToImplementation", "lsp.go_to_implementation"),
+    ("editor.action.goToReferences", "lsp.find_references"),
+    ("references-view.findReferences", "lsp.find_references"),
+    ("editor.action.referenceSearch.trigger", "editor.peek_references"),
+    ("editor.showCallHierarchy", "editor.callers"),
+    ("references-view.showCallHierarchy", "editor.callers"),
+    ("editor.showSupertypes", "editor.supertypes"),
+    ("editor.showSubtypes", "editor.subtypes"),
+    ("editor.action.rename", "lsp.rename"),
+    ("editor.action.quickFix", "lsp.code_actions"),
+    ("editor.action.autoFix", "lsp.fix_all"),
+    ("editor.action.fixAll", "lsp.fix_all"),
+    ("editor.action.organizeImports", "lsp.organize_imports"),
+    ("editor.action.formatDocument", "lsp.format_document"),
+    ("editor.action.formatSelection", "lsp.format_selection"),
+    ("editor.action.showHover", "lsp.hover"),
+    ("editor.action.triggerSuggest", "lsp.trigger_completion"),
+    ("editor.action.marker.next", "dawn.next_problem"),
+    ("editor.action.marker.nextInFiles", "dawn.next_problem"),
+    ("editor.action.marker.prev", "dawn.prev_problem"),
+    ("editor.action.marker.prevInFiles", "dawn.prev_problem"),
+    ("workbench.action.editor.nextChange", "diff.next_change"),
+    ("workbench.action.editor.previousChange", "diff.prev_change"),
+    ("markdown.showPreview", "preview.toggle"),
+    ("markdown.showPreviewToSide", "preview.side_by_side"),
+    ("workbench.action.debug.start", "debug.continue"),
+    ("workbench.action.debug.continue", "debug.continue"),
+    ("workbench.action.debug.run", "run.without_debugging"),
+    ("workbench.action.debug.selectandstart", "run.select_target"),
+    ("workbench.action.debug.stop", "debug.stop"),
+    ("workbench.action.debug.restart", "debug.restart"),
+    ("workbench.action.debug.stepOver", "debug.step_over"),
+    ("workbench.action.debug.stepInto", "debug.step_into"),
+    ("workbench.action.debug.stepOut", "debug.step_out"),
+    ("workbench.action.debug.stepBack", "debug.step_back"),
+    ("workbench.action.debug.reverseContinue", "debug.reverse_continue"),
+    ("editor.debug.action.toggleBreakpoint", "debug.toggle_breakpoint"),
+    ("editor.debug.action.runToCursor", "debug.run_to_cursor"),
+    ("workbench.action.tasks.build", "tasks.run_build_task"),
+    ("workbench.action.tasks.runTask", "tasks.run_task"),
+    ("workbench.action.tasks.configureTaskRunner", "tasks.configure_tasks"),
+    ("testing.runAll", "test.run_all"),
+    ("testing.runAtCursor", "test.run_here"),
+    ("testing.debugAtCursor", "test.debug_context"),
+    ("testing.reRunFailTests", "test.run_failed"),
+    ("testing.reRunLastRun", "test.repeat"),
+    ("testing.cancelRun", "test.cancel"),
+    ("testing.refreshTests", "test.refresh"),
+    ("git.commit", "vcs.commit"),
+    ("git.stage", "vcs.stage_file"),
+    ("git.unstage", "vcs.unstage_file"),
+    ("git.stageAll", "vcs.stage_all"),
+    ("git.unstageAll", "vcs.unstage_all"),
+    ("git.clean", "vcs.discard_file"),
+    ("git.cleanAll", "vcs.discard_all"),
+    ("git.stageSelectedRanges", "vcs.stage_change"),
+    ("git.unstageSelectedRanges", "vcs.unstage_change"),
+    ("git.revertSelectedRanges", "vcs.revert_change"),
+    ("git.openChange", "vcs.open_changes"),
+    ("git.fetch", "vcs.fetch"),
+    ("git.pull", "vcs.pull"),
+    ("git.pullRebase", "vcs.pull_rebase"),
+    ("git.push", "vcs.push"),
+    ("git.sync", "vcs.sync"),
+    ("git.checkout", "vcs.switch_branch"),
+    ("git.branch", "vcs.new_branch"),
+    ("git.stash", "vcs.stash_push"),
+    ("git.stashPopLatest", "vcs.stash_pop"),
+    ("git.undoCommit", "vcs.undo_commit"),
+    ("git.clone", "vcs.clone"),
+    ("workbench.action.terminal.kill", "terminal.close_pane"),
+    ("workbench.action.terminal.clear", "terminal.clear"),
+    ("workbench.action.terminal.focusNext", "terminal.next_tab"),
+    ("workbench.action.terminal.focusPrevious", "terminal.previous_tab"),
+    ("workbench.action.terminal.rename", "terminal.rename_tab"),
+    ("workbench.action.terminal.focusFind", "terminal.find"),
+    ("workbench.action.terminal.scrollToTop", "terminal.scroll_top"),
+    ("workbench.action.terminal.scrollToBottom", "terminal.scroll_bottom"),
+    ("workbench.action.terminal.scrollToPreviousCommand", "terminal.previous_command"),
+    ("workbench.action.terminal.scrollToNextCommand", "terminal.next_command"),
+];
+
 /// The Hex command a VS Code command id is, for the keybindings.
 fn command_for(vscode: &str) -> Option<&'static str> {
-    Some(match vscode {
-        "workbench.action.files.save" => "file.save",
-        "workbench.action.files.saveAs" => "file.save_as",
-        "workbench.action.files.saveAll" => "file.save_all",
-        "workbench.action.files.openFile" | "workbench.action.files.openFileFolder" => "file.open",
-        "workbench.action.files.openFolder" => "file.open_folder",
-        "workbench.action.files.newUntitledFile" => "file.new",
-        "workbench.action.closeActiveEditor" => "file.close_tab",
-        "undo" => "edit.undo",
-        "redo" => "edit.redo",
-        "actions.find" => "edit.find_in_file",
-        "editor.action.startFindReplace" => "edit.replace_in_file",
-        "workbench.action.findInFiles" => "edit.find_in_files",
-        "workbench.action.replaceInFiles" => "edit.replace_in_files",
-        "workbench.action.showCommands" => "view.command_palette",
-        "workbench.action.quickOpen" => "view.quick_open",
-        "workbench.action.gotoSymbol" => "go.symbol",
-        "workbench.action.navigateBack" => "places.back",
-        "workbench.action.navigateForward" => "places.forward",
-        "workbench.action.navigateToLastEditLocation" => "places.last_edit",
-        "workbench.action.gotoLine" => "go.line",
-        "workbench.action.toggleSidebarVisibility" => "view.toggle_sidebar",
-        "workbench.action.togglePanel" => "view.toggle_bottom",
-        "workbench.view.explorer" => "view.explorer",
-        "workbench.view.search" => "view.search",
-        "workbench.view.scm" => "view.vcs",
-        "workbench.action.terminal.toggleTerminal" | "workbench.action.terminal.focus" => "panel.terminal",
-        "workbench.action.terminal.new" => "terminal.new",
-        "workbench.action.keepEditor" => "documents.keep_open",
-        "workbench.action.pinEditor" | "workbench.action.unpinEditor" => "documents.pin",
-        "workbench.action.terminal.runSelectedText" => "terminal.run_selection",
-        "workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup"
-        | "workbench.action.quickOpenPreviousRecentlyUsedEditor" => "go.recent_tab",
-        "workbench.action.quickOpenLeastRecentlyUsedEditorInGroup"
-        | "workbench.action.quickOpenLeastRecentlyUsedEditor" => "go.recent_tab_back",
-        "workbench.action.nextEditor" => "go.next_tab",
-        "workbench.action.previousEditor" => "go.prev_tab",
-        "workbench.action.zoomIn" | "editor.action.fontZoomIn" => "view.zoom_in",
-        "workbench.action.zoomOut" | "editor.action.fontZoomOut" => "view.zoom_out",
-        "workbench.action.zoomReset" | "editor.action.fontZoomReset" => "view.zoom_reset",
-        "workbench.actions.view.problems" => "panel.problems",
-        "workbench.action.quit" => "app.quit",
-        "workbench.action.openRecent" => "file.open_recent",
-        "workbench.action.clearRecentFiles" => "file.clear_recent",
-        "workbench.action.newWindow" => "file.new_window",
-        "workbench.action.closeFolder" => "file.close_folder",
-        "workbench.action.addRootFolder" => "workspace.add_folder",
-        "workbench.action.openWorkspace" => "workspace.open",
-        "workbench.action.saveWorkspaceAs" => "workspace.save_as",
-        "workbench.action.toggleFullScreen" => "view.full_screen",
-        "workbench.action.focusActiveEditorGroup" | "workbench.action.focusFirstEditorGroup" => "view.focus_editor",
-        "workbench.action.focusSideBar" => "view.focus_side_bar",
-        "workbench.action.focusPanel" => "view.focus_panel",
-        "workbench.action.focusNextPart" => "view.focus_next_part",
-        "workbench.action.focusPreviousPart" => "view.focus_previous_part",
-        _ => return None,
-    })
+    COMMANDS.iter().find(|(theirs, _)| *theirs == vscode).map(|(_, hex)| *hex)
+}
+
+/// Takes the keys of a `keybindings.json` over. VS Code writes a changed key as two entries, the new one and one with a
+/// `-` before the command, which takes the old key away.
+fn take_keys(items: &[Value], keybindings: &mut Keybindings, mac: bool, report: &mut ImportReport) {
+    let entry = |item: &Value| {
+        let text = |name: &str| item.get(name)?.as_str().map(str::to_owned);
+        Some((tidy_chord(&text("key")?, mac), text("command")?))
+    };
+    let (gone, given): (Vec<_>, Vec<_>) = items.iter().filter_map(entry).partition(|(_, command)| command.starts_with('-'));
+    for (chord, command) in given {
+        if command_for(&command).is_some_and(|hex| keybindings.rebind(hex, &chord, true)) {
+            report.keys += 1;
+        } else {
+            report.left += 1;
+        }
+    }
+    for (chord, command) in gone {
+        let old = tidy_shortcut(&chord);
+        let taken = |hex: &&str| old.is_some() && keybindings.shortcut_of(hex).and_then(tidy_shortcut) == old;
+        if let Some(hex) = command_for(&command[1..]).filter(taken)
+            && keybindings.rebind(hex, "", true)
+        {
+            report.keys += 1;
+        }
+    }
 }
 
 /// `ctrl+shift+p` as `Ctrl+Shift+P`; a chord of two (`ctrl+k ctrl+c`) keeps both parts. On a `mac` `cmd` is what
@@ -447,24 +671,7 @@ impl HexApp {
                 .map_err(|e| e.to_string())
                 .and_then(|text| read_jsonc(&text))
             {
-                for item in &items {
-                    let (Some(key), Some(command)) = (
-                        item.get("key").and_then(Value::as_str),
-                        item.get("command").and_then(Value::as_str),
-                    ) else {
-                        continue;
-                    };
-                    let Some(hex) = command_for(command) else {
-                        report.left += 1;
-                        continue;
-                    };
-                    let chord = tidy_chord(key, cfg!(target_os = "macos"));
-                    if self.keybindings.borrow_mut().rebind(hex, &chord, true) {
-                        report.keys += 1;
-                    } else {
-                        report.left += 1;
-                    }
-                }
+                take_keys(&items, &mut self.keybindings.borrow_mut(), cfg!(target_os = "macos"), &mut report);
             }
         }
 
@@ -580,6 +787,39 @@ mod tests {
         assert_eq!(tidy_chord("ctrl+shift+p", false), "Ctrl+Shift+P");
         assert_eq!(tidy_chord("ctrl+k ctrl+c", false), "Ctrl+K Ctrl+C");
         assert_eq!(tidy_chord("cmd+k ctrl+shift+c", true), "Ctrl+K RawCtrl+Shift+C");
+    }
+
+    #[test]
+    fn every_key_goes_to_a_command_that_is_there() {
+        let mut app = HexApp::new(crate::app::LaunchOptions::default());
+        app.build_ui();
+        let there = |id: &str| app.commands.iter().any(|command| command.id == id);
+        let wrong: Vec<_> = COMMANDS.iter().filter(|(_, hex)| !there(hex)).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let twice: Vec<_> = COMMANDS.iter().filter(|(theirs, _)| COMMANDS.iter().filter(|(other, _)| other == theirs).count() > 1).collect();
+        assert!(twice.is_empty(), "{twice:?}");
+    }
+
+    #[test]
+    fn a_key_that_was_moved_leaves_its_old_place() {
+        let items = read_jsonc(
+            r#"[
+                { "key": "ctrl+shift+d", "command": "editor.action.copyLinesDownAction", "when": "editorTextFocus" },
+                { "key": "shift+alt+down", "command": "-editor.action.copyLinesDownAction" },
+                { "key": "ctrl+b", "command": "-workbench.action.toggleSidebarVisibility" },
+                { "key": "f1", "command": "nobody.has.this" },
+            ]"#,
+        );
+        let items = items.expect("a list");
+        let commands = [("edit.copy_line_down", "Shift+Alt+Down"), ("view.toggle_sidebar", "Ctrl+B")].map(|(id, shortcut)| {
+            crate::bridge::CommandDescriptor { id, label: id, category: "", shortcut, action: AppAction::Undo }
+        });
+        let mut keys = Keybindings::from_commands(&commands);
+        let mut report = ImportReport::default();
+        take_keys(items.as_array().expect("a list"), &mut keys, false, &mut report);
+        assert_eq!(keys.shortcut_of("edit.copy_line_down"), Some("Ctrl+Shift+D"));
+        assert_eq!(keys.shortcut_of("view.toggle_sidebar").unwrap_or_default(), "", "it has no key any more");
+        assert_eq!((report.keys, report.left), (2, 1));
     }
 
     #[test]

@@ -75,6 +75,8 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.delete_line",
     "edit.delete_word_backward",
     "edit.delete_word_forward",
+    "edit.delete_previous_subword",
+    "edit.delete_next_subword",
     "edit.duplicate_line",
     "edit.indent",
     "edit.join_lines",

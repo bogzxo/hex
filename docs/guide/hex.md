@@ -30,6 +30,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
 | Alt+Left and Alt+Right | Back to where the cursor was before, and on again |
 | Ctrl+K Ctrl+Q | Where you wrote last, and once more for the place before that |
+| Ctrl+Alt+Left and Ctrl+Alt+Right | The next part of a name such as `oneTwo` or `one_two` |
 | Ctrl+Tab | The tab you used last |
 | Ctrl+Shift+E | The tree of files |
 | F6 | The next part of the window, which are the text, the panel and the side bar |
