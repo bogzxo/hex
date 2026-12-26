@@ -15,7 +15,7 @@ use horizon::prelude::*;
 use horizon::ui::WidgetId;
 use horizon_tooling::{
     Answer, CodeAction, ColorInformation, DocumentLink, InlineValue, RawColorPresentation,
-    RequestId, SemanticSpan,
+    SemanticSpan,
 };
 
 use crate::app::outline::CRUMB_H;
@@ -24,7 +24,7 @@ use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
 use crate::tools::data_tip::DataTip;
 use crate::tools::debug_ui::CausalLayer;
-use crate::tools::lsp::{LspCompleted, LspRequestKind};
+use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::GameTime;
 use crate::tools::tasks::TaskGroup;

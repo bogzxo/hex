@@ -16,10 +16,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use horizon_tooling::{
-    CustomError, CustomRequest, LspRange, RequestId, TextDocumentIdentifier, decode_result,
+    CustomError, CustomRequest, LspRange, TextDocumentIdentifier, decode_result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use super::lsp::RequestId;
 
 /// Parameters of the requests about one document: `{ textDocument: { uri } }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -180,13 +182,6 @@ impl ExtensionEvent {
             Self::LayoutTree { id, .. }
             | Self::KnowledgeUpdated { id, .. }
             | Self::Custom { id, .. } => *id,
-        }
-    }
-
-    /// Which server answered. Each counts its requests by itself, so an id says nothing without it.
-    pub fn server_key(&self) -> &str {
-        match self {
-            Self::LayoutTree { server_key, .. } | Self::KnowledgeUpdated { server_key, .. } | Self::Custom { server_key, .. } => server_key,
         }
     }
 

@@ -32,7 +32,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_text::{LetterCase, TextDocument, TextPosition};
-use horizon_tooling::{Answer, RequestId};
+use horizon_tooling::Answer;
 use web_time::Instant;
 
 use super::saving_words;
@@ -43,7 +43,7 @@ use crate::editor::{
     ChangeStep, DiffViewAction, Editor, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome,
     SideBySideDiff, SplitDrag, SplitHandle, TabId,
 };
-use crate::tools::lsp::{LspCompleted, LspRequestKind};
+use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 
 /// Smallest width either split pane may be dragged to.
 const MIN_PANE_W: f32 = 120.0;

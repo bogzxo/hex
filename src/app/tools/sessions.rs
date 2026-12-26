@@ -19,9 +19,10 @@ use horizon::ui::editor_services::{apply_lsp_edits, lsp_position_to_text_positio
 use horizon_text::{TextEdit as DocEdit, TextPosition};
 use horizon_tooling::lsp_encoding::column_to_byte;
 use horizon_tooling::{
-    CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind, RequestId, WorkspaceEdit,
+    CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind, WorkspaceEdit,
 };
 
+use crate::tools::lsp::RequestId;
 use crate::tools::{ExtensionEvent, HidlLayoutNode};
 
 /// The most requests whose marks are kept; answers to older ones are applied without a stale check
@@ -106,7 +107,7 @@ pub(in crate::app) struct IntelligenceState {
 impl IntelligenceState {
     pub(in crate::app) fn remember(&mut self, id: RequestId, mark: RequestMark) {
         if self.marks.len() >= MAX_MARKS {
-            // Ids only grow, the oldest ones are the smallest
+            // The numbers only grow, so the oldest one is the smallest.
             if let Some(oldest) = self.marks.keys().min().copied() {
                 self.marks.remove(&oldest);
             }

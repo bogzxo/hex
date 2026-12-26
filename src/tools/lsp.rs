@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use web_time::Instant;
@@ -18,7 +19,7 @@ use horizon_text::{TextDocument, TextStamp};
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
     HierarchyItem, LanguageServer, LspRange, PendingRequest, PublishedDiagnostics, Question,
-    Refresh, RequestId, Said, result_of,
+    Refresh, Said, result_of,
     LineSplice,
 };
 use serde_json::Value;
@@ -108,6 +109,18 @@ pub enum LspRequestKind {
     ResolveCodeLens,
 }
 
+/// Which request an answer is for. Every server counts its requests from one, and so does the same server after it was started
+/// again, so its number alone doesn't say who asked. Hex gives every request this one of its own, which is never given twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RequestId(u64);
+
+impl RequestId {
+    pub(crate) fn next() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self(LAST.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
+
 /// Completed LSP request answer ready for the editor/host.
 #[derive(Debug, Clone)]
 pub struct LspCompleted {
@@ -149,6 +162,7 @@ pub struct LspExtensionDone {
 type ResolvedTarget = (String, Arc<LanguageServer>, Option<PathBuf>, Option<i32>);
 
 struct InFlightExtension {
+    id: RequestId,
     server_key: String,
     server_name: String,
     method: String,
@@ -197,6 +211,7 @@ pub struct RunningServerInfo {
 }
 
 struct InFlightRequest {
+    id: RequestId,
     server_key: String,
     path: Option<PathBuf>,
     kind: LspRequestKind,
@@ -793,6 +808,12 @@ impl LspManager {
         (errors, warnings)
     }
 
+    /// Whether the server has a text of `path` that it has said nothing about yet.
+    #[cfg(test)]
+    pub(crate) fn being_checked(&self, path: &Path) -> bool {
+        self.documents.get(&doc_key(path)).is_some_and(|doc| doc.edited.is_some() || doc.sent.is_some())
+    }
+
     pub fn change_pending(&self, path: &Path) -> bool {
         self.documents
             .get(&doc_key(path))
@@ -1310,7 +1331,7 @@ impl LspManager {
             };
             let req = self.in_flight.remove(at);
             events.push(LspEvent::Response(LspCompleted {
-                id: req.pending.id(),
+                id: req.id,
                 server_key: req.server_key,
                 path: req.path,
                 kind: req.kind,
@@ -1327,7 +1348,7 @@ impl LspManager {
             };
             let req = self.extensions.remove(at);
             events.push(LspEvent::Extension(LspExtensionDone {
-                id: req.pending.id(),
+                id: req.id,
                 outcome: result_of(&req.method, answer),
                 server_key: req.server_key,
                 server_name: req.server_name,
@@ -1356,7 +1377,7 @@ impl LspManager {
         let pending = srv
             .custom_request(method, params)
             .ok_or_else(|| CustomError::Reserved(method.to_owned()))?;
-        let id = pending.id();
+        let id = RequestId::next();
         let server_name = self
             .servers
             .get(&key)
@@ -1367,6 +1388,7 @@ impl LspManager {
             oldest.pending.discard();
         }
         self.extensions.push(InFlightExtension {
+            id,
             server_key: key,
             server_name,
             method: method.trim().to_owned(),
@@ -1396,7 +1418,7 @@ impl LspManager {
     pub fn cancel_extension(&mut self, id: RequestId) -> bool {
         self.extensions
             .iter()
-            .find(|r| r.pending.id() == id)
+            .find(|r| r.id == id)
             .is_some_and(|r| r.pending.cancel())
     }
 
@@ -1479,8 +1501,9 @@ impl LspManager {
         kind: LspRequestKind,
         pending: PendingRequest,
     ) -> RequestId {
-        let id = pending.id();
+        let id = RequestId::next();
         self.in_flight.push(InFlightRequest {
+            id,
             server_key,
             path,
             kind,
@@ -1539,7 +1562,8 @@ impl ServerOverPipes {
         self.0.recv_timeout(Duration::from_secs(10)).expect("the server hears of a change")
     }
 
-    fn answer(input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
+    /// `name` is what the server calls itself in its answers, together with the number of the request.
+    fn answer(name: &str, input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
         let mut reader = horizon_tooling::ContentLengthReader::new(input);
         let mut writer = horizon_tooling::ContentLengthWriter::new(output);
         let mut text = String::new();
@@ -1572,8 +1596,18 @@ impl ServerOverPipes {
                 }
                 method => {
                     let Some(id) = message.get("id") else { continue };
-                    let can = serde_json::json!({ "capabilities": { "textDocumentSync": 2 } });
-                    let result = if method == Some("initialize") { can } else { Value::Null };
+                    let result = match method {
+                        Some("initialize") => serde_json::json!({ "capabilities": {
+                            "textDocumentSync": 2, "hoverProvider": true, "documentFormattingProvider": true,
+                        } }),
+                        Some("textDocument/hover") => serde_json::json!({ "contents": format!("{id} {name}") }),
+                        Some("textDocument/formatting") => {
+                            let start = serde_json::json!({ "line": 0, "character": 0 });
+                            serde_json::json!([{ "range": { "start": start, "end": start }, "newText": format!("{id} {name} ") }])
+                        }
+                        Some("test/who") => serde_json::json!(format!("{id} {name}")),
+                        _ => Value::Null,
+                    };
                     let answer = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
                     if writer.write_message(&answer).is_err() {
                         return;
@@ -1586,14 +1620,15 @@ impl ServerOverPipes {
 
 #[cfg(test)]
 impl LspManager {
-    /// Opens `path` in a server that runs in a thread of the test.
+    /// Opens `path` in a server that runs in a thread of the test. Every folder has one of its own, which is called like it.
     pub(crate) fn open_over_pipes(&mut self, path: &Path, lines: Vec<String>) -> ServerOverPipes {
         let spec = crate::tools::catalog::default_server_catalog().into_iter().next().expect("a server");
-        let root = PathBuf::from("pipes");
+        let root = path.parent().unwrap_or(Path::new("pipes")).to_path_buf();
+        let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let (from_hex, to_server) = std::io::pipe().expect("a pipe");
         let (from_server, to_hex) = std::io::pipe().expect("a pipe");
         let (tells, heard) = std::sync::mpsc::channel();
-        std::thread::spawn(move || ServerOverPipes::answer(from_hex, to_hex, &tells));
+        std::thread::spawn(move || ServerOverPipes::answer(&name, from_hex, to_hex, &tells));
         let server = LanguageServer::over(spec.client_options(&root, None), from_server, to_server, None);
         assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
         let key = make_server_key(&spec.name, &root, None);
@@ -1686,6 +1721,25 @@ mod tests {
         lsp.flush_document(&path);
         assert_eq!(server.text(), doc.text());
         assert!(lsp.take_behind().is_empty());
+    }
+
+    /// A server that is started again counts from one again. An answer that somebody still waits for from before isn't the one to a
+    /// new request.
+    #[test]
+    fn a_request_has_another_number_after_the_server_was_started_again() {
+        let path = PathBuf::from("again/a.txt");
+        let mut lsp = LspManager::default();
+        let mut asked = Vec::new();
+        for _ in 0..2 {
+            let server = lsp.open_over_pipes(&path, vec!["one".to_owned()]);
+            assert_eq!(server.text(), "one");
+            let id = lsp.hover(&path, 0, 1).expect("it is asked");
+            asked.push((id, lsp.in_flight[0].pending.id()));
+            let key = lsp.server_key_of_document(&path).expect("a server");
+            lsp.stop_server(&key);
+        }
+        assert_eq!(asked[0].1, asked[1].1, "the server counts from one again");
+        assert_ne!(asked[0].0, asked[1].0);
     }
 
     #[test]
