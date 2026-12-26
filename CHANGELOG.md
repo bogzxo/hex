@@ -31,6 +31,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - An open list closes when something else is pressed.
 - A marker that is put down right after its kind was made has its volume and its behaviour. A quick pull turns a marker too.
 - A long name on a card in Assets is cut in the middle and keeps its ending. The tooltip has all of it.
+- The icons of scripts, layouts, audio and animations on the cards in Assets are about as large as the thumbnails beside them.
 - **A notification that asks something stays until somebody answers or closes it**, such as Trust & Run, and so does an error with buttons. They used to go after some seconds, and what waited for the answer never ran. A new start takes away what the one before had to say.
 - The other notifications stay as long as they should. The faster the screen was, the earlier they went, after three seconds in place of eight at 144 Hz. The time doesn't count while the pointer is on them or another program is in front.
 - A notification from the list of the bell has its buttons again.
