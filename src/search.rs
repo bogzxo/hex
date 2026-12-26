@@ -2687,7 +2687,9 @@ impl Widget for SearchPanel {
                         ctx.redraw();
                     }
                     Key::Down => {
-                        if self.state.select_next().is_some() {
+                        // From a box it leads to the result that is lit already, the first one after a search.
+                        let lit = self.state.selected_index.is_some_and(|at| self.state.is_listed(at));
+                        if self.focused_field.is_some() && lit || self.state.select_next().is_some() {
                             self.focused_field = None;
                             self.reveal_selected(layout.tree_rect);
                             ctx.consume();
