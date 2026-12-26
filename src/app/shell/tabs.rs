@@ -497,7 +497,7 @@ impl HexApp {
                 .queue
                 .push(AppAction::RunCommand("documents.close_all".to_owned())),
             TabMenuAction::CloseSaved => self.documents_close_saved(),
-            TabMenuAction::KeepOpen => self.keep_tab(target),
+            TabMenuAction::KeepOpen => self.keep_tab(Some(target)),
             TabMenuAction::TogglePin => self.shell_toggle_tab_pin(index),
             TabMenuAction::OpenToSide => self.documents_open_to_side(index),
             TabMenuAction::CopyPath => {

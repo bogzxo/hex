@@ -879,15 +879,6 @@ impl ExplorerPanel {
         self.clamp_scroll(vp_h);
     }
 
-    /// The middle of the row of a file, in a panel with these bounds.
-    #[cfg(test)]
-    pub(crate) fn place_of(&self, bounds: Rect, file: &Path) -> Option<Vec2> {
-        let rows = self.workspace.visible_rows();
-        let row = rows.iter().position(|row| row.path.as_deref() == Some(file))?;
-        let view = self.tree_viewport(bounds);
-        Some(Vec2::new(view.center().x, view.y - self.scroll_y + (row as f32 + 0.5) * self.row_height))
-    }
-
     fn row_at_point(&self, bounds: Rect, point: Vec2) -> Option<usize> {
         let vp = self.tree_viewport(bounds);
         if !vp.contains(point) {
