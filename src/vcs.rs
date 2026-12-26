@@ -24,6 +24,7 @@ mod message_box;
 pub mod process;
 pub mod rebase;
 mod refs;
+mod refusals;
 pub mod repository;
 pub mod stash;
 pub mod status;
@@ -39,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use diff::{diff_lines, split_diff_lines};
+use refusals::{local_changes_in_the_way, push_rejected};
 
 pub use blame::{GitBlameLine, format_relative_time, now_unix_secs, parse_blame_porcelain};
 pub use diff::{
@@ -1279,7 +1281,15 @@ impl SourceControl {
 
     fn record_failure(&mut self, repo: &Path, action: &str, error: &str) {
         self.failures += 1;
-        let why = the_reason(error).to_owned();
+        let names = refusals::Names {
+            switch: self.last_switch.as_ref().map(|(_, name, _)| name.as_str()),
+            delete: self.last_delete.as_ref().map(|(_, name)| name.as_str()),
+        };
+        let told = refusals::in_words(action, error, names);
+        let (title, why, files) = match told {
+            Some(told) => (Some(told.title), told.text, told.files),
+            None => (None, the_reason(error).to_owned(), Vec::new()),
+        };
         let mut actions = Vec::new();
         let stash = error.strip_prefix(repository::IN_THE_STASH).and_then(|rest| rest.strip_prefix("stash@{"));
         let stash: Option<usize> = stash.and_then(|rest| rest.split('}').next()?.parse().ok());
@@ -1321,8 +1331,11 @@ impl SourceControl {
             actions.push(FailureAction { label: "Delete It and Lose Its Commits".to_owned(), action });
         }
         self.last_failure = Some(Failure {
+            repo: repo.to_path_buf(),
             doing: action.to_owned(),
+            title,
             why,
+            files,
             details: error.to_owned(),
             actions,
             keeps_a_stash: stash.is_some(),
@@ -2458,11 +2471,13 @@ impl SourceControl {
                 if generation < self.generation && !never_stale(action) {
                     return false;
                 }
-                self.last_notice = Some(Notice {
-                    text: format!("{action} failed: {}", the_reason(&error)),
-                    kind: NoticeKind::Error,
-                });
                 self.record_failure(&repo, action, &error);
+                let told = self.last_failure.as_ref().filter(|failure| failure.is_in_words());
+                let text = told.map_or_else(
+                    || format!("{action} failed: {}", the_reason(&error)),
+                    |failure| failure.sentence(),
+                );
+                self.last_notice = Some(Notice { text, kind: NoticeKind::Error });
                 if self.last_failure.as_ref().is_some_and(|failure| failure.keeps_a_stash) {
                     self.request_stashes(repo.clone());
                     self.request_refresh(repo);
@@ -2712,19 +2727,6 @@ fn never_stale(action: &str) -> bool {
                 | "git continue"
                 | "git abort"
         )
-}
-
-/// Whether git refused because changes in the working tree would be written over or are in the way.
-fn local_changes_in_the_way(said: &str) -> bool {
-    said.contains("would be overwritten")
-        || said.contains("You have unstaged changes")
-        || said.contains("Your index contains uncommitted changes")
-        || said.contains("cannot pull with rebase")
-}
-
-/// Whether the remote turned a push away for having commits the branch has not.
-fn push_rejected(said: &str) -> bool {
-    said.contains("[rejected]") || said.contains("non-fast-forward") || said.contains("fetch first")
 }
 
 /// The line of git's words that says why it failed. Warnings, hints and the address it talks to

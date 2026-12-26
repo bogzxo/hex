@@ -353,15 +353,39 @@ pub struct FailureAction {
 /// The last thing that went wrong, with all of git's words a button away (C# `FailureCard`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
+    pub repo: PathBuf,
     /// What was run, `git push`.
     pub doing: String,
-    /// git's first line, which fits a card.
+    /// What didn't work, in the words of Hex. `None` if there is only what git said.
+    pub title: Option<String>,
+    /// The reason, or git's first line, which fits a card.
     pub why: String,
+    /// The files it is about, from the root of the repository.
+    pub files: Vec<PathBuf>,
     /// Everything git said.
     pub details: String,
     pub actions: Vec<FailureAction>,
     /// Changes of the user are in a stash now, which `why` names.
     pub keeps_a_stash: bool,
+}
+
+impl Failure {
+    /// Whether Hex says it in words of its own.
+    #[must_use]
+    pub const fn is_in_words(&self) -> bool {
+        self.title.is_some()
+    }
+
+    /// All of it in one line, for a card without buttons.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        match &self.title {
+            // The reason says it already.
+            Some(_) if self.keeps_a_stash => self.why.clone(),
+            Some(title) => format!("{title}. {}", self.why),
+            None => self.why.clone(),
+        }
+    }
 }
 
 /// What a list of branches is picked from for (C# `PickBranch` and the Switch Branch list).

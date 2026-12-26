@@ -10,14 +10,15 @@ use horizon::ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use super::super::dawn_extras::DawnPick;
+use super::refused::About;
 use crate::vcs::{BranchPick, GitOperation, GitTag, NameFor, RefKind, RepositoryState, SourceControlAction};
 
 /// A list that didn't come by then doesn't open any more, since the user does something else by now.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const CANCEL: &str = "Cancel";
 const WIDTH: f32 = 540.0;
-/// How many lines of git's words the card has room for.
-const MOST_LINES: usize = 12;
+/// How wide the files and git's words are in it.
+const INSIDE: f32 = 484.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum List {
@@ -61,6 +62,8 @@ pub(super) struct Waiting {
 pub(super) struct Offer {
     pub(super) widget: WidgetId,
     ways: Vec<(String, SourceControlAction)>,
+    /// The files it is about and git's words, with the widget they are in.
+    pub(super) about: Option<(WidgetId, About)>,
     /// What had the keyboard before.
     previous: Option<WidgetId>,
 }
@@ -232,7 +235,7 @@ impl HexApp {
             return self.vcs_do(SourceControlAction::ContinueOperation { repo, operation });
         }
         let abort = (operation.abort_label().to_owned(), SourceControlAction::AbortOperation { repo, operation });
-        self.vcs_offer(&format!("{}?", operation.abort_label()), operation.abort_warning(), vec![abort], CANCEL);
+        self.vcs_offer(&format!("{}?", operation.abort_label()), operation.abort_warning(), vec![abort], CANCEL, None);
     }
 
     /// Git refused what the user wanted from a list or a command, and there is something to do about it. If changes are
@@ -254,23 +257,23 @@ impl HexApp {
         if !was_asked && !failure.keeps_a_stash {
             return;
         }
-        let mut said: Vec<&str> = failure.details.lines().take(MOST_LINES).collect();
-        if failure.details.lines().count() > MOST_LINES {
-            said.push("…");
-        }
         let ways = failure.actions.iter().map(|way| (way.label.clone(), way.action.clone())).collect();
-        let (heading, no) = if failure.keeps_a_stash {
-            ("Your changes are in a stash".to_owned(), "Close")
-        } else {
-            (format!("\"{}\" was refused", failure.doing), CANCEL)
-        };
-        // The card says it with all of git's words.
+        let heading = failure.title.clone().unwrap_or_else(|| format!("\"{}\" was refused", failure.doing));
+        let no = if failure.keeps_a_stash { "Close" } else { CANCEL };
+        // The card says it.
         let notice = self.vcs.borrow().last_notice().map(|notice| notice.text.clone());
         self.shell_take_back(&notice.into_iter().collect::<Vec<_>>());
-        self.vcs_offer(&heading, &said.join("\n"), ways, no);
+        self.vcs_offer(&heading, &failure.why, ways, no, About::of(&failure));
     }
 
-    fn vcs_offer(&mut self, heading: &str, message: &str, ways: Vec<(String, SourceControlAction)>, no: &str) {
+    fn vcs_offer(
+        &mut self,
+        heading: &str,
+        message: &str,
+        ways: Vec<(String, SourceControlAction)>,
+        no: &str,
+        about: Option<About>,
+    ) {
         if self.vcs_state.offer.is_some() {
             return;
         }
@@ -280,17 +283,32 @@ impl HexApp {
         let mut choices: Vec<_> = ways.iter().map(|(label, action)| DialogChoice::new(label.clone()).risky(loses(action))).collect();
         choices.push(DialogChoice::new(no));
         let previous = self.ui.focused();
-        let widget = self.ui.add(Dialog::new(heading.to_owned(), message.to_owned(), choices).with_card_width(WIDTH));
+        let mut dialog = Dialog::new(heading.to_owned(), message.to_owned(), choices).with_card_width(WIDTH);
+        dialog.set_body_tab_stops(about.is_some());
+        let widget = self.ui.add(dialog);
+        let about = about.map(|about| (self.vcs_add_about(widget, &about, INSIDE), about));
         let z = self.popup_next_z();
         self.ui.set_z(widget, z);
         self.ui.set_modal(widget, true);
         self.ui.set_keyboard_focus(Some(widget));
-        self.vcs_state.offer = Some(Offer { widget, ways, previous });
+        self.vcs_state.offer = Some(Offer { widget, ways, about, previous });
     }
 
-    /// The answer to an offer. Whether `widget` was it. Everything but its buttons is a no.
+    /// The answer to an offer. Whether `widget` was it. Everything but its buttons and links is a no.
     pub(in crate::app) fn vcs_offer_answered(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(offer) = self.vcs_state.offer.take_if(|offer| offer.widget == widget) else { return false };
+        let is_own = |offer: &mut Offer| {
+            offer.widget == widget || offer.about.as_ref().is_some_and(|(text, _)| *text == widget)
+        };
+        let Some(mut offer) = self.vcs_state.offer.take_if(is_own) else { return false };
+        if let Some((text, about)) = offer.about.as_mut().filter(|(text, _)| *text == widget) {
+            let Some(diff) = self.vcs_about_pressed(offer.widget, *text, about, INSIDE, action) else {
+                self.vcs_state.offer = Some(offer);
+                return true;
+            };
+            self.vcs_offer_close(&offer);
+            self.vcs_do(diff);
+            return true;
+        }
         let way = match action {
             Action::Submitted(button) => offer.ways.iter().find(|(label, _)| label == button).map(|(_, way)| way.clone()),
             Action::Custom(name) if name == "dialog.cancel" || name == "dialog.closed" => None,
@@ -299,11 +317,15 @@ impl HexApp {
                 return true;
             }
         };
-        self.ui.dismiss(offer.widget);
-        self.ui.set_keyboard_focus(offer.previous);
+        self.vcs_offer_close(&offer);
         if let Some(way) = way {
             self.vcs_do(way);
         }
         true
+    }
+
+    fn vcs_offer_close(&mut self, offer: &Offer) {
+        self.ui.dismiss(offer.widget);
+        self.ui.set_keyboard_focus(offer.previous);
     }
 }

@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use horizon::ui::Action;
+use horizon::ui::dialogs::Dialog;
 use horizon_input::Key;
+use horizon_ui::rich_text::RichText;
 
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
@@ -156,7 +158,28 @@ fn what_git_refuses_comes_with_a_way_to_go_on() {
     window.frame();
     // The card says it all, so nothing says it once more beside it.
     let cards = app(&mut window).shell_cards();
-    assert!(!cards.iter().any(|card| card.contains("git switch")), "{cards:?}");
+    assert!(!cards.iter().any(|card| card.contains("switch to other")), "{cards:?}");
+    let hex = app(&mut window);
+    let offer = hex.vcs_state.offer.as_ref().unwrap();
+    let (card, about) = (offer.widget, offer.about.as_ref().unwrap().0);
+    let dialog = hex.ui.get::<Dialog>(card).unwrap();
+    assert_eq!(dialog.heading(), "Can't switch to other");
+    assert_eq!(dialog.message(), "This file has changes that aren't committed. Switching would overwrite them.");
+    let said = |hex: &HexApp| hex.ui.get::<RichText>(about).unwrap().plain_text();
+    assert_eq!(said(hex), "main.rs\nShow Details");
+    assert!(hex.vcs_offer_answered(about, &Action::Custom("details".to_owned())));
+    assert!(said(hex).contains("Aborting"), "{}", said(hex));
+    assert!(hex.vcs_offer_answered(about, &Action::Custom("details".to_owned())));
+    assert_eq!(said(hex), "main.rs\nShow Details");
+    // The file leads to its changes.
+    assert!(hex.vcs_offer_answered(about, &Action::Custom("file:0".to_owned())));
+    assert!(hex.vcs_state.offer.is_none());
+    until(&mut window, |app| {
+        let is_diff = app.with_editor(|ed| ed.active_tab().is_some_and(|tab| tab.is_diff()));
+        app.mount_active_editor();
+        is_diff
+    });
+    picks(&mut window, "vcs.switch_branch", "other");
     answers(&mut window, "Stash and Switch");
     is_on(&mut window, "other");
     assert_eq!(git(&project, &["stash", "list"]).lines().count(), 1, "nothing is lost");

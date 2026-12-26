@@ -40,6 +40,7 @@
 #[cfg(test)]
 mod branch_tests;
 mod branches;
+mod refused;
 mod trust;
 
 use std::collections::HashMap;
