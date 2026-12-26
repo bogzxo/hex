@@ -803,15 +803,37 @@ impl super::HexApp {
                 center.focused() == Some(slot) && center.captured().is_none()
             })
             .unwrap_or(false);
-        if !wants_focus {
-            return;
+        if wants_focus {
+            self.documents_go_to_other_pane();
         }
-        let Some(secondary_id) = secondary_id else {
+    }
+
+    fn documents_go_to_other_pane(&mut self) {
+        let Some(secondary_id) = self.documents_state.mounted_secondary else {
             self.documents_turn_twin();
             return;
         };
         if let Some((index, _)) = self.editor.tab_by_id(secondary_id) {
             self.select_tab(index);
+        }
+    }
+
+    /// The keyboard goes to the left or the right pane of a split.
+    fn documents_focus_pane(&mut self, left: bool) {
+        let is_there = self.documents_state.mounted_secondary.is_some() || self.documents_state.mounted_twin;
+        if !self.editor.is_split() || !is_there {
+            self.set_status("The editor isn't split.", false);
+        } else if self.editor.active_pane_is_left() != left {
+            self.documents_go_to_other_pane();
+        }
+        self.focus_editor_slot();
+    }
+
+    /// Closes every tab without unsaved changes that isn't pinned. Nothing has to be asked for them. The last one goes first, so that
+    /// the places of the others stay right.
+    pub(super) fn documents_close_saved(&mut self) {
+        for tab in self.editor.tab_summaries().iter().rev().filter(|tab| !tab.dirty && !tab.pinned) {
+            self.queue.push(AppAction::CloseTab(tab.index));
         }
     }
 
@@ -1111,6 +1133,8 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
+            command("view.focus_left_editor", "View: Focus Left Editor", "View", "Ctrl+K Ctrl+Left"),
+            command("view.focus_right_editor", "View: Focus Right Editor", "View", "Ctrl+K Ctrl+Right"),
             command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
             command(
                 "places.forward",
@@ -1159,6 +1183,7 @@ impl super::HexApp {
                 "",
             ),
             command("documents.close_right", "File: Close Tabs to the Right", "File", ""),
+            command("documents.close_saved", "File: Close Saved Tabs", "File", "Ctrl+K U"),
             command("documents.close_all", "File: Close All Tabs", "File", "Ctrl+K Ctrl+W"),
             command(
                 "edit.duplicate_line",
@@ -1344,6 +1369,8 @@ impl super::HexApp {
     pub(super) fn documents_run_command(&mut self, cmd: &str) -> bool {
         match cmd {
             "editor.split" => self.documents_toggle_split(),
+            "view.focus_left_editor" => self.documents_focus_pane(true),
+            "view.focus_right_editor" => self.documents_focus_pane(false),
             "places.back" => self.documents_navigate(true),
             "places.forward" => self.documents_navigate(false),
             "diff.compare_saved" => self.documents_compare_with_saved(),
@@ -1379,6 +1406,7 @@ impl super::HexApp {
             "documents.reopen_closed" => self.documents_reopen_closed(),
             "documents.close_others" => self.documents_close_many(Editor::request_close_others),
             "documents.close_right" => self.documents_close_many(Editor::request_close_right),
+            "documents.close_saved" => self.documents_close_saved(),
             "documents.close_all" => self.documents_close_many(Editor::request_close_all),
             other => {
                 let Some(name) = other.strip_prefix("edit.") else {

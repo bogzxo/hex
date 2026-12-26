@@ -57,6 +57,8 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("preview.picture_split", "View: HDR Picture Toggle Split with Clipped Screen"),
     ("preview.picture_tonemap", "View: HDR Picture Cycle Tone Map"),
     ("preview.picture_turn", "View: Picture Turn Clockwise"),
+    ("panel.output", "Show Output Panel"),
+    ("panel.problems", "Show Problems Panel"),
     ("preview.picture_zebras", "View: HDR Picture Toggle Out-of-Gamut Zebras"),
     ("preview.picture_zoom_in", "View: Picture Zoom In"),
     ("preview.picture_zoom_out", "View: Picture Zoom Out"),
@@ -68,7 +70,6 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("terminal.toggle_zoom", "Terminal: Toggle Full-Size Pane"),
     ("test.repeat", "Test: Repeat Last Run"),
     ("test.watch_it_fail", "Test: Watch It Fail"),
-    ("tools.show_panel", "Show Tools / Debug Sidebar"),
     ("vcs.discard_merge", "Git: Discard Unsaved Merge Choices"),
     ("vcs.interactive_rebase", "Git: Interactive Rebase Planner"),
     ("vcs.merge.save", "Git: Save Merged File"),
@@ -78,6 +79,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("vcs.stage_change", "Git: Stage Change at Caret"),
     ("view.toggle_bottom", "View: Toggle Bottom Panel"),
     ("view.toggle_sidebar", "View: Toggle Sidebar"),
+    ("view.tools", "Show Tools / Debug Sidebar"),
 ];
 
 pub(super) fn of(id: &str) -> Option<&'static str> {

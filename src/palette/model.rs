@@ -409,15 +409,15 @@ pub fn infer_command_icon(id: &str, category: &str, source: CommandSource) -> &'
         "view.quick_open" => Some("go_to_file"),
         "view.search" => Some("search"),
         "view.vcs" => Some("source_control"),
-        "view.tools" | "tools.show_panel" => Some("tools"),
+        "view.tools" => Some("tools"),
         "view.settings" => Some("settings_gear"),
         "view.explorer" => Some("files"),
         "view.zoom_in" => Some("zoom_in"),
         "view.zoom_out" => Some("zoom_out"),
         "view.zoom_reset" => Some("eye"),
         "panel.terminal" => Some("terminal"),
-        "panel.problems" | "tools.show_problems" => Some("warning"),
-        "panel.output" | "tools.show_output" => Some("output"),
+        "panel.problems" => Some("warning"),
+        "panel.output" => Some("output"),
         _ => None,
     } {
         return icon;

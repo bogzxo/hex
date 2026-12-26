@@ -469,13 +469,7 @@ impl HexApp {
             TabMenuAction::CloseAll => self
                 .queue
                 .push(AppAction::RunCommand("documents.close_all".to_owned())),
-            // Nothing to save goes at once, so no prompt can come up; the last tab first keeps
-            // the indexes of the ones still to close.
-            TabMenuAction::CloseSaved => {
-                for tab in summaries.iter().rev().filter(|s| !s.dirty && !s.pinned) {
-                    self.queue.push(AppAction::CloseTab(tab.index));
-                }
-            }
+            TabMenuAction::CloseSaved => self.documents_close_saved(),
             TabMenuAction::TogglePin => self.shell_toggle_tab_pin(index),
             TabMenuAction::OpenToSide => self.documents_open_to_side(index),
             TabMenuAction::CopyPath => {

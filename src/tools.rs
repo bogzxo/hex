@@ -1425,27 +1425,6 @@ impl Tools {
                 action: AppAction::RunCommand("debug.copy_call_stack".into()),
             },
             CommandDescriptor {
-                id: "tools.show_panel",
-                label: "Show Tools / Debug Side Bar",
-                category: "View",
-                shortcut: "",
-                action: AppAction::ShowSidebarView(SidebarView::Tools),
-            },
-            CommandDescriptor {
-                id: "tools.show_problems",
-                label: "Show Problems Panel",
-                category: "View",
-                shortcut: "",
-                action: AppAction::ShowBottomTab(BottomTab::Problems),
-            },
-            CommandDescriptor {
-                id: "tools.show_output",
-                label: "Show Output Panel",
-                category: "View",
-                shortcut: "",
-                action: AppAction::ShowBottomTab(BottomTab::Output),
-            },
-            CommandDescriptor {
                 id: "lsp.trigger_completion",
                 label: "Trigger Completion",
                 category: "Language",

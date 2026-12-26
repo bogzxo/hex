@@ -145,10 +145,10 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         ("file.copy_relative_path", "Ctrl+K Ctrl+Shift+C"),
         ("file.reveal", "Shift+Alt+R"),
         ("documents.close_all", "Ctrl+K Ctrl+W"),
-        ("tabs.close_saved", "Ctrl+K U"),
+        ("documents.close_saved", "Ctrl+K U"),
         ("panel.output", "Ctrl+Shift+U"),
         ("debug.show_console", "Ctrl+Shift+Y"),
-        ("view.focus_split_left", "Ctrl+K Ctrl+Left"),
+        ("view.focus_left_editor", "Ctrl+K Ctrl+Left"),
         ("edit.toggle_fold", "Ctrl+K Ctrl+L"),
         ("edit.fold_level_7", "Ctrl+K Ctrl+7"),
     ] {
@@ -157,6 +157,58 @@ fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
         let with = app.commands.iter().filter(|one| parse_chord(one.shortcut) == chord);
         assert_eq!(with.map(|one| one.id).collect::<Vec<_>>(), [command], "{keys}");
     }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
+    let (mut window, folder) = with_a_file("pane-keys");
+    let left = |window: &mut Window| app(window).editor.active_pane_is_left();
+    let text = window.text();
+    run(&mut window, "editor.split");
+    // The new pane has the keyboard.
+    assert!(app(&mut window).editor.is_split() && !left(&mut window));
+    for (keys, to_left) in [("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Left", true), ("Ctrl+K Ctrl+Right", false)] {
+        chord(&mut window, keys);
+        assert_eq!(left(&mut window), to_left, "{keys}");
+        assert!(app(&mut window).shell_command_context().editor_focused, "{keys}");
+    }
+    assert_eq!(window.text(), text, "the keys write nothing");
+    // The same with another file beside it.
+    run(&mut window, "editor.split");
+    let other = folder.join("project").join("other.rs");
+    fs::write(&other, "fn other() {}\n").expect("a file");
+    app(&mut window).open_file_at(other, None, None);
+    window.frame();
+    app(&mut window).documents_open_to_side(0);
+    window.frame();
+    let shown = |window: &mut Window| app(window).editor.active_path().map(|path| path.file_name().unwrap().to_owned());
+    chord(&mut window, "Ctrl+K Ctrl+Left");
+    let on_the_left = shown(&mut window);
+    chord(&mut window, "Ctrl+K Ctrl+Right");
+    assert!(on_the_left.is_some() && shown(&mut window) != on_the_left);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn saved_tabs_are_closed_and_unsaved_ones_stay() {
+    let (mut window, folder) = with_a_file("close-saved");
+    for name in ["one.rs", "two.rs", "three.rs"] {
+        let file = folder.join("project").join(name);
+        fs::write(&file, "fn a() {}\n").expect("a file");
+        app(&mut window).open_file_at(file, None, None);
+        window.frame();
+        if name == "two.rs" {
+            app(&mut window).with_mounted_editor(|code| code.insert_text("x"));
+            window.frame();
+        }
+    }
+    assert_eq!(app(&mut window).editor.tab_summaries().len(), 4);
+    chord(&mut window, "Ctrl+K U");
+    let left: Vec<_> = app(&mut window).editor.tab_summaries().into_iter().map(|tab| (tab.dirty, tab.path)).collect();
+    assert!(matches!(&left[..], [(true, Some(path))] if path.ends_with("two.rs")), "{left:?}");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

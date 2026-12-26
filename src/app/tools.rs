@@ -13,7 +13,7 @@ use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
 use horizon_tooling::{Answer, CompletionTrigger, LspRange};
 
-use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::bridge::{AppAction, BottomTab};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
 use crate::tools::lsp::{Edited, LspCompleted, LspEvent, LspRequestKind};
@@ -457,20 +457,6 @@ impl super::HexApp {
                 self.tools_state.output_panel_dirty = true;
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
-                true
-            }
-            "tools.show_panel" => {
-                self.queue
-                    .push(AppAction::ShowSidebarView(SidebarView::Tools));
-                true
-            }
-            "tools.show_problems" => {
-                self.queue
-                    .push(AppAction::ShowBottomTab(BottomTab::Problems));
-                true
-            }
-            "tools.show_output" => {
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
                 true
             }
             _ => self.tools_handle_extra_command(cmd_id),
