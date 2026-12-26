@@ -660,6 +660,7 @@ impl SettingsPanel {
         self.keys_ui.pending_clash = None;
         self.confirming_defaults = false;
         self.dirty = false;
+        self.page.cancel_editor();
         self.rebuild_page();
         self.status = Some(SettingsPanelStatus {
             tone: StatusTone::Info,
@@ -720,6 +721,7 @@ impl SettingsPanel {
                 }
                 drop(s);
                 self.dirty = true;
+                self.page.cancel_editor();
                 self.rebuild_page();
                 self.status = Some(SettingsPanelStatus {
                     tone: StatusTone::Info,
@@ -741,7 +743,7 @@ impl SettingsPanel {
 
     /// The Terminal `font` and `profile` rows list what the machine has (installed fixed pitch
     /// fonts, shells, WSL distributions). Those are found on threads of their own, so the page is
-    /// built again once when more came in, never while a value is being typed.
+    /// built again once when more came in, never while a value is being typed or a choice is open.
     fn look_at_host_choices(&mut self, dt: f32) {
         if self.choices_looks_left == 0 {
             return;
@@ -751,7 +753,7 @@ impl SettingsPanel {
             return;
         }
         self.choices_clock = 0.0;
-        if self.page.accepts_text() {
+        if self.page.is_busy() {
             return;
         }
         self.choices_looks_left -= 1;
@@ -805,7 +807,6 @@ impl SettingsPanel {
 
     fn rebuild_page(&mut self) {
         self.preference_wheel_remaining = [0.0; 2];
-        let prev_group = self.page.current_group().map(str::to_owned);
         self.choices_version = known_choices().version;
         self.choices_looks_left = CHOICES_LOOKS;
         let mut registry = crate::modules::ModuleRegistry::new();
@@ -834,10 +835,8 @@ impl SettingsPanel {
         }));
         page.order_parts(BUILT_IN_PARTS);
         page.refresh();
-        if let Some(group) = prev_group {
-            let _ = page.go_to(&group);
-        }
-        self.page = page;
+        let before = std::mem::replace(&mut self.page, page);
+        self.page.take_over(before);
     }
 
     fn consume_page_events(&mut self) {

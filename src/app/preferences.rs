@@ -1583,6 +1583,33 @@ mod tests {
         assert!(!app.sidebar_visible);
     }
 
+    /// The fonts of the machine, the modules and the settings of extensions come in after the window is shown, and
+    /// each of them builds the page again.
+    #[test]
+    fn what_is_typed_into_the_search_of_the_settings_outlives_a_page_built_again() {
+        use horizon_input::{InputEvent, InputState};
+
+        let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.subwindows_open_settings();
+        app.ui.update(&InputState::default(), view, 1.0 / 60.0);
+        let id = app.subwindows_settings_widget().expect("the Settings window");
+        let types = |app: &mut crate::HexApp, text: &str| {
+            let mut input = InputState::default();
+            input.push(InputEvent::Text(text.to_owned()));
+            app.ui.update(&input, view, 1.0 / 60.0);
+            app.ui.update(&InputState::default(), view, 1.0 / 60.0);
+        };
+        types(&mut app, "tab");
+        let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
+        assert_eq!(panel.settings_page().search_text(), "tab");
+        panel.refresh_modules();
+        types(&mut app, " size");
+        let panel = app.ui.get_mut::<SettingsPanel>(id).expect("the settings");
+        assert_eq!(panel.settings_page().search_text(), "tab size");
+        assert!(panel.settings_page().keys_shown().iter().any(|key| key == "tab_size"));
+    }
+
     #[test]
     fn default_state_is_inert() {
         let state = PreferencesState::default();
