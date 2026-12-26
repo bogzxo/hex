@@ -83,14 +83,20 @@ impl Lies {
 
     /// The land below or above some places, each of them where it was if there is none.
     pub fn below(&self, world: &World, places: impl Iterator<Item = Vec3>) -> Vec<Vec3> {
-        let (heights, back) = (self.heights(world), self.place.inverse());
-        let on = |place: Vec3| {
-            let (heights, own) = (heights.as_ref()?, back.transform_point3(place));
-            let flat = Vec2::new(own.x, own.z);
-            let is_there = self.area.contains(heights.corner(flat));
-            is_there.then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
-        };
-        places.map(|place| on(place).unwrap_or(place)).collect()
+        let heights = self.heights(world);
+        places.map(|place| heights.as_ref().and_then(|heights| self.over(heights, place)).unwrap_or(place)).collect()
+    }
+
+    /// The terrain below or above a place, where there is some.
+    pub fn at(&self, world: &World, place: Vec3) -> Option<Vec3> {
+        self.over(&self.heights(world)?, place)
+    }
+
+    fn over(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
+        let own = self.place.inverse().transform_point3(place);
+        let flat = Vec2::new(own.x, own.z);
+        let is_there = self.area.contains(heights.corner(flat));
+        is_there.then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
     }
 }
 

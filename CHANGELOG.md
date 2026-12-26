@@ -46,6 +46,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The gear at the lower left stays in its corner when the panel at the bottom opens.
 - Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there, and a dark one is easier to see now.
 - Nothing stays highlighted, and no card stays open over the code, when the pointer leaves the window.
+- **What is added to a 3D scene stands on what is in the middle of the viewport:** the ground, a terrain or a table, by its own lower edge. That goes for the menu for new entities and for what is dropped from Assets. A lamp hangs 2.5 m above it, and a river or a path lies on it with all its points. Things used to stand in the air or inside a hill.
 
 ## Release 15, 26 December 2026
 

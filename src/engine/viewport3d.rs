@@ -2,6 +2,7 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 mod arrange;
+mod ground;
 mod surface;
 
 use std::cell::RefCell;
@@ -34,7 +35,7 @@ use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
-use super::path3d::Bend;
+use super::path3d::{self, Bend};
 use super::presets3d::Presets;
 use super::publish::dialog::wrap;
 use super::sculpt3d;
@@ -330,6 +331,14 @@ struct Landing {
     turn: Quat,
 }
 
+impl Landing {
+    /// It is where `document` has it now.
+    fn of(document: &Document, index: usize, turn: Quat) -> Self {
+        let node = &document.entities[index];
+        Self { index, name: node.name.clone(), at: node.place(&document.source).position, turn }
+    }
+}
+
 /// What to say about a model that was hardly made in metres.
 fn oddly_sized(name: &str, size: Vec3) -> Option<String> {
     let most = size.max_element();
@@ -351,6 +360,8 @@ const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
 pub(super) const ABOVE_GROUND: f32 = 0.2;
+/// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
+const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
 const WIND_HINT: &str = "Realtime preview. The selected character plays its clip, particles are simulated and plants sway. Plants need a Weather in the scene whose Wind is above 0";
@@ -396,6 +407,8 @@ pub(super) struct Viewport3D {
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
+    /// The blocks that were added since the camera moved.
+    row: ground::Row,
     /// How far the last copy that was dragged went, for another one.
     copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
@@ -453,6 +466,7 @@ impl Viewport3D {
             dropped: None,
             carried: None,
             landing: None,
+            row: ground::Row::default(),
             copied: None,
             odd: None,
             by_corner: false,
@@ -714,8 +728,8 @@ impl Viewport3D {
         self.stage.frame(&self.scene.world, entity, size);
     }
 
-    /// Where a model that was let go belongs, so that it stands on the surface and isn't half inside it. Nothing
-    /// while its mesh isn't ready, and nothing any more once somebody moved it.
+    /// Where a model or a prefab that was let go belongs, so that it stands on the surface and isn't half inside it.
+    /// Nothing while its meshes aren't ready, and nothing any more once somebody moved it.
     fn landed(&mut self, document: &Document) -> Option<(usize, Place3)> {
         let landing = self.landing.as_ref()?;
         let node = document.entities.get(landing.index).filter(|node| node.name == landing.name);
@@ -727,11 +741,19 @@ impl Viewport3D {
         if !self.scene.is_up_to_date(document) {
             return None;
         }
-        let id = self.scene.id_of(landing.index)?;
-        let (low, high) = self.stage.bounds(&self.scene.world, id)?;
-        let landing = self.landing.take()?;
-        self.odd = oddly_sized(&landing.name, high - low);
+        let is_prefab = document.entities[landing.index].base.is_some();
+        if is_prefab && (self.stage.extractor.is_loading() || !self.has_its_models()) {
+            // The part of it that is still missing may be the lowest one.
+            return None;
+        }
+        let family = self.scene.family(landing.index);
+        let span = join(family.into_iter().filter_map(|id| self.box_of(id)));
         let mesh = document.entities[landing.index].component("Mesh3D");
+        // Of a prefab with nothing to be seen, a lamp or a sound, the origin is all there is.
+        let own = document.world3(landing.index);
+        let (low, high) = span.or(is_prefab.then_some((own.translation.into(), own.translation.into())))?;
+        let landing = self.landing.take()?;
+        self.odd = oddly_sized(&landing.name, high - low).filter(|_| !is_prefab);
         let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
         let rig = asset.and_then(|asset| self.library.models.borrow().rig(&document::unquote(asset)));
         let idle = rig.and_then(|rig| {
@@ -739,9 +761,14 @@ impl Viewport3D {
         });
         self.idle = idle.map(|clip| (landing.index, clip));
         // It still stands upright, so this is how far it reaches down along its own up.
-        let lift = landing.at.y - low.y;
+        let lift = own.translation.y - low.y;
         let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
-        let position = landing.at + landing.turn * Vec3::Y * lift;
+        let parent = document.entities[landing.index].parent;
+        let above = parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent));
+        if above.matrix3.determinant().abs() < 1e-9 {
+            return None;
+        }
+        let position = landing.at + above.inverse().transform_vector3(landing.turn * Vec3::Y * lift);
         let rotation = if turned { Place3::angles(landing.turn * place.turn()) } else { place.rotation };
         // Less than that is what the cooked mesh is off by, and 0 is nicer to read than 0.0016.
         (turned || lift.abs() > 3e-3).then_some((landing.index, Place3 { position, rotation, ..place }))
@@ -827,9 +854,10 @@ impl Viewport3D {
             PickAnswer::Pending => return None,
             PickAnswer::Hit(hit) => (hit.position, hit.normal),
             PickAnswer::Nothing => {
-                let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
-                let near = |place: &Vec3| place.distance(self.stage.eye.at) < 200.0;
-                (ground.filter(near).unwrap_or(self.stage.eye.at + dropped.ray.1 * self.stage.eye.reach), Vec3::Y)
+                let grid = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
+                let near = |place: &Vec3| place.distance(self.stage.eye.at) < ground::FAR;
+                let ahead = || self.stage.eye.at + dropped.ray.1.normalize_or_zero() * ground::AHEAD;
+                (grid.filter(near).unwrap_or_else(|| self.put_down(ahead(), ground::AHEAD, &HashSet::new()).at), Vec3::Y)
             }
         };
         // The height is the surface's own. On a slope it is another one a step of the grid further.
@@ -854,19 +882,6 @@ impl Viewport3D {
         let open = carried.asked.is_some();
         self.carried = Some(carried);
         open
-    }
-
-    /// Where something new is put: on the ground in the middle of the picture, or else ahead.
-    fn free_place(&self) -> Vec3 {
-        let ahead = (self.stage.eye.at, self.stage.eye.ahead());
-        let ground = gizmos3d::meets(ahead, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(self.stage.eye.at) < 60.0);
-        let mut place = ground.unwrap_or(self.stage.eye.at + ahead.1 * self.stage.eye.reach);
-        // Who stands on the ground and looks straight on wants it there too, and not in the air before the eyes.
-        if ground.is_none() && (0.0..self.stage.eye.reach).contains(&self.stage.eye.at.y) {
-            place.y = 0.0;
-        }
-        // Half a metre is as fine as one wants to see in the text.
-        (place * 2.0).round() * 0.5
     }
 
     /// The box round a block or a model, along the world's axes.
@@ -1536,19 +1551,10 @@ impl EngineWorkspaceView {
         if let Some((path, at, turn)) = landed {
             let before = self.selected();
             self.spawn_3d(&path, None, Some(at));
-            // The origin of a prefab is where whoever made it wants it to stand.
             if let Some(index) = self.selected().filter(|index| before != Some(*index))
-                && let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
+                && let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut())
             {
-                let place = document.entities[index].place(&document.source);
-                if Category::path(&path) == Some(Category::Models) {
-                    let name = document.entities[index].name.clone();
-                    view.landing = Some(Landing { index, name, at: place.position, turn });
-                } else if !turn.abs_diff_eq(Quat::IDENTITY, 1e-4) {
-                    let place = Place3 { rotation: Place3::angles(turn * place.turn()), ..place };
-                    let result = document.set_place(index, place, false);
-                    self.result(result);
-                }
+                view.landing = Some(Landing::of(document, index, turn));
             }
             ctx.redraw();
         } else if self.view3d.get_mut().as_ref().is_some_and(|view| view.dropped.is_some()) {
@@ -1746,7 +1752,8 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
-        let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
+        let spot = self.new_spot(what == "Block");
+        let place = spot.at;
         if what == environment3d::VOLUME_MENU {
             return self.add_volume(name, place);
         }
@@ -1769,8 +1776,11 @@ impl EngineWorkspaceView {
                 return self.create_cut(name, &fields, Vec3::from(*size), on_the_ground);
             }
             let centre = on_the_ground + middle * half;
-            let beside = |view: &Box<Viewport3D>| view.beside(centre - half, centre + half);
-            let at = on_the_ground + self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, beside);
+            let aside = |view: &mut Box<Viewport3D>| {
+                let row = view.row(document);
+                view.aside(spot, (centre - half, centre + half), &row)
+            };
+            let at = on_the_ground + self.view3d.get_mut().as_mut().map_or(Vec3::ZERO, aside);
             match *tilt {
                 0.0 => document.create_3d(None, name, Some((BLOCK, &fields)), at, None),
                 tilt => document.create_turned(name, (BLOCK, &fields), at, Vec3::X * tilt),
@@ -1805,13 +1815,20 @@ impl EngineWorkspaceView {
             result
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
-            document.create_group(name, place, seed.children())
+            // On the grid its floor is even with it. On anything else the two would lie in each other.
+            let floor = if spot.on == ground::On::Grid { 0.0 } else { blockout::FLOOR };
+            document.create_group(name, place + Vec3::Y * floor, seed.children())
         };
         let added = (document.entities.len() > made)
             .then(|| document.entities.iter().rposition(|node| node.parent == top))
             .flatten();
+        let name = added.map(|index| document.entities[index].name.clone());
+        if let (Some(name), "Block", Some(view)) = (name, what, self.view3d.get_mut()) {
+            view.go_on_with_row(&name);
+        }
         self.result(result);
-        if added.is_some() {
+        if let Some(index) = added {
+            self.lay_path(index, spot);
             self.select(added);
         }
         true
@@ -2175,8 +2192,8 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Adds an entity at a place, or where the view looks, and picks it. Right on its parent only when that has no body
-    /// it would be lost in.
+    /// Adds an entity at a place, or on what is in the middle of the viewport, and picks it. Right on its parent only when
+    /// that has no body it would be lost in.
     pub(super) fn create_3d(
         &mut self,
         parent: Option<usize>,
@@ -2184,22 +2201,28 @@ impl EngineWorkspaceView {
         reference: Option<(&str, &str)>,
         at: Option<Vec3>,
     ) {
-        // A lamp on the ground lights next to nothing.
-        let lamp = matches!(kind, Some("OmniLight3D" | "SpotLight3D"));
-        let free = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
-        let free = if lamp { free + Vec3::Y * 2.0 } else { free };
+        let spot = self.new_spot(false);
+        let above = match kind {
+            Some("OmniLight3D" | "SpotLight3D") => LAMP,
+            Some(kind) if kind == WATER || kind == path3d::PATH || !path3d::beside(kind).is_empty() => ABOVE_GROUND,
+            // Its origin is in the middle of the metre that it is large.
+            Some(BLOCK) => 0.5,
+            _ => 0.0,
+        };
+        let free = spot.at + Vec3::Y * above;
         let fields = kind.filter(|_| reference.is_none()).map(|kind| super::lines_of(&self.first_fields(kind))).unwrap_or_default();
         let Some(document) = &mut self.document else { return };
         let body = |index: usize| {
             let node = document.entities.get(index)?;
-            (node.component(BLOCK).is_some() || node.component("Mesh3D").is_some()).then(|| document.world3(index))
+            let has_one = [BLOCK, "Mesh3D", "Terrain3D"].iter().any(|kind| node.component(kind).is_some());
+            has_one.then(|| document.world3(index))
         };
-        let place = match (at, parent) {
-            (Some(at), _) => at,
-            (None, None) => free,
+        let (place, stands) = match (at, parent) {
+            (Some(at), _) => (at, false),
+            (None, None) => (free, true),
             (None, Some(parent)) => match body(parent).filter(|world| world.matrix3.determinant().abs() > 1e-9) {
-                Some(world) => ((world.inverse().transform_point3(free)) * 100.0).round() / 100.0,
-                None => Vec3::ZERO,
+                Some(world) => (((world.inverse().transform_point3(free)) * 1000.0).round() / 1000.0, true),
+                None => (Vec3::ZERO, false),
             },
         };
         let name = match (kind, reference) {
@@ -2215,8 +2238,14 @@ impl EngineWorkspaceView {
         let name = document.free_name(under, &name);
         let result = document.create_3d(parent, &name, kind.map(|kind| (kind, &*fields)), place, reference);
         let added = document.entities.iter().position(|node| node.parent == under && node.name == name);
+        if let (Some(index), true, Some(_), Some(view)) = (added, stands, reference, self.view3d.get_mut()) {
+            view.landing = Some(Landing::of(document, index, Quat::IDENTITY));
+        }
         self.result(result);
-        if added.is_some() {
+        if let Some(index) = added {
+            if stands {
+                self.lay_path(index, spot);
+            }
             self.select(added);
         }
     }
@@ -3256,6 +3285,7 @@ mod tests {
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.view3d.get_mut().as_mut().unwrap().scene.read(view.document.as_ref().unwrap());
+        let free = view.new_spot(true).at;
         let mut places = Vec::new();
         for name in ["Block: Box", "Block: Box", "Block: Pillar", "Block: Stairs"] {
             assert!(view.create_blocks(name), "{name}");
@@ -3264,7 +3294,6 @@ mod tests {
             places.push(document.world3(view.selected.unwrap()).translation);
         }
         let view3d = view.view3d.get_mut().as_ref().unwrap();
-        let free = view3d.free_place();
         assert_eq!((places[0].x, places[0].z), (free.x, free.z), "{places:?}");
         let boxes: Vec<(Vec3, Vec3)> = (view3d.scene.world.query::<PrototypeBlock3D>())
             .filter(|(_, block)| block.size.x < 80.0)
@@ -3329,8 +3358,8 @@ mod tests {
         let source = "scene 3d\nentity Floor {\n    position: (4, -1, 0),\n    PrototypeBlock3D block { size: (30, 2, 30) },\n}\n\
                       entity Group {\n    position: (4, 1, 0),\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        let looks = view.view3d.get_mut().as_ref().unwrap().free_place();
-        let above = looks + Vec3::Y * 2.0;
+        // A lamp 2.5 m above the floor is clear of heads and doors, which one at 2 m wasn't.
+        let above = view.new_spot(false).at + Vec3::Y * 2.5;
         let on_the_group = Vec3::new(4.0, 1.0, 0.0);
         for (parent, kind, wanted) in [(Some("Floor"), "OmniLight3D", above), (None, "SpotLight3D", above), (Some("Group"), "OmniLight3D", on_the_group)] {
             let entities = &view.document.as_ref().unwrap().entities;
@@ -3352,7 +3381,7 @@ mod tests {
         for name in shapes.chain(seeds) {
             let mut view = view();
             view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-            let ground = view.view3d.get_mut().as_ref().unwrap().free_place().y;
+            let ground = view.new_spot(false).at.y;
             assert!(view.create_blocks(&name), "{name}");
             let mut scene = DocumentWorld3D::new(Path::new("."));
             scene.read(view.document.as_ref().unwrap());

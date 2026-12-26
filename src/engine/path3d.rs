@@ -94,6 +94,20 @@ fn entries(text: &str) -> Option<Vec<&str>> {
     Some(all)
 }
 
+/// Lays the path of an entity on what is there, with all its points. `height` says how high it goes over a place. Without a
+/// path nothing happens.
+pub(super) fn lay(document: &mut Document, index: usize, height: impl Fn(Vec3) -> Option<f32>) -> Result<(), String> {
+    let Some(old) = Path::of(document, index).filter(|path| path.place.matrix3.determinant().abs() > 1.0e-9) else { return Ok(()) };
+    let (mut new, back) = (old.clone(), old.place.inverse());
+    for point in &mut new.path.points {
+        let at = old.place.transform_point3(*point);
+        if let Some(height) = height(at) {
+            *point = (back.transform_point3(at.with_y(height)) * 100.0).round() / 100.0;
+        }
+    }
+    new.write(&old, document, index)
+}
+
 impl Path {
     /// `None` without a path, and for one whose points can't be read.
     pub fn of(document: &Document, index: usize) -> Option<Self> {
@@ -113,6 +127,12 @@ impl Path {
         let closed = value("closed").is_some_and(|text| text.trim() == "true");
         let wide = node.components.iter().any(|component| ALONG.contains(&&*component.kind));
         Some(Self { component, place: document.world3(index).into(), path: Path3D { points, widths, width, closed }, wide })
+    }
+
+    /// Its points in the world.
+    #[cfg(test)]
+    pub fn places(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.path.points.iter().map(|point| self.place.transform_point3(*point))
     }
 
     pub fn line(&self) -> Option<Line> {

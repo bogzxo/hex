@@ -14,6 +14,9 @@ pub(super) struct Seed {
     blocks: &'static [Block],
 }
 
+/// How far the floors of the starting points reach below their origin, which is on top of them.
+pub(super) const FLOOR: f32 = 0.2;
+
 pub(super) const SEEDS: &[Seed] = &[
     Seed {
         name: "Room of single walls",

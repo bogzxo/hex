@@ -67,7 +67,7 @@ With several things chosen the Inspector shows the fields that all of them have.
 
 ## Build a room
 
-1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It appears where the view looks.
+1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It stands on the ground in the middle of the viewport.
 2. Press **T** and pull its sides until it has the size you want.
 3. Keep the room chosen and choose **Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
 4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
