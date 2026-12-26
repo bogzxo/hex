@@ -218,13 +218,16 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
 fn the_scripts_of_the_guide_are_right() {
     let guide = crate::app::hidl_project::GUIDE_3D.replace("\r\n", "\n");
     let scripts: Vec<_> = guide.split("```hidl\n").skip(1).filter_map(|part| part.split("```").next()).collect();
-    let [lift, door, menu, exit] = scripts[..] else { panic!("the guide has {} scripts", scripts.len()) };
+    let [blend, sky, cellar, lift, door, menu, exit] = scripts[..] else { panic!("the guide has {} scripts", scripts.len()) };
     let made = Made::new("guide");
     let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
     put(&root, "scripts/Door.hor", &format!("namespace Starter;\n{door}"));
     put(&root, "scripts/Menu.hor", &format!("namespace Starter;\nbehaviour Menu {{\n{menu}}}\n"));
     put(&root, "scripts/Exit.hor", &format!("namespace Starter;\n{exit}"));
-    put(&root, "scenes/cellar.scene.hor", "scene 3d\nentity Cellar { position: (0, 0, 0) }\n");
+    put(&root, "scripts/Later.hor", &format!("namespace Starter;\nbehaviour Later {{\n    on ready {{\n        {blend}    }}\n}}\n"));
+    put(&root, "scenes/cellar.scene.hor", &format!("scene 3d\nentity Sky {{\n    Later later {{}},\n{sky}}}\n{cellar}"));
+    put(&root, "environments/after_the_rain.environment.hor", "environment AfterTheRain { weather: { clouds: 0.4, rain: 0 } }\n");
+    put(&root, "environments/dark_cellar.environment.hor", include_str!("../../../assets/environments/places/dark_cellar.environment.hor"));
     put(&root, "scripts/Lift.hor", &lift.replace("namespace Yard", "namespace Starter"));
     let scene = root.join("scenes/Main.scene.hor");
     let text = fs::read_to_string(&scene).expect("the scene");
