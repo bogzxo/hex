@@ -387,8 +387,9 @@ impl EngineWorkspaceView {
 
     /// Gives all that are chosen a component. One that has it keeps its own.
     pub(super) fn add_everywhere(&mut self, kind: &str) {
+        let first = self.first_fields(kind);
         // A model doesn't turn white by it: its own material is what one goes on from.
-        let of = |id: usize| if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
+        let of = |id: usize| if kind == "Material3D" { self.material_of(id) } else { Ok(Some(first.clone())) };
         let writes = added(kind, self.chosen().into_iter().map(|id| (id, of(id))));
         if let Some(doc) = &mut self.document {
             let result = writes.and_then(|writes| doc.write_all(writes, true));
