@@ -248,6 +248,12 @@ impl SourceControlView {
         self.mode
     }
 
+    /// The caret goes into the commit message.
+    pub fn type_message(&mut self) {
+        self.mode = SidebarMode::Changes;
+        self.focus_target = TextTarget::Commit;
+    }
+
     /// The font of the commit message, that of the code.
     pub fn set_code_font(&mut self, font: Font) {
         self.message.set_font(font);

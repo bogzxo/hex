@@ -15,7 +15,7 @@ use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::vcs::{
-    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SourceControlAction, commit_row_menu,
+    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
 };
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
@@ -100,6 +100,59 @@ fn github_is_asked_only_about_a_trusted_folder_whose_repository_is_known() {
     hex.vcs.borrow_mut().request_refresh(project.clone());
     until(&mut window, |app| state(app, |repo| repo.asks.is_some()));
     assert!(!app(&mut window).vcs_may_ask_github(&project));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn changes_are_staged_committed_and_discarded_from_the_palette() {
+    let (mut window, folder, project) = with_branches("palette");
+    let main = project.join("main.rs");
+    let run = |window: &mut Window, id: &str| {
+        assert!(app(window).vcs_run_command(id));
+        window.frame();
+        app(window).status_info().message.clone()
+    };
+    // Waits until Hex knows of so many staged files and of so many with other changes.
+    let knows = |window: &mut Window, staged: usize, others: usize| {
+        app(window).vcs.borrow_mut().request_refresh(project.clone());
+        until(window, |app| {
+            let files = |kind| app.vcs.borrow().paths_in(&project, kind, None).len();
+            (files(SectionKind::Staged), files(SectionKind::Changes)) == (staged, others)
+        });
+    };
+    let last = || git(&project, &["log", "-1", "--format=%s"]);
+    assert_eq!(run(&mut window, "vcs.stage_all"), "There are no changes that aren't staged.");
+    assert_eq!(run(&mut window, "vcs.open_changes"), "main.rs has no changes.");
+
+    fs::write(&main, "changed\n").unwrap();
+    fs::write(project.join("new.rs"), "new\n").unwrap();
+    knows(&mut window, 0, 2);
+    assert_eq!(run(&mut window, "vcs.stage_file"), "Staged main.rs");
+    knows(&mut window, 1, 1);
+    assert_eq!(run(&mut window, "vcs.stage_file"), "main.rs has no changes that aren't staged.");
+    assert_eq!(run(&mut window, "vcs.unstage_all"), "Unstaged 1 file");
+    knows(&mut window, 0, 2);
+
+    // Without a message the caret goes to where it is typed.
+    run(&mut window, "vcs.commit");
+    window.types("from the palette");
+    until(&mut window, |app| app.vcs.borrow().commit_draft_for(&project) == "from the palette");
+    run(&mut window, "vcs.commit");
+    answers(&mut window, "Commit All");
+    until(&mut window, |_| last() == "from the palette");
+    knows(&mut window, 0, 0);
+
+    fs::write(&main, "lost\n").unwrap();
+    knows(&mut window, 0, 1);
+    run(&mut window, "vcs.discard_file");
+    assert_eq!(fs::read_to_string(&main).unwrap(), "lost\n", "it asks first");
+    answers(&mut window, "Discard");
+    until(&mut window, |_| fs::read_to_string(&main).is_ok_and(|text| text == "changed\n"));
+    fs::write(&main, "shown\n").unwrap();
+    knows(&mut window, 0, 1);
+    run(&mut window, "vcs.open_changes");
+    until(&mut window, |app| app.editor.active_tab().is_some_and(crate::editor::EditorTab::is_diff));
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

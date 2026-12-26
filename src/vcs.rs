@@ -400,6 +400,17 @@ impl SourceControl {
         &self.repos
     }
 
+    /// The files that the panel lists in a section of `repo`, only `file` when one is given.
+    #[must_use]
+    pub fn paths_in(&self, repo: &Path, kind: SectionKind, file: Option<&Path>) -> Vec<PathBuf> {
+        let status = self.repo(repo).and_then(|repo| repo.status.as_ref());
+        let files = status.into_iter().flat_map(|status| status.files.values());
+        let wanted = files.filter(|(path, state)| kind.holds(state) && file.is_none_or(|file| path_key(file) == path_key(path)));
+        let mut paths: Vec<PathBuf> = wanted.map(|(path, _)| path.clone()).collect();
+        paths.sort();
+        paths
+    }
+
     /// Returns the discovered repository containing `path`, preferring the deepest match.
     #[must_use]
     pub fn repo_for_path(&self, path: &Path) -> Option<&RepositoryState> {

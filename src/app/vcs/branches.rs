@@ -15,7 +15,7 @@ use crate::vcs::{BranchPick, GitOperation, GitTag, NameFor, RefKind, RepositoryS
 
 /// A list that didn't come by then doesn't open any more, since the user does something else by now.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
-const CANCEL: &str = "Cancel";
+pub(super) const CANCEL: &str = "Cancel";
 const WIDTH: f32 = 540.0;
 /// How wide the files and git's words are in it.
 const INSIDE: f32 = 484.0;
@@ -278,7 +278,7 @@ impl HexApp {
         self.vcs_offer(&heading, &failure.why, ways, no, About::of(&failure));
     }
 
-    fn vcs_offer(
+    pub(super) fn vcs_offer(
         &mut self,
         heading: &str,
         message: &str,
@@ -290,7 +290,7 @@ impl HexApp {
             return;
         }
         let loses = |action: &SourceControlAction| {
-            matches!(action, SourceControlAction::DeleteBranch { .. } | SourceControlAction::AbortOperation { .. })
+            matches!(action, SourceControlAction::DeleteBranch { .. } | SourceControlAction::AbortOperation { .. } | SourceControlAction::Discard { .. })
         };
         let mut choices: Vec<_> = ways.iter().map(|(label, action)| DialogChoice::new(label.clone()).risky(loses(action))).collect();
         choices.push(DialogChoice::new(no));

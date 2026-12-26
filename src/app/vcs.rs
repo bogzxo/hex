@@ -40,6 +40,7 @@
 #[cfg(test)]
 mod branch_tests;
 mod branches;
+mod changes;
 mod refused;
 mod trust;
 
@@ -108,6 +109,14 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git: Structural Merge (.hor)",
         "Git",
     ),
+    ("vcs.commit", "Git: Commit", "Git"),
+    ("vcs.open_changes", "Git: Open Changes", "Git"),
+    ("vcs.stage_file", "Git: Stage Changes", "Git"),
+    ("vcs.unstage_file", "Git: Unstage Changes", "Git"),
+    ("vcs.discard_file", "Git: Discard Changes", "Git"),
+    ("vcs.stage_all", "Git: Stage All Changes", "Git"),
+    ("vcs.unstage_all", "Git: Unstage All Changes", "Git"),
+    ("vcs.discard_all", "Git: Discard All Changes", "Git"),
     ("vcs.fetch", "Git: Fetch", "Git"),
     ("vcs.pull", "Git: Pull", "Git"),
     ("vcs.pull_rebase", "Git: Pull (Rebase)", "Git"),
@@ -647,7 +656,7 @@ impl super::HexApp {
     /// Runs a remote, stash, commit or editor-change command. Returns `false` for the merge
     /// editor's own commands, which the caller handles.
     fn vcs_run_git_command(&mut self, id: &str) -> bool {
-        if self.vcs_run_branch_command(id) {
+        if self.vcs_run_branch_command(id) || self.vcs_run_change_command(id) {
             return true;
         }
         match id {

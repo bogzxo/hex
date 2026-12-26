@@ -33,6 +33,18 @@ pub enum SectionKind {
 }
 
 impl SectionKind {
+    /// Whether a file in this state is listed in the section. One with staged and other changes is in both.
+    #[must_use]
+    pub fn holds(self, state: &GitFileState) -> bool {
+        match (self, state.change) {
+            (_, GitChange::Ignored) => false,
+            (kind, GitChange::Conflicted) => kind == Self::Conflicts,
+            (Self::Conflicts, _) => false,
+            (Self::Staged, _) => state.staged,
+            (Self::Changes, _) => state.unstaged,
+        }
+    }
+
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -976,24 +988,12 @@ fn build_repo_rows(
         return items;
     };
 
-    let mut conflicts = Vec::new();
-    let mut staged = Vec::new();
-    let mut changes = Vec::new();
-    for (path, state) in status.files.values() {
-        if state.change == GitChange::Ignored {
-            continue;
-        }
-        if state.change == GitChange::Conflicted {
-            conflicts.push((path, state));
-        } else {
-            if state.staged {
-                staged.push((path, state));
-            }
-            if state.unstaged {
-                changes.push((path, state));
-            }
-        }
-    }
+    let files_of = |kind: SectionKind| -> Vec<(&PathBuf, &GitFileState)> {
+        status.files.values().filter(|(_, state)| kind.holds(state)).map(|(path, state)| (path, state)).collect()
+    };
+    let mut conflicts = files_of(SectionKind::Conflicts);
+    let mut staged = files_of(SectionKind::Staged);
+    let mut changes = files_of(SectionKind::Changes);
     let cmp_paths = |a: &(&PathBuf, &GitFileState), b: &(&PathBuf, &GitFileState)| {
         a.0.to_string_lossy()
             .to_ascii_lowercase()
