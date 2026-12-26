@@ -107,8 +107,9 @@ pub(super) struct DesignerState {
     panes: HashMap<TabId, Pane>,
     slot_rect: Option<Rect>,
     focus_pending: bool,
-    /// Requests of the designer's that are out, by the id the server's connection gave them.
-    inflight: HashMap<RequestId, (TabId, ServiceRequest)>,
+    /// Requests of the designer's that are out, by the server and the number its connection gave them. Two projects have a server
+    /// each, and both count from one.
+    inflight: HashMap<(String, RequestId), (TabId, ServiceRequest)>,
     /// Code the designer copied or cut, waiting for the host to put it on the clipboard.
     clipboard: Vec<String>,
     /// How each layout was last looked at (zoom, pan, grid, guides, locks), by file, for this run.
@@ -716,13 +717,14 @@ impl super::HexApp {
             .next()
         {
             Some(Ok(id)) => {
+                let server = self.tools.lsp.server_key_of_document(path).unwrap_or_default();
                 let inflight = &mut self.designer_state.inflight;
                 if inflight.len() >= Self::MAX_INFLIGHT
-                    && let Some(oldest) = inflight.keys().min().copied()
+                    && let Some(oldest) = inflight.keys().min_by_key(|(_, id)| *id).cloned()
                 {
                     inflight.remove(&oldest);
                 }
-                inflight.insert(id, (tab, request));
+                inflight.insert((server, id), (tab, request));
             }
             Some(Err(refusal)) => {
                 self.designer_deliver(
@@ -744,6 +746,7 @@ impl super::HexApp {
     /// Takes the answers to the designer's own requests out of the events of the servers' own requests (and leaves every
     /// other event where it is) and hands them to the designer that asked.
     fn designer_take_service_events(&mut self) {
+        let asked_as = |event: &ExtensionEvent| (event.server_key().to_owned(), event.id());
         if self.designer_state.inflight.is_empty() {
             return;
         }
@@ -753,7 +756,7 @@ impl super::HexApp {
             let inflight = &self.designer_state.inflight;
             let mut at = 0;
             while at < events.len() {
-                if inflight.contains_key(&events[at].id()) {
+                if inflight.contains_key(&asked_as(&events[at])) {
                     mine.push(events.remove(at));
                 } else {
                     at += 1;
@@ -761,7 +764,7 @@ impl super::HexApp {
             }
         }
         for event in mine {
-            let Some((tab, request)) = self.designer_state.inflight.remove(&event.id()) else {
+            let Some((tab, request)) = self.designer_state.inflight.remove(&asked_as(&event)) else {
                 continue;
             };
             let stale = event.is_stale();
@@ -1268,5 +1271,43 @@ impl super::HexApp {
             },
             false,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::designer::ServiceRequest;
+    use crate::editor::TabId;
+    use crate::tools::ExtensionEvent;
+
+    /// Two projects have a HIDL server each, and both count their requests from one. With the number alone, the parts of one layout
+    /// reached the designer of the other, and what was added there went to the wrong part.
+    #[test]
+    fn an_answer_counts_only_from_the_server_that_was_asked() {
+        let (mut window, folder) = with_a_file("two-servers");
+        let hex = app(&mut window);
+        let answer = |server: &str| ExtensionEvent::Custom {
+            id: 7,
+            server_key: server.to_owned(),
+            server_name: "hidl".to_owned(),
+            method: "hidl/preview".to_owned(),
+            path: None,
+            version: None,
+            stale: false,
+            value: Ok(serde_json::Value::Null),
+        };
+        let asked = (TabId(1), ServiceRequest::Preview);
+        hex.designer_state.inflight.insert(("first".to_owned(), 7), asked);
+        hex.tools_state.intelligence.push_extension_event(answer("second"));
+        hex.designer_take_service_events();
+        let left = |hex: &crate::HexApp| (hex.designer_state.inflight.len(), hex.tools_state.intelligence.extension_events.len());
+        assert_eq!(left(hex), (1, 1), "the other server's answer was taken");
+        hex.tools_state.intelligence.push_extension_event(answer("first"));
+        hex.designer_take_service_events();
+        assert_eq!(left(hex), (0, 1));
+        assert_eq!(hex.tools_state.intelligence.extension_events[0].server_key(), "second");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
