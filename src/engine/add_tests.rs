@@ -148,7 +148,7 @@ fn a_tilemap_starts_with_the_first_map_of_the_project() {
 
     let mut view = open();
     adds(&mut view, "a map without a file", |view| view.create_beside(Some("Tilemap2D")));
-    let last = &view.dock.console.last().expect("a line that says what is missing").text;
+    let last = &view.dock.console.back().expect("a line that says what is missing").text;
     assert!(last.contains("no map yet"), "{last}");
     assert!(!written(&view));
 
