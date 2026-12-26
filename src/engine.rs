@@ -525,6 +525,38 @@ enum Popup {
     Kinds,
 }
 
+/// How well a name fits what is typed, which is in lower case: 0 when that is a whole word of it, 1 when a word begins with
+/// it, 2 when it is somewhere inside, and nothing when it isn't there at all.
+fn fits(name: &str, typed: &str) -> Option<u8> {
+    let letters: Vec<char> = name.chars().collect();
+    let small: Vec<char> = letters.iter().map(|letter| letter.to_lowercase().next().unwrap_or(*letter)).collect();
+    let typed: Vec<char> = typed.chars().collect();
+    if typed.is_empty() {
+        return Some(0);
+    }
+    let places = small.windows(typed.len()).enumerate().filter(|(_, part)| *part == typed);
+    let ranks = places.map(|(at, _)| {
+        // The names of components are written together, `OmniLight3D`.
+        let begins = at == 0 || !letters[at - 1].is_alphanumeric() || letters[at].is_uppercase() && letters[at - 1].is_lowercase();
+        let ends = letters.get(at + typed.len()).is_none_or(|next| !next.is_alphanumeric());
+        match (begins, ends) {
+            (true, true) => 0,
+            (true, false) => 1,
+            _ => 2,
+        }
+    });
+    ranks.min()
+}
+
+/// The entries of a menu that fit what is typed, the best first, as Enter takes the first one. Without that, `rain` finds
+/// "Yard terrain" before "Rain".
+fn best_first(entries: impl Iterator<Item = (String, Hit)>, typed: &str) -> Vec<(String, Hit)> {
+    let mut found: Vec<_> = entries.filter_map(|entry| Some((fits(&entry.0, typed)?, entry))).collect();
+    // Those that fit equally well stay in their order.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, entry)| entry).collect()
+}
+
 impl Popup {
     /// What opens it when it is pressed, and what it then stands beside.
     fn opened_by(&self) -> Option<Hit> {
@@ -1982,13 +2014,12 @@ impl EngineWorkspaceView {
                     Some(edit) if matches!(edit.kind, Edit::New) => edit.text.to_lowercase(),
                     _ => String::new(),
                 };
-                std::iter::once(("Empty entity".into(), Hit::Create(None)))
+                let all = std::iter::once(("Empty entity".into(), Hit::Create(None)))
                     .chain(self.block_menu())
                     .chain([heading("With a component")])
-                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))))
-                    // The headings say nothing over the few that are left.
-                    .filter(|(name, hit)| filter.is_empty() || *hit != Hit::Note && name.to_lowercase().contains(&filter))
-                    .collect()
+                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))));
+                // The headings say nothing over the few that are left.
+                best_first(all.filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
             Popup::Components => {
                 let filter = self
@@ -1996,12 +2027,8 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .map_or("", |edit| edit.text.as_str())
                     .to_lowercase();
-                self.component_kinds()
-                    .into_iter()
-                    .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
-                    .filter(|name| name.to_lowercase().contains(&filter))
-                    .map(|name| (name.clone(), Hit::Component(name)))
-                    .collect()
+                let all = self.component_kinds().into_iter().chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
+                best_first(all.map(|name| (name.clone(), Hit::Component(name))), &filter)
             }
             Popup::Options(property, choices) => {
                 let filter = match &self.edit {
@@ -2356,13 +2383,10 @@ impl EngineWorkspaceView {
                         }
                     }
                     Edit::Component => {
-                        let filter = editor.text.to_lowercase();
-                        let kind = self
-                            .component_kinds()
-                            .into_iter()
-                            .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
-                            .find(|kind| kind.to_lowercase().contains(&filter));
-                        if let Some(kind) = kind {
+                        self.edit = Some(editor);
+                        let first = self.options(&Popup::Components).into_iter().next();
+                        self.edit = None;
+                        if let Some((_, Hit::Component(kind))) = first {
                             self.add_component(&kind);
                         }
                     }
@@ -4663,6 +4687,24 @@ mod script_saved_tests {
         assert!(view.popup.is_none() && view.edit.is_none());
         let document = view.document.as_ref().unwrap();
         assert!(document.entities.len() == 2 && document.source.contains("OmniLight3D"), "{}", document.source);
+
+        // Enter takes the first one, so a whole word comes before the start of one, and that before what is only inside.
+        let first = |view: &mut EngineWorkspaceView, typed: &str| {
+            view.begin_edit(Edit::New, typed.into());
+            view.options(&Popup::Create).into_iter().map(|(name, _)| name).next()
+        };
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        for (typed, wanted) in [
+            ("rain", "Rain"),
+            ("wind", "Wind"),
+            ("terrain", "Yard terrain, 128 m"),
+            ("stairs", "Stairs"),
+            ("light", "DirectionalLight3D"),
+            ("wall", "Room of single walls"),
+        ] {
+            assert_eq!(first(view, typed).as_deref(), Some(wanted), "{typed}");
+        }
+        (view.popup, view.edit) = (None, None);
 
         // Enter without a word makes nothing, and what was typed doesn't stay behind after a press beside the menu.
         shown.click(button.center());
