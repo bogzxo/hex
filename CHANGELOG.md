@@ -62,6 +62,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
 - When `hidl` is missing, Hex says that it comes with Hex and what to do.
 
+## Release 14.2, 26 December 2026
+
+- Opening a Markdown file, a hover card or an answer of an agent no longer ends Hex when a code block in it has an arrow, three dots in one character, a no-break space or another character of several bytes.
+- A game that shows such code no longer ends either, neither in Hex nor when it is published.
+
 ## Release 14.1, 26 December 2026
 
 - A paste into the terminal no longer carries control characters. Only the text, its tabs and the ends of its lines reach the shell.
