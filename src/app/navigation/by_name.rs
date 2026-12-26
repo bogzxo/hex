@@ -11,7 +11,6 @@ use super::normalize_path_key;
 use crate::HexApp;
 use crate::app::rooms::Reference;
 use crate::app::tools::sessions::RequestMark;
-use crate::bridge::AppAction;
 use crate::search::{SymbolEntry, has_symbol_outline};
 
 /// How long the first reading of the declarations is waited for.
@@ -140,6 +139,7 @@ fn same_language(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::bridge::AppAction;
     use std::fs;
     use std::time::Duration;
 

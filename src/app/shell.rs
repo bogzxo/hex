@@ -530,6 +530,7 @@ impl HexApp {
             engine_active: self.engine_active(),
             notebook_active: self.notebooks_is_active(),
             ai_editing: self.ai_edit_busy(),
+            has_results: self.nav_has_results(),
             macro_ready: self.dawn_macro_can_replay(),
             now_seconds: self.started_at.elapsed().as_secs_f64(),
         }

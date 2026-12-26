@@ -782,6 +782,8 @@ impl super::HexApp {
             AppAction::RunCommand(command) if command == RECENT_TAB_BACK => {
                 self.nav_walk_tabs(false);
             }
+            AppAction::RunCommand(command) if command == "search.next_result" => self.nav_step_result(true),
+            AppAction::RunCommand(command) if command == "search.previous_result" => self.nav_step_result(false),
             AppAction::OpenQuickOpen => self.nav_open_picker(NavPicker::Files),
             AppAction::GoToAll => self.nav_open_picker(NavPicker::GoToAll),
             AppAction::OpenGoToLine => self.nav_open_picker(NavPicker::GoToLine),
@@ -2290,6 +2292,25 @@ impl super::HexApp {
         });
         self.sidebar_take_keyboard(panel_id);
         self.layout_dirty = true;
+    }
+
+    /// Whether the search in all files has something to go through. A comparison in front has its own use for the keys.
+    pub(super) fn nav_has_results(&mut self) -> bool {
+        let panel = self.search_panel;
+        !self.editor.active_tab().is_some_and(crate::editor::EditorTab::is_diff)
+            && self.with_sidebar_ui(|ui| Some(!ui.get::<SearchPanel>(panel?)?.state().results().is_empty())).flatten()
+                == Some(true)
+    }
+
+    fn nav_step_result(&mut self, forward: bool) {
+        let panel = self.search_panel;
+        let goes = self.with_sidebar_ui(|ui| {
+            let bounds = ui.bounds(panel?).unwrap_or(Rect::ZERO);
+            Some(ui.get_mut::<SearchPanel>(panel?)?.step(forward, bounds))
+        });
+        if goes.flatten() != Some(true) {
+            self.set_status("There are no search results to go through.", false);
+        }
     }
 
     /// Per-frame search view upkeep: ticks the panel with the open buffers, queues the actions it

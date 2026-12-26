@@ -529,6 +529,56 @@ fn a_definition_comes_up_beside_its_use() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+fn wait_for_results(window: &mut Window, wanted: usize) {
+    let found = |window: &mut Window| {
+        let app = app(window);
+        let panel = app.search_panel.expect("a search panel");
+        app.with_sidebar_ui(|ui| ui.get::<crate::search::SearchPanel>(panel).map(|panel| panel.state().results().len()))
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while found(window).flatten() != Some(wanted) {
+        assert!(std::time::Instant::now() < until, "it isn't found");
+        window.frame();
+    }
+}
+
+#[test]
+fn the_search_results_are_gone_through_from_the_code() {
+    use horizon_input::Key;
+
+    let (mut window, folder) = with_a_file("results-by-key");
+    std::fs::write(folder.join("project").join("words.txt"), "needle\nhay needle\nneedle hay\n").expect("a file");
+    assert!(!app(&mut window).shell_command_context().has_results);
+    app(&mut window).dispatch(AppAction::OpenFindInFiles);
+    window.frame();
+    window.frame();
+    window.types("needle");
+    window.key(Key::Enter, None);
+    wait_for_results(&mut window, 3);
+
+    let mut goes = |keys: &str| {
+        press(&mut window, parse_chord(keys).expect("a shortcut").first);
+        window.comes_to_rest();
+        let at = app(&mut window).with_mounted_editor(|code| {
+            (code.document().selected_text(), code.document().caret().line)
+        });
+        at.map(|(marked, line)| (marked == "needle").then_some(line))
+    };
+    // The first one is lit before anybody went to it.
+    assert_eq!(goes("F4"), Some(Some(0)));
+    assert_eq!(goes("F4"), Some(Some(1)));
+    assert_eq!(goes("F4"), Some(Some(2)));
+    assert_eq!(goes("Shift+F4"), Some(Some(1)));
+    // The keyboard is in the code, where one types on.
+    app(&mut window).focus_editor_slot();
+    window.frame();
+    assert!(app(&mut window).shell_command_context().editor_focused);
+    press(&mut window, parse_chord("F4").expect("a shortcut").first);
+    window.comes_to_rest();
+    assert_eq!(app(&mut window).with_mounted_editor(|code| code.document().caret().line), Some(2));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_search_result_opens_beside_the_file_in_use() {
     use horizon_input::Key;
@@ -540,16 +590,7 @@ fn a_search_result_opens_beside_the_file_in_use() {
     window.frame();
     window.types("needle");
     window.key(Key::Enter, None);
-    let found = |window: &mut Window| {
-        let app = app(window);
-        let panel = app.search_panel.expect("a search panel");
-        app.with_sidebar_ui(|ui| ui.get::<crate::search::SearchPanel>(panel).map(|panel| panel.state().results().len()))
-    };
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while found(&mut window).flatten() != Some(1) {
-        assert!(std::time::Instant::now() < until, "it isn't found");
-        window.frame();
-    }
+    wait_for_results(&mut window, 1);
     window.key(Key::Down, None);
     press(&mut window, parse_chord("Ctrl+Enter").expect("a shortcut").first);
     window.comes_to_rest();

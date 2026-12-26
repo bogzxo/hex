@@ -153,6 +153,8 @@ pub struct SearchState {
     groups: Vec<FileGroup>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
+    /// The selected one was opened, and isn't only lit because it is the first.
+    is_visited: bool,
     error: Option<String>,
     truncated: bool,
     files_scanned: usize,
@@ -193,6 +195,7 @@ impl SearchState {
             groups: Vec::new(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
+            is_visited: false,
             error: None,
             truncated: false,
             files_scanned: 0,
@@ -626,6 +629,7 @@ impl SearchState {
         self.results = results;
         self.rebuild_groups();
         let kept = selected.and_then(|selected| self.results.iter().position(|result| place(result) == selected));
+        self.is_visited &= kept.is_some();
         self.selected_index = kept.or((!self.results.is_empty()).then_some(0));
     }
 
@@ -760,7 +764,19 @@ impl SearchState {
             OpenResult::Beside => AppAction::OpenBeside { path, at: Some((line, column)) },
         };
         self.actions.push(action.clone());
+        self.is_visited = true;
         Some(action)
+    }
+
+    /// Opens the next match to look at it, or the one before. The first time it is the one that is lit already. `false`
+    /// when there is none.
+    fn step(&mut self, forward: bool) -> bool {
+        if !forward {
+            self.select_prev();
+        } else if self.is_visited || self.selected_index.is_none() {
+            self.select_next();
+        }
+        self.activate_selected(OpenResult::Preview).is_some()
     }
 
     fn clamp_selection(&mut self) {
@@ -1292,6 +1308,14 @@ impl SearchPanel {
 
     pub fn drain_actions(&mut self) -> Vec<AppAction> {
         self.state.drain_actions()
+    }
+
+    /// Goes to the next match or to the one before, wherever the keyboard is. `bounds` is where the panel is.
+    pub fn step(&mut self, forward: bool, bounds: Rect) -> bool {
+        let goes = self.state.step(forward);
+        let tree = self.layout_rects(bounds).tree_rect;
+        self.reveal_selected(tree);
+        goes
     }
 
     /// Returns `true` once if the user explicitly clicked the confirmed "Replace" button in the
