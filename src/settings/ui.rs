@@ -570,6 +570,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(RUN),
         UiSetting::new(
+            "debug_toolbar_floats",
+            "Floating Debug Toolbar",
+            SettingKind::Flag,
+            "Keep the debug toolbar over the code while the Debug panel shows its own. Without it the toolbar only floats when the panel is closed.",
+        )
+        .group(RUN),
+        UiSetting::new(
             "run_to_terminal",
             "Run in Terminal",
             SettingKind::Flag,

@@ -635,6 +635,7 @@ fn build_rows() -> Vec<SettingRow> {
         on_disk_row!("debugger_path", debugger_path),
         flag_row!("debug_just_my_code", debug_just_my_code),
         flag_row!("debug_open_panel", debug_open_panel),
+        flag_row!("debug_toolbar_floats", debug_toolbar_floats),
         flag_row!("hidl_fix_on_save", hidl_fix_on_save),
         flag_row!("hidl_live_values", hidl_live_values),
         SettingRow {

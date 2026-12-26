@@ -520,7 +520,8 @@ impl super::super::HexApp {
         });
     }
 
-    fn tools_poll_debug_sidebar(&mut self, actions: &mut Vec<AppAction>) -> bool {
+    /// Whether the panel is on the screen with its toolbar, and with its scrubber.
+    fn tools_poll_debug_sidebar(&mut self, actions: &mut Vec<AppAction>) -> (bool, bool) {
         let ids = self.tools_state.panel_ids;
         let (Some(workbench), Some(panel), Some(toolbar), Some(timeline)) = (
             self.workbench_host,
@@ -528,10 +529,10 @@ impl super::super::HexApp {
             ids.sidebar_toolbar,
             ids.sidebar_timeline,
         ) else {
-            return false;
+            return (false, false);
         };
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(workbench) else {
-            return false;
+            return (false, false);
         };
         let mut sidebar = wb.dock_host.ensure_pane_ui(crate::dock::SIDEBAR_ID);
         let visible = self.sidebar_visible && sidebar.is_visible(panel);
@@ -579,7 +580,7 @@ impl super::super::HexApp {
         {
             style.margin = margin;
         }
-        timeline_visible
+        (visible, timeline_visible)
     }
 
     /// The height the time ribbon takes at the top of the editor area, nothing while it is away.
@@ -615,7 +616,9 @@ impl super::super::HexApp {
         self.tools_state.panel_ids.engine_range = engine_range;
         let should_sync = dirty || self.tools.debug.is_debugging() || engine_moved || ids.timeline_waits;
         let mut actions: Vec<AppAction> = Vec::new();
-        let sidebar_timeline_visible = self.tools_poll_debug_sidebar(&mut actions);
+        let (sidebar_toolbar_visible, sidebar_timeline_visible) = self.tools_poll_debug_sidebar(&mut actions);
+        // One over the code covers some of it, so it is only there while the panel's isn't.
+        let floats = !sidebar_toolbar_visible || self.settings.borrow().debug_toolbar_floats;
 
         // the center: toolbar and scrubber
         // The breadcrumb bar covers the top of the editor area, so the time ribbon goes under it
@@ -648,7 +651,7 @@ impl super::super::HexApp {
                 if sync_bar {
                     bar.sync_from_tools(&self.tools);
                     bar.set_sidebar_state(false, self.tools_state.extras.heatmap.enabled);
-                    toolbar_visible = Some(bar.is_visible());
+                    toolbar_visible = Some(bar.is_visible() && floats);
                 }
                 let moved = bar.take_drag();
                 if moved != Vec2::ZERO {

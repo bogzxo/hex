@@ -965,11 +965,14 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 .toggle_breakpoint(&script, tick);
             // The call stack came up at the first stop. Somebody who goes back to the files stays there at the next one.
             assert!(app(&mut window).sidebar_shows(SidebarView::Tools));
+            let floats = |window: &mut Window| app(window).tools_state.panel_ids.last_toolbar_visible == Some(true);
+            assert!(!floats(&mut window), "the panel has its toolbar");
             app(&mut window).reveal_sidebar_view(SidebarView::Explorer);
             keys(&mut window, "F5");
             stopped_at(&mut window, tick);
             shows_the_stop(&mut window, tick);
             assert!(app(&mut window).sidebar_shows(SidebarView::Explorer));
+            assert!(floats(&mut window), "without the panel the toolbar is over the code");
             assert_eq!(
                 app(&mut window).editor.active_path(),
                 Some(script.as_path())
