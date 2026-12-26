@@ -159,7 +159,9 @@ impl EngineWorkspaceView {
         let Some(path) = self.dock.files.get(index).cloned() else {
             return;
         };
-        if layout.view.contains(at) && self.is_3d() {
+        if self.editors.is_in_front() && !layout.dock.contains(at) {
+            // The scene is behind another editor.
+        } else if layout.view.contains(at) && self.is_3d() {
             self.drop_3d(path, at, layout.view, held);
         } else if layout.view.contains(at) {
             let world = self

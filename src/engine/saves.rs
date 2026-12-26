@@ -224,6 +224,9 @@ impl EngineWorkspaceView {
         if self.previews_only() {
             return false;
         }
+        if let Some(saved) = self.editors.save() {
+            return self.end_save(saved, wait);
+        }
         let handed_over = self.document.as_ref().map_or(Ok(()), |document| {
             // Who saves a scene without changes wants its file. With changes it is asked first.
             let again = !document.dirty() && !self.saves.is_writing(&document.path);
@@ -374,14 +377,15 @@ impl EngineWorkspaceView {
 
     /// Whether the document at `path` has changes that aren't in its file.
     pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
-        self.unsaved_open_documents().any(|document| document.path == path)
+        self.unsaved_open_documents().any(|document| document.path == path) || self.editors.unsaved().iter().any(|unsaved| unsaved == path)
     }
 
     /// Hands every document that isn't saved to the disk without holding up the window. How many they are, or `None` if
     /// one failed right away.
     pub(crate) fn save_all_aside(&mut self) -> Option<usize> {
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
-        let (mut count, mut result) = (0, Ok(()));
+        let mut count = self.editors.unsaved().len();
+        let mut result = self.editors.save_all();
         for document in shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty()) {
             count += 1;
             result = result.and(self.saves.hand_over(document, true));
@@ -464,7 +468,7 @@ impl EngineWorkspaceView {
     /// Writes every document [`unsaved_documents`](Self::unsaved_documents) names and waits for the disk.
     pub(crate) fn save_unsaved_documents(&mut self) -> Result<(), String> {
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
-        let mut result = Ok(());
+        let mut result = self.editors.save_all();
         for document in shown.iter().chain(self.open_documents.values()) {
             result = result.and(self.saves.hand_over(document, true));
         }

@@ -1023,9 +1023,9 @@ impl EngineWorkspaceView {
         Some(Rect::from_min_size(view.min() + at - Vec2::splat(32.0), Vec2::splat(64.0)))
     }
 
-    /// Whether the open document is a 3D one.
+    /// Whether a 3D document is on show. Behind the editor of another file it isn't.
     pub(super) fn is_3d(&self) -> bool {
-        self.document.as_ref().is_some_and(Document::is_3d)
+        !self.editors.is_in_front() && self.document.as_ref().is_some_and(Document::is_3d)
     }
 
     /// Whether a 3D scene is open that isn't on show yet.
@@ -1329,6 +1329,9 @@ impl EngineWorkspaceView {
     /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one. A scene that names no
     /// quality is drawn as the game draws it on this `card`.
     pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut Frame) {
+        if self.editors.draw(card, frame) {
+            return;
+        }
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
         let area = self.view_area.get();
         if area.width < 1.0 || area.height < 1.0 {
@@ -1490,7 +1493,8 @@ impl EngineWorkspaceView {
     /// Whether the window of Hex is the one that has the keyboard. `true` when that is news.
     pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
         let view = self.view3d.get_mut().as_mut();
-        view.is_some_and(|view| std::mem::replace(&mut view.stage.wind.in_front, yes) != yes)
+        let news = view.is_some_and(|view| std::mem::replace(&mut view.stage.wind.in_front, yes) != yes);
+        self.editors.window_in_front(yes) || news
     }
 
     /// Shows the clips of a file on a figure of the scene.
@@ -1992,7 +1996,7 @@ impl EngineWorkspaceView {
     }
 
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
-    fn release_3d(&mut self, keep: bool) {
+    pub(super) fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
         if self.end_stroke(keep) || self.end_bend(keep) {
@@ -2768,7 +2772,7 @@ mod tests {
         std::fs::File::create(&large).unwrap().set_len(40 << 20).unwrap();
         let files = [files.as_slice(), &[large.clone()]].concat();
 
-        let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
+        let seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let mut news = Vec::new();
         let started = std::time::Instant::now();
         loop {

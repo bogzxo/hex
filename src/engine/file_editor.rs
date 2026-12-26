@@ -1,0 +1,358 @@
+//! Editors for files of the project that are no scenes, such as the rig of a model. One of them can be in front in place of
+//! the scene, which stays open behind it as it is. Everything that Hex asks of the open document is asked here first: to draw,
+//! to go on, to take an event, to save, to undo, and whether something isn't saved.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use horizon::Frame;
+use horizon::graphics::Card;
+use horizon_core::Rect;
+use horizon_input::{Event, InputEvent, Phase};
+use horizon_ui::{EventCtx, Paint};
+
+use super::library3d::Library3D;
+use super::{EngineWorkspaceView, Regions};
+
+/// What such an editor has to know. It has the whole room between the toolbar and the assets.
+pub(super) trait FileEditor {
+    /// The file it is open for.
+    fn path(&self) -> &Path;
+    /// Whether it has changes that its file doesn't have.
+    fn is_unsaved(&self) -> bool;
+    /// Writes them, and comes back when they are in the file.
+    fn save(&mut self) -> Result<(), String>;
+    fn history(&mut self, redo: bool);
+    /// These files of the project were written, came or went, or any of them if there are none.
+    fn files_changed(&mut self, files: &[PathBuf]);
+    /// Whether the window of Hex has the keyboard. Nothing needs to move behind another one.
+    fn window_in_front(&mut self, yes: bool);
+    /// Goes on by some seconds while it is in front. Returns what the console says.
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) -> Vec<String>;
+    /// Gets every event that isn't for the toolbar or the assets. No key goes to the scene behind it.
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect);
+    fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect);
+    /// Puts its world into the frame, after it was painted. `area` is the one it was painted in.
+    fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame);
+}
+
+/// The open ones.
+#[derive(Default)]
+pub(super) struct FileEditors {
+    /// Painting has only a shared hold of the workspace.
+    front: RefCell<Option<Box<dyn FileEditor>>>,
+    behind: Vec<Box<dyn FileEditor>>,
+    area: Cell<Rect>,
+    /// Another window has the keyboard.
+    is_away: bool,
+}
+
+impl FileEditors {
+    pub fn is_in_front(&self) -> bool {
+        self.front.borrow().is_some()
+    }
+
+    /// Shows the scene again. The editor stays open with all it has.
+    pub fn go_behind(&mut self) {
+        self.behind.extend(self.front.take());
+    }
+
+    /// Brings the editor of a file to the front, and makes one if there is none yet.
+    fn show(&mut self, path: &Path, make: impl FnOnce() -> Result<Box<dyn FileEditor>, String>) -> Result<(), String> {
+        if self.front.get_mut().as_ref().is_some_and(|front| front.path() == path) {
+            return Ok(());
+        }
+        let next = match self.behind.iter().position(|editor| editor.path() == path) {
+            Some(at) => self.behind.remove(at),
+            None => make()?,
+        };
+        self.go_behind();
+        *self.front.get_mut() = Some(next);
+        Ok(())
+    }
+
+    /// Closes the editor of a file, unless it has changes that aren't saved.
+    #[allow(dead_code)] // for the Rig Editor
+    pub fn close(&mut self, path: &Path) -> bool {
+        if self.all().any(|editor| editor.path() == path && editor.is_unsaved()) {
+            return false;
+        }
+        self.front.get_mut().take_if(|front| front.path() == path);
+        self.behind.retain(|editor| editor.path() != path);
+        true
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Box<dyn FileEditor>> {
+        self.front.get_mut().iter_mut().chain(&mut self.behind)
+    }
+
+    /// The name of the file in front, and whether it has changes that aren't saved.
+    pub fn title(&self) -> Option<(String, bool)> {
+        let front = self.front.borrow();
+        let front = front.as_ref()?;
+        Some((front.path().file_name()?.to_string_lossy().into_owned(), front.is_unsaved()))
+    }
+
+    /// The files with changes that aren't saved.
+    pub fn unsaved(&self) -> Vec<PathBuf> {
+        let front = self.front.borrow();
+        let all = front.iter().chain(&self.behind);
+        all.filter(|editor| editor.is_unsaved()).map(|editor| editor.path().to_owned()).collect()
+    }
+
+    /// Saves the one in front. `None` when the scene is.
+    pub fn save(&mut self) -> Option<Result<(), String>> {
+        self.front.get_mut().as_mut().map(|front| front.save())
+    }
+
+    /// Saves all that have changes.
+    pub fn save_all(&mut self) -> Result<(), String> {
+        let unsaved = self.all().filter(|editor| editor.is_unsaved());
+        // One that can't be written doesn't keep the others from it.
+        unsaved.fold(Ok(()), |result, editor| result.and(editor.save()))
+    }
+
+    /// Takes a step back or forth in the one in front. `false` when the scene is.
+    pub fn history(&mut self, redo: bool) -> bool {
+        let front = self.front.get_mut().as_mut();
+        front.map(|front| front.history(redo)).is_some()
+    }
+
+    pub fn files_changed(&mut self, files: &[PathBuf]) {
+        self.all().for_each(|editor| editor.files_changed(files));
+    }
+
+    /// Whether that is news for one of them.
+    pub fn window_in_front(&mut self, yes: bool) -> bool {
+        if std::mem::replace(&mut self.is_away, !yes) != yes {
+            return false;
+        }
+        self.all().map(|editor| editor.window_in_front(yes)).count() > 0
+    }
+
+    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
+        self.area.set(area);
+        if let Some(front) = &mut *self.front.borrow_mut() {
+            front.paint(ctx, area);
+        }
+    }
+
+    /// Whether one is in front, which has put its world into the frame then.
+    pub fn draw(&self, card: Option<&Card>, frame: &mut Frame) -> bool {
+        let mut front = self.front.borrow_mut();
+        let Some(front) = &mut *front else { return false };
+        let area = self.area.get();
+        if area.width >= 1.0 && area.height >= 1.0 {
+            front.draw(area, card, frame);
+        }
+        true
+    }
+}
+
+impl EngineWorkspaceView {
+    /// Opens the editor of a file in place of the scene, or brings it back to the front. `make` gets the models of the project.
+    #[allow(dead_code)] // for the Rig Editor
+    pub(super) fn open_editor(
+        &mut self,
+        path: &Path,
+        make: impl FnOnce(Rc<Library3D>) -> Result<Box<dyn FileEditor>, String>,
+    ) {
+        if self.running {
+            return self.push_console("Stop the preview before switching documents.".into(), true);
+        }
+        let root = self.project.clone().or_else(|| self.root.clone());
+        let library = self.library_3d(root.as_deref().or(path.parent()).unwrap_or(Path::new(".")));
+        if let Err(why) = self.editors.show(path, || make(library)) {
+            return self.push_console(format!("{}: {why}", path.display()), true);
+        }
+        (self.popup, self.edit, self.popover) = (None, None, None);
+        self.release_3d(false);
+    }
+
+    /// The room of the editor in front.
+    pub(super) fn room_in_front(layout: &Regions) -> Rect {
+        let tree = layout.tree;
+        Rect::new(tree.x, tree.y, layout.inspect.right() - tree.x, tree.height)
+    }
+
+    pub(super) fn tick_in_front(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let mut says = self.tick_models(ctx);
+        if let Some(front) = self.editors.front.get_mut() {
+            says.extend(front.tick(ctx, dt));
+        }
+        for text in says {
+            self.push_console(text, true);
+            ctx.redraw();
+        }
+    }
+
+    /// Gives an event to the editor in front. `false` when it is for the toolbar or the assets, or when the scene is in front.
+    pub(super) fn event_in_front(&mut self, ctx: &mut EventCtx, event: &Event, layout: &Regions) -> bool {
+        // A list, a search or an asset under the pointer has it first.
+        if !self.editors.is_in_front() || self.popup.is_some() || self.edit.is_some() || self.drag.is_some() {
+            return false;
+        }
+        let area = Self::room_in_front(layout);
+        let point = match &event.event {
+            InputEvent::Pointer(p) => p.position,
+            _ => event.mouse,
+        };
+        let begins = matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down);
+        let is_own = area.contains(point) && self.hit(point).is_none();
+        if (begins || matches!(event.event, InputEvent::Scroll(_) | InputEvent::Magnify(_))) && !is_own {
+            return false;
+        }
+        if let Some(front) = self.editors.front.get_mut() {
+            front.event(ctx, event, area);
+        }
+        // The cards of the assets want to know where the pointer is, and that the window lost the keyboard.
+        let for_all = matches!(event.event, InputEvent::MouseMotion(_) | InputEvent::Focus(_));
+        !for_all && !matches!(&event.event, InputEvent::Pointer(p) if p.phase != Phase::Down)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::document::Document;
+    use glam::Vec2;
+    use horizon_graphics::Font;
+    use horizon_input::{Key, Modifiers, MouseButton};
+    use horizon_ui::Widget;
+
+    const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
+
+    /// What an editor was asked, in the order it came.
+    type Said = Rc<RefCell<Vec<String>>>;
+
+    struct Notes {
+        path: PathBuf,
+        said: Said,
+        changed: bool,
+    }
+
+    impl Notes {
+        fn say(&self, text: impl Into<String>) {
+            self.said.borrow_mut().push(text.into());
+        }
+    }
+
+    impl FileEditor for Notes {
+        fn path(&self) -> &Path {
+            &self.path
+        }
+        fn is_unsaved(&self) -> bool {
+            self.changed
+        }
+        fn save(&mut self) -> Result<(), String> {
+            self.say("save");
+            self.changed = false;
+            Ok(())
+        }
+        fn history(&mut self, redo: bool) {
+            self.say(if redo { "redo" } else { "undo" });
+        }
+        fn files_changed(&mut self, files: &[PathBuf]) {
+            self.say(format!("{} files", files.len()));
+        }
+        fn window_in_front(&mut self, yes: bool) {
+            self.say(format!("window {yes}"));
+        }
+        fn tick(&mut self, _: &mut EventCtx, _: f32) -> Vec<String> {
+            vec!["a bone is missing".into()]
+        }
+        fn event(&mut self, _: &mut EventCtx, event: &Event, _: Rect) {
+            match &event.event {
+                InputEvent::Pointer(p) if p.phase == Phase::Down => {
+                    self.changed = true;
+                    self.say("press");
+                }
+                InputEvent::Key { key, down: true, .. } => self.say(format!("{key:?}")),
+                _ => {}
+            }
+        }
+        fn paint(&mut self, _: &mut Paint<'_>, _: Rect) {}
+        fn draw(&mut self, area: Rect, _: Option<&Card>, _: &mut Frame) {
+            self.say(format!("draw {}", area.width));
+        }
+    }
+
+    /// The workspace with a scene of one box, which is chosen, and the editor of a model in front.
+    fn workspace() -> (EngineWorkspaceView, Said) {
+        let mut view = EngineWorkspaceView::new();
+        let source = "scene 3d\nentity Box {\n  at: (0, 0, -5)\n}\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.select(Some(0));
+        let said = Said::default();
+        open(&mut view, "fox.glb", &said);
+        (view, said)
+    }
+
+    fn open(view: &mut EngineWorkspaceView, path: &str, said: &Said) {
+        let said = said.clone();
+        view.open_editor(Path::new(path), |_| Ok(Box::new(Notes { path: path.into(), said, changed: false })));
+    }
+
+    fn send(view: &mut EngineWorkspaceView, event: InputEvent, mouse: Vec2) {
+        let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::default());
+        Widget::event(view, &mut ctx, &Event { time: 0.0, event, modifiers: Modifiers::default(), mouse });
+    }
+
+    #[test]
+    fn the_editor_in_front_has_the_events_and_the_scene_none() {
+        let (mut view, said) = workspace();
+        let layout = view.layout(BOUNDS);
+        assert!(!view.is_3d());
+        for place in [layout.tree.center(), layout.view.center(), layout.inspect.center()] {
+            send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
+            send(&mut view, InputEvent::mouse(MouseButton::Left, false, place), place);
+        }
+        send(&mut view, InputEvent::key(Key::Delete, true), layout.view.center());
+        assert_eq!(*said.borrow(), ["press", "press", "press", "Delete"]);
+        assert!(view.document.as_ref().unwrap().entities.len() == 1 && view.selected() == Some(0), "the scene took it too");
+
+        let below = layout.dock.center();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, below), below);
+        assert_eq!(said.borrow().len(), 4, "the assets are for all");
+    }
+
+    #[test]
+    fn what_hex_asks_of_a_document_goes_to_the_one_in_front() {
+        let (mut view, said) = workspace();
+        let place = view.layout(BOUNDS).view.center();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
+        assert_eq!(view.unsaved_documents(), ["fox.glb"]);
+        assert!(view.is_unsaved(Path::new("fox.glb")) && !view.editors.close(Path::new("fox.glb")));
+        view.history(false);
+        view.history(true);
+        assert!(view.save() && view.unsaved_documents().is_empty());
+        view.window_in_front(false);
+        view.editors.area.set(Rect::new(0.0, 0.0, 300.0, 200.0));
+        view.draw_3d(None, &mut Frame::default());
+        assert_eq!(*said.borrow(), ["press", "undo", "redo", "save", "window false", "draw 300"]);
+        assert!(view.view3d.get_mut().is_none(), "the scene was drawn behind it");
+
+        let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::default());
+        Widget::tick(&mut view, &mut ctx, 0.1);
+        assert!(view.dock.console.iter().any(|line| line.text.contains("a bone is missing")));
+        assert!(view.editors.close(Path::new("fox.glb")) && view.is_3d());
+    }
+
+    #[test]
+    fn an_editor_that_is_left_keeps_its_changes() {
+        let (mut view, said) = workspace();
+        let place = view.layout(BOUNDS).view.center();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
+        open(&mut view, "wolf.glb", &said);
+        assert!(!view.editors.front.borrow().as_ref().unwrap().is_unsaved());
+        open(&mut view, "fox.glb", &said);
+        assert!(view.editors.front.borrow().as_ref().unwrap().is_unsaved(), "it was made anew");
+
+        // The scene comes back when it is asked for, although it was open all the time.
+        view.focus_document("Test.scene.hor".into(), 0);
+        assert!(view.is_3d());
+        assert_eq!(view.unsaved_documents(), ["fox.glb"]);
+        assert!(view.save_unsaved_documents().is_ok() && view.unsaved_documents().is_empty());
+    }
+}

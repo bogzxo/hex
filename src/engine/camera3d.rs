@@ -251,6 +251,7 @@ impl Eye {
     }
 
     /// Whether [`step`](Self::step) has something to do without a key.
+    #[cfg(test)]
     pub fn is_moving(&self) -> bool {
         self.goal.is_some() || self.velocity != Vec3::ZERO
     }
