@@ -27,6 +27,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - While a program is paused, the values behind a line use the whole room to the right of it, and no lone dot stands behind the first one.
 - Only what has the keyboard shows a caret. The text used to show one too while you typed into the terminal, the Debug Console or the palette.
 - Tabs near the buttons at the right end of their row can be clicked, closed and dragged. With an editor of half the width that could be all of them.
+- A tab that is dragged along its row and brought back to where it was taken is in its old place again. It stayed one place further on.
 - An editor that is split keeps the caret in both halves. The one that was left used to go to the first line.
 - The gear at the lower left stays in its corner when the panel at the bottom opens.
 - Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there.
