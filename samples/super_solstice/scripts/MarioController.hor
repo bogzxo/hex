@@ -105,8 +105,8 @@ behaviour MarioController(
         let coins = world.query(coin);
         for coin in coins {
             if (!coin.enabled) continue;
-            let dx = abs(me.pose.at.x - coin.pose.at.x);
-            let dy = abs(me.pose.at.y - coin.pose.at.y);
+            let dx = abs(me.pose.position.x - coin.pose.position.x);
+            let dy = abs(me.pose.position.y - coin.pose.position.y);
             if (dx < 20.0 && dy < 22.0) {
                 coin.enabled = false;
                 this.collect_coin();
@@ -117,8 +117,8 @@ behaviour MarioController(
         let enemies = world.query(enemy);
         for enemy in enemies {
             if (!enemy.enabled || enemy.ai == null || enemy.ai.squashed) continue;
-            let dx = abs(me.pose.at.x - enemy.pose.at.x);
-            let dy = me.pose.at.y - enemy.pose.at.y;
+            let dx = abs(me.pose.position.x - enemy.pose.position.x);
+            let dy = me.pose.position.y - enemy.pose.position.y;
             if (dx < 20.0 && dy > 6.0 && dy < 26.0 && vy <= 0.0) {
                 enemy.ai.squash();
                 this.on_stomp_enemy();
@@ -130,8 +130,8 @@ behaviour MarioController(
             let blocks = world.query(question_block);
             for block in blocks {
                 if (block.block_logic == null) continue;
-                let dx = abs(me.pose.at.x - block.pose.at.x);
-                let dy = block.pose.at.y - me.pose.at.y;
+                let dx = abs(me.pose.position.x - block.pose.position.x);
+                let dy = block.pose.position.y - me.pose.position.y;
                 if (dx < 24.0 && dy > 10.0 && dy < 34.0) {
                     block.block_logic.bump_from_below();
                     me.body.velocity = (vx, -40.0);
@@ -143,8 +143,8 @@ behaviour MarioController(
         if (!this.reached_goal) {
             let poles = world.query(flagpole);
             for pole in poles {
-                let dx = abs(me.pose.at.x - pole.pose.at.x);
-                let dy = abs(me.pose.at.y - pole.pose.at.y);
+                let dx = abs(me.pose.position.x - pole.pose.position.x);
+                let dy = abs(me.pose.position.y - pole.pose.position.y);
                 if (dx < 22.0 && dy < 58.0) {
                     this.reached_goal = true;
                     me.stats.score += 2000;

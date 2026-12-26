@@ -56,7 +56,7 @@ behaviour TrackDirector(
         // Shift parallax horizon mountains opposite road curvature.
         let mtns = scene.Mountains;
         if (mtns != null) {
-            mtns.pose.at = (-curve * 22.0, 16.0);
+            mtns.pose.position = (-curve * 22.0, 16.0);
         }
         let sky = scene.SunsetSky;
         if (sky != null) {
@@ -88,7 +88,7 @@ behaviour RoadStripProjection(
         let screen_y = road_screen_y(p);
         let scale_w = road_scale_at(p);
 
-        me.pose.at = (screen_x, screen_y);
+        me.pose.position = (screen_x, screen_y);
         me.pose.scale = (scale_w, 0.34);
 
         // True world-Z rumble banding rushing smoothly from horizon toward the bumper.
@@ -134,7 +134,7 @@ behaviour RoadsidePropAi(
         }
         if (rel_z > 290.0) {
             me.pose.scale = (0.0, 0.0);
-            me.glow.radius = 0.0;
+            me.glow.range = 0.0;
             return;
         }
 
@@ -148,10 +148,10 @@ behaviour RoadsidePropAi(
         let sx = road_cx + this.side_offset * 50.0 * road_s;
         let sy = road_y + this.half_height * prop_s;
 
-        me.pose.at = (sx, sy);
+        me.pose.position = (sx, sy);
         me.pose.scale = (prop_s, prop_s);
         // A light keeps its size when its entity is scaled. The signs and lamps are lit at night.
-        me.glow.radius = if (player.telemetry.night_mode) { 170.0 * prop_s } else { 0.0 };
+        me.glow.range = if (player.telemetry.night_mode) { 170.0 * prop_s } else { 0.0 };
         me.sprite.order_in_layer = (p * 100.0) as int;
         me.sprite.cast_shadows = throws_shadow(rel_z);
     }
@@ -196,7 +196,7 @@ behaviour CheckpointArchAi(
         // Span the asphalt + rumble curbs (+/-46 road units; sprite is 128px wide).
         let arch_s = max(0.05, road_s * 0.88);
 
-        me.pose.at = (road_cx, road_y + this.half_height * arch_s);
+        me.pose.position = (road_cx, road_y + this.half_height * arch_s);
         me.pose.scale = (arch_s, arch_s);
         me.sprite.order_in_layer = (p * 100.0) as int;
         me.sprite.cast_shadows = throws_shadow(rel_z);
@@ -233,7 +233,7 @@ behaviour TrafficLaneAi(
         }
         if (rel_z > 290.0) {
             me.pose.scale = (0.0, 0.0);
-            me.tail.radius = 0.0;
+            me.tail.range = 0.0;
             return;
         }
 
@@ -247,9 +247,9 @@ behaviour TrafficLaneAi(
         let sx = road_cx + this.lane_x * 28.0 * road_s;
         let sy = road_y + this.half_height * car_s;
 
-        me.pose.at = (sx, sy);
+        me.pose.position = (sx, sy);
         me.pose.scale = (car_s, car_s);
-        me.tail.radius = if (player.telemetry.night_mode) { 58.0 * car_s } else { 0.0 };
+        me.tail.range = if (player.telemetry.night_mode) { 58.0 * car_s } else { 0.0 };
         me.sprite.order_in_layer = (p * 100.0) as int;
         me.sprite.cast_shadows = throws_shadow(rel_z);
 

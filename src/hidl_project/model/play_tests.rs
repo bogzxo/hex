@@ -141,7 +141,7 @@ fn the_hero_of_the_2d_template_takes_coins() {
         assert_eq!(text.matches(old).count(), 1, "{old}");
         put(&root, file, &text.replace(old, new));
     };
-    change("scenes/Main.scene.hor", "at: (-16, -60)", "at: (-90, -60)");
+    change("scenes/Main.scene.hor", "position: (-16, -60)", "position: (-90, -60)");
     change("scripts/Coin.hor", ") destroy(me);", ") { print(\"one is taken\"); destroy(me); }");
     let folder = root.display().to_string();
     let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]));
@@ -160,7 +160,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
         ("animator.play(clip, 150ms, in_step);", "animator.play(clip, 150ms, in_step); print($\"plays {clip}\");"),
-        ("animator.blend_share = share;", "animator.blend_share = share; if (share > 0.9) print($\"as {blend}\");"),
+        ("animator.blend_weight = share;", "animator.blend_weight = share; if (share > 0.9) print($\"as {blend}\");"),
     ] {
         assert_eq!(script.matches(old).count(), 1, "{old}");
         script = script.replace(old, new);
@@ -193,9 +193,9 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let script = "scripts/PlayerController.hor";
     change(script, "    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32");
     let look = "        this.look();\n";
-    let height = "print($\"height {nodes.Hat.world_position.y - me.at.y} \");";
+    let height = "print($\"height {nodes.Hat.world_position.y - me.position.y} \");";
     let moves = format!(
-        "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.at.y > 1.0) this.ticks += 1;\n        \
+        "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.position.y > 1.0) this.ticks += 1;\n        \
          if (this.ticks == 30) {height}\n        \
          if (this.ticks == 31) nodes.Hat.grip.bone = \"LeftFoot\";\n        \
          if (this.ticks == 40) {height}\n{look}"
@@ -229,7 +229,7 @@ fn the_scripts_of_the_guide_are_right() {
     put(&root, "scripts/Door.hor", &format!("namespace Starter;\n{door}"));
     put(&root, "scripts/Menu.hor", &format!("namespace Starter;\nbehaviour Menu {{\n{menu}}}\n"));
     put(&root, "scripts/Exit.hor", &format!("namespace Starter;\n{exit}"));
-    put(&root, "scenes/cellar.scene.hor", "scene 3d\nentity Cellar { at: (0, 0, 0) }\n");
+    put(&root, "scenes/cellar.scene.hor", "scene 3d\nentity Cellar { position: (0, 0, 0) }\n");
     put(&root, "scripts/Lift.hor", &lift.replace("namespace Yard", "namespace Starter"));
     let scene = root.join("scenes/Main.scene.hor");
     let text = fs::read_to_string(&scene).expect("the scene");

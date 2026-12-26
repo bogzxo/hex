@@ -3,7 +3,7 @@
 
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{
-    AssetPath, Collider3D, ColliderShape3D, Ground3D, GroundPart3D, NaniteMesh3D, PlantField3D, PlantKind3D, PlantPaint,
+    AssetPath, Collider3D, ColliderShape3D, Terrain3D, GroundPart3D, Mesh3D, PlantField3D, PlantKind3D, PlantPaint,
     Plants3D,
 };
 use horizon::physics3d::{Filter, Physics3D};
@@ -235,8 +235,8 @@ impl Canvas3D {
     /// Takes the model of the chosen entity. An entity without one is touched where the scene collides.
     pub fn take(&mut self, scene: &World, chosen: Option<EntityId>, provide: impl FnOnce(&mut World)) {
         let model = chosen.and_then(|id| {
-            scene.get::<Ground3D>(id)?;
-            Some((scene.get::<NaniteMesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
+            scene.get::<Terrain3D>(id)?;
+            Some((scene.get::<Mesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
         });
         let Some((asset, place)) = model else {
             if self.is.is_some() {
@@ -249,7 +249,7 @@ impl Canvas3D {
             self.world = World::new();
             let id = self.world.spawn("Ground");
             self.world.set_spatial(id, Spatial::D3(Transform3D::default()));
-            self.world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+            self.world.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
             self.world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
             self.is = Some((asset, id));
         }
@@ -259,7 +259,7 @@ impl Canvas3D {
 
     /// Whether another entity has been chosen since, or its model is another one.
     pub fn is_of_another(&self, scene: &World, chosen: Option<EntityId>) -> bool {
-        let model = chosen.filter(|id| scene.get::<Ground3D>(*id).is_some()).and_then(|id| scene.get::<NaniteMesh3D>(id));
+        let model = chosen.filter(|id| scene.get::<Terrain3D>(*id).is_some()).and_then(|id| scene.get::<Mesh3D>(id));
         model.map(|model| &model.asset) != self.is.as_ref().map(|(asset, _)| asset)
     }
 
@@ -370,7 +370,7 @@ impl EngineWorkspaceView {
         let Some(place) = world.world_matrix(id) else { return false };
         let before = document.source.clone();
         let on = if let Paints::Layer(layer) = paints {
-            let Some(ground) = world.get::<Ground3D>(id) else { return false };
+            let Some(ground) = world.get::<Terrain3D>(id) else { return false };
             let begun = ground3d::begin(document, (index, component), &view.root, ground, ground.frame(&place), layer);
             begun.map(On::Ground)
         } else {
@@ -513,7 +513,7 @@ mod tests {
     /// others as they are, and with Ctrl it takes them away.
     #[test]
     fn a_stroke_paints_the_blades_and_every_kind_of_plant() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\n\
+        let source = "scene 3d\nentity Ground {\n  position: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\n\
                       entity Meadow {\n  PlantField3D grass { size: (16, 4, 16), density: 0 },\n}\n";
         let mut view = EngineWorkspaceView::new();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
@@ -566,20 +566,20 @@ mod tests {
         let mut scene = World::new();
         let id = scene.spawn("Ground");
         scene.set_spatial(id, Spatial::D3(Transform3D { scale: Vec3::splat(4.0), ..Transform3D::at(Vec3::new(10.0, 1.0, 0.0)) }));
-        scene.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        scene.add(id, Mesh3D { asset: asset.clone(), ..Default::default() });
         let mut canvas = Canvas3D::default();
         let down = |x: f32| (Vec3::new(x, 50.0, 0.5), Vec3::NEG_Y);
 
         canvas.take(&scene, Some(id), provide);
         assert!(canvas.touch(down(12.0)).is_none() && !canvas.is_of_another(&scene, Some(id)), "it is no ground yet");
-        scene.add(id, Ground3D::default());
+        scene.add(id, Terrain3D::default());
         assert!(canvas.is_of_another(&scene, Some(id)));
         canvas.take(&scene, Some(id), provide);
         let at = canvas.touch(down(12.0)).expect("the ground");
         assert!(at.abs_diff_eq(Vec3::new(12.0, 3.0, 0.5), 1e-3), "{at}");
         assert_eq!(canvas.touch(down(15.0)), None, "beside it");
 
-        scene.get_mut::<NaniteMesh3D>(id).expect("the model").asset = other.clone();
+        scene.get_mut::<Mesh3D>(id).expect("the model").asset = other.clone();
         assert!(canvas.is_of_another(&scene, Some(id)));
         canvas.take(&scene, Some(id), provide);
         assert!((canvas.touch(down(12.0)).expect("the other one").y - 7.0).abs() < 1e-3);

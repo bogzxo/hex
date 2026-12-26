@@ -88,12 +88,12 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
-- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure and fog.
+- `Environment3D` is the sky and the look of the whole picture: exposure and fog.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
 
-How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on, and that is the right choice for nearly every game. Otherwise there are four values:
+How much of the graphics card the picture may use is the **quality** of the `Environment3D`. With `auto` the game takes what suits the card it runs on, and that is the right choice for nearly every game. Otherwise there are four values:
 
 - `performance` is for small cards and graphics inside a processor. The picture is drawn at two thirds of its size and made larger, grass is thinner, light probes and mirrored things on the screen are off.
 - `balanced` is what most cards begin with.
@@ -106,8 +106,8 @@ Shadows, textures, grass, light probes and reflections have a field each for the
 
 The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
-- `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
-- `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
+- `rate` is how many are born in a second and `lifetime` how long each lives. `max_particles` has to be at least as much as both multiplied, or there is no room for all of them.
+- `collision` says what becomes of them on the ground. They land on whatever has a collider and stands still.
 - `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
 - `follows_camera` keeps them around whoever looks, for dust or leaves in the air of the whole scene. Their height is counted from the camera then.
 
@@ -122,7 +122,7 @@ A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain*
 
 ## What falls and what can be pushed
 
-Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `made_of` of its collider, stone, wood or metal for example. While `made_of` is `auto`, Hex goes by the names of its material and pictures, and what tells nothing weighs as much as wood.
+Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `surface` of its collider, stone, wood or metal for example. While `surface` is `auto`, Hex goes by the names of its material and pictures, and what tells nothing weighs as much as wood.
 
 - A crate of one metre is a full block of wood to begin with, more than half a ton, and no player moves that. `hollow` says how much of it is empty, so `hollow: 0.85` makes a crate of it that can be pushed.
 - `mass` sets the kilograms yourself. As long as it is empty, the Inspector leaves it to size and material, and `friction` is the same.
@@ -153,7 +153,7 @@ The model brings its own materials. Add a `Material3D` to change them: it begins
 
 Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. The wind is that of the scene's `Weather`.
 
-A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `NaniteMesh3D`.
+A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `Mesh3D`.
 
 ## Let grass grow
 
@@ -165,16 +165,16 @@ A stroke is one step of undo. **painted** in the Inspector says how much is pain
 
 ## Paint the ground
 
-A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four such layers over one mesh.
+A yard has gravel, cobbles and grass on one floor. `Terrain3D` lays up to four such layers over one mesh.
 
-1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, an earth that lies everywhere and a grass to paint, whose **paint** is `red`. Red, green and blue are only names, for the colours that the layers have in the mask.
-2. Give each `GroundLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
-3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
+1. Choose the floor and add `Terrain3D` with **+ Add Component**. It comes with two layers, an earth that lies everywhere and a grass to paint, whose **paint** is `red`. Red, green and blue are only names, for the colours that the layers have in the mask.
+2. Give each `TerrainLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
+3. Add another `TerrainLayer3D` for a third material and choose `green` as its **paint**.
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
-The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
+The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `FootstepSound3D` each for grass, gravel and wood, twice so that they take turns. The **surface** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `FootstepSound3D` for another surface.
 
 A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 
@@ -185,13 +185,13 @@ The player is `models/figure.glb`, a woman dressed for an adventure, with bones 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Motion** above the view is on, the figure you choose plays its clip there.
 - A clip can come from another file as well. Choose the figure and drop an `.fbx`, `.bvh` or `.glb` with clips on the view: it plays on your figure at once, and **Take it** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
-- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_share` says, and keeps both in step. `animator.play_on("Chest", "wave", 0.2)` moves only one part of the figure while the rest walks on.
+- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_weight` says, and keeps both in step. `animator.play_layer("Chest", "wave", 0.2)` moves only one part of the figure while the rest walks on.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
-- `animator.look_at("Head", place)` turns a head to something, and `animator.reach("RightHand", place)` puts a hand there. `animator.release("Head")` ends it.
-- A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
+- `animator.look_at("Head", place)` turns a head to something, and `animator.ik_to("RightHand", place)` puts a hand there. `animator.release_bone("Head")` ends it.
+- A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.root_motion_delta`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
 
-- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
+- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Figure.ragdoll.active = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
 To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
@@ -210,7 +210,7 @@ behaviour Lift(@range(0, 10) height: f32 = 2.0, @range(0.1, 5) speed: f32 = 1.0)
 
     on fixed_tick(dt) {
         let step = this.speed * dt * this.way;
-        me.at = me.at + vec3(0.0, step, 0.0);
+        me.position = me.position + vec3(0.0, step, 0.0);
         this.gone += step;
         if (this.gone > this.height) this.way = -1.0;
         if (this.gone < 0.0) this.way = 1.0;
@@ -295,7 +295,7 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 
 Often many entities have the same script. **Debug** says beside the call stack in which one the game stopped, and the workspace selects it in the scene. To stop for one of them only, click the breakpoint in **Debug** and give it a condition like `me.name == "Guard"`.
 
-Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `at` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
+Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `position` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
 
 The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Stop at faults** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
 

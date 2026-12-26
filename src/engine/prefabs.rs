@@ -54,16 +54,16 @@ pub(super) struct Look {
 pub(super) struct Light {
     pub kind: String,
     pub offset: Vec2,
-    pub radius: f32,
-    /// Where a spot light points, in radians from the right against the clock, and how wide it opens.
+    pub range: f32,
+    /// Where a spot light points, in radians from the right against the clock, and how far it opens to each side.
     pub direction: f32,
-    pub aperture: f32,
+    pub outer_angle: f32,
 }
 
 impl Default for Light {
     fn default() -> Self {
-        use std::f32::consts::FRAC_PI_2;
-        Self { kind: "point".into(), offset: Vec2::ZERO, radius: 128.0, direction: -FRAC_PI_2, aperture: FRAC_PI_2 }
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        Self { kind: "point".into(), offset: Vec2::ZERO, range: 128.0, direction: -FRAC_PI_2, outer_angle: FRAC_PI_4 }
     }
 }
 
@@ -283,7 +283,7 @@ fn apply_layer(out: &mut Look, d: &Document, idx: usize, parts: &mut Vec<(String
         }
         apply_component(out, &c.kind, &c.name, |key| field_value(&c.fields, &d.source, &[key]));
     }
-    // `glow.radius` of a copy is over what its prefab says of the light.
+    // `glow.range` of a copy is over what its prefab says of the light.
     for (kind, name) in parts.iter() {
         let is_said = |field: &Field| field.name.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('.'));
         if node.fields.iter().any(is_said) {
@@ -333,9 +333,9 @@ fn apply_component<'a>(out: &mut Look, kind: &str, name: &str, value: impl Fn(&s
                 light.kind = kind.trim().to_ascii_lowercase();
             }
             light.offset = value("offset").and_then(vector).unwrap_or(light.offset);
-            light.radius = value("radius").and_then(number).map_or(light.radius, |radius| radius.clamp(1.0, 4096.0));
+            light.range = value("range").and_then(number).map_or(light.range, |range| range.clamp(1.0, 4096.0));
             light.direction = value("direction").and_then(angle).map_or(light.direction, f32::to_radians);
-            light.aperture = value("aperture").and_then(angle).map_or(light.aperture, f32::to_radians);
+            light.outer_angle = value("outer_angle").and_then(angle).map_or(light.outer_angle, f32::to_radians);
         }
         "ParticleEmitter2D" => out.has_particle = true,
         "Collider2D" | "Hitbox2D" | "Hurtbox2D" => {
@@ -528,7 +528,7 @@ fn placed(levels: &[Level<'_>], prefab: &Document, id: usize) -> Option<Affine2>
         }
         let node = &prefab.entities[index];
         let mut transform = node.transform(&prefab.source);
-        transform.position = value("at").and_then(vector).unwrap_or(Vec2::ZERO);
+        transform.position = value("position").and_then(vector).unwrap_or(Vec2::ZERO);
         transform.rotation = value("rotation").and_then(angle).unwrap_or(0.0);
         transform.scale = value("scale").and_then(vector).unwrap_or(Vec2::ONE);
         world = transform.affine() * world;
@@ -537,7 +537,7 @@ fn placed(levels: &[Level<'_>], prefab: &Document, id: usize) -> Option<Affine2>
     Some(world)
 }
 
-/// What entity `id` says of `key` of the child at `path` below it, in the child or as `Arm.at`. `is_of_copy` is true for a
+/// What entity `id` says of `key` of the child at `path` below it, in the child or as `Arm.position`. `is_of_copy` is true for a
 /// child that has a prefab of its own and for what is below that one. What it doesn't say itself, that prefab says.
 fn said<'a>(doc: &'a Document, id: usize, path: &str, key: &str, is_of_copy: bool) -> Option<&'a str> {
     let node = &doc.entities[id];

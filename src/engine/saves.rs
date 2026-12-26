@@ -583,7 +583,7 @@ impl EngineWorkspaceView {
     pub(crate) fn move_first(&mut self, scene: &Path, at: &str) {
         self.load(scene.to_owned());
         let document = self.document.as_mut().expect("a scene");
-        document.write_field(0, None, "at", at.to_owned()).expect("moved");
+        document.write_field(0, None, "position", at.to_owned()).expect("moved");
     }
 }
 
@@ -627,12 +627,12 @@ mod tests {
     }
 
     fn scene(x: u32) -> String {
-        format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n")
+        format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n")
     }
 
     fn put(view: &mut EngineWorkspaceView, x: u32) {
         let document = view.document.as_mut().expect("a scene");
-        document.write_field(0, None, "at", format!("({x}, 0, 0)")).expect("moved");
+        document.write_field(0, None, "position", format!("({x}, 0, 0)")).expect("moved");
     }
 
     #[test]
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn a_change_of_a_prefab_comes_after_the_one_that_is_on_its_way() {
         let project = Project::new("prefab");
-        let post = project.write("Post.prefab.hor", "prefab 3d\nentity Post {\n    at: (0, 0, 0),\n}\n");
+        let post = project.write("Post.prefab.hor", "prefab 3d\nentity Post {\n    position: (0, 0, 0),\n}\n");
         let path = project.write("Main.scene.hor", &scene(1));
         let mut view = project.opened(&path);
         let hold = view.saves.waiting.disk.hold();
@@ -744,11 +744,11 @@ mod tests {
 
 entity Lamp {
     Light2D glow {
-        radius: 30,
+        range: 30,
     },
     Collider2D body {},
     entity Arm {
-        at: (3, 4),
+        position: (3, 4),
         Sprite2D hand {},
     },
 }
@@ -757,11 +757,11 @@ entity Lamp {
     const LAMPS: &str = "scene 2d
 
 entity One: prefabs.lamp {
-    at: (5, 5),
+    position: (5, 5),
     name: \"Left\",
     locked: true,
     rotation: 30deg,
-    glow.radius: 80,
+    glow.range: 80,
     remove body,
     Hitbox2D body {
         damage: 2,
@@ -770,14 +770,14 @@ entity One: prefabs.lamp {
         asset: \"a.png\",
     },
     entity Arm {
-        at: (1, 0),
+        position: (1, 0),
     },
     entity Ring {},
 }
 
 entity Two: prefabs.lamp {
-    at: (9, 9),
-    glow.radius: 50,
+    position: (9, 9),
+    glow.range: 50,
 }
 ";
 
@@ -807,7 +807,7 @@ entity Two: prefabs.lamp {
         view.apply_changes(0, None).expect("applied");
         assert_eq!(text(&view), left_of(LAMPS), "the place, the name and the lock stay, and so does the other copy");
         let applied = prefab();
-        for there in ["radius: 80", "rotation: 30deg", "Hitbox2D body", "damage: 2", "\"a.png\"", "at: (1, 0)", "Sprite2D hand", "entity Ring"] {
+        for there in ["radius: 80", "rotation: 30deg", "Hitbox2D body", "damage: 2", "\"a.png\"", "position: (1, 0)", "Sprite2D hand", "entity Ring"] {
             assert_eq!(applied.matches(there).count(), 1, "{there} in {applied}");
         }
         for gone in ["radius: 30", "Collider2D", "(3, 4)", "(5, 5)", "Left", "locked", "remove"] {
@@ -833,10 +833,10 @@ entity Two: prefabs.lamp {
     /// they were removed.
     #[test]
     fn what_a_copy_has_instead_of_something_leaves_it_too() {
-        let arm = "    entity Arm {\n        at: (1, 0),\n";
+        let arm = "    entity Arm {\n        position: (1, 0),\n";
         for (name, own, gone) in [
             ("whole", format!("    remove Arm,\n{arm}"), true),
-            ("inside", format!("{arm}        remove hand,\n        entity hand {{\n            at: (7, 7),\n        }},\n"), false),
+            ("inside", format!("{arm}        remove hand,\n        entity hand {{\n            position: (7, 7),\n        }},\n"), false),
         ] {
             let (_project, path, mut view) = lamps(&format!("apply-instead-{name}"));
             let source = LAMPS.replace(arm, &own);
@@ -845,8 +845,8 @@ entity Two: prefabs.lamp {
             view.apply_changes(0, None).expect("applied");
             assert_eq!(text(&view), left_of(&source));
             let applied = fs::read_to_string(&path).expect("the prefab");
-            assert!(applied.contains("at: (1, 0)") && !applied.contains("Sprite2D hand"), "{applied}");
-            assert_eq!(applied.contains("at: (7, 7)"), !gone, "{applied}");
+            assert!(applied.contains("position: (1, 0)") && !applied.contains("Sprite2D hand"), "{applied}");
+            assert_eq!(applied.contains("position: (7, 7)"), !gone, "{applied}");
         }
     }
 
@@ -856,10 +856,10 @@ entity Two: prefabs.lamp {
         use horizon::components3d::GroundPaint;
         let project = Project::new("apply-painted");
         fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
-        let floor = "prefab 3d\n\nentity Floor {\n    at: (0, 0, 0),\n}\n";
+        let floor = "prefab 3d\n\nentity Floor {\n    position: (0, 0, 0),\n}\n";
         let prefab = project.write("prefabs/floor.prefab.hor", floor);
         let mask = "paint/Main_Yard.png";
-        let source = format!("scene 3d\n\nentity Yard: prefabs.floor {{\n    at: (1, 0, 0),\n    Ground3D ground {{\n        size: (4, 4),\n        mask: \"{mask}\",\n    }},\n}}\n");
+        let source = format!("scene 3d\n\nentity Yard: prefabs.floor {{\n    position: (1, 0, 0),\n    Terrain3D ground {{\n        size: (4, 4),\n        mask: \"{mask}\",\n    }},\n}}\n");
         let scene = project.write("Main.scene.hor", &source);
         let mut view = project.opened(&scene);
         let file = project.0.join(mask);
@@ -943,10 +943,10 @@ entity Two: prefabs.lamp {
         let project = Project::new("apply-inner");
         fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
         let inner = project.write("prefabs/lamp.prefab.hor", LAMP);
-        let outer = "prefab 2d\n\nentity Post: prefabs.lamp {\n    glow.radius: 40,\n    entity Second: prefabs.lamp {\n        at: (2, 2),\n    },\n}\n";
+        let outer = "prefab 2d\n\nentity Post: prefabs.lamp {\n    glow.range: 40,\n    entity Second: prefabs.lamp {\n        position: (2, 2),\n    },\n}\n";
         let path = project.write("prefabs/post.prefab.hor", outer);
-        let place = "scene 2d\n\nentity One: prefabs.post {\n    at: (5, 5),\n";
-        let source = format!("{place}    glow.radius: 80,\n    remove body,\n    Second.glow.radius: 7,\n    entity Second {{\n        remove body,\n    }},\n}}\n");
+        let place = "scene 2d\n\nentity One: prefabs.post {\n    position: (5, 5),\n";
+        let source = format!("{place}    glow.range: 80,\n    remove body,\n    Second.glow.range: 7,\n    entity Second {{\n        remove body,\n    }},\n}}\n");
         let scene = project.write("Main.scene.hor", &source);
         let mut view = project.opened(&scene);
 
@@ -955,8 +955,8 @@ entity Two: prefabs.lamp {
         assert_eq!(fs::read_to_string(&inner).expect("the lamp"), LAMP, "the lamps elsewhere stay as they are");
         let applied = Document::load(&path).expect("the prefab can be read");
         let fields = |id: usize| applied.entities[id].fields.iter().map(|field| (&*field.name, field_value(&applied.entities[id].fields, &applied.source, &[&field.name]).expect("a value"))).collect::<Vec<_>>();
-        assert_eq!(fields(0), [("glow.radius", "80")], "{}", applied.source);
-        assert_eq!(fields(1), [("at", "(2, 2)"), ("glow.radius", "7")], "{}", applied.source);
+        assert_eq!(fields(0), [("glow.range", "80")], "{}", applied.source);
+        assert_eq!(fields(1), [("position", "(2, 2)"), ("glow.range", "7")], "{}", applied.source);
         assert!([0, 1].iter().all(|id| applied.entities[*id].removed_names().eq(["body"])), "{}", applied.source);
 
         view.history(false);
@@ -966,9 +966,9 @@ entity Two: prefabs.lamp {
     #[test]
     fn a_single_field_goes_into_the_prefab_too() {
         let (_project, path, mut view) = lamps("apply-field");
-        let radius = Property::new(None, "glow.radius", "80");
+        let radius = Property::new(None, "glow.range", "80");
         view.apply_changes(0, Some(&radius)).expect("applied");
-        assert_eq!(text(&view), LAMPS.replace("    glow.radius: 80,\n", ""));
+        assert_eq!(text(&view), LAMPS.replace("    glow.range: 80,\n", ""));
         assert_eq!(fs::read_to_string(&path).expect("the prefab"), LAMP.replace("30", "80"));
         view.history(false);
         assert_eq!((text(&view), &*fs::read_to_string(&path).expect("the prefab")), (LAMPS, LAMP));

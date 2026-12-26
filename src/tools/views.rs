@@ -2988,7 +2988,7 @@ mod tests {
         let mut panel = ProblemsPanel::new();
         panel.set_diagnostics(vec![
             item("unknown name (R001)", Severity::Error),
-            item("unused (W001)", Severity::Warning),
+            item("unused (T021)", Severity::Warning),
             item("serial par map (P005)", Severity::Warning),
             item("boxed access (P001)", Severity::Info),
         ]);

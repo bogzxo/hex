@@ -1,6 +1,6 @@
 prefab 2d
 entity MagicBolt {
-    at: (0, 0),
+    position: (0, 0),
     size: (16, 16),
     tag: projectile,
     layer: projectiles,
@@ -11,7 +11,7 @@ entity MagicBolt {
         emissive_map: "assets/sprites/magic_orb_e.png",
     },
     Light2D glow {
-        radius: 84,
+        range: 84,
         intensity: 1.6,
         color: 0xff5fd0,
         height: 14,

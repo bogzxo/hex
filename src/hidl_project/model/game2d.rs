@@ -22,7 +22,7 @@ tags: [player, pickup, hazard],";
 const PLAYER_PREFAB: &str = "\
 prefab 2d
 entity Player {
-    at: (0, 0),
+    position: (0, 0),
     tag: player,
     layer: actors,
     Sprite2D sprite {
@@ -43,7 +43,7 @@ entity Player {
         speed: 180,
     },
     entity Muzzle {
-        at: (18, 12),
+        position: (18, 12),
     },
 }
 ";
@@ -51,7 +51,7 @@ entity Player {
 const COIN_PREFAB: &str = "\
 prefab 2d
 entity Coin {
-    at: (0, 0),
+    position: (0, 0),
     tag: pickup,
     layer: pickups,
     Sprite2D sprite {
@@ -69,11 +69,11 @@ settings {
     tick_rate: 60,
 }
 entity Camera {
-    at: (0, 0),
+    position: (0, 0),
     Camera2D view {},
 }
 entity Ground {
-    at: (0, -96),
+    position: (0, -96),
     size: (512, 32),
     layer: ground,
     Sprite2D sprite {
@@ -85,17 +85,17 @@ entity Ground {
     },
 }
 entity Hero: prefabs.player {
-    at: (-96, -48),
+    position: (-96, -48),
 }
 entity CoinNear: prefabs.coin {
-    at: (-16, -60),
+    position: (-16, -60),
 }
 entity CoinMid: prefabs.coin {
-    at: (48, -8),
+    position: (48, -8),
     sprite.tint: 0xffe08a,
 }
 entity CoinFar: prefabs.coin {
-    at: (128, -40),
+    position: (128, -40),
 }
 ";
 

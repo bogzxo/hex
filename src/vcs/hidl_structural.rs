@@ -593,7 +593,7 @@ mod meaning_tests {
         }
     }
 
-    const BEFORE: &str = "prefab 2d\nentity Car {\n  at: (0, 1),\n  Sprite2D sprite {\n    tint: 0xff0000,\n    asset: \"a.png\",\n  },\n}\n";
+    const BEFORE: &str = "prefab 2d\nentity Car {\n  position: (0, 1),\n  Sprite2D sprite {\n    tint: 0xff0000,\n    asset: \"a.png\",\n  },\n}\n";
 
     #[test]
     fn a_changed_property_is_named_with_its_entity() {
@@ -617,7 +617,7 @@ mod meaning_tests {
 
     #[test]
     fn comments_and_spacing_mean_nothing() {
-        let after = BEFORE.replace("  at: (0, 1)", "  // where\n    at: (0, 1)");
+        let after = BEFORE.replace("  position: (0, 1)", "  // where\n    at: (0, 1)");
         assert!(semantic_changes(BEFORE, &after).is_empty());
     }
 }

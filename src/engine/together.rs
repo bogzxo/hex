@@ -99,7 +99,7 @@ fn differing(kind: Kind, a: &str, b: &str) -> u8 {
 /// A field as the document has it, or as the prefab does, or as it is when nobody says it.
 fn shown(doc: &Document, id: usize, property: &Property, prefab: Option<&Document>) -> String {
     let own = || field_value(&doc.entities[id].fields, &doc.source, &[&*property.key]).is_some();
-    if let Some(prefab) = prefab.filter(|_| property.component.is_none() && !matches!(&*property.key, "at" | "name"))
+    if let Some(prefab) = prefab.filter(|_| property.component.is_none() && !matches!(&*property.key, "position" | "name"))
         && !own()
     {
         if !property.key.contains('.') {
@@ -229,7 +229,7 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
 /// What puts `value`, as a document has it, into a field.
 fn write(doc: &Document, id: usize, property: &Property, value: String) -> Result<Write, String> {
     match (property.component, &*property.key) {
-        (None, "at" | "rotation" | "scale" | "size" | "origin") => place_write(doc, id, &property.key, &value),
+        (None, "position" | "rotation" | "scale" | "size" | "origin") => place_write(doc, id, &property.key, &value),
         (component, key) => Ok(Write::Fields(component, vec![(key.to_owned(), value)])),
     }
 }
@@ -282,7 +282,7 @@ impl EngineWorkspaceView {
     /// What was typed as the document has it. `None` for nothing typed where there is nothing yet.
     fn typed_write(&self, id: usize, property: &Property, raw: &str, bases: &mut Bases) -> Result<Option<Write>, String> {
         let Some(doc) = &self.document else { return Ok(None) };
-        if property.component.is_none() && matches!(&*property.key, "at" | "rotation" | "scale" | "size" | "origin") {
+        if property.component.is_none() && matches!(&*property.key, "position" | "rotation" | "scale" | "size" | "origin") {
             return write(doc, id, property, raw.to_owned()).map(Some);
         }
         let now = self.value_of(id, property, bases).unwrap_or_default();
@@ -311,7 +311,7 @@ impl EngineWorkspaceView {
         let color = part.and_then(|part| field_value(&part.fields, &doc.source, &["base_color"]));
         let mut fields = vec![(property.key.to_string(), raw)];
         if &*property.key == "base_color_map"
-            && part.is_some_and(|part| part.kind == "GroundLayer3D")
+            && part.is_some_and(|part| part.kind == "TerrainLayer3D")
             && color.is_some_and(|color| document::GROUND_COLORS.contains(&color.trim()))
         {
             fields.push(("base_color".into(), "0xffffff".into()));
@@ -465,7 +465,7 @@ impl EngineWorkspaceView {
         }
         let all: Vec<_> = std::iter::once((id, property.clone())).chain(self.others_with(id, property)).collect();
         // The name and the place are written in every copy, so these two get the value.
-        if property.component.is_none() && matches!(&*property.key, "at" | "name") {
+        if property.component.is_none() && matches!(&*property.key, "position" | "name") {
             let mut bases = Bases::default();
             let mut values = vec![];
             for (at, field) in all {
@@ -651,7 +651,7 @@ mod tests {
     const LAMPS: &str = "scene 3d
 
 entity A {
-    at: (0, 1, 0),
+    position: (0, 1, 0),
     OmniLight3D light {
         range: 6,
         energy: 2,
@@ -659,7 +659,7 @@ entity A {
 }
 
 entity B {
-    at: (4, 2, 0),
+    position: (4, 2, 0),
     Collider3D wall {},
     OmniLight3D light {
         range: 8,
@@ -668,14 +668,14 @@ entity B {
 }
 
 entity C {
-    at: (8, 3.5, 0),
+    position: (8, 3.5, 0),
     OmniLight3D glow {
         energy: 2,
     },
 }
 
 entity Stone {
-    at: (0, 0, 0),
+    position: (0, 0, 0),
 }
 ";
 
@@ -717,7 +717,7 @@ entity Stone {
     #[test]
     fn a_number_is_typed_for_all_and_undone_at_once() {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
-        shown.click(part(shown.field("at"), 0.5));
+        shown.click(part(shown.field("position"), 0.5));
         let editor = shown.view().edit.as_ref().unwrap();
         assert_eq!((editor.text.as_str(), editor.differs), ("", true), "their heights differ");
 
@@ -725,7 +725,7 @@ entity Stone {
         shown.send(InputEvent::key(Key::Enter, true));
         assert_eq!((shown.source().as_str(), shown.view().edit.is_none()), (LAMPS, true));
 
-        shown.click(part(shown.field("at"), 0.5));
+        shown.click(part(shown.field("position"), 0.5));
         shown.type_in("5");
         shown.send(InputEvent::key(Key::Enter, true));
         let wanted = LAMPS.replace("(0, 1, 0)", "(0, 5, 0)").replace("(4, 2, 0)", "(4, 5, 0)").replace("(8, 3.5, 0)", "(8, 5, 0)");
@@ -754,8 +754,8 @@ entity Stone {
             let hits = shown.view().hits.borrow();
             hits.iter().any(|region| matches!(&region.hit, Hit::Property(property) if &*property.key == key))
         };
-        assert!(has(&shown, "at") && !has(&shown, "range") && !has(&shown, "name"));
-        shown.click(part(shown.field("at"), 0.15));
+        assert!(has(&shown, "position") && !has(&shown, "range") && !has(&shown, "name"));
+        shown.click(part(shown.field("position"), 0.15));
         shown.type_in("7");
         shown.send(InputEvent::key(Key::Enter, true));
         assert_eq!(shown.source(), LAMPS.replace("(0, 1, 0)", "(7, 1, 0)").replace("(0, 0, 0)", "(7, 0, 0)"));
@@ -764,7 +764,7 @@ entity Stone {
     #[test]
     fn a_number_that_is_pulled_keeps_their_steps() {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
-        let from = part(shown.field("at"), 0.5);
+        let from = part(shown.field("position"), 0.5);
         drag(&mut shown, from, from + Vec2::new(100.0, 0.0));
         let heights: Vec<_> = places(&shown).iter().map(|(_, at)| at.y).collect();
         assert_eq!(heights, [2.0, 3.0, 4.5, 0.0]);
@@ -804,7 +804,7 @@ entity Stone {
 
     #[test]
     fn a_model_with_all_its_materials_is_left_out_when_others_get_one() {
-        let source = "scene 3d\n\nentity A {\n    Material3D paint {\n        slot: \"Paint\",\n    },\n}\n\nentity B {\n    at: (1, 0, 0),\n}\n";
+        let source = "scene 3d\n\nentity A {\n    Material3D paint {\n        slot: \"Paint\",\n    },\n}\n\nentity B {\n    position: (1, 0, 0),\n}\n";
         let mut shown = chosen(source, &["A", "B"]);
         let full = || Err("Each material has one".to_owned());
         let next = Ok(Some(vec![("slot".to_owned(), "\"Wood\"".to_owned())]));
@@ -827,7 +827,7 @@ entity Stone {
         let prefab = "prefab 2d\n\nentity Coin {\n    rotation: 10deg,\n    Sprite2D look {\n        tint: 0xff0000,\n    },\n}\n";
         std::fs::write(root.join("prefabs/coin.prefab.hor"), prefab).unwrap();
         let copy = |name: &str, x: u32, turn: u32| {
-            format!("\nentity {name}: prefabs.coin {{\n    at: ({x}, 0),\n    rotation: {turn}deg,\n    look.tint: 0x00ff0{turn},\n}}\n")
+            format!("\nentity {name}: prefabs.coin {{\n    position: ({x}, 0),\n    rotation: {turn}deg,\n    look.tint: 0x00ff0{turn},\n}}\n")
         };
         let source = format!("scene 2d\n{}{}", copy("One", 1, 1), copy("Two", 2, 2));
         let mut shown = Shown::new(&source);
@@ -835,7 +835,7 @@ entity Stone {
         view.project = Some(root.clone());
         view.choose(vec![0, 1]);
         view.revert_chosen().unwrap();
-        let plain = "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n}\n\nentity Two: prefabs.coin {\n    at: (2, 0),\n}\n";
+        let plain = "scene 2d\n\nentity One: prefabs.coin {\n    position: (1, 0),\n}\n\nentity Two: prefabs.coin {\n    position: (2, 0),\n}\n";
         assert_eq!(view.document.as_ref().unwrap().source, plain, "where they are is their own");
         view.history(false);
         assert_eq!(view.document.as_ref().unwrap().source, source, "it is one step");
@@ -852,26 +852,26 @@ entity Stone {
         }
 
         // A component that says nothing else goes with its last field.
-        let own = "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n    Sprite2D look {\n        tint: 0x00ff00,\n    },\n}\n";
+        let own = "scene 2d\n\nentity One: prefabs.coin {\n    position: (1, 0),\n    Sprite2D look {\n        tint: 0x00ff00,\n    },\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), own.into()).unwrap());
         view.choose(vec![0]);
         view.revert_property(0, &Property::new(Some(0), "tint", "0x00ff00")).unwrap();
-        assert_eq!(view.document.as_ref().unwrap().source, "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n}\n");
+        assert_eq!(view.document.as_ref().unwrap().source, "scene 2d\n\nentity One: prefabs.coin {\n    position: (1, 0),\n}\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 
     const FLAT: &str = "scene 2d
 
 entity A {
-    at: (0, 0),
+    position: (0, 0),
 }
 
 entity B {
-    at: (100, 0),
+    position: (100, 0),
 }
 
 entity C {
-    at: (0, 200),
+    position: (0, 200),
 }
 ";
 
@@ -924,12 +924,12 @@ entity C {
     #[test]
     #[ignore = "a measurement"]
     fn a_thousand_at_once() {
-        let lamp = |i: usize| format!("\nentity L{i} {{\n    at: ({i}, 1, 0),\n    OmniLight3D light {{\n        range: 6,\n    }},\n}}\n");
+        let lamp = |i: usize| format!("\nentity L{i} {{\n    position: ({i}, 1, 0),\n    OmniLight3D light {{\n        range: 6,\n    }},\n}}\n");
         let source: String = std::iter::once("scene 3d\n".to_owned()).chain((0..1000).map(lamp)).collect();
         let mut shown = Shown::new(&source);
         let view = view(&mut shown);
         view.choose((0..1000).collect());
-        let property = Property::new(None, "at", "(0, 0, 0)");
+        let property = Property::new(None, "position", "(0, 0, 0)");
         let others = view.others_have(999, &property);
         assert_eq!(others.len(), 999);
         let mut times = vec![];

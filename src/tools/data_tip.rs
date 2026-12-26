@@ -28,7 +28,7 @@ const WIDEST: f32 = 620.0;
 /// More of what is in a list than this isn't laid out. The debug panel has all of it.
 const MOST_ROWS: usize = 500;
 
-/// What `line` means with the word from `start` to `end`: the word with what it belongs to, as in `self.at.x`. `None`
+/// What `line` means with the word from `start` to `end`: the word with what it belongs to, as in `self.position.x`. `None`
 /// for a call, which would run something, and for what comes out of one.
 pub fn looked_expression(line: &str, start: usize, end: usize) -> Option<&str> {
     let word = line.get(start..end)?;
@@ -521,8 +521,8 @@ mod tests {
     fn a_value_is_looked_at_with_what_it_belongs_to() {
         for (line, expression) in [
             ("let speed| = 4;", "speed"),
-            ("    self.at.x| += 1.0;", "self.at.x"),
-            ("    self.at|.x += 1.0;", "self.at"),
+            ("    self.position.x| += 1.0;", "self.position.x"),
+            ("    self.position|.x += 1.0;", "self.position"),
             ("node->next|->value", "node->next"),
             ("ratio * rows[i][j + 1].height|", "rows[i][j + 1].height"),
             ("for i in 0..count| {", "count"),

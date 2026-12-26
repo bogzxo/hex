@@ -842,7 +842,7 @@ fn a_file_with_another_name_is_still_found_by_those_that_name_it() {
             fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
             fs::write(path, text).expect("a file");
         };
-        let scene = |name: &str| format!("scene 2d\nentity {name} {{\n    at: (0, 0),\n    Sprite2D look {{ asset: \"assets/old.png\" }},\n}}\n");
+        let scene = |name: &str| format!("scene 2d\nentity {name} {{\n    position: (0, 0),\n    Sprite2D look {{ asset: \"assets/old.png\" }},\n}}\n");
         put("project.hor", "project {\n    name: \"Names\",\n    entry_scene: \"scenes/open.scene.hor\",\n}\n");
         put("scenes/open.scene.hor", &scene("Open"));
         put("scenes/closed.scene.hor", &scene("Closed"));

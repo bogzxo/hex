@@ -899,13 +899,13 @@ mod solid_tests {
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Lift {
-    at: (1, 0, 2),
+    position: (1, 0, 2),
     PrototypeBlock3D block { shape: box, size: (1, 1, 1) },
     Material3D paint { roughness: 0.8 },
     Material3D trim { slot: "Trim", metallic: 1 },
   },
 }
-entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
+entity Lamp { position: (0, 3, 0), OmniLight3D light { range: 6 } }
 "#;
 
     struct Level;
@@ -998,7 +998,7 @@ entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
         assert!(session.poses.solid.is_empty(), "nothing has moved yet");
 
         let lift = document.entities.iter().position(|node| node.name == "Lift").unwrap();
-        document.write_field(lift, None, "at", "(4, 0, 2)".into()).unwrap();
+        document.write_field(lift, None, "position", "(4, 0, 2)".into()).unwrap();
         document.write_field(lift, Some(0), "size", "(2, 1, 1)".into()).unwrap();
         document.write_field(lift, Some(2), "metallic", "0.25".into()).unwrap();
         document.write_field(lift + 1, Some(0), "range", "9".into()).unwrap();
@@ -1040,7 +1040,7 @@ entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
         let text = SCENE
             .replace(
                 "  entity Lift {",
-                "  entity Shelf {\n    at: (5, 0, 0),\n    entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } },\n  },\n  entity Lift {\n    enabled: false,\n    layer: actors,",
+                "  entity Shelf {\n    position: (5, 0, 0),\n    entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } },\n  },\n  entity Lift {\n    enabled: false,\n    layer: actors,",
             )
             .replace("    Material3D paint { roughness: 0.8 },\n", "")
             .replace("entity Lamp {", "entity Lantern {");

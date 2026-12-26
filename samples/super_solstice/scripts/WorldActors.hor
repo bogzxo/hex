@@ -44,7 +44,7 @@ behaviour EnemyPatrol(
         if (this.squashed) return;
         this.squashed = true;
         me.pose.scale = (1.25, 0.4);
-        await wait(14fr);
+        await 14fr;
         destroy(me);
     }
 }
@@ -65,7 +65,7 @@ behaviour QuestionBlock(
 
     on ready {
         this.remaining = this.coins;
-        this.rest_y = me.pose.at.y;
+        this.rest_y = me.pose.position.y;
     }
 
     func bump_from_below() {
@@ -75,23 +75,23 @@ behaviour QuestionBlock(
 
         // Smooth upward bump arc over 8 frames.
         for frame in 0..4 {
-            me.pose.at = (me.pose.at.x, this.rest_y + (frame + 1) as f32 * 2.5);
-            await wait(1fr);
+            me.pose.position = (me.pose.position.x, this.rest_y + (frame + 1) as f32 * 2.5);
+            await 1fr;
         }
         if (this.contents == "fire_flower") {
             let hero = scene.Hero;
             if (hero != null) hero.controller.grant_fire_power();
             me.sprite.asset = "assets/sprites/star_flower.png";
         } else {
-            spawn(prefabs.coin, at: (me.pose.at.x, this.rest_y + 32.0));
+            spawn(prefabs.coin, at: (me.pose.position.x, this.rest_y + 32.0));
             let hero = scene.Hero;
             if (hero != null) hero.controller.collect_coin();
         }
         for frame in 0..4 {
-            me.pose.at = (me.pose.at.x, this.rest_y + (3 - frame) as f32 * 2.5);
-            await wait(1fr);
+            me.pose.position = (me.pose.position.x, this.rest_y + (3 - frame) as f32 * 2.5);
+            await 1fr;
         }
-        me.pose.at = (me.pose.at.x, this.rest_y);
+        me.pose.position = (me.pose.position.x, this.rest_y);
 
         if (this.remaining == 0 && this.contents != "fire_flower") {
             me.sprite.asset = "assets/sprites/empty_block.png";
@@ -140,8 +140,8 @@ behaviour CameraFollow(
     on fixed_tick(dt) {
         let hero = scene.Hero;
         if (hero == null) return;
-        let target_x = clamp(hero.pose.at.x + 70.0, this.min_x, this.max_x);
-        me.pose.at = (move_toward(me.pose.at.x, target_x, 260.0 * dt), this.fixed_y);
+        let target_x = clamp(hero.pose.position.x + 70.0, this.min_x, this.max_x);
+        me.pose.position = (move_toward(me.pose.position.x, target_x, 260.0 * dt), this.fixed_y);
     }
 }
 

@@ -144,7 +144,7 @@ behaviour RadCarController(
         this.bump_recovery = true;
         me.telemetry.speed_kmh *= 0.38;
         me.telemetry.player_x = move_toward(me.telemetry.player_x, 0.0, 0.15);
-        await wait(10fr);
+        await 10fr;
         this.bump_recovery = false;
     }
 }

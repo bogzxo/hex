@@ -153,7 +153,7 @@ fn a_hex_to_be_killed() {
 }
 
 fn a_scene(x: usize) -> String {
-    format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n")
+    format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n")
 }
 
 /// Counts its places like the letters that others type.
@@ -799,7 +799,7 @@ fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
 fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
     let folder = Folder::new("closing-busy");
     let scene = folder.0.join("project/Main.scene.hor");
-    let at = |x: u32| format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n");
+    let at = |x: u32| format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n");
     fs::write(&scene, at(1)).expect("a scene");
     // Would answer a question with Cancel, and Hex would stay.
     let _scope = PlatformDialogs::use_on_this_thread(Arc::new(InjectableDialogs::default()));

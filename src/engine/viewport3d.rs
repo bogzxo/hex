@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Ground3D, GroundPart3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
+use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Terrain3D, GroundPart3D, attach_to_bone};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
@@ -127,7 +127,7 @@ impl Detail {
         Self([
             1.0 - share(ERROR, settings.threshold_px),
             or_off(BUDGET, settings.triangle_budget as f32),
-            or_off(DISTANCE, settings.detail_distance),
+            or_off(DISTANCE, settings.lod_distance),
         ])
     }
 
@@ -140,7 +140,7 @@ impl Detail {
         Detail3D {
             threshold_px: Self::value(ERROR, 1.0 - self.0[0]),
             triangle_budget: or_off(BUDGET, self.0[1]) as u32,
-            detail_distance: or_off(DISTANCE, self.0[2]),
+            lod_distance: or_off(DISTANCE, self.0[2]),
         }
     }
 
@@ -150,8 +150,8 @@ impl Detail {
             0 => format!("Pixel error  {:.1} px", settings.threshold_px),
             1 if settings.triangle_budget == 0 => "Triangle budget  none".into(),
             1 => format!("Triangle budget  {}", short(settings.triangle_budget)),
-            _ if settings.detail_distance == 0.0 => "Full detail  everywhere".into(),
-            _ => format!("Full detail up to  {:.0} m", settings.detail_distance),
+            _ if settings.lod_distance == 0.0 => "Full detail  everywhere".into(),
+            _ => format!("Full detail up to  {:.0} m", settings.lod_distance),
         }
     }
 }
@@ -556,7 +556,7 @@ impl Viewport3D {
     /// The figure of a trial in the world as it is now, which is made anew with each change of the text. It may stand in a
     /// prefab below the entity.
     fn figure_of(&self, index: usize, model: &str) -> Option<EntityId> {
-        let has = |id: &EntityId| self.scene.world.get::<NaniteMesh3D>(*id).is_some_and(|mesh| mesh.asset.as_str() == model);
+        let has = |id: &EntityId| self.scene.world.get::<Mesh3D>(*id).is_some_and(|mesh| mesh.asset.as_str() == model);
         self.scene.family(index).into_iter().find(has)
     }
 
@@ -564,7 +564,7 @@ impl Viewport3D {
     /// and the model.
     fn whom_to_try(&self, chosen: &[usize], count: usize) -> Option<(usize, String)> {
         let world = &self.scene.world;
-        let model = |id: EntityId| world.get::<NaniteMesh3D>(id).map(|mesh| mesh.asset.as_str().to_owned());
+        let model = |id: EntityId| world.get::<Mesh3D>(id).map(|mesh| mesh.asset.as_str().to_owned());
         let moves = |id: &EntityId| world.get::<Animator3D>(*id).is_some();
         let of = |index: usize| {
             let family = self.scene.family(index);
@@ -772,7 +772,7 @@ impl Viewport3D {
     pub(super) fn lies(&self, index: usize) -> Option<(Vec2, Vec2)> {
         let id = self.scene.id_of(index)?;
         let (low, high) = self.extractor.bounds(id)?;
-        let frame = Ground3D::default().frame(&self.scene.world.world_matrix(id)?);
+        let frame = Terrain3D::default().frame(&self.scene.world.world_matrix(id)?);
         let corners = [low, Vec3::new(low.x, 0.0, high.z), Vec3::new(high.x, 0.0, low.z), high].map(|at| frame.place(at));
         let (from, to) = corners.iter().fold((corners[0], corners[0]), |(from, to), at| (from.min(*at), to.max(*at)));
         let round = |value: Vec2| (value * 100.0).round() / 100.0;
@@ -858,7 +858,7 @@ impl Viewport3D {
         let (low, high) = bounds_of(&self.scene.world, &self.extractor, id)?;
         let landing = self.landing.take()?;
         self.odd = oddly_sized(&landing.name, high - low);
-        let mesh = document.entities[landing.index].component("NaniteMesh3D");
+        let mesh = document.entities[landing.index].component("Mesh3D");
         let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
         let rig = asset.and_then(|asset| self.models.rig(&document::unquote(asset)));
         let idle = rig.and_then(|rig| {
@@ -999,7 +999,7 @@ impl Viewport3D {
         let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
             Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
         } else {
-            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+            let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
             mesh.filter(|mesh| mesh.positions.len() <= MOST)
                 .map(|mesh| mesh.positions.iter().map(|at| Vec3::from(*at)).collect())
         };
@@ -1013,7 +1013,7 @@ impl Viewport3D {
     fn solids(&self) -> Vec<EntityId> {
         let world = &self.scene.world;
         let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
-        let models = world.query::<NaniteMesh3D>().map(|(id, _)| id);
+        let models = world.query::<Mesh3D>().map(|(id, _)| id);
         blocks.chain(models).filter(|id| world.hierarchy_enabled(*id)).collect()
     }
 
@@ -1022,7 +1022,7 @@ impl Viewport3D {
     fn carries(&self, id: EntityId) -> bool {
         let world = &self.scene.world;
         let block = world.get::<PrototypeBlock3D>(id);
-        if block.is_some_and(|block| block.collide) {
+        if block.is_some_and(|block| block.collision) {
             return true;
         }
         let mut above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
@@ -1052,7 +1052,7 @@ impl Viewport3D {
         for index in chosen {
             let family = self.families(&[*index]);
             let span = join(family.iter().filter_map(|id| self.box_of(*id)));
-            if span.is_none() && family.iter().any(|id| self.scene.world.get::<NaniteMesh3D>(*id).is_some()) {
+            if span.is_none() && family.iter().any(|id| self.scene.world.get::<Mesh3D>(*id).is_some()) {
                 return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
@@ -1094,7 +1094,7 @@ impl Viewport3D {
             let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
             return of(&|at| mesh.positions[at as usize], &mesh.indices);
         }
-        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+        let mesh = world.get::<Mesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
         mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
@@ -1412,14 +1412,14 @@ impl EngineWorkspaceView {
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
-                    layer.then(|| Ground3D::fault(entity)).flatten()
+                    layer.then(|| Terrain3D::fault(entity)).flatten()
                 });
                 let layers = rows.iter().flatten().filter(|tab| matches!(tab.paints, Paints::Layer(_)));
                 let only_base = layers.count() == 1;
                 let says = match fault {
                     Some(fault) => format!("{fault}."),
                     None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
-                        "The base lies everywhere. Add another GroundLayer3D to paint it on.".into()
+                        "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
                     }
                     None if !on_ground && !layer => {
                         "Plants grow on what has a collider, and there is nothing like that here.".into()
@@ -1724,7 +1724,7 @@ impl EngineWorkspaceView {
         }
         self.push_console(format!("{} has the clip {} now", trial.model, taken.name), false);
         let Some(document) = &mut self.document else { return };
-        let is_it = |node: &document::Entity| node.name == trial.entity && node.component("NaniteMesh3D").is_some();
+        let is_it = |node: &document::Entity| node.name == trial.entity && node.component("Mesh3D").is_some();
         if document.entities.get(trial.index).is_some_and(|node| is_it(node) && node.component("Animator3D").is_none()) {
             let clip = document::quoted(&taken.name);
             let result = document.bring_component(trial.index, "Animator3D", &[("clip", &clip)], true);
@@ -1774,7 +1774,7 @@ impl EngineWorkspaceView {
     fn next_material(&self, id: usize) -> Option<Option<horizon::components3d::Material3D>> {
         let document = self.document.as_ref()?;
         let node = document.entities.get(id)?;
-        let mesh = node.component("NaniteMesh3D")?;
+        let mesh = node.component("Mesh3D")?;
         let own = node.components.iter().filter(|component| component.kind == "Material3D");
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
@@ -1999,7 +1999,7 @@ impl EngineWorkspaceView {
                 let field = self.field_to_paint().expect("just seen");
                 self.add_plants(field, Some(&relative));
             }
-            Some(Category::Models) => self.create_3d(parent, Some("NaniteMesh3D"), Some(("asset", &relative)), at),
+            Some(Category::Models) => self.create_3d(parent, Some("Mesh3D"), Some(("asset", &relative)), at),
             // A picture or a sound is nothing by itself there.
             _ => self.push_console(format!("{relative} is nothing a 3D scene can show by itself"), true),
         }
@@ -2247,7 +2247,7 @@ impl EngineWorkspaceView {
         let Some(document) = &mut self.document else { return };
         let body = |index: usize| {
             let node = document.entities.get(index)?;
-            (node.component(BLOCK).is_some() || node.component("NaniteMesh3D").is_some()).then(|| document.world3(index))
+            (node.component(BLOCK).is_some() || node.component("Mesh3D").is_some()).then(|| document.world3(index))
         };
         let place = match (at, parent) {
             (Some(at), _) => at,
@@ -2551,7 +2551,7 @@ mod tests {
     /// The view with a 3D document open, as it is once it was drawn. No GPU is needed for it.
     fn view() -> EngineWorkspaceView {
         let mut view = EngineWorkspaceView::new();
-        let source = "scene 3d\nentity Box {\n  at: (0, 0, -5)\n}\n";
+        let source = "scene 3d\nentity Box {\n  position: (0, 0, -5)\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"))));
         view
@@ -2684,8 +2684,8 @@ mod tests {
     #[test]
     fn a_corner_goes_on_the_corner_of_another() {
         let mut view = view();
-        let text = "scene 3d\nentity A {\n    at: (-1.3, 0.5, -5),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n\
-                    entity B {\n    at: (1.21, 0.87, -5.4),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n";
+        let text = "scene 3d\nentity A {\n    position: (-1.3, 0.5, -5),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n\
+                    entity B {\n    position: (1.21, 0.87, -5.4),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
         let area = view.layout(BOUNDS).view;
         view.select(Some(0));
@@ -2717,13 +2717,13 @@ mod tests {
     #[test]
     fn end_sets_things_down_on_what_is_below_them() {
         let mut view = view();
-        let text = "scene 3d\nentity Floor {\n    at: (0, 1, 0),\n    PrototypeBlock3D block { size: (8, 0.5, 8) },\n    \
-                    entity Hole { at: (2, 0, 0), PrototypeBlock3D block { size: (2, 2, 2), csg: subtract } },\n}\n\
-                    entity Crate { at: (-2, 3, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
-                    entity Lid { at: (-2, 5, 0), PrototypeBlock3D block { size: (1, 0.2, 1) } }\n\
-                    entity Turned {\n    rotation: (0, 0, 90),\n    entity Post { at: (4, -2, 0), PrototypeBlock3D block { size: (1, 1, 1) } },\n}\n\
-                    entity Lamp { at: (30, 4, 0), PointLight3D light {} }\n\
-                    entity Low { at: (30, -4, 0), PointLight3D light {} }\n";
+        let text = "scene 3d\nentity Floor {\n    position: (0, 1, 0),\n    PrototypeBlock3D block { size: (8, 0.5, 8) },\n    \
+                    entity Hole { position: (2, 0, 0), PrototypeBlock3D block { size: (2, 2, 2), csg: subtract } },\n}\n\
+                    entity Crate { position: (-2, 3, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
+                    entity Lid { position: (-2, 5, 0), PrototypeBlock3D block { size: (1, 0.2, 1) } }\n\
+                    entity Turned {\n    rotation: (0, 0, 90),\n    entity Post { position: (4, -2, 0), PrototypeBlock3D block { size: (1, 1, 1) } },\n}\n\
+                    entity Lamp { position: (30, 4, 0), PointLight3D light {} }\n\
+                    entity Low { position: (30, -4, 0), PointLight3D light {} }\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
         let middle = view.layout(BOUNDS).view.center();
         let index = |view: &EngineWorkspaceView, name: &str| {
@@ -2757,12 +2757,12 @@ mod tests {
     fn end_goes_through_what_nothing_bumps_into() {
         let mut view = view();
         let text = "scene 3d\nentity Floor { PrototypeBlock3D block { size: (20, 1, 20) } }\n\
-                    entity Coin {\n    at: (0, 1.5, 0),\n    Collider3D zone { shape: sphere, radius: 0.6, sensor: true },\n    \
-                    entity Disc { PrototypeBlock3D block { size: (0.6, 0.6, 0.1), collide: false } },\n}\n\
-                    entity Shelf {\n    at: (5, 1.5, 0),\n    Collider3D body { size: (1, 1, 1) },\n    \
-                    PrototypeBlock3D block { size: (1, 1, 1), collide: false },\n}\n\
-                    entity Low { at: (0, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
-                    entity High { at: (5, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
+                    entity Coin {\n    position: (0, 1.5, 0),\n    Collider3D zone { shape: sphere, radius: 0.6, sensor: true },\n    \
+                    entity Disc { PrototypeBlock3D block { size: (0.6, 0.6, 0.1), collision: false } },\n}\n\
+                    entity Shelf {\n    position: (5, 1.5, 0),\n    Collider3D body { size: (1, 1, 1) },\n    \
+                    PrototypeBlock3D block { size: (1, 1, 1), collision: false },\n}\n\
+                    entity Low { position: (0, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
+                    entity High { position: (5, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
         for (name, height) in [("Low", 1.0), ("High", 2.5)] {
             let index = view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name).unwrap();
@@ -2776,7 +2776,7 @@ mod tests {
     #[test]
     fn a_window_is_made_wider_in_the_view() {
         let mut view = view();
-        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5),\n  PrototypeBlock3D block {\n    shape: window_wall,\n    size: (4, 3, 0.2),\n    opening: (0, 1, 1, 1)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  position: (0, 0, -5),\n  PrototypeBlock3D block {\n    shape: window_wall,\n    size: (4, 3, 0.2),\n    opening: (0, 1, 1, 1)\n  }\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         let area = view.layout(BOUNDS).view;
         view.select(Some(0));
@@ -3340,8 +3340,8 @@ mod tests {
     #[test]
     fn a_lamp_added_to_a_block_is_not_inside_it() {
         let mut view = view();
-        let source = "scene 3d\nentity Floor {\n    at: (4, -1, 0),\n    PrototypeBlock3D block { size: (30, 2, 30) },\n}\n\
-                      entity Group {\n    at: (4, 1, 0),\n}\n";
+        let source = "scene 3d\nentity Floor {\n    position: (4, -1, 0),\n    PrototypeBlock3D block { size: (30, 2, 30) },\n}\n\
+                      entity Group {\n    position: (4, 1, 0),\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         let looks = view.view3d.get_mut().as_ref().unwrap().free_place();
         let above = looks + Vec3::Y * 2.0;
@@ -3390,7 +3390,7 @@ mod tests {
 
     #[test]
     fn a_scene_opens_where_its_game_looks_from() {
-        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
+        let source = "scene 3d\nentity Player {\n  position: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
         view.scene.read(&document);
@@ -3428,7 +3428,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("tree.obj"), "v 0 0 0\nv 1 0 0\nv 0 2 0\nv 1 2 0\nf 1 2 3\nf 2 4 3\n").unwrap();
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
-            let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
+            let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  Mesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
             let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
             view.scene.read(&document);
@@ -3455,7 +3455,7 @@ mod tests {
 
     #[test]
     fn a_scene_without_a_camera_is_seen_whole_unless_somebody_moved() {
-        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  position: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         for moved in [false, true] {
             let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
@@ -3483,7 +3483,7 @@ mod tests {
 
     #[test]
     fn grass_grows_in_the_view_and_a_stroke_is_one_step() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  PlantField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
+        let source = "scene 3d\nentity Ground {\n  position: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  PlantField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
@@ -3546,9 +3546,9 @@ mod tests {
             "bufferViews":[{"buffer":0,"byteLength":36}],
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-4,1,-4],"max":[4,1,4]}]}"#;
         std::fs::write(root.join("models/hill.gltf"), text).unwrap();
-        let hill = "scene 3d\nentity Hill {\n    NaniteMesh3D mesh { asset: \"models/hill.gltf\" },\n    Ground3D ground {},\n    \
+        let hill = "scene 3d\nentity Hill {\n    Mesh3D mesh { asset: \"models/hill.gltf\" },\n    Terrain3D ground {},\n    \
                     PlantField3D grass { size: (8, 8, 8) },\n";
-        let rest = "}\nentity Crate { at: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
+        let rest = "}\nentity Crate { position: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
         let mut view = view();
         *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(&root, Path::new("Test.scene.hor"))));
         let area = view.layout(BOUNDS).view;
@@ -3608,7 +3608,7 @@ mod tests {
     /// The sliders over the view change what the next stroke paints, and a click on them paints nothing.
     #[test]
     fn the_brush_has_sliders() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\nentity Meadow {\n  PlantField3D grass { size: (16, 4, 16) },\n}\n";
+        let source = "scene 3d\nentity Ground {\n  position: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\nentity Meadow {\n  PlantField3D grass { size: (16, 4, 16) },\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
@@ -3660,7 +3660,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("Yard.scene.hor");
-        let block = "scene 3d\nentity Floor {\n    at: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (20, 1, 10) },\n}\n";
+        let block = "scene 3d\nentity Floor {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (20, 1, 10) },\n}\n";
         std::fs::write(&path, block).unwrap();
         let open = || {
             let mut view = view();
@@ -3689,7 +3689,7 @@ mod tests {
         assert_eq!(view.paints(), Some(Paints::Layer(GroundPart3D::Red)));
         let said = |view: &EngineWorkspaceView| super::super::inspector::wrong_layers_of(view.document.as_ref().unwrap(), 0);
         assert_eq!(said(&view), None);
-        view.document.as_mut().unwrap().add_component(0, "GroundLayer3D").unwrap();
+        view.document.as_mut().unwrap().add_component(0, "TerrainLayer3D").unwrap();
         assert!(said(&view).is_some_and(|text| text.starts_with("Two layers")));
         view.document.as_mut().unwrap().undo();
         view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Density, 1, 1.0);
@@ -3793,7 +3793,7 @@ mod tests {
             let shown = Detail::of(&settings).chosen();
             assert!((shown.threshold_px - settings.threshold_px).abs() < 1e-3);
             assert!(shown.triangle_budget.abs_diff(settings.triangle_budget) < 100, "{shown:?}");
-            assert!((shown.detail_distance - settings.detail_distance).abs() < 0.1);
+            assert!((shown.lod_distance - settings.lod_distance).abs() < 0.1);
         }
     }
 }

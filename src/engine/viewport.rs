@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -1317,10 +1317,10 @@ fn turn_of(doc: &Document, id: usize, live: Option<&HashMap<usize, Affine2>>) ->
 /// How far a light shines. A spot light shows where it points, the sun has no place and only shows its direction.
 fn paint_light(canvas: &mut Canvas, light: &Light, at: Vec2, turn: f32, zoom: f32, color: Color) {
     let (fill, line) = (color.with_alpha(0.05), color.with_alpha(0.55));
-    let radius = light.radius * zoom;
+    let radius = light.range * zoom;
     // Angles go against the clock in the scene, and with it on the screen.
     let direction = -(light.direction + turn);
-    let half = light.aperture.clamp(0.0, TAU) * 0.5;
+    let half = light.outer_angle.clamp(0.0, PI);
     match light.kind.as_str() {
         "directional" => {
             let along = Vec2::from_angle(direction);
@@ -1353,7 +1353,7 @@ mod tests {
 
     #[test]
     fn a_copy_shows_its_own_values_of_lights_and_shapes() {
-        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n        radius: 30,\n    },\n    Collider2D body {\n        size: (16, 16),\n        offset: (1, 2),\n    },\n}\n";
+        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n        range: 30,\n    },\n    Collider2D body {\n        size: (16, 16),\n        offset: (1, 2),\n    },\n}\n";
         let prefab = Rc::new(Document::parse("lamp.prefab.hor".into(), prefab.into()).unwrap());
         let look = |inside: &str| {
             let source = format!("scene 2d\n\nentity A: prefabs.lamp {{\n{inside}}}\n");
@@ -1364,11 +1364,11 @@ mod tests {
         let body = |size: f32| ("Collider".to_owned(), Vec2::splat(size), Vec2::new(1.0, 2.0));
 
         let plain = look("");
-        assert_eq!(plain.lights, [("glow".to_owned(), Light { kind: "spot".into(), radius: 30.0, ..Light::default() })]);
+        assert_eq!(plain.lights, [("glow".to_owned(), Light { kind: "spot".into(), range: 30.0, ..Light::default() })]);
         assert_eq!(shapes(&plain), [body(16.0)]);
-        let own = look("    glow.radius: 80,\n    glow.direction: 90deg,\n    Collider2D body {\n        size: (9, 9),\n    },\n");
+        let own = look("    glow.range: 80,\n    glow.direction: 90deg,\n    Collider2D body {\n        size: (9, 9),\n    },\n");
         let light = &own.lights[0].1;
-        assert!(light.radius == 80.0 && light.kind == "spot" && (light.direction - PI / 2.0).abs() < 1e-6);
+        assert!(light.range == 80.0 && light.kind == "spot" && (light.direction - PI / 2.0).abs() < 1e-6);
         assert_eq!(shapes(&own), [body(9.0)], "it is the same one, not a second");
 
         // One is taken away, and another gets the place of the other.
@@ -1379,7 +1379,7 @@ mod tests {
 
     #[test]
     fn what_a_copy_takes_away_leaves_nothing_of_it() {
-        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n    },\n    Light2D shine {\n        radius: 9,\n    },\n    Sprite2D look {\n        asset: \"a.png\",\n        tint: 0xff0000,\n        flip_x: true,\n    },\n    entity Arm {\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n";
+        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n    },\n    Light2D shine {\n        range: 9,\n    },\n    Sprite2D look {\n        asset: \"a.png\",\n        tint: 0xff0000,\n        flip_x: true,\n    },\n    entity Arm {\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n";
         let prefab = Rc::new(Document::parse("lamp.prefab.hor".into(), prefab.into()).unwrap());
         let look = |inside: &str| {
             let document = Document::parse("Main.scene.hor".into(), format!("scene 2d\n\nentity A: prefabs.lamp {{\n{inside}}}\n")).unwrap();
@@ -1387,7 +1387,7 @@ mod tests {
         };
         // The game shines with both, and the second has nothing from the first.
         let lights = look("").lights;
-        assert!(lights[0].1.kind == "spot" && lights[1].1.kind == "point" && lights[1].1.radius == 9.0);
+        assert!(lights[0].1.kind == "spot" && lights[1].1.kind == "point" && lights[1].1.range == 9.0);
         let left = look("    remove glow,\n").lights;
         assert!(left.len() == 1 && left[0].0 == "shine");
 
@@ -1406,7 +1406,7 @@ mod tests {
     #[test]
     fn a_copy_of_a_variant_shows_the_children_of_both() {
         let read = |name: &str, text: String| Rc::new(Document::parse(name.into(), text).unwrap());
-        let lamp = read("lamp.prefab.hor", "prefab 2d\n\nentity Lamp {\n    entity Arm {\n        at: (3, 4),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            at: (1, 2),\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n".to_owned());
+        let lamp = read("lamp.prefab.hor", "prefab 2d\n\nentity Lamp {\n    entity Arm {\n        position: (3, 4),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            position: (1, 2),\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n".to_owned());
         let pictures = |variant: &str, copy: &str| {
             let variant = read("variant.prefab.hor", format!("prefab 2d\n\nentity V: prefabs.lamp {{\n{variant}}}\n"));
             let scene = read("Main.scene.hor", format!("scene 2d\n\nentity A: prefabs.variant {{\n{copy}}}\n"));
@@ -1419,9 +1419,9 @@ mod tests {
         assert_eq!(pictures("    entity Arm {\n        entity Ring {\n            enabled: false,\n        },\n    },\n", ""), [at("b.png", 3.0, 4.0)]);
 
         // What is said nearer counts, wherever it is said.
-        let moved = "    entity Arm {\n        at: (10, 0),\n    },\n";
+        let moved = "    entity Arm {\n        position: (10, 0),\n    },\n";
         assert_eq!(pictures(moved, ""), [at("b.png", 10.0, 0.0), at("c.png", 11.0, 2.0)]);
-        assert_eq!(pictures(moved, "    Arm.at: (20, 0),\n"), [at("b.png", 20.0, 0.0), at("c.png", 21.0, 2.0)]);
+        assert_eq!(pictures(moved, "    Arm.position: (20, 0),\n"), [at("b.png", 20.0, 0.0), at("c.png", 21.0, 2.0)]);
         let other = "    entity Arm {\n        Sprite2D hand {\n            asset: \"d.png\",\n        },\n    },\n";
         assert_eq!(pictures(other, ""), [at("d.png", 3.0, 4.0), at("c.png", 4.0, 6.0)], "it is drawn once");
         assert_eq!(pictures("    remove Arm,\n    entity Arm {},\n", ""), []);
@@ -1433,8 +1433,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hex-placed-{}", std::process::id()));
         std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let write = |name: &str, text: &str| std::fs::write(root.join(format!("prefabs/{name}.prefab.hor")), text).unwrap();
-        write("lamp", "prefab 2d\n\nentity Lamp {\n    scale: (2, 2),\n    rotation: 90deg,\n    Sprite2D look {\n        asset: \"a.png\",\n    },\n    entity Arm {\n        at: (5, 0),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n    },\n}\n");
-        write("post", "prefab 2d\n\nentity Post {\n    entity Second: prefabs.lamp {\n        at: (2, 2),\n    },\n}\n");
+        write("lamp", "prefab 2d\n\nentity Lamp {\n    scale: (2, 2),\n    rotation: 90deg,\n    Sprite2D look {\n        asset: \"a.png\",\n    },\n    entity Arm {\n        position: (5, 0),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n    },\n}\n");
+        write("post", "prefab 2d\n\nentity Post {\n    entity Second: prefabs.lamp {\n        position: (2, 2),\n    },\n}\n");
         let view = Viewport::default();
         let second = |copy: &str| {
             let source = format!("scene 2d\n\nentity A: prefabs.post {{\n{copy}}}\n");
@@ -1447,7 +1447,7 @@ mod tests {
         let two = Vec2::splat(2.0);
         assert_eq!(second(""), (two, 90.0, two));
         assert_eq!(second("    Second.scale: (3, 3),\n"), (Vec2::splat(3.0), 90.0, two));
-        assert_eq!(second("    entity Second {\n        at: (7, 0),\n    },\n"), (two, 90.0, Vec2::new(7.0, 0.0)));
+        assert_eq!(second("    entity Second {\n        position: (7, 0),\n    },\n"), (two, 90.0, Vec2::new(7.0, 0.0)));
 
         // The same for one in it that the outer prefab says something else of.
         write("sign", "prefab 2d\n\nentity Sign {\n    entity Second: prefabs.lamp {\n        entity Arm {\n            Sprite2D other {\n                asset: \"d.png\",\n            },\n        },\n    },\n}\n");
@@ -1484,7 +1484,7 @@ mod tests {
         };
         inner(2);
         write("outer", "prefab 2d\n\nentity Outer {\n    entity Part: prefabs.inner {},\n}\n".into());
-        let source = "scene 2d\n\nentity Copy: prefabs.outer {\n    at: (0, 0),\n}\n";
+        let source = "scene 2d\n\nentity Copy: prefabs.outer {\n    position: (0, 0),\n}\n";
         let document = Document::parse(root.join("Main.scene.hor"), source.into()).unwrap();
 
         let view = Viewport::default();

@@ -1,6 +1,6 @@
 prefab 2d
 entity Flagpole {
-    at: (0, 0),
+    position: (0, 0),
     size: (24, 96),
     tag: flagpole,
     layer: blocks,

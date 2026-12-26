@@ -1123,7 +1123,7 @@ mod tests {
         );
         let path = folder.write(
             "prefabs/both.prefab.hor",
-            b"prefab 2d\nentity Both : \"prefabs.block\" {\n  entity child {\n    at: (2, 0),\n    Sprite2D sprite { asset: \"block.png\", tint: 0x00FF00, flip_x: true },\n  },\n}\n",
+            b"prefab 2d\nentity Both : \"prefabs.block\" {\n  entity child {\n    position: (2, 0),\n    Sprite2D sprite { asset: \"block.png\", tint: 0x00FF00, flip_x: true },\n  },\n}\n",
         );
         let mut cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));

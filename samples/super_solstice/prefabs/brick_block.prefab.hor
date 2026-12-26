@@ -1,6 +1,6 @@
 prefab 2d
 entity BrickBlock {
-    at: (0, 0),
+    position: (0, 0),
     size: (32, 32),
     tag: block,
     layer: blocks,

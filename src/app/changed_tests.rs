@@ -18,7 +18,7 @@ use crate::engine::EngineWorkspaceView;
 const SAVE: KeyStroke = KeyStroke::new(Key::S, true, false, false);
 
 fn a_scene(x: u32) -> String {
-    format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n")
+    format!("scene 3d\nentity A {{\n    position: ({x}, 0, 0),\n}}\n")
 }
 
 /// Hex with a scene on show that was moved from 1 to 2 and isn't saved.
@@ -274,7 +274,7 @@ fn what_the_view_cannot_read_is_counted_in_the_status_bar() {
 fn a_scene_that_cannot_be_read_says_why_and_opens_once_it_is_repaired() {
     let (mut window, folder) = with_a_file("changed-cut");
     let scene = folder.join("project/Main.scene.hor");
-    for (cut, why) in [("scene 3d\nentity A {\n    at: (1, 0", "line 3: the '(' here is never closed"), ("", "the file is empty")] {
+    for (cut, why) in [("scene 3d\nentity A {\n    position: (1, 0", "line 3: the '(' here is never closed"), ("", "the file is empty")] {
         fs::write(&scene, cut).expect("a scene that is cut off");
         app(&mut window).dispatch(AppAction::RunCommand("engine.enter".into()));
         let end = Instant::now() + Duration::from_secs(20);

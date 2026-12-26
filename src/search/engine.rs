@@ -127,7 +127,7 @@ pub fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
 
-/// Checks whether the byte range `[at..at + len]` lies on word boundaries within `line`.
+/// Checks whether the byte range `[at..position + len]` lies on word boundaries within `line`.
 pub fn is_whole_word(line: &str, at: usize, len: usize) -> bool {
     let before_ok = line[..at]
         .chars()

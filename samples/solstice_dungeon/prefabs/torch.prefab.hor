@@ -1,6 +1,6 @@
 prefab 2d
 entity Torch {
-    at: (0, 0),
+    position: (0, 0),
     size: (16, 24),
     tag: torch,
     layer: walls,
@@ -11,7 +11,7 @@ entity Torch {
         emissive_map: "assets/sprites/torch_e.png",
     },
     Light2D glow {
-        radius: 108,
+        range: 108,
         intensity: 1.5,
         color: 0xffa64d,
         height: 26,

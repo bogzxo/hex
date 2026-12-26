@@ -2587,7 +2587,7 @@ mod large_scene_tests {
         fs::write(project.join("project.hor"), "project { name: \"Large\" }\n").expect("written");
         for prefab in 0..20 {
             let text = format!(
-                "prefab 2d\nentity Thing{prefab} {{\n  at: (0, 0),\n  Sprite2D sprite {{\n    asset: \"assets/t{prefab}.png\",\n  }},\n}}\n"
+                "prefab 2d\nentity Thing{prefab} {{\n  position: (0, 0),\n  Sprite2D sprite {{\n    asset: \"assets/t{prefab}.png\",\n  }},\n}}\n"
             );
             fs::write(
                 project.join(format!("prefabs/thing{prefab}.prefab.hor")),
@@ -2603,7 +2603,7 @@ mod large_scene_tests {
                 String::new()
             };
             text += &format!(
-                "\nentity Part{id}{base} {{\n  at: ({id}, 4),\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\",\n    tint: 0xffffff,\n    order_in_layer: 3\n  }}\n}}\n",
+                "\nentity Part{id}{base} {{\n  position: ({id}, 4),\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\",\n    tint: 0xffffff,\n    order_in_layer: 3\n  }}\n}}\n",
                 id % 20
             );
         }
@@ -2621,7 +2621,7 @@ mod large_scene_tests {
         let folder = std::env::temp_dir().join(format!("hex-chosen-scene-{}", std::process::id()));
         let scene = large_scene(&folder, 4);
         let other = scene.with_file_name("other.scene.hor");
-        fs::write(&other, "scene 2d\nentity Only { at: (0, 0) }\n").expect("written");
+        fs::write(&other, "scene 2d\nentity Only { position: (0, 0) }\n").expect("written");
         let script = scene.with_file_name("notes.hor");
         fs::write(&script, "// nothing\n").expect("written");
         let mut hex = HexApp::new(LaunchOptions::default());
@@ -2675,7 +2675,7 @@ mod large_scene_tests {
 
         let folder = std::env::temp_dir().join(format!("hex-scene-touch-{}", std::process::id()));
         let scene = large_scene(&folder, 0);
-        let text = "scene 2d\nentity One { at: (0, 0) }\nentity Two { at: (200, 60) }\n";
+        let text = "scene 2d\nentity One { position: (0, 0) }\nentity Two { position: (200, 60) }\n";
         fs::write(&scene, text).expect("written");
         let mut hex = HexApp::new(LaunchOptions::default());
         hex.test_data_dir = Some(folder.join("data"));

@@ -371,12 +371,12 @@ let last = main();
     fn a_prefab_lists_its_entities_and_their_parts() {
         let source = r#"prefab 2d
 entity Player : prefabs.base {
-  at: (0, 0),
+  position: (0, 0),
   Sprite2D sprite {
     asset: "a.png",
   },
   entity Muzzle {
-    at: (14, 10),
+    position: (14, 10),
   },
   Collider2D feet {
   },

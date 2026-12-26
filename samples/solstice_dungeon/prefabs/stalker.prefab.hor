@@ -1,6 +1,6 @@
 prefab 2d
 entity Stalker {
-    at: (0, 0),
+    position: (0, 0),
     size: (24, 24),
     tag: enemy,
     layer: actors,
