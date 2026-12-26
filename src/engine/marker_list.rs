@@ -786,7 +786,10 @@ impl EngineWorkspaceView {
         if after == before {
             return Err(format!("There is a tag {tag} already."));
         }
-        self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))
+        self.write_with_files(vec![FileChange { path, before, after }], |_| Ok(()))?;
+        // It is the last one, and a low panel doesn't reach that far.
+        self.list.left = f32::MAX;
+        Ok(())
     }
 
     /// Takes a tag that nobody has out of the project.
@@ -838,7 +841,8 @@ impl EngineWorkspaceView {
         if self.dock.tab != super::Tab::Markers || at.x > dock.x + LEFT.min(dock.width * 0.4) + 8.0 {
             return false;
         }
-        self.list.left = (self.list.left - delta).clamp(0.0, self.list.left_over.get());
+        let over = self.list.left_over.get();
+        self.list.left = (self.list.left.min(over) - delta).clamp(0.0, over);
         true
     }
 

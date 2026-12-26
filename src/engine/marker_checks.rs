@@ -252,10 +252,15 @@ impl EngineWorkspaceView {
         let held = self.view3d.borrow();
         let Some(view) = held.as_ref() else { return false };
         let marks = self.marks.get_mut();
-        if !marks.is_of(of) || view.is_held() {
+        let checks = &mut self.checks;
+        if !marks.is_of(of) {
+            // What was found is about the scene before.
+            checks.is_done = false;
             return true;
         }
-        let checks = &mut self.checks;
+        if view.is_held() {
+            return true;
+        }
         let since = match checks.made_of {
             Some((made_of, since)) if made_of == of => since,
             _ => {
