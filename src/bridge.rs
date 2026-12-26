@@ -121,6 +121,8 @@ pub enum AppAction {
     /// The view is brought up because something happened. The keyboard stays where it is.
     RevealSidebarView(SidebarView),
     ToggleBottomPanel,
+    /// The panel at the bottom takes the place of the editor too, or gives it back.
+    ToggleMaximizedPanel,
     /// A person goes there: the tab has the keyboard afterwards.
     ShowBottomTab(BottomTab),
     /// The tab is brought up because something happened. The keyboard stays where it is.

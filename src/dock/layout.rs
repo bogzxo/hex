@@ -519,18 +519,25 @@ pub fn placed_bottom_height(state: &DockLayoutState, ref_height: f32) -> Option<
         .then(|| place.ratio * ref_height.max(400.0))
 }
 
-/// Gives the bottom panel 100% of the workbench body (used by Dusk mode and maximized panel).
-/// Hides sidebars and replaces the split tree with the bottom tab group so no center editor slot
-/// or splitters remain. For the live host only, never for what is saved.
+/// Gives the bottom panel the place of the editor as well, and leaves the panes at the sides where they are. The host
+/// must have no center slot meanwhile, or it makes a new one. For the live host only, never for what is saved.
 pub fn maximize_bottom_in_layout(state: &mut DockLayoutState) {
-    state.visibility.insert(SIDEBAR_ID.to_owned(), false);
-    state.visibility.insert(PROPERTIES_ID.to_owned(), false);
-    state.visibility.insert(BOTTOM_ID.to_owned(), true);
-    state.root = Some(DockLayoutNode::Tabs(DockTabGroupNode {
-        pane_ids: vec![BOTTOM_ID.to_owned()],
-        active_pane_id: Some(BOTTOM_ID.to_owned()),
-        is_center_slot: false,
-    }));
+    if let Some(root) = &mut state.root {
+        leave_out_the_center(root);
+    }
+}
+
+fn leave_out_the_center(node: &mut DockLayoutNode) -> bool {
+    let DockLayoutNode::Split(split) = node else {
+        return false;
+    };
+    let is_center = |node: &DockLayoutNode| matches!(node, DockLayoutNode::Tabs(group) if group.is_center_slot);
+    if is_center(&split.first) {
+        let rest = (*split.second).clone();
+        *node = rest;
+        return true;
+    }
+    leave_out_the_center(&mut split.first) || leave_out_the_center(&mut split.second)
 }
 
 /// Serializes a layout snapshot to pretty JSON.

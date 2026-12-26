@@ -833,7 +833,7 @@ impl HexApp {
             return;
         };
         // Show it again after a mode that covered it: leaving the mode mounts nothing itself.
-        let show = self.welcome_belongs_in_center();
+        let show = self.welcome_belongs_in_center() && !self.dock.bottom_maximized();
         self.welcome.set_visible(&mut self.ui, show);
         if body.is_empty() {
             return;

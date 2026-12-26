@@ -394,6 +394,13 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::ToggleBottomPanel,
         },
         CommandDescriptor {
+            id: "view.maximize_panel",
+            label: "View: Toggle Maximized Panel",
+            category: "View",
+            shortcut: "",
+            action: AppAction::ToggleMaximizedPanel,
+        },
+        CommandDescriptor {
             id: "view.explorer",
             label: "View: Show Explorer",
             category: "View",

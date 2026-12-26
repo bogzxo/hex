@@ -314,6 +314,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.action.gotoLine", "go.line"),
     ("workbench.action.toggleSidebarVisibility", "view.toggle_sidebar"),
     ("workbench.action.togglePanel", "view.toggle_bottom"),
+    ("workbench.action.toggleMaximizedPanel", "view.maximize_panel"),
     ("workbench.view.explorer", "view.explorer"),
     ("workbench.view.search", "view.search"),
     ("workbench.view.scm", "view.vcs"),

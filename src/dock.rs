@@ -1899,7 +1899,7 @@ impl Dock {
     #[must_use]
     pub fn build_workspace(&self) -> DockWorkspace {
         let mut workspace = DockWorkspace::new();
-        workspace.set_has_center_slot(true);
+        workspace.set_has_center_slot(!self.bottom_maximized);
         for spec in self.core_tool_panels() {
             let _ = workspace.register_pane(spec.to_dock_pane());
         }
@@ -1924,7 +1924,7 @@ impl Dock {
         host.observe_changes();
         {
             let ws = host.workspace_mut();
-            ws.set_has_center_slot(true);
+            ws.set_has_center_slot(!self.bottom_maximized);
         }
         self.register_tool_panes(&host);
         self.sync_host(&host);
@@ -2128,6 +2128,7 @@ impl Dock {
     ) {
         let revision = (self.layout_revision, self.bottom_maximized);
         if !animated || wb.dock_layout_revision != Some(revision) {
+            wb.dock_host.workspace_mut().set_has_center_slot(!self.bottom_maximized);
             self.sync_host(&wb.dock_host);
             wb.dock_layout_revision = Some(revision);
         } else if !self.bottom_maximized {

@@ -319,6 +319,9 @@ pub struct HexApp {
     editor_slot: Option<WidgetId>,
     bottom_tabs: Option<WidgetId>,
     bottom_collapse: Option<WidgetId>,
+    bottom_maximize: Option<WidgetId>,
+    /// The button is dressed for a panel that has the place of the editor too.
+    bottom_large: bool,
     terminal_panel: Option<WidgetId>,
     problems_panel: Option<WidgetId>,
     output_panel: Option<WidgetId>,
@@ -529,6 +532,8 @@ impl HexApp {
             editor_slot: None,
             bottom_tabs: None,
             bottom_collapse: None,
+            bottom_maximize: None,
+            bottom_large: false,
             terminal_panel: None,
             problems_panel: None,
             output_panel: None,
@@ -969,7 +974,52 @@ impl HexApp {
         result
     }
 
+    /// The terminal workspace has the whole window for its panel already.
+    fn toggle_maximized_panel(&mut self) {
+        if self.dusk_active() {
+            return;
+        }
+        if self.dock.toggle_maximize_bottom_panel() {
+            self.bottom_visible = true;
+            self.sync_bottom_visibility();
+            self.bottom_take_keyboard();
+        } else {
+            self.shell_sync_dock_panels();
+        }
+        self.dress_maximized_panel();
+    }
+
+    /// Whoever wants to see the text finds it, also behind a panel that has taken its place.
+    fn give_the_editor_its_place(&mut self) {
+        if self.dock.bottom_maximized() && !self.dusk_active() {
+            self.dock.set_bottom_maximized(false);
+            self.dress_maximized_panel();
+            self.shell_sync_dock_panels();
+        }
+    }
+
+    /// The button that makes the panel large says what it does now.
+    fn dress_maximized_panel(&mut self) {
+        let is_large = self.dock.bottom_maximized() && self.bottom_visible;
+        if self.bottom_large == is_large {
+            return;
+        }
+        self.bottom_large = is_large;
+        self.layout_dirty = true;
+        let Some(button) = self.bottom_maximize else {
+            return;
+        };
+        let (icon, says) = if is_large { ("screen_normal", "Restore Panel Size") } else { ("screen_full", "Maximize Panel") };
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(button) = pane_ui.get_mut::<Button>(button) {
+                let _ = button.set_icon(icon);
+            }
+            pane_ui.set_tooltip(button, Some(says));
+        });
+    }
+
     fn focus_editor_slot(&mut self) {
+        self.give_the_editor_its_place();
         // Showing a document always leaves the merge editor (draft kept), the extensions
         // manager and a contributed view.
         if self.vcs_merge_visible() {
@@ -1294,7 +1344,7 @@ impl HexApp {
             }
             return;
         }
-        let Some((btabs, bcollapse, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
+        let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
             let btabs = pane_ui.add(TabStripView::from_labels(
                 BottomTab::ALL.iter().map(|t| t.label()),
             ));
@@ -1305,39 +1355,41 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     fill: Fill::Horizontal,
                     size: vec2(0.0, TAB_STRIP_H),
-                    margin: horizon_core::Insets::new(10.0, 0.0, 36.0, 0.0),
+                    margin: horizon_core::Insets::new(10.0, 0.0, 62.0, 0.0),
                     ..Default::default()
                 },
             );
-            let collapse_btn = Button::new("")
-                .with_flat(true)
-                .with_focusable(false)
-                .with_padding(horizon_core::Insets::ZERO)
-                .with_icon_size(14.0)
-                .with_icon("chevron_down");
-            let bcollapse = pane_ui.add(collapse_btn);
-            pane_ui.set_tooltip(
-                bcollapse,
-                Some(&crate::settings::keys_shown("Hide Panel (Ctrl+J)")),
-            );
-            pane_ui.set_z(bcollapse, 2);
-            pane_ui.set_style(
-                bcollapse,
-                Style {
-                    anchor: Origin::TopRight,
-                    pivot: Some(Origin::TopRight),
-                    position: vec2(-6.0, (TAB_STRIP_H - 24.0) * 0.5),
-                    size: vec2(24.0, 24.0),
-                    ..Default::default()
-                },
-            );
+            let mut add_button = |icon: &str, says: &str, from_the_right: f32| {
+                let button = Button::new("")
+                    .with_flat(true)
+                    .with_focusable(false)
+                    .with_padding(horizon_core::Insets::ZERO)
+                    .with_icon_size(14.0)
+                    .with_icon(icon);
+                let button = pane_ui.add(button);
+                pane_ui.set_tooltip(button, Some(says));
+                pane_ui.set_z(button, 2);
+                pane_ui.set_style(
+                    button,
+                    Style {
+                        anchor: Origin::TopRight,
+                        pivot: Some(Origin::TopRight),
+                        position: vec2(-from_the_right, (TAB_STRIP_H - 24.0) * 0.5),
+                        size: vec2(24.0, 24.0),
+                        ..Default::default()
+                    },
+                );
+                button
+            };
+            let bcollapse = add_button("chevron_down", &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), 6.0);
+            let bmaximize = add_button("screen_full", "Maximize Panel", 32.0);
             let term_w = pane_ui.add(Terminal::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
             let out_w = pane_ui.add(OutputPanel::new());
             for w in [term_w, prob_w, out_w] {
                 pane_ui.set_style(w, below_header(TAB_STRIP_H));
             }
-            (btabs, bcollapse, term_w, prob_w, out_w)
+            (btabs, bcollapse, bmaximize, term_w, prob_w, out_w)
         }) else {
             return;
         };
@@ -1348,6 +1400,7 @@ impl HexApp {
         // Problems that arrived before the panel existed have not reached it.
         self.diagnostics_dirty = true;
         self.bottom_collapse = Some(bcollapse);
+        self.bottom_maximize = Some(bmaximize);
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
         self.output_panel = Some(out_w);
@@ -2495,6 +2548,7 @@ impl HexApp {
                     self.bottom_take_keyboard();
                 }
             }
+            AppAction::ToggleMaximizedPanel => self.toggle_maximized_panel(),
             AppAction::ToggleOrFocusTerminal => {
                 self.ensure_bottom_mounted();
                 self.terminal_toggle_or_focus();
@@ -2880,14 +2934,14 @@ impl HexApp {
             .flatten()
             .collect();
         let strip = self.bottom_tabs;
-        let collapse = self.bottom_collapse;
+        let buttons = [self.bottom_collapse, self.bottom_maximize];
         let top = if hidden { 0.0 } else { TAB_STRIP_H };
         self.with_bottom_ui(|pane_ui| {
             if let Some(strip) = strip {
                 pane_ui.set_visible(strip, !hidden);
             }
-            if let Some(btn) = collapse {
-                pane_ui.set_visible(btn, !hidden);
+            for button in buttons.into_iter().flatten() {
+                pane_ui.set_visible(button, !hidden);
             }
             for id in panels {
                 if let Some(style) = pane_ui.style_mut(id) {
@@ -3331,6 +3385,8 @@ impl HexApp {
         }
 
         self.sync_bottom_tab_strip();
+        // Closing the panel ends it too.
+        self.dress_maximized_panel();
 
         // Keep WelcomeView aligned to DockWorkbenchHost's arranged center body rect; hide it
         // unconditionally while a full-window mode (Agentic, Dusk, Engine) covers the workbench.
@@ -3537,6 +3593,7 @@ impl HexApp {
 
         let btabs = self.bottom_tabs;
         let bcollapse = self.bottom_collapse;
+        let bmaximize = self.bottom_maximize;
         let term_id = self.terminal_panel;
         let mut bottom_routed = Vec::new();
         let mut terminal_raw: Vec<String> = Vec::new();
@@ -3556,6 +3613,8 @@ impl HexApp {
                         }
                     } else if bcollapse == Some(widget) && matches!(action, Action::Pressed) {
                         bottom_routed.push(AppAction::ToggleBottomPanel);
+                    } else if bmaximize == Some(widget) && matches!(action, Action::Pressed) {
+                        bottom_routed.push(AppAction::ToggleMaximizedPanel);
                     } else if term_id == Some(widget) {
                         if let Action::Custom(raw) = action {
                             if raw.starts_with("terminal.") {

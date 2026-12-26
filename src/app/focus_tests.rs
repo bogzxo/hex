@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
+use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::commands::{KeyStroke, parse_chord};
 
@@ -13,6 +14,7 @@ use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
 use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::editor::EditorTab;
 use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
@@ -220,6 +222,7 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
         ("view.tools", ["sidebar", "text", "sidebar"]),
         ("panel.problems", ["bottom", "bottom", "bottom"]),
         ("panel.output", ["bottom", "bottom", "bottom"]),
+        ("view.maximize_panel", ["bottom", "bottom", "bottom"]),
         ("debug.show_console", ["bottom", "bottom", "bottom"]),
         ("vcs.refresh", ["text", "text", "text"]),
         ("dawn.zen", ["text", "text", "text"]),
@@ -291,6 +294,56 @@ fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
         assert_eq!(shown, Some([true, false, false]), "{before}");
         assert_eq!(marked(&mut window), "Terminal", "{before}");
     }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// How high the text and the panel at the bottom are, and how wide the files are beside them.
+fn places(window: &mut Window) -> [f32; 3] {
+    window.comes_to_rest();
+    let hex = app(window);
+    let host = hex.workbench_host.and_then(|id| hex.ui.get::<DockWorkbenchHost>(id)).expect("the workbench");
+    let workspace = host.dock_host.workspace();
+    let of = |pane: &str| {
+        let groups = workspace.arranged_groups();
+        groups.iter().find(|group| group.pane_ids.iter().any(|id| id == pane)).map_or(Rect::ZERO, |group| group.rect)
+    };
+    [host.center_rects().1.height, of(BOTTOM_ID).height, of(SIDEBAR_ID).width]
+}
+
+#[test]
+fn a_maximized_panel_has_the_place_of_the_text_until_somebody_goes_there() {
+    let (mut window, folder) = with_a_file("maximized");
+    begin_again(&mut window);
+    let run = |window: &mut Window, action: AppAction| {
+        app(window).dispatch(action);
+        window.frame();
+    };
+    let output = AppAction::ShowBottomTab(BottomTab::Output);
+    run(&mut window, output.clone());
+    let [text_before, panel_before, files] = places(&mut window);
+    assert!(text_before > 100.0 && panel_before > 100.0 && files > 100.0, "{text_before} {panel_before} {files}");
+
+    run(&mut window, AppAction::ToggleMaximizedPanel);
+    let [no_text, panel, still_files] = places(&mut window);
+    assert_eq!((no_text, still_files), (0.0, files));
+    assert!(panel > text_before + panel_before, "{panel} of {text_before} and {panel_before}");
+    assert_eq!(keyboard(&mut window), "bottom");
+    run(&mut window, AppAction::ToggleMaximizedPanel);
+    assert_eq!(places(&mut window), [text_before, panel_before, files]);
+
+    // A file that comes up is seen, and so is the text that somebody goes to.
+    let main = folder.join("project").join("main.rs");
+    for back in [AppAction::OpenFile(main), AppAction::ToggleBottomPanel] {
+        run(&mut window, output.clone());
+        run(&mut window, AppAction::ToggleMaximizedPanel);
+        assert_eq!(places(&mut window)[0], 0.0, "{back:?}");
+        run(&mut window, back.clone());
+        assert!(places(&mut window)[0] >= text_before, "{back:?}");
+    }
+    // Closed while it was large, it comes back as high as it was before.
+    run(&mut window, output.clone());
+    assert_eq!(places(&mut window), [text_before, panel_before, files]);
     drop(window);
     let _ = fs::remove_dir_all(&folder);
 }
