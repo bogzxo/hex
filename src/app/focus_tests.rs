@@ -52,8 +52,10 @@ fn escape_after_commands(part: Part) {
         if !part.has(n) {
             continue;
         }
-        // Escape is the shell's in a terminal, and with the last file closed there is no text.
-        let none = ["file.close_tab", "documents.close_all", "panel.terminal"];
+        // Escape is the shell's in a terminal, which is what the panel shows first, and with the last file closed there is no
+        // text. Closing the saved tabs closes the only one, and so does closing the folder.
+        let closes = ["file.close_tab", "documents.close_all", "documents.close_saved", "file.close_folder"];
+        let none = [&closes[..], &["panel.terminal", "view.focus_panel"]].concat();
         if LEAVE_ALONE.iter().any(|start| id.starts_with(start)) || none.contains(&&*id) {
             continue;
         }

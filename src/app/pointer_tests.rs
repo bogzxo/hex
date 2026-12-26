@@ -635,7 +635,8 @@ fn a_pinch_changes_the_size_of_the_text() {
         window.0.push_input(InputEvent::Magnify(-0.03));
         window.frame();
     }
-    assert!((size(&mut window) - before).abs() <= 1.0);
+    let after = size(&mut window);
+    assert!((after - before).abs() <= 1.0, "{before} to {larger} to {after}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

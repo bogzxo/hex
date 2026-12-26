@@ -385,7 +385,9 @@ fn keys_in(place: &Place, part: Part) -> Vec<String> {
             before = on_disk(&folder);
         }
         app(&mut window).shell_state.heard = Some(Vec::new());
-        if !keyboard_is_there(&mut window, place) {
+        // Ctrl+Backspace has emptied the palette before the Enter of the keypad comes, which then runs the first command.
+        let runs = place.name == "command palette" && matches!(stroke.key, Key::Enter | Key::KeypadEnter);
+        if runs || !keyboard_is_there(&mut window, place) {
             go_to(&mut window, &folder, place);
             app(&mut window).shell_state.heard = Some(Vec::new());
         }
