@@ -343,7 +343,8 @@ fn saved_tabs_are_closed_and_unsaved_ones_stay() {
     }
     assert_eq!(app(&mut window).editor.tab_summaries().len(), 4);
     chord(&mut window, "Ctrl+K U");
-    let left: Vec<_> = app(&mut window).editor.tab_summaries().into_iter().map(|tab| (tab.dirty, tab.path)).collect();
+    let left = app(&mut window).with_editor(|editor| editor.tab_summaries());
+    let left: Vec<_> = left.into_iter().map(|tab| (tab.dirty, tab.path)).collect();
     assert!(matches!(&left[..], [(true, Some(path))] if path.ends_with("two.rs")), "{left:?}");
     drop(window);
     let _ = fs::remove_dir_all(folder);

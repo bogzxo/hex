@@ -2549,6 +2549,17 @@ mod margin_tests {
         let view = app.engine_mount();
         app.engine_handle_action(view, &Action::Custom("engine:back".into()));
         assert!(app.engine_is_paused(), "it holds one tick earlier");
+        // The link ends with the window, so the game has to have answered before.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            let runtime = app.engine_state.runtime.as_mut().expect("the game");
+            if runtime.history().is_some_and(|history| history.tick == 3) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the game never answered");
+            runtime.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         drop(app);
         let asked = game.join().expect("the game ends with the link");
         assert!(asked.iter().any(|asked| asked["op"] == "rewind_to_tick" && asked["args"]["tick"] == 9), "{asked:?}");

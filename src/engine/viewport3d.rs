@@ -3094,7 +3094,7 @@ mod tests {
         view.selected = None;
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
-        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto one")));
+        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto a block")));
     }
 
     #[test]

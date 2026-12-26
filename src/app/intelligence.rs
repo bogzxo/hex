@@ -3180,6 +3180,8 @@ mod tests {
         });
         assert_eq!(servers.each_ref().map(|server| server.text()), ["word\n", "word\n"]);
         // What a word is in the first project and the format of the second one are both asked for before either is answered.
+        // The second one answers first, so its answer would be taken for the hover if only the number counted.
+        let held = servers[0].hold_back();
         hex.open_file_at(files[0].clone(), Some(0), Some(1));
         hex.intelligence_request_hover();
         assert!(hex.intelligence_state.hover_pending.is_some(), "it is asked for");
@@ -3188,10 +3190,15 @@ mod tests {
         hex.mount_active_editor();
         let text = |hex: &mut crate::HexApp| hex.with_mounted_editor(|code| code.document().text()).expect("the second file");
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while text(app(&mut window)) == "word\n" || app(&mut window).tools_state.last_hover.is_none() {
-            let hex = app(&mut window);
-            let (hover, text) = (hex.tools_state.last_hover.clone(), text(hex));
-            assert!(std::time::Instant::now() < until, "an answer went to somebody else, {hover:?} and {text:?}");
+        while text(app(&mut window)) == "word\n" {
+            assert_eq!(app(&mut window).tools_state.last_hover, None, "the answer went to somebody else");
+            assert!(std::time::Instant::now() < until, "the text is never formatted");
+            window.frame();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(held);
+        while app(&mut window).tools_state.last_hover.is_none() {
+            assert!(std::time::Instant::now() < until, "the hover never comes");
             window.frame();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

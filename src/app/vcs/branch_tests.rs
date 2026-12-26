@@ -365,7 +365,8 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     until(&mut window, |app| app.status_info().message.contains("Switched to the tag v1"));
     assert_eq!(git(&project, &["branch", "--show-current"]), "");
     assert_eq!(git(&project, &["rev-parse", "HEAD"]), first);
-    git(&project, &["branch", "-d", "v1"]);
+    // It has commits that the tag is behind of, which Git asks about.
+    git(&project, &["branch", "-D", "v1"]);
     picks(&mut window, "vcs.switch_branch", "main");
     is_on(&mut window, "main");
     // The list has a heading for each kind, and the branch that is checked out at the top.

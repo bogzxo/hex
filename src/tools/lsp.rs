@@ -1586,7 +1586,7 @@ pub use horizon_tooling::{
 
 /// A language server of a test, which tells what it has of the one document that is open in it.
 #[cfg(test)]
-pub(crate) struct ServerOverPipes(std::sync::mpsc::Receiver<String>);
+pub(crate) struct ServerOverPipes(std::sync::mpsc::Receiver<String>, std::sync::Arc<std::sync::Mutex<()>>);
 
 #[cfg(test)]
 impl ServerOverPipes {
@@ -1595,13 +1595,24 @@ impl ServerOverPipes {
         self.0.recv_timeout(Duration::from_secs(10)).expect("the server hears of a change")
     }
 
+    /// It answers nothing as long as this is held.
+    pub(crate) fn hold_back(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.1.lock().expect("the server is there")
+    }
+
     /// What it has heard since, if anything.
     pub(crate) fn heard(&self) -> Option<String> {
         self.0.try_recv().ok()
     }
 
     /// `name` is what the server calls itself in its answers, together with the number of the request.
-    fn answer(name: &str, input: std::io::PipeReader, output: std::io::PipeWriter, tells: &std::sync::mpsc::Sender<String>) {
+    fn answer(
+        name: &str,
+        input: std::io::PipeReader,
+        output: std::io::PipeWriter,
+        tells: &std::sync::mpsc::Sender<String>,
+        may_answer: &std::sync::Mutex<()>,
+    ) {
         let mut reader = horizon_tooling::ContentLengthReader::new(input);
         let mut writer = horizon_tooling::ContentLengthWriter::new(output);
         let mut text = String::new();
@@ -1665,6 +1676,7 @@ impl ServerOverPipes {
                         _ => Value::Null,
                     };
                     let answer = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                    drop(may_answer.lock());
                     if writer.write_message(&answer).is_err() {
                         return;
                     }
@@ -1684,7 +1696,9 @@ impl LspManager {
         let (from_hex, to_server) = std::io::pipe().expect("a pipe");
         let (from_server, to_hex) = std::io::pipe().expect("a pipe");
         let (tells, heard) = std::sync::mpsc::channel();
-        std::thread::spawn(move || ServerOverPipes::answer(&name, from_hex, to_hex, &tells));
+        let may_answer = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let gate = may_answer.clone();
+        std::thread::spawn(move || ServerOverPipes::answer(&name, from_hex, to_hex, &tells, &gate));
         let server = LanguageServer::over(spec.client_options(&root, None), from_server, to_server, None);
         assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
         let key = make_server_key(&spec.name, &root, None);
@@ -1692,7 +1706,7 @@ impl LspManager {
         let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None };
         self.servers.insert(key, managed);
         self.start_with_spec(&spec, "", &root, None, path, lines).expect("it is open");
-        ServerOverPipes(heard)
+        ServerOverPipes(heard, may_answer)
     }
 }
 

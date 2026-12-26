@@ -167,6 +167,8 @@ struct Row {
     is_open: fn(&mut HexApp) -> bool,
     /// Takes it away again, where that happens by itself too.
     close: Option<fn(&mut HexApp)>,
+    /// Between two lines, 90 and 110. The line with the caret stays where it is then, so the ones above it may go up.
+    between: bool,
 }
 
 const ROWS: [Row; 4] = [
@@ -175,12 +177,14 @@ const ROWS: [Row; 4] = [
         open: |hex| hex.guidance_found(Path::new("main.rs"), false),
         is_open: |hex| hex.guidance_bar_height() > 0.0,
         close: Some(|hex| hex.guidance_found(Path::new("main.rs"), true)),
+        between: false,
     },
     Row {
         name: "breadcrumbs",
         open: |hex| hex.guidance_reveal(Feature::Breadcrumbs),
         is_open: |hex| hex.outline_crumbs_height() > 0.0,
         close: None,
+        between: false,
     },
     Row {
         name: "history",
@@ -191,12 +195,14 @@ const ROWS: [Row; 4] = [
         },
         is_open: |hex| hex.tools_ribbon_height() > 0.0,
         close: Some(|hex| hex.tools_state.panel_ids.test_history = None),
+        between: false,
     },
     Row {
         name: "lens",
         open: |hex| hex.intelligence_answer_lenses(&[95]),
         is_open: |hex| hex.with_mounted_editor(|code| !code.lenses().is_empty()).expect("code"),
         close: Some(|hex| hex.intelligence_answer_lenses(&[])),
+        between: true,
     },
 ];
 
@@ -225,19 +231,25 @@ fn open_while_held(window: &mut Window, row: &Row) {
 }
 
 /// The row comes by itself once the button is up, and then the text does move.
-fn comes_afterwards(window: &mut Window, row: &Row, before: Vec2) {
+fn comes_afterwards(window: &mut Window, row: &Row, before: f32) {
     for _ in 0..30 {
         window.frame();
     }
     assert!((row.is_open)(app(window)), "{} never came", row.name);
-    assert!(place(window, 110, 0).y > before.y + 10.0, "{} takes no room", row.name);
+    assert!(room(window, row) > before + 10.0, "{} takes no room", row.name);
+}
+
+/// What grows when the row opens.
+fn room(window: &mut Window, row: &Row) -> f32 {
+    let above = if row.between { place(window, 90, 0).y } else { 0.0 };
+    place(window, 110, 0).y - above
 }
 
 #[test]
 fn a_row_that_opens_during_a_drag_waits_until_the_button_is_up() {
     for row in &ROWS {
         let (mut window, folder) = before_a_row(&format!("choose-{}", row.name));
-        let below = place(&mut window, 110, 0);
+        let below = room(&mut window, row);
         let from = place(&mut window, 100, 8);
         let (half, to) = (place(&mut window, 97, 8), place(&mut window, 94, 8));
         pointer(&mut window, Phase::Down, from, MouseButton::Left);
@@ -264,9 +276,9 @@ fn a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up() {
             continue;
         };
         let (mut window, folder) = before_a_row(&format!("close-{}", row.name));
-        let without = place(&mut window, 110, 0);
+        let (without, below) = (place(&mut window, 110, 0), room(&mut window, row));
         (row.open)(app(&mut window));
-        comes_afterwards(&mut window, row, without);
+        comes_afterwards(&mut window, row, below);
         let (from, before) = (place(&mut window, 100, 8), place(&mut window, 110, 0));
         pointer(&mut window, Phase::Down, from, MouseButton::Left);
         close(app(&mut window));
@@ -290,7 +302,7 @@ fn a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up() {
 fn a_row_waits_while_a_menu_hangs_at_the_caret() {
     for row in &ROWS {
         let (mut window, folder) = before_a_row(&format!("menu-{}", row.name));
-        let below = place(&mut window, 110, 0);
+        let below = room(&mut window, row);
         super::caret_tests::offer_here(app(&mut window), Path::new("main.rs"));
         for _ in 0..3 {
             window.frame();
@@ -536,7 +548,7 @@ fn a_drag_ends_when_another_tab_comes_to_the_front() {
 fn carried_text_lands_where_it_is_let_go_when_a_row_opens_on_the_way() {
     for row in &ROWS {
         let (mut window, folder) = before_a_row(&format!("carry-{}", row.name));
-        let below = place(&mut window, 110, 0);
+        let below = room(&mut window, row);
         let (start, end) = (TextPosition::new(100, 8), TextPosition::new(100, 12));
         app(&mut window).with_mounted_editor(|code| code.document_mut().select(start, end));
         window.frame();

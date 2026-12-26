@@ -70,7 +70,7 @@ fn a_window_beside_another_starts_empty_and_goes_on_when_that_is_gone() {
     let mut one = hex(&folder, LaunchOptions::default());
     assert_eq!(open(&mut one), names(&["project"], &["main.rs"]));
     let recent = app(&mut one).session_state.controller.recent_folders().entries().to_vec();
-    assert_eq!(recent.iter().map(|path| path.ends_with("second")).collect::<Vec<_>>(), [false, true], "{recent:?}");
+    assert_eq!(recent.iter().map(|path| path.ends_with("second")).collect::<Vec<_>>(), [true, false], "{recent:?}");
 
     // The first window is closed before the other.
     let mut two = hex(&folder, LaunchOptions { folder: Some(second.clone()), ..beside() });

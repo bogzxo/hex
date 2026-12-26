@@ -72,6 +72,8 @@ mod tests {
             ("app/agentic.rs", 1),
             ("app/previews.rs", 3),
             ("app/terminal.rs", 3),
+            // Another window of Hex.
+            ("app/window_commands.rs", 1),
             ("app/workspace.rs", 3),
             ("engine/publish/dialog.rs", 3),
             // The same, and the program that was built, which the user asked to see.
@@ -84,7 +86,7 @@ mod tests {
             // Only where it isn't Windows, to end a program with everything it started.
             ("tools/programs.rs", 1),
             // A test that asks git itself, which no user ever starts.
-            ("app/vcs/branch_tests.rs", 1),
+            ("app/vcs/branch_tests.rs", 2),
         ];
         let mut found = BTreeMap::new();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
