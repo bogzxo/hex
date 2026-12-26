@@ -39,6 +39,7 @@ mod scene_tree;
 mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
+mod stage3d;
 pub(crate) mod states;
 pub(crate) mod thumbs;
 mod together;

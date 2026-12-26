@@ -289,7 +289,7 @@ impl EngineWorkspaceView {
     pub(super) fn grab_river(&mut self, point: Vec2, area: Rect) -> bool {
         let Some((index, line)) = self.chosen_river() else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
-        let Some(held) = line.pick(&view.eye, area.size(), point - area.min()) else { return false };
+        let Some(held) = line.pick(&view.stage.eye, area.size(), point - area.min()) else { return false };
         let (before, revision) = (document.source.clone(), document.revision());
         view.bend = Some(Bend { index, held, from: line, before, revision, says: String::new() });
         true
@@ -304,11 +304,11 @@ impl EngineWorkspaceView {
             view.bend = None;
             return true;
         }
-        let ray = view.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.eye.ray(point - area.min(), area.size());
         let physics = view.scene.world.resources.get::<Physics3D>();
         let ground = physics.and_then(|physics| physics.raycast(ray.0, ray.1, FAR, Filter::default())).map(|hit| hit.point);
         let how = How { ray, ground, grid: view.grid.filter(|_| !free), other };
-        let Some((line, says)) = bend.from.pulled(bend.held, how, &view.eye, area.size()) else { return true };
+        let Some((line, says)) = bend.from.pulled(bend.held, how, &view.stage.eye, area.size()) else { return true };
         // From the text it began with, so that a point that was gone for a moment is there again.
         document.cancel_edit(bend.before.clone());
         let result = line.write(&bend.from, document, bend.index);

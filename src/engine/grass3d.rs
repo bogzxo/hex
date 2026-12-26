@@ -419,7 +419,7 @@ impl EngineWorkspaceView {
         self.hover = Some(point);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
-        let ray = view.eye.ray(point - area.min(), area.size());
+        let ray = view.stage.eye.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
         let radius = view.brush.radius;
         let Some(stroke) = &mut view.brush.stroke else { return };
@@ -531,7 +531,7 @@ mod tests {
             let held = view.view3d.get_mut().as_mut().unwrap();
             held.scene.read(view.document.as_ref().unwrap());
             grow(&mut held.scene, &[], true, |_| {});
-            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
             held.brush.paints = paints;
             held.brush.strength = 1.0;
             assert!(view.begin_stroke(area.center(), area, erase));
