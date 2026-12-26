@@ -347,7 +347,7 @@ impl EngineWorkspaceView {
             });
             let soft = muted.with_alpha(0.55);
             let eye = if is_hidden { "eye-closed" } else { "eye" };
-            let hint = if is_hidden { "Show them in the view" } else { "Hide them in the view" };
+            let hint = if is_hidden { "Show them in the viewport" } else { "Hide them in the viewport" };
             let ink = if is_hidden { t.text } else { soft };
             small(ctx, rect, seen, 1.0, eye, ink, Press::Eye(name.clone()), hint.into(), hits);
             let hint = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
@@ -460,7 +460,7 @@ impl EngineWorkspaceView {
             let over = self.hover.is_some_and(|point| rect.contains(point));
             let look = if self.places_marks() { Button::On } else { Button::Secondary };
             icon_button(ctx, rect, Some(("location", "M")), title, look, over);
-            hits.push(Region::new(rect, Hit::PlaceMarks, "Put down markers in the view (M)"));
+            hits.push(Region::new(rect, Hit::PlaceMarks, "Put down markers in the viewport (M)"));
         }
 
         let widths = [0.24, 0.2, 0.15, 0.17, 0.24].map(|share| share * area.width);
@@ -479,7 +479,7 @@ impl EngineWorkspaceView {
                 _ if self.names.index.kinds.is_empty() => {
                     "There is no kind of marker yet. The plus beside Kinds makes one, with an icon, a color and values"
                 }
-                _ => "Nothing here yet. Press M in the view and click where one belongs",
+                _ => "Nothing here yet. Press M in the viewport and click where one belongs",
             };
             ctx.canvas.clipped(table, |canvas| label(canvas, ctx.font, says, table.x + 7.0, table.y + 8.0, muted));
             return;
@@ -1118,6 +1118,30 @@ mod tests {
         project.settle();
         assert_eq!(project.on_disk(), files, "each step goes back");
         assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
+    fn a_marker_in_a_prefab_is_below_its_root() {
+        let mut project = Project::new("prefab");
+        let post = project.root.join("prefabs/post.prefab.hor");
+        let before = POST.replacen("{\n", "{\n    position: (10, 0, 0),\n", 1);
+        std::fs::write(&post, &before).unwrap();
+        project.view().go_to_place(post, &["Post".to_owned()]);
+        project.settle();
+        assert_eq!(project.shown.source(), before);
+        for (x, name) in [(12.0, "SpawnPoint"), (7.0, "SpawnPoint2")] {
+            project.view().put_mark("SpawnPoint", glam::Vec3::new(x, 0.0, 3.0), None);
+            let view = project.view();
+            let document = view.document.as_ref().unwrap();
+            let chosen = &document.entities[view.selected().expect("it is chosen")];
+            assert_eq!((&*chosen.name, chosen.parent), (name, Some(0)));
+        }
+        let source = project.shown.source().to_owned();
+        assert_eq!(source.matches("\nentity ").count(), 1, "nothing stands beside the root: {source}");
+        assert!(source.contains("position: (2, 0, 3)") && source.contains("position: (-3, 0, 3)"), "{source}");
+        project.view().history(false);
+        project.view().history(false);
+        assert_eq!(project.shown.source(), before);
     }
 
     #[test]

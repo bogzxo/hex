@@ -60,7 +60,7 @@ const TYPES: [(Type, &str); 10] = [
     (Type::YesNo, "Yes or no"),
     (Type::Text, "Text"),
     (Type::OneOf, "One of several"),
-    (Type::Color, "Colour"),
+    (Type::Color, "Color"),
     (Type::File("model"), "Model"),
     (Type::File("texture"), "Image"),
     (Type::File("sound"), "Sound"),
