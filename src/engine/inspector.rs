@@ -330,6 +330,8 @@ enum Item {
     },
     /// The name of a group of parameters, above the first of them.
     Group(Rc<str>),
+    /// Opens the rig of this model, below the mesh of an entity that moves its bones.
+    Rig(Rc<str>),
     Field {
         property: Property,
         label: Rc<str>,
@@ -354,7 +356,7 @@ impl Item {
     fn height(&self) -> f32 {
         match self {
             Self::Preview { .. } => 46.0,
-            Self::Buttons { .. } | Self::Field { .. } => 30.0,
+            Self::Buttons { .. } | Self::Field { .. } | Self::Rig(_) => 30.0,
             Self::Section { .. } => 29.0,
             Self::Heading { .. } => 28.0,
             Self::Note { .. } | Self::Group(_) => 24.0,
@@ -648,7 +650,7 @@ impl Inspector {
         let mut is_shared = true;
         for mut item in items {
             match &mut item {
-                Item::Heading { .. } | Item::Preview { .. } => continue,
+                Item::Heading { .. } | Item::Preview { .. } | Item::Rig(_) => continue,
                 Item::Buttons { several, .. } => {
                     if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
                         continue;
@@ -835,6 +837,13 @@ impl Inspector {
                 self.of_script(Some(i), &field.name, &field.value, field)
             }));
             self.arrange(&component.kind, &mut items, start);
+            if component.kind == "NaniteMesh3D"
+                && ["Animator3D", "Ragdoll3D"].iter().any(|kind| node.component(kind).is_some())
+                && let Some(model) = field_value(&component.fields, &doc.source, &["asset"]).map(unquote)
+                && !model.is_empty()
+            {
+                items.push(Item::Rig(model.into()));
+            }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
         // written as dotted overrides (`<name>.<field>`) onto the instance.
@@ -1217,6 +1226,15 @@ impl Inspector {
                             if let Some(rect) = rect.intersection(clip) {
                                 hits.push(Region::new(rect, hit, Rc::clone(base)));
                             }
+                        }
+                    }
+                    Item::Rig(model) => {
+                        let rect = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 25.0);
+                        canvas.rounded_rect(rect, 4.0, t.raised());
+                        label(canvas, font, "Edit Rig", rect.x + 8.0, rect.y + 4.0, t.text);
+                        if let Some(rect) = rect.intersection(clip) {
+                            let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
+                            hits.push(Region::new(rect, Hit::EditRig(model.to_string()), hint));
                         }
                     }
                     Item::Section {
