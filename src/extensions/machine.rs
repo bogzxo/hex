@@ -26,9 +26,10 @@ use super::runtime::{EditorContextSnapshot, ExtensionTextPos, file_stamp};
 use super::time_limit::TimeLimit;
 use crate::bridge::{DiagnosticItem, Severity};
 
-/// How long one function may take, and how long it may for Tab, where somebody waits for the key.
+/// How long one function may take, and how long it may for Tab, where somebody waits for the key. A test is built without optimising
+/// and runs beside many others, so that a function that takes a millisecond in Hex can be left waiting for longer than the limit.
 const MOST_TIME: Duration = Duration::from_secs(1);
-const MOST_TIME_OF_TAB: Duration = Duration::from_millis(50);
+const MOST_TIME_OF_TAB: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 50 });
 /// `main` makes tables and reads files.
 const MOST_TIME_OF_MAIN: Duration = Duration::from_secs(2);
 
