@@ -49,7 +49,7 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 10] = [
+    const ALL: [(Self, &str); 11] = [
         (Self::All, "All"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
@@ -703,7 +703,7 @@ impl AssetsDock {
                             } else {
                                 write(&row.name, 10.0, end, t.text);
                                 let clips = self.clips.of(path).map(Clips::says);
-                                let below = match (&clips, self.notes.get(path)) {
+                                let below: &str = match (&clips, self.notes.get(path)) {
                                     (Some(clips), _) => clips,
                                     (None, Some(note)) => note,
                                     (None, None) => row.category.map_or("Asset", Category::label),
