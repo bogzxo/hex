@@ -265,9 +265,11 @@ impl Readiness {
     }
 
     /// What was found for the language of a file, its runner and maybe what gives suggestions.
+    /// A search that is still under way doesn't come back later with something else.
     #[cfg(test)]
     pub fn found(&mut self, file: &Path, helper: bool) {
         let language = Language::of_path(file).expect("a language Hex knows");
+        self.probing.retain(|(searched, _)| *searched != language);
         self.reports[language.index()] = Some(Report { runner: Some("1.0".to_owned()), helper });
         self.line = self.compose();
     }

@@ -1,6 +1,7 @@
 //! Every shortcut that stands in a menu, in the palette or in the settings starts its command.
 
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use horizon::GameEngine;
@@ -42,6 +43,9 @@ pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     app.open_folder(project);
     app.open_file_at(file, None, None);
+    // What the computer has for Rust is looked for in the background, and without it a line comes above the text whenever
+    // the search ends, under the pointer of the test.
+    app.guidance_found(Path::new("main.rs"), true);
     window.frame();
     window.frame();
     window.click(800.0, 300.0);
