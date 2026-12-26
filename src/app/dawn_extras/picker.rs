@@ -94,7 +94,7 @@ impl HexApp {
         );
         let previous_focus = self.ui.focused();
         let top = self.shell_frame_insets().top + 12.0;
-        let mut palette = CommandPalette::new(title, choices);
+        let mut palette = CommandPalette::new(choices);
         palette.set_placeholder(title);
         let widget = self.ui.add(palette);
         self.ui.set_style(
