@@ -217,7 +217,7 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
         "code" => word(settings.code.name()),
         "history" => Value::Number(u32::try_from(settings.history.as_secs()).ok()?),
         "history_memory" => Value::Number(settings.history_memory),
-        "states" => Value::On(settings.states),
+        "snapshots" => Value::On(settings.snapshots),
         "debug" => Value::On(settings.debug),
         "deny_warnings" => Value::On(settings.deny_warnings),
         _ => return None,
@@ -243,14 +243,14 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
         let what = "The most memory it takes to go back in time. When it is full, the oldest seconds go.";
         Row::new(place, "history_memory", "With no more than", kind, what, "")
     };
-    let states = |place| {
+    let snapshots = |place| {
         let what = "Whether the state of the game can be saved under a name and loaded again.";
-        on(place, "states", "Save and load states", what, "Each one takes memory, a large scene a few MB")
+        on(place, "snapshots", "Save and load states", what, "Each one takes memory, a large scene a few MB")
     };
     let mut rows = vec![
         history(Place::Run),
         memory(Place::Run),
-        states(Place::Run),
+        snapshots(Place::Run),
         on(
             Place::Build,
             "debug",
@@ -261,7 +261,7 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
         on(Place::Build, "deny_warnings", "Warnings end the build", "The game is only built when its scripts have no warning left.", ""),
         history(Place::Build),
         memory(Place::Build),
-        states(Place::Build),
+        snapshots(Place::Build),
     ];
     for place in Place::HALVES {
         rows.extend(options.iter().map(|option| {
@@ -296,31 +296,31 @@ pub const PRESETS: &[Preset] = &[
         place: Place::Run,
         label: "Debug everything",
         what: "Up to two minutes to go back to, in as much as 1 GB.",
-        values: &[("code", "machine"), ("history", "120s"), ("history_memory", "1024"), ("states", "true")],
+        values: &[("code", "machine"), ("history", "120s"), ("history_memory", "1024"), ("snapshots", "true")],
     },
     Preset {
         place: Place::Run,
         label: "Balanced",
         what: "Half a minute to go back to.",
-        values: &[("code", "machine"), ("history", "30s"), ("history_memory", "256"), ("states", "true")],
+        values: &[("code", "machine"), ("history", "30s"), ("history_memory", "256"), ("snapshots", "true")],
     },
     Preset {
         place: Place::Run,
         label: "Full speed",
         what: "Nothing is remembered, so there is no way back.",
-        values: &[("code", "machine"), ("history", "0s"), ("states", "false")],
+        values: &[("code", "machine"), ("history", "0s"), ("snapshots", "false")],
     },
     Preset {
         place: Place::Build,
         label: "For players",
         what: "Goes on after a mistake in a script, as well as it can.",
-        values: &[("code", "machine"), ("debug", "false"), ("history", "0s"), ("states", "false")],
+        values: &[("code", "machine"), ("debug", "false"), ("history", "0s"), ("snapshots", "false")],
     },
     Preset {
         place: Place::Build,
         label: "For testers",
         what: "Stops at a mistake and shows it, and Hex can go back in it.",
-        values: &[("code", "machine"), ("debug", "true"), ("history", "30s"), ("history_memory", "256"), ("states", "true")],
+        values: &[("code", "machine"), ("debug", "true"), ("history", "30s"), ("history_memory", "256"), ("snapshots", "true")],
     },
 ];
 
@@ -1058,7 +1058,7 @@ mod tests {
         for _ in 0..9 {
             window.key(Key::Down);
         }
-        assert_eq!(*window.rows[window.row].name, *"states", "code is under Advanced");
+        assert_eq!(*window.rows[window.row].name, *"snapshots", "code is under Advanced");
         window.shows_more = true;
         window.key(Key::Down);
         assert_eq!((window.rows[window.row].place, &*window.rows[window.row].name), (Place::Build, "code"));
