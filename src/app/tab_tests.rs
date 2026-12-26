@@ -563,7 +563,7 @@ fn the_window_is_named_after_its_file_and_its_folder() {
 }
 
 /// The names in the row of tabs.
-fn names(window: &mut Window) -> Vec<String> {
+pub(super) fn names(window: &mut Window) -> Vec<String> {
     let app = app(window);
     let host = app.workbench_host.expect("the row of tabs");
     let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").center_tabs_mut().expect("the row");

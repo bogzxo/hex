@@ -200,6 +200,43 @@ fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
     assert_eq!(open.compared(), "two\n");
 }
 
+/// Another program deletes a file with unsaved text here, or the folder it lies in, or everything in the project.
+#[test]
+fn unsaved_text_stays_when_its_file_is_deleted() {
+    for gone in ["inner/kept.rs", "inner", ""] {
+        let mut open = Open::new("lost-file");
+        fs::create_dir(open.file("inner")).expect("a folder");
+        let file = open.write("inner/kept.rs", "one\n");
+        open.do_it(AppAction::OpenFile(file.clone()));
+        open.text(Some(("one", "nobody saved this")));
+        open.compare(&file, "before\n");
+        open.type_into_the_comparison("nor this ");
+        open.look_at_the_folder();
+        let gone = open.file(gone);
+        // The folder of the project itself may stay, since Hex watches it.
+        let _ = if gone == file { fs::remove_file(&gone) } else { fs::remove_dir_all(&gone) };
+        assert!(!file.exists());
+        let kept = |open: &mut Open| {
+            let tabs = open.tabs();
+            tabs.iter().filter(|tab| tab.1).map(|tab| tab.0.clone()).collect::<Vec<_>>()
+        };
+        open.until("noticed", |open| app(&mut open.window).with_editor(|editor| editor.deleted_tabs().count()) > 0);
+        open.look_at_the_folder();
+        for _ in 0..60 {
+            open.window.frame();
+        }
+        assert_eq!(kept(&mut open), ["kept.rs", "a file (Working Tree)"]);
+        assert!(open.compared().starts_with("nor this "), "{}", open.compared());
+        open.do_it(AppAction::OpenFile(file.clone()));
+        assert_eq!(open.text(None), "nobody saved this\n");
+        assert!(super::tab_tests::names(&mut open.window).contains(&"kept.rs (deleted) *".to_owned()));
+        // Saving brings the file back, and its folder with it.
+        press(&mut open.window, SAVE);
+        open.until("saved", |_| file.exists());
+        assert_eq!(fs::read_to_string(&file).expect("the file"), "nobody saved this\n");
+    }
+}
+
 #[test]
 fn a_file_that_goes_takes_no_other_tab_with_it() {
     for comparison_first in [false, true] {
