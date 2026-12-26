@@ -504,6 +504,9 @@ impl HexApp {
         let top = self.shell_frame_insets().top + super::PALETTE_GAP;
         let picker = &mut self.shell_state.status.picker;
         picker.set_title(title);
+        // The lower edge names the list.
+        picker.set_hint(title);
+        picker.set_only_given_rows();
         picker.set_placeholder(placeholder);
         picker.set_top_offset(top);
         picker.set_inline_calc(false);
@@ -841,6 +844,8 @@ mod encoding_tests {
         run(&mut window, "encoding.reopen");
         let rows = app(&mut window).shell_state.status.picker.all_commands();
         assert!(rows.iter().any(|row| row.label == "Cyrillic (KOI8-R)") && !rows.iter().any(|row| row.label == "UTF-16 LE"), "{rows:?}");
+        let others: Vec<_> = rows.iter().filter(|row| !row.id.starts_with("encoding.open:")).map(|row| &row.label).collect();
+        assert!(others.is_empty(), "nothing else is in the list of encodings: {others:?}");
         let current: Vec<_> = rows.iter().filter(|row| row.detail == "current").map(|row| row.label.as_str()).collect();
         assert_eq!(current, ["Western (Windows 1252)"]);
         window.types("windows 1251");
