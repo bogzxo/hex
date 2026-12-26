@@ -329,12 +329,7 @@ impl HexApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let title = format!("{name} · history {when} vs now");
-        self.with_editor(|ed| ed.open_side_by_side_diff(&path, title, &before, &after));
-        self.mount_active_editor();
-        self.sync_editor_visibility();
-        self.focus_editor_slot();
-        self.tabs_dirty = true;
-        self.layout_dirty = true;
+        self.compare_show(&path, title, &before, &after);
         self.dawn_state.history.last = Some((path, snapshot.to_path_buf()));
     }
 

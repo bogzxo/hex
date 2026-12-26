@@ -275,6 +275,7 @@ struct Last {
     tab: TabId,
     version: u64,
     caret: TextPosition,
+    lines: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +414,7 @@ impl super::HexApp {
             tab: snap.tab,
             version: snap.version,
             caret: snap.caret,
+            lines: snap.lines,
         });
     }
 
@@ -1372,6 +1374,14 @@ impl super::HexApp {
             } else {
                 typed_char(&snap.line, last.caret, snap.caret)
             };
+            let entered = !snap.selecting
+                && !snap.read_only
+                && snap.lines == last.lines + 1
+                && snap.caret.line == last.caret.line + 1
+                && snap.line.get(..snap.caret.column).is_some_and(|before| before.trim().is_empty());
+            if let Some(ch) = typed.or(entered.then_some('\n')) {
+                self.format_as_typed(&snap.path, ch);
+            }
             match typed {
                 Some(ch) => {
                     if matches!(ch, '(' | ',' | ')') {

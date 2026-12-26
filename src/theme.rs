@@ -39,7 +39,7 @@ pub use icons::{
     names as icon_names, sidebar_icon_char, sidebar_icon_name,
 };
 pub use menus::{
-    MainMenuController, MenuState, TabMenuAction, TabMenuFacts, build_editor_context_menu,
+    EditorShows, MainMenuController, MenuState, TabMenuAction, TabMenuFacts, build_editor_context_menu,
     build_tab_context_menu, menu_index,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};

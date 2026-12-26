@@ -42,6 +42,7 @@ use horizon_ui::editor::CodeEditor;
 use super::HexApp;
 use crate::bridge::AppAction;
 use crate::editor::TabId;
+use crate::settings::Settings;
 
 pub(super) use self::picker::DawnPick;
 
@@ -250,7 +251,13 @@ impl HexApp {
             "dawn.quick_note" => self.dawn_note_toggle(),
             "dawn.zen" => self.dawn_zen_toggle(),
             "dawn.focus" => self.dawn_stage_toggle(),
-            "dawn.word_wrap" => self.dawn_toggle_wrap(),
+            "dawn.word_wrap" => self.dawn_switch("Word wrap", |settings| &mut settings.wrap_code),
+            "view.toggle_minimap" => self.dawn_switch("Minimap", |settings| &mut settings.minimap),
+            "view.toggle_line_numbers" => self.dawn_switch("Line numbers", |settings| &mut settings.line_numbers),
+            "view.toggle_sticky_scroll" => self.dawn_switch("Sticky scroll", |settings| &mut settings.sticky_scroll),
+            "view.toggle_inlay_hints" => self.dawn_switch("Inlay hints", |settings| &mut settings.inlay_hints),
+            "view.toggle_whitespace" => self.dawn_toggle_whitespace(),
+            "file.encoding" => self.shell_open_encoding_picker(),
             "dawn.language_mode" => self.dawn_language_mode(),
             "dawn.switch_view" => self.dawn_switch_view(),
             _ => return false,
@@ -277,15 +284,28 @@ impl HexApp {
         }
     }
 
-    /// `Alt+Z`: Word Wrap on or off, saved with the rest of the settings.
-    fn dawn_toggle_wrap(&mut self) {
+    /// Something of the editor on or off, saved with the rest of the settings.
+    fn dawn_switch(&mut self, name: &str, setting: fn(&mut Settings) -> &mut bool) {
         let on = {
             let mut settings = self.settings.borrow_mut();
-            settings.wrap_code = !settings.wrap_code;
-            settings.wrap_code
+            let on = setting(&mut settings);
+            *on = !*on;
+            *on
         };
         self.preferences_refresh();
-        self.set_status(if on { "Word wrap on" } else { "Word wrap off" }, false);
+        self.set_status(format!("{name} {}", if on { "on" } else { "off" }), false);
+    }
+
+    /// Every space and tab as a sign, or only those that are selected.
+    fn dawn_toggle_whitespace(&mut self) {
+        let all = {
+            let mut settings = self.settings.borrow_mut();
+            let all = settings.render_whitespace != "all";
+            settings.render_whitespace = if all { "all" } else { "selection" }.to_owned();
+            all
+        };
+        self.preferences_refresh();
+        self.set_status(if all { "Whitespace shown" } else { "Whitespace shown in what is selected" }, false);
     }
 
     /// `Ctrl+K M`: the language of the active document, picked from the editor's list.

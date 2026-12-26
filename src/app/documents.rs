@@ -1118,7 +1118,15 @@ impl super::HexApp {
                 "Go",
                 crate::settings::GO_FORWARD,
             ),
-            command("diff.compare_saved", "File: Compare with Saved", "File", ""),
+            command("diff.compare_saved", "File: Compare with Saved", "File", "Ctrl+K D"),
+            command("diff.compare_clipboard", "File: Compare with Clipboard", "File", "Ctrl+K C"),
+            command("diff.compare_with", "File: Compare Active File With...", "File", ""),
+            command(
+                "file.save_without_formatting",
+                "File: Save without Formatting",
+                "File",
+                "Ctrl+K Ctrl+Shift+S",
+            ),
             command(
                 "diff.toggle_mode",
                 "Git: Toggle Diff View Mode",
@@ -1151,7 +1159,7 @@ impl super::HexApp {
                 "",
             ),
             command("documents.close_right", "File: Close Tabs to the Right", "File", ""),
-            command("documents.close_all", "File: Close All Tabs", "File", ""),
+            command("documents.close_all", "File: Close All Tabs", "File", "Ctrl+K Ctrl+W"),
             command(
                 "edit.duplicate_line",
                 "Edit: Duplicate Line",
@@ -1306,6 +1314,16 @@ impl super::HexApp {
             ),
             command("edit.fold", "Edit: Fold", "Edit", "Ctrl+Shift+["),
             command("edit.unfold", "Edit: Unfold", "Edit", "Ctrl+Shift+]"),
+            command("edit.toggle_fold", "Edit: Toggle Fold", "Edit", "Ctrl+K Ctrl+L"),
+            command("edit.fold_inside", "Edit: Fold Recursively", "Edit", "Ctrl+K Ctrl+["),
+            command("edit.unfold_inside", "Edit: Unfold Recursively", "Edit", "Ctrl+K Ctrl+]"),
+            command("edit.fold_level_1", "Edit: Fold Level 1", "Edit", "Ctrl+K Ctrl+1"),
+            command("edit.fold_level_2", "Edit: Fold Level 2", "Edit", "Ctrl+K Ctrl+2"),
+            command("edit.fold_level_3", "Edit: Fold Level 3", "Edit", "Ctrl+K Ctrl+3"),
+            command("edit.fold_level_4", "Edit: Fold Level 4", "Edit", "Ctrl+K Ctrl+4"),
+            command("edit.fold_level_5", "Edit: Fold Level 5", "Edit", "Ctrl+K Ctrl+5"),
+            command("edit.fold_level_6", "Edit: Fold Level 6", "Edit", "Ctrl+K Ctrl+6"),
+            command("edit.fold_level_7", "Edit: Fold Level 7", "Edit", "Ctrl+K Ctrl+7"),
             command("edit.fold_all", "Edit: Fold All", "Edit", "Ctrl+K Ctrl+0"),
             command(
                 "edit.unfold_all",
@@ -1335,6 +1353,9 @@ impl super::HexApp {
             "places.back" => self.documents_navigate(true),
             "places.forward" => self.documents_navigate(false),
             "diff.compare_saved" => self.documents_compare_with_saved(),
+            "diff.compare_clipboard" => self.shell_compare_clipboard(),
+            "diff.compare_with" => self.compare_active_with(),
+            "file.save_without_formatting" => self.save_without_formatting(),
             "diff.toggle_mode" => {
                 let mode = self.with_editor(|ed| ed.toggle_active_diff_mode());
                 self.mount_active_editor();
@@ -1593,6 +1614,25 @@ impl super::HexApp {
                 "unfold" => {
                     ed.unfold_at_caret();
                 }
+                "toggle_fold" | "fold_inside" | "unfold_inside" => {
+                    if let Some(widget) = ed.active_widget_mut() {
+                        match name {
+                            "fold_inside" => widget.fold_at_caret_and_inside(),
+                            "unfold_inside" => widget.unfold_at_caret_and_inside(),
+                            _ => {
+                                let _ = widget.unfold_at_caret() || widget.fold_at_caret();
+                            }
+                        }
+                    }
+                }
+                _ if name.starts_with("fold_level_") => {
+                    let Some(level) = name["fold_level_".len()..].parse().ok() else {
+                        return false;
+                    };
+                    if let Some(widget) = ed.active_widget_mut() {
+                        widget.fold_level(level);
+                    }
+                }
                 "unfold_all" => ed.unfold_all(),
                 "fold_all" => ed.fold_all(),
                 "toggle_all_folds" => ed.toggle_all_folds(),
@@ -1653,11 +1693,11 @@ impl super::HexApp {
                 tab.id(),
                 tab.path()?.to_path_buf(),
                 document.version(),
-                !document.indent().starts_with('\t'),
+                super::formatting::steps_of(document, tab_size),
             ))
         });
         self.mount_active_editor();
-        let Some((tab, path, version, insert_spaces)) = target else {
+        let Some((tab, path, version, (tab_size, insert_spaces))) = target else {
             return false;
         };
         let Some(request) = self.tools.request_format(&path, tab_size, insert_spaces) else {

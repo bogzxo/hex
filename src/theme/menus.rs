@@ -64,6 +64,35 @@ pub struct MenuState {
     pub compact_title_bar: bool,
     /// The folder is a Git repository, so the Git submenus have something to work on.
     pub has_repository: bool,
+    pub editor_shows: EditorShows,
+}
+
+/// What the editor shows beside the text itself, each with a row of its own in the View menu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EditorShows {
+    pub word_wrap: bool,
+    pub minimap: bool,
+    pub whitespace: bool,
+    pub sticky_scroll: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditorPart {
+    WordWrap,
+    Minimap,
+    Whitespace,
+    StickyScroll,
+}
+
+impl EditorShows {
+    const fn has(self, part: EditorPart) -> bool {
+        match part {
+            EditorPart::WordWrap => self.word_wrap,
+            EditorPart::Minimap => self.minimap,
+            EditorPart::Whitespace => self.whitespace,
+            EditorPart::StickyScroll => self.sticky_scroll,
+        }
+    }
 }
 
 impl Default for MenuState {
@@ -95,6 +124,7 @@ impl Default for MenuState {
             agents_ready: false,
             compact_title_bar: false,
             has_repository: false,
+            editor_shows: EditorShows::default(),
         }
     }
 }
@@ -145,6 +175,8 @@ enum Rule {
     Repository,
     /// Checked while the compact title bar is on.
     CompactChecked,
+    /// Checked while the editor shows this.
+    Shows(EditorPart),
     ThemeIndex(usize),
 }
 
@@ -176,7 +208,7 @@ impl Rule {
             Self::LastTestRun => state.tests_last_run,
             Self::AgentsReady => state.agents_ready,
             Self::Repository => state.has_repository,
-            Self::CompactChecked => true,
+            Self::CompactChecked | Self::Shows(_) => true,
         }
     }
 
@@ -190,6 +222,7 @@ impl Rule {
                 state.sidebar_visible && state.sidebar_view == SidebarView::Settings
             }
             Self::CompactChecked => state.compact_title_bar,
+            Self::Shows(part) => state.editor_shows.has(part),
             Self::ThemeIndex(idx) => AVAILABLE_THEMES
                 .get(idx)
                 .is_some_and(|(key, _)| key.eq_ignore_ascii_case(&state.active_theme_key)),
@@ -923,7 +956,7 @@ impl MainMenuController {
         self.add(
             "File/close",
             "Close All Tabs",
-            "",
+            "Ctrl+K Ctrl+W",
             "close-all",
             run("documents.close_all"),
             Rule::ActiveFile,
@@ -955,7 +988,7 @@ impl MainMenuController {
         self.add(
             "File/path",
             "Copy Relative Path",
-            "",
+            "Ctrl+K Ctrl+Shift+C",
             "file-symlink-file",
             run("file.copy_relative_path"),
             Rule::ActivePath,
@@ -963,7 +996,7 @@ impl MainMenuController {
         self.add(
             "File/path",
             "Reveal in Explorer",
-            "",
+            "Shift+Alt+R",
             "files",
             run("file.reveal"),
             Rule::ActivePath,
@@ -971,10 +1004,18 @@ impl MainMenuController {
         self.add(
             "File/path",
             "Compare with Saved",
-            "",
+            "Ctrl+K D",
             "diff",
             run("diff.compare_saved"),
             Rule::ActivePath,
+        );
+        self.add(
+            "File/path",
+            "Compare with Clipboard",
+            "Ctrl+K C",
+            "diff",
+            run("diff.compare_clipboard"),
+            Rule::ActiveFile,
         );
         self.add(
             "File/workspace",
@@ -1707,6 +1748,14 @@ impl MainMenuController {
             run("view.toggle_tab_moves_focus"),
             Rule::Always,
         );
+        for (label, shortcut, id, part) in [
+            ("Word Wrap", "Alt+Z", "dawn.word_wrap", EditorPart::WordWrap),
+            ("Minimap", "", "view.toggle_minimap", EditorPart::Minimap),
+            ("Render Whitespace", "", "view.toggle_whitespace", EditorPart::Whitespace),
+            ("Sticky Scroll", "", "view.toggle_sticky_scroll", EditorPart::StickyScroll),
+        ] {
+            self.add("View/shows", label, shortcut, "", run(id), Rule::Shows(part));
+        }
         self.add(
             "View/zoom",
             "Zoom In",

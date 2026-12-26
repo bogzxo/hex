@@ -8,8 +8,11 @@ pub mod args;
 mod caret_tests;
 #[cfg(test)]
 mod changed_tests;
+#[cfg(test)]
+mod command_tests;
 mod chrome;
 mod ci_checks;
+mod comparing;
 mod conflicts;
 pub mod commands;
 pub mod panels;
@@ -22,6 +25,7 @@ mod dusk_mode;
 mod engine_mode;
 mod extensions;
 mod farewell;
+mod formatting;
 mod guidance;
 mod hex_link;
 mod hidl_build;
@@ -2172,6 +2176,20 @@ impl HexApp {
     }
 
     fn save_active(&mut self, ask_path: bool) {
+        self.save_active_with(ask_path, true);
+    }
+
+    /// Saves the text on screen just as it is.
+    fn save_without_formatting(&mut self) {
+        if self.multibuffer_is_active() || self.notebooks_is_active() {
+            self.dispatch(AppAction::SaveActive);
+        } else if !self.rooms_save() {
+            self.save_active_with(false, false);
+        }
+    }
+
+    /// `tidy` does to the text what the settings want done when it's saved.
+    fn save_active_with(&mut self, ask_path: bool, tidy: bool) {
         let before = self.tab_identity(None);
         let needs_dialog = ask_path || self.editor.active_path().is_none();
         let outcome = if needs_dialog {
@@ -2192,7 +2210,7 @@ impl HexApp {
             self.session_keep_copies();
             self.with_editor(|ed| ed.save_active_as(&target))
         } else {
-            self.with_editor(|ed| ed.save_active_aside(true))
+            self.with_editor(|ed| ed.save_active_aside(tidy))
         };
 
         match outcome {
@@ -3923,8 +3941,8 @@ impl Drop for HexApp {
 
 impl Scene for HexApp {
     fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
-        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
-            self.shell_paste_text(text);
+        if let horizon::desktop::DesktopEvent::ClipboardText(text) = event {
+            self.shell_clipboard_text(text.as_deref().unwrap_or_default());
         }
     }
 
@@ -4047,12 +4065,14 @@ fn host_commands() -> Vec<CommandDescriptor> {
             shortcut: "Shift+Alt+C",
             action: AppAction::RunCommand("file.copy_path".to_owned()),
         },
-        make(
-            "file.copy_relative_path",
-            "File: Copy Relative Path",
-            "File",
-        ),
-        make("file.reveal", "File: Show in Folder", "File"),
+        CommandDescriptor {
+            shortcut: "Ctrl+K Ctrl+Shift+C",
+            ..make("file.copy_relative_path", "File: Copy Relative Path", "File")
+        },
+        CommandDescriptor {
+            shortcut: "Shift+Alt+R",
+            ..make("file.reveal", "File: Show in Folder", "File")
+        },
         make(
             "preferences.look",
             "Preferences: Look / Material...",

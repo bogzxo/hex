@@ -82,6 +82,8 @@ pub enum ExplorerFolderRequest {
     FindInFolder { folder: PathBuf, scope: String },
     /// "Move To...": ask for a folder, then [`ExplorerPanel::move_paths_to`].
     MoveTo(Vec<PathBuf>),
+    /// "Compare with Selected": two files side by side, `first` on the left.
+    Compare { first: PathBuf, second: PathBuf },
 }
 
 /// Metadata for an open-in-editor gesture emitted by [`ExplorerPanel`].
@@ -186,6 +188,8 @@ enum MenuCommand {
     RequestTrash(PathBuf),
     CopyPath(PathBuf),
     CopyRelativePath(PathBuf),
+    /// Keeps a file for "Compare with Selected" of another one.
+    SelectForCompare(PathBuf),
     ToggleTag(PathBuf, FinderTags),
     ClearTags(PathBuf),
     RemoveRoot(PathBuf),
@@ -386,6 +390,8 @@ pub struct ExplorerPanel {
     edit: Option<InlineEdit>,
     menu: Option<ContextMenu>,
     pending_trash: Option<PathBuf>,
+    /// The file another one can be compared with.
+    compares: Option<PathBuf>,
     drag: Option<DragState>,
     /// The folder that files from another program would be copied into, while they are held over it.
     held_files: Option<PathBuf>,
@@ -432,6 +438,7 @@ impl ExplorerPanel {
             edit: None,
             menu: None,
             pending_trash: None,
+            compares: None,
             drag: None,
             held_files: None,
             last_click: None,
@@ -1298,6 +1305,35 @@ impl ExplorerPanel {
         self.push_notice(said, false);
     }
 
+    /// What compares the file of a row, or the two files that are selected.
+    fn compare_entries(&self, row: &TreeRow, path: &Path, selected: &[PathBuf]) -> Vec<MenuEntry> {
+        let compare = |label: &str, first: &Path, second: &Path| {
+            let request = ExplorerFolderRequest::Compare { first: first.to_owned(), second: second.to_owned() };
+            menu_item(label, "", "diff", true, MenuCommand::Request(request))
+        };
+        if !row.kind.is_file() {
+            return Vec::new();
+        }
+        if let [first, second] = selected {
+            let files = first.is_file() && second.is_file();
+            return if files { vec![compare("Compare Selected", first, second)] } else { Vec::new() };
+        }
+        if selected.len() > 2 {
+            return Vec::new();
+        }
+        let mut entries = vec![menu_item(
+            "Select for Compare",
+            "",
+            "",
+            true,
+            MenuCommand::SelectForCompare(path.to_owned()),
+        )];
+        if let Some(first) = self.compares.as_deref().filter(|first| *first != path && first.is_file()) {
+            entries.push(compare("Compare with Selected", first, path));
+        }
+        entries
+    }
+
     fn open_row_menu(&mut self, row_idx: usize, pos: Vec2) {
         let Some(row) = self.workspace.visible_rows().get(row_idx).cloned() else {
             return;
@@ -1364,6 +1400,12 @@ impl ExplorerPanel {
                 }),
             ));
             entries.push(MenuEntry::Separator);
+
+            let compares = self.compare_entries(&row, &path, &target_paths);
+            if !compares.is_empty() {
+                entries.extend(compares);
+                entries.push(MenuEntry::Separator);
+            }
 
             entries.push(menu_item(
                 "Cut",
@@ -1683,6 +1725,10 @@ impl ExplorerPanel {
                 let text = self.workspace.relative_of(&path);
                 ctx.copy_text(text.clone());
                 self.push_notice(format!("Copied relative path: {text}"), false);
+            }
+            MenuCommand::SelectForCompare(path) => {
+                self.push_notice(format!("{} is selected for a comparison", file_name_str(&path)), false);
+                self.compares = Some(path);
             }
             MenuCommand::ToggleTag(path, tag) => {
                 self.workspace.toggle_tag(&path, tag);
@@ -3454,6 +3500,51 @@ mod name_tests {
         assert!(edit.line.key(Key::A, all));
         edit.line.insert("hero.glb");
         assert_eq!(edit.line.text(), "hero.glb");
+    }
+}
+
+#[cfg(test)]
+mod compare_tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn two_files_of_the_tree_can_be_compared() {
+        let folder = std::env::temp_dir().join(format!("hex-tree-compare-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("deep")).expect("a folder");
+        for name in ["a.txt", "b.txt"] {
+            fs::write(folder.join(name), name).expect("a file");
+        }
+        let mut panel = ExplorerPanel::empty();
+        assert!(panel.add_folder(&folder));
+        let row = |panel: &ExplorerPanel, name: &str| {
+            let is_it = |row: &&TreeRow| row.path.as_deref().and_then(Path::file_name) == Some(name.as_ref());
+            panel.workspace.visible_rows().iter().find(is_it).cloned().expect("a row")
+        };
+        let offered = |panel: &ExplorerPanel, name: &str, selected: &[PathBuf]| {
+            let row = row(panel, name);
+            let path = row.path.clone().expect("a path");
+            let entries = panel.compare_entries(&row, &path, selected);
+            let label = |entry| match entry {
+                MenuEntry::Item { label, .. } => label,
+                _ => String::new(),
+            };
+            entries.into_iter().map(label).collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
+        assert!(offered(&panel, "deep", &[]).is_empty());
+        let (first, second) = (folder.join("a.txt"), folder.join("b.txt"));
+        assert_eq!(offered(&panel, "a.txt", &[first.clone(), second.clone()]), ["Compare Selected"]);
+        assert!(offered(&panel, "a.txt", &[first.clone(), folder.join("deep")]).is_empty());
+        panel.compares = row(&panel, "a.txt").path;
+        assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
+        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare", "Compare with Selected"]);
+        // A file that is gone isn't offered.
+        fs::remove_file(&first).expect("a file");
+        assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare"]);
+        let _ = fs::remove_dir_all(&folder);
     }
 }
 

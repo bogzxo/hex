@@ -535,7 +535,7 @@ fn tab_index(ed: &crate::editor::Editor, path: &Path) -> Option<usize> {
 }
 
 /// A position in a line as a server counts it.
-fn character_of(line: &str, at: TextPosition, encoding: PositionEncodingKind) -> LspPosition {
+pub(in crate::app) fn character_of(line: &str, at: TextPosition, encoding: PositionEncodingKind) -> LspPosition {
     let column = at.column.min(line.len());
     let prefix = &line[..floor_boundary(line, column)];
     let character = match encoding {

@@ -7,15 +7,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
+use horizon::ui::commands::Choice;
 use horizon_tooling::Completion;
 use serde_json::Value;
 
 use super::HexApp;
+use super::dawn_extras::DawnPick;
 use super::tools::RequestMark;
 use super::vscode_import::{read_jsonc, vscode_file};
 use crate::bridge::{AppAction, CommandDescriptor};
 
 const CONFIGURE: &str = "snippets.configure";
+const INSERT: &str = "snippets.insert";
 /// How long after a look at the folders they are looked at again, when a list is asked for.
 const LOOKS_AGAIN: Duration = Duration::from_secs(2);
 const SEVERAL: &str = "code-snippets";
@@ -164,21 +167,82 @@ fn first_text(language: &str) -> String {
 
 impl HexApp {
     pub(super) fn snippets_commands() -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor {
-            id: CONFIGURE,
-            label: "Snippets: Edit the Ones for This Language",
-            category: "Preferences",
+        let command = |id: &'static str, label: &'static str, category: &'static str| CommandDescriptor {
+            id,
+            label,
+            category,
             shortcut: "",
-            action: AppAction::RunCommand(CONFIGURE.to_owned()),
-        }]
+            action: AppAction::RunCommand(id.to_owned()),
+        };
+        vec![
+            command(CONFIGURE, "Snippets: Edit the Ones for This Language", "Preferences"),
+            command(INSERT, "Snippets: Insert Snippet...", "Edit"),
+        ]
     }
 
     pub(super) fn snippets_run_command(&mut self, cmd: &str) -> bool {
-        if cmd != CONFIGURE {
-            return false;
+        match cmd {
+            CONFIGURE => self.snippets_edit(),
+            INSERT => self.snippets_list(),
+            _ => return false,
         }
-        self.snippets_edit();
         true
+    }
+
+    /// Lists the snippets of the language of the text in front. The one that is picked is written at the caret.
+    fn snippets_list(&mut self) {
+        let Some(language) = self.snippets_language() else {
+            self.set_status("Open a file to insert a snippet into.", false);
+            return;
+        };
+        self.snippets_look();
+        let mut found: Vec<Snippet> = self.snippets.of_language(&language).cloned().collect();
+        if self.snippets_say_what_is_wrong() && found.is_empty() {
+            return;
+        }
+        if found.is_empty() {
+            self.set_status("There are no snippets for this language yet, \"Snippets: Edit the Ones for This Language\" makes some.", false);
+            return;
+        }
+        found.sort_by_key(|one| one.name.to_lowercase());
+        let row = |one: Snippet| {
+            let mut choice = Choice::new("snippet", one.name);
+            choice.icon = "symbol-snippet".to_owned();
+            choice.quiet = one.prefixes.join(", ");
+            choice.detail = one.about.lines().next().unwrap_or_default().to_owned();
+            (choice, DawnPick::Snippet(one.body))
+        };
+        self.dawn_pick("Select a snippet to insert", found.into_iter().map(row).collect());
+    }
+
+    /// Writes a snippet at the caret and goes to the first place to fill in.
+    pub(super) fn snippets_insert(&mut self, body: &str) {
+        self.with_editor(|ed| {
+            if let Some(code) = ed.active_widget_mut() {
+                code.insert_snippet(body);
+                code.reveal_caret();
+            }
+        });
+        self.mount_active_editor();
+        self.after_direct_edit();
+        self.focus_editor_slot();
+    }
+
+    /// Says what is wrong with a file of snippets, once each time it's saved.
+    fn snippets_say_what_is_wrong(&mut self) -> bool {
+        let wrong = self.snippets.wrong.take();
+        let is_wrong = wrong.is_some();
+        if let Some(wrong) = wrong {
+            self.set_status(wrong, true);
+        }
+        is_wrong
+    }
+
+    /// Reads what is new in the user's folder and in the project's.
+    fn snippets_look(&mut self) {
+        let mut folders: Vec<PathBuf> = self.snippets_folder().into_iter().collect();
+        folders.extend(self.primary_root().map(|root| root.join(".vscode")));
+        self.snippets.look(&folders, Instant::now());
     }
 
     /// The folder beside the settings, `None` for a Hex that keeps nothing.
@@ -230,17 +294,13 @@ impl HexApp {
         let Some(language) = self.snippets_language() else {
             return;
         };
-        let mut folders: Vec<PathBuf> = self.snippets_folder().into_iter().collect();
-        folders.extend(self.primary_root().map(|root| root.join(".vscode")));
-        self.snippets.look(&folders, Instant::now());
+        self.snippets_look();
         let fits = |one: &&Snippet| {
             one.prefixes.iter().any(|word| word.to_lowercase().contains(&first.to_lowercase().to_string()))
         };
         let found: Vec<Snippet> = self.snippets.of_language(&language).filter(fits).cloned().collect();
         items.extend(rows(found.into_iter(), items.first()));
-        if let Some(wrong) = self.snippets.wrong.take() {
-            self.set_status(wrong, true);
-        }
+        self.snippets_say_what_is_wrong();
     }
 
     /// Copies the user's snippets from VS Code. Files that Hex has already stay as they are. How many came over.

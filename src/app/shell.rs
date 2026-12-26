@@ -46,7 +46,7 @@ use crate::palette::{
 };
 use crate::settings::{Keybindings, SettingsPanel, SettingsPanelTab, THEME};
 use crate::terminal::Terminal;
-use crate::theme::{MainMenuController, MenuState};
+use crate::theme::{EditorShows, MainMenuController, MenuState};
 
 /// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
 const PALETTE_GAP: f32 = 56.0;
@@ -84,8 +84,10 @@ pub(super) struct ShellState {
     /// The notice cards and the history behind them.
     toasts: toasts::ToastState,
     /// Paste was asked for by a menu; the host reads the clipboard and calls
-    /// [`HexApp::shell_paste_text`].
+    /// [`HexApp::shell_clipboard_text`].
     paste_requested: bool,
+    /// The text of the clipboard is compared when it comes, not pasted.
+    compares_clipboard: bool,
     /// The key that started a command which goes on while it is held, and the command.
     held: Option<(Key, AppAction)>,
     /// What the keys would have started, kept instead of started while a test listens.
@@ -220,6 +222,7 @@ impl HexApp {
             tests_last_run: self.testing_command_available("test.repeat"),
             agents_ready: !self.options.no_ai,
             compact_title_bar: self.shell_compact_title_bar(),
+            editor_shows: self.shell_editor_shows(),
             has_repository: self.primary_root().is_some() && {
                 let vcs = self.vcs.borrow();
                 vcs.active_repository().is_some() || !vcs.repositories().is_empty()
@@ -228,6 +231,17 @@ impl HexApp {
         };
         state.set_recent_files(&self.recent_files);
         state
+    }
+
+    /// What the editor shows beside the text, for the marks in the View menu.
+    fn shell_editor_shows(&self) -> EditorShows {
+        let settings = self.settings.borrow();
+        EditorShows {
+            word_wrap: settings.wrap_code,
+            minimap: settings.minimap,
+            whitespace: settings.render_whitespace == "all",
+            sticky_scroll: settings.sticky_scroll,
+        }
     }
 
     /// Show the live shortcut of every menu item from [`Keybindings`] (rebinds and the Visual
@@ -632,6 +646,7 @@ impl HexApp {
             || prev.game_running != self.engine_has_child()
             || prev.active_theme_key != self.theme.key()
             || prev.compact_title_bar != self.shell_compact_title_bar()
+            || prev.editor_shows != self.shell_editor_shows()
             || prev.agents_ready != !self.options.no_ai
             || prev.recent_files.as_slice() != self.recent_files.entries()
         {
@@ -1023,6 +1038,7 @@ impl HexApp {
             }
             "edit.paste" => {
                 self.shell_state.paste_requested = true;
+                self.shell_state.compares_clipboard = false;
                 true
             }
             // The Test menu is the Test Explorer's. The test task has a command of its own, `tasks.run_test_task`.
@@ -1087,14 +1103,31 @@ impl HexApp {
 
     /// Whether a menu asked for Paste since the last call. **Call** once a frame in
     /// `Scene::update`: when it is `true`, ask the desktop for the clipboard text
-    /// (`c.commands.request_clipboard_text()`), and hand it to [`Self::shell_paste_text`] from
+    /// (`c.commands.request_clipboard_text()`), and hand it to [`Self::shell_clipboard_text`] from
     /// `Scene::desktop_event` (`DesktopEvent::ClipboardText(Ok(text))`).
     pub(super) fn shell_take_paste_request(&mut self) -> bool {
         std::mem::take(&mut self.shell_state.paste_requested)
     }
 
-    /// Insert the clipboard text the desktop answered with at the caret of the active editor.
-    pub(super) fn shell_paste_text(&mut self, text: &str) {
+    /// Asks for the text of the clipboard to compare it with the one on screen.
+    pub(super) fn shell_compare_clipboard(&mut self) {
+        self.shell_state.paste_requested = true;
+        self.shell_state.compares_clipboard = true;
+    }
+
+    /// The text of the clipboard as the desktop answered, empty when it holds none.
+    pub(super) fn shell_clipboard_text(&mut self, text: &str) {
+        let compares = std::mem::take(&mut self.shell_state.compares_clipboard);
+        match (compares, text.is_empty()) {
+            (true, true) => self.set_status("The clipboard holds no text to compare.", true),
+            (true, false) => self.compare_with_clipboard(text),
+            (false, true) => {}
+            (false, false) => self.shell_paste_text(text),
+        }
+    }
+
+    /// Inserts a text at the caret of the active editor.
+    fn shell_paste_text(&mut self, text: &str) {
         if self.editor.is_empty() {
             return;
         }

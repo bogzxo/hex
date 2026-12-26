@@ -36,6 +36,10 @@ pub(in crate::app) enum DawnPick {
     StopTrusting(crate::vcs::trust::About, String),
     /// A branch or a tag, and what picking it does with it.
     Git(crate::vcs::SourceControlAction),
+    /// An open file the one on screen is compared with, `None` for one of the disk.
+    Compare(Option<crate::editor::TabId>),
+    /// A snippet that is written at the caret.
+    Snippet(String),
     /// The heading of a group, or a row that only says something.
     Nothing,
 }
@@ -128,7 +132,7 @@ impl HexApp {
     }
 
     /// Closes the overlay and gives the keyboard back to what had it.
-    pub(super) fn dawn_close_picker(&mut self, restore_focus: bool) {
+    pub(in crate::app) fn dawn_close_picker(&mut self, restore_focus: bool) {
         let Some(open) = self.dawn_state.picker.open.take() else {
             return;
         };
@@ -189,6 +193,8 @@ impl HexApp {
             DawnPick::Extension(at) => self.extension_picked(at),
             DawnPick::StopTrusting(about, place) => self.vcs_stop_trusting(about, &place),
             DawnPick::Git(action) => self.vcs_do(action),
+            DawnPick::Compare(other) => self.compare_with_tab(other),
+            DawnPick::Snippet(body) => self.snippets_insert(&body),
             DawnPick::Nothing => {}
         }
     }

@@ -1508,6 +1508,13 @@ impl Tools {
                 shortcut: "Shift+Alt+F",
                 action: AppAction::FormatActive,
             },
+            CommandDescriptor {
+                id: "lsp.format_selection",
+                label: "Format Selection",
+                category: "Language",
+                shortcut: "Ctrl+K Ctrl+F",
+                action: AppAction::RunCommand("lsp.format_selection".into()),
+            },
         ];
         list.extend(debug_extra_commands());
         list
@@ -2032,7 +2039,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Run",
             "Ctrl+Shift+F9",
         ),
-        cmd("debug.show_console", "Show Debug Console", "View", ""),
+        cmd("debug.show_console", "Show Debug Console", "View", "Ctrl+Shift+Y"),
         cmd("hidl.values", "Show HIDL Values", "View", ""),
         cmd("hidl.console", "Show HIDL Console", "View", ""),
         cmd(

@@ -410,6 +410,7 @@ impl super::HexApp {
                 self.workspace_find_in_folder(&folder, &scope);
             }
             ExplorerFolderRequest::MoveTo(paths) => self.workspace_move_to_dialog(&paths),
+            ExplorerFolderRequest::Compare { first, second } => self.compare_files(&first, &second),
         }
     }
 

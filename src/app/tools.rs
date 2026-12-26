@@ -316,6 +316,10 @@ impl super::HexApp {
                 self.tools_format_active();
                 true
             }
+            "lsp.format_selection" => {
+                self.tools_format_selection();
+                true
+            }
             "lsp.code_actions" => {
                 self.tools_request_code_actions();
                 true
@@ -613,23 +617,6 @@ impl super::HexApp {
 
     /// Requests full-document formatting using current tab size / spaces preference. The edits
     /// are applied only if the document is unchanged when the server answers.
-    pub(super) fn tools_format_active(&mut self) {
-        let Some(mark) = self.tools_request_origin(None) else {
-            return;
-        };
-        let (tab_size, insert_spaces) = {
-            let s = self.settings.borrow();
-            (s.tab_size.max(1) as u32, s.insert_spaces)
-        };
-        let id = self
-            .tools
-            .request_format(&mark.path, tab_size, insert_spaces);
-        match id {
-            Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "Format Document"),
-        }
-    }
-
     /// Requests code actions for the current caret.
     pub(super) fn tools_request_code_actions(&mut self) {
         let Some(mark) = self.tools_request_origin(None) else {
@@ -1080,7 +1067,7 @@ impl super::HexApp {
         }
     }
 
-    fn tools_handle_lsp_response(&mut self, done: LspCompleted) {
+    pub(super) fn tools_handle_lsp_response(&mut self, done: LspCompleted) {
         if self.documents_format_answered(&done) {
             return;
         }
@@ -1103,6 +1090,12 @@ impl super::HexApp {
                 if stale =>
             {
                 // The caret or text moved on; the next request will say what is true now
+            }
+            (LspRequestKind::FormatOnType, answer) => {
+                // Nobody asked for it by hand, so nothing is said about it.
+                if let (false, Answer::Edits(Some(edits)), Some(path)) = (stale, answer, done.path) {
+                    let _ = self.tools_apply_text_edits(&path, &edits);
+                }
             }
             (_, Answer::Failed(err)) => {
                 self.set_status(format!("LSP error: {err}"), true);
@@ -1216,12 +1209,13 @@ impl super::HexApp {
                     self.rooms_list_references(places, encoding);
                 }
             }
-            (LspRequestKind::Format | LspRequestKind::FormatRange, Answer::Edits(Some(edits))) => {
+            (kind @ (LspRequestKind::Format | LspRequestKind::FormatRange), Answer::Edits(Some(edits))) => {
+                let done_to = if kind == LspRequestKind::Format { "document" } else { "selection" };
                 if stale {
                     self.set_status("Document changed while formatting; format again", true);
                 } else if let Some(path) = done.path {
                     match self.tools_apply_text_edits(&path, &edits) {
-                        Ok(()) => self.set_status("Formatted document", false),
+                        Ok(()) => self.set_status(format!("Formatted {done_to}"), false),
                         Err(refusal) => self.set_status(format!("Format: {refusal}"), true),
                     }
                 }
@@ -1421,6 +1415,9 @@ impl super::HexApp {
             }
             ServerSelection::Selected { spec, trusted: false, .. } => {
                 format!("the {}, which waits until this folder is trusted", title(&spec.name))
+            }
+            ServerSelection::Selected { spec, .. } if self.tools.lsp.serves(path) => {
+                return format!("The {} has nothing for {action}.", title(&spec.name));
             }
             ServerSelection::Selected { spec, .. } => {
                 format!("the {}, which doesn't run for this file", title(&spec.name))

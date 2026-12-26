@@ -806,6 +806,11 @@ impl LspManager {
         })
     }
 
+    /// Whether a server that is ready has the file open.
+    pub fn serves(&self, path: &Path) -> bool {
+        self.server_for(path).is_some_and(|(_, managed)| managed.server.is_ready())
+    }
+
     pub fn triggers_formatting(&self, path: &Path, ch: char) -> bool {
         self.server_for(path)
             .is_some_and(|(_, m)| m.server.triggers_formatting(ch))

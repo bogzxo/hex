@@ -198,6 +198,12 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
             "Shift+Alt+Z",
         ),
         ("dawn.word_wrap", "View: Toggle Word Wrap", "View", "Alt+Z"),
+        ("view.toggle_minimap", "View: Toggle Minimap", "View", ""),
+        ("view.toggle_line_numbers", "View: Toggle Line Numbers", "View", ""),
+        ("view.toggle_whitespace", "View: Toggle Render Whitespace", "View", ""),
+        ("view.toggle_sticky_scroll", "View: Toggle Sticky Scroll", "View", ""),
+        ("view.toggle_inlay_hints", "View: Toggle Inlay Hints", "View", ""),
+        ("file.encoding", "File: Change Line Endings or Encoding...", "File", ""),
         (
             "dawn.language_mode",
             "View: Change Language Mode",
@@ -504,7 +510,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "panel.output",
             label: "Panel: Show Output",
             category: "Terminal",
-            shortcut: "",
+            shortcut: "Ctrl+Shift+U",
             action: AppAction::ShowBottomTab(BottomTab::Output),
         },
         CommandDescriptor {
@@ -1112,12 +1118,14 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
     match canonical {
         // The Engine workspace has a scene to save.
         "file.save" | "file.save_as" => ctx.has_active_document || ctx.engine_active,
+        "file.save_without_formatting" | "file.encoding" => ctx.has_active_document && !ctx.engine_active,
         // The scene lies over the text of the file and has its own way back.
         "edit.undo"
         | "edit.redo"
         | "edit.find_in_file"
         | "edit.replace_in_file"
         | "lsp.format_document"
+        | "lsp.format_selection"
         | "lsp.trigger_completion"
         | "lsp.code_actions"
         | "hidl.fix_all_performance" => ctx.has_active_document && !ctx.engine_active,

@@ -377,7 +377,7 @@ impl HexApp {
 
     /// Line endings and encoding in one list: the swap first (a press of the C# item does that),
     /// then the encoding the file is saved in.
-    pub(super) fn shell_open_encoding_picker(&mut self) {
+    pub(in crate::app) fn shell_open_encoding_picker(&mut self) {
         let (ending, encoding) =
             self.with_editor(|ed| (ed.active_line_ending(), ed.active_encoding()));
         self.mount_active_editor();
