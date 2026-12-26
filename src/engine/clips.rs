@@ -60,6 +60,33 @@ type Hand = [BTreeMap<Role, String>; 2];
 /// The rig files of both, in the same order.
 type Rigs = [RigFile; 2];
 
+/// Puts in what somebody said. What was known of the other bones stays.
+fn put_in(rig: &mut RigFile, said: &BTreeMap<Role, String>) {
+    rig.bones.retain(|role, name| !said.contains_key(role) && !said.values().any(|said| said == name));
+    rig.bones.extend(said.clone());
+}
+
+/// What a trial adds to the rig files. They are read again when a clip is taken, as somebody may have changed them meanwhile.
+#[derive(Clone, Default)]
+struct Said {
+    hand: Hand,
+    /// What was known of the bones of the file from outside of the project, or from another file with the same bones. The file's
+    /// own rig file in the project counts before it.
+    brought: RigFile,
+}
+
+impl Said {
+    /// What the rig file of a file with clips says with it.
+    fn theirs(&self, now: RigFile) -> RigFile {
+        let mut rig = if now.is_empty() { self.brought.clone() } else { now };
+        if rig.bones.is_empty() {
+            rig.bones = self.brought.bones.clone();
+        }
+        put_in(&mut rig, &self.hand[0]);
+        rig
+    }
+}
+
 /// A question for a bone that has to be known, and whose name says nothing.
 struct Ask {
     /// 0 is the file and 1 the figure, as in [`Hand`].
@@ -77,6 +104,8 @@ pub(super) struct Pair {
     to: Motion,
     /// What was mapped by hand before, for the file and for the figure.
     rigs: Rigs,
+    /// See [`Said::brought`].
+    brought: RigFile,
     list: ClipList,
     /// Where the file lies in the project, if it is in there already.
     place: Option<String>,
@@ -88,13 +117,10 @@ impl Pair {
         self.to.rig.clips.iter().map(|clip| clip.name.clone()).collect()
     }
 
-    /// The rig files with what was said by hand. What was known of their other bones stays.
+    /// The rig files with what was said by hand.
     fn rigs_with(&self, hand: &Hand) -> Rigs {
         let mut rigs = self.rigs.clone();
-        for (rig, said) in rigs.iter_mut().zip(hand) {
-            rig.bones.retain(|role, name| !said.contains_key(role) && !said.values().any(|said| said == name));
-            rig.bones.extend(said.clone());
-        }
+        rigs.iter_mut().zip(hand).for_each(|(rig, said)| put_in(rig, said));
         rigs
     }
 
@@ -201,7 +227,14 @@ fn mapped_alike(root: &Path, motion: &Motion) -> Option<RigFile> {
 }
 
 fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
-    let mut theirs = read_rig(file)?;
+    let place = place_of(root, file);
+    // A copy that was taken before has a rig file of its own.
+    let mut theirs = place.as_ref().map_or(Ok(RigFile::default()), |place| read_rig(&root.join(place)))?;
+    let mut brought = RigFile::default();
+    if theirs.is_empty() && !file.starts_with(root) {
+        theirs = read_rig(file)?;
+        brought = theirs.clone();
+    }
     let mut from = read_motion(file, &theirs)?;
     if from.rig.clips.is_empty() {
         return Err(format!("{} has no clip in it", name_of(file)));
@@ -211,7 +244,8 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
         && !bones_of(&from, &theirs, &own).missing().is_empty()
         && let Some(alike) = mapped_alike(root, &from)
     {
-        theirs.bones = alike.bones;
+        theirs.bones.clone_from(&alike.bones);
+        brought.bones = alike.bones;
         from = read_motion(file, &theirs)?;
     }
     let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
@@ -221,7 +255,8 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
     if to.rig.joints.is_empty() {
         return Err(format!("{model} has no bones that a clip could move"));
     }
-    Ok(Pair { from, to, rigs: [theirs, own], list: read_list(root, model)?, place: place_of(root, file) })
+    let list = read_list(root, model)?;
+    Ok(Pair { from, to, rigs: [theirs, own], brought, list, place })
 }
 
 /// Where a file lies in the project, itself or as a copy that was taken before.
@@ -315,11 +350,12 @@ pub(super) fn write_beside(root: &Path, inside: &str, text: &str) -> Result<Path
     Ok(path)
 }
 
-/// Writes down what was mapped by hand. A file with clips has its own rig file, since another model may have clips from it.
-/// Gives back the file if it is new or another one now.
-fn write_rig(root: &Path, of: &str, rig: &RigFile) -> Result<Option<PathBuf>, String> {
+/// Changes the rig file beside a model or a file with clips, which has its own, since another model may have clips from it. It is
+/// read right before, so that nothing is lost that somebody wrote into it. Gives back the file if it is new or another one now.
+fn change_rig(root: &Path, of: &str, change: impl FnOnce(RigFile) -> RigFile) -> Result<Option<PathBuf>, String> {
     let before = read_rig(&root.join(of))?;
-    if rig.is_empty() || *rig == before {
+    let rig = change(before.clone());
+    if rig.is_empty() || rig == before {
         return Ok(None);
     }
     write_beside(root, &file_of(of), &rig.write()?).map(Some)
@@ -333,10 +369,11 @@ fn take(
     (model, own): (&str, &[String]),
     (which, from): (usize, &str),
     how: Carry,
-    [theirs, own_rig]: &Rigs,
+    said: &Said,
 ) -> Result<Taken, String> {
-    // It is read before anything is copied, so that a list with a mistake in it leaves everything as it was.
+    // They are read before anything is copied, so that a mistake in one of them leaves everything as it was.
     let mut list = read_list(root, model)?;
+    read_rig(&root.join(model))?;
     let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(&home(root), file)? };
     let inside = there.strip_prefix(root).map_err(|_| "the file is outside of the project".to_owned())?;
     let inside = inside.to_string_lossy().replace('\\', "/");
@@ -344,7 +381,7 @@ fn take(
     let there_from = if there.file_stem() == file.file_stem() {
         from.to_owned()
     } else {
-        let copy = read_motion(&there, theirs)?;
+        let copy = read_motion(&there, &said.theirs(read_rig(&there)?))?;
         copy.rig.clips.get(which).ok_or_else(|| format!("{} has no clip {from}", name_of(&there)))?.name.clone()
     };
     let name = free_name(&list, own, &called(from, file), &inside, &there_from);
@@ -354,10 +391,14 @@ fn take(
         None => list.clips.push(clip),
     }
     // The bones come first, so that whoever cooks the model in between doesn't make the clip without them.
-    let rigs = [write_rig(root, &inside, theirs)?, write_rig(root, model, own_rig)?];
+    let theirs = change_rig(root, &inside, |rig| said.theirs(rig))?;
+    let own_rig = change_rig(root, model, |mut rig| {
+        put_in(&mut rig, &said.hand[1]);
+        rig
+    })?;
     let path = write_list(root, model, &list)?;
     // The model comes too: it is made anew, although its own file is the same.
-    let files = [there, path, root.join(model)].into_iter().chain(rigs.into_iter().flatten()).collect();
+    let files = [there, path, root.join(model)].into_iter().chain(theirs).chain(own_rig).collect();
     Ok(Taken { name, files, is_gone: false })
 }
 
@@ -612,8 +653,9 @@ impl Trial {
         let (which, clips) = self.clips();
         let Some(from) = clips.get(which).map(|clip| clip.name.clone()).filter(|_| self.can_be_taken()) else { return };
         let (root, file, model, how) = (self.root.clone(), self.file.clone(), self.model.clone(), self.how);
-        let (rigs, own) = self.pair.as_ref().map(|pair| (pair.rigs_with(&self.hand), pair.own())).unwrap_or_default();
-        self.takes = Some(work(move || take(&root, &file, (&model, &own), (which, &from), how, &rigs)));
+        let (brought, own) = self.pair.as_ref().map(|pair| (pair.brought.clone(), pair.own())).unwrap_or_default();
+        let said = Said { hand: self.hand.clone(), brought };
+        self.takes = Some(work(move || take(&root, &file, (&model, &own), (which, &from), how, &said)));
     }
 
     fn remove(&mut self) {
@@ -840,7 +882,7 @@ mod tests {
     fn a_clip_that_is_taken_twice_is_there_once_and_another_one_gets_its_own_name() {
         let (outside, project) = project("twice");
         let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
-        let names = |how| take(&project.0, &file, (model, &[]), (0, "wave"), how, &Rigs::default()).unwrap().name;
+        let names = |how| take(&project.0, &file, (model, &[]), (0, "wave"), how, &Said::default()).unwrap().name;
         assert_eq!([names(Carry::default()), names(Carry { feet: false, ..Carry::default() })], ["wave", "wave"]);
         let list = read_list(&project.0, model).unwrap();
         assert_eq!((list.clips.len(), list.clips[0].how.feet), (1, false));
@@ -858,7 +900,7 @@ mod tests {
         let file = outside.0.join("idle.bvh");
         std::fs::write(&file, wave()).unwrap();
         let own = ["idle".to_owned()];
-        let taken = take(&project.0, &file, (model, &own), (0, "idle"), Carry::default(), &Rigs::default()).unwrap();
+        let taken = take(&project.0, &file, (model, &own), (0, "idle"), Carry::default(), &Said::default()).unwrap();
         assert_eq!(taken.name, "idle_2");
         assert!(!taken.files.iter().any(|file| file.to_string_lossy().ends_with(".rig.hor")), "nobody said anything about bones");
     }
@@ -948,6 +990,57 @@ mod tests {
     }
 
     #[test]
+    fn what_somebody_wrote_into_the_rig_files_meanwhile_stays() {
+        let (outside, project) = project("meanwhile");
+        let text = wave().replace("LeftArm\n{\nOFFSET 18 20 0", "Thing_1\n{\nOFFSET 18 8 0");
+        let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
+        let copy = project.0.join("assets/animations/wave.bvh");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&file, &text).unwrap();
+        std::fs::write(&copy, &text).unwrap();
+        let sized = |of: &Path, radius: f32| {
+            let mut rig = read_rig(of).unwrap();
+            rig.colliders.insert("head".into(), horizon::rig3d::ColliderEdit { radius: Some(radius), height: None });
+            let path = of.with_extension("rig.hor");
+            std::fs::write(path, rig.write().unwrap()).unwrap();
+        };
+        let head = |of: &Path| read_rig(of).unwrap().colliders.get("head").and_then(|edit| edit.radius);
+        let (arm, own_arm) = (Role::UpperArm(Side::Left), "somebody's arm");
+        // Once from the project itself, then from where the file came from.
+        for (file, radius) in [(&copy, 0.2), (&file, 0.3)] {
+            let mut trial = Trial::new(&project.0, file.clone(), model.into(), 0, "Player".into());
+            wait(&mut trial);
+            while let Some(ask) = &trial.ask {
+                let number = ask.offers.iter().position(|(name, _)| name == "Thing_1").expect("it is one of them");
+                trial.press(Press::Bone(number));
+            }
+            wait(&mut trial);
+            assert!(trial.can_be_taken(), "{:?}", trial.wrong);
+            sized(&copy, radius);
+            sized(&project.0.join(model), radius + 0.05);
+            // The figure's names say everything, so nobody is asked for its bones.
+            trial.hand[1].insert(arm, own_arm.into());
+            trial.take();
+            let taken = wait(&mut trial).unwrap();
+            assert_eq!(head(&copy), Some(radius));
+            assert_eq!(head(&project.0.join(model)), Some(radius + 0.05));
+            assert_eq!(read_rig(&copy).unwrap().bones.get(&arm).map(String::as_str), Some("Thing_1"));
+            assert_eq!(read_rig(&project.0.join(model)).unwrap().bones.get(&arm).map(String::as_str), Some(own_arm));
+            assert_eq!(taken.name, "wave");
+        }
+        assert!(!outside.0.join("wave.rig.hor").exists(), "nothing is written outside of the project");
+        // What somebody took back meanwhile doesn't come back.
+        let mut trial = Trial::new(&project.0, copy.clone(), model.into(), 0, "Player".into());
+        wait(&mut trial);
+        let mut rig = read_rig(&project.0.join(model)).unwrap();
+        rig.bones.clear();
+        std::fs::write(project.0.join("assets/models/figure.rig.hor"), rig.write().unwrap()).unwrap();
+        trial.take();
+        wait(&mut trial).unwrap();
+        assert!(read_rig(&project.0.join(model)).unwrap().bones.is_empty());
+    }
+
+    #[test]
     fn a_clip_can_be_taken_away_again_and_its_file_stays() {
         let (outside, project) = project("away");
         let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
@@ -990,7 +1083,7 @@ mod tests {
         let list = project.0.join("assets/models/figure.clips.hor");
         std::fs::write(&list, "let clips = { clips: [ };").unwrap();
         let wave = outside.0.join("wave.bvh");
-        let error = take(&project.0, &wave, (model, &[]), (0, "wave"), Carry::default(), &Rigs::default()).unwrap_err();
+        let error = take(&project.0, &wave, (model, &[]), (0, "wave"), Carry::default(), &Said::default()).unwrap_err();
         assert!(error.contains("figure.clips.hor"), "{error}");
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "let clips = { clips: [ };");
         assert!(!project.0.join("assets/animations").exists());
