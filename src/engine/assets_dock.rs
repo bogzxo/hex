@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -16,6 +16,8 @@ use super::{Hint, Hit, Region, label, pill};
 pub(super) enum Tab {
     #[default]
     Assets,
+    /// The view paints this one itself.
+    Markers,
     Animation,
     Console,
     Profiler,
@@ -269,6 +271,8 @@ pub(super) struct AssetsDock {
     notes: HashMap<PathBuf, Rc<str>>,
     /// The models whose cards were on show without a picture.
     pub bare: RefCell<Vec<PathBuf>>,
+    /// How far the list of markers can be scrolled.
+    pub over: Cell<f32>,
 }
 
 impl AssetsDock {
@@ -443,6 +447,7 @@ impl AssetsDock {
 
     pub fn max_scroll(&self, bounds: Rect) -> f32 {
         match self.tab {
+            Tab::Markers => self.over.get(),
             Tab::Assets => {
                 let count = self.shown().len();
                 let (columns, pitch, _) = cells(self.list, bounds.width - 16.0);
@@ -488,6 +493,7 @@ impl AssetsDock {
         let mut x = bounds.x + 8.0;
         for (tab, title) in [
             (Tab::Assets, "Assets"),
+            (Tab::Markers, "Markers"),
             (Tab::Animation, "Sprite & Anim"),
             (Tab::Console, "Console"),
             (Tab::Profiler, "Profiler"),
@@ -505,6 +511,7 @@ impl AssetsDock {
             (bounds.height - 41.0).max(0.0),
         );
         match self.tab {
+            Tab::Markers => {}
             Tab::Assets => {
                 let mut x = body.x;
                 for (category, title) in Category::ALL {

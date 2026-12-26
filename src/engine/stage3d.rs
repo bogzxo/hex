@@ -115,7 +115,7 @@ pub(super) struct Stage3D {
     /// The left button moves the scene along, because the hand is chosen or Space is held.
     pub hand: bool,
     /// The size of the frame in pixels, which picks count in.
-    extent: [u32; 2],
+    pub extent: [u32; 2],
     pub wind: Wind,
     pub debug: DebugView,
     /// What is culled stays as it is while the camera moves on.

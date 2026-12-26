@@ -1,0 +1,11 @@
+/// Plays the sound now and then, never quite in step.
+behaviour {{Kind}}Rule() {
+    expects { {{kind}}: {{Kind}} }
+
+    on ready {
+        while me.{{kind}}.{{file}} != "" {
+            await (me.{{kind}}.{{every}} * random.float(0.7, 1.3) * 1s);
+            play_sound(me.{{kind}}.{{file}}, at: me.world_position);
+        }
+    }
+}

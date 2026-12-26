@@ -12,8 +12,8 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
-use super::document::{Document, Entity, field_value, is_place};
-use super::inspector::{TAGS, tags_in};
+use super::document::{Document, Entity, is_place};
+use super::tags;
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hint, Hit, Region, icon, label, pill};
 
@@ -176,8 +176,7 @@ impl SceneTree {
                         .as_ref()
                         .is_some_and(|b| b.to_lowercase().contains(kind))
             } else if let Some(tag) = word.strip_prefix("tag:") {
-                field_value(&node.fields, &doc.source, &[TAGS])
-                    .is_some_and(|v| tags_in(v).iter().any(|one| one.to_lowercase() == tag))
+                tags::of(node, &doc.source).any(|one| one.to_lowercase() == tag)
             } else {
                 node.name.to_lowercase().contains(&word)
             }

@@ -97,6 +97,8 @@ pub(super) struct EngineState {
     play_waiting: bool,
     /// Whether the game was started from its own first scene last, and not in the one that was open.
     from_first: bool,
+    /// The marker the player begins at, by its names from the top.
+    from_place: Option<String>,
     /// The game was started to run without the debugger.
     pub(super) undebugged: bool,
     lines: Option<Receiver<GameLine>>,
@@ -575,6 +577,10 @@ impl super::HexApp {
             }
             "engine:run" => self.engine_run(),
             "engine:run_game" => self.engine_run_game(),
+            other if other.starts_with("engine:run_from:") => {
+                let place = other["engine:run_from:".len()..].to_owned();
+                self.engine_run_from(place);
+            }
             "engine:stop" => self.engine_stop_or_let_end(),
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
@@ -1618,13 +1624,28 @@ impl super::HexApp {
     /// Plays the scene that is open in the Engine workspace, or the game from its first one if a prefab is.
     pub(super) fn engine_run(&mut self) {
         self.engine_state.from_first = false;
+        self.engine_state.from_place = None;
         self.engine_state.undebugged = false;
         self.engine_run_again();
     }
 
-    /// The same without the debugger, so that nothing stops the scripts and they run as fast as in a published game.
-    pub(super) fn engine_run_undebugged(&mut self) {
+    /// Plays the open scene, and whoever plays begins at one of its places.
+    fn engine_run_from(&mut self, place: String) {
         self.engine_state.from_first = false;
+        self.engine_state.from_place = Some(place);
+        self.engine_state.undebugged = false;
+        self.engine_run_again();
+    }
+
+    /// The same without the debugger, so that nothing stops the scripts and they run as fast as in a published game. While
+    /// a marker is chosen the game begins there.
+    pub(super) fn engine_run_undebugged(&mut self) {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        if let Some(place) = view.and_then(EngineWorkspaceView::place_to_play) {
+            return self.engine_run_from(place);
+        }
+        self.engine_state.from_first = false;
+        self.engine_state.from_place = None;
         self.engine_state.undebugged = true;
         self.engine_run_again();
     }
@@ -1632,6 +1653,7 @@ impl super::HexApp {
     /// Plays the game from the scene it starts with.
     fn engine_run_game(&mut self) {
         self.engine_state.from_first = true;
+        self.engine_state.from_place = None;
         self.engine_state.undebugged = false;
         self.engine_run_again();
     }
@@ -1685,6 +1707,9 @@ impl super::HexApp {
             .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
         {
             view.warn_before_play();
+        }
+        if let Some(place) = self.engine_state.from_place.clone().filter(|_| bridge_flag) {
+            args.extend(["--from".to_owned(), place]);
         }
         let runtime = Runtime::listen().ok();
         let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
@@ -2274,6 +2299,10 @@ impl super::HexApp {
         let mut open = Vec::new();
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_state.widget.and_then(|id| self.ui.bounds(id));
+        // A name that changes in every file leaves those alone.
+        let unsaved: Vec<PathBuf> = (self.editor.tabs().iter().filter(|tab| tab.is_dirty()))
+            .filter_map(|tab| tab.path().map(Path::to_path_buf))
+            .collect();
         if (self.engine_state.active || !collected.is_empty() || sample.is_some())
             && let Some(id) = self.engine_state.widget
             && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
@@ -2291,6 +2320,7 @@ impl super::HexApp {
             if let Some(bounds) = bounds {
                 wrote |= view.follow_incoming(bounds);
             }
+            view.unsaved_tabs = unsaved;
             wrote |= view.follow_files();
             let news = view.follow_folder();
             wrote |= news.redraw;

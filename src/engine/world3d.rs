@@ -66,9 +66,38 @@ struct Node {
     id: EntityId,
     name: String,
     enabled: bool,
+    /// Its tags, those of its prefab too.
+    tags: Vec<String>,
     pose: Option<Transform3DSpec>,
     components: Vec<(ComponentSpec, Option<ComponentId>)>,
     children: Vec<Node>,
+}
+
+/// An entity of the scene as its files have it, for who shows what has no look of its own.
+pub(super) struct Seen<'a> {
+    pub id: EntityId,
+    pub name: &'a str,
+    node: &'a Node,
+}
+
+impl<'a> Seen<'a> {
+    /// The kinds of its components, those of scripts too.
+    pub fn kinds(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        self.node.components.iter().map(|(spec, _)| &*spec.type_name)
+    }
+
+    /// What is written in the component of this kind, its prefab's fields included.
+    pub fn fields(&self, kind: &str) -> Option<&'a ComponentSpec> {
+        self.node.components.iter().map(|(spec, _)| spec).find(|spec| spec.type_name == kind)
+    }
+
+    pub fn is_leaf(&self) -> bool {
+        self.node.children.is_empty()
+    }
+
+    pub fn tags(&self) -> &'a [String] {
+        &self.node.tags
+    }
 }
 
 /// Every node by the names from the root of the scene down, and how the document has it.
@@ -416,6 +445,17 @@ impl DocumentWorld3D {
         ![self.sun, self.sky].contains(&id) && self.world.hierarchy_enabled(id)
     }
 
+    /// Every entity in the order of the document, what comes from prefabs with them.
+    pub fn each<'a>(&'a self, see: &mut dyn FnMut(Seen<'a>)) {
+        fn level<'a>(nodes: &'a [Node], see: &mut dyn FnMut(Seen<'a>)) {
+            for node in nodes {
+                see(Seen { id: node.id, name: &node.name, node });
+                level(&node.children, see);
+            }
+        }
+        level(&self.nodes, see);
+    }
+
     /// Whether nothing of the document stands in the world.
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
@@ -540,7 +580,7 @@ impl Apply<'_> {
         };
         let id = id.unwrap_or_else(|_| self.world.spawn(spec.name.clone()));
         self.world.set_spatial(id, Spatial::None);
-        Node { id, name: spec.name.clone(), enabled: true, pose: None, components: vec![], children: vec![] }
+        Node { id, name: spec.name.clone(), enabled: true, tags: vec![], pose: None, components: vec![], children: vec![] }
     }
 
     fn entity(&mut self, node: &mut Node, spec: &EntitySpec) {
@@ -551,6 +591,7 @@ impl Apply<'_> {
             self.world.set_spatial(node.id, pose);
             touched = true;
         }
+        node.tags.clone_from(&spec.tags);
         if node.enabled != spec.enabled {
             node.enabled = spec.enabled;
             self.world.set_entity_enabled(node.id, spec.enabled);

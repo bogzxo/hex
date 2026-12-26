@@ -23,6 +23,10 @@ pub(crate) mod incoming;
 mod inspector;
 mod library3d;
 pub(crate) mod listing;
+mod marker_checks;
+mod marker_kinds;
+mod marker_list;
+mod markers3d;
 mod masks;
 pub(crate) mod morph;
 pub(crate) mod moved;
@@ -32,6 +36,7 @@ mod play;
 pub(crate) use play::movement_override;
 pub(crate) use saves::SaveNews;
 mod prefabs;
+mod project_names;
 pub(crate) mod publish;
 mod path3d;
 mod rig3d;
@@ -44,6 +49,7 @@ pub(crate) mod side_preview;
 mod snap3d;
 mod stage3d;
 pub(crate) mod states;
+mod tags;
 pub(crate) mod thumbs;
 mod together;
 mod tools;
@@ -166,6 +172,20 @@ enum Hit {
     View3D(viewport3d::Chip),
     /// An entry of the menu "Arrange" of the 3D view.
     Arrange(viewport3d::Arrange),
+    /// A tag in the list of all of them, and how many of the chosen have it.
+    Tag(String, tags::Has),
+    /// One that the project doesn't have yet.
+    NewTag(String),
+    /// Takes a tag from all that are chosen.
+    TakeTag(String),
+    ManageTags,
+    /// The icon of an entity in the 3D view.
+    Mark(usize),
+    PlaceMarks,
+    PlaceKind(String),
+    NewKind,
+    Listed(marker_list::Press),
+    KindDialog(marker_kinds::Press),
 }
 
 /// A line of a menu that only says what the ones below it are.
@@ -425,6 +445,13 @@ enum Edit {
     /// Another name for a state of the running game.
     State(String),
     Field(usize, Property),
+    /// A tag to give or to take.
+    Tag,
+    /// What the list of markers is searched for.
+    Find,
+    /// Another name in every file of the project.
+    Rename(project_names::What, String),
+    DeclareTag,
 }
 
 struct Pictures {
@@ -484,6 +511,10 @@ enum Popup {
     Views,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
+    /// The tags of the project, for the field that they are in.
+    Tags(Property, Vec<String>),
+    /// The kinds of markers.
+    Kinds,
 }
 
 impl Popup {
@@ -498,7 +529,8 @@ impl Popup {
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::Create => Some(Hit::AddEntity),
             Self::Components => Some(Hit::AddComponent),
-            Self::Options(property, _) => Some(Hit::Property(property.clone())),
+            Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
+            Self::Kinds => Some(Hit::PlaceMarks),
             Self::Prefabs => None,
         }
     }
@@ -643,6 +675,18 @@ pub(crate) struct EngineWorkspaceView {
     shift: bool,
     /// The same of `Ctrl`, or `Cmd` on a Mac.
     primary: bool,
+    /// What the files of the project call their tags, kinds of markers and fields.
+    names: project_names::ProjectNames,
+    marks: markers3d::Held,
+    list: marker_list::MarkerList,
+    checks: marker_checks::Checks,
+    kind_dialog: Option<marker_kinds::KindDialog>,
+    /// An entity the view moves to once it has the scene.
+    goes_to: Option<usize>,
+    /// The entity the game is to begin at, for the app to start it.
+    play_from: Option<String>,
+    /// The files that are open as text with changes that aren't saved.
+    pub(crate) unsaved_tabs: Vec<PathBuf>,
 }
 
 /// Fields as the lines of a component.
@@ -711,6 +755,14 @@ impl EngineWorkspaceView {
             tree_area: Cell::new(Rect::ZERO),
             shift: false,
             primary: false,
+            names: Default::default(),
+            marks: Default::default(),
+            list: Default::default(),
+            checks: Default::default(),
+            kind_dialog: None,
+            goes_to: None,
+            play_from: None,
+            unsaved_tabs: Vec::new(),
         }
     }
 
@@ -734,6 +786,10 @@ impl EngineWorkspaceView {
         self.inspector = Inspector::default();
         self.viewport.reset_assets();
         self.play_document = None;
+        (self.names, self.list, self.checks) = Default::default();
+        (self.kind_dialog, self.goes_to) = (None, None);
+        *self.marks.get_mut() = Default::default();
+        self.marks.get_mut().keeps = self.root.as_deref().map(markers3d::Keeps::read).unwrap_or_default();
         self.refresh_files();
         let first = preferred
             .filter(|path| self.scenes.contains(path))
@@ -787,6 +843,7 @@ impl EngineWorkspaceView {
         let selected = self.dock.selected.and_then(|index| self.dock.files.get(index)).cloned();
         self.dock.selected = selected.and_then(|file| files.iter().position(|other| *other == file));
         self.dock.set_files(self.root.as_deref(), files);
+        self.names.forget();
         self.forget_pictures();
         self.scenes = self
             .dock
@@ -816,6 +873,9 @@ impl EngineWorkspaceView {
         }
         if changes.manifest {
             self.read_first_scene();
+        }
+        if changes.manifest || changes.written.iter().any(|path| Self::has_names(path)) {
+            self.names.forget();
         }
         let of = |kinds: &[Category]| {
             let is = |path: &&PathBuf| Category::path(path).is_some_and(|kind| kinds.contains(&kind));
@@ -964,6 +1024,7 @@ impl EngineWorkspaceView {
         self.behaviours.retain(|_, (held, _)| real(held) != written);
         self.inspector.enums.retain(|(_, _, held)| real(held) != written);
         self.read_script(path, source);
+        self.names.forget();
         self.inspector.invalidate();
         self.play.forget();
     }
@@ -1417,7 +1478,10 @@ impl EngineWorkspaceView {
             return;
         }
         self.remember_choice();
-        let said = match self.step_prefab(redo) {
+        // A scene that is saved goes along with the other files of its step, or its file would say something else than they.
+        let is_of_several = |doc: &Document| doc.next_file_changes(redo).is_some_and(|all| !together::is_of_a_prefab(&all));
+        let goes_along = self.document.as_ref().is_some_and(|doc| !doc.dirty() && is_of_several(doc));
+        let said = match self.step_files(redo) {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
         };
@@ -1427,6 +1491,9 @@ impl EngineWorkspaceView {
             } else {
                 doc.undo();
             }
+        }
+        if goes_along {
+            self.save_aside();
         }
         self.result(said.map_or(Ok(()), Err));
         let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
@@ -1928,6 +1995,8 @@ impl EngineWorkspaceView {
             Popup::States => self.state_menu(),
             Popup::Views => self.view_menu(),
             Popup::Arrange => self.arrange_menu(),
+            Popup::Tags(_, names) => self.tag_menu(names),
+            Popup::Kinds => self.kind_menu(),
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1972,7 +2041,13 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) => None,
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag => None,
+            Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
+            Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
+            Edit::DeclareTag => {
+                let plus = find(&Hit::Listed(marker_list::Press::DeclareTag))?;
+                Some(Rect::new(plus.right() - 200.0, plus.y, 200.0, plus.height))
+            }
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -2045,6 +2120,10 @@ impl EngineWorkspaceView {
                 Edit::New => "Find what to make",
                 Edit::File => "Find file",
                 Edit::State(_) => "New name of the snapshot",
+                Edit::Tag => "Find or make a tag",
+                Edit::Find => "Search places",
+                Edit::Rename(..) => "New name in every file",
+                Edit::DeclareTag => "New tag",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -2080,7 +2159,26 @@ impl EngineWorkspaceView {
             let theme = ctx.theme;
             ctx.canvas.clipped(row, |c| {
                 let Some(file) = &file else {
-                    label(c, ctx.font, &text, row.x + 7.0, row.y + 4.0, theme.text);
+                    let picture = Rect::new(row.x + 5.0, row.y + 4.0, 16.0, 16.0);
+                    let indent = match &hit {
+                        Hit::Tag(_, has) => {
+                            if let Some((name, fallback)) = tags::sign(*has) {
+                                icon(c, ctx.font, picture, name, fallback, theme.accent_text());
+                            }
+                            22.0
+                        }
+                        Hit::PlaceKind(kind) => {
+                            if let Some(kind) = self.names.index.kind(kind) {
+                                let marker = &kind.kind.marker;
+                                let color = markers3d::color_of(marker.color);
+                                markers3d::paint_disc(c, ctx.font, picture, Some(marker.icon), color, false);
+                            }
+                            22.0
+                        }
+                        Hit::NewTag(_) | Hit::ManageTags | Hit::NewKind => 22.0,
+                        _ => 0.0,
+                    };
+                    label(c, ctx.font, &text, row.x + 7.0 + indent, row.y + 4.0, theme.text);
                     return;
                 };
                 let picture = Rect::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0);
@@ -2163,7 +2261,10 @@ impl EngineWorkspaceView {
             self.edit_text(Some(Key::Enter), None);
         }
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
-        let searched = |editor: &Editor| matches!(editor.kind, Edit::File | Edit::Component | Edit::New);
+        let searched = |editor: &Editor| {
+            use Edit::*;
+            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag)
+        };
         let done = |editor: &Editor| editor.fault.is_some() || editor.all || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
             self.edit = None;
@@ -2244,7 +2345,34 @@ impl EngineWorkspaceView {
                             self.write_property(id, &property, file);
                         }
                     }
-                    Edit::Tree | Edit::Assets => {}
+                    Edit::Tag => {
+                        let typed = !editor.text.trim().is_empty();
+                        self.edit = Some(editor);
+                        let first = self.popup.as_ref().and_then(|popup| self.options(popup).into_iter().next());
+                        match first.map(|(_, hit)| hit).filter(|_| typed) {
+                            Some(Hit::Tag(tag, has)) => self.press_tag(&tag, has),
+                            Some(Hit::NewTag(tag)) => self.make_tag(&tag),
+                            _ => (self.popup, self.edit) = (None, None),
+                        }
+                        // The list stays for the next one.
+                        return true;
+                    }
+                    Edit::Rename(ref what, ref from) => {
+                        let (what, from) = (what.clone(), from.clone());
+                        if let Err(why) = self.look_for_name(what, &from, editor.text.trim()) {
+                            editor.fault = Some(why);
+                            self.edit = Some(editor);
+                            return true;
+                        }
+                    }
+                    Edit::DeclareTag => {
+                        if let Err(why) = self.declare_tag(editor.text.trim()) {
+                            editor.fault = Some(why);
+                            self.edit = Some(editor);
+                            return true;
+                        }
+                    }
+                    Edit::Tree | Edit::Assets | Edit::Find => {}
                 }
                 self.popup = None;
                 return true;
@@ -2275,6 +2403,10 @@ impl EngineWorkspaceView {
             }
             Edit::Assets => {
                 self.dock.search.clone_from(&editor.text);
+                self.dock.offset = 0.0;
+            }
+            Edit::Find => {
+                self.list.search.clone_from(&editor.text);
                 self.dock.offset = 0.0;
             }
             _ => {}
@@ -2489,6 +2621,19 @@ impl EngineWorkspaceView {
             Hit::Tool(tool) => self.viewport.tool = tool,
             Hit::View3D(chip) => self.press_3d(chip),
             Hit::Arrange(entry) => self.arrange(entry),
+            Hit::Tag(tag, has) => self.press_tag(&tag, has),
+            Hit::NewTag(tag) => self.make_tag(&tag),
+            Hit::TakeTag(tag) => self.press_tag(&tag, tags::Has::All),
+            Hit::ManageTags => {
+                (self.popup, self.edit) = (None, None);
+                (self.dock.tab, self.dock.offset) = (Tab::Markers, 0.0);
+            }
+            Hit::Mark(index) => self.found_3d(ctx, Some(index), self.shift || self.primary),
+            Hit::PlaceMarks => self.place_marks(),
+            Hit::PlaceKind(kind) => self.place_kind(&kind),
+            Hit::NewKind => self.new_kind(),
+            Hit::Listed(press) => self.press_listed(press, double),
+            Hit::KindDialog(press) => self.press_kind(press),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
             Hit::SceneMenu => {
                 self.popup = match self.popup {
@@ -2737,39 +2882,13 @@ impl EngineWorkspaceView {
         ctx.redraw();
     }
 
-    /// The tags of the project and those that other entities of the scene have, each with the list as it is once it is chosen.
-    /// One that the entity has already is marked, and choosing it takes it away.
-    fn tags_to_choose(&self, value: &str) -> Vec<(String, String)> {
-        let own = inspector::tags_in(value);
-        let manifest = self.project.as_ref().and_then(|root| std::fs::read_to_string(root.join("project.hor")).ok());
-        let mut known = horizon::assets2d::project_tags(&manifest.unwrap_or_default());
-        let lists = self.document.iter().flat_map(|doc| {
-            doc.entities.iter().filter_map(|entity| document::field_value(&entity.fields, &doc.source, &[inspector::TAGS]))
-        });
-        for tag in own.iter().cloned().chain(lists.flat_map(inspector::tags_in)) {
-            if !known.contains(&tag) {
-                known.push(tag);
-            }
-        }
-        let choice = |tag: String| {
-            let mut list = own.clone();
-            let shown = match list.iter().position(|has| *has == tag) {
-                Some(at) => {
-                    list.remove(at);
-                    format!("\u{2713} {tag}")
-                }
-                None => {
-                    list.push(tag.clone());
-                    tag
-                }
-            };
-            (shown, inspector::list_of_tags(&list))
-        };
-        known.into_iter().map(choice).collect()
-    }
-
     fn edit_property(&mut self, property: Property, point: Vec2, bounds: Rect, double: bool) {
         let Some(id) = self.selected() else { return };
+        if property.kind == Kind::Tags {
+            let is_open = matches!(self.popup, Some(Popup::Tags(..)));
+            if is_open { (self.popup, self.edit) = (None, None) } else { self.open_tags() }
+            return;
+        }
         // A click picks a colour or shapes a curve; a second one types it.
         if matches!(property.kind, Kind::Color | Kind::Curve) && !double {
             self.open_popover(property, bounds);
@@ -2816,7 +2935,6 @@ impl EngineWorkspaceView {
             Kind::Choice if &*property.key == "origin" => {
                 document::ORIGINS.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
             }
-            Kind::Choice if property.component.is_none() && &*property.key == inspector::TAGS => self.tags_to_choose(&value),
             Kind::Choice if matches!(property.key.rsplit('.').next(), Some("layer" | "sorting_layer")) => {
                 let manifest = self.project.as_ref().map(|root| std::fs::read_to_string(root.join("project.hor")));
                 let layers = horizon::assets2d::project_layers(&manifest.and_then(Result::ok).unwrap_or_default());
@@ -3119,6 +3237,8 @@ impl EngineWorkspaceView {
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
             "set-down" => self.set_down_3d(),
+            "play-from" => self.play_from = self.selected().and_then(|id| self.path_of(id)),
+            "place-marker" => self.place_marks(),
             "group" => self.arrange(viewport3d::Arrange::Group),
             "ungroup" => self.arrange(viewport3d::Arrange::Ungroup),
             "to-view" => self.arrange(viewport3d::Arrange::ToView),
@@ -3131,6 +3251,24 @@ impl EngineWorkspaceView {
             _ => return false,
         }
         true
+    }
+
+    /// The names that lead to an entity from the top, as the player takes them.
+    fn path_of(&self, id: usize) -> Option<String> {
+        let document = self.document.as_ref()?;
+        let up = std::iter::successors(Some(id), |id| document.entities[*id].parent);
+        let mut names: Vec<_> = up.map(|id| &*document.entities[id].name).collect();
+        names.reverse();
+        Some(names.join("."))
+    }
+
+    /// The marker that is chosen, for a game that begins there.
+    pub(crate) fn place_to_play(&self) -> Option<String> {
+        let id = self.selected()?;
+        self.open_scene()?;
+        let marks = self.marks.borrow();
+        let is_place = marks.all().any(|(mark, _)| mark.index == id && mark.kind.is_some());
+        self.path_of(id).filter(|_| is_place)
     }
 
     /// Gives the prefab of a copy the value the copy has in a field.
@@ -3488,11 +3626,11 @@ impl Widget for EngineWorkspaceView {
         true
     }
     fn accepts_text(&self) -> bool {
-        self.edit.is_some()
+        self.edit.is_some() || self.kind_dialog.is_some()
     }
     fn wants_tab(&self) -> bool {
         // One of several numbers, where it goes to the next.
-        self.edit.as_ref().is_some_and(|editor| editor.axis.is_some())
+        self.kind_dialog.is_some() || self.edit.as_ref().is_some_and(|editor| editor.axis.is_some())
     }
     fn accepts_scroll(&self) -> bool {
         true
@@ -3523,6 +3661,9 @@ impl Widget for EngineWorkspaceView {
         }
         self.dock
             .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
+        if self.dock.tab == Tab::Markers {
+            self.paint_markers(ctx, layout.dock, &mut hits);
+        }
         for (i, splitter) in layout.splits.into_iter().enumerate() {
             // The two at the sides belong to the scene.
             if in_front && i != 2 {
@@ -3586,6 +3727,7 @@ impl Widget for EngineWorkspaceView {
                 ctx.canvas, ctx.theme, ctx.font, ghost, &thumb, path, false, 0.7,
             );
         }
+        self.paint_kind_dialog(ctx, area, &mut hits);
         *self.hits.borrow_mut() = hits;
         if self.thumbs.pending() {
             ctx.redraw_after(0.05);
@@ -3597,6 +3739,9 @@ impl Widget for EngineWorkspaceView {
             self.tick_in_front(ctx, dt);
         } else if self.is_3d() {
             self.tick_3d(ctx, dt);
+        }
+        if let Some(delay) = self.tick_names() {
+            ctx.redraw_after(delay);
         }
         let layout = self.layout(ctx.bounds);
         let hovered = self.hover.and_then(|p| match self.hit(p) {
@@ -3749,8 +3894,17 @@ impl Widget for EngineWorkspaceView {
             return Vec::new();
         };
         let prefab = id.is_some_and(|i| self.document.as_ref().unwrap().entities[i].base.is_some());
-        let mut entries =
-            vec![ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add")];
+        let mut entries = vec![];
+        // What one opens the menu of a marker for comes first.
+        if id.is_some() && self.place_to_play().is_some() {
+            let shortcut = if cfg!(target_os = "macos") { "Cmd+F5" } else { "Ctrl+F5" };
+            entries.push(ContextMenuEntry::new("play-from", "Play From Here").with_icon("play").with_shortcut(shortcut));
+        }
+        let first = entries.len();
+        entries.push(ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add").with_separator_before(first > 0));
+        if self.is_3d() {
+            entries.push(ContextMenuEntry::new("place-marker", "Place Markers").with_icon("location").with_shortcut("M"));
+        }
         entries.extend(
             self.component_kinds()
                 .into_iter()
@@ -3801,6 +3955,9 @@ impl Widget for EngineWorkspaceView {
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
         if self.context_action(id) {
+            if let Some(place) = self.play_from.take() {
+                ctx.emit(Action::Custom(format!("engine:run_from:{place}")));
+            }
             ctx.focus();
             ctx.redraw();
             true
@@ -3811,6 +3968,9 @@ impl Widget for EngineWorkspaceView {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
+        if self.kind_dialog.is_some() {
+            return self.kind_event(ctx, event);
+        }
         let layout = self.layout(area);
         self.remember_choice();
         if self.event_in_front(ctx, event, &layout) || self.is_3d() && self.event_3d(ctx, event, layout.view) {
@@ -4028,6 +4188,7 @@ impl Widget for EngineWorkspaceView {
                 } else if layout.inspect.contains(event.mouse) {
                     let max = self.inspector.overflow.get();
                     self.inspector.scroll = (self.inspector.scroll - delta).clamp(0.0, max);
+                } else if layout.dock.contains(event.mouse) && self.scroll_kinds(layout.dock, event.mouse, delta) {
                 } else if layout.dock.contains(event.mouse) {
                     let max = self.dock.max_scroll(layout.dock);
                     self.dock.offset = if self.dock.tab == Tab::Console {
@@ -4258,6 +4419,10 @@ mod script_saved_tests {
 
         pub(super) fn view(&self) -> &EngineWorkspaceView {
             self.ui.get(self.id).unwrap()
+        }
+
+        pub(super) fn view_mut(&mut self) -> &mut EngineWorkspaceView {
+            self.ui.get_mut(self.id).unwrap()
         }
 
         pub(super) fn area(&self, wanted: impl Fn(&Hit) -> bool) -> Rect {
@@ -4509,40 +4674,6 @@ mod script_saved_tests {
         assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
     }
 
-    /// The game reads a list, so that is what the inspector writes, whether a tag is chosen or typed.
-    #[test]
-    fn an_entity_gets_several_tags_from_the_menu_and_by_typing() {
-        let folder = tempfile::tempdir().unwrap();
-        std::fs::write(folder.path().join("project.hor"), "project {\n    name: \"Mine\",\n    tags: [player, night],\n}\n").unwrap();
-        let mut shown = Shown::new("scene 2d\nentity Hero {\n    tags: [night],\n}\nentity Coin {\n    tags: [coin],\n}\nentity Post {}\n");
-        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-        view.project = Some(folder.path().to_path_buf());
-        let tags = Property::new(None, inspector::TAGS, "[]");
-        assert_eq!(tags.kind, Kind::Choice);
-        let offered = |view: &mut EngineWorkspaceView| {
-            view.edit_property(tags.clone(), Vec2::ZERO, Shown::BOUNDS, false);
-            let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
-            offered
-        };
-        let has = |view: &EngineWorkspaceView, id: usize| view.shown_value(id, &tags).unwrap();
-        view.select(Some(0));
-        let first = offered(view);
-        let labels: Vec<_> = first.iter().map(|(label, _)| &**label).collect();
-        assert_eq!(labels, ["player", "\u{2713} night", "coin"]);
-        assert_eq!(view.write_property(0, &tags, &first[0].1), None);
-        assert_eq!(has(view, 0), "[night, player]");
-        let second = offered(view);
-        assert_eq!(view.write_property(0, &tags, &second[1].1), None);
-        assert_eq!(has(view, 0), "[player]");
-        // Typed, with brackets or without, and a name of two words.
-        for (typed, wanted) in [("player, night, player", "[player, night]"), ("[coin]", "[coin]"), ("old coin", "[\"old coin\"]"), ("", "[]")] {
-            assert_eq!(view.write_property(2, &tags, typed), None);
-            assert_eq!(has(view, 2), wanted, "from {typed:?}");
-        }
-        let scene = &view.document.as_ref().unwrap().source;
-        horizon::assets2d::SceneSpec::parse(scene).unwrap_or_else(|error| panic!("{error}\n{scene}"));
-    }
-
     #[test]
     fn a_field_that_names_something_offers_what_there_is() {
         let folder = tempfile::tempdir().unwrap();
@@ -4707,8 +4838,8 @@ mod script_saved_tests {
 
     #[test]
     fn a_list_opens_at_its_field() {
-        let mut shown = Shown::new("scene 2d\nentity A {\n  tags: [hero]\n}\nentity B {\n  tags: [foe]\n}\n");
-        let field = shown.field(inspector::TAGS);
+        let mut shown = Shown::new("scene 2d\nentity A {\n  origin: center\n}\nentity B {\n  origin: center\n}\n");
+        let field = shown.field("origin");
         shown.click(field.center());
         let first = shown.area(|hit| matches!(hit, Hit::Choice(..)));
         assert!(first.x < field.right() && first.right() > field.x, "{first:?} at {field:?}");

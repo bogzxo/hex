@@ -78,7 +78,7 @@ fn spread(spans: &[Span], axis: usize) -> Vec<f32> {
 }
 
 /// Where an entity is after it went `by` metres in the world. `None` below a parent that is flat.
-pub(super) fn shifted(document: &Document, index: usize, by: Vec3) -> Option<(usize, Place3)> {
+pub(in crate::engine) fn shifted(document: &Document, index: usize, by: Vec3) -> Option<(usize, Place3)> {
     let node = &document.entities[index];
     let parent = node.parent.map_or(Affine3A::IDENTITY, |parent| document.world3(parent));
     let place = node.place(&document.source);
