@@ -599,7 +599,7 @@ impl Viewport3D {
         self.act(&chosen);
         self.try_on(&chosen);
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
-        self.stage.draw(&self.scene.world, area, card, frame);
+        self.stage.draw(&self.scene.world, area, &[], card, frame);
         let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
@@ -1037,7 +1037,7 @@ impl EngineWorkspaceView {
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         // What the renderer did comes over the link that drawing uses too, so it is read here and not in a tick.
         let mut held = self.view3d.borrow_mut();
-        let Some(view) = &mut *held else { return stage3d::paint_empty(ctx, stage3d::SCENE, area) };
+        let Some(view) = &mut *held else { return stage3d::paint_layer(ctx, stage3d::SCENE, area) };
         view.stage.paint(ctx, area);
         let light = match view.scene.light() {
             Light::Scene => "Scene light",

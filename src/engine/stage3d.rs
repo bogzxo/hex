@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3};
 use horizon::Frame;
 use horizon::components3d::Quality3D;
 use horizon::graphics::Card;
-use horizon::render3d::{DebugView, GpuLayer, PickTicket};
+use horizon::render3d::{Camera, DebugView, GpuLayer, PickTicket};
 use horizon::scene::{EntityId, World};
 use horizon::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
 use horizon_core::Rect;
@@ -88,6 +88,18 @@ pub(super) enum CameraInput {
     Nothing,
 }
 
+/// Another camera on the same world, shown in an area of its own, such as a preview in the corner. It has no outline and
+/// nothing is picked in it.
+#[allow(dead_code)] // for the preview of the Rig Editor
+pub(super) struct Inset {
+    /// One of its own, as each viewport has.
+    pub layer: GpuLayer,
+    pub area: Rect,
+    pub camera: Camera,
+    /// `Auto` takes what the viewport has.
+    pub quality: Quality3D,
+}
+
 pub(super) struct Stage3D {
     layer: GpuLayer,
     pub extractor: Extractor3D,
@@ -123,8 +135,8 @@ pub(super) fn join(boxes: impl Iterator<Item = (Vec3, Vec3)>) -> Option<(Vec3, V
     boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
-/// What is shown in place of a frame until there is one.
-pub(super) fn paint_empty(ctx: &mut Paint<'_>, layer: GpuLayer, area: Rect) {
+/// Shows a layer that a viewport or an [`Inset`] has filled by the time the canvas is drawn.
+pub(super) fn paint_layer(ctx: &mut Paint<'_>, layer: GpuLayer, area: Rect) {
     ctx.canvas.fill_rect(area, ctx.theme.sunken());
     ctx.canvas.gpu_layer(layer, area);
 }
@@ -165,11 +177,14 @@ impl Stage3D {
     }
 
     /// Puts `world` into the frame, for the renderer, as it is seen in `area`. One that names no quality is drawn as the game
-    /// draws it on this `card`. The first frame looks through the camera of the world or, without one, at all there is.
-    pub fn draw(&mut self, world: &World, area: Rect, card: Option<&Card>, frame: &mut Frame) {
+    /// draws it on this `card`. The first frame looks through the camera of the world or, without one, at all there is. The
+    /// `insets` may be others in each frame, that changes nothing here.
+    pub fn draw(&mut self, world: &World, area: Rect, insets: &[Inset], card: Option<&Card>, frame: &mut Frame) {
         self.look_as_the_game(world);
-        self.extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
-        let view = ViewRequest3D {
+        let scale = frame.scale_factor;
+        let extent = |area: Rect| (area.size() * scale).round().max(Vec2::ONE).as_uvec2().to_array();
+        self.extent = extent(area);
+        let own = ViewRequest3D {
             layer: self.layer,
             extent: self.extent,
             camera: Some(self.eye.camera()),
@@ -181,14 +196,26 @@ impl Stage3D {
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
         };
+        // The one of the viewport stays the first, because the renderer goes by the number for what it keeps of the last frame.
+        let further = insets.iter().map(|inset| ViewRequest3D {
+            layer: inset.layer,
+            extent: extent(inset.area),
+            camera: Some(inset.camera),
+            quality: inset.quality,
+            debug: DebugView::Lit,
+            freeze_culling: false,
+            outline: None,
+            ..own.clone()
+        });
+        let mut views: Vec<_> = std::iter::once(own.clone()).chain(further).collect();
         if let Some(seconds) = self.wind.time(Instant::now()) {
             self.extractor.set_time(seconds);
         }
-        let mut shown = self.extractor.extract(world, 1.0, std::slice::from_ref(&view));
+        let mut shown = self.extractor.extract(world, 1.0, &views);
         if !self.extractor.is_loading() && self.look_at_all(world, area.size()) {
             self.extractor.cut();
-            let view = ViewRequest3D { camera: Some(self.eye.camera()), ..view };
-            shown = self.extractor.extract(world, 1.0, &[view]);
+            views[0].camera = Some(self.eye.camera());
+            shown = self.extractor.extract(world, 1.0, &views);
         }
         frame.world3d = Some(shown);
         if let Some(next) = self.next_frame() {
@@ -204,7 +231,7 @@ impl Stage3D {
 
     /// Shows the layer that [`draw`](Self::draw) has filled by the time the canvas is drawn.
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
-        paint_empty(ctx, self.layer, area);
+        paint_layer(ctx, self.layer, area);
         if !self.extractor.was_drawn() {
             let text = "Preparing the 3D view";
             let at = area.center() - Vec2::new(ctx.font.measure(text, 13.0).x * 0.5, 8.0);
@@ -509,7 +536,7 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             frame.wake_after = None;
-            stage.draw(&world, AREA, None, &mut frame);
+            stage.draw(&world, AREA, &[], None, &mut frame);
             if !stage.extractor.is_loading() {
                 break;
             }
@@ -530,8 +557,75 @@ mod tests {
 
         // Somebody else wants a frame sooner, and what is still doesn't put that off.
         frame.wake_after = Some(0.01);
-        stage.draw(&world, AREA, None, &mut frame);
+        stage.draw(&world, AREA, &[], None, &mut frame);
         assert_eq!(frame.wake_after, Some(0.01));
+    }
+
+    #[test]
+    fn a_preview_comes_and_goes_and_the_viewport_keeps_its_last_frame() {
+        let mut world = World::new();
+        let block = world.spawn("Block");
+        world.add(block, PrototypeBlock3D::default());
+        let mut stage = stage(SCENE);
+        let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+        let until = Instant::now() + Duration::from_secs(20);
+        while {
+            stage.draw(&world, AREA, &[], None, &mut frame);
+            stage.extractor.is_loading()
+        } {
+            assert!(Instant::now() < until, "the block never comes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stage.extractor.mark([block]);
+        let camera = Eye::towards(Vec3::new(0.0, 1.0, 4.0), Vec3::ZERO).camera();
+        let preview = |width| Inset {
+            layer: GpuLayer(8),
+            area: Rect::new(700.0, 60.0, width, 100.0),
+            camera,
+            quality: Quality3D::Performance,
+        };
+        for (insets, cut) in [(vec![], None), (vec![preview(160.0)], Some(true)), (vec![preview(200.0)], Some(false)), (vec![], None)] {
+            stage.draw(&world, AREA, &insets, None, &mut frame);
+            let views = &frame.world3d.as_ref().unwrap().views;
+            assert_eq!(views.len(), 1 + insets.len());
+            assert!(!views[0].cut && views[0].layer == SCENE && views[0].extent == [800, 600] && views[0].outline.is_some());
+            assert_eq!(views.get(1).map(|view| view.cut), cut);
+            if let Some(view) = views.get(1) {
+                assert_eq!((view.layer, view.extent), (GpuLayer(8), [insets[0].area.width as u32, 100]));
+                assert!(view.camera == camera && view.outline.is_none());
+                assert!(view.settings.render_scale < views[0].settings.render_scale, "it isn't cheaper than the viewport");
+            }
+        }
+    }
+
+    #[test]
+    fn two_viewports_show_two_worlds_one_after_the_other() {
+        let mut worlds = [World::new(), World::new()];
+        let places = [Vec3::X * -30.0, Vec3::X * 30.0];
+        for (world, at) in worlds.iter_mut().zip(places) {
+            let id = world.spawn("Block");
+            world.set_spatial(id, Spatial::D3(Transform3D::at(at)));
+            world.add(id, PrototypeBlock3D::default());
+        }
+        let library = Arc::new(Mutex::new(CookService::new(Path::new("."), WorkScheduler::new(2))));
+        let meshes = Meshes3D::shared(library);
+        let mut stages = [GpuLayer(1), GpuLayer(2)].map(|layer| Stage3D::new(&meshes, layer));
+        let mut frame = Frame { scale_factor: 1.0, ..Frame::default() };
+        for round in 0..2 {
+            for ((stage, world), at) in stages.iter_mut().zip(&worlds).zip(places) {
+                let until = Instant::now() + Duration::from_secs(20);
+                while {
+                    stage.draw(world, AREA, &[], None, &mut frame);
+                    stage.extractor.is_loading()
+                } {
+                    assert!(Instant::now() < until, "the block never comes");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let seen = stage.eye.on_screen(at, AREA.size()).expect("before the camera");
+                assert!(seen.distance(AREA.size() * 0.5) < 200.0, "round {round}: {seen}");
+                assert_eq!(frame.world3d.as_ref().unwrap().views[0].layer, stage.layer);
+            }
+        }
     }
 
     #[test]
