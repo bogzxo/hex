@@ -27,7 +27,7 @@ pub struct TabOverviewCard {
     pub active: bool,
 }
 
-/// Pure controller state for the Safari-style Tab Overview grid (`Shift+Alt+O`).
+/// Pure controller state for the Safari-style Tab Overview grid.
 #[derive(Clone, Debug, Default)]
 pub struct TabOverviewState {
     open: bool,

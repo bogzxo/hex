@@ -11,6 +11,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Cut, Copy and Paste are in the Edit menu, with Copy with Syntax Highlighting for mails and documents. Remove Brackets takes a pair away and leaves what is between.
 - Files in the search results have their icon, and the folder is behind the name.
 - Reopen with Encoding and Save with Encoding are in the command palette too.
+- The settings have a speed for scrolling with the middle button.
 
 ### Better
 

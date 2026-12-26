@@ -148,8 +148,8 @@ struct Applied {
     excludes: (Vec<String>, Vec<String>, bool),
     git: GitKey,
     git_blame: bool,
-    /// Bits of `ui_animation` and of `scroll_speed`.
-    speeds: [u32; 2],
+    /// Bits of `ui_animation`, `scroll_speed` and `middle_scroll_speed`.
+    speeds: [u32; 3],
     /// `(trim_whitespace, final_newline)`, what a manual save tidies.
     save: (bool, bool),
     /// `(cursor_style, caret_glide bits)`, per editor.
@@ -215,7 +215,7 @@ impl Applied {
             ),
             git: GitKey::of(s),
             git_blame: s.git_blame,
-            speeds: [s.ui_animation(), s.scroll_speed].map(f32::to_bits),
+            speeds: [s.ui_animation(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
             save: (s.trim_whitespace, s.final_newline),
             caret: (
                 s.cursor_style.clone(),
@@ -730,10 +730,11 @@ impl super::HexApp {
             }
         }
         if previous.as_ref().is_none_or(|p| p.speeds != next.speeds) {
-            let [animation, scroll] = next.speeds.map(f32::from_bits);
+            let [animation, scroll, middle] = next.speeds.map(f32::from_bits);
             // Without motion things are at their end at once, a speed of zero would hold them where they are.
             horizon::tween::MotionPolicy::set_playback_speed(if animation > 0.0 { animation } else { 1.0 });
             self.ui.set_scroll_speed(scroll);
+            self.ui.set_autoscroll_speed(middle);
         }
 
         // 4. Editors: view config, zoom, associations, then each file's own indentation.

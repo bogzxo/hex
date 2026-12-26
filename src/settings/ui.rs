@@ -204,7 +204,6 @@ const WITHOUT_EFFECT: &[&str] = &[
     "low_latency",
     "macos_native_menu",
     "macos_system_momentum",
-    "middle_scroll_speed",
     "notify_agent_finished",
     "notify_task_finished",
     "persistent_at_login",
