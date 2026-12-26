@@ -3145,8 +3145,8 @@ mod hover_walk_tests {
         window.0.set_scene(app);
         window.frame();
         window.app().open_file_at(file.clone(), None, None);
-        // What is missing for Rust is looked for beside all this, and the line that says it moves the text down. So it is there
-        // from the start.
+        // What is missing for Rust is looked for beside all this. The line that says it moves the text down, and on a busy
+        // computer it came between the card and the press on its button. So it is there from the start.
         window.app().guidance_found(&file, false);
         window.frame();
         window.frame();
@@ -3190,8 +3190,7 @@ mod hover_walk_tests {
                 before = now;
                 assert!(std::time::Instant::now() < end, "no button in line {line}");
             };
-            // Once in a whole run the press changed nothing, and nobody knows why. What was on screen at each step says it the
-            // next time.
+            // Where the press misses the button, this says what moved it.
             let mut steps = vec![window.told("found", range)];
             window.move_to(button);
             steps.push(window.told("pointer there", range));
