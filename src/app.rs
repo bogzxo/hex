@@ -342,6 +342,53 @@ pub struct HexApp {
     rooms_state: rooms::RoomsState,
 }
 
+/// The commands of the parts of Hex that are on.
+fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool) -> Vec<CommandDescriptor> {
+    use crate::modules::ModuleId;
+
+    let mut all = commands::catalog();
+    all.extend(tools.commands());
+    all.extend(host_commands());
+    all.extend(commands::dawn_catalog());
+    all.extend(HexApp::testing_commands());
+    all.extend(HexApp::rooms_commands());
+    if is_on(ModuleId::Dusk) {
+        all.extend(HexApp::dusk_commands());
+    }
+    if is_on(ModuleId::Engine) {
+        all.extend(HexApp::engine_commands());
+    }
+    all.extend(HexApp::vscode_import_commands());
+    all.extend(HexApp::snippets_commands());
+    all.extend(tools::stop_menu::stop_commands());
+    all.extend(HexApp::documents_commands());
+    if is_on(ModuleId::Photos) {
+        all.extend(HexApp::previews_commands());
+    }
+    if is_on(ModuleId::Designer) {
+        all.extend(HexApp::designer_commands());
+    }
+    if is_on(ModuleId::Agentic) {
+        all.extend(agentic::agentic_commands());
+    }
+    if is_on(ModuleId::Link) {
+        all.extend(hex_link::hex_link_commands());
+    }
+    if is_on(ModuleId::Hidl) {
+        all.extend(hidl_build::hidl_build_commands());
+        all.extend(HexApp::hidl_project_commands());
+        all.extend(HexApp::script_runs_commands());
+    }
+    if is_on(ModuleId::LocalAi) {
+        all.extend(ai_edit::ai_edit_commands());
+    }
+    all.extend(HexApp::multibuffer_commands());
+    if is_on(ModuleId::Notebooks) {
+        all.extend(HexApp::notebooks_commands());
+    }
+    all
+}
+
 impl HexApp {
     pub fn new(options: LaunchOptions) -> Self {
         use crate::modules::{ModuleId, ModuleRegistry};
@@ -356,46 +403,7 @@ impl HexApp {
         // named on the command line opens it (a restored session can still say otherwise).
         let sidebar_initial = options.folder.is_some();
         let tools = Tools::default();
-        let mut all_commands = commands::catalog();
-        all_commands.extend(tools.commands());
-        all_commands.extend(host_commands());
-        all_commands.extend(commands::dawn_catalog());
-        all_commands.extend(HexApp::testing_commands());
-        all_commands.extend(HexApp::rooms_commands());
-        if modules.is_enabled(ModuleId::Dusk) {
-            all_commands.extend(HexApp::dusk_commands());
-        }
-        if modules.is_enabled(ModuleId::Engine) {
-            all_commands.extend(HexApp::engine_commands());
-        }
-        all_commands.extend(HexApp::vscode_import_commands());
-        all_commands.extend(HexApp::snippets_commands());
-        all_commands.extend(tools::stop_menu::stop_commands());
-        all_commands.extend(HexApp::documents_commands());
-        if modules.is_enabled(ModuleId::Photos) {
-            all_commands.extend(HexApp::previews_commands());
-        }
-        if modules.is_enabled(ModuleId::Designer) {
-            all_commands.extend(HexApp::designer_commands());
-        }
-        if modules.is_enabled(ModuleId::Agentic) {
-            all_commands.extend(agentic::agentic_commands());
-        }
-        if modules.is_enabled(ModuleId::Link) {
-            all_commands.extend(hex_link::hex_link_commands());
-        }
-        if modules.is_enabled(ModuleId::Hidl) {
-            all_commands.extend(hidl_build::hidl_build_commands());
-            all_commands.extend(HexApp::hidl_project_commands());
-            all_commands.extend(HexApp::script_runs_commands());
-        }
-        if modules.is_enabled(ModuleId::LocalAi) {
-            all_commands.extend(ai_edit::ai_edit_commands());
-        }
-        all_commands.extend(HexApp::multibuffer_commands());
-        if modules.is_enabled(ModuleId::Notebooks) {
-            all_commands.extend(HexApp::notebooks_commands());
-        }
+        let all_commands = all_commands(&tools, |module| modules.is_enabled(module));
 
         Self {
             ui: Ui::new(),

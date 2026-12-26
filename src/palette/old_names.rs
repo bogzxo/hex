@@ -1,7 +1,6 @@
-//! What a command was called before it got the name that other editors have for it. The palette still finds it by that, and a
-//! shortcut that stands in the keys file under it still counts.
+//! What a command was called before it got the name that other editors have for it, as one more word to search for in the palette.
 
-/// The command and its earlier label, as it stood in the palette and in the keys file.
+/// The command and its earlier label.
 pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("dawn.carets_line_ends", "Edit: Add Carets at Line Ends"),
     ("dawn.clipboard_pin", "Edit: Pin a Copy"),
@@ -64,6 +63,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("terminal.toggle_zoom", "Terminal: Toggle Full-Size Pane"),
     ("test.repeat", "Test: Repeat Last Run"),
     ("test.watch_it_fail", "Test: Watch It Fail"),
+    ("tools.show_panel", "Show Tools / Debug Sidebar"),
     ("vcs.discard_merge", "Git: Discard Unsaved Merge Choices"),
     ("vcs.interactive_rebase", "Git: Interactive Rebase Planner"),
     ("vcs.merge.save", "Git: Save Merged File"),

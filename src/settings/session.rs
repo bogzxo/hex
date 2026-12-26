@@ -1482,13 +1482,9 @@ impl SessionController {
             report.warnings.push(format!("texts not read: {err}"));
         }
 
-        // 2. Keybindings (dawn_keys.hor / legacy keys.hor) + Visual Studio layer.
+        // 2. Keybindings (dawn_keys.hor) + Visual Studio layer.
         keybindings.apply_layer(settings.visual_studio_keys, true);
-        if let Err(err) = keybindings.load_from(
-            storage.as_ref(),
-            &paths.keys_file,
-            paths.legacy_keys_file.as_deref(),
-        ) {
+        if let Err(err) = keybindings.load_from(storage.as_ref(), &paths.keys_file) {
             match err {
                 KeybindingsError::Mistake(mistake) => report.mistakes.push(mistake),
                 other => report.warnings.push(other.to_string()),

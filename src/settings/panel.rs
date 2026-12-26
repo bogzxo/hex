@@ -227,6 +227,7 @@ pub enum SettingsPanelEvent {
 
 #[derive(Debug, Clone)]
 struct PendingClash {
+    command: String,
     label: String,
     chord_text: String,
     /// The other commands on the same chord (what Replace takes it off).
@@ -244,7 +245,8 @@ struct KeysUiState {
     sort_desc: bool,
     capturing: bool,
     capture_first: Option<KeyStroke>,
-    capture_target_label: Option<String>,
+    /// The id and the label of the command that gets the key.
+    capture_target: Option<(String, String)>,
     pending_clash: Option<PendingClash>,
 }
 
@@ -524,14 +526,14 @@ impl SettingsPanel {
         let Some(&entry_idx) = rows.get(self.keys_ui.selected_index) else {
             return;
         };
-        let (label, current) = {
+        let (command, label, current) = {
             let keys = self.keybindings.borrow();
             let entry = &keys.entries()[entry_idx];
-            (entry.label.clone(), super::keys_shown(&entry.shortcut))
+            (entry.command_id.clone(), entry.label.clone(), super::keys_shown(&entry.shortcut))
         };
         self.keys_ui.capturing = true;
         self.keys_ui.capture_first = None;
-        self.keys_ui.capture_target_label = Some(label.clone());
+        self.keys_ui.capture_target = Some((command, label.clone()));
         self.keys_ui.pending_clash = None;
         self.status = Some(SettingsPanelStatus {
             tone: StatusTone::Info,
@@ -560,7 +562,7 @@ impl SettingsPanel {
     pub fn cancel_capture(&mut self) {
         self.keys_ui.capturing = false;
         self.keys_ui.capture_first = None;
-        self.keys_ui.capture_target_label = None;
+        self.keys_ui.capture_target = None;
     }
 
     /// Commits pending changes to user settings, workspace settings, and/or keybindings file.
@@ -1003,17 +1005,17 @@ impl SettingsPanel {
             },
         };
         let chord_text = format_chord(chord);
-        let Some(label) = self.keys_ui.capture_target_label.clone() else {
+        let Some((command, label)) = self.keys_ui.capture_target.clone() else {
             self.cancel_capture();
             return true;
         };
         self.cancel_capture();
 
-        let clashes = self.keybindings.borrow().overlaps_on(&chord_text, &label);
+        let clashes = self.keybindings.borrow().overlaps_on(&chord_text, &command);
         if clashes.is_empty() {
             self.keybindings
                 .borrow_mut()
-                .rebind(&label, &chord_text, false);
+                .rebind(&command, &chord_text, false);
             self.recompute_dirty();
             self.events.push(SettingsPanelEvent::KeybindingsChanged);
             self.status = Some(SettingsPanelStatus {
@@ -1027,7 +1029,8 @@ impl SettingsPanel {
         } else {
             let names = clashes.join(", ");
             self.keys_ui.pending_clash = Some(PendingClash {
-                label: label.clone(),
+                command,
+                label,
                 chord_text: chord_text.clone(),
                 others: clashes,
             });
@@ -1049,7 +1052,7 @@ impl SettingsPanel {
         };
         self.keybindings
             .borrow_mut()
-            .rebind(&clash.label, &clash.chord_text, keep_both);
+            .rebind(&clash.command, &clash.chord_text, keep_both);
         self.recompute_dirty();
         self.events.push(SettingsPanelEvent::KeybindingsChanged);
         self.status = Some(SettingsPanelStatus {
@@ -1306,8 +1309,8 @@ impl SettingsPanel {
             if rects.keys_clear_key.contains(p) {
                 let rows = self.visible_key_indices();
                 if let Some(&idx) = rows.get(self.keys_ui.selected_index) {
-                    let label = self.keybindings.borrow().entries()[idx].label.clone();
-                    self.keybindings.borrow_mut().rebind(&label, "", false);
+                    let command = self.keybindings.borrow().entries()[idx].command_id.clone();
+                    self.keybindings.borrow_mut().rebind(&command, "", false);
                     self.recompute_dirty();
                     self.events.push(SettingsPanelEvent::KeybindingsChanged);
                 }
@@ -1316,8 +1319,8 @@ impl SettingsPanel {
             if rects.keys_reset_row.contains(p) {
                 let rows = self.visible_key_indices();
                 if let Some(&idx) = rows.get(self.keys_ui.selected_index) {
-                    let label = self.keybindings.borrow().entries()[idx].label.clone();
-                    self.keybindings.borrow_mut().reset_command(&label);
+                    let command = self.keybindings.borrow().entries()[idx].command_id.clone();
+                    self.keybindings.borrow_mut().reset_command(&command);
                     self.recompute_dirty();
                     self.events.push(SettingsPanelEvent::KeybindingsChanged);
                 }
@@ -1412,8 +1415,8 @@ impl SettingsPanel {
             }
             Key::Backspace if !self.keys_ui.filter_focused => {
                 if let Some(&idx) = rows.get(self.keys_ui.selected_index) {
-                    let label = self.keybindings.borrow().entries()[idx].label.clone();
-                    self.keybindings.borrow_mut().reset_command(&label);
+                    let command = self.keybindings.borrow().entries()[idx].command_id.clone();
+                    self.keybindings.borrow_mut().reset_command(&command);
                     self.recompute_dirty();
                     self.events.push(SettingsPanelEvent::KeybindingsChanged);
                 }
@@ -1421,8 +1424,8 @@ impl SettingsPanel {
             }
             Key::Delete if !self.keys_ui.filter_focused => {
                 if let Some(&idx) = rows.get(self.keys_ui.selected_index) {
-                    let label = self.keybindings.borrow().entries()[idx].label.clone();
-                    self.keybindings.borrow_mut().rebind(&label, "", false);
+                    let command = self.keybindings.borrow().entries()[idx].command_id.clone();
+                    self.keybindings.borrow_mut().rebind(&command, "", false);
                     self.recompute_dirty();
                     self.events.push(SettingsPanelEvent::KeybindingsChanged);
                 }
@@ -1578,7 +1581,7 @@ impl SettingsPanel {
                 if row_rect.bottom() >= list_rect.y && row_rect.y <= list_rect.bottom() {
                     let entry = &kb.entries()[entry_idx];
                     let selected = row_pos == self.keys_ui.selected_index;
-                    let has_conflict = conflicts.iter().any(|cf| cf.label == entry.label);
+                    let has_conflict = conflicts.iter().any(|cf| cf.command_id == entry.command_id);
                     if selected {
                         c.fill_rect(row_rect, theme.selection);
                     } else if row_pos % 2 == 1 {
@@ -1603,6 +1606,12 @@ impl SettingsPanel {
                         12.5,
                         label_color,
                     );
+                    // The keys file names the command by this.
+                    let id_at = rects.keys_headers[0].x + 8.0 + font.measure(&entry.label, 12.5).x + 12.0;
+                    if selected && id_at + font.measure(&entry.command_id, 11.5).x < rects.keys_headers[1].x {
+                        let ty = row_rect.y + (row_rect.height - font.line_height(11.5)) * 0.5;
+                        c.text(font, &entry.command_id, Vec2::new(id_at, ty), 11.5, theme.muted);
+                    }
                     let key_text = if has_conflict && !entry.shortcut.is_empty() {
                         format!("! {}", shown_here(&entry.shortcut))
                     } else {
@@ -2566,6 +2575,24 @@ impl Widget for SettingsPanel {
             let _ = self.save();
             ctx.consume();
             ctx.redraw();
+            return;
+        }
+
+        // The id of the selected command, for the keys file.
+        if self.tab == SettingsPanelTab::KeyboardShortcuts
+            && matches!(event.event, InputEvent::Key { key: Key::C, down: true, .. })
+            && event.modifiers.primary()
+            && event.modifiers.shift
+            && !event.modifiers.alt
+        {
+            if let Some(&entry_idx) = self.visible_key_indices().get(self.keys_ui.selected_index) {
+                let command = self.keybindings.borrow().entries()[entry_idx].command_id.clone();
+                let message = format!("Copied the command ID {command}");
+                self.status = Some(SettingsPanelStatus { tone: StatusTone::Info, message });
+                ctx.copy_text(command);
+                ctx.redraw();
+            }
+            ctx.consume();
             return;
         }
 

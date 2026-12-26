@@ -415,17 +415,8 @@ impl HexApp {
                         report.left += 1;
                         continue;
                     };
-                    let label = self
-                        .commands
-                        .iter()
-                        .find(|c| c.id == hex)
-                        .map(|c| c.label.to_owned());
-                    let rebound = label.is_some_and(|label| {
-                        self.keybindings
-                            .borrow_mut()
-                            .rebind(&label, &tidy_chord(key, cfg!(target_os = "macos")), true)
-                    });
-                    if rebound {
+                    let chord = tidy_chord(key, cfg!(target_os = "macos"));
+                    if self.keybindings.borrow_mut().rebind(hex, &chord, true) {
                         report.keys += 1;
                     } else {
                         report.left += 1;

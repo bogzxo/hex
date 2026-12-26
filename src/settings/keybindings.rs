@@ -1,5 +1,5 @@
 //! Keyboard shortcut bindings, Visual Studio key layer, conflict detection,
-//! filter parsing, and `dawn_keys.hor` / `keys.hor` persistence.
+//! filter parsing, and `dawn_keys.hor` persistence.
 //!
 //! Port of `DawnScene.Keys.cs`, `DawnScene.Keys.VisualStudio.cs`, and
 //! `DawnScene.KeysWindow.Conflicts.cs`.
@@ -7,12 +7,11 @@
 use super::shared::{Entries, FileMistake, LastSynced, common_after, merged, taken_from};
 use crate::app::commands::canonical_command_id;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::palette::OLD_NAMES;
 use horizon_hidl::{HidlDocument, HidlObject, Value, read_some_declarations};
 use horizon_ui::commands::{KeyChord, format_chord, parse_chord, tidy_shortcut};
 use horizon_ui::settings::{SettingsReadError, SettingsStorage};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     io,
     path::Path,
 };
@@ -199,6 +198,7 @@ pub struct KeyBindingEntry {
 /// A detected shortcut collision between two bindings (exact or chord-prefix overlap).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyConflict {
+    pub command_id: String,
     pub label: String,
     pub shortcut: String,
     pub conflicts_with: Vec<String>,
@@ -569,12 +569,10 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
 #[derive(Debug, Clone)]
 pub struct Keybindings {
     entries: Vec<KeyBindingEntry>,
-    /// User hand-rebound entries `(label, tidy_shortcut)` in change order.
+    /// User hand-rebound entries `(command_id, tidy_shortcut)` in change order.
     rebound: Vec<(String, String)>,
     /// Entries placed by the active Visual Studio layer (excluded when saving `dawn_keys.hor`).
     layer_keys: Vec<(String, String)>,
-    /// Original shortcut before first rebind/layer override, keyed by trimmed label.
-    original_keys: BTreeMap<String, String>,
     /// Read-only extension shortcuts checked for conflicts.
     extension_keys: Vec<ExtensionShortcut>,
     /// Whether the Visual Studio layer is currently applied.
@@ -597,7 +595,6 @@ impl Keybindings {
             entries: Vec::new(),
             rebound: Vec::new(),
             layer_keys: Vec::new(),
-            original_keys: BTreeMap::new(),
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
             keys_taken: HashSet::new(),
@@ -631,7 +628,6 @@ impl Keybindings {
             entries,
             rebound: Vec::new(),
             layer_keys: Vec::new(),
-            original_keys: BTreeMap::new(),
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
             keys_taken: HashSet::new(),
@@ -664,18 +660,9 @@ impl Keybindings {
             .collect()
     }
 
-    /// Finds the active shortcut for a command id or trimmed menu label.
-    pub fn shortcut_of(&self, id_or_label: &str) -> Option<&str> {
-        let wanted = trim_label(id_or_label);
-        self.entries
-            .iter()
-            .find(|e| e.command_id == id_or_label || e.label == wanted)
-            .map(|e| e.shortcut.as_str())
-    }
-
-    /// Finds the original shortcut before user/layer overrides.
-    pub fn original_of(&self, label: &str) -> Option<&str> {
-        self.original_keys.get(trim_label(label)).map(String::as_str)
+    /// Finds the active shortcut of a command.
+    pub fn shortcut_of(&self, command: &str) -> Option<&str> {
+        self.entries.iter().find(|e| e.command_id == command).map(|e| e.shortcut.as_str())
     }
 
     /// Registers an additional command binding if its command id is not yet present.
@@ -707,37 +694,36 @@ impl Keybindings {
         }
         self.rebound.clear();
         self.layer_keys.clear();
-        self.original_keys.clear();
         self.keys_taken.clear();
         self.visual_studio_layer_on = visual_studio;
 
         if visual_studio {
             for &(cmd_id, key) in VISUAL_STUDIO_LAYER {
-                if let Some(label) = self
+                if let Some(command) = self
                     .entries
                     .iter()
                     .find(|e| {
                         e.command_id == cmd_id || e.command_id == canonical_command_id(cmd_id)
                     })
-                    .map(|e| e.label.clone())
+                    .map(|e| e.command_id.clone())
                 {
-                    let _ = self.rebind(&label, key, false);
+                    let _ = self.rebind(&command, key, false);
                 }
             }
             self.layer_keys = self.rebound.clone();
         }
 
         // Reapply user hand overrides on top without stripping shared keys.
-        for (label, key) in hand {
-            let _ = self.rebind(&label, &key, true);
+        for (command, key) in hand {
+            let _ = self.rebind(&command, &key, true);
         }
     }
 
-    /// Rebinds a command (by menu label) to `written` (`""` clears the shortcut).
+    /// Rebinds a command (by its id) to `written` (`""` clears the shortcut).
     /// When `keep_others` is `false`, overlapping conflicting commands have their key cleared.
-    pub fn rebind(&mut self, label: &str, written: &str, keep_others: bool) -> bool {
-        let wanted = trim_label(label).to_string();
-        let Some(target_idx) = self.entries.iter().position(|e| e.label == wanted) else {
+    pub fn rebind(&mut self, command: &str, written: &str, keep_others: bool) -> bool {
+        let wanted = command.to_string();
+        let Some(target_idx) = self.entries.iter().position(|e| e.command_id == wanted) else {
             return false;
         };
 
@@ -752,10 +738,6 @@ impl Keybindings {
 
         let target_when = self.entries[target_idx].when;
         let old_shortcut = self.entries[target_idx].shortcut.clone();
-        self.original_keys
-            .entry(wanted.clone())
-            .or_insert_with(|| old_shortcut.clone());
-
         if !old_shortcut.is_empty() {
             self.keys_taken.insert(old_shortcut);
         }
@@ -763,38 +745,35 @@ impl Keybindings {
         let tidy = parsed.map(format_chord).unwrap_or_default();
         if let Some(new_chord) = parsed {
             if !keep_others {
-                let to_clear: Vec<(usize, String, String)> = self
+                let to_clear: Vec<(usize, String)> = self
                     .entries
                     .iter()
                     .enumerate()
                     .filter(|(idx, other)| {
                         *idx != target_idx
-                            && other.label != wanted
+                            && other.command_id != wanted
                             && !other.shortcut.is_empty()
                             && other.when.overlaps(target_when)
                             && parse_chord(&other.shortcut)
                                 .is_some_and(|other_chord| chords_overlap(new_chord, other_chord))
                     })
-                    .map(|(idx, other)| (idx, other.label.clone(), other.shortcut.clone()))
+                    .map(|(idx, other)| (idx, other.command_id.clone()))
                     .collect();
 
-                for (idx, other_label, other_key) in to_clear {
-                    self.original_keys
-                        .entry(other_label.clone())
-                        .or_insert(other_key);
+                for (idx, other_command) in to_clear {
                     self.entries[idx].shortcut.clear();
                     self.entries[idx].source = KeySource::User;
-                    self.rebound.retain(|(l, _)| l != &other_label);
-                    self.rebound.push((other_label, String::new()));
+                    self.rebound.retain(|(c, _)| c != &other_command);
+                    self.rebound.push((other_command, String::new()));
                 }
             }
             self.keys_taken.insert(tidy.clone());
         }
 
-        self.rebound.retain(|(l, _)| l != &wanted);
+        self.rebound.retain(|(c, _)| c != &wanted);
         self.rebound.push((wanted.clone(), tidy.clone()));
         for entry in &mut self.entries {
-            if entry.label == wanted {
+            if entry.command_id == wanted {
                 entry.shortcut = tidy.clone();
                 entry.source = KeySource::User;
             }
@@ -803,21 +782,19 @@ impl Keybindings {
     }
 
     /// Resets a single command back to its default shortcut (removing any hand override).
-    pub fn reset_command(&mut self, label: &str) -> bool {
-        let wanted = trim_label(label);
+    pub fn reset_command(&mut self, command: &str) -> bool {
         let Some(default_key) = self
             .entries
             .iter()
-            .find(|e| e.label == wanted)
+            .find(|e| e.command_id == command)
             .map(|e| e.default_shortcut.clone())
         else {
             return false;
         };
-        self.rebound.retain(|(l, _)| l != wanted);
-        self.layer_keys.retain(|(l, _)| l != wanted);
-        self.original_keys.remove(wanted);
+        self.rebound.retain(|(c, _)| c != command);
+        self.layer_keys.retain(|(c, _)| c != command);
         for entry in &mut self.entries {
-            if entry.label == wanted {
+            if entry.command_id == command {
                 entry.shortcut = default_key.clone();
                 entry.source = KeySource::Default;
             }
@@ -833,21 +810,21 @@ impl Keybindings {
         self.apply_layer(layer, true);
     }
 
-    /// Returns all overlapping commands (including extension shortcuts) for a candidate binding.
-    pub fn overlaps_on(&self, tidy: &str, exclude_label: &str) -> Vec<String> {
+    /// Returns the labels of all overlapping commands (including extension shortcuts) for a candidate binding of `command`.
+    pub fn overlaps_on(&self, tidy: &str, command: &str) -> Vec<String> {
         let Some(chord) = parse_chord(tidy) else {
             return Vec::new();
         };
         let when = self
             .entries
             .iter()
-            .find(|e| e.label == trim_label(exclude_label))
+            .find(|e| e.command_id == command)
             .map(|e| e.when)
             .unwrap_or(KeyWhen::Global);
 
         let mut clashes = Vec::new();
         for entry in &self.entries {
-            if entry.label == exclude_label || entry.shortcut.is_empty() {
+            if entry.command_id == command || entry.shortcut.is_empty() {
                 continue;
             }
             if !entry.when.overlaps(when) {
@@ -880,9 +857,10 @@ impl Keybindings {
             if entry.shortcut.is_empty() {
                 continue;
             }
-            let others = self.overlaps_on(&entry.shortcut, &entry.label);
+            let others = self.overlaps_on(&entry.shortcut, &entry.command_id);
             if !others.is_empty() {
                 out.push(KeyConflict {
+                    command_id: entry.command_id.clone(),
                     label: entry.label.clone(),
                     shortcut: entry.shortcut.clone(),
                     conflicts_with: others,
@@ -897,8 +875,8 @@ impl Keybindings {
         if filter.unknown {
             return Vec::new();
         }
-        let conflict_labels: HashSet<String> = if filter.conflicts {
-            self.conflicts().into_iter().map(|c| c.label).collect()
+        let in_conflict: HashSet<String> = if filter.conflicts {
+            self.conflicts().into_iter().map(|c| c.command_id).collect()
         } else {
             HashSet::new()
         };
@@ -909,7 +887,7 @@ impl Keybindings {
                 if filter.modified && entry.source != KeySource::User {
                     return false;
                 }
-                if filter.conflicts && !conflict_labels.contains(&entry.label) {
+                if filter.conflicts && !in_conflict.contains(&entry.command_id) {
                     return false;
                 }
                 if let Some(src) = filter.source
@@ -939,50 +917,26 @@ impl Keybindings {
             .collect()
     }
 
-    /// The pairs of a file with the labels that the commands have now. One under an earlier label counts as long as the file has none
-    /// under the current one.
-    fn by_current_label(&self, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
-        let pairs: Vec<_> = pairs.into_iter().map(|(label, key)| (trim_label(&label).to_owned(), key)).collect();
-        let is_known = |label: &str| self.entries.iter().any(|entry| entry.label == label);
-        let now = |label: &String| {
-            let (id, _) = OLD_NAMES.iter().filter(|_| !is_known(label)).find(|(_, old)| old == label)?;
-            Some(self.entries.iter().find(|entry| entry.command_id == *id)?.label.clone())
-        };
-        let renamed: Vec<_> = pairs.iter().map(|(label, _)| now(label)).collect();
-        let has_both = |label: &String| pairs.iter().any(|(other, _)| other == label);
-        let both = pairs.iter().zip(&renamed);
-        both.filter(|(_, new)| !new.as_ref().is_some_and(has_both))
-            .map(|((label, key), new)| (new.as_ref().unwrap_or(label).clone(), key.clone()))
-            .collect()
-    }
-
-    /// Loads user overrides from `dawn_keys.hor` (or optional legacy `keys.hor`) and applies them.
+    /// Loads user overrides from `dawn_keys.hor` and applies them.
     /// Of a file with a mistake every key counts that can be read, and the mistake is the error.
     pub fn load_from(
         &mut self,
         storage: &dyn SettingsStorage,
         path: &Path,
-        legacy_path: Option<&Path>,
     ) -> Result<usize, KeybindingsError> {
-        let target = if storage.exists(path) {
-            Some(path)
-        } else {
-            legacy_path.filter(|old| storage.exists(old))
-        };
-        let Some(file) = target else {
+        if !storage.exists(path) {
             return Ok(0);
-        };
-        let (pairs, wrong) = read_some_keys(&storage.read(file)?);
+        }
+        let (pairs, wrong) = read_some_keys(&storage.read(path)?);
         let mut applied = 0usize;
-        let pairs = self.by_current_label(pairs);
-        for (label, key) in &pairs {
-            if self.rebind(label, key, true) {
+        for (command, key) in &pairs {
+            if self.rebind(command, key, true) {
                 applied += 1;
             }
         }
-        self.synced.set(file, taken_from(self.hand_keys(), &pairs));
+        self.synced.set(path, taken_from(self.hand_keys(), &pairs));
         match wrong {
-            Some(wrong) => Err(KeybindingsError::Mistake(FileMistake::new(file, wrong))),
+            Some(wrong) => Err(KeybindingsError::Mistake(FileMistake::new(path, wrong))),
             None => Ok(applied),
         }
     }
@@ -996,16 +950,16 @@ impl Keybindings {
             Err(error) => Err(SettingsReadError { message: error.to_string(), line: 0, column: 0 }),
         };
         let now = match read {
-            Ok(pairs) => self.by_current_label(pairs),
+            Ok(pairs) => pairs,
             Err(wrong) => return Some(FileMistake::new(path, wrong)),
         };
         let (before, then) = (self.hand_keys(), self.synced.of(path).unwrap_or_default());
         let next = merged(&before, &then, &now);
-        for (label, _) in before.iter().filter(|(label, _)| !next.iter().any(|(of, _)| of == label)) {
-            self.reset_command(label);
+        for (command, _) in before.iter().filter(|(command, _)| !next.iter().any(|(of, _)| of == command)) {
+            self.reset_command(command);
         }
-        for (label, key) in next.iter().filter(|pair| !before.contains(pair)) {
-            self.rebind(label, key, true);
+        for (command, key) in next.iter().filter(|pair| !before.contains(pair)) {
+            self.rebind(command, key, true);
         }
         self.synced.set(path, common_after(&before, &then, &now, &self.hand_keys()));
         None
@@ -1030,10 +984,10 @@ impl Keybindings {
         let file = if storage.exists(path) { Some(read(storage.read(path)?)?) } else { None };
         let keys = match (self.synced.of(path), &file) {
             (Some(then), _) if then == hand => return Ok(false),
-            (Some(then), Some(file)) => merged(&hand, &then, &self.by_current_label(file.clone())),
+            (Some(then), Some(file)) => merged(&hand, &then, file),
             // It wasn't there when this Hex started, or had a mistake in it then.
             (None, Some(_)) if hand.is_empty() => return Ok(false),
-            (None, Some(file)) => merged(&hand, &[], &self.by_current_label(file.clone())),
+            (None, Some(file)) => merged(&hand, &[], file),
             // Without any keys the file is still written if there is one, or the old keys would be back at the next start.
             _ if hand.is_empty() && file.is_none() && self.synced.last().is_none_or(|then| then.is_empty()) => return Ok(false),
             _ => hand.clone(),
@@ -1054,7 +1008,7 @@ pub fn chords_overlap(a: KeyChord, b: KeyChord) -> bool {
         || (b.second.is_none() && a.second.is_some() && a.first == b.first)
 }
 
-/// Parses a `dawn_keys.hor` / `keys.hor` file (`let keys = { "Label": "Ctrl+Alt+F" };`).
+/// Parses a `dawn_keys.hor` file (`let keys = { "file.save": "Ctrl+Alt+F" };`).
 /// All of it or the mistake, since a file is written from what was read.
 pub fn parse_keys_hor(text: &str) -> Result<Vec<(String, String)>, SettingsReadError> {
     match read_some_keys(text) {
@@ -1072,27 +1026,67 @@ fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadErro
         return (Vec::new(), Some(wrong.unwrap_or_else(nothing)));
     };
     let mut keys = Vec::with_capacity(entries.len());
-    for (label, value) in entries {
+    for (command, value) in entries {
         if let Value::String(written) = value {
-            keys.push((label, written));
+            keys.push((command, written));
         } else if wrong.is_none() {
-            let line = text.lines().position(|line| line.contains(&label)).map_or(0, |line| line + 1);
-            let message = format!("the key of {label} has to stand in quotes");
+            let quoted = format!("\"{command}\"");
+            let has_it = |line: &str| line.contains(&quoted) || line.trim_start().starts_with(command.as_str());
+            let line = text.lines().position(has_it).map_or(0, |line| line + 1);
+            let message = format!("the key of {command} has to stand in quotes");
             wrong = Some(SettingsReadError { message, line, column: usize::from(line > 0) });
         }
     }
     (keys, wrong)
 }
 
+/// The text of a keys file that names commands by their menu labels, as Hex wrote it before release 14, with the ids that `id_of` has
+/// for the labels. All the rest stays as it is, also what can't be read. `None` when there is no such label in it.
+pub fn keys_by_id<'a>(text: &str, id_of: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let id_of = |name: &str, rest: &str| id_of(trim_label(name)).filter(|_| rest.trim_start().starts_with(':'));
+    let mut new = String::with_capacity(text.len());
+    let mut found = false;
+    for line in text.split_inclusive('\n') {
+        let line = line.replace("a command by its menu label and", "a command by its id and");
+        // A label of one word stands there without quotes.
+        let (space, mut rest) = line.split_at(line.len() - line.trim_start().len());
+        new.push_str(space);
+        let word = rest.split(|letter: char| !letter.is_alphanumeric() && letter != '_').next().unwrap_or_default();
+        if let Some(id) = id_of(word, &rest[word.len()..]) {
+            new.push_str(&format!("\"{id}\""));
+            rest = &rest[word.len()..];
+            found = true;
+        }
+        while let Some(start) = rest.find('"') {
+            let mut escaped = false;
+            let ends = |letter: char| {
+                let is_end = letter == '"' && !escaped;
+                escaped = letter == '\\' && !escaped;
+                is_end
+            };
+            let Some(length) = rest[start + 1..].find(ends) else { break };
+            let (name, after) = (&rest[start + 1..][..length], &rest[start + length + 2..]);
+            let id = id_of(name, after);
+            found |= id.is_some();
+            new.push_str(&rest[..=start]);
+            new.push_str(id.unwrap_or(name));
+            new.push('"');
+            rest = after;
+        }
+        new.push_str(rest);
+    }
+    found.then_some(new)
+}
+
 /// Serializes user shortcut overrides into Hex's canonical `dawn_keys.hor` format.
 pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, KeybindingsError> {
     let mut keys = HidlObject::new();
-    for (label, key) in hand_keys {
-        keys = keys.add(label, key.as_str());
+    for (command, key) in hand_keys {
+        keys = keys.add(command, key.as_str());
     }
     HidlDocument::new()
-        .comment("Keyboard shortcuts changed from the defaults, a command by its menu label and the key it is on, \"\" for none.")
-        .comment("File, Keyboard Shortcuts writes this, and it can be edited by hand.")
+        .comment("Keyboard shortcuts changed from the defaults, a command by its id and the key it is on, \"\" for none.")
+        .comment("The Keyboard Shortcuts page writes this, and it can be edited by hand. It shows the id of the selected command, and Ctrl+Shift+C there copies it.")
         .declare("keys", keys, None)
         .write()
         .map_err(|e| KeybindingsError::Parse(e.to_string()))
@@ -1111,7 +1105,7 @@ mod tests {
     fn started(file: &std::path::Path) -> Keybindings {
         let mut keys = Keybindings::default();
         if DiskStorage.exists(file) {
-            keys.load_from(&DiskStorage, file, None).expect("the keys");
+            keys.load_from(&DiskStorage, file).expect("the keys");
         }
         keys
     }
@@ -1124,8 +1118,8 @@ mod tests {
         let file = folder.join("keys.hor");
         let usual = Keybindings::default();
         assert!(!usual.save_to(&DiskStorage, &file).expect("saved") && !file.exists());
-        let label = |n: usize| usual.entries()[n].label.clone();
-        let (one, two) = (label(0), label(1));
+        let command = |n: usize| usual.entries()[n].command_id.clone();
+        let (one, two) = (command(0), command(1));
 
         let mut first = started(&file);
         assert!(first.rebind(&one, "Ctrl+Shift+Alt+F11", true));
@@ -1152,15 +1146,29 @@ mod tests {
 
         // One that began with this file, or with none, leaves what was mended or written since.
         let mut late = Keybindings::default();
-        assert!(late.load_from(&DiskStorage, &file, None).is_err());
-        let mended = write_keys_hor(&[(usual.entries()[1].label.clone(), "Ctrl+Shift+Alt+F12".to_owned())]).expect("text");
+        assert!(late.load_from(&DiskStorage, &file).is_err());
+        let mended = write_keys_hor(&[(usual.entries()[1].command_id.clone(), "Ctrl+Shift+Alt+F12".to_owned())]).expect("text");
         std::fs::write(&file, &mended).expect("written");
         assert!(!late.save_to(&DiskStorage, &file).expect("saved"));
         assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
-        assert!(late.rebind(&usual.entries()[0].label, "Ctrl+Shift+Alt+F11", true));
+        assert!(late.rebind(&usual.entries()[0].command_id, "Ctrl+Shift+Alt+F11", true));
         late.save_to(&DiskStorage, &file).expect("saved");
         assert_eq!(started(&file).hand_keys().len(), 2);
         std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn a_label_in_the_keys_file_becomes_the_id_and_nothing_else_changes() {
+        let id_of = |label: &str| match label {
+            "File: Save" => Some("file.save"),
+            "Find" => Some("edit.find"),
+            _ => None,
+        };
+        let text = "// Changed keys, a command by its menu label and the key it is on.\r\nlet keys = {\r\n    \"File: Save\" : \"Ctrl+\\\\\", // \"Find\" is below\r\n    \"Of an extension\": \"File: Save\",\r\n    Find: \"F3\",\r\n    \"File: Save...\": \"Ctrl+F2,\r\n    Finder: 5";
+        let new = super::keys_by_id(text, id_of).expect("a new text");
+        assert_eq!(new, "// Changed keys, a command by its id and the key it is on.\r\nlet keys = {\r\n    \"file.save\" : \"Ctrl+\\\\\", // \"Find\" is below\r\n    \"Of an extension\": \"File: Save\",\r\n    \"edit.find\": \"F3\",\r\n    \"file.save\": \"Ctrl+F2,\r\n    Finder: 5");
+        assert_eq!(super::keys_by_id(&new, id_of), None);
+        assert_eq!(super::keys_by_id("", id_of), None);
     }
 
     #[test]

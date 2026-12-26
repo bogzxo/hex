@@ -24,8 +24,8 @@ use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{
-    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, LEGACY_FILE,
-    LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
+    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, KEYS_FILE,
+    KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
@@ -235,6 +235,7 @@ impl super::HexApp {
         if let Err(err) = controller.backups_mut().start() {
             self.set_status(crate::settings::no_copy(&[], &err), true);
         }
+        let renamed = super::settings_files::name_keys_by_id(storage.as_ref(), &paths);
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
         let report: StartupReport = {
@@ -418,6 +419,16 @@ impl super::HexApp {
                 ),
                 false,
             );
+        }
+        match renamed {
+            Ok(true) => {
+                let text = format!("Keyboard shortcuts are stored under command IDs now. The file as it was is kept as {KEYS_FILE_BEFORE}.");
+                self.set_status(text, false);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                self.set_status(format!("Your keyboard shortcuts don't count until Hex can write {KEYS_FILE}: {error}"), true);
+            }
         }
         for mistake in report.mistakes {
             self.settings_files_say(&mistake);

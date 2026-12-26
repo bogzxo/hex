@@ -1,12 +1,15 @@
 //! Hex's own files that people write by hand too, `settings.hor`, the keys and a project's `.hex/settings.hor`: what Hex says about a
 //! mistake in one of them, and what it does when one was saved in the editor.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::shell::{NoticeAction, NoticeSeverity};
 use super::HexApp;
 use crate::bridge::AppAction;
-use crate::settings::{FileMistake, Keybindings, save_to};
+use crate::modules::ModuleId;
+use crate::settings::{FileMistake, KEYS_FILE_BEFORE, Keybindings, SessionPaths, keys_by_id, save_to};
+use horizon_ui::settings::SettingsStorage;
 
 /// Which of the files it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,6 +17,36 @@ enum Of {
     User,
     Project,
     Keys,
+}
+
+/// Before release 14 the keys file named a command by its menu label, and a better label would have taken the shortcut off its command.
+/// This puts the ids there at the first start and keeps the file of before beside it. It is the only place that reads labels.
+/// `Ok(true)` when it was done now.
+pub(super) fn name_keys_by_id(storage: &dyn SettingsStorage, paths: &SessionPaths) -> io::Result<bool> {
+    let before = paths.keys_file.with_file_name(KEYS_FILE_BEFORE);
+    if storage.exists(&before) {
+        return Ok(false);
+    }
+    let has_file = storage.exists(&paths.keys_file);
+    let old = if has_file { Some(&paths.keys_file) } else { paths.legacy_keys_file.as_ref().filter(|file| storage.exists(file)) };
+    let Some(old) = old else { return Ok(false) };
+    let text = storage.read(old)?;
+    // Also those of a part that is off now, and by the names that changed in this release.
+    let commands = super::all_commands(&crate::tools::Tools::default(), |_: ModuleId| true);
+    let id_of = |label: &str| {
+        let now = commands.iter().find(|command| command.label.trim_end_matches('.') == label).map(|command| command.id);
+        now.or_else(|| crate::palette::OLD_NAMES.iter().find(|(_, name)| *name == label).map(|(id, _)| *id))
+    };
+    let Some(new) = keys_by_id(&text, id_of) else { return Ok(false) };
+    if has_file {
+        storage.write(&before, &text)?;
+    }
+    let written = storage.write(&paths.keys_file, &new);
+    if written.is_err() && has_file {
+        // The next start tries it again.
+        let _ = std::fs::remove_file(&before);
+    }
+    written.map(|()| true)
 }
 
 impl HexApp {
@@ -135,7 +168,7 @@ mod tests {
     use crate::app::shortcut_tests::app;
     use crate::app::typing_tests::Window;
     use crate::bridge::AppAction;
-    use crate::settings::{SettingsPanel, SettingsPanelTab};
+    use crate::settings::{KEYS_FILE_BEFORE, SettingsPanel, SettingsPanelTab};
 
     const SETTINGS: &str = "\
 // Mine.
@@ -152,9 +185,9 @@ let settings = {
 ";
     const KEYS: &str = "\
 let keys = {
-    \"File: Save All\": \"Ctrl+Alt+F10\",
-    \"File: Save\": \"Ctrl+Alt+F11\",
-    \"File: Save All\": \"Ctrl+Alt+F12\",
+    \"file.save_all\": \"Ctrl+Alt+F10\",
+    \"file.save\": \"Ctrl+Alt+F11\",
+    \"file.save_all\": \"Ctrl+Alt+F12\",
 };
 ";
     const OF_THE_PROJECT: &str = "let settings = {\n    editor: {\n        insert_spaces: false,\n        rulers: vec4(1),\n    },\n};\n";
@@ -209,8 +242,8 @@ let keys = {
         save(window);
     }
 
-    fn key_of(window: &mut Window, label: &str) -> Option<String> {
-        app(window).keybindings.borrow().shortcut_of(label).map(str::to_owned)
+    fn key_of(window: &mut Window, command: &str) -> Option<String> {
+        app(window).keybindings.borrow().shortcut_of(command).map(str::to_owned)
     }
 
     /// A key that stands twice is easily written by hand, and it cost all the settings and all the keys.
@@ -229,16 +262,16 @@ let keys = {
             assert_eq!((now.tab_size, now.indent_guides), (7, false));
             assert!(now.extension_settings.contains_key("theirs"));
         }
-        assert_eq!(key_of(&mut window, "File: Save").as_deref(), Some("Ctrl+Alt+F11"));
-        assert_eq!(key_of(&mut window, "File: Save All").as_deref(), Some("Ctrl+Alt+F12"));
+        assert_eq!(key_of(&mut window, "file.save").as_deref(), Some("Ctrl+Alt+F11"));
+        assert_eq!(key_of(&mut window, "file.save_all").as_deref(), Some("Ctrl+Alt+F12"));
         let said = app(&mut window).shell_said();
         assert!(said.contains("settings.hor has an error in line 6: "), "{said}");
         assert!(said.contains("dawn_keys.hor has an error in line 4: "), "{said}");
 
         // Changes in the Settings window count at once, and neither file is written.
         enter(&mut window, "wrap_code", Value::Bool(true));
-        let all = "File: Save All";
-        assert!(app(&mut window).keybindings.borrow_mut().rebind("Edit: Find in Files", "Ctrl+Alt+F9", true));
+        let all = "file.save_all";
+        assert!(app(&mut window).keybindings.borrow_mut().rebind("edit.find_in_files", "Ctrl+Alt+F9", true));
         {
             let hex = app(&mut window);
             let id = hex.subwindows_settings_widget().expect("the Settings window");
@@ -282,7 +315,7 @@ let keys = {
             assert_eq!((now.tab_size, now.indent_guides, now.wrap_code), (2, false, true));
             assert_eq!(now.load_error(), None);
         }
-        assert_eq!(key_of(&mut again, "Edit: Find in Files").as_deref(), Some("Ctrl+Alt+F9"));
+        assert_eq!(key_of(&mut again, "edit.find_in_files").as_deref(), Some("Ctrl+Alt+F9"));
         drop(again);
         let _ = fs::remove_dir_all(folder);
     }
@@ -344,6 +377,68 @@ let keys = {
         assert_eq!(app(&mut window).settings.borrow().pending_workspace_write_count(), 0);
         drop(window);
         let _ = fs::remove_dir_all(folder);
+    }
+
+    /// The keys file of release 13 names the commands by their labels of then.
+    #[test]
+    fn shortcuts_of_before_count_and_their_file_is_changed_once() {
+        const BEFORE: &str = "\
+// Mine.
+let keys = {
+    \"File: Save All\": \"Ctrl+Alt+F10\",
+    \"Edit: Add Caret Above\": \"Ctrl+Alt+F11\",
+    \"Terminal: Toggle Full-Size Pane\": \"Ctrl+Alt+F9\",
+    \"Of an extension\": \"Ctrl+Alt+F8\",
+    \"File: Save\": 5,
+};
+";
+        let folder = folder("labels");
+        let (keys, before) = (folder.join("data").join("dawn_keys.hor"), folder.join("data").join(KEYS_FILE_BEFORE));
+        fs::write(&keys, BEFORE).expect("written");
+        let mut window = start(&folder);
+        for (command, key) in [("file.save_all", "Ctrl+Alt+F10"), ("edit.add_caret_above", "Ctrl+Alt+F11"), ("terminal.toggle_zoom", "Ctrl+Alt+F9")] {
+            assert_eq!(key_of(&mut window, command).as_deref(), Some(key), "{command}");
+        }
+        assert_eq!(fs::read_to_string(&before).expect("the file of before"), BEFORE);
+        let after = BEFORE
+            .replace("File: Save All", "file.save_all")
+            .replace("Edit: Add Caret Above", "edit.add_caret_above")
+            .replace("Terminal: Toggle Full-Size Pane", "terminal.toggle_zoom")
+            .replace("File: Save", "file.save");
+        assert_eq!(fs::read_to_string(&keys).expect("the keys"), after);
+        // The mistake in it is told as ever.
+        let said = app(&mut window).shell_said();
+        assert!(said.contains("dawn_keys.hor has an error in line 7: "), "{said}");
+        drop(window);
+
+        // From then on a label is only a name that no command has.
+        let by_hand = "let keys = {\n    \"File: Save All\": \"Ctrl+Alt+F7\",\n    \"file.save\": \"Ctrl+Alt+F6\",\n};\n";
+        fs::write(&keys, by_hand).expect("written");
+        let mut again = start(&folder);
+        assert_eq!(key_of(&mut again, "file.save").as_deref(), Some("Ctrl+Alt+F6"));
+        assert_ne!(key_of(&mut again, "file.save_all").as_deref(), Some("Ctrl+Alt+F7"));
+        assert_eq!(fs::read_to_string(&keys).expect("the keys"), by_hand);
+        assert_eq!(fs::read_to_string(&before).expect("the file of before"), BEFORE);
+        drop(again);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// A shortcut is kept under the id, so two commands with one id would share it, and two with one label couldn't be told apart.
+    #[test]
+    fn every_command_has_an_id_and_a_label_of_its_own() {
+        let commands = crate::app::all_commands(&crate::tools::Tools::default(), |_| true);
+        assert!(commands.len() > 400, "{}", commands.len());
+        let twice = |of: fn(&crate::bridge::CommandDescriptor) -> &str| {
+            let mut names: Vec<&str> = commands.iter().map(of).collect();
+            names.sort_unstable();
+            names.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| pair[0].to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(twice(|command| command.id), Vec::<String>::new());
+        assert_eq!(twice(|command| command.label.trim_end_matches('.')), Vec::<String>::new());
+        for (id, name) in crate::palette::OLD_NAMES {
+            assert!(commands.iter().any(|command| command.id == *id), "{id} is no command");
+            assert!(!commands.iter().any(|command| command.label.trim_end_matches('.') == *name), "{name} is still a label");
+        }
     }
 
     /// Somebody who never repairs the file finds it as it was when Hex has ended, and it still counts at the next start.

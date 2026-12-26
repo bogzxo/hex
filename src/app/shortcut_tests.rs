@@ -759,48 +759,6 @@ fn a_command_is_found_by_its_earlier_name() {
     let _ = fs::remove_dir_all(folder);
 }
 
-/// Somebody put a shortcut on a command before it got its new name. The keys file still has the earlier one.
-#[test]
-fn a_shortcut_on_a_command_with_an_earlier_name_still_counts() {
-    use crate::settings::write_keys_hor;
-    use horizon_ui::settings::DiskStorage;
-
-    let (mut window, folder) = with_a_file("earlier-keys");
-    let file = folder.join("keys.hor");
-    let written = |pairs: &[(&str, &str)]| {
-        let pairs: Vec<_> = pairs.iter().map(|(label, key)| ((*label).to_owned(), (*key).to_owned())).collect();
-        fs::write(&file, write_keys_hor(&pairs).expect("a text")).expect("written");
-    };
-    let app = app(&mut window);
-    let before = app.keybindings.borrow().clone();
-
-    let all: Vec<_> = crate::palette::OLD_NAMES.iter().map(|(_, name)| (*name, "Ctrl+Alt+F11")).collect();
-    written(&all);
-    let mut keys = before.clone();
-    keys.load_from(&DiskStorage, &file, None).expect("the keys");
-    let is_command = |id: &str| before.entries().iter().any(|entry| entry.command_id == id);
-    let lost: Vec<_> = crate::palette::OLD_NAMES
-        .iter()
-        .filter(|(id, _)| is_command(id) && keys.shortcut_of(id) != Some("Ctrl+Alt+F11"))
-        .collect();
-    assert!(lost.is_empty(), "{lost:?}");
-    assert!(is_command("edit.add_caret_above") && is_command("debug.why_back") && is_command("view.toggle_sidebar"));
-
-    // The next change writes the name that the command has now, and nothing twice.
-    assert!(keys.rebind("File: Save", "Ctrl+Alt+F12", true));
-    assert!(keys.save_to(&DiskStorage, &file).expect("saved"));
-    let text = fs::read_to_string(&file).expect("the keys");
-    assert!(text.contains("Edit: Add Cursor Above") && !text.contains("Add Caret Above"), "{text}");
-
-    // With both in the file, the current name is the one that counts.
-    written(&[("Edit: Add Cursor Above", "Ctrl+Alt+F9"), ("Edit: Add Caret Above", "Ctrl+Alt+F10")]);
-    let mut keys = before.clone();
-    keys.load_from(&DiskStorage, &file, None).expect("the keys");
-    assert_eq!(keys.shortcut_of("edit.add_caret_above"), Some("Ctrl+Alt+F9"));
-    drop(window);
-    let _ = fs::remove_dir_all(folder);
-}
-
 #[test]
 fn the_palette_runs_the_commands_of_the_terminal() {
     let (mut window, folder) = with_a_file("terminal-commands");

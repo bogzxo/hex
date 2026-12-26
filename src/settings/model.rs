@@ -26,6 +26,8 @@ pub const RECENT_FILE: &str = "hex_recent.txt";
 pub const KEYS_FILE: &str = "dawn_keys.hor";
 /// Legacy keyboard shortcut overrides file name.
 pub const LEGACY_KEYS_FILE: &str = "keys.hor";
+/// The keys as they were while the file named a command by its menu label.
+pub const KEYS_FILE_BEFORE: &str = "dawn_keys.before-14.hor";
 /// Separate persistent Horizon Engine shortcut overrides file.
 pub const ENGINE_KEYS_FILE: &str = "engine_keys.hor";
 /// Dawn editor session persistence file (open documents, active tab, windows, dock).

@@ -369,7 +369,7 @@ impl super::HexApp {
                     *keys = next;
                 } else {
                     for entry in seeded.entries() {
-                        let known = keys.entries().iter().any(|e| e.label == entry.label);
+                        let known = keys.entries().iter().any(|e| e.command_id == entry.command_id);
                         if !known {
                             keys.register(entry.clone());
                         }
