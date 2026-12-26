@@ -177,6 +177,7 @@ impl Applied {
                 .map(|r| *r as usize)
                 .collect(),
             indent_guides: s.indent_guides,
+            linked_editing: s.linked_editing,
             scroll_past_end: s.scroll_past_end,
             line_numbers: s.line_numbers,
             sticky_scroll: s.sticky_scroll,
