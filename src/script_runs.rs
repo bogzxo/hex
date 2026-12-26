@@ -244,8 +244,8 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
         Row::new(place, "history_memory", "Memory limit", kind, what, "")
     };
     let states = |place| {
-        let what = "Whether the state of the game can be saved under a name and loaded again.";
-        on(place, "states", "Save and load states", what, "Each one takes memory, a large scene a few MB")
+        let what = "Whether snapshots of the game can be saved under a name and loaded again.";
+        on(place, "states", "Snapshots", what, "Each one takes memory, a large scene a few MB")
     };
     let mut rows = vec![
         history(Place::Run),

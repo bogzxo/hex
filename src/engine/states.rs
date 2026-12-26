@@ -51,7 +51,7 @@ pub(super) fn parse_states(state: &Value) -> Option<Vec<GameState>> {
 /// The next free name, so that saving asks for nothing.
 fn next_name(states: &[GameState]) -> String {
     let is_free = |name: &String| states.iter().all(|state| state.name != *name);
-    (1..).map(|number| format!("State {number}")).find(is_free).unwrap_or_default()
+    (1..).map(|number| format!("Snapshot {number}")).find(is_free).unwrap_or_default()
 }
 
 fn file_of(scene: &str) -> &str {
@@ -152,8 +152,8 @@ mod tests {
 
     fn answer() -> Value {
         json!({ "status": {}, "states": [
-            { "name": "State 1", "tick": 300, "scene": "scenes/Main.scene.hor", "bytes": 3_145_728, "fits": true, "why": null, "inHistory": true },
-            { "name": "State 3", "tick": 90, "scene": "scenes/Cave.scene.hor", "bytes": 1024, "fits": false, "why": "the scene has changed", "inHistory": false },
+            { "name": "Snapshot 1", "tick": 300, "scene": "scenes/Main.scene.hor", "bytes": 3_145_728, "fits": true, "why": null, "inHistory": true },
+            { "name": "Snapshot 3", "tick": 90, "scene": "scenes/Cave.scene.hor", "bytes": 1024, "fits": false, "why": "the scene has changed", "inHistory": false },
             { "name": "boss", "pending": true },
         ] })
     }
@@ -162,10 +162,10 @@ mod tests {
     fn the_states_are_told_as_the_game_has_them() {
         let states = parse_states(&answer()).expect("states");
         let told: Vec<_> = states.iter().map(|state| state.told(Some("scenes/Main.scene.hor"))).collect();
-        assert_eq!(told, ["State 1   tick 300, 3.0 MB", "State 3   tick 90, 0.0 MB, Cave", "boss   when the tick is over"]);
+        assert_eq!(told, ["Snapshot 1   tick 300, 3.0 MB", "Snapshot 3   tick 90, 0.0 MB, Cave", "boss   when the tick is over"]);
         assert_eq!(states[1].why.as_deref(), Some("the scene has changed"));
-        assert_eq!(next_name(&states), "State 2", "the first one that is free");
-        assert_eq!(next_name(&[]), "State 1");
+        assert_eq!(next_name(&states), "Snapshot 2", "the first one that is free");
+        assert_eq!(next_name(&[]), "Snapshot 1");
         assert_eq!(parse_states(&json!({ "status": {} })), None, "the answer to something else");
     }
 
@@ -176,7 +176,7 @@ mod tests {
         play.states = parse_states(&answer()).expect("states");
         assert_eq!(play.state_marks().count(), 0, "no time line, no marks");
         play.set_history(History { tick: 400, oldest: 200, newest: 400, ..History::default() });
-        assert_eq!(play.state_marks().collect::<Vec<_>>(), [(0.5, "State 1")]);
+        assert_eq!(play.state_marks().collect::<Vec<_>>(), [(0.5, "Snapshot 1")]);
         play.set_history(History { tick: 400, oldest: 301, newest: 400, ..History::default() });
         assert_eq!(play.state_marks().count(), 0, "it fell out of the history");
     }

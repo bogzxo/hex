@@ -1216,10 +1216,10 @@ pub(crate) mod tests {
             panic!("the game doesn't answer");
         };
         until(&mut runtime, &|_, runtime| runtime.history().is_some());
-        assert!(runtime.load_state("State 1", Some("Before loading")));
+        assert!(runtime.load_state("Snapshot 1", Some("Before loading")));
         let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
-        assert_eq!((sample.not_loaded, sample.told), (Some(("State 1".into(), "It can't be kept".into())), None));
-        assert!(runtime.load_state("State 1", None));
+        assert_eq!((sample.not_loaded, sample.told), (Some(("Snapshot 1".into(), "It can't be kept".into())), None));
+        assert!(runtime.load_state("Snapshot 1", None));
         let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
         assert_eq!((sample.not_loaded, sample.told), (None, Some(("It writes no saves now".into(), false))));
         drop(runtime);

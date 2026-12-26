@@ -2211,7 +2211,7 @@ impl super::HexApp {
         let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
         if let Some((name, new)) = view.and_then(EngineWorkspaceView::take_renamed_state) {
             if new == BEFORE_LOADING {
-                self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a state is loaded. Take another name."), true);
+                self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a snapshot is loaded. Take another name."), true);
             } else {
                 self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
             }

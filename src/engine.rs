@@ -1639,8 +1639,8 @@ impl EngineWorkspaceView {
                 "Step back (,): start the game first",
                 46.0,
             ),
-            ("Save State", "engine:save_state", "Keep the game as it is now, to load it again later", "", 84.0),
-            ("Load State", "states", "The states of the game that were saved", "", 84.0),
+            ("Save Snapshot", "engine:save_state", "Keep the game as it is now, to load it again later", "", 108.0),
+            ("Load Snapshot", "states", "The snapshots of the game that were saved", "", 108.0),
             (
                 "Eject",
                 "eject",
@@ -2016,7 +2016,7 @@ impl EngineWorkspaceView {
                 Edit::Component => "Find component",
                 Edit::New => "Find what to make",
                 Edit::File => "Find file",
-                Edit::State(_) => "New name of the state",
+                Edit::State(_) => "New name of the snapshot",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);

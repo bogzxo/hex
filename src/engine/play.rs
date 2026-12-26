@@ -641,10 +641,10 @@ impl EngineWorkspaceView {
             bar.expand(7.0),
             Hit::Timeline,
             if thin > 0.0 {
-                "Drag to rewind the game, its variables with it. A green mark is a saved state. Where the line is thin, only \
+                "Drag to rewind the game, its variables with it. A green mark is a snapshot. Where the line is thin, only \
                  about one tick a second can be shown"
             } else {
-                "Drag to rewind the game, its variables with it. A green mark is a saved state"
+                "Drag to rewind the game, its variables with it. A green mark is a snapshot"
             },
         ));
     }
