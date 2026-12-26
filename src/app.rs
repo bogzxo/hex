@@ -3733,6 +3733,7 @@ impl HexApp {
         self.forget_press(c.input);
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
+        self.shell_leave_closed_menu();
         self.live_edit_frame(c.input);
         if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
             self.preferences_take_wheel_zoom();

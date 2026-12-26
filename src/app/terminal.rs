@@ -2154,7 +2154,7 @@ mod tests {
             assert!(app(&mut window).shell_command_context().terminal_focused, "the keyboard is in the terminal again");
         }
         let chosen = |hex: &mut crate::HexApp| hex.terminal_with(|term| term.active_pane().map(|pane| pane.selected_text())).flatten();
-        assert_eq!(chosen(app(&mut window)).as_deref(), Some("one"), "Copy is in the menu");
+        assert_eq!(chosen(app(&mut window)).as_deref(), Some("one"), "Escape was for the menu, not for the terminal");
         // With the setting a right click copies and pastes, as in the terminal of Windows.
         app(&mut window).terminal_with(|term| term.active_pane_mut().expect("a pane").set_right_click_pastes(true));
         pointer(&mut window, Phase::Down, at, MouseButton::Right);
