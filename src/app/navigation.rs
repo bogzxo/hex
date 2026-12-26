@@ -1618,11 +1618,22 @@ impl super::HexApp {
         let symbols = &mut self.navigation_state.symbols;
         changed |= symbols.poll();
 
-        // The list of open tabs does not come from an index, and its light must stay where it is.
-        let picker = self.navigation_state.picker.as_ref();
-        if changed && picker.is_some_and(|picker| !picker.tabs) {
+        if changed && self.nav_lists_an_index() {
             self.nav_refresh_picker();
         }
+    }
+
+    /// Whether the rows of the picker come from an index. The open tabs, the lines (`:`) and the
+    /// declarations of the document (`@`) do not, and the row chosen among them must stay chosen
+    /// when an index is ready.
+    fn nav_lists_an_index(&self) -> bool {
+        let picker = self.navigation_state.picker.as_ref();
+        picker.is_some_and(|picker| {
+            let card = self.ui.get::<CommandPaletteView>(picker.widget);
+            let of_the_document =
+                |card: &CommandPaletteView| card.query().trim_start().starts_with([':', '@']);
+            !picker.tabs && !card.is_some_and(of_the_document)
+        })
     }
 
     fn nav_poll_picker(&mut self) {
@@ -1773,6 +1784,16 @@ impl super::HexApp {
         index.files = None;
         index.building = Some(rx);
         kept
+    }
+
+    /// Lets the index of the files be ready in the next frame, with no file in it.
+    #[cfg(test)]
+    pub(super) fn nav_files_are_ready(&mut self) {
+        let index = &mut self.navigation_state.files;
+        let (tx, rx) = mpsc::channel();
+        tx.send((index.generation, FileArena::default()))
+            .expect("an index that waits");
+        index.building = Some(rx);
     }
 
     /// Whether the files are read, and with them what the declarations are read from.
