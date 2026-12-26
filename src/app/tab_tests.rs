@@ -543,3 +543,19 @@ fn enter_never_takes_a_file_from_the_list_of_something_else() {
     }
     let _ = fs::remove_dir_all(&folder);
 }
+
+/// What the taskbar and Alt+Tab show, so that several windows can be told apart.
+#[test]
+fn the_window_is_named_after_its_file_and_its_folder() {
+    let (mut window, folder) = with_a_file("title");
+    assert_eq!(app(&mut window).chrome_window_title(), "main.rs - project - Hex");
+    window.types("x");
+    window.frame();
+    assert_eq!(app(&mut window).chrome_window_title(), "● main.rs - project - Hex");
+    tap(&mut window, Key::Backspace);
+    let hex = app(&mut window);
+    hex.with_editor(|editor| editor.close_all(false));
+    window.frame();
+    assert_eq!(app(&mut window).chrome_window_title(), "project - Hex");
+    let _ = fs::remove_dir_all(&folder);
+}

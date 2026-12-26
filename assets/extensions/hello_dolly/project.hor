@@ -6,6 +6,6 @@ project {
     typing: strict,
     authors: "bogz",
     extension: {
-        about: "A random greeting in the title bar as Hex starts, and a new one every minute.",
+        about: "A random greeting in the status bar as Hex starts, and a new one every minute.",
     },
 }

@@ -48,10 +48,14 @@ pub(super) struct StatusState {
     predictions_shown: Option<String>,
     /// What the indent item was last written with.
     indent_shown: Option<Indent>,
-    /// The surface item (selection, zoom, picture, designer) and what it says.
+    /// The item for the selection and the zoom of code, and what it says.
     surface: SurfaceStatus,
     surface_item: Option<usize>,
     surface_shown: Option<SurfaceStatus>,
+    /// What extensions have to say, behind everything else on the left, and the same while it is put together.
+    note: Option<usize>,
+    note_shown: String,
+    note_next: String,
 }
 
 /// How the active document is indented, as the status bar says it.
@@ -140,6 +144,26 @@ impl HexApp {
         }
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
+        self.shell_sync_note_item(bar_id);
+    }
+
+    /// The item with the notes of extensions (`hex.title_note`). It takes the room the other items on the left leave, so
+    /// the tooltip has all of it.
+    fn shell_sync_note_item(&mut self, bar_id: WidgetId) {
+        let mut note = std::mem::take(&mut self.shell_state.status.note_next);
+        note.clear();
+        self.extensions_write_notes(&mut note);
+        if note != self.shell_state.status.note_shown
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            let index = *self.shell_state.status.note.get_or_insert_with(|| bar.add_item("", false, false, ""));
+            bar.set_text(index, &note);
+            if let Some(item) = bar.item_mut(index) {
+                item.tooltip.clone_from(&note);
+            }
+            self.shell_state.status.note_shown.clone_from(&note);
+        }
+        self.shell_state.status.note_next = note;
     }
 
     /// The indent and notification items the shell adds to the bar (C# `indentItem`, the bell),
@@ -534,17 +558,6 @@ pub(in crate::app) enum SurfaceStatus {
         selection_chars: usize,
         zoom_percent: u32,
     },
-    /// A picture: `PNG`, its size in pixels.
-    Picture {
-        format: String,
-        width: u32,
-        height: u32,
-    },
-    /// A `.hor` layout in the designer: the pointer in layout coordinates, if over it, and zoom.
-    Designer {
-        pointer: Option<(f32, f32)>,
-        zoom_percent: u32,
-    },
 }
 
 impl SurfaceStatus {
@@ -571,24 +584,6 @@ impl SurfaceStatus {
                 }
                 parts.join("  ·  ")
             }
-            Self::Picture {
-                format,
-                width,
-                height,
-            } => {
-                if format.is_empty() {
-                    format!("{width} × {height}")
-                } else {
-                    format!("{format} · {width} × {height}")
-                }
-            }
-            Self::Designer {
-                pointer,
-                zoom_percent,
-            } => match pointer {
-                Some((x, y)) => format!("X {x:.0}  Y {y:.0}  ·  {zoom_percent}%"),
-                None => format!("{zoom_percent}%"),
-            },
         }
     }
 
@@ -597,8 +592,6 @@ impl SurfaceStatus {
         match self {
             Self::None => "",
             Self::Code { .. } => "The selection and the zoom of the code",
-            Self::Picture { .. } => "The format and size of the image",
-            Self::Designer { .. } => "Where the pointer is in the layout and how far it is zoomed",
         }
     }
 }
@@ -655,24 +648,6 @@ mod surface_tests {
         assert_eq!(quiet.text(), "");
     }
 
-    #[test]
-    fn picture_says_format_and_size() {
-        let status = SurfaceStatus::Picture {
-            format: "PNG".to_owned(),
-            width: 640,
-            height: 480,
-        };
-        assert_eq!(status.text(), "PNG · 640 × 480");
-    }
-
-    #[test]
-    fn designer_says_pointer_and_zoom() {
-        let status = SurfaceStatus::Designer {
-            pointer: Some((10.4, 20.6)),
-            zoom_percent: 150,
-        };
-        assert_eq!(status.text(), "X 10  Y 21  ·  150%");
-    }
 }
 
 #[cfg(test)]

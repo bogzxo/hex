@@ -17,7 +17,7 @@ mod trust;
 #[cfg(test)]
 mod trust_tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -43,6 +43,8 @@ use crate::extensions::{
 
 /// How many messages of the extensions the manager lists, the newest ones.
 const MOST_NOTICES: usize = 200;
+/// The most letters of a note in the status bar.
+const LONGEST_NOTE: usize = 160;
 
 /// App-owned UI and effect state for extensions on [`super::HexApp`].
 ///
@@ -58,7 +60,8 @@ pub(super) struct ExtensionsState {
     /// The extensions that are switched off, as the settings and the extensions both had it last. `None` before the
     /// settings were put on the extensions.
     switched_off: Option<HashSet<String>>,
-    title_notes: HashMap<String, String>,
+    /// What each extension has to say in the status bar, by its id in small letters.
+    title_notes: BTreeMap<String, String>,
     /// Which text, and which version of it, the extensions have the lines of.
     snapshot_of: Option<(TabId, u64)>,
     /// Files opened that the extensions have not heard of yet.
@@ -73,35 +76,25 @@ pub(super) struct ExtensionsState {
 }
 
 impl ExtensionsState {
-    /// Returns the combined non-empty title notes emitted by active extensions.
-    pub(super) fn title_note(&self) -> Option<String> {
-        if self.title_notes.is_empty() {
-            return None;
-        }
-        let mut notes: Vec<(&str, &str)> = self
-            .title_notes
-            .iter()
-            .filter(|(_, text)| !text.is_empty())
-            .map(|(id, text)| (id.as_str(), text.as_str()))
-            .collect();
-        if notes.is_empty() {
-            return None;
-        }
-        notes.sort_by_key(|(id, _)| *id);
-        let joined = notes
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect::<Vec<_>>()
-            .join(" · ");
-        Some(joined)
-    }
-
+    #[cfg(test)]
     pub(super) fn notices(&self) -> &[ExtensionNotice] {
         &self.notices
     }
 }
 
 impl super::HexApp {
+    /// Writes what the running extensions have to say in the status bar. Called in every frame.
+    pub(super) fn extensions_write_notes(&self, into: &mut String) {
+        for (id, text) in &self.extensions_state.title_notes {
+            if self.extensions.get(id).is_some_and(|it| it.is_active()) {
+                if !into.is_empty() {
+                    into.push_str(" · ");
+                }
+                into.push_str(text);
+            }
+        }
+    }
+
     /// Text extensions asked to put on the clipboard (`hex.copy`). The app host flushes it where it
     /// has the scene's commands, as the terminal's does (`c.commands.copy_text(text)`).
     #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
@@ -621,20 +614,6 @@ impl super::HexApp {
         self.drain_extension_effects();
     }
 
-    /// Owned command palette entries contributed by active extensions.
-    pub(super) fn extension_palette_choices(&self) -> Vec<Choice> {
-        self.extensions
-            .commands()
-            .into_iter()
-            .map(|cmd| {
-                Choice::new(
-                    Extensions::command_action_id(&cmd),
-                    Extensions::command_palette_label(&cmd),
-                )
-            })
-            .collect()
-    }
-
     /// Routes `ext:<ext_id>:<cmd>` and `ext-view:<ext_id>:<view_id>` commands.
     ///
     /// Returns `true` if `cmd` belonged to the extension namespace.
@@ -771,22 +750,6 @@ impl super::HexApp {
         commands
     }
 
-    /// Returns contributed views applicable to the currently active document.
-    pub(super) fn extension_views_for_active(&mut self) -> Vec<ExtensionViewContribution> {
-        let (path, defines) = self.with_editor(|ed| {
-            let Some(tab) = ed.active_tab() else {
-                return (None, Vec::new());
-            };
-            (
-                tab.path().map(Path::to_path_buf),
-                tab_defines(tab.document().lines()),
-            )
-        });
-        let define_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
-        self.extensions
-            .views_for_document(path.as_deref(), &define_refs)
-    }
-
     /// Flattened per-file extension diagnostics for merging into `sync_diagnostics()`.
     pub(super) fn extension_diagnostics(&self) -> Vec<DiagnosticItem> {
         self.extensions.problems().cloned().collect()
@@ -814,7 +777,9 @@ impl super::HexApp {
                         if text.is_empty() {
                             self.extensions_state.title_notes.remove(&key);
                         } else {
-                            self.extensions_state.title_notes.insert(key, text.clone());
+                            // One line of a bar, so breaks are spaces and a long text ends somewhere.
+                            let line: Vec<&str> = text.split_whitespace().collect();
+                            self.extensions_state.title_notes.insert(key, line.join(" ").chars().take(LONGEST_NOTE).collect());
                         }
                     }
                     ExtensionNotice::Say {
