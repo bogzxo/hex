@@ -491,15 +491,17 @@ pub(super) mod tests {
     #[test]
     fn both_pipes_are_read_however_much_is_said() {
         let folder = folder("much");
+        // Twice as much in each as a pipe holds, in few lines, since a busy machine takes long for every one of them.
+        let (out, err) = ("out ".repeat(64), "err ".repeat(64));
         let much = script(
             &folder,
             "much",
-            "for /L %%i in (1,1,4000) do (\r\necho out out out out out out out\r\necho err err err err err err 1>&2\r\n)\r\nexit /b 3",
-            "i=0\nwhile [ $i -lt 4000 ]; do echo out out out out out out out; echo err err err err err err >&2; i=$((i+1)); done\nexit 3",
+            &format!("for /L %%i in (1,1,500) do (\r\necho {out}\r\necho {err}1>&2\r\n)\r\nexit /b 3"),
+            &format!("i=0\nwhile [ $i -lt 500 ]; do echo {out}; echo {err}>&2; i=$((i+1)); done\nexit 3"),
         );
         let said = ask(horizon_tooling::process::hidden(&much), Duration::from_secs(60)).expect("it ends");
         assert!(!said.ok);
-        assert_eq!((said.out.lines().count(), said.err.lines().count()), (4000, 4000));
+        assert_eq!((said.out.lines().count(), said.err.lines().count()), (500, 500));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
