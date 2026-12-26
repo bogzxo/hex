@@ -34,6 +34,8 @@ use crate::tools::output::{
 };
 
 const ROW_H: f32 = ListRow::HEIGHT;
+/// What stands beside a thread that is a worker.
+const WORKER: &str = "WRK";
 const HEADER_H: f32 = 28.0;
 const FONT_PX: f32 = 12.5;
 const SMALL_PX: f32 = 11.0;
@@ -204,7 +206,8 @@ enum DebugRow {
         id: i32,
         name: String,
         active: bool,
-        is_worker: bool,
+        /// What a thread of a game does. The threads of other programs have only their names.
+        badge: Option<&'static str>,
     },
     Frame {
         index: usize,
@@ -607,7 +610,11 @@ impl DebugPanel {
                         id: t.id,
                         name: t.name.clone(),
                         active: t.id == self.active_thread_id,
-                        is_worker: crate::tools::debug::is_worker_thread_name(&t.name),
+                        badge: match t.name.as_str() {
+                            "Simulation" => Some("SIM"),
+                            name if crate::tools::debug::is_worker_thread_name(name) => Some(WORKER),
+                            _ => None,
+                        },
                     });
                 }
             }
@@ -1061,10 +1068,10 @@ impl Widget for DebugPanel {
                     DebugRow::Thread {
                         name,
                         active,
-                        is_worker,
+                        badge,
                         ..
                     } => {
-                        let tone = if *is_worker {
+                        let tone = if *badge == Some(WORKER) {
                             ctx.theme.info()
                         } else {
                             ctx.theme.accent
@@ -1076,32 +1083,34 @@ impl Widget for DebugPanel {
                                 tone,
                             );
                         }
-                        let badge_label = if *is_worker { "WRK" } else { "SIM" };
-                        let badge_w = (ctx.font.measure(badge_label, 9.5).x + 10.0).max(28.0);
-                        let badge_r = Rect::new(
-                            row_rect.x + 8.0,
-                            row_rect.y + (ROW_H - 15.0) * 0.5,
-                            badge_w,
-                            15.0,
-                        );
-                        c.rounded_rect(
-                            badge_r,
-                            3.5,
-                            tone.with_alpha(if *active { 0.28 } else { 0.16 }),
-                        );
-                        c.stroke_rect(badge_r, 3.5, 1.0, tone.with_alpha(0.55));
-                        let bw = ctx.font.measure(badge_label, 9.5).x;
-                        c.text(
-                            ctx.font,
-                            badge_label,
-                            Vec2::new(
-                                badge_r.x + (badge_r.width - bw) * 0.5,
-                                badge_r.y + (badge_r.height - ctx.font.line_height(9.5)) * 0.5,
-                            ),
-                            9.5,
-                            if *active { ctx.theme.text } else { tone },
-                        );
-                        let name_x = badge_r.right() + 7.0;
+                        let mut name_x = row_rect.x + 18.0;
+                        if let Some(badge_label) = badge {
+                            let badge_w = (ctx.font.measure(badge_label, 9.5).x + 10.0).max(28.0);
+                            let badge_r = Rect::new(
+                                row_rect.x + 8.0,
+                                row_rect.y + (ROW_H - 15.0) * 0.5,
+                                badge_w,
+                                15.0,
+                            );
+                            c.rounded_rect(
+                                badge_r,
+                                3.5,
+                                tone.with_alpha(if *active { 0.28 } else { 0.16 }),
+                            );
+                            c.stroke_rect(badge_r, 3.5, 1.0, tone.with_alpha(0.55));
+                            let bw = ctx.font.measure(badge_label, 9.5).x;
+                            c.text(
+                                ctx.font,
+                                badge_label,
+                                Vec2::new(
+                                    badge_r.x + (badge_r.width - bw) * 0.5,
+                                    badge_r.y + (badge_r.height - ctx.font.line_height(9.5)) * 0.5,
+                                ),
+                                9.5,
+                                if *active { ctx.theme.text } else { tone },
+                            );
+                            name_x = badge_r.right() + 7.0;
+                        }
                         c.text(
                             ctx.font,
                             name,
@@ -1426,7 +1435,7 @@ impl Widget for DebugPanel {
                         };
                         let at = Rect::new(row_rect.x + 8.0, row_rect.y + 6.0, 9.0, 9.0);
                         c.rounded_rect(at, 2.0, dot);
-                        let text = format!("Stop at {}", label.to_lowercase());
+                        let text = crate::tools::debug::exception_filter_text(label);
                         let place = Vec2::new(row_rect.x + 22.0, row_rect.y + 3.0);
                         c.text(ctx.font, &text, place, FONT_PX, ink);
                     }
@@ -3104,6 +3113,10 @@ mod tests {
                 id: 2,
                 name: "Worker #1".into(),
             },
+            DapThread {
+                id: 3,
+                name: "main".into(),
+            },
         ];
         panel.frames = vec![DapFrame {
             id: 10,
@@ -3115,23 +3128,24 @@ mod tests {
             instruction_pointer_reference: None,
         }];
         let rows = panel.build_rows();
-        let thread_rows: Vec<(i32, &str, bool, bool)> = rows
+        let thread_rows: Vec<(i32, &str, bool, Option<&str>)> = rows
             .iter()
             .filter_map(|row| match row {
                 DebugRow::Thread {
                     id,
                     name,
                     active,
-                    is_worker,
-                } => Some((*id, name.as_str(), *active, *is_worker)),
+                    badge,
+                } => Some((*id, name.as_str(), *active, *badge)),
                 _ => None,
             })
             .collect();
         assert_eq!(
             thread_rows,
             vec![
-                (1, "Simulation", false, false),
-                (2, "Worker #1", true, true)
+                (1, "Simulation", false, Some("SIM")),
+                (2, "Worker #1", true, Some("WRK")),
+                (3, "main", false, None)
             ]
         );
         let call_stack_badge = rows.iter().find_map(|row| match row {

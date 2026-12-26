@@ -793,6 +793,7 @@ impl super::HexApp {
         self.tools_poll_setup_f5();
         self.stops_follow_typing();
         self.debug_poll_install();
+        self.debug_poll_python();
         // 1. Flush any queued clipboard copy (e.g. `debug.copy_call_stack`).
         if let Some(text) = self.tools_state.pending_clipboard.take() {
             c.commands.copy_text(text);

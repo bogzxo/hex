@@ -197,9 +197,8 @@ impl super::super::HexApp {
             }
         };
         if plan.configuration.kind == ProjectKind::Python
-            && !self.tools_python_has_debugpy(&plan.launch.adapter.command)
+            && self.debug_asks_python(&plan.launch.adapter.command, &plan.configuration.id)
         {
-            self.debug_offer_debugpy(plan.launch.adapter.command);
             return;
         }
         if self.debug_waits(&plan.configuration, built.as_deref()) {
@@ -234,45 +233,6 @@ impl super::super::HexApp {
         let active = self.active_or_scratch_hidl_path();
         let chosen = self.tools.chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref());
         chosen.ok().map(|config| config.id)
-    }
-
-    /// Whether `python` can import debugpy. Asked only when the user pressed F5 on a script, and
-    /// a yes is remembered. Python itself is slow or stuck: the adapter gets to say so.
-    fn tools_python_has_debugpy(&mut self, python: &str) -> bool {
-        const PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
-        if self.tools_state.python_with_debugpy.as_deref() == Some(python) {
-            return true;
-        }
-        let mut cmd = horizon_tooling::process::hidden(python);
-        cmd.args([
-            "-c",
-            "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('debugpy') else 3)",
-        ])
-        .current_dir(std::env::temp_dir())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-        let Ok(mut child) = cmd.spawn() else {
-            return false;
-        };
-        let started = std::time::Instant::now();
-        let found = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) if started.elapsed() < PATIENCE => {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return true;
-                }
-            }
-        };
-        if found {
-            self.tools_state.python_with_debugpy = Some(python.to_owned());
-        }
-        found
     }
 
     /// Shift+F5: unconditionally stops any active/starting/errored DAP session or running game.

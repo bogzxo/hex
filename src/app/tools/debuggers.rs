@@ -1,7 +1,9 @@
 //! What F5 does before the program starts: it offers a debugger that is missing and builds what was changed.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::process::Stdio;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use horizon_tooling::RunInTerminal;
 
@@ -24,8 +26,55 @@ const INSTALL_TAB: &str = "debug\ninstall";
 /// The one with the program that is debugged.
 const RUN_TAB: &str = "debug\nrun";
 
+/// What a Python said that was asked for debugpy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HasDebugpy {
+    Yes,
+    No,
+    /// It is slow or stuck. The debugger gets to say so.
+    NoAnswer,
+}
+
+/// F5 that waits for a Python.
+#[derive(Debug)]
+struct AskedPython {
+    python: String,
+    /// The configuration that is debugged then.
+    config: String,
+    answer: Receiver<HasDebugpy>,
+}
+
+/// Starts `python`, which takes a while the first time, so never on the window's thread.
+fn has_debugpy(python: &str) -> HasDebugpy {
+    const PATIENCE: Duration = Duration::from_secs(5);
+    let mut command = horizon_tooling::process::hidden(python);
+    command
+        .args(["-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('debugpy') else 3)"])
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else {
+        return HasDebugpy::No;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return HasDebugpy::Yes,
+            Ok(Some(_)) => return HasDebugpy::No,
+            Ok(None) if started.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return HasDebugpy::NoAnswer;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(in crate::app) struct DebuggersState {
+    asked_python: Option<AskedPython>,
     fetching: Option<Receiver<Result<PathBuf, String>>>,
     /// The Python that debugpy goes into.
     python: Option<String>,
@@ -208,6 +257,54 @@ impl crate::app::HexApp {
         true
     }
 
+    /// Whether F5 on a script waits until `python` has said whether it has debugpy. It is asked only then, and a yes is
+    /// remembered.
+    pub(super) fn debug_asks_python(&mut self, python: &str, config: &str) -> bool {
+        if self.tools_state.python_with_debugpy.as_deref() == Some(python) {
+            return false;
+        }
+        let (says, answer) = channel();
+        let (program, woken) = (python.to_owned(), self.tools.debug.waker());
+        std::thread::spawn(move || {
+            let _ = says.send(has_debugpy(&program));
+            if let Some(woken) = woken {
+                woken();
+            }
+        });
+        self.tools_state.debuggers.asked_python =
+            Some(AskedPython { python: python.to_owned(), config: config.to_owned(), answer });
+        self.set_status("Asking Python for its debugger…", false);
+        true
+    }
+
+    /// Goes on with F5 when Python has answered.
+    pub(super) fn debug_poll_python(&mut self) {
+        let Some(asked) = &self.tools_state.debuggers.asked_python else {
+            return;
+        };
+        let said = match asked.answer.try_recv() {
+            Ok(said) => said,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => HasDebugpy::NoAnswer,
+        };
+        let Some(asked) = self.tools_state.debuggers.asked_python.take() else {
+            return;
+        };
+        if !self.debug_may_go_on(&asked.config, "") {
+            self.set_status("Nothing was started.", false);
+            return;
+        }
+        if said == HasDebugpy::No {
+            self.debug_offer_debugpy(asked.python);
+            return;
+        }
+        self.tools_state.python_with_debugpy = Some(asked.python);
+        self.tools_start_debugging();
+        if said == HasDebugpy::NoAnswer {
+            self.tools_state.python_with_debugpy = None;
+        }
+    }
+
     /// The same for a Python without debugpy.
     pub(super) fn debug_offer_debugpy(&mut self, python: String) {
         self.tools_state.debuggers.python = Some(python);
@@ -341,8 +438,6 @@ impl crate::app::HexApp {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use horizon_terminal::profiles::TerminalProfile;
 
     use super::*;
@@ -451,6 +546,57 @@ mod tests {
         assert!(app_.tools.debug.is_debugging(), "the session goes on");
         assert!(app_.shell_said().contains("is running"), "{}", app_.shell_said());
         assert_eq!(app_.tools_state.debuggers.building, built, "it can still be started");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn python_is_asked_for_its_debugger_beside_the_window() {
+        let (mut window, folder) = with_a_file("asked-python");
+        let (file, other) = (folder.join("project/main.rs"), folder.join("project/other.rs"));
+        std::fs::write(&other, "fn main() {}\n").expect("a file");
+        let app_ = app(&mut window);
+        // So that nothing is compiled or run here.
+        app_.tools.trust_workspace(false);
+        app_.tools.debug.toggle_breakpoint(&file, 0);
+        let chosen = app_.debug_chosen().expect("the file in front");
+        let answered = |window: &mut Window| {
+            let since = Instant::now();
+            while app(window).tools_state.debuggers.asked_python.is_some() {
+                assert!(since.elapsed() < Duration::from_secs(60), "no answer");
+                window.frame();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert!(app_.debug_asks_python("there-is-no-such-python", &chosen), "F5 waits");
+        answered(&mut window);
+        let app_ = app(&mut window);
+        assert!(app_.shell_said().contains("This Python has no debugger yet"), "{}", app_.shell_said());
+
+        // Something else is in front when the answer comes.
+        assert!(app_.debug_asks_python("there-is-no-such-python", &chosen));
+        app_.open_file_at(other, None, None);
+        answered(&mut window);
+        let app_ = app(&mut window);
+        assert!(app_.shell_said().contains("F5 would debug something else"), "{}", app_.shell_said());
+        assert_eq!(app_.shell_said().matches("has no debugger yet").count(), 1, "{}", app_.shell_said());
+
+        app_.tools_state.python_with_debugpy = Some("python".to_owned());
+        assert!(!app_.debug_asks_python("python", &chosen), "it has said so before");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_hint_about_going_back_in_time_is_only_for_hidl() {
+        let (mut window, folder) = with_a_file("time-hint");
+        let debug = &mut app(&mut window).tools.debug;
+        debug.toggle_breakpoint(&folder.join("project/main.rs"), 0);
+        assert!(!debug.has_breakpoint_in_hidl());
+        debug.toggle_breakpoint(&folder.join("project/walk.hor"), 0);
+        assert!(debug.has_breakpoint_in_hidl());
+        debug.toggle_breakpoint(&folder.join("project/walk.hor"), 0);
+        assert!(!debug.has_breakpoint_in_hidl());
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

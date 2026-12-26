@@ -234,7 +234,8 @@ impl HexApp {
             self.guidance_reveal(Feature::Testing);
         }
         if !self.guidance_is_visible(Feature::TimeRibbon)
-            && !self.tools.debug.all_breakpoints().is_empty()
+            // Only the debugger of HIDL can go back in time.
+            && self.tools.debug.has_breakpoint_in_hidl()
         {
             self.guidance_reveal(Feature::TimeRibbon);
         }

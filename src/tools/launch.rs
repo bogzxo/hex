@@ -21,6 +21,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use horizon_tooling::ADAPTER_PORT;
 use horizon_tooling::dap_session::{CORECLR, LaunchOptions, PYTHON};
 
 use crate::tools::catalog::{DebugAdapterSpec, ProjectKind, ProjectSummary, locate_on_path};
@@ -222,7 +223,7 @@ pub struct DebugPlan {
     pub launch: DebugLaunchConfig,
     /// The adapter command line, for the Output panel.
     pub command_line: String,
-    /// Things worth saying with the start (for example that the last build is what is debugged).
+    /// Things worth saying with the start (for example which program is debugged).
     pub notes: Vec<String>,
 }
 
@@ -609,6 +610,20 @@ pub(crate) fn command_line(program: &str, program_is_path: bool, args: &[String]
         line.push_str(&quote(arg, powershell));
     }
     line
+}
+
+/// The arguments of an adapter without the port it is reached on, which is only chosen when it starts.
+fn without_port(args: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = Vec::with_capacity(args.len());
+    for arg in args {
+        if arg == ADAPTER_PORT {
+            // "--port 4711" goes as a whole.
+            shown.pop_if(|name| name.starts_with('-'));
+        } else if !arg.contains(ADAPTER_PORT) {
+            shown.push(arg.clone());
+        }
+    }
+    shown
 }
 
 /// A program and what it is given, to start as it is or to write into a shell.
@@ -1077,10 +1092,7 @@ impl Tools {
                            differs from its file name needs its .dll launched by name."
                         .to_owned(),
                 })?;
-                notes.push(format!(
-                    "Debugging the last build, {} (not rebuilt).",
-                    dll.display()
-                ));
+                notes.push(format!("The program is {}.", dll.display()));
                 let mut options = LaunchOptions::new(dll.to_string_lossy(), folder);
                 options.kind = CORECLR.to_owned();
                 options
@@ -1097,10 +1109,7 @@ impl Tools {
                         what: name.clone(),
                         hint: "Build it first (cargo build, Run > Run Build Task).".to_owned(),
                     })?;
-                notes.push(format!(
-                    "Debugging the last build, {} (not rebuilt).",
-                    exe.display()
-                ));
+                notes.push(format!("The program is {}.", exe.display()));
                 let mut options = LaunchOptions::new(exe.to_string_lossy(), folder);
                 options.kind.clone_from(&adapter.dap_kind);
                 options.rust = true;
@@ -1115,7 +1124,7 @@ impl Tools {
         };
         let mut options = options;
         options.arguments = arguments;
-        let command_line = command_line(&adapter.command, true, &adapter.args, cfg!(windows));
+        let command_line = command_line(&adapter.command, true, &without_port(&adapter.args), cfg!(windows));
         Ok(DebugPlan {
             configuration: config,
             launch: DebugLaunchConfig {
@@ -1503,6 +1512,14 @@ impl Tools {
 #[cfg(test)]
 mod launch_p0_tests {
     use super::*;
+
+    #[test]
+    fn the_command_of_an_adapter_shows_no_place_for_a_port() {
+        let args = |list: &[&str]| list.iter().map(|&arg| arg.to_owned()).collect::<Vec<_>>();
+        assert_eq!(without_port(&args(&["--port", ADAPTER_PORT, "--quiet"])), args(&["--quiet"]));
+        assert_eq!(without_port(&args(&["--listen=:{port}", "dap"])), args(&["dap"]));
+        assert_eq!(without_port(&args(&["dap", ADAPTER_PORT])), args(&["dap"]));
+    }
 
     #[test]
     fn embedded_hidl_debug_preserves_hidl_prefix() {

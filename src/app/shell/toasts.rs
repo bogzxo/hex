@@ -54,6 +54,8 @@ use crate::app::windows::TOAST_Z;
 /// The height of an action button and the room above the row of them.
 const BUTTON_H: f32 = 26.0;
 const BUTTON_GAP: f32 = 8.0;
+/// Between two buttons, beside and below each other.
+const BUTTON_APART: f32 = 6.0;
 
 /// How serious a notice is (C# `HexNotices` `NoticeLevel`): the accent of its card and its icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -558,10 +560,13 @@ impl HexApp {
                 .map_or(0.0, |l| l.measure(&font, vec2(text_w, f32::INFINITY)).y)
                 .max(font.line_height(px))
                 .ceil();
-            let button_room = if buttons.is_empty() {
-                0.0
-            } else {
-                BUTTON_H + BUTTON_GAP
+            let left = EDGE + PAD + GLYPH + 8.0;
+            let widths: Vec<f32> =
+                buttons.iter().map(|(_, caption)| (font.measure(caption, px).x + 28.0).ceil()).collect();
+            let places = button_places(&widths, left, width - PAD);
+            let button_room = match places.last() {
+                Some(&(_, last, _)) => (last as f32 + 1.0) * (BUTTON_H + BUTTON_APART) - BUTTON_APART + BUTTON_GAP,
+                None => 0.0,
             };
             let height = (text_h + PAD * 2.0 + button_room).max(56.0);
             let inv = 1.0 - arrive.clamp(0.0, 1.0);
@@ -616,18 +621,10 @@ impl HexApp {
                 bar_w.min((width - bar_x.max(0.0)).max(0.0)),
                 4.0,
             );
-            let mut x = EDGE + PAD + GLYPH + 8.0;
-            for (button, caption) in buttons {
-                let button_w = (font.measure(&caption, px).x + 28.0).ceil();
-                place(
-                    &mut self.ui,
-                    button,
-                    x,
-                    height - PAD - BUTTON_H,
-                    button_w,
-                    BUTTON_H,
-                );
-                x += button_w + 6.0;
+            let first_y = height - PAD - (button_room - BUTTON_GAP);
+            for ((button, _), (x, row, button_w)) in buttons.into_iter().zip(places) {
+                let y = first_y + row as f32 * (BUTTON_H + BUTTON_APART);
+                place(&mut self.ui, button, x, y, button_w, BUTTON_H);
             }
             from_bottom += height + GAP;
         }
@@ -721,9 +718,35 @@ fn ago(seconds: f64) -> String {
     }
 }
 
+/// Where the buttons of a card go, as x, row and width. One that has no room beside the others starts a row.
+fn button_places(widths: &[f32], left: f32, right: f32) -> Vec<(f32, usize, f32)> {
+    let (mut x, mut row) = (left, 0);
+    let mut places = Vec::with_capacity(widths.len());
+    for &width in widths {
+        let width = width.min(right - left);
+        if x > left && x + width > right {
+            (x, row) = (left, row + 1);
+        }
+        places.push((x, row, width));
+        x += width + BUTTON_APART;
+    }
+    places
+}
+
 #[cfg(test)]
 mod message_tests {
-    use super::message_leaves;
+    use super::{BUTTON_APART, button_places, message_leaves};
+
+    #[test]
+    fn a_button_that_has_no_room_starts_a_row() {
+        assert_eq!(button_places(&[100.0, 80.0], 40.0, 300.0), [(40.0, 0, 100.0), (140.0 + BUTTON_APART, 0, 80.0)]);
+        assert_eq!(
+            button_places(&[180.0, 160.0, 50.0], 40.0, 300.0),
+            [(40.0, 0, 180.0), (40.0, 1, 160.0), (200.0 + BUTTON_APART, 1, 50.0)]
+        );
+        assert_eq!(button_places(&[900.0], 40.0, 300.0), [(40.0, 0, 260.0)]);
+        assert!(button_places(&[], 40.0, 300.0).is_empty());
+    }
 
     #[test]
     fn a_message_goes_unless_it_is_an_error_or_work_goes_on() {

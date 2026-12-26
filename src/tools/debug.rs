@@ -75,6 +75,38 @@ pub(crate) fn is_worker_thread_name(name: &str) -> bool {
         || lower.starts_with("job#")
 }
 
+/// The name of a thread as the panel shows it. CodeLLDB puts its own number and that of the system in front of it, and
+/// a thread that was given no name has nothing else.
+pub(crate) fn thread_label(name: &str, id: i32) -> String {
+    let own = name.trim();
+    let (system, own) = match own.split_once(": tid=") {
+        Some((number, rest)) if number.bytes().all(|b| b.is_ascii_digit()) => {
+            let (system, own) = rest.split_once(' ').unwrap_or((rest, ""));
+            (Some(system), own.trim().trim_matches('"'))
+        }
+        _ => (None, own),
+    };
+    if own.is_empty() || own == "<No name>" {
+        return format!("Thread {}", system.map_or_else(|| id.to_string(), str::to_owned));
+    }
+    own.to_owned()
+}
+
+/// What stands beside the switch for a kind of exception. The debuggers name them each in their own way, as "All",
+/// "Raised Exceptions" or "C++: on throw".
+pub(crate) fn exception_filter_text(label: &str) -> String {
+    let lower = label.to_lowercase();
+    if lower == FAULTS {
+        return format!("Stop at {lower}");
+    }
+    if label.contains(':') || lower.contains("exception") {
+        return label.to_owned();
+    }
+    let mut letters = label.chars();
+    let first: String = letters.next().into_iter().flat_map(char::to_uppercase).collect();
+    format!("{first}{} exceptions", letters.as_str())
+}
+
 /// The write that gave a value what it holds, as `hidl/lastWrite` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CausalWrite {
@@ -1059,6 +1091,12 @@ impl DebugManager {
 
     pub fn breakpoint_at(&self, path: &Path, line: u32) -> Option<&BreakpointSpec> {
         self.file_breakpoints(path).iter().find(|b| b.is_at(line))
+    }
+
+    pub fn has_breakpoint_in_hidl(&self) -> bool {
+        self.breakpoints.iter().any(|(path, list)| {
+            !list.is_empty() && path.extension().is_some_and(|end| end.eq_ignore_ascii_case("hor"))
+        })
     }
 
     pub fn all_breakpoints(&self) -> Vec<&BreakpointSpec> {
@@ -2704,7 +2742,10 @@ impl DebugManager {
                 let current_frame = self.frame_requests.remove(&req.pending.id()) && stopped;
                 match (&req.kind, &answer) {
                     (DebugRequestKind::Threads, DebugAnswer::Threads(list)) => {
-                        self.threads = list.clone();
+                        self.threads = list
+                            .iter()
+                            .map(|thread| DebugThread { id: thread.id, name: thread_label(&thread.name, thread.id) })
+                            .collect();
                     }
                     (
                         DebugRequestKind::SelectThread(_),
@@ -3238,6 +3279,30 @@ mod tests {
         assert_eq!(costs.len(), 2);
         assert_eq!(costs[0].label, "runs 60\u{d7} \u{b7} 12 allocations");
         assert_eq!((costs[1].name.as_str(), costs[1].runs), ("b", 1));
+    }
+
+    #[test]
+    fn threads_and_exceptions_have_names_for_people() {
+        for (name, shown) in [
+            ("Simulation", "Simulation"),
+            ("1: tid=38592 \"main\"", "main"),
+            ("3: tid=34288 \"\"", "Thread 34288"),
+            ("3: tid=34288", "Thread 34288"),
+            ("<No name>", "Thread 7"),
+            ("", "Thread 7"),
+            ("Reader: tid=4 is mine", "Reader: tid=4 is mine"),
+        ] {
+            assert_eq!(thread_label(name, 7), shown, "{name}");
+        }
+        for (label, shown) in [
+            ("Faults", "Stop at faults"),
+            ("all", "All exceptions"),
+            ("user-unhandled", "User-unhandled exceptions"),
+            ("Raised Exceptions", "Raised Exceptions"),
+            ("C++: on throw", "C++: on throw"),
+        ] {
+            assert_eq!(exception_filter_text(label), shown);
+        }
     }
 
     #[test]
