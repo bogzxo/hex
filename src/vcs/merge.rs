@@ -110,7 +110,9 @@ impl GitConflict {
 pub enum GitConflictPick {
     Current,
     Incoming,
+    /// The current lines first.
     Both,
+    BothIncomingFirst,
 }
 
 /// Finds all complete conflict-marker blocks in `lines`, ignoring stray partial markers.
@@ -157,7 +159,7 @@ pub fn find_conflicts(lines: &[String]) -> Vec<GitConflict> {
     found
 }
 
-/// Replaces `conflict` inside `lines` with the chosen side (`Both` keeps current first).
+/// Replaces `conflict` inside `lines` with what was picked of it.
 #[must_use]
 pub fn settle_conflict(
     lines: &[String],
@@ -166,11 +168,13 @@ pub fn settle_conflict(
 ) -> Vec<String> {
     let mut settled = Vec::with_capacity(lines.len());
     settled.extend(lines[..conflict.start].iter().cloned());
-    if matches!(pick, GitConflictPick::Current | GitConflictPick::Both) {
-        settled.extend(lines[conflict.start + 1..conflict.current_end()].iter().cloned());
-    }
-    if matches!(pick, GitConflictPick::Incoming | GitConflictPick::Both) {
-        settled.extend(lines[conflict.middle + 1..conflict.end].iter().cloned());
+    let current = &lines[conflict.start + 1..conflict.current_end()];
+    let incoming = &lines[conflict.middle + 1..conflict.end];
+    match pick {
+        GitConflictPick::Current => settled.extend_from_slice(current),
+        GitConflictPick::Incoming => settled.extend_from_slice(incoming),
+        GitConflictPick::Both => settled.extend(current.iter().chain(incoming).cloned()),
+        GitConflictPick::BothIncomingFirst => settled.extend(incoming.iter().chain(current).cloned()),
     }
     settled.extend(lines[conflict.end + 1..].iter().cloned());
     settled

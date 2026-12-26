@@ -470,6 +470,9 @@ impl super::HexApp {
 
     /// Brings a hidden merge session back to the center and focuses it.
     pub(super) fn vcs_show_merge(&mut self) {
+        if self.vcs_open_merge_of_text() {
+            return;
+        }
         if self.vcs_state.merge_path.is_none() {
             self.set_status(
                 "No merge conflict is open. Open one from Source Control.",
@@ -480,6 +483,29 @@ impl super::HexApp {
         self.vcs_state.merge_shown = true;
         self.vcs_sync_merge_layout();
         self.vcs_focus_merge();
+    }
+
+    /// Opens the merge editor for the file on show, when it has a conflict and isn't the one that is open there already.
+    fn vcs_open_merge_of_text(&mut self) -> bool {
+        if self.vcs_merge_visible() || !self.conflicts_are_here() {
+            return false;
+        }
+        let Some(tab) = self.editor.active_tab() else { return false };
+        let Some(path) = tab.path().map(Path::to_path_buf) else { return false };
+        let unsaved = self.documents_is_unsaved(tab);
+        let repo = self.vcs.borrow().repo_for_path(&path).map(|repo| repo.root.clone());
+        let Some(repo) = repo else { return false };
+        if self.vcs_view_shows(Some(&repo), &path) {
+            return false;
+        }
+        if unsaved {
+            // It reads the file, and would take the conflicts back that were settled in the text.
+            let name = merge_file_name(&path);
+            self.set_status(format!("Save {name} first, the merge editor works on the file."), false);
+            return true;
+        }
+        self.vcs.borrow_mut().request_open_merge(repo, path);
+        true
     }
 
     /// Hides the merge editor so a document, the extensions manager or a contributed view can
@@ -552,7 +578,9 @@ impl super::HexApp {
             "vcs.discard_merge" => self.vcs_discard_merge(),
             _ => {
                 if !self.vcs_merge_visible() {
-                    self.set_status("The merge editor is not open.", false);
+                    if !self.conflicts_run(id) {
+                        self.set_status("There is no conflict in this file, and no merge editor is open.", false);
+                    }
                     return true;
                 }
                 let applied = match id {

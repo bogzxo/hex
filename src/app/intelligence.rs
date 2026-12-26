@@ -2319,6 +2319,9 @@ impl super::HexApp {
             .extras
             .rest
             .is_some_and(|(_, at)| now.saturating_sub(at) >= EXTRAS_REST_MS);
+        if self.conflicts_sync(snap.tab, snap.version, rested) {
+            self.intelligence_state.extras.lenses_dirty = true;
+        }
         let wanted = Some((snap.tab, snap.version));
         if rested
             && self.intelligence_state.extras.asked != wanted
@@ -2526,23 +2529,20 @@ impl super::HexApp {
             return;
         }
         self.intelligence_state.extras.lenses_dirty = false;
-        let Some(answer) = self.tools_state.extras.lenses.as_ref() else {
-            return;
-        };
-        if answer.path.as_deref() != Some(snap.path.as_path()) {
-            return;
-        }
+        let answer = self.tools_state.extras.lenses.as_ref();
+        let answer = answer.filter(|answer| answer.path.as_deref() == Some(snap.path.as_path()));
         let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let conflicts: Vec<_> = self.conflicts.offers().collect();
         let items: Vec<(u32, u32, String)> = answer
-            .items
-            .iter()
+            .into_iter()
+            .flat_map(|answer| &answer.items)
             .filter(|l| !l.title.is_empty())
             .map(|l| (l.line, l.character, l.title.clone()))
             .collect();
         self.with_mounted_editor(|ed| {
             let lenses: Vec<horizon::ui::editor::CodeLensItem> = {
                 let doc = ed.document();
-                items
+                let of_server = items
                     .iter()
                     .map(|(line, character, title)| {
                         let at = lsp_position_to_text_position(
@@ -2556,8 +2556,8 @@ impl super::HexApp {
                             above: true,
                             command: "lsp.find_references".to_owned(),
                         }
-                    })
-                    .collect()
+                    });
+                conflicts.into_iter().chain(of_server).collect()
             };
             ed.set_lenses(lenses);
         });

@@ -10,6 +10,7 @@ mod caret_tests;
 mod changed_tests;
 mod chrome;
 mod ci_checks;
+mod conflicts;
 pub mod commands;
 pub mod panels;
 
@@ -241,6 +242,7 @@ pub struct HexApp {
     hidl_project_state: hidl_project::HidlProjectState,
     script_runs: script_runs::ScriptRunsState,
     ai_edit_state: ai_edit::AiEditState,
+    conflicts: conflicts::Conflicts,
     multibuffer_state: multibuffer::MultibufferState,
     notebooks_state: notebooks::NotebooksState,
     subwindows_state: subwindows::SubwindowsState,
@@ -441,6 +443,7 @@ impl HexApp {
             hidl_project_state: Default::default(),
             script_runs: Default::default(),
             ai_edit_state: Default::default(),
+            conflicts: Default::default(),
             multibuffer_state: Default::default(),
             notebooks_state: Default::default(),
             subwindows_state: Default::default(),

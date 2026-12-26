@@ -768,6 +768,7 @@ impl super::HexApp {
                 ed.set_line_highlights(Vec::new());
             }
         });
+        self.conflicts.paint_again();
     }
 
     fn ai_edit_fail(&mut self, why: String) {
@@ -898,6 +899,7 @@ impl super::HexApp {
             text: code.clone(),
         };
         let lines = code.matches('\n').count() + 1;
+        self.conflicts.paint_again();
         let shown = self
             .with_mounted_editor(|ed| {
                 if ed.document().version() != target.version {

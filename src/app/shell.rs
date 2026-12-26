@@ -56,7 +56,7 @@ const PALETTE_GAP: f32 = 56.0;
 pub(super) struct ShellState {
     router: CommandRouter,
     pub(super) menus: MainMenuController,
-    palette: PaletteController,
+    pub(super) palette: PaletteController,
     last_menu_state: Option<MenuState>,
     menu_dirty: bool,
     palette_dirty: bool,
