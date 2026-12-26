@@ -3,12 +3,15 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use horizon::GameEngine;
 use horizon_input::Key;
 use horizon_text::TextPosition;
 use horizon_ui::Action;
 use horizon_ui::commands::parse_chord;
 use horizon_ui::panels::StatusBar;
 
+use super::HexApp;
+use super::args::LaunchOptions;
 use super::reveal::Feature;
 use super::shortcut_tests::{TEXT, app, press, with_a_file};
 use super::typing_tests::Window;
@@ -67,6 +70,40 @@ fn ranges_are_folded_with_the_keys_of_vs_code() {
     });
     chord(&mut window, "Ctrl+K Ctrl+,");
     assert_eq!(folded(&mut window), [2]);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn what_is_folded_is_still_folded_after_a_restart() {
+    let (mut window, folder) = with_a_file("fold-kept");
+    let file = folder.join("project").join("deep.yaml");
+    let text = "a:\n  b: 1\nc:\n  d:\n    e: 1\nf: 2\n";
+    fs::write(&file, text).expect("a file");
+    app(&mut window).open_file_at(file.clone(), None, None);
+    window.frame();
+    window.frame();
+    app(&mut window).with_mounted_editor(|code| [0, 3].map(|line| code.toggle_fold_at(line)));
+    assert_eq!(folded(&mut window), [0, 3]);
+    let again = |mut window: Window| {
+        app(&mut window).session_shutdown();
+        drop(window);
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        for _ in 0..4 {
+            window.frame();
+        }
+        assert_eq!(app(&mut window).editor.active_path(), Some(file.as_path()));
+        window
+    };
+    let mut window = again(window);
+    assert_eq!(folded(&mut window), [0, 3]);
+    // Another program put a line in, and the ranges say nothing about that text.
+    fs::write(&file, format!("new: 1\n{text}")).expect("a file");
+    let mut window = again(window);
+    assert_eq!(folded(&mut window), [0; 0]);
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

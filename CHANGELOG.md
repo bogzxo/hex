@@ -37,6 +37,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Of two editors beside each other, each file is on its side again after a restart.
 - A change of a file that is no text, such as a model or a sound, says how large the file was and is. It was shown as text before.
 - The code before an `else` folds without hiding the line with the `else`.
+- What you folded in a file is still folded after a restart.
 - Escape while a slider or a number is dragged puts the old value back.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
 - The commit message has one frame and not two.

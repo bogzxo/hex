@@ -23,7 +23,8 @@ use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
 use crate::dock::Dock;
 use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
-use horizon_text::TextPosition;
+use horizon_text::{TextDocument, TextPosition};
+use horizon_ui::editor::CodeEditor;
 use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -166,6 +167,48 @@ pub struct AuxiliaryWindowSnapshot {
 
 // ---- Open document references (Editor owns live documents) --------------------------------------
 
+/// What is folded in a text, the first and the last line of each range. They only mean something in a text of `lines`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedFolds {
+    lines: usize,
+    ranges: Vec<(usize, usize)>,
+}
+
+impl ClosedFolds {
+    /// The most that are kept of one file.
+    const MOST: usize = 1_000;
+
+    fn of(document: &TextDocument) -> Self {
+        let ranges = document.collapsed_folds().take(Self::MOST);
+        let mut ranges: Vec<_> = ranges.map(|fold| (fold.start_line, fold.end_line)).collect();
+        ranges.sort_unstable();
+        Self { lines: if ranges.is_empty() { 0 } else { document.line_count() }, ranges }
+    }
+
+    /// `120 12-20 30-44`, the number of lines and then the ranges.
+    fn text(&self) -> String {
+        let ranges = self.ranges.iter().map(|(start, end)| format!(" {start}-{end}"));
+        ranges.fold(self.lines.to_string(), |text, range| text + &range)
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let mut words = text.split(' ');
+        let lines = words.next()?.parse().ok()?;
+        let range = |word: &str| {
+            let (start, end) = word.split_once('-')?;
+            Some((start.parse().ok()?, end.parse().ok()?))
+        };
+        Some(Self { lines, ranges: words.take(Self::MOST).map(range).collect::<Option<_>>()? })
+    }
+
+    /// Folds them, unless another program made the text longer or shorter since.
+    fn close_in(&self, editor: &mut CodeEditor) {
+        if self.lines == editor.document().line_count() && self.ranges.iter().all(|&(start, end)| start < end && end < self.lines) {
+            editor.fold_lines(&self.ranges);
+        }
+    }
+}
+
 /// Reference metadata for an open document tab persisted across sessions.
 /// Live text buffers, undo history, and dirty flags remain owned by `crate::editor`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,6 +223,7 @@ pub struct OpenDocumentRef {
     /// moment before.
     pub unsaved_bytes: Option<usize>,
     pub scroll_pixels: f32,
+    pub folds: ClosedFolds,
     pub language_override: Option<String>,
     /// A file a preview shows instead of the text editor (a picture): reopened by the host as a
     /// picture tab, never read as text.
@@ -196,6 +240,7 @@ impl OpenDocumentRef {
             cursor_column: 0,
             unsaved_bytes: None,
             scroll_pixels: 0.0,
+            folds: ClosedFolds::default(),
             language_override: None,
             placeholder: false,
         }
@@ -538,6 +583,7 @@ impl SessionState {
                     cursor_column: 0,
                     unsaved_bytes: None,
                     scroll_pixels: 0.0,
+                    folds: ClosedFolds::default(),
                     language_override: lang,
                     placeholder: false,
                 }
@@ -628,6 +674,9 @@ impl SessionState {
                 }
                 if doc.preview {
                     obj = obj.add("preview", true);
+                }
+                if !doc.folds.ranges.is_empty() {
+                    obj = obj.add("folds", doc.folds.text());
                 }
                 obj
             })
@@ -831,6 +880,7 @@ impl SessionState {
                     .map(|n| n.max(0.0) as f32)
                     .filter(|n| n.is_finite())
                     .unwrap_or(0.0);
+                let folds = props.iter().find(|(name, _)| name == "folds").and_then(|(_, folds)| folds.as_str());
                 let language_override = props
                     .iter()
                     .find(|(k, _)| k == "language_override")
@@ -850,6 +900,7 @@ impl SessionState {
                     cursor_column,
                     unsaved_bytes,
                     scroll_pixels,
+                    folds: folds.and_then(ClosedFolds::read).unwrap_or_default(),
                     language_override,
                     placeholder,
                 });
@@ -1414,6 +1465,7 @@ impl SessionController {
                 cursor_column: caret.column,
                 unsaved_bytes: tab.is_dirty().then(|| tab.document().byte_len()),
                 scroll_pixels: if placeholder { 0.0 } else { tab.editor().scroll_pixels().max(0.0) },
+                folds: ClosedFolds::of(tab.document()),
                 language_override: tab.language_override().map(str::to_string),
                 placeholder,
             });
@@ -1641,10 +1693,12 @@ impl SessionController {
                                 let _ = editor.set_active_language_id(Some(lang));
                             }
                             editor.go_to_position(doc.cursor_line, doc.cursor_column);
-                            if doc.scroll_pixels > 0.0
-                                && let Some(tab) = editor.tab_by_id_mut(tab_id)
-                            {
-                                tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
+                            if let Some(tab) = editor.tab_by_id_mut(tab_id) {
+                                // Before the text is scrolled, since what is folded takes no room.
+                                doc.folds.close_in(tab.editor_mut());
+                                if doc.scroll_pixels > 0.0 {
+                                    tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
+                                }
                             }
                             if session.active_document_index == Some(saved_idx) {
                                 active_target_index = Some(tab_pos);
