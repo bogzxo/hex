@@ -32,7 +32,11 @@ fn looks(window: &mut Window) -> String {
     format!("{ctx:?} {shown:?} {tabs:?} {:?}", hex.settings.borrow())
 }
 
-in_parts!(escape_leads_back_to_the_text_from_everything_a_command_opens, escape_after_commands, one two three four);
+in_parts!(
+    escape_leads_back_to_the_text_from_everything_a_command_opens,
+    escape_after_commands,
+    one two three four five six seven eight
+);
 
 fn escape_after_commands(part: Part) {
     let dialogs = Arc::new(InjectableDialogs::default());

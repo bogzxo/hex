@@ -6,6 +6,7 @@
 //! `git apply --cached -R`, or `git apply -R`.
 
 use std::collections::HashSet;
+use std::ops::RangeInclusive;
 
 use super::diff::{diff_lines, split_diff_lines};
 
@@ -445,161 +446,98 @@ pub fn build_patch_for_line_range(
     end_line: usize,
     reverse: bool,
 ) -> Option<String> {
-    let (start_line, end_line) = if end_line < start_line {
-        (end_line, start_line)
-    } else {
-        (start_line, end_line)
-    };
-    let old_lines = if before_text.is_empty() {
-        Vec::new()
-    } else {
-        split_diff_lines(before_text)
-    };
-    let new_lines = if after_text.is_empty() {
-        Vec::new()
-    } else {
-        split_diff_lines(after_text)
-    };
-    let raw_hunks = diff_lines(&old_lines, &new_lines);
-    if raw_hunks.is_empty() {
+    let picked = start_line.min(end_line)..=start_line.max(end_line);
+    let path = normalize_relative_path(file_path);
+    if path.is_empty() {
         return None;
     }
-    let is_new_file = before_text.is_empty() && !after_text.is_empty();
-    let normalized_path = normalize_relative_path(file_path);
-    if normalized_path.is_empty() {
-        return None;
-    }
+    let (before, after) = (before_text.replace("\r\n", "\n"), after_text.replace("\r\n", "\n"));
+    // Deleted lines are above a line of the editor. The line over them stands for them too when nothing else is picked.
+    let made = [0, 1].into_iter().find_map(|over| with_picked(&before, &after, &picked, over, reverse))?;
+    let (from, to) = if reverse { (made, after) } else { (before, made) };
+    unified(&path, &from, &to, !reverse && from.is_empty())
+}
 
-    const CONTEXT_RADIUS: usize = 3;
-    let mut combined = String::new();
-    let mut matched = 0usize;
-
-    for raw in raw_hunks {
-        let intersects = if raw.new_count == 0 {
-            raw.new_start >= start_line && raw.new_start <= end_line + 1
+/// `before` with the picked changes made to it. With `reverse`, `after` with them taken back. `None` when none is picked.
+/// Lines deleted up to `over` lines below the last picked one count as picked.
+fn with_picked(before: &str, after: &str, picked: &RangeInclusive<usize>, over: usize, reverse: bool) -> Option<String> {
+    let lines = |text| if text == "" { Vec::new() } else { split_diff_lines(text) };
+    let (old, new) = (lines(before), lines(after));
+    let mut made: Vec<&str> = Vec::with_capacity(old.len().max(new.len()));
+    let (mut same_from, mut any) = (0, false);
+    for hunk in diff_lines(&old, &new) {
+        let removed = &old[hunk.old_start..hunk.old_start + hunk.old_count];
+        let added = &new[hunk.new_start..hunk.new_start + hunk.new_count];
+        let takes: Vec<bool> = (hunk.new_start..).take(added.len()).map(|line| picked.contains(&line)).collect();
+        let takes_all = if added.is_empty() {
+            (*picked.start()..=picked.end() + over).contains(&hunk.new_start)
         } else {
-            raw.new_start <= end_line && raw.new_start + raw.new_count - 1 >= start_line
+            takes.iter().all(|taken| *taken)
         };
-        if !intersects {
-            continue;
-        }
-
-        let ctx_before_start = raw.new_start.saturating_sub(CONTEXT_RADIUS);
-        let ctx_before_count = raw.new_start - ctx_before_start;
-        let ctx_after_start = raw.new_start + raw.new_count;
-        let ctx_after_count = CONTEXT_RADIUS.min(new_lines.len().saturating_sub(ctx_after_start));
-
-        let mut lines =
-            Vec::with_capacity(ctx_before_count + raw.old_count + raw.new_count + ctx_after_count);
-        let mut selected = HashSet::new();
-
-        let mut old_cursor = raw.old_start.saturating_sub(ctx_before_count) as u32 + 1;
-        let mut new_cursor = ctx_before_start as u32 + 1;
-
-        for c in 0..ctx_before_count {
-            lines.push(PatchLine {
-                kind: PatchLineKind::Context,
-                text: new_lines[ctx_before_start + c].to_owned(),
-                old_line: old_cursor,
-                new_line: new_cursor,
-                no_newline_at_end: false,
-            });
-            old_cursor += 1;
-            new_cursor += 1;
-        }
-
-        let first_removed = lines.len();
-        for r in 0..raw.old_count {
-            lines.push(PatchLine {
-                kind: PatchLineKind::Removed,
-                text: old_lines[raw.old_start + r].to_owned(),
-                old_line: old_cursor,
-                new_line: 0,
-                no_newline_at_end: false,
-            });
-            old_cursor += 1;
-        }
-
-        let mut selected_added = 0usize;
-        for a in 0..raw.new_count {
-            let line_zero = raw.new_start + a;
-            let idx = lines.len();
-            lines.push(PatchLine {
-                kind: PatchLineKind::Added,
-                text: new_lines[line_zero].to_owned(),
-                old_line: 0,
-                new_line: new_cursor,
-                no_newline_at_end: false,
-            });
-            new_cursor += 1;
-            if line_zero >= start_line && line_zero <= end_line {
-                selected.insert(idx);
-                selected_added += 1;
+        any |= takes_all || takes.contains(&true);
+        made.extend(&old[same_from..hunk.old_start]);
+        same_from = hunk.old_start + hunk.old_count;
+        if removed.len() == added.len() {
+            // Each new line stands for the old one it replaces, and stays in its place.
+            made.extend(takes.iter().zip(removed.iter().zip(added)).map(|(taken, (old, new))| if *taken == reverse { old } else { new }));
+        } else {
+            if takes_all == reverse {
+                made.extend(removed);
             }
+            made.extend(takes.iter().zip(added).filter(|(taken, _)| **taken != reverse).map(|(_, line)| line));
         }
+    }
+    made.extend(&old[same_from..]);
+    // Some lines of a new file. The last of them ends like the others.
+    if old.is_empty() && !reverse && !picked.contains(&new.len().saturating_sub(1)) {
+        made.push("");
+    }
+    any.then(|| made.join("\n"))
+}
 
-        if raw.old_count > 0 {
-            if raw.new_count == 0 || selected_added == raw.new_count {
-                for r in 0..raw.old_count {
-                    selected.insert(first_removed + r);
-                }
-            } else if raw.old_count == raw.new_count {
-                for a in 0..raw.new_count {
-                    let line_zero = raw.new_start + a;
-                    if line_zero >= start_line && line_zero <= end_line {
-                        selected.insert(first_removed + a);
-                    }
+/// The change from one text to the other as git writes it. `None` when they are the same.
+fn unified(path: &str, from: &str, to: &str, is_new: bool) -> Option<String> {
+    const CONTEXT: usize = 3;
+    // Each line keeps its newline, so a last one without is another line than one that has it.
+    let old: Vec<&str> = from.split_inclusive('\n').collect();
+    let new: Vec<&str> = to.split_inclusive('\n').collect();
+    let hunks = diff_lines(&old, &new);
+    let mut out = String::new();
+    append_file_header(&mut out, path, is_new, false);
+    // Changes whose surroundings would touch are one hunk, because git wants each line only once.
+    for near in hunks.chunk_by(|one, next| next.old_start - (one.old_start + one.old_count) <= 2 * CONTEXT) {
+        let (first, last) = (near[0], near[near.len() - 1]);
+        let above = first.old_start.min(CONTEXT);
+        let old_at = first.old_start - above;
+        let new_at = first.new_start - above;
+        let last_end = last.old_start + last.old_count;
+        let below = (old.len() - last_end).min(CONTEXT);
+        let old_count = last_end + below - old_at;
+        let new_count = last.new_start + last.new_count + below - new_at;
+        // A side without a line is said to start at the line above.
+        let start = |at: usize, count: usize| (at + usize::from(count > 0)) as u32;
+        let (old_start, new_start) = (start(old_at, old_count), start(new_at, new_count));
+        append_hunk_header(&mut out, old_start, old_count as u32, new_start, new_count as u32, "");
+
+        let mut put = |sign: char, lines: &[&str]| {
+            for line in lines {
+                out.push(sign);
+                out.push_str(line);
+                if !line.ends_with('\n') {
+                    out.push_str("\n\\ No newline at end of file\n");
                 }
             }
-        }
-
-        for c in 0..ctx_after_count {
-            lines.push(PatchLine {
-                kind: PatchLineKind::Context,
-                text: new_lines[ctx_after_start + c].to_owned(),
-                old_line: old_cursor,
-                new_line: new_cursor,
-                no_newline_at_end: false,
-            });
-            old_cursor += 1;
-            new_cursor += 1;
-        }
-
-        let hunk_old_count = (ctx_before_count + raw.old_count + ctx_after_count) as u32;
-        let hunk_new_count = (ctx_before_count + raw.new_count + ctx_after_count) as u32;
-        let hunk = PatchHunk {
-            old_start: if hunk_old_count == 0 {
-                0
-            } else {
-                raw.old_start.saturating_sub(ctx_before_count) as u32 + 1
-            },
-            old_count: hunk_old_count,
-            new_start: if hunk_new_count == 0 {
-                0
-            } else {
-                ctx_before_start as u32 + 1
-            },
-            new_count: hunk_new_count,
-            lines,
-            header_context: String::new(),
         };
-
-        let Some(patch) = build_patch(&normalized_path, &hunk, &selected, reverse, is_new_file, false)
-        else {
-            continue;
-        };
-        let Some(at) = patch.find("@@ ") else {
-            continue;
-        };
-        if matched == 0 {
-            combined.push_str(&patch);
-        } else {
-            combined.push_str(&patch[at..]);
+        let mut same_from = old_at;
+        for hunk in near {
+            put(' ', &old[same_from..hunk.old_start]);
+            put('-', &old[hunk.old_start..hunk.old_start + hunk.old_count]);
+            put('+', &new[hunk.new_start..hunk.new_start + hunk.new_count]);
+            same_from = hunk.old_start + hunk.old_count;
         }
-        matched += 1;
+        put(' ', &old[same_from..last_end + below]);
     }
-
-    (matched > 0).then_some(combined)
+    (!hunks.is_empty()).then_some(out)
 }
 
 fn append_file_header(out: &mut String, normalized_path: &str, is_new: bool, is_deleted: bool) {

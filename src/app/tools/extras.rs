@@ -14,7 +14,7 @@ use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::WidgetId;
 use horizon_tooling::{
-    Answer, CodeAction, ColorInformation, DocumentLink, InlineValue, RawColorPresentation,
+    Answer, ColorInformation, DocumentLink, InlineValue, RawColorPresentation,
     SemanticSpan,
 };
 
@@ -260,8 +260,6 @@ pub(in crate::app) struct ExtrasState {
     pub(in crate::app) semantic: Option<(PathBuf, Vec<SemanticSpan>)>,
     /// A delta did not fit what was kept: ask again for the whole file.
     pub(in crate::app) semantic_wants_full: bool,
-    /// The action `codeAction/resolve` completed (with its edit).
-    pub(in crate::app) resolved_action: Option<CodeAction>,
     /// What `codeLens/resolve` said, by the request that asked.
     pub(in crate::app) lens_titles: Vec<(RequestId, Option<String>)>,
     /// The last resolved link.
@@ -1148,10 +1146,6 @@ impl super::super::HexApp {
             }
             (LspRequestKind::SemanticTokens, Answer::Semantic(None)) => {
                 self.tools_state.extras.semantic_wants_full = true;
-                true
-            }
-            (LspRequestKind::ResolveCodeAction, Answer::ActionResolved(action)) => {
-                self.tools_state.extras.resolved_action = action.clone();
                 true
             }
             (LspRequestKind::ResolveCodeLens, Answer::LensTitle(title)) => {

@@ -1175,6 +1175,8 @@ impl MainMenuController {
             run("lsp.code_actions"),
             Rule::ActiveFile,
         );
+        self.add("Edit/comment", "Organize Imports", "Shift+Alt+O", "", run("lsp.organize_imports"), Rule::ActiveFile);
+        self.add("Edit/comment", "Fix All", "", "", run("lsp.fix_all"), Rule::ActiveFile);
 
         // Selection: select, lines, carets (C# `DawnScene.Code.cs`). It is under Edit always and a
         // menu of its own on the bar while code is on screen, as in C#.

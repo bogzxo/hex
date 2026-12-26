@@ -116,9 +116,6 @@ const SYMBOL_REST_MS: u64 = 120;
 /// How long the text rests before inlay hints, lenses and semantic tokens are asked for again.
 const EXTRAS_REST_MS: u64 = 600;
 
-/// The code action kind that applies every automatic HIDL fix in a file.
-const FIX_ALL_KIND: &str = "source.fixAll.hidl";
-
 /// How far outside the hover card the pointer may be and still keep it.
 const HOVER_REACH: f32 = 6.0;
 /// Before the number of an action in the command its entry of the menu runs.
@@ -187,8 +184,6 @@ pub(super) struct IntelligenceState {
     signature_due: Option<Due>,
     signature_pending: Option<SignatureRequest>,
     signature_shown: Option<ShownSignature>,
-    /// The `source.fixAll.hidl` request whose edit is applied without a menu.
-    fix_all_pending: Option<RequestId>,
     actions_pending: Option<(RequestId, u64)>,
     bulb: Bulb,
     prompt: Option<RenamePrompt>,
@@ -1131,69 +1126,6 @@ impl super::HexApp {
         }
     }
 
-    /// Asks for `source.fixAll.hidl` over the whole file (`hidl.fix_all_performance`).
-    fn intelligence_fix_all_performance(&mut self) {
-        let Some(mark) = self.tools_request_origin(None) else {
-            return;
-        };
-        if mark.path.extension().is_none_or(|e| e != "hor") {
-            self.set_status(
-                "Fix All Performance Issues works on HIDL (.hor) files",
-                true,
-            );
-            return;
-        }
-        self.mount_active_editor();
-        let lines = u32::try_from(mark.line_count).unwrap_or(u32::MAX);
-        let range = LspRange::new(LspPosition::new(0, 0), LspPosition::new(lines, 0));
-        match self
-            .tools
-            .request_code_actions(&mark.path, range, Some(FIX_ALL_KIND))
-        {
-            Some(id) => {
-                self.tools_keep_mark(Some(id), mark);
-                self.intelligence_state.fix_all_pending = Some(id);
-            }
-            None => self.set_status(
-                "Fix All Performance Issues needs the HIDL language server running",
-                true,
-            ),
-        }
-    }
-
-    fn intelligence_take_fix_all(&mut self, done: &LspCompleted) {
-        let mark = self.tools_state.intelligence.marks.remove(&done.id);
-        let actions = match &done.answer {
-            Answer::Actions(actions) => actions,
-            Answer::Failed(err) => {
-                self.set_status(format!("LSP error: {err}"), true);
-                return;
-            }
-            _ => return,
-        };
-        // A server may answer with more than was asked for
-        let Some(action) = actions.iter().find(|a| a.kind == FIX_ALL_KIND) else {
-            self.set_status("No issues in this file can be fixed automatically", false);
-            return;
-        };
-        let Some(mark) = mark else {
-            return;
-        };
-        if !self.tools_mark_is_current(&mark) {
-            self.set_status(
-                "The file changed, run Fix All Performance Issues again",
-                true,
-            );
-            return;
-        }
-        self.tools_state.intelligence.code_actions = Some(CodeActionsSession {
-            mark,
-            actions: vec![action.clone()],
-        });
-        self.intelligence_run_action(0);
-        self.mount_active_editor();
-    }
-
     /// Shows what a server offered, when the text is still what it was asked about.
     fn intelligence_sync_actions(&mut self, snap: &Snap) {
         if self.intelligence_state.prompt.is_some() {
@@ -1245,7 +1177,13 @@ impl super::HexApp {
     }
 
     /// Carries out the action `index` of those offered last.
-    fn intelligence_run_action(&mut self, index: usize) {
+    pub(super) fn intelligence_run_action(&mut self, index: usize) {
+        if let Some(session) = self.tools_state.intelligence.code_actions.take() {
+            if self.whole_file_prepare(&session, index) {
+                return;
+            }
+            self.tools_state.intelligence.code_actions = Some(session);
+        }
         let Some(action) = self
             .tools_state
             .intelligence
@@ -1257,8 +1195,7 @@ impl super::HexApp {
             return;
         };
         let title = action.title.replace('`', "");
-        // An action the server only named, which needs resolving to have an edit, cannot be
-        // applied as it is: there is no resolve request in the tools layer
+        // The server only named it and can't say more.
         let empty = action.edit.edits.is_empty()
             && action.edit.operations.is_empty()
             && action.command.is_none();
@@ -1592,9 +1529,6 @@ impl super::HexApp {
         } else if st.rename_places == Some(id) {
             self.intelligence_state.rename_places = None;
             self.intelligence_take_places(done);
-        } else if st.fix_all_pending == Some(id) {
-            self.intelligence_state.fix_all_pending = None;
-            self.intelligence_take_fix_all(done);
         } else if st.actions_pending.is_some_and(|p| p.0 == id) {
             self.intelligence_state.actions_pending = None;
             self.intelligence_take_actions(done);
@@ -1854,18 +1788,8 @@ impl super::HexApp {
         }
     }
 
-    /// Organize Imports (`Shift+Alt+O`): requests `source.organizeImports` code actions and
-    /// opens the picker / applies the fix when returned.
-    fn intelligence_organize_imports(&mut self) {
-        self.intelligence_request_code_actions();
-        self.set_status(
-            "Organize Imports: requesting source.organizeImports…",
-            false,
-        );
-    }
-
     /// The commands this module answers for: `lsp.hover`, `lsp.code_actions`, `editor.peek_definition`,
-    /// `editor.peek_references`, and `code_server.organize_imports`.
+    /// `editor.peek_references` and those of `whole_file`.
     pub(super) fn intelligence_handle_command(&mut self, cmd_id: &str) -> bool {
         if let Some(index) = cmd_id.strip_prefix(RUN_ACTION) {
             self.tools_state.intelligence.code_actions = self.intelligence_state.offered.take();
@@ -1873,17 +1797,17 @@ impl super::HexApp {
             self.mount_active_editor();
             return true;
         }
-        match Tools::normalize_command_id(cmd_id) {
+        let id = Tools::normalize_command_id(cmd_id);
+        if self.whole_file_command(id) {
+            return true;
+        }
+        match id {
             "lsp.hover" => {
                 self.intelligence_request_hover();
                 true
             }
             "lsp.code_actions" => {
                 self.intelligence_request_code_actions();
-                true
-            }
-            "hidl.fix_all_performance" => {
-                self.intelligence_fix_all_performance();
                 true
             }
             "lsp.semantic_tokens" => {
@@ -1896,10 +1820,6 @@ impl super::HexApp {
             }
             "editor.peek_references" | "lsp.peek_references" => {
                 self.intelligence_request_peek(true);
-                true
-            }
-            "code_server.organize_imports" | "lsp.organize_imports" => {
-                self.intelligence_organize_imports();
                 true
             }
             _ => false,

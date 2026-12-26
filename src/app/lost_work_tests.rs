@@ -146,13 +146,15 @@ fn a_comparison_keeps_the_encoding_and_the_ends_of_lines() {
     let mut open = Open::new("lost-lines");
     let western = TextEncoding::Legacy(encoding_rs::WINDOWS_1252);
     let bytes = |text: &str, encoding| encode_text(text, encoding).expect("it has all of them");
-    for (encoding, text) in [
+    let texts = [
         (TextEncoding::Utf8, "one\r\ntwo\r\n"),
         (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"),
         (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n"),
         (western, "// Gr\u{f6}\u{df}e f\u{fc}r \u{c4}nderungen\r\n"),
-    ] {
-        let file = open.write("lines.txt", bytes(text, encoding));
+    ];
+    for (n, (encoding, text)) in texts.into_iter().enumerate() {
+        // Each has a comparison of its own. One that is open already takes the new text and leaves the caret where it is.
+        let file = open.write(&format!("lines-{n}.txt"), bytes(text, encoding));
         open.compare(&file, "before\n");
         open.type_into_the_comparison("new ");
         press(&mut open.window, SAVE);
@@ -198,6 +200,43 @@ fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
     assert_eq!(open.compared(), "two\n");
 }
 
+/// Another program deletes a file with unsaved text here, or the folder it lies in, or everything in the project.
+#[test]
+fn unsaved_text_stays_when_its_file_is_deleted() {
+    for gone in ["inner/kept.rs", "inner", ""] {
+        let mut open = Open::new("lost-file");
+        fs::create_dir(open.file("inner")).expect("a folder");
+        let file = open.write("inner/kept.rs", "one\n");
+        open.do_it(AppAction::OpenFile(file.clone()));
+        open.text(Some(("one", "nobody saved this")));
+        open.compare(&file, "before\n");
+        open.type_into_the_comparison("nor this ");
+        open.look_at_the_folder();
+        let gone = open.file(gone);
+        // The folder of the project itself may stay, since Hex watches it.
+        let _ = if gone == file { fs::remove_file(&gone) } else { fs::remove_dir_all(&gone) };
+        assert!(!file.exists());
+        let kept = |open: &mut Open| {
+            let tabs = open.tabs();
+            tabs.iter().filter(|tab| tab.1).map(|tab| tab.0.clone()).collect::<Vec<_>>()
+        };
+        open.until("noticed", |open| app(&mut open.window).with_editor(|editor| editor.deleted_tabs().count()) > 0);
+        open.look_at_the_folder();
+        for _ in 0..60 {
+            open.window.frame();
+        }
+        assert_eq!(kept(&mut open), ["kept.rs", "a file (Working Tree)"]);
+        assert!(open.compared().starts_with("nor this "), "{}", open.compared());
+        open.do_it(AppAction::OpenFile(file.clone()));
+        assert_eq!(open.text(None), "nobody saved this\n");
+        assert!(super::tab_tests::names(&mut open.window).contains(&"kept.rs (deleted) *".to_owned()));
+        // Saving brings the file back, and its folder with it.
+        press(&mut open.window, SAVE);
+        open.until("saved", |_| file.exists());
+        assert_eq!(fs::read_to_string(&file).expect("the file"), "nobody saved this\n");
+    }
+}
+
 #[test]
 fn a_file_that_goes_takes_no_other_tab_with_it() {
     for comparison_first in [false, true] {
@@ -213,12 +252,13 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
         assert!(tabs.len() == 3 && tabs[usize::from(comparison_first)].0 == "main.rs", "{tabs:?}");
         open.look_at_the_folder();
         fs::remove_file(&file).expect("removed");
+        // The comparison goes. The file's own tab stays, since its text is the only one left.
         open.until("noticed", |open| open.tabs().len() < 3);
         for _ in 0..30 {
             open.window.frame();
         }
         let tabs = open.tabs();
-        assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
+        assert_eq!(tabs, [("main.rs".to_owned(), false), ("Untitled".to_owned(), true)]);
     }
 }
 

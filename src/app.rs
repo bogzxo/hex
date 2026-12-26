@@ -82,6 +82,7 @@ mod typed_ahead;
 mod typing_tests;
 mod vcs;
 mod vscode_import;
+mod whole_file;
 mod window_commands;
 mod windows;
 #[cfg(test)]
@@ -234,6 +235,7 @@ pub struct HexApp {
     workspace_state: workspace::WorkspaceState,
     shell_state: shell::ShellState,
     documents_state: documents::DocumentsState,
+    whole_file: whole_file::WholeFileState,
     navigation_state: navigation::NavigationState,
     typed_ahead: typed_ahead::TypedAhead,
     file_drop: dropped::FileDrop,
@@ -446,6 +448,7 @@ impl HexApp {
             workspace_state: workspace::WorkspaceState::default(),
             shell_state: shell::ShellState::default(),
             documents_state: documents::DocumentsState::default(),
+            whole_file: whole_file::WholeFileState::default(),
             navigation_state: navigation::NavigationState::default(),
             typed_ahead: typed_ahead::TypedAhead::default(),
             file_drop: dropped::FileDrop::default(),
@@ -2384,7 +2387,7 @@ impl HexApp {
                     self.multibuffer_save_all();
                 } else if self.notebooks_is_active() {
                     self.notebooks_save();
-                } else if !self.documents_save_formatted() {
+                } else if !self.whole_file_before_save() {
                     self.save_active(false);
                 }
             }
@@ -3923,6 +3926,9 @@ impl HexApp {
         }
         if let Some(wait) = self.vcs_state.fetches_in {
             c.commands.request_redraw_after(wait);
+        }
+        if let Some(wait) = self.whole_file_due() {
+            c.commands.request_redraw_after(wait.max(std::time::Duration::from_millis(1)));
         }
         // Nothing else wakes a window that rests for these three.
         let sends = self.tools.lsp.sends_at_ms();

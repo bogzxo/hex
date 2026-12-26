@@ -630,6 +630,8 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("diff_unified", diff_unified),
         flag_row!("diff_ignore_whitespace", diff_ignore_whitespace),
         flag_row!("diff_hide_unchanged", diff_hide_unchanged),
+        flag_row!("fix_all_on_save", fix_all_on_save),
+        flag_row!("organize_imports_on_save", organize_imports_on_save),
         flag_row!("format_on_save", format_on_save),
         flag_row!("format_on_type", format_on_type),
         flag_row!("trim_whitespace", trim_whitespace),

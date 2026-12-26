@@ -1513,6 +1513,20 @@ impl Tools {
                 shortcut: "Ctrl+K Ctrl+F",
                 action: AppAction::RunCommand("lsp.format_selection".into()),
             },
+            CommandDescriptor {
+                id: "lsp.organize_imports",
+                label: "Organize Imports",
+                category: "Language",
+                shortcut: "Shift+Alt+O",
+                action: AppAction::RunCommand("lsp.organize_imports".into()),
+            },
+            CommandDescriptor {
+                id: "lsp.fix_all",
+                label: "Fix All",
+                category: "Language",
+                shortcut: "",
+                action: AppAction::RunCommand("lsp.fix_all".into()),
+            },
         ];
         list.extend(debug_extra_commands());
         list
@@ -1531,6 +1545,7 @@ impl Tools {
             "tools.code_actions" | "code_server.code_actions" | "code_server.quick_fix" => {
                 "lsp.code_actions"
             }
+            "code_server.organize_imports" => "lsp.organize_imports",
             "tools.document_symbols" | "code_server.document_symbols" => "lsp.document_symbols",
             "debug.back" | "debug.stepback" => "debug.step_back",
             "debug.rewind" | "debug.reverse" => "debug.reverse_continue",

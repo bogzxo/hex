@@ -465,7 +465,8 @@ impl HexApp {
 
     /// The encodings, to read the file again in one of them or to save it in one from now on.
     fn shell_pick_encoding(&mut self, reopen: bool) {
-        let now = self.with_editor(|ed| ed.active_tab().map(|tab| (tab.encoding(), tab.is_dirty())));
+        // A text that was read in the wrong encoding can't be saved. Undo brings back what was typed into it.
+        let now = self.with_editor(|ed| ed.active_tab().map(|tab| (tab.encoding(), tab.is_dirty() && !tab.bytes_lost())));
         self.mount_active_editor();
         let Some((now, unsaved)) = now else { return };
         if reopen && unsaved {
@@ -862,7 +863,11 @@ mod encoding_tests {
         window.types("z");
         save(&mut window);
         assert_eq!(fs::read(&file).unwrap(), [b"xy", WESTERN].concat());
-        assert!(!run(&mut window, "encoding.open:Western (Windows 1252)").1);
+        run(&mut window, "encoding.reopen");
+        assert!(app(&mut window).shell_state.status.picker.is_open(), "it can't be saved first");
+        window.key(Key::Escape, None);
+        let (said, failed) = run(&mut window, "encoding.open:Western (Windows 1252)");
+        assert!(!failed, "{said}");
         assert!(shown(&mut window).0.starts_with("xy// die Gr\u{f6}"));
         drop(window);
         let _ = fs::remove_dir_all(folder);

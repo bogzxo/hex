@@ -716,7 +716,7 @@ impl HexApp {
         let index = self.editor.index_of_path(&path);
         if let Some(tab) = index.and_then(|index| self.editor.tab(index)) {
             // The file may be in the second pane, whose editor has to be back in its tab for this.
-            self.documents_finish_format_save(tab.id());
+            self.documents_save_tab(tab.id());
             self.tabs_dirty = true;
         }
         true

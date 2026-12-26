@@ -79,10 +79,14 @@ fn a_file_is_saved_as_it_is_or_tidied() {
     app(&mut window).with_mounted_editor(|code| code.insert_text("two  \n"));
     window.frame();
     chord(&mut window, "Ctrl+K Ctrl+Shift+S");
+    // The file is written beside the window.
+    app(&mut window).editor.finish_saves();
+    window.frame();
     assert!(fs::read_to_string(&file).expect("the file").contains("two  \n"));
     app(&mut window).with_mounted_editor(|code| code.insert_text("3"));
     window.frame();
     app(&mut window).dispatch(AppAction::SaveActive);
+    app(&mut window).editor.finish_saves();
     window.frame();
     let text = fs::read_to_string(&file).expect("the file");
     assert!(text.contains("two\n") && text.contains('3'), "{text}");

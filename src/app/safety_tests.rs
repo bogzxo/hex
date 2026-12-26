@@ -363,7 +363,9 @@ pub(super) fn go_to(window: &mut Window, folder: &Path, place: &Place) {
     window.frame();
     let ctx = app(window).shell_command_context();
     assert!((place.there)(&ctx), "{}: {ctx:?}", place.name);
-    window.0.push_input(InputEvent::Text("two".to_owned()));
+    // Enter runs the command that fits what is in the palette, and some of them open another file. None fits this.
+    let typed = if place.name == "command palette" { "zqzq" } else { "two" };
+    window.0.push_input(InputEvent::Text(typed.to_owned()));
     window.frame();
 }
 
