@@ -139,10 +139,13 @@ impl super::HexApp {
             "test.run_here" | "test.run_context" => self.testing_run_here(false),
             "test.debug_context" | "test.debug_here" => self.testing_run_here(true),
             "test.run_failed" => self.testing_run_failed(),
-            "test.watch_it_fail" => match self.editor.active_path().map(Path::to_path_buf) {
-                Some(path) => self.testing_watch_it_fail(&path),
-                None => self.set_status("Open a failed HIDL test to watch it fail.", true),
-            },
+            "test.watch_it_fail" => {
+                let path = self.editor.active_path().map(Path::to_path_buf);
+                match path.and_then(|path| Some((self.testing_state.controller.hidl_failure(&path)?, path))) {
+                    Some((function, path)) => self.testing_watch_it_fail(&path, &function),
+                    None => self.set_status("This file has no failed HIDL test to debug.", true),
+                }
+            }
             "test.repeat" => {
                 if !self.testing_may_run(|app| _ = app.testing_run_command("test.repeat")) {
                     return true;
@@ -218,13 +221,9 @@ impl super::HexApp {
 
     /// Debugs a failed HIDL test with its history recorded, so it stops at the failure and can
     /// be stepped back from there. It runs the workspace's code, so it needs a trusted folder.
-    fn testing_watch_it_fail(&mut self, file: &Path) {
-        let Some(function) = self.testing_state.controller.hidl_failure(file) else {
-            self.set_status("This file has no failed HIDL test to watch.", true);
-            return;
-        };
-        let again = file.to_owned();
-        if !self.testing_may_run(move |app| app.testing_watch_it_fail(&again)) {
+    fn testing_watch_it_fail(&mut self, file: &Path, function: &str) {
+        let again = (file.to_owned(), function.to_owned());
+        if !self.testing_may_run(move |app| app.testing_watch_it_fail(&again.0, &again.1)) {
             return;
         }
         let Some(hidl) = crate::tools::hidl::resolve_hidl_binary(None) else {
@@ -234,7 +233,7 @@ impl super::HexApp {
         match self
             .tools
             .debug
-            .watch_it_fail(hidl, file, function.as_deref())
+            .watch_it_fail(hidl, file, Some(function))
         {
             Ok(()) => self.set_status("Running the failed test under the debugger...", false),
             Err(error) => self.set_status(error, true),
@@ -595,7 +594,7 @@ impl super::HexApp {
         match action {
             TestPanelAction::RunAll => self.testing_run_all(),
             TestPanelAction::RunFailed => self.testing_run_failed(),
-            TestPanelAction::WatchItFail { path } => self.testing_watch_it_fail(&path),
+            TestPanelAction::WatchItFail { path, function } => self.testing_watch_it_fail(&path, &function),
             TestPanelAction::Refresh => self.testing_refresh(),
             TestPanelAction::Cancel => self.testing_state.controller.cancel(),
             TestPanelAction::Run {

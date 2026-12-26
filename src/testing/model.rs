@@ -57,12 +57,14 @@ pub enum TestOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
     /// The name a run is asked for and results come back by (`ns.Class.Method`, `a::b::name`,
-    /// `dir/test_x.py::Class::name`, the path of a script).
+    /// `dir/test_x.py::Class::name`, `scripts/Doors.hor::test_door`).
     pub full_name: String,
-    /// The group it is shown under (namespace and class, module path, Python class, folder).
+    /// The group it is shown under (namespace and class, module path, Python class, script).
     pub suite: String,
     /// The short name shown in the row.
     pub name: String,
+    /// The scene that a test of HIDL plays in.
+    pub scene: Option<String>,
     pub file: Option<PathBuf>,
     /// 1-based line of the declaration, 0 when unknown.
     pub line: usize,
