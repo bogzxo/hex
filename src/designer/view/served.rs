@@ -10,6 +10,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::json;
 
+use super::editors::PickerPart;
 use super::*;
 use crate::designer::catalog::PALETTE;
 use crate::designer::preview::LivePreview;
@@ -201,6 +202,41 @@ fn steps_that_come_faster_than_the_server_are_all_made_and_are_one_step_back() {
     }
     page.settle();
     assert_eq!(page.text(), start.replace("(10, 20)", "(15, 20)"));
+    page.view.undo();
+    assert_eq!(page.text(), start);
+}
+
+#[test]
+fn a_slider_and_a_colour_change_the_layout_while_they_are_dragged_and_are_one_step_back_each() {
+    let start = "layout\nstack hud {\n    label a { text: \"A\", text_scale: 1, color: 0xff0000 },\n}\n";
+    let mut page = Served::new(start);
+    page.select("a");
+    let track = Rect::new(0.0, 0.0, 100.0, 10.0);
+    let spec = inspector::SliderSpec { min: 0.0, max: 10.0, step: Some(1.0), integral: false };
+    page.view.begin_slider("a", "text_scale", spec, track, 30.0);
+    for (x, number) in [(30.0, 3), (50.0, 5), (72.0, 7)] {
+        page.view.move_slider(x);
+        page.settle();
+        assert_eq!(page.text(), start.replace("text_scale: 1", &format!("text_scale: {number}")), "at {x}");
+    }
+    page.view.end_slider();
+    page.settle();
+    let scaled = page.text().to_owned();
+
+    page.view.open_picker("a", "color", Rect::new(0.0, 0.0, 20.0, 20.0));
+    let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let square = inspector::picker_geometry(Rect::new(0.0, 0.0, 20.0, 20.0), bounds, page.view.picker.as_ref().unwrap().swatches.len()).square;
+    page.view.picker_drag_to(PickerPart::Square, Vec2::new(square.x, square.y), bounds);
+    page.settle();
+    assert_eq!(page.text(), scaled.replace("0xff0000", "0xffffff"), "no saturation and all of the value is white");
+    page.view.picker_drag_to(PickerPart::Square, Vec2::new(square.x, square.bottom()), bounds);
+    page.settle();
+    page.view.picker_release();
+    page.settle();
+    assert_eq!(page.text(), scaled.replace("0xff0000", "0x000000"));
+
+    page.view.undo();
+    assert_eq!(page.text(), scaled);
     page.view.undo();
     assert_eq!(page.text(), start);
 }

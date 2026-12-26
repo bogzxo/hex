@@ -141,7 +141,6 @@ pub enum AgenticEvent {
     AttachContext,
     OpenSettings,
     ToggleFleet,
-    CopyLast,
     OpenFile(String),
     /// Take back everything a turn changed.
     UndoTurn(u32),
@@ -483,7 +482,6 @@ enum Hit {
     MenuOption(ComposerMenu, usize),
     Send,
     Retry,
-    CopyLast,
     CopyCode(usize, usize),
     CopyMessage(usize),
     OpenChangesStage,
@@ -500,7 +498,6 @@ enum Hit {
 struct Frame {
     fleet: Rect,
     stage: Rect,
-    column: Rect,
     tabs_y: f32,
     picker: Rect,
     history: Rect,
@@ -966,26 +963,6 @@ impl AgenticView {
         }
     }
 
-    /// Draws a Codicon glyph when the icon font is attached; returns `true` when drawn.
-    fn draw_codicon(
-        &self,
-        ctx: &mut Paint<'_>,
-        name: &str,
-        pos: Vec2,
-        px: f32,
-        color: Color,
-    ) -> bool {
-        if let (Some(font), Some(ch)) =
-            (self.icon_font.as_ref(), crate::theme::Theme::codicon(name))
-        {
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            ctx.canvas.text(font, s, pos, px, color);
-            return true;
-        }
-        false
-    }
-
     /// Draws a Codicon glyph optically centred inside `rect`.
     fn draw_codicon_centered(
         &self,
@@ -1362,7 +1339,6 @@ impl AgenticView {
         Frame {
             fleet,
             stage,
-            column,
             tabs_y: stage.y + 10.0,
             picker,
             history,
@@ -1613,9 +1589,6 @@ impl AgenticView {
                 }
             }
             Hit::Retry => self.events.push(AgenticEvent::Retry),
-            Hit::CopyLast => {
-                self.events.push(AgenticEvent::CopyLast);
-            }
             Hit::CopyCode(index, block) => {
                 if let Some(code) = self.code_at(index, block) {
                     ctx.copy_text(code);
@@ -1704,16 +1677,6 @@ fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
     }
     lines.push(line);
     lines
-}
-
-fn format_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 1_000 {
-        format!("{:.0}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
 }
 
 fn text_at(ctx: &mut Paint<'_>, text: &str, x: f32, y: f32, px: f32, color: Color) {

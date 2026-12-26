@@ -206,6 +206,7 @@ impl super::HexApp {
             Some(&paths.session_file),
             Some(&paths.keys_file),
             Some(&paths.recent_file),
+            Some(&paths.recent_folders_file),
             paths.legacy_settings_file.as_ref(),
         ]
         .into_iter()
@@ -235,6 +236,8 @@ impl super::HexApp {
         if let Err(err) = controller.backups_mut().start() {
             self.set_status(crate::settings::no_copy(&[], &err), true);
         }
+        controller.claim_session();
+        let beside = controller.is_beside();
         let renamed = super::settings_files::name_keys_by_id(storage.as_ref(), &paths);
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
@@ -282,9 +285,7 @@ impl super::HexApp {
 
         // Restored recents. The UI scale (CLI `--scale` > session scale > setting) and every other
         // live setting are applied by `preferences_startup` below.
-        self.recent_files = self.session_state.controller.recent_files().clone();
-        self.welcome
-            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
+        self.refresh_welcome_recents();
 
         // Apply restored shell/dock visibility from settings + dock.
         // A `--fresh` launch (or starting with no workspace folder and no open files) always
@@ -326,7 +327,7 @@ impl super::HexApp {
         }
 
         // Terminal tabs and splits of the last run (skipped on `--fresh` so Welcome starts clean).
-        if !fresh {
+        if !fresh && !beside {
             self.session_restore_terminal();
         }
         if fresh || (report.resolved_workspace.is_none() && cli_files.is_empty()) {
@@ -674,6 +675,30 @@ impl super::HexApp {
         self.script_runs_opened(folder);
     }
 
+    /// The first folder of the workspace is another one now, or there is none any more. Its settings count, and those of
+    /// the one before don't.
+    pub(super) fn session_on_folders_changed(&mut self, first: Option<&Path>) {
+        let before = self.settings.borrow().workspace_folder().map(Path::to_path_buf);
+        match first {
+            Some(first) if before.as_deref() == Some(first) => {}
+            Some(first) => self.session_on_workspace_opened(first),
+            None if before.is_none() => {}
+            None => {
+                if let Some(storage) = self.session_state.storage.clone() {
+                    self.settings.borrow_mut().load_workspace(None, storage.as_ref());
+                }
+                let settings_id = self.settings_panel;
+                self.with_sidebar_ui(|pane_ui| {
+                    if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
+                        panel.sync_from_model();
+                    }
+                });
+                self.session_state.controller.mark_dirty();
+                self.preferences_refresh();
+            }
+        }
+    }
+
     /// Call after a document is opened so recents and session dirty state stay current.
     pub(super) fn session_on_file_opened(&mut self, path: &Path) {
         if let Some(paths) = self.session_state.controller.paths()
@@ -683,8 +708,7 @@ impl super::HexApp {
         }
         self.session_state
             .controller
-            .remember_file(path.to_path_buf(), None);
-        self.recent_files = self.session_state.controller.recent_files().clone();
+            .remember_file(path);
     }
 
     /// Call immediately after a document is saved so its owned backup is dropped.
@@ -809,7 +833,7 @@ impl super::HexApp {
     /// Writes the terminal session when it differs from what is on disk. An empty session is only
     /// written once tabs existed this run, so a run that never used the terminal keeps the old one.
     fn session_save_terminal(&mut self, force: bool) {
-        if !force && !self.session_state.terminal_dirty {
+        if !force && !self.session_state.terminal_dirty || self.session_state.controller.is_beside() {
             return;
         }
         self.session_state.terminal_dirty = false;

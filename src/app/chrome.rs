@@ -52,8 +52,13 @@ pub(super) struct ChromeState {
     welcome_laid: Option<[u32; 4]>,
     welcome_fed: bool,
     steps_poll: f32,
+    /// What the taskbar and Alt+Tab say, and the same while it is put together, so that no frame needs new memory for it.
     title_sent: String,
+    title_next: String,
     maximized: bool,
+    full_screen: bool,
+    /// What the window is to be told.
+    full_screen_wanted: Option<bool>,
     bounds_seen: Option<(WindowBounds, bool)>,
     bounds_wait: f32,
     bounds_dirty: bool,
@@ -697,7 +702,7 @@ impl HexApp {
             if let Some(wb_id) = self.workbench_host
                 && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
             {
-                wb.set_tab_trailing_reserve(0.0);
+                let _ = wb.set_tab_trailing_reserve(0.0);
             }
             return;
         }
@@ -735,7 +740,7 @@ impl HexApp {
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
         {
-            wb.set_tab_trailing_reserve(reserve);
+            let _ = wb.set_tab_trailing_reserve(reserve);
         }
         if !self.chrome.bars.toolbar_shown {
             self.chrome.bars.toolbar_shown = true;
@@ -1012,8 +1017,12 @@ impl HexApp {
     /// system's title and the bounds file.
     pub(super) fn chrome_sync_window(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         self.shell_share_title_bar(c);
+        if let Some(on) = self.chrome.full_screen_wanted.take() {
+            c.commands.set_fullscreen(on);
+        }
         let snapshot = c.resources.get::<DesktopSnapshot>();
         if let Some(snap) = snapshot {
+            self.chrome.full_screen = snap.fullscreen;
             if snap.maximized != self.chrome.maximized {
                 self.chrome.maximized = snap.maximized;
                 if let Some(bar) = self
@@ -1085,16 +1094,53 @@ impl HexApp {
             }
         }
 
-        // The title in the taskbar and Alt+Tab, what the bar shows.
-        let title = self
-            .title_bar
-            .and_then(|id| self.ui.get::<TitleBar>(id))
-            .map_or("", |bar| bar.title.as_str());
-        if !title.is_empty() && title != self.chrome.title_sent {
-            let title = title.to_owned();
-            c.commands.set_title(title.clone());
-            self.chrome.title_sent = title;
+        self.chrome_sync_window_title(c);
+    }
+
+    pub(super) fn chrome_toggle_full_screen(&mut self) {
+        let on = !self.chrome.full_screen_wanted.unwrap_or(self.chrome.full_screen);
+        self.chrome.full_screen_wanted = Some(on);
+        if on {
+            let keys = self.keybindings.borrow().shortcut_of("view.full_screen").unwrap_or_default().to_owned();
+            if !keys.is_empty() {
+                self.set_status(format!("{keys} leaves full screen"), false);
+            }
         }
+        self.ui.request_redraw();
+    }
+
+    /// What the taskbar and Alt+Tab call this window: the document in front with a dot while it isn't saved, the folder,
+    /// and Hex. The bar in the window has no title, its middle belongs to the search field.
+    fn chrome_sync_window_title(&mut self, c: &mut SceneContext<'_>) {
+        let mut title = std::mem::take(&mut self.chrome.title_next);
+        title.clear();
+        if self.status_shows_document_fields()
+            && !self.dusk_active()
+            && let Some(tab) = self.editor.active_tab()
+        {
+            if self.documents_is_unsaved(tab) {
+                title.push_str("● ");
+            }
+            title.push_str(tab.name());
+            title.push_str(" - ");
+        }
+        self.read_workspace_folders(|folders| {
+            if let Some(name) = folders.first().and_then(|folder| folder.file_name()) {
+                title.push_str(&name.to_string_lossy());
+                title.push_str(" - ");
+            }
+        });
+        title.push_str("Hex");
+        if title != self.chrome.title_sent {
+            c.commands.set_title(title.as_str());
+            self.chrome.title_sent.clone_from(&title);
+        }
+        self.chrome.title_next = title;
+    }
+
+    #[cfg(test)]
+    pub(super) fn chrome_window_title(&self) -> &str {
+        &self.chrome.title_sent
     }
 
     /// The outer right dock (Properties) stays closed in both Code and Designer modes (Designer

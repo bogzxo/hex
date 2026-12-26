@@ -20,8 +20,9 @@ pub const SETTINGS_FILE: &str = "settings.hor";
 pub const WORKSPACE_FOLDER: &str = ".hex";
 /// Workspace overrides file inside [`WORKSPACE_FOLDER`].
 pub const WORKSPACE_FILE: &str = "settings.hor";
-/// Recent files list stored in the settings folder.
+/// The lists of recent files and folders in the settings folder.
 pub const RECENT_FILE: &str = "hex_recent.txt";
+pub const RECENT_FOLDERS_FILE: &str = "hex_recent_folders.txt";
 /// User keyboard shortcut overrides file in the settings folder.
 pub const KEYS_FILE: &str = "dawn_keys.hor";
 /// Legacy keyboard shortcut overrides file name.

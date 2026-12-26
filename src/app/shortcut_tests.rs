@@ -89,6 +89,7 @@ const TAKEN_ELSEWHERE: &[(&str, &str)] = &[
 
 const IN_THE_EDITOR: CommandContext = CommandContext {
     has_active_document: true,
+    has_folder: true,
     editor_focused: true,
     modal_open: false,
     palette_open: false,
@@ -616,7 +617,6 @@ fn answer(window: &mut Window, text: &str) {
         mark,
         items: vec![item],
         incomplete: false,
-        selected: 0,
     });
 }
 

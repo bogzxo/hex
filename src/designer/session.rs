@@ -147,6 +147,11 @@ impl DesignerSession {
         &self.shape
     }
 
+    /// The gesture that the last step came from, such as a drag of a slider. The changes of one gesture are one step.
+    pub fn gesture(&self) -> Option<u64> {
+        self.gesture
+    }
+
     /// Counts every change of the code or of the selection, for a view to know to draw again.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -562,15 +567,16 @@ impl DesignerSession {
     /// undo takes the designer's change back in one step and the caret and folds elsewhere in the file stay put.
     /// Says whether the document changed.
     pub fn push_to(&mut self, document: &mut TextDocument) -> bool {
-        let changed = write_into(document, &self.text);
+        let changed = write_into(document, &self.text, false);
         self.doc_version = Some(document.version());
         changed
     }
 }
 
-/// Writes `text` into a document as one change, the smallest one that gets there, in one group of its undo. Says
-/// whether the document changed. For a host that cannot lend the session and the document at once.
-pub fn write_into(document: &mut TextDocument, text: &str) -> bool {
+/// Writes `text` into a document as one change, the smallest one that gets there. It is one step of the document's undo, or
+/// more of the last one with `goes_on`. Says whether the document changed. For a host that cannot lend the session and the
+/// document at once.
+pub fn write_into(document: &mut TextDocument, text: &str, goes_on: bool) -> bool {
     if document.text_equals(text) {
         return false;
     }
@@ -581,7 +587,11 @@ pub fn write_into(document: &mut TextDocument, text: &str) -> bool {
         end: document.position_of(old_end),
         text: replacement.to_owned(),
     };
-    document.begin_undo_group();
+    if goes_on {
+        document.continue_undo_group();
+    } else {
+        document.begin_undo_group();
+    }
     document.apply_text_edit(&edit);
     document.end_undo_group();
     if !document.text_equals(text) {
@@ -620,5 +630,29 @@ fn normalise_lines(text: &str) -> String {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
         text.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_goes_on_is_one_step_of_the_document() {
+        let mut document = TextDocument::from_text("size: 1");
+        for (text, goes_on) in [("size: 2", false), ("size: 30", true), ("size: 4", true)] {
+            assert!(write_into(&mut document, text, goes_on));
+            assert_eq!(document.text(), text);
+        }
+        document.undo();
+        assert_eq!(document.text(), "size: 1");
+        // What comes after an undo belongs to nothing.
+        write_into(&mut document, "size: 5", true);
+        document.undo();
+        assert_eq!(document.text(), "size: 1");
+        write_into(&mut document, "size: 6", false);
+        write_into(&mut document, "size: 7", false);
+        document.undo();
+        assert_eq!(document.text(), "size: 6");
     }
 }

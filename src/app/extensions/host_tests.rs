@@ -33,6 +33,13 @@ fn with_extensions(name: &str, file: &str, text: &str) -> (Window, std::path::Pa
     (window, folder)
 }
 
+/// What the extensions have to say in the status bar.
+fn notes(app: &HexApp) -> String {
+    let mut notes = String::new();
+    app.extensions_write_notes(&mut notes);
+    notes
+}
+
 fn until(window: &mut Window, done: impl Fn(&mut HexApp) -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     while !done(app(window)) {
@@ -97,7 +104,18 @@ fn the_extensions_that_come_with_hex_all_run() {
         assert!(!it.commands().is_empty(), "{id} has commands");
     }
     assert_eq!(mistakes(app), [""; 0]);
-    assert!(app.extensions_state.title_note().is_some(), "the greeting is in the title");
+    let greeting = notes(app);
+    assert!(!greeting.is_empty(), "there is a greeting");
+    let shown = |window: &mut Window| -> Vec<String> {
+        let app = self::app(window);
+        let bar = app.status_bar.and_then(|id| app.ui.get::<horizon_ui::panels::StatusBar>(id)).unwrap();
+        bar.items().iter().map(|item| item.text.clone()).collect()
+    };
+    window.frame();
+    assert!(shown(&mut window).contains(&greeting), "and the status bar has it");
+    self::app(&mut window).extensions.set_enabled("hello_dolly", false).unwrap();
+    window.frame();
+    assert!(!shown(&mut window).contains(&greeting), "until the extension is off");
     let _ = fs::remove_dir_all(folder);
 }
 
@@ -286,13 +304,13 @@ fn a_setting_goes_both_ways_and_is_kept() {
     let own = [("loud".to_owned(), Value::Bool(true))].into();
     app_.settings.borrow_mut().extension_settings.insert("counts".to_owned(), own);
     app_.preferences_sync_extension_settings();
-    assert!(app_.extensions_state.title_note().unwrap().contains("loud true 0"));
+    assert!(notes(app_).contains("loud true 0"));
 
     // And from the script into the settings, beside what was there.
     command(&mut window, "counts", "Count");
     let app_ = app(&mut window);
     app_.preferences_sync_extension_settings();
-    assert!(app_.extensions_state.title_note().unwrap().contains("times true 1"));
+    assert!(notes(app_).contains("times true 1"));
     let kept = app_.settings.borrow().extension_settings["counts"].clone();
     assert_eq!(kept.into_iter().collect::<Vec<_>>(), [
         ("loud".to_owned(), Value::Bool(true)),

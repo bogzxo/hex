@@ -204,6 +204,20 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("view.toggle_sticky_scroll", "View: Toggle Sticky Scroll", "View", ""),
         ("view.toggle_inlay_hints", "View: Toggle Inlay Hints", "View", ""),
         ("file.encoding", "File: Change Line Endings or Encoding...", "File", ""),
+        ("file.open_recent", "File: Open Recent...", "File", ""),
+        ("file.clear_recent", "File: Clear Recently Opened", "File", ""),
+        ("file.new_window", "File: New Window", "File", "Ctrl+Shift+N"),
+        ("file.open_folder_in_new_window", "File: Open Folder in New Window...", "File", ""),
+        ("file.close_folder", "File: Close Folder", "File", "Ctrl+K F"),
+        ("workspace.add_folder", "File: Add Folder to Workspace...", "File", ""),
+        ("workspace.open", "File: Open Workspace from File...", "File", ""),
+        ("workspace.save_as", "File: Save Workspace As...", "File", ""),
+        ("view.full_screen", "View: Toggle Full Screen", "View", "Shift+Alt+Enter"),
+        ("view.focus_editor", "View: Focus Editor", "View", "Ctrl+1"),
+        ("view.focus_side_bar", "View: Focus Side Bar", "View", ""),
+        ("view.focus_panel", "View: Focus Panel", "View", ""),
+        ("view.focus_next_part", "View: Focus Next Part", "View", "F6"),
+        ("view.focus_previous_part", "View: Focus Previous Part", "View", "Shift+F6"),
         (
             "dawn.language_mode",
             "View: Change Language Mode",
@@ -771,6 +785,8 @@ pub struct CommandContext {
     pub text_focused: bool,
     /// At least one document tab is open in the editor.
     pub has_active_document: bool,
+    /// A folder is open.
+    pub has_folder: bool,
     /// A debug session is currently running or stopped at a breakpoint.
     pub is_debugging: bool,
     /// A game Hex started is running, so Shift+F5 has something to stop without a debug session.
@@ -1119,6 +1135,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         // The Engine workspace has a scene to save.
         "file.save" | "file.save_as" => ctx.has_active_document || ctx.engine_active,
         "file.save_without_formatting" | "file.encoding" => ctx.has_active_document && !ctx.engine_active,
+        "file.close_folder" | "workspace.save_as" => ctx.has_folder,
         // The scene lies over the text of the file and has its own way back.
         "edit.undo"
         | "edit.redo"

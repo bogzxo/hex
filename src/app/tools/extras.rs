@@ -137,7 +137,13 @@ impl ExtrasState {
     }
 }
 
-/// Parses a `hidl/heatmap` custom DAP response JSON body into `horizon_ui::LineHeat` entries.
+/// The editor's zero-based line of a line number HIDL counts from one. `None` for line 0, which
+/// is generated code without a place in the file.
+fn editor_line(number: &serde_json::Value) -> Option<usize> {
+    usize::try_from(number.as_u64()?).ok()?.checked_sub(1)
+}
+
+/// The lines and their counts out of an answer to `hidl/heatmap`.
 ///
 /// Accepts:
 /// - `{ "files": { "<path>": [[line, total, upToCurrent, allocs, allocsUpToCurrent, workerHits], ...] } }`
@@ -146,20 +152,6 @@ impl ExtrasState {
 /// - object entries `{ "line", "count"|"total"|"upToCurrent", "allocations"|"allocs", "workerHits"|"workerUpToCurrent"|"worker" }`
 ///
 /// HIDL counts lines from one and the editor from zero, so every line comes out one lower.
-pub(in crate::app) fn parse_hidl_heatmap(body: &str) -> Vec<horizon_ui::LineHeat> {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return Vec::new();
-    };
-    parse_hidl_heatmap_value(&val)
-}
-
-/// The editor's zero-based line of a line number HIDL counts from one. `None` for line 0, which
-/// is generated code without a place in the file.
-fn editor_line(number: &serde_json::Value) -> Option<usize> {
-    usize::try_from(number.as_u64()?).ok()?.checked_sub(1)
-}
-
-/// [`parse_hidl_heatmap`] of a body that is JSON already.
 pub(in crate::app) fn parse_hidl_heatmap_value(
     val: &serde_json::Value,
 ) -> Vec<horizon_ui::LineHeat> {
@@ -1291,6 +1283,10 @@ fn word_around(line: &str, at: usize) -> Option<&str> {
 mod tests {
     use super::*;
 
+    fn parse_hidl_heatmap(body: &str) -> Vec<horizon_ui::LineHeat> {
+        parse_hidl_heatmap_value(&serde_json::from_str(body).unwrap())
+    }
+
     #[test]
     fn parse_hidl_heatmap_supports_legacy_tuples_and_worker_hits() {
         let legacy = parse_hidl_heatmap("[[4, 12], [7, 10, 6, 3, 2]]");
@@ -1378,7 +1374,7 @@ mod tests {
             .with_worker_hits(3)
         );
 
-        assert!(parse_hidl_heatmap("not json").is_empty());
+        assert!(parse_hidl_heatmap("{}").is_empty());
         // Line 0 is generated code: it has no line in the editor
         assert!(parse_hidl_heatmap(r#"[[0, 4], { "line": 0, "total": 2 }]"#).is_empty());
     }

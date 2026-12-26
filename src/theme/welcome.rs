@@ -22,7 +22,7 @@ use horizon_ui::panels::{Panel, ScrollPanel};
 use horizon_ui::{Action, Ui, WidgetId};
 
 use crate::bridge::AppAction;
-use crate::settings::{MAX_RECENT, RecentFiles};
+use crate::settings::{RecentFiles, SHOWN_RECENT};
 
 use super::Theme;
 use super::icons::AppIconVariant;
@@ -619,9 +619,9 @@ impl WelcomeView {
         }
     }
 
-    /// Populate the recent files/projects list from raw paths (capped at [`MAX_RECENT`]).
+    /// Populate the recent files/projects list from raw paths (at most [`SHOWN_RECENT`]).
     pub fn set_recent_paths(&mut self, ui: &mut Ui, paths: &[PathBuf], theme: &Theme) {
-        let next: Vec<PathBuf> = paths.iter().take(MAX_RECENT).cloned().collect();
+        let next: Vec<PathBuf> = paths.iter().take(SHOWN_RECENT).cloned().collect();
         if self.recent == next {
             return;
         }

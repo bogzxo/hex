@@ -306,14 +306,6 @@ impl Chat {
     pub fn is_running(&self) -> bool {
         matches!(self.state, ChatState::Working | ChatState::Waiting)
     }
-
-    pub fn last_agent_text(&self) -> Option<&str> {
-        self.messages
-            .iter()
-            .rev()
-            .find(|m| m.role == Role::Agent)
-            .map(|m| m.text.as_str())
-    }
 }
 
 /// All the chats of this Hex.

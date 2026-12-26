@@ -2792,7 +2792,9 @@ fn register_hex_commands(commands: &mut TerminalCommands) {
     // keys from C# `keys.hor`'s defaults plus any `keys.hor` files (`Terminal::set_keys_files`);
     // `Terminal::run_command` runs them by name.
     commands.register("hex_panel", "Toggle Panel", || {}, "Ctrl+J", None);
-    commands.register("hex_terminal", "Toggle Terminal", || {}, "F6", None);
+    commands.register("hex_terminal", "Toggle Terminal", || {}, "", None);
+    commands.register("hex_next_part", "Focus Next Part", || {}, "F6", None);
+    commands.register("hex_previous_part", "Focus Previous Part", || {}, "Shift+F6", None);
     commands.register(
         "hex_terminal_focus",
         "Focus Terminal",

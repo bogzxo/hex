@@ -7,6 +7,7 @@
 
 pub mod appearance;
 mod backups;
+mod beside;
 mod choices;
 mod editorconfig;
 mod extensions;
@@ -85,7 +86,7 @@ pub use backups::{
 pub use session::{
     AuxiliaryWindowSnapshot, DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID,
     DAWN_REF_HEIGHT, DAWN_REF_WIDTH, DOCK_LAYOUT_FILE, DockSnapshot, HexSide, MAX_PANEL,
-    MAX_RECENT, MAX_SIDE, MIN_PANEL, MIN_SIDE, OpenDocumentRef, RecentFiles,
+    MAX_RECENT, MAX_SIDE, MIN_PANEL, MIN_SIDE, OpenDocumentRef, RecentFiles, SHOWN_RECENT, has_a_window,
     SESSION_SAVE_EVERY, SESSION_VERSION, TEXT_FILE, SessionController, SessionError, SessionPaths,
     SessionSaveReport, SessionState, SplitSnapshot, StartupReport, WindowBounds,
 };

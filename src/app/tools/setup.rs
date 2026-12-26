@@ -149,7 +149,6 @@ enum Hit {
 }
 
 struct GuidedSetupWindow {
-    icon_font: Option<Font>,
     tab: SetupTab,
     snap: SetupSnapshot,
     search: String,
@@ -173,9 +172,8 @@ struct GuidedSetupWindow {
 }
 
 impl GuidedSetupWindow {
-    fn new(icon_font: Font) -> Self {
+    fn new() -> Self {
         Self {
-            icon_font: Some(icon_font),
             tab: SetupTab::Overview,
             snap: SetupSnapshot::default(),
             search: String::new(),
@@ -1098,8 +1096,6 @@ pub(in crate::app) struct SetupState {
     #[cfg(test)]
     offers: bool,
     window: Option<Mounted>,
-    /// Widgets removed from the screen this frame.
-    closed: Vec<WidgetId>,
     tools_found: HashMap<String, SetupFound>,
     servers_found: HashMap<String, SetupFound>,
     project_facts: HashMap<String, Vec<ProjectFact>>,
@@ -1181,10 +1177,6 @@ pub(in crate::app) struct LanguageStatusItem {
 }
 
 impl LanguageStatusItem {
-    /// The text C# gives the item: `$(icon) label`.
-    pub(in crate::app) fn text(&self) -> String {
-        format!("$({}) {}", self.icon, self.label)
-    }
 }
 
 impl super::super::HexApp {
@@ -1342,7 +1334,7 @@ impl super::super::HexApp {
         let window = match self.tools_state.setup.window {
             Some(window) => window,
             None => {
-                let body = GuidedSetupWindow::new(self.theme.icon_font());
+                let body = GuidedSetupWindow::new();
                 let frame = FloatingWindow::new("Language Setup & Toolchains")
                     .with_icon("tools")
                     .with_size(WindowSize::Large)

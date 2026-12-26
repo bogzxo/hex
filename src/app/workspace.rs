@@ -508,9 +508,11 @@ impl super::HexApp {
         .flatten()
     }
 
-    /// "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
+    /// "Close Folder" and "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
+    /// The files of the folders go with them, and those that aren't saved stay.
     pub(super) fn workspace_close(&mut self) -> bool {
-        if !self.confirm_merge_choices_loss(false) {
+        let before = self.workspace_folders();
+        if before.is_empty() || !self.confirm_merge_choices_loss(false) {
             return false;
         }
         let exp_id = self.explorer_panel;
@@ -526,7 +528,11 @@ impl super::HexApp {
         };
         self.workspace_after_switch(None);
         self.workspace_handle_events(rest);
-        self.set_status("The workspace is closed.", false);
+        self.leave_files_of(&before);
+        match before.as_slice() {
+            [folder] => self.set_status(format!("Closed {}", folder.display()), false),
+            folders => self.set_status(format!("Closed {} folders", folders.len()), false),
+        }
         true
     }
 
@@ -668,23 +674,6 @@ impl super::HexApp {
         .unwrap_or(false)
     }
 
-    /// Returns `true` if any dirty tab has an unresolved external conflict or pending rename.
-    pub(super) fn workspace_has_unsaved_conflicts(&self) -> bool {
-        !self.workspace_state.conflicted_files.is_empty()
-            || !self.workspace_state.pending_retargets.is_empty()
-    }
-
-    /// Dirty tabs whose underlying file/folder moved while unsaved edits were present.
-    /// Old/new path pairs whose tab retarget was refused (destination already open); nothing was lost.
-    pub(super) fn workspace_pending_retargets(&self) -> &[(PathBuf, PathBuf)] {
-        &self.workspace_state.pending_retargets
-    }
-
-    /// Dirty tabs whose disk file was externally modified or removed.
-    pub(super) fn workspace_conflicted_files(&self) -> &[PathBuf] {
-        &self.workspace_state.conflicted_files
-    }
-
     // -------------------------------------------------------------------------
     // Internal coordination helpers
     // -------------------------------------------------------------------------
@@ -728,9 +717,10 @@ impl super::HexApp {
         let (roots, solution_path) = self.workspace_roots_and_solution();
 
         self.workspace_sync_panes(&roots, solution_path.clone(), opened_path);
-        if let Some(root) = roots.first() {
+        match roots.first() {
             // Records the folder in the session history; recents are rebuilt from it below.
-            self.session_on_workspace_opened(root);
+            Some(root) => self.session_on_workspace_opened(root),
+            None => self.session_on_folders_changed(None),
         }
         // The merge editor belongs to the old workspace (its choices stay as a draft, and the
         // switch was confirmed by the caller); the file index must be walked again.
@@ -826,6 +816,7 @@ impl super::HexApp {
                 WorkspaceEvent::WorkspaceSwitched { roots } => {
                     let (_, solution) = self.workspace_roots_and_solution();
                     self.workspace_sync_panes(&roots, solution, None);
+                    self.session_on_folders_changed(roots.first().map(PathBuf::as_path));
                 }
                 WorkspaceEvent::FileCreated { path, is_dir } => {
                     if !is_dir {

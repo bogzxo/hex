@@ -7,9 +7,9 @@
 //! token and what was asked for, and waits for `ok`. If nothing answers (a stale file after a
 //! crash) it starts as the instance itself.
 //!
-//! Bypassed by `--window`, `--new-window` / `-n`, `--fresh`, `--mcp`, `--exit`, and by
-//! `HEX_NO_SINGLE_INSTANCE`; those start a window of their own which is never the one others
-//! hand over to.
+//! `--window` starts one more beside it, and that one is handed to as soon as the first is gone. Bypassed by
+//! `--fresh`, `--mcp`, `--exit`, and by `HEX_NO_SINGLE_INSTANCE`; those start a window of their own which is never the
+//! one others hand over to.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -35,23 +35,19 @@ fn instance_path() -> Option<PathBuf> {
     super::session::rust_hex_data_dir().map(|dir| dir.join(INSTANCE_FILE))
 }
 
-/// Whether this launch is one that never hands over nor is handed to: `--window`, `--new-window`,
-/// `-n`, `--fresh`, `--mcp`, `--exit`, or `HEX_NO_SINGLE_INSTANCE`.
-pub fn bypassed<I, S>(raw_args: I, options: &LaunchOptions) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    if options.own_window || options.fresh || options.mcp || options.exit_after {
-        return true;
-    }
-    if std::env::var_os("HEX_NO_SINGLE_INSTANCE").is_some() {
-        return true;
-    }
-    raw_args.into_iter().any(|arg| {
-        let arg = arg.as_ref().to_ascii_lowercase();
-        arg == "--new-window" || arg == "-n"
-    })
+/// Whether this launch is one that is never handed to: `--fresh`, `--mcp`, `--exit`, or `HEX_NO_SINGLE_INSTANCE`.
+fn stays_apart(options: &LaunchOptions) -> bool {
+    options.fresh || options.mcp || options.exit_after || std::env::var_os("HEX_NO_SINGLE_INSTANCE").is_some()
+}
+
+/// Whether this launch opens a window of its own though another Hex may be running.
+pub fn bypassed(options: &LaunchOptions) -> bool {
+    options.own_window || stays_apart(options)
+}
+
+/// Whether another Hex has the session of this data folder.
+pub fn another_runs() -> bool {
+    super::session::rust_hex_data_dir().is_some_and(|dir| crate::settings::has_a_window(&dir))
 }
 
 fn request_for(token: &str, options: &LaunchOptions) -> Value {
@@ -241,17 +237,10 @@ impl HexApp {
         &mut self,
         queue: Option<&horizon::desktop::DesktopCommandQueue>,
     ) {
-        if !self.single_instance_started {
+        // A window beside another one waits until that is gone.
+        if !self.single_instance_started && !self.session_state.controller.is_beside() {
             self.single_instance_started = true;
-            let o = &self.options;
-            let skip = o.own_window
-                || o.fresh
-                || o.mcp
-                || o.exit_after
-                || o.show_help
-                || o.show_version
-                || std::env::var_os("HEX_NO_SINGLE_INSTANCE").is_some();
-            if !skip {
+            if !stays_apart(&self.options) {
                 self.single_instance = SingleInstance::start();
             }
         }

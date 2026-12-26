@@ -29,7 +29,7 @@ pub struct LaunchOptions {
     pub show_modules: bool,
     /// `--diff <left> <right>`: a side-by-side comparison of two files opened as a tab.
     pub diff: Option<(PathBuf, PathBuf)>,
-    /// `--window`: a window of its own rather than handing files to a running Hex.
+    /// `--window`, `--new-window` or `-n`: a window of its own rather than handing files to a running Hex.
     pub own_window: bool,
     /// `--fresh`: start clean, on the explorer, with no workspace, tabs, backups or last file of before.
     pub fresh: bool,
@@ -107,7 +107,7 @@ OPTIONS:
   -g, --goto <FILE:L:C>   Open file at line and column
   --line <N>              Line for the files of --open
   --diff <LEFT> <RIGHT>   Open a side-by-side comparison of two files
-  --window                A window of its own rather than the Hex that's running
+  -n, --window            A window of its own rather than the Hex that's running
   --fresh                 Start clean: no workspace, tabs, backups or last file of before
   --view <design|code|table>  Which view the first file comes up in
   --face <code|engine|agentic|terminal>   Which workspace to start in
@@ -188,7 +188,7 @@ where
                 opts.show_modules = true;
                 return Ok(opts);
             }
-            "--window" => opts.own_window = true,
+            "--window" | "--new-window" | "-n" => opts.own_window = true,
             "--fresh" => opts.fresh = true,
             "--mcp" => opts.mcp = true,
             "--no-ai" => opts.no_ai = true,

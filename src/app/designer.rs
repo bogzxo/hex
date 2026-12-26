@@ -84,6 +84,8 @@ struct Pane {
     mode: Mode,
     /// The version of the editor's document the designer last read or wrote.
     fed: Option<u64>,
+    /// The drag in the designer that wrote it. What the same drag writes next is the same step of undo.
+    fed_by: Option<u64>,
     applied: Option<Rect>,
     last_revision: u64,
     idle: f32,
@@ -344,15 +346,17 @@ impl Parts<'_> {
                     let text = actions
                         .contains(&DesignerAction::TextChanged)
                         .then(|| designer.session().text().to_owned());
-                    (actions, text, designer.session().revision())
+                    (actions, text, designer.session().revision(), designer.session().gesture())
                 });
-                if let Some((actions, text, revision)) = taken {
+                if let Some((actions, text, revision, gesture)) = taken {
                     if let Some(text) = text
                         && let Some(editor) = ui.get_mut::<CodeEditor>(slot)
                     {
                         let document = editor.document_mut();
-                        write_into(document, &text);
+                        let goes_on = gesture.is_some() && gesture == pane.fed_by && pane.fed == Some(document.version());
+                        write_into(document, &text, goes_on);
                         pane.fed = Some(document.version());
+                        pane.fed_by = gesture;
                         // Where the change left the caret is not the person's doing
                         pane.last_caret = Some(document.caret());
                     }
@@ -1221,6 +1225,7 @@ impl super::HexApp {
                     path,
                     mode: Mode::Source,
                     fed: Some(version),
+                    fed_by: None,
                     applied: None,
                     last_revision: u64::MAX,
                     idle: 0.0,

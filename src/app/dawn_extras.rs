@@ -260,7 +260,7 @@ impl HexApp {
             "file.encoding" => self.shell_open_encoding_picker(),
             "dawn.language_mode" => self.dawn_language_mode(),
             "dawn.switch_view" => self.dawn_switch_view(),
-            _ => return false,
+            _ => return self.window_command(cmd),
         }
         true
     }

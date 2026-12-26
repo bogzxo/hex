@@ -94,12 +94,6 @@ impl JumpLesson {
         self.step == LessonStep::Done
     }
 
-    /// The new value the learner chose, once they have chosen one.
-    #[must_use]
-    pub const fn changed_to(&self) -> Option<f32> {
-        self.changed_to
-    }
-
     /// Every step with whether it is done.
     pub fn steps(&self) -> impl Iterator<Item = (LessonStep, bool)> {
         let at = self.step;

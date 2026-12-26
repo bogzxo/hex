@@ -47,8 +47,7 @@ const ICON_GAP: f32 = 8.0;
 const PILL_INSET: f32 = 6.0;
 
 const BUTTON_SIZE: f32 = 28.0;
-/// Room before the header title and between the last header button and the panel edge.
-const HEADER_PAD_LEFT: f32 = 14.0;
+/// Room between the last header button and the panel edge.
 const HEADER_PAD_RIGHT: f32 = 8.0;
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const MENU_WIDTH: f32 = 212.0;

@@ -40,7 +40,7 @@ mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use sessions::{
-    CodeActionsSession, CompletionSession, HoverSession, IntelligenceState, LayoutSnapshot,
+    CodeActionsSession, CompletionSession, HoverSession, IntelligenceState,
     RenameSession, RequestMark,
 };
 
@@ -267,11 +267,6 @@ impl super::HexApp {
         );
         self.tools_debug_or_continue();
         self.tools_state.debug_panel_dirty = true;
-    }
-
-    /// Returns any text queued for clipboard copy (e.g. from `debug.copy_call_stack`).
-    pub(super) fn tools_take_pending_clipboard(&mut self) -> Option<String> {
-        self.tools_state.pending_clipboard.take()
     }
 
     /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.
@@ -579,32 +574,6 @@ impl super::HexApp {
         let id = self
             .tools
             .request_prepare_rename(&mark.path, mark.lsp.line, mark.lsp.character);
-        match id {
-            Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "Rename Symbol"),
-        }
-    }
-
-    /// Renames the symbol at the active caret to `new_name`: the confirmed rename of a prepared
-    /// session when there is one, else a direct rename request. Either way the edit is applied
-    /// only if the document is unchanged when the server answers.
-    pub(super) fn tools_rename_active(&mut self, new_name: &str) {
-        let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.tools_state.intelligence.rename.is_some() {
-            if let Err(refusal) = self.tools_confirm_rename(trimmed) {
-                self.set_status(format!("Rename: {refusal}"), true);
-            }
-            return;
-        }
-        let Some(mark) = self.tools_request_origin(None) else {
-            return;
-        };
-        let id = self
-            .tools
-            .request_rename(&mark.path, mark.lsp.line, mark.lsp.character, trimmed);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
             None => self.tools_notify_no_server(&mark.path, "Rename Symbol"),
@@ -1116,7 +1085,6 @@ impl super::HexApp {
                             mark,
                             items: list.items,
                             incomplete: list.incomplete,
-                            selected: 0,
                         });
                 }
                 if count == 0 {
@@ -1300,23 +1268,6 @@ impl super::HexApp {
         if !background {
             self.set_status(event.summary(), failed);
         }
-        match &event {
-            ExtensionEvent::LayoutTree {
-                path,
-                version,
-                stale,
-                result: Ok(nodes),
-                ..
-            } => {
-                self.tools_state.intelligence.layout = Some(LayoutSnapshot {
-                    path: path.clone(),
-                    version: *version,
-                    stale: *stale,
-                    nodes: nodes.clone(),
-                });
-            }
-            _ => {}
-        }
         self.tools_state.output_panel_dirty = true;
         self.tools_state.intelligence.push_extension_event(event);
     }
@@ -1340,7 +1291,7 @@ impl super::HexApp {
     }
 
     /// Sends a request of a server's own (a protocol extension the designer names) to the servers
-    /// `route` selects. The results come back through [`Self::tools_take_extension_events`].
+    /// `route` selects. The answers are kept in `intelligence.extension_events` for who asked.
     pub(super) fn tools_extension_request(
         &mut self,
         route: &crate::tools::ExtensionRoute,
@@ -1348,11 +1299,6 @@ impl super::HexApp {
         params: serde_json::Value,
     ) -> Vec<Result<crate::tools::lsp::RequestId, crate::tools::ExtensionRefusal>> {
         self.tools.extension_request(route, method, params)
-    }
-
-    /// Takes the results of requests of the servers' own that have arrived since the last call.
-    pub(super) fn tools_take_extension_events(&mut self) -> Vec<ExtensionEvent> {
-        std::mem::take(&mut self.tools_state.intelligence.extension_events)
     }
 
     fn tools_record_outcomes(&mut self, outcomes: Vec<DocumentLifecycleOutcome>) {

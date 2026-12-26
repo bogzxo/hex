@@ -277,7 +277,7 @@ impl HexApp {
     /// ```ignore
     /// if let Some(action) = commands::poll_global_shortcut(c.input) { self.queue.push(action); }
     /// ```
-    /// with `self.shell_poll_shortcuts(c.input);` (keep the `poll_find_bar_keys` guard around it).
+    /// with `self.shell_poll_shortcuts(c.input);`.
     pub(super) fn shell_poll_shortcuts(&mut self, input: &InputState) {
         self.shell_poll_tab_menu(input);
         let ctx = self.shell_command_context();
@@ -510,6 +510,7 @@ impl HexApp {
             text_focused: focus.text,
             // The merge editor lies over the file, which its keys for saving and searching don't mean.
             has_active_document: !self.editor.is_empty() && !self.vcs_merge_visible(),
+            has_folder: self.read_workspace_folders(|folders| !folders.is_empty()).unwrap_or(false),
             is_debugging: self.tools.debug.is_debugging(),
             game_running: self.engine_has_child(),
             engine_active: self.engine_active(),

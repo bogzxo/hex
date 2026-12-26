@@ -767,16 +767,6 @@ impl Extensions {
         out
     }
 
-    /// Owned palette label matching C# `"{extension.Name}: {name} ({key})"`.
-    pub fn command_palette_label(cmd: &ExtensionCommandInfo) -> String {
-        match &cmd.shortcut {
-            Some(key) if !key.is_empty() => {
-                format!("{}: {}   ({key})", cmd.extension_name, cmd.name)
-            }
-            _ => format!("{}: {}", cmd.extension_name, cmd.name),
-        }
-    }
-
     pub fn views(&self) -> Vec<ExtensionViewContribution> {
         let mut out = Vec::new();
         for entry in &self.entries {
@@ -882,18 +872,6 @@ impl Extensions {
     // ---------------------------------------------------------------------
     // Horizon.UI manager & contributed view mount / dispatch APIs
     // ---------------------------------------------------------------------
-
-    /// Returns contributed views applicable to a document (`when` matches `.ext` or `#define`).
-    pub fn views_for_document(
-        &self,
-        path: Option<&Path>,
-        defines: &[&str],
-    ) -> Vec<ExtensionViewContribution> {
-        self.views()
-            .into_iter()
-            .filter(|v| view_matches_document(v, path, defines))
-            .collect()
-    }
 
     /// Constructs a real Horizon.UI [`ExtensionsManagerView`] populated from this registry.
     pub fn mount_manager_view(&self) -> ExtensionsManagerView {

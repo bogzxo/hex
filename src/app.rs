@@ -82,6 +82,7 @@ mod typed_ahead;
 mod typing_tests;
 mod vcs;
 mod vscode_import;
+mod window_commands;
 mod windows;
 #[cfg(test)]
 mod wiring_tests;
@@ -104,7 +105,7 @@ use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
-use horizon_input::{InputEvent, InputState, Modifiers, Phase};
+use horizon_input::{InputEvent, InputState, Phase};
 use horizon_text::TextPosition;
 use web_time::Instant;
 
@@ -118,7 +119,7 @@ use crate::editor::{
 };
 use crate::extensions::Extensions;
 use crate::search::{FindBar, SearchPanel};
-use crate::settings::{Keybindings, RecentFiles, Settings, SettingsPanel};
+use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
 use crate::theme::{Theme as HexTheme, WelcomeView};
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -206,6 +207,7 @@ pub struct HexApp {
     modules: crate::modules::ModuleRegistry,
     module_install_rxs: Vec<std::sync::mpsc::Receiver<crate::modules::InstallEvent>>,
     module_last_enabled: [bool; crate::modules::ModuleId::ALL.len()],
+    /// The recent folders and files of the welcome page and the File menu.
     recent_files: RecentFiles,
     editor: Editor,
     mounted_tab: Option<TabId>,
@@ -1581,6 +1583,9 @@ impl HexApp {
     }
 
     fn open_folder(&mut self, folder: PathBuf) {
+        if self.recent_is_gone(&folder) {
+            return;
+        }
         // Prompting about unsaved merge choices, the switch itself and everything that follows it
         // (merge teardown, navigation index, welcome recents, terminal root) happen in the
         // workspace host, once. Nothing project-supplied runs: a task only starts on command.
@@ -1652,13 +1657,14 @@ impl HexApp {
 
     /// Rebuilds the welcome list (files, then folders on top) from the session controller.
     fn refresh_welcome_recents(&mut self) {
-        let mut merged = RecentFiles::new();
         let ctl = &self.session_state.controller;
-        for p in ctl.recent_files().entries().iter().rev() {
-            merged.remember(p, None);
-        }
-        for p in ctl.recent_folders().entries().iter().rev() {
-            merged.remember(p, None);
+        let (folders, files) = (ctl.recent_folders().entries(), ctl.recent_files().entries());
+        // Many folders leave half of the room to the files.
+        let of_files = files.len().min(SHOWN_RECENT / 2).max(SHOWN_RECENT.saturating_sub(folders.len()));
+        let of_folders = SHOWN_RECENT - of_files;
+        let mut merged = RecentFiles::new();
+        for path in files.iter().take(of_files).rev().chain(folders.iter().take(of_folders).rev()) {
+            merged.remember(path, None);
         }
         self.recent_files = merged;
         self.welcome
@@ -1817,6 +1823,7 @@ impl HexApp {
                     }
                 }
             }
+            Err(_) if self.recent_is_gone(&path) => {}
             Err(err) => {
                 self.set_status(format!("Cannot open {}: {err}", path.display()), true);
             }
@@ -2332,34 +2339,6 @@ impl HexApp {
                 self.set_status(format!("Revert failed: {err}"), true);
             }
         }
-    }
-
-    /// Route FindBar keys (`Ctrl+H`, `F3`, `Shift+F3`, `Escape`, `Enter`) before global shortcuts.
-    fn poll_find_bar_keys(&mut self, input: &InputState) -> bool {
-        if !self.find_bar.is_open() {
-            return false;
-        }
-        let mods = Modifiers {
-            control: input.down(Key::ControlLeft) || input.down(Key::ControlRight),
-            shift: input.down(Key::ShiftLeft) || input.down(Key::ShiftRight),
-            alt: input.down(Key::AltLeft) || input.down(Key::AltRight),
-            super_key: input.down(Key::SuperLeft) || input.down(Key::SuperRight),
-        };
-        let keys_to_check = [Key::Escape, Key::F3, Key::H, Key::Enter];
-        for key in keys_to_check {
-            if !input.pressed(key) {
-                continue;
-            }
-            if key == Key::H && !mods.control && !mods.super_key {
-                continue;
-            }
-            let handled = self.with_editor_and_find(|ed, find| find.handle_key(ed, key, mods));
-            self.mount_active_editor();
-            if handled {
-                return true;
-            }
-        }
-        false
     }
 
     /// Execute an `AppAction` immediately.
