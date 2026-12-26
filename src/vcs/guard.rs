@@ -422,15 +422,34 @@ fn entry_of(entry: &[u8]) -> Entry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_parts::{Part, in_parts};
     use crate::vcs::repository::GitRepository;
     use std::path::PathBuf;
     use std::process::Stdio;
+    use std::sync::OnceLock;
 
     /// A repository whose config will name a command that only writes a file.
     struct Scratch {
         folder: PathBuf,
         root: PathBuf,
         marker: PathBuf,
+    }
+
+    /// What git makes of a new repository with its commits. The next ones of a test are copies, since Windows needs
+    /// longer to start git ten times than for all the rest. A folder has no content.
+    static MADE: OnceLock<Vec<(PathBuf, Option<Vec<u8>>)>> = OnceLock::new();
+
+    fn all_in(folder: &Path, root: &Path, found: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root).unwrap().to_owned();
+            if path.is_dir() {
+                found.push((name, None));
+                all_in(&path, root, found);
+            } else {
+                found.push((name, Some(fs::read(&path).unwrap())));
+            }
+        }
     }
 
     impl Scratch {
@@ -442,22 +461,36 @@ mod tests {
             let root = folder.join("repo");
             fs::create_dir_all(&root).unwrap();
             let scratch = Self { marker: folder.join("marker"), root, folder };
-            scratch.git(&["init", "-q", "-b", "main"]);
-            for (key, value) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
-                scratch.config(key, value);
+            let made = MADE.get_or_init(|| {
+                scratch.make();
+                let mut found = Vec::new();
+                all_in(&scratch.root, &scratch.root, &mut found);
+                found
+            });
+            for (name, content) in made {
+                let path = scratch.root.join(name);
+                match content {
+                    _ if path.exists() => {}
+                    None => fs::create_dir_all(path).unwrap(),
+                    Some(content) => fs::write(path, content).unwrap(),
+                }
             }
-            scratch.config("core.autocrlf", "false");
-            fs::write(scratch.root.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
-            for text in ["one\n", "two\n"] {
-                fs::write(scratch.root.join("a.txt"), text).unwrap();
-                scratch.git(&["add", "."]);
-                scratch.git(&["commit", "-qm", "A step"]);
-            }
-            fs::write(scratch.root.join("a.txt"), "put away\n").unwrap();
-            scratch.git(&["stash", "push", "-q"]);
             // As long as before, so that git has to compare what is in it.
             fs::write(scratch.root.join("a.txt"), "six\n").unwrap();
             scratch
+        }
+
+        fn make(&self) {
+            self.git(&["init", "-q", "-b", "main"]);
+            self.write("[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n");
+            fs::write(self.root.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
+            for text in ["one\n", "two\n"] {
+                fs::write(self.root.join("a.txt"), text).unwrap();
+                self.git(&["add", "."]);
+                self.git(&["commit", "-qm", "A step"]);
+            }
+            fs::write(self.root.join("a.txt"), "put away\n").unwrap();
+            self.git(&["stash", "push", "-q"]);
         }
 
         /// Git as it is, without anything of Hex. It says whether the command ran.
@@ -704,9 +737,10 @@ mod tests {
         assert!(told.contains("only shown in the submodule"), "{told}");
     }
 
-    #[test]
-    fn a_file_that_the_config_takes_in_counts_as_the_repositorys_own() {
-        for (at, key) in ["include.path", "includeIf.onbranch:main.path"].into_iter().enumerate() {
+    in_parts!(a_file_that_the_config_takes_in_counts_as_the_repositorys_own, files_taken_in, one two);
+
+    fn files_taken_in(part: Part) {
+        for (at, key) in ["include.path", "includeIf.onbranch:main.path"].into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
             let scratch = Scratch::new(&format!("include-{at}"));
             let command = scratch.command();
             let own = format!(
@@ -724,8 +758,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_broken_git_folder_doesnt_hide_the_config_of_the_one_around_it() {
+    in_parts!(a_broken_git_folder_doesnt_hide_the_config_of_the_one_around_it, broken_folders, one two three);
+
+    fn broken_folders(part: Part) {
         let scratch = Scratch::new("broken");
         let inner = scratch.root.join("inner");
         fs::create_dir_all(inner.join(".git")).unwrap();
@@ -734,15 +769,16 @@ mod tests {
         scratch.git(&["commit", "-qm", "Another"]);
         fs::write(inner.join("a.txt"), "two\n").unwrap();
         scratch.config("filter.x.clean", &format!("{}; cat", scratch.command()));
-        for head in ["", "nothing", "ref: refs/heads/main"] {
+        for (_, head) in ["", "nothing", "ref: refs/heads/main"].into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
             fs::write(inner.join(".git/HEAD"), head).unwrap();
             scratch.look(&inner);
             assert!(!scratch.ran(), "{head}");
         }
     }
 
-    #[test]
-    fn a_fetch_that_nobody_asked_for_starts_nothing_of_the_repository() {
+    in_parts!(a_fetch_that_nobody_asked_for_starts_nothing_of_the_repository, unasked_fetches, one two three four);
+
+    fn unasked_fetches(part: Part) {
         let far = Scratch::new("far");
         let near = far.root.to_string_lossy().into_owned();
         let asks_who = format!("http://{}/x", asks_for_a_password());
@@ -752,7 +788,7 @@ mod tests {
             ("credential.helper", asks_who.as_str(), "!"),
             ("hook.x.command", near.as_str(), ""),
         ];
-        for (key, url, before) in cases {
+        for (_, (key, url, before)) in cases.into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
             let scratch = Scratch::new(&format!("fetch-{}", key.replace('.', "-")));
             let git = GitRepository::new(&scratch.root);
             scratch.config("remote.origin.url", &near);
@@ -780,7 +816,11 @@ mod tests {
             assert!(told.told("repo", true).unwrap().contains("the background fetch is off"), "{key}");
             assert_eq!(told.told("repo", false), None, "{key}");
         }
-        // One that the user asks for is git's as always.
+    }
+
+    #[test]
+    fn a_fetch_that_the_user_asks_for_is_gits_as_always() {
+        let far = Scratch::new("far-asked");
         let scratch = Scratch::new("asked");
         scratch.config("remote.origin.url", &far.root.to_string_lossy());
         scratch.config("remote.origin.uploadpack", &format!("{} #", scratch.command()));
@@ -790,8 +830,9 @@ mod tests {
     }
 
     /// Git gives names out of the config on to commands of its own.
-    #[test]
-    fn a_name_that_is_an_option_or_an_alias_stops_the_fetch_in_the_background() {
+    in_parts!(a_name_that_is_an_option_or_an_alias_stops_the_fetch_in_the_background, names_that_do_something, one two three);
+
+    fn names_that_do_something(part: Part) {
         let far = Scratch::new("far-names");
         let near = far.root.to_string_lossy().replace('\\', "/");
         let asks_who = format!("http://{}/x", asks_for_a_password());
@@ -810,7 +851,7 @@ mod tests {
             ("nameless", &|it| format!("{}[alias \"\"]\n\tremote-foo = \"!{it} #\"\n", origin("foo::x")), "alias..remote-foo"),
             ("capitals", &|it| format!("{}[alias \"REMOTE-foo\"]\n\tbar = \"!{it} #\"\n", origin("foo.bar::x")), "alias.REMOTE-foo.bar"),
         ];
-        for (name, lines, key) in cases {
+        for (_, (name, lines, key)) in cases.into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
             let scratch = Scratch::new(&format!("name-{name}"));
             scratch.write(lines(&scratch.command()));
             let fires = scratch.git(&["fetch", "--all", "--prune", "--quiet"]);
@@ -820,6 +861,9 @@ mod tests {
             let why = GitRepository::new(&scratch.root).fetch_unasked().unwrap_err();
             assert!(why.contains(key), "{name}: {why}");
             assert!(!scratch.ran(), "{name}");
+        }
+        if part.at > 0 {
+            return;
         }
         // Git can take the most similar alias. Only the name of the helper is wrong then, so nothing is said about it.
         let scratch = Scratch::new("name-near");
@@ -870,12 +914,11 @@ mod tests {
         });
     }
 
-    #[test]
-    fn hooks_run_for_what_the_user_does_and_not_for_the_fetch_in_the_background() {
-        for within in ["hooks", "repo/.git/hooks"] {
-            hooks_in(within);
-        }
-    }
+    in_parts!(
+        hooks_run_for_what_the_user_does_and_not_for_the_fetch_in_the_background,
+        |part| hooks_in(["hooks", "repo/.git/hooks"][part.at]),
+        in_a_folder_of_their_own in_the_repository
+    );
 
     fn hooks_in(within: &str) {
         let name = within.replace(['/', '.'], "-");

@@ -236,7 +236,7 @@ impl SideBySideDiff {
             left_editor: editor(&before_text, true),
             right_editor,
             unified_editor: editor("", true),
-            meaning: Meaning { on: true, ..Meaning::default() },
+            meaning: Meaning::wanted(),
             actions: Vec::new(),
             not_text: false,
             colors: Colors::of(&Theme::default()),

@@ -38,6 +38,11 @@ pub(super) struct Meaning {
 }
 
 impl Meaning {
+    /// On screen as soon as there is anything to say.
+    pub fn wanted() -> Self {
+        Self { on: true, ..Self::default() }
+    }
+
     pub fn shows(&self) -> bool {
         self.on && !self.changes.is_empty()
     }

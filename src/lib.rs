@@ -25,6 +25,8 @@ pub mod script_runs;
 pub mod search;
 pub mod settings;
 pub mod terminal;
+#[cfg(test)]
+mod test_parts;
 pub mod testing;
 pub mod theme;
 pub mod tools;

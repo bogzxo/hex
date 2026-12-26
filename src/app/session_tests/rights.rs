@@ -103,58 +103,63 @@ fn in_the_engine(folder: &Path, project: &Path) -> Window {
 }
 
 #[test]
-fn a_script_of_a_game_reaches_nothing_outside_of_it() {
-    alone(
-        "rights::a_script_of_a_game_reaches_nothing_outside_of_it",
-        &["hidl", "horizon-player"],
-        |folder| {
-            let mark = folder.join("mark.txt");
-            for code in ["machine", "interpreted"] {
-                let project = folder.join(code);
-                game(&project, code);
-                script(&project, &tries(&mark)[0].call, "this.ticks += 1");
-                let mut window = in_the_engine(folder, &project);
-                for one in tries(&mark) {
-                    script(&project, &format!("print(\"{RAN}\");\n        {}", one.call), "this.ticks += 1");
-                    // The scene stands in the viewport with the script on it.
-                    frames(&mut window, 60);
-                    assert!(!mark.exists(), "{code}: {} in the viewport", one.name);
-                    play(&mut window);
-                    let refused = format!("A game has no `{}`", one.name);
-                    wait(&mut window, &refused, |app| said_by_the_game(app).contains(&refused));
-                    wait(&mut window, "the end of the game", |app| !app.engine_has_child());
-                    assert!(!mark.exists(), "{code}: {}", one.name);
-                }
-                // Not even what stood before the call has run.
-                assert!(!said_by_the_game(app(&mut window)).contains(RAN));
+fn a_script_of_a_game_in_machine_code_reaches_nothing_outside_of_it() {
+    alone("rights::a_script_of_a_game_in_machine_code_reaches_nothing_outside_of_it", &["hidl", "horizon-player"], |folder| {
+        reaches_nothing(folder, "machine");
+    });
+}
 
-                script(&project, &format!("print(\"{RAN}\")"), "this.ticks += 1");
-                frames(&mut window, 60);
-                play(&mut window);
-                wait(&mut window, "a script that only prints", |app| said_by_the_game(app).contains(RAN));
-                // A change while it runs goes the same way.
-                for one in tries(&mark) {
-                    script(&project, &one.call, &one.call);
-                    wait(&mut window, one.name, |app| {
-                        app.engine_state.refused.iter().any(|problem| problem.message.contains(one.name))
-                    });
-                    frames(&mut window, 30);
-                    assert!(!mark.exists(), "{code}: {} in the running game", one.name);
-                }
-                script(&project, &format!("print(\"{RAN}\")"), "this.ticks += 1");
-                wait(&mut window, "the right script", |app| app.engine_state.refused.is_empty());
+#[test]
+fn a_script_of_an_interpreted_game_reaches_nothing_outside_of_it() {
+    alone("rights::a_script_of_an_interpreted_game_reaches_nothing_outside_of_it", &["hidl", "horizon-player"], |folder| {
+        reaches_nothing(folder, "interpreted");
+    });
+}
 
-                // Machine code that comes with the project is not looked at.
-                let said = said_by_the_game(app(&mut window));
-                assert!(!said.contains("NativeAOT"), "{said}");
-                assert_eq!(fs::read(project.join(image())).expect("the file"), b"nobody made this");
-                nobody_was_asked(&mut window, &project);
-                keys(&mut window, "Shift+F5");
-                wait(&mut window, "the end", |app| !app.engine_has_child());
-                end(window);
-            }
-        },
-    );
+fn reaches_nothing(folder: &Path, code: &str) {
+    let mark = folder.join("mark.txt");
+    let project = folder.join(code);
+    game(&project, code);
+    script(&project, &tries(&mark)[0].call, "this.ticks += 1");
+    let mut window = in_the_engine(folder, &project);
+    for one in tries(&mark) {
+        script(&project, &format!("print(\"{RAN}\");\n        {}", one.call), "this.ticks += 1");
+        // The scene stands in the viewport with the script on it.
+        frames(&mut window, 60);
+        assert!(!mark.exists(), "{code}: {} in the viewport", one.name);
+        play(&mut window);
+        let refused = format!("A game has no `{}`", one.name);
+        wait(&mut window, &refused, |app| said_by_the_game(app).contains(&refused));
+        wait(&mut window, "the end of the game", |app| !app.engine_has_child());
+        assert!(!mark.exists(), "{code}: {}", one.name);
+    }
+    // Not even what stood before the call has run.
+    assert!(!said_by_the_game(app(&mut window)).contains(RAN));
+
+    script(&project, &format!("print(\"{RAN}\")"), "this.ticks += 1");
+    frames(&mut window, 60);
+    play(&mut window);
+    wait(&mut window, "a script that only prints", |app| said_by_the_game(app).contains(RAN));
+    // A change while it runs goes the same way.
+    for one in tries(&mark) {
+        script(&project, &one.call, &one.call);
+        wait(&mut window, one.name, |app| {
+            app.engine_state.refused.iter().any(|problem| problem.message.contains(one.name))
+        });
+        frames(&mut window, 30);
+        assert!(!mark.exists(), "{code}: {} in the running game", one.name);
+    }
+    script(&project, &format!("print(\"{RAN}\")"), "this.ticks += 1");
+    wait(&mut window, "the right script", |app| app.engine_state.refused.is_empty());
+
+    // Machine code that comes with the project is not looked at.
+    let said = said_by_the_game(app(&mut window));
+    assert!(!said.contains("NativeAOT"), "{said}");
+    assert_eq!(fs::read(project.join(image())).expect("the file"), b"nobody made this");
+    nobody_was_asked(&mut window, &project);
+    keys(&mut window, "Shift+F5");
+    wait(&mut window, "the end", |app| !app.engine_has_child());
+    end(window);
 }
 
 #[test]

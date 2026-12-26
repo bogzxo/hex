@@ -4,12 +4,15 @@ use std::fs;
 use std::sync::Arc;
 
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
-use horizon_input::InputEvent;
+use horizon_input::{InputEvent, Key};
+use horizon_ui::commands::KeyStroke;
 
+use crate::app::commands::CommandContext;
 use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
 use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::test_parts::{Part, in_parts};
 
 /// Types a letter and says whether the file in front has it.
 fn typing_arrives(window: &mut Window) -> bool {
@@ -19,16 +22,32 @@ fn typing_arrives(window: &mut Window) -> bool {
     text(window).is_some_and(|text| text.contains('\u{e9}'))
 }
 
-#[test]
-fn escape_leads_back_to_the_text_from_everything_a_command_opens() {
+/// What a window looks like to the next command.
+fn looks(window: &mut Window) -> String {
+    let hex = app(window);
+    let ctx = CommandContext { now_seconds: 0.0, ..hex.shell_command_context() };
+    let shown = (hex.sidebar_visible, hex.bottom_visible, hex.sidebar_view, hex.bottom_tab);
+    let tabs = hex.with_editor(|editor| editor.tab_summaries().iter().map(|tab| format!("{tab:?}")).collect::<Vec<_>>());
+    hex.mount_active_editor();
+    format!("{ctx:?} {shown:?} {tabs:?} {:?}", hex.settings.borrow())
+}
+
+in_parts!(escape_leads_back_to_the_text_from_everything_a_command_opens, escape_after_commands, one two three four);
+
+fn escape_after_commands(part: Part) {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs);
     let (mut window, mut folder) = with_a_file("escape-commands");
     let commands = app(&mut window).commands.clone();
     let mut wrong = Vec::new();
     let mut left = 0;
-    for command in commands {
+    begin_again(&mut window);
+    let mut fresh = looks(&mut window);
+    for (n, command) in commands.into_iter().enumerate() {
         let id = command.id;
+        if !part.has(n) {
+            continue;
+        }
         // Escape is the shell's in a terminal, and with the last file closed there is no text.
         let none = ["file.close_tab", "documents.close_all", "panel.terminal"];
         if LEAVE_ALONE.iter().any(|start| id.starts_with(start)) || none.contains(&&*id) {
@@ -51,23 +70,36 @@ fn escape_leads_back_to_the_text_from_everything_a_command_opens() {
         } else if presses > 2 {
             wrong.push(format!("{id} takes {presses} times Escape"));
         }
-        let _ = fs::remove_dir_all(&folder);
-        (window, folder) = with_a_file("escape-commands");
+        // The next command gets this window only if nothing is left of this one.
+        press(&mut window, KeyStroke::new(Key::Z, true, false, false));
+        if arrives && text(&mut window).as_deref() == Some(TEXT) {
+            begin_again(&mut window);
+        }
+        if looks(&mut window) != fresh {
+            let _ = fs::remove_dir_all(&folder);
+            (window, folder) = with_a_file("escape-commands");
+            begin_again(&mut window);
+            fresh = looks(&mut window);
+        }
     }
     let _ = fs::remove_dir_all(&folder);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(left > 20, "some take the keyboard, {left}");
+    assert!(left > 20 / part.of, "some take the keyboard, {left}");
 }
 
-#[test]
-fn a_file_that_is_opened_by_a_key_has_the_keyboard() {
+in_parts!(a_file_that_is_opened_by_a_key_has_the_keyboard, files_opened_by_keys, one two three four);
+
+fn files_opened_by_keys(part: Part) {
     let mut wrong = Vec::new();
-    for place in PLACES {
+    for (n, place) in PLACES.iter().enumerate() {
         // These are closed first.
         if ["rename", "settings"].contains(&place.name) {
             continue;
         }
-        for what in ["new", "open", "again", "next tab", "line"] {
+        for (m, what) in ["new", "open", "again", "next tab", "line"].into_iter().enumerate() {
+            if !part.has(n + m) {
+                continue;
+            }
             let (mut window, folder) = with_a_file("opened");
             let other = folder.join("project/other.rs");
             fs::write(&other, TEXT).expect("a file");

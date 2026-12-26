@@ -11,6 +11,7 @@ use super::HexApp;
 use super::reveal::Feature;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
+use crate::test_parts::{Part, in_parts};
 use crate::tools::debug_ui::TimelineBar;
 
 pub(super) fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
@@ -64,9 +65,7 @@ fn code(name: &str, text: &str, scale: f32, line: usize) -> (Window, std::path::
     hex.with_mounted_editor(|code| code.set_text(text));
     hex.with_editor(|editor| editor.go_to_position(line, 0));
     hex.mount_active_editor();
-    for _ in 0..60 {
-        window.frame();
-    }
+    glides_there(&mut window);
     // The line that says which tools are missing opens after that. Between two looks at the text it would be missed.
     let end = Instant::now() + Duration::from_secs(60);
     while app(&mut window).guidance_is_looking() {
@@ -80,6 +79,23 @@ fn code(name: &str, text: &str, scale: f32, line: usize) -> (Window, std::path::
 
 fn scrolled(window: &mut Window) -> f32 {
     app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
+}
+
+/// Goes on until the text has stood still for a tenth of a second, wherever it was sent.
+fn glides_there(window: &mut Window) {
+    let end = Instant::now() + Duration::from_secs(60);
+    window.frame();
+    window.frame();
+    let (mut since, mut at) = (Instant::now(), scrolled(window));
+    while since.elapsed() < Duration::from_millis(100) {
+        assert!(Instant::now() < end, "the text never comes to rest");
+        std::thread::sleep(Duration::from_millis(4));
+        window.frame();
+        let now = scrolled(window);
+        if now != at {
+            (since, at) = (Instant::now(), now);
+        }
+    }
 }
 
 /// Goes on until a line has stood still for a tenth of a second. How many frames that takes depends on the computer,
@@ -103,9 +119,7 @@ fn drag(window: &mut Window, line: usize, x: f32, rows: f32, steps: usize, each:
     let hex = app(window);
     hex.with_editor(|editor| editor.go_to_position(line, 0));
     hex.mount_active_editor();
-    for _ in 0..60 {
-        window.frame();
-    }
+    glides_there(window);
     at_rest(window, line);
     let row = place(window, line + 1, 0).y - place(window, line, 0).y;
     let from = place(window, line, 0) + Vec2::new(x, 0.0);
@@ -130,12 +144,17 @@ fn let_go(window: &mut Window) {
     window.frame();
 }
 
-#[test]
-fn a_drag_chooses_lines_upwards_as_well_as_downwards() {
+in_parts!(a_drag_chooses_lines_upwards_as_well_as_downwards, drags_both_ways, one two three four five six);
+
+fn drags_both_ways(part: Part) {
     let flat = "    let a = one(1);\n".repeat(400);
-    for (name, text, scale) in [("flat", &flat, 1.0), ("nested", &nested(), 1.0), ("nested-large", &nested(), 2.0)] {
-        let (mut window, folder) = code(&format!("drag-{name}"), text, scale, 170);
-        for folded in [false, true] {
+    let texts = [("flat", &flat, 1.0), ("nested", &nested(), 1.0), ("nested-large", &nested(), 2.0)];
+    for (n, (name, text, scale)) in texts.into_iter().enumerate() {
+        for (m, folded) in [false, true].into_iter().enumerate() {
+            if !part.has(2 * n + m) {
+                continue;
+            }
+            let (mut window, folder) = code(&format!("drag-{name}-{folded}"), text, scale, 170);
             if folded {
                 app(&mut window).with_mounted_editor(|code| {
                     let above = (0..150).rev().find(|line| code.can_fold(*line));
@@ -155,8 +174,8 @@ fn a_drag_chooses_lines_upwards_as_well_as_downwards() {
                     assert_eq!(chosen(&mut window), (anchor, caret), "{what}, nothing follows a pointer let go");
                 }
             }
+            let _ = std::fs::remove_dir_all(&folder);
         }
-        let _ = std::fs::remove_dir_all(&folder);
     }
 }
 
@@ -171,7 +190,7 @@ struct Row {
     between: bool,
 }
 
-const ROWS: [Row; 4] = [
+static ROWS: [Row; 4] = [
     Row {
         name: "tools",
         open: |hex| hex.guidance_found(Path::new("main.rs"), false),
@@ -245,9 +264,15 @@ fn room(window: &mut Window, row: &Row) -> f32 {
     place(window, 110, 0).y - above
 }
 
-#[test]
-fn a_row_that_opens_during_a_drag_waits_until_the_button_is_up() {
-    for row in &ROWS {
+/// The rows that a part of a test looks at.
+fn rows_of(part: Part) -> impl Iterator<Item = &'static Row> {
+    ROWS.iter().enumerate().filter(move |(n, _)| part.has(*n)).map(|(_, row)| row)
+}
+
+in_parts!(a_row_that_opens_during_a_drag_waits_until_the_button_is_up, rows_that_open, one two);
+
+fn rows_that_open(part: Part) {
+    for row in rows_of(part) {
         let (mut window, folder) = before_a_row(&format!("choose-{}", row.name));
         let below = room(&mut window, row);
         let from = place(&mut window, 100, 8);
@@ -269,9 +294,10 @@ fn a_row_that_opens_during_a_drag_waits_until_the_button_is_up() {
     }
 }
 
-#[test]
-fn a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up() {
-    for row in &ROWS {
+in_parts!(a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up, rows_that_go, one two);
+
+fn rows_that_go(part: Part) {
+    for row in rows_of(part) {
         let Some(close) = row.close else {
             continue;
         };
@@ -298,9 +324,10 @@ fn a_row_that_goes_away_during_a_drag_waits_until_the_button_is_up() {
 }
 
 /// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
-#[test]
-fn a_row_waits_while_a_menu_hangs_at_the_caret() {
-    for row in &ROWS {
+in_parts!(a_row_waits_while_a_menu_hangs_at_the_caret, rows_beside_a_menu, one two);
+
+fn rows_beside_a_menu(part: Part) {
+    for row in rows_of(part) {
         let (mut window, folder) = before_a_row(&format!("menu-{}", row.name));
         let below = room(&mut window, row);
         super::caret_tests::offer_here(app(&mut window), Path::new("main.rs"));

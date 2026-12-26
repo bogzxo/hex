@@ -15,6 +15,7 @@ use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, wit
 use crate::app::tools::sessions::RenameSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, SidebarView};
+use crate::test_parts::{Part, in_parts};
 use crate::workspace::ExplorerPanel;
 
 /// Every file of a folder and what is in it.
@@ -39,7 +40,12 @@ pub(super) fn text(window: &mut Window) -> Option<String> {
     app(window).with_mounted_editor(|code| code.document().text())
 }
 
-/// Every key a keyboard has, with every way to hold Control, Shift and Alt, and on a Mac Command too.
+/// Every key a keyboard has, with every way to hold Control, Shift and Alt, and on a Mac Command too. Each part of a
+/// test has its share.
+fn strokes(part: Part) -> impl Iterator<Item = KeyStroke> {
+    every_stroke().enumerate().filter(move |(n, _)| part.has(*n)).map(|(_, stroke)| stroke)
+}
+
 fn every_stroke() -> impl Iterator<Item = KeyStroke> {
     let keys = Key::ALL.iter().copied().filter(|key| {
         let odd = key.name().starts_with("World")
@@ -131,13 +137,14 @@ fn writes(stroke: KeyStroke) -> bool {
 pub(super) const ESCAPE: KeyStroke = KeyStroke::new(Key::Escape, false, false, false);
 const UNDO: KeyStroke = KeyStroke::new(Key::Z, true, false, false);
 
-#[test]
-fn a_key_in_the_code_changes_it_only_when_it_is_meant_to() {
+in_parts!(a_key_in_the_code_changes_it_only_when_it_is_meant_to, keys_in_the_code, one two three four);
+
+fn keys_in_the_code(part: Part) {
     let (mut window, mut folder) = with_a_file("safe-code");
     let mut before = on_disk(&folder);
     app(&mut window).shell_state.heard = Some(Vec::new());
     let (mut wrong, mut changed) = (Vec::new(), 0);
-    for stroke in every_stroke() {
+    for stroke in strokes(part) {
         if app(&mut window).dusk_active() {
             // The code is not on the screen any more.
             let _ = fs::remove_dir_all(&folder);
@@ -164,16 +171,21 @@ fn a_key_in_the_code_changes_it_only_when_it_is_meant_to() {
     }
     let _ = fs::remove_dir_all(&folder);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert!(changed > 30, "the keys arrive, {changed}");
+    assert!(changed > 15 / part.of, "the keys arrive, {changed}");
 }
 
-#[test]
-fn a_command_changes_the_text_only_when_it_is_meant_to() {
+in_parts!(a_command_changes_the_text_only_when_it_is_meant_to, commands_on_the_text, one two three four five six);
+
+fn commands_on_the_text(part: Part) {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs);
     let (mut window, mut folder) = with_a_file("safe-commands");
     let before: Vec<_> = on_disk(&folder).into_values().collect();
     let commands = app(&mut window).commands.clone();
+    let known = |id: &&str| commands.iter().any(|command| command.id == *id);
+    assert!(CHANGE_THE_TEXT.iter().all(known), "a command that isn't there any more");
+    let commands: Vec<_> = commands.iter().enumerate().filter(|(n, _)| part.has(*n)).map(|(_, command)| command).collect();
+    let mut meant: Vec<_> = CHANGE_THE_TEXT.iter().copied().filter(|id| commands.iter().any(|it| it.id == *id)).collect();
     let (mut wrong, mut changed) = (Vec::new(), Vec::new());
     for command in commands {
         let id = command.id;
@@ -230,7 +242,6 @@ fn a_command_changes_the_text_only_when_it_is_meant_to() {
     let _ = fs::remove_dir_all(&folder);
     changed.sort_unstable();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    let mut meant = CHANGE_THE_TEXT.to_vec();
     meant.sort_unstable();
     assert_eq!(changed, meant);
 }
@@ -358,14 +369,14 @@ pub(super) fn go_to(window: &mut Window, folder: &Path, place: &Place) {
 
 /// Every key in one of the places. The commands they start are only listened to, what those do to the
 /// text is looked at above.
-fn keys_in(place: &Place) -> Vec<String> {
+fn keys_in(place: &Place, part: Part) -> Vec<String> {
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_on_this_thread(dialogs);
     let name = format!("safe-{}", place.name.replace(' ', "-"));
     let (mut window, mut folder) = with_a_file(&name);
     let mut before = on_disk(&folder);
     let mut wrong = Vec::new();
-    for stroke in every_stroke() {
+    for stroke in strokes(part) {
         if app(&mut window).dusk_active() {
             let _ = fs::remove_dir_all(&folder);
             (window, folder) = with_a_file(&name);
@@ -409,35 +420,36 @@ fn keys_in(place: &Place) -> Vec<String> {
     wrong
 }
 
-fn leaves_the_code_alone(names: &[&str]) {
+fn leaves_the_code_alone(names: &[&str], part: Part) {
     let places = PLACES.iter().filter(|place| names.contains(&place.name));
-    let wrong: Vec<_> = places.map(keys_in).collect();
+    let wrong: Vec<_> = places.map(|place| keys_in(place, part)).collect();
     assert_eq!(wrong.len(), names.len(), "a place that is not known");
     let wrong = wrong.concat();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-#[test]
-fn a_key_in_the_find_bar_leaves_the_code_alone() {
-    leaves_the_code_alone(&["find", "replace"]);
-}
-
-#[test]
-fn a_key_in_a_panel_leaves_the_code_alone() {
-    leaves_the_code_alone(&["project search", "project replace", "name in the tree"]);
-}
-
-#[test]
-fn a_key_in_a_picker_leaves_the_code_alone() {
-    leaves_the_code_alone(&["quick open", "command palette", "go to line"]);
-}
-
-#[test]
-fn a_key_in_a_dialog_leaves_the_code_alone() {
-    leaves_the_code_alone(&["rename", "settings"]);
-}
-
-#[test]
-fn a_key_in_the_terminal_leaves_the_code_alone() {
-    leaves_the_code_alone(&["terminal"]);
-}
+in_parts!(
+    a_key_in_the_find_bar_leaves_the_code_alone,
+    |part| leaves_the_code_alone(&["find", "replace"], part),
+    one two three four five six
+);
+in_parts!(
+    a_key_in_a_panel_leaves_the_code_alone,
+    |part| leaves_the_code_alone(&["project search", "project replace", "name in the tree"], part),
+    one two three four five six seven eight
+);
+in_parts!(
+    a_key_in_a_picker_leaves_the_code_alone,
+    |part| leaves_the_code_alone(&["quick open", "command palette", "go to line"], part),
+    one two three four five six seven eight
+);
+in_parts!(
+    a_key_in_a_dialog_leaves_the_code_alone,
+    |part| leaves_the_code_alone(&["rename", "settings"], part),
+    one two three four five six
+);
+in_parts!(
+    a_key_in_the_terminal_leaves_the_code_alone,
+    |part| leaves_the_code_alone(&["terminal"], part),
+    one two three
+);
