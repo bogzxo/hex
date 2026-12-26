@@ -380,6 +380,37 @@ fn a_tab_is_dragged_into_the_other_group() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// The room for the buttons at the right end was taken off the row twice, and the tabs beside them heard nothing of the
+/// mouse. In a narrow row those were all of them.
+#[test]
+fn every_tab_of_a_narrow_row_can_be_clicked() {
+    let (mut window, folder) = with_two_groups("groups-narrow");
+    for file in ["main.rs", "other.rs"] {
+        app(&mut window).editor.aim_at_group(1);
+        app(&mut window).open_file_at(folder.join("project").join(file), None, None);
+        window.frame();
+    }
+    window.comes_to_rest();
+    let mut clicked = 0;
+    for (place, shown) in ["[main.rs] other.rs third.rs", "main.rs [other.rs] third.rs", "main.rs other.rs [third.rs]"].into_iter().enumerate() {
+        let (whole, at) = (tab(&mut window, 1, place), on_tab(&mut window, 1, place));
+        let font = app(&mut window).ui.font.clone();
+        let host = host(&mut window);
+        let row = host.tab_rows()[1];
+        // One that has no room is reached by scrolling.
+        if whole.x < row.x || whole.right() > row.right() - host.tab_trailing_reserve {
+            continue;
+        }
+        assert_eq!(host.tab_at(&font, at), Some((1, place)), "a click with the right button asks for it");
+        window.click(at.x, at.y);
+        window.comes_to_rest();
+        assert_eq!(rows(&mut window)[1], shown);
+        clicked += 1;
+    }
+    assert!(clicked > 0, "no tab has room");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 #[test]
 fn a_tab_is_closed_in_its_group_only() {
     let (mut window, folder) = with_two_groups("groups-close");

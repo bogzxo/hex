@@ -30,13 +30,13 @@ pub const CENTER_TAB_BAR_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::TAB_STRI
 /// Room before the first editor tab (the tab row is not flush against the sidebar divider).
 const TAB_LEFT_INSET: f32 = 6.0;
 
-/// The part of the tab row the tab strip itself uses: inset on the left and clear of the
-/// trailing toolbar buttons (`Split`, `Run`, `Config`).
-fn strip_rect(tab_rect: Rect, trailing_reserve: f32) -> Rect {
+/// The part of a tab row that its strip uses. The strip leaves room for the buttons at the right
+/// by itself ([`TabStripView::set_trailing_inset`]), so it's not taken off here as well.
+fn strip_rect(tab_rect: Rect) -> Rect {
     Rect::new(
         tab_rect.x + TAB_LEFT_INSET,
         tab_rect.y,
-        (tab_rect.width - TAB_LEFT_INSET - trailing_reserve.max(0.0)).max(0.0),
+        (tab_rect.width - TAB_LEFT_INSET).max(0.0),
         tab_rect.height,
     )
 }
@@ -454,14 +454,14 @@ impl DockWorkbenchHost {
     /// Which tab of the center is at `point`, as its row and its place in it.
     pub fn tab_at(&mut self, font: &Font, point: Vec2) -> Option<(usize, usize)> {
         let row = self.tab_row_at(point)?;
-        let at = strip_rect(self.tab_rows()[row], self.reserve_of(row));
+        let at = strip_rect(self.tab_rows()[row]);
         Some((row, self.rows[row].view()?.strip.tab_at(font, at, point)?))
     }
 
     /// Where a tab of a row is, for a test that goes there with the mouse.
     #[cfg(test)]
     pub fn place_of_tab(&mut self, font: &Font, row: usize, place: usize) -> Rect {
-        let at = strip_rect(self.tab_rows()[row], self.reserve_of(row));
+        let at = strip_rect(self.tab_rows()[row]);
         self.rows[row].view().expect("the row").strip.tab_bounds(font, at, place)
     }
 
@@ -885,7 +885,7 @@ impl DockWorkbenchHost {
         if row.is_empty() {
             return None;
         }
-        let row = strip_rect(row, self.reserve_of(self.front_row));
+        let row = strip_rect(row);
         let view = self.rows[self.front_row].view()?;
         let active = view.strip.active()?;
         Some(view.strip.tab_bounds(font, row, active)).filter(|tab| !tab.is_empty())
@@ -1143,7 +1143,7 @@ impl DockWorkbenchHost {
         phase: Phase,
         point: Vec2,
     ) -> bool {
-        let tab_rect = strip_rect(tab_rect, self.reserve_of(self.held_row));
+        let tab_rect = strip_rect(tab_rect);
         let Some(view) = self.rows[self.held_row].view() else {
             return false;
         };
@@ -1173,7 +1173,7 @@ impl DockWorkbenchHost {
     /// A second click on a tab soon after the first says so with `hex.tab_keep:`. The row is made anew when another tab
     /// comes to the front, so it can't tell by itself.
     fn note_tab_click(&mut self, ctx: &mut EventCtx, tab_rect: Rect, point: Vec2, time: f64) -> Option<String> {
-        let tab_rect = strip_rect(tab_rect, self.reserve_of(self.held_row));
+        let tab_rect = strip_rect(tab_rect);
         let strip = &self.rows[self.held_row].view()?.strip;
         let index = strip.tab_at(&ctx.font, tab_rect, point)?;
         let id = strip.tabs().get(index)?.id.clone();
@@ -1193,7 +1193,7 @@ impl DockWorkbenchHost {
 
     fn forward_to_tabs_ui(&mut self, ctx: &mut EventCtx, tab_rect: Rect, event: &Event) {
         let row = self.held_row;
-        let tab_rect = strip_rect(tab_rect, self.reserve_of(row));
+        let tab_rect = strip_rect(tab_rect);
         let ids_before = self.strip_ids();
         let seen = self.pending_tab_actions.len();
         let TabRow { ui: tabs_ui, input: tabs_input, .. } = &mut self.rows[row];
@@ -1352,11 +1352,12 @@ impl DockWorkbenchHost {
             // The editor's tabs step back while a tool pane or the other group has the keyboard.
             view.set_quiet(!self.center_has_keyboard() || row != self.front_row);
         }
-        let full_strip = strip_rect(place, 0.0);
-        if ui.viewport() != full_strip {
-            ui.update(input, full_strip, 0.0);
+        let strip = strip_rect(place);
+        if ui.viewport() != strip {
+            ui.update(input, strip, 0.0);
         }
-        ctx.canvas.clipped(strip_rect(place, reserve), |canvas| ui.draw(canvas, ctx.scale));
+        let shown = Rect { width: (strip.width - reserve).max(0.0), ..strip };
+        ctx.canvas.clipped(shown, |canvas| ui.draw(canvas, ctx.scale));
     }
 
     fn cancel_and_emit(&mut self, ctx: &mut EventCtx) {
@@ -1984,8 +1985,7 @@ impl Widget for DockWorkbenchHost {
             if let Some(view) = tabs_ui.get_mut::<TabStripView>(*widget) {
                 view.set_trailing_inset(reserve);
             }
-            let full_strip = strip_rect(tab_rect, 0.0);
-            tabs_ui.update(input, full_strip, dt);
+            tabs_ui.update(input, strip_rect(tab_rect), dt);
             input.end_frame();
             for (_id, action) in tabs_ui.drain_actions() {
                 let action = normalize_tab_action(action);
