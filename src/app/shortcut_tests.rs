@@ -416,6 +416,28 @@ fn keys_in_the_find_box_leave_the_text_alone() {
     assert_eq!(closed, Some((false, false)));
 }
 
+/// In the text the same key is Quick Fix.
+#[test]
+fn alt_enter_in_the_find_box_selects_every_match() {
+    let (mut window, folder) = with_a_file("select matches");
+    begin_again(&mut window);
+    app(&mut window).dispatch(AppAction::FindInFile);
+    window.frame();
+    let matches = app(&mut window).with_mounted_editor(|code| {
+        code.set_find_query("e", "", horizon_text::FindOptions::default(), false);
+        code.document().text().matches('e').count()
+    });
+    app(&mut window).shell_state.heard = Some(Vec::new());
+    press(&mut window, KeyStroke::new(Key::Enter, false, false, true));
+    let heard = app(&mut window).shell_state.heard.take().expect("listening");
+    let seen = app(&mut window).with_mounted_editor(|code| (code.document().extra_carets().len() + 1, code.is_find_focused()));
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+    assert!(heard.is_empty(), "{heard:?}");
+    assert!(matches > Some(1));
+    assert_eq!(seen, matches.map(|matches| (matches, false)));
+}
+
 #[test]
 fn escape_closes_the_suggestions_before_it_gives_up_the_carets() {
     let (mut window, folder) = with_a_file("escape");

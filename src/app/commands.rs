@@ -1590,7 +1590,7 @@ fn find_bar_owns_stroke(stroke: KeyStroke) -> bool {
     match stroke.key {
         Key::Escape | Key::Tab | Key::F3 => !stroke.control && !stroke.alt,
         Key::Enter | Key::KeypadEnter => {
-            (!stroke.control && !stroke.alt) || (stroke.control && stroke.alt && !stroke.shift)
+            (!stroke.control && !stroke.alt) || (stroke.alt && !stroke.shift)
         }
         Key::F | Key::H => stroke.control && !stroke.shift && !stroke.alt,
         Key::Z | Key::Y => stroke.control && !stroke.alt,
