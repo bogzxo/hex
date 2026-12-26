@@ -18,6 +18,8 @@
 //!   in [`TerminalOptions`] or calls `terminal.start_shell_in_tab(id, profile, cwd)`.
 
 mod hooks;
+#[cfg(not(target_arch = "wasm32"))]
+mod integration;
 mod keys;
 mod summary;
 mod tab;
@@ -166,6 +168,8 @@ pub struct Terminal {
     workspace_root: Option<String>,
     active_file_dir: Option<String>,
     file_exists: Option<FileExistsFn>,
+    /// Where the terminal keeps what it gives the shells, `None` for shells that start as they are.
+    shell_folder: Option<PathBuf>,
     /// The shells of this machine were looked for, and which WSL distributions there are isn't known yet.
     waits_for_wsl: bool,
 
@@ -236,6 +240,7 @@ impl Terminal {
             workspace_root: None,
             active_file_dir: None,
             file_exists: None,
+            shell_folder: None,
             waits_for_wsl: false,
             blocks: Summaries::default(),
             events: Rc::new(RefCell::new(events)),
@@ -295,6 +300,11 @@ impl Terminal {
             }
         }
         self.file_exists = Some(shared);
+    }
+
+    /// The folder of the terminal's own files. The scripts that the shells are started with are written into it.
+    pub fn set_shell_folder(&mut self, folder: Option<PathBuf>) {
+        self.shell_folder = folder;
     }
 
     /// Configures the history file lazily (does not touch disk until `ensure_loaded()` or `save()`).
@@ -359,6 +369,12 @@ impl Terminal {
             for id in tab.splits.panes() {
                 if let Some(pane) = tab.splits.pane_mut(id) {
                     apply_options_to_pane(pane, &self.options);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if pane.shell_help().is_some()
+                        && let Some(profile) = pane.profile_id().and_then(|id| self.profiles.profile_called(id))
+                    {
+                        integration::help(pane, profile, &self.options, self.shell_folder.as_deref());
+                    }
                 }
             }
         }
@@ -681,13 +697,37 @@ impl Terminal {
         profile: &TerminalProfile,
         cwd: Option<&str>,
     ) -> std::io::Result<()> {
+        let config = self.shell_process(profile, cwd)?;
         let pane = self
-            .tab_mut(tab_id)
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
             .and_then(TerminalTab::active_pane_mut)
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "terminal tab not found")
             })?;
-        pane.spawn_profile(profile, cwd)
+        pane.spawn_process(config)?;
+        pane.set_profile(Some(profile), cwd);
+        integration::help(pane, profile, &self.options, self.shell_folder.as_deref());
+        Ok(())
+    }
+
+    /// The program that a shell's profile starts, with the script that has it say its prompts and its commands.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn shell_process(
+        &self,
+        profile: &TerminalProfile,
+        cwd: Option<&str>,
+    ) -> std::io::Result<horizon_terminal::host::TerminalProcessConfig> {
+        let folder = self.shell_folder.as_deref();
+        if self.options.shell_integration
+            && let Some(Err(error)) = folder.map(integration::write_scripts)
+        {
+            // The shell starts without them.
+            let text = format!("The scripts for the shells can't be written: {error}");
+            self.events.borrow_mut().push(TerminalEvent::StatusMessage { text, error: true });
+        }
+        integration::start(profile, cwd, &self.options, folder)
     }
 
     /// Explicitly launches a task command as a direct child process in `tab_id` using safe
@@ -1965,14 +2005,13 @@ impl Terminal {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(prof) = profile
             && self.options.spawn_on_open
-            && let Err(error) = pane.spawn_profile(prof, cwd)
         {
-            self.events
-                .borrow_mut()
-                .push(TerminalEvent::TransportError {
-                    tab: tab_id,
-                    message: error.to_string(),
-                });
+            let started = self.shell_process(prof, cwd).and_then(|config| pane.spawn_process(config));
+            if let Err(error) = started {
+                let message = error.to_string();
+                self.events.borrow_mut().push(TerminalEvent::TransportError { tab: tab_id, message });
+            }
+            integration::help(&mut pane, prof, &self.options, self.shell_folder.as_deref());
         }
         pane
     }

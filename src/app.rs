@@ -2579,10 +2579,7 @@ impl HexApp {
             AppAction::FindReferences => {
                 self.tools_find_references();
             }
-            AppAction::NewTerminal => {
-                self.ensure_bottom_mounted();
-                self.terminal_new_tab(None);
-            }
+            AppAction::NewTerminal => self.terminal_new_tab(None),
             AppAction::RefreshVcs => {
                 self.outline_state.shown = false;
                 self.dawn_leave_focus_modes();

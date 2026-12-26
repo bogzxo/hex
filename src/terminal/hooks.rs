@@ -1,8 +1,9 @@
 //! Configuration, typed host events, localized status labels, and status snapshots
 //! for Hex's integrated terminal dock.
 
+use horizon_terminal::intellisense::help::DEFAULT_TOOLS;
 use horizon_terminal::problems::links::TerminalLink;
-use horizon_terminal::settings::TerminalSettings;
+use horizon_terminal::settings::{NameSet, TerminalSettings};
 
 use super::tab::TerminalTabId;
 use super::tasks::TerminalProblem;
@@ -128,6 +129,12 @@ pub struct TerminalOptions {
     pub ligatures: bool,
     pub split_ligatures_at_cursor: bool,
     pub smart_blocks: bool,
+    /// The line typed at a prompt is coloured, except in the profiles named after it.
+    pub highlight_line: bool,
+    pub plain_profiles: NameSet,
+    /// The word being typed is completed, and those after the named programs too.
+    pub completion: bool,
+    pub completion_tools: NameSet,
     pub highlight_output: bool,
     /// When `false` (default during port/headless use), opening a tab creates a real emulator
     /// pane without spawning an OS shell until the host explicitly calls `start_shell_in_tab`.
@@ -160,6 +167,10 @@ impl Default for TerminalOptions {
             ligatures: true,
             split_ligatures_at_cursor: true,
             smart_blocks: true,
+            highlight_line: true,
+            plain_profiles: NameSet::new(),
+            completion: true,
+            completion_tools: NameSet::from_names(DEFAULT_TOOLS),
             highlight_output: false,
             spawn_on_open: false,
             initial_cols: 80,
@@ -192,6 +203,10 @@ impl TerminalOptions {
         self.right_click_paste = settings.right_click_paste;
         self.multi_line_paste_warning = settings.multi_line_paste_warning;
         self.bell = TerminalBellMode::from_setting(&settings.bell);
+        self.highlight_line = settings.highlight_line;
+        self.plain_profiles.clone_from(&settings.plain_profiles);
+        self.completion = settings.completion;
+        self.completion_tools.clone_from(&settings.completion_tools);
         self.highlight_output = settings.highlight_output;
     }
 }

@@ -213,8 +213,10 @@ impl super::HexApp {
     pub(super) fn terminal_after_build(&mut self) {
         let settings = self.settings.borrow().terminal.clone();
         self.preferences_apply_terminal(&settings, true, false);
+        let folder = self.terminal_user_folder();
         let own = Rc::clone(&self.terminal_state.own_folders);
         self.terminal_with(|term| {
+            term.set_shell_folder(folder);
             term.set_file_exists(move |path| may_look_for(path, &own.borrow()) && Path::new(path).is_file());
         });
         self.terminal_use_keys();
@@ -401,6 +403,8 @@ impl super::HexApp {
     /// `AppAction::NewTerminal` (and the shell picker): opens a tab with `profile` (id or name,
     /// `None` for the usual shell) and starts it in the configured start directory.
     pub(super) fn terminal_new_tab(&mut self, profile: Option<String>) {
+        // The shells are looked for by the terminal, so it has to be there.
+        self.ensure_bottom_mounted();
         self.terminal_state.user_shown = true;
         self.terminal_ensure_profiles();
         self.terminal_sync_active_file();
