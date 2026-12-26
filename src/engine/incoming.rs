@@ -120,7 +120,7 @@ fn without_options(line: &str) -> String {
 }
 
 /// The JSON of a glTF file, which stands before everything else in one that is binary.
-fn json_of(model: &Path) -> std::io::Result<Vec<u8>> {
+pub(super) fn json_of(model: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = std::fs::File::open(model)?;
     let mut json = Vec::new();
     file.by_ref().take(20).read_to_end(&mut json)?;

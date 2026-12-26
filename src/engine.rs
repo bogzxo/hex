@@ -2791,6 +2791,7 @@ impl EngineWorkspaceView {
                             Some(Category::Scenes | Category::Prefabs) => self.load(path),
                             Some(Category::Scripts) => self.files_to_open.push((path, None)),
                             Some(Category::Sprites) => self.dock.tab = Tab::Animation,
+                            _ if self.dock.is_animation(&path) => self.try_clips(path),
                             _ if incoming::is_model(&path) => self.open_rig(&path),
                             _ => {}
                         }
@@ -2999,7 +3000,8 @@ impl EngineWorkspaceView {
             }
             Kind::Reference => {
                 let wanted = self.files_for(id, &property, &value).map(|(wanted, _)| wanted);
-                let files = self.dock.files.iter().filter(|path| wanted.is_none() || Category::path(path) == wanted);
+                let is_wanted = |path: &&PathBuf| Category::path(path) == wanted && !self.dock.is_animation(path);
+                let files = self.dock.files.iter().filter(|path| wanted.is_none() || is_wanted(path));
                 // Only a surface map can be left empty again from the menu.
                 let none = inspector::is_map(&property.key).then(String::new);
                 let files = none.into_iter().chain(files.map(|path| self.reference(path)));

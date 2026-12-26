@@ -53,6 +53,8 @@ type Drawn = (PathBuf, Option<Image>);
 pub(super) enum News {
     /// For its card among the assets.
     Says(PathBuf, String),
+    /// Its card can't show it, and why.
+    CannotShow(PathBuf, String),
     /// What it looks like, for its card.
     Picture(PathBuf, Image),
     /// It can't be shown, and why.
@@ -272,8 +274,8 @@ impl Models {
                 }
                 Some(CookState::Failed(why)) => {
                     self.had.insert(file.clone(), written(&file));
-                    news.push(News::Says(file, "Can't be shown".into()));
-                    // Why a file that nothing uses is broken can wait until something does.
+                    news.push(News::CannotShow(file, why.to_string()));
+                    // A file that nothing uses says it only on its card.
                     news.extend(path.map(|path| News::Problem(format!("{path} can't be shown: {why}"))));
                     model.waits = None;
                     continue;

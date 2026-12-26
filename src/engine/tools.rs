@@ -195,7 +195,7 @@ impl EngineWorkspaceView {
         let now = inspector::value(document, id, property);
         let file = self.reference(path);
         match self.files_for(id, property, &now) {
-            Some((wanted, what)) if Category::path(path) != Some(wanted) => {
+            Some((wanted, what)) if Category::path(path) != Some(wanted) || self.dock.is_animation(path) => {
                 self.push_console(format!("{file} is no file for this field, which takes {what}"), true);
             }
             _ => {
