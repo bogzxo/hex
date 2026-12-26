@@ -20,6 +20,7 @@ use super::HexApp;
 use super::engine_mode::{position, replacement};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
+use crate::tools::lsp::Hierarchy;
 
 /// Lines kept in sight above a definition, and lines a definition's room asks for.
 const BEFORE: usize = 2;
@@ -179,6 +180,8 @@ impl HexApp {
             ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
             ("editor.callers", "Show Incoming Calls", "Alt+Shift+H"),
             ("editor.called", "Show Outgoing Calls", ""),
+            ("editor.supertypes", "Show Supertypes", ""),
+            ("editor.subtypes", "Show Subtypes", ""),
             ("editor.peek_change", "Peek Change at Cursor", ""),
             ("editor.peek_problem", "Peek Problem at Cursor", "Alt+F8"),
             ("editor.peek_test", "Peek Failed Test at Cursor", ""),
@@ -197,8 +200,10 @@ impl HexApp {
     /// The room commands other than the definition's, which asks the language server first.
     pub(super) fn rooms_run_command(&mut self, id: &str) -> bool {
         match id {
-            "editor.callers" => self.rooms_ask_calls(true),
-            "editor.called" => self.rooms_ask_calls(false),
+            "editor.callers" => self.rooms_ask_calls(Hierarchy::Callers),
+            "editor.called" => self.rooms_ask_calls(Hierarchy::Callees),
+            "editor.supertypes" => self.rooms_ask_calls(Hierarchy::Supertypes),
+            "editor.subtypes" => self.rooms_ask_calls(Hierarchy::Subtypes),
             "editor.peek_change" => self.rooms_peek_change(None),
             "editor.peek_problem" => self.rooms_peek_problem(),
             "editor.peek_test" => self.rooms_peek_test(),

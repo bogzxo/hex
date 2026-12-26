@@ -14,6 +14,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The settings have a speed for scrolling with the middle button.
 - **Unicode highlight:** characters in code that can't be seen or that look like others, such as a Cyrillic a or curly quotes from a web page, are marked. Resting the pointer on one says what it is and replaces it, and a command does it for the selection or the whole file. The settings can turn the marks off.
 - **Images in Source Control:** the change of an image is shown as two images, side by side, with a line to swipe or with the pixels that differ marked. Two images of the file tree are compared the same way.
+- **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
 

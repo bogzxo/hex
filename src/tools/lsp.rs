@@ -18,7 +18,7 @@ use web_time::Instant;
 use horizon_text::{TextDocument, TextStamp};
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
-    HierarchyItem, LanguageServer, LspRange, PendingRequest, PositionEncodingKind, PublishedDiagnostics, Question,
+    HierarchyItem, LanguageServer, LspPosition, LspRange, PendingRequest, PositionEncodingKind, PublishedDiagnostics, Question,
     Refresh, Said, result_of,
     LineSplice,
 };
@@ -72,6 +72,21 @@ fn delay_after(cost: Option<Duration>, lines: usize) -> u64 {
 /// Delay before restarting a server after project file changes (`HexLanguages.RELOAD_DELAY`).
 pub const RELOAD_DELAY_MS: u64 = 1_500;
 
+/// What a tree of functions or of types lists below each of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hierarchy {
+    Callers,
+    Callees,
+    Supertypes,
+    Subtypes,
+}
+
+impl Hierarchy {
+    pub const fn is_of_types(self) -> bool {
+        matches!(self, Self::Supertypes | Self::Subtypes)
+    }
+}
+
 /// Kind of in-flight LSP request tracked by [`LspManager`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LspRequestKind {
@@ -83,10 +98,10 @@ pub enum LspRequestKind {
     TypeDefinition,
     Implementation,
     References,
-    /// `textDocument/prepareCallHierarchy`.
-    PrepareCalls,
-    /// `callHierarchy/incomingCalls` or `outgoingCalls`.
-    Calls,
+    /// `textDocument/prepareCallHierarchy` or `prepareTypeHierarchy`.
+    PrepareHierarchy,
+    /// `callHierarchy/incomingCalls` or `outgoingCalls`, `typeHierarchy/supertypes` or `subtypes`.
+    Hierarchy,
     DocumentSymbols,
     WorkspaceSymbols,
     FoldingRanges,
@@ -986,26 +1001,30 @@ impl LspManager {
         ))
     }
 
-    /// Asks for the function at a place, to ask for its [`Self::calls`] with.
-    pub fn prepare_calls(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
+    /// Asks for the function or the type at a place, to ask for its [`Self::hierarchy`] with.
+    pub fn prepare_hierarchy(&mut self, path: &Path, at: LspPosition, lists: Hierarchy) -> Option<RequestId> {
         self.flush_document(path);
         let (key, srv) = self.server_for_cloned(path)?;
-        let req = srv.prepare_call_hierarchy(&path.to_string_lossy(), line, character)?;
-        let path = Some(path.to_path_buf());
-        Some(self.track(key, path, LspRequestKind::PrepareCalls, req))
+        let file = path.to_string_lossy();
+        let req = if lists.is_of_types() {
+            srv.prepare_type_hierarchy(&file, at.line, at.character)
+        } else {
+            srv.prepare_call_hierarchy(&file, at.line, at.character)
+        }?;
+        Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::PrepareHierarchy, req))
     }
 
-    /// Asks the server of `path` for what calls a function, or for what the function calls.
-    pub fn calls(&mut self, path: &Path, of: &HierarchyItem, incoming: bool) -> Option<RequestId> {
+    /// Asks the server of `path` for what is one step away from a function or a type.
+    pub fn hierarchy(&mut self, path: &Path, of: &HierarchyItem, lists: Hierarchy) -> Option<RequestId> {
         self.flush_document(path);
         let (key, srv) = self.server_for_cloned(path)?;
-        let req = if incoming {
-            srv.incoming_calls(of)
-        } else {
-            srv.outgoing_calls(of)
+        let req = match lists {
+            Hierarchy::Callers => srv.incoming_calls(of),
+            Hierarchy::Callees => srv.outgoing_calls(of),
+            Hierarchy::Supertypes => srv.supertypes(of),
+            Hierarchy::Subtypes => srv.subtypes(of),
         }?;
-        let path = Some(path.to_path_buf());
-        Some(self.track(key, path, LspRequestKind::Calls, req))
+        Some(self.track(key, Some(path.to_path_buf()), LspRequestKind::Hierarchy, req))
     }
 
     pub fn document_symbols(&mut self, path: &Path) -> Option<RequestId> {

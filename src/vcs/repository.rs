@@ -1466,7 +1466,7 @@ mod tests {
         };
         let are_staged = |text: &str| assert_eq!(staged(&root, &names), to_bytes.map(|bytes| bytes(text)), "{text:?}");
         for file in &files {
-            let (was, is) = hex.diff_texts(file, false);
+            let (was, is) = hex.diff_texts(file, false).expect("two texts");
             assert_eq!([was, is].map(|text| text.replace("\r\n", "\n")), [before, after]);
         }
         in_all("the first line is staged", &|_, file| hex.stage_line_range(file, before, after, 0, 0));

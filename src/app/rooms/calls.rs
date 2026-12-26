@@ -1,6 +1,6 @@
-//! Who calls a function, and what it calls: a tree in a room under the caret. Every row is a line of
-//! code with a call in it. A row opens to the calls of its own function, asked for only then, so a deep
-//! tree costs no more than what is looked at.
+//! Who calls a function and what it calls, and what a type is made from and what is made from it: a tree in a room under
+//! the caret. Every row is a line of code, with a call in it or with the declaration of a type. A row opens to the same
+//! about its own function or type, asked for only then, so a deep tree costs no more than what is looked at.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +13,7 @@ use horizon_tooling::{Answer, Call, HierarchyItem, Place, PositionEncodingKind};
 use super::{HexApp, LINE_HEIGHT, LINES, PADDING, Reference};
 use crate::bridge::AppAction;
 use crate::tools::LspCompleted;
-use crate::tools::lsp::RequestId;
+use crate::tools::lsp::{Hierarchy, RequestId};
 
 const CLOSED: &str = "\u{25b8} ";
 const OPEN: &str = "\u{25be} ";
@@ -24,8 +24,8 @@ const INDENT: &str = "    ";
 /// What was asked and has not been answered yet.
 #[derive(Debug, Default)]
 pub(super) struct CallsAsked {
-    /// The function at the caret, asked from this file.
-    function: Option<(RequestId, PathBuf, bool)>,
+    /// The function or the type at the caret, asked from this file.
+    root: Option<(RequestId, PathBuf, Hierarchy)>,
     calls: Option<Asked>,
 }
 
@@ -35,7 +35,7 @@ struct Asked {
     /// The file in front when it was asked, whose server answers.
     from: PathBuf,
     of: HierarchyItem,
-    incoming: bool,
+    lists: Hierarchy,
     /// The row that opens, or `None` for a new tree.
     row: Option<usize>,
 }
@@ -45,8 +45,7 @@ struct Asked {
 pub(super) struct CallTree {
     from: PathBuf,
     root: HierarchyItem,
-    /// Who calls the function, not what it calls.
-    incoming: bool,
+    lists: Hierarchy,
     rows: Vec<Row>,
     /// The row the caret was in, which Left and Right are about.
     at: usize,
@@ -57,7 +56,7 @@ pub(super) struct CallTree {
 #[derive(Debug, Clone)]
 struct Row {
     depth: usize,
-    /// The function at the other end, on the first row of its calls only.
+    /// The function or the type at the other end, on the first row of its calls only.
     function: Option<HierarchyItem>,
     state: State,
     place: Reference,
@@ -72,7 +71,45 @@ enum State {
     Leaf,
 }
 
-/// A function as a row says it, with what it is in.
+impl Hierarchy {
+    /// The line above the tree.
+    fn heading(self, name: &str) -> String {
+        match self {
+            Self::Callers => format!("What calls {name}"),
+            Self::Callees => format!("What {name} calls"),
+            Self::Supertypes => format!("Supertypes of {name}"),
+            Self::Subtypes => format!("Subtypes of {name}"),
+        }
+    }
+
+    /// What the status bar says about `count` rows below `name`.
+    fn said(self, count: usize, name: &str) -> String {
+        match (self, count) {
+            (Self::Callers, 0) if name.contains(" on ") || name.starts_with("on ") => {
+                format!("The game itself calls {name}.")
+            }
+            (Self::Callers, 0) => format!("Nothing calls {name}."),
+            (Self::Callers, 1) => format!("1 caller of {name}"),
+            (Self::Callers, _) => format!("{count} callers of {name}"),
+            (Self::Callees, 0) => format!("{name} calls no function of this project."),
+            (Self::Callees, 1) => format!("{name} calls 1 function"),
+            (Self::Callees, _) => format!("{name} calls {count} functions"),
+            (Self::Supertypes, 0) => format!("{name} has no supertypes."),
+            (Self::Supertypes, 1) => format!("1 supertype of {name}"),
+            (Self::Supertypes, _) => format!("{count} supertypes of {name}"),
+            (Self::Subtypes, 0) => format!("{name} has no subtypes."),
+            (Self::Subtypes, 1) => format!("1 subtype of {name}"),
+            (Self::Subtypes, _) => format!("{count} subtypes of {name}"),
+        }
+    }
+}
+
+/// A type is where it's declared. No line refers to it like a call does.
+fn as_calls(types: &[HierarchyItem]) -> Vec<Call> {
+    types.iter().map(|other| Call { other: other.clone(), sites: Vec::new() }).collect()
+}
+
+/// A function or a type as a row says it, with what it is in.
 fn title(of: &HierarchyItem) -> String {
     if of.detail.is_empty() || of.detail.contains(['/', '\\', ' ']) {
         of.name.clone()
@@ -101,7 +138,7 @@ impl Row {
 /// The rows of `calls`, `depth` deep. `read` gives a file's text.
 fn rows_of(
     calls: Vec<Call>,
-    incoming: bool,
+    lists: Hierarchy,
     depth: usize,
     encoding: PositionEncodingKind,
     mut read: impl FnMut(&Path) -> String,
@@ -110,7 +147,7 @@ fn rows_of(
     let mut last: Option<(PathBuf, String)> = None;
     for call in calls {
         // Where it is called from is what is looked for, and of what it calls where that is written.
-        let mut places: Vec<Place> = if incoming && !call.sites.is_empty() {
+        let mut places: Vec<Place> = if lists == Hierarchy::Callers && !call.sites.is_empty() {
             call.sites
         } else {
             vec![call.other.declared.clone()]
@@ -230,18 +267,14 @@ impl CallTree {
 }
 
 impl HexApp {
-    /// Asks for the callers of the function at the caret, or for what it calls.
-    pub(super) fn rooms_ask_calls(&mut self, incoming: bool) {
+    /// Asks for the tree of the function or of the type at the caret.
+    pub(super) fn rooms_ask_calls(&mut self, lists: Hierarchy) {
         let Some(mark) = self.tools_request_origin(None) else {
             return;
         };
-        let at = mark.lsp;
-        match self
-            .tools
-            .lsp
-            .prepare_calls(&mark.path, at.line, at.character)
-        {
-            Some(id) => self.rooms_state.asked.function = Some((id, mark.path, incoming)),
+        match self.tools.lsp.prepare_hierarchy(&mark.path, mark.lsp, lists) {
+            Some(id) => self.rooms_state.asked.root = Some((id, mark.path, lists)),
+            None if lists.is_of_types() => self.tools_notify_no_server(&mark.path, "The type hierarchy"),
             None => self.tools_notify_no_server(&mark.path, "The call hierarchy"),
         }
     }
@@ -250,15 +283,15 @@ impl HexApp {
         &mut self,
         from: PathBuf,
         of: HierarchyItem,
-        incoming: bool,
+        lists: Hierarchy,
         row: Option<usize>,
     ) {
-        if let Some(id) = self.tools.lsp.calls(&from, &of, incoming) {
+        if let Some(id) = self.tools.lsp.hierarchy(&from, &of, lists) {
             self.rooms_state.asked.calls = Some(Asked {
                 id,
                 from,
                 of,
-                incoming,
+                lists,
                 row,
             });
         }
@@ -267,17 +300,14 @@ impl HexApp {
     /// Takes the answers this module asked for. `false` for all others.
     pub(in crate::app) fn rooms_take_calls(&mut self, done: &LspCompleted) -> bool {
         let asked = &mut self.rooms_state.asked;
-        if asked
-            .function
-            .as_ref()
-            .is_some_and(|(id, ..)| *id == done.id)
-        {
-            let Some((_, from, incoming)) = asked.function.take() else {
+        if asked.root.as_ref().is_some_and(|(id, ..)| *id == done.id) {
+            let Some((_, from, lists)) = asked.root.take() else {
                 return true;
             };
             match &done.answer {
                 Answer::Hierarchy(items) => match items.first() {
-                    Some(item) => self.rooms_ask_calls_of(from, item.clone(), incoming, None),
+                    Some(item) => self.rooms_ask_calls_of(from, item.clone(), lists, None),
+                    None if lists.is_of_types() => self.set_status("There is no type here.", false),
                     None => self.set_status("There is no function here.", false),
                 },
                 Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
@@ -293,6 +323,7 @@ impl HexApp {
         };
         match &done.answer {
             Answer::Calls(calls) => self.rooms_show_calls(asked, calls.clone()),
+            Answer::Hierarchy(types) => self.rooms_show_calls(asked, as_calls(types)),
             Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
             _ => {}
         }
@@ -316,21 +347,11 @@ impl HexApp {
             (None, _) => 0,
         };
         let count = calls.len();
-        let rows = rows_of(calls, asked.incoming, depth, encoding, |path| {
+        let rows = rows_of(calls, asked.lists, depth, encoding, |path| {
             self.rooms_text_of(path)
         });
         let name = title(&asked.of);
-        let said = match (count, asked.incoming) {
-            (0, true) if asked.of.name.starts_with("on ") => {
-                format!("The game itself calls {name}.")
-            }
-            (0, true) => format!("Nothing calls {name}."),
-            (0, false) => format!("{name} calls no function of this project."),
-            (1, true) => format!("1 caller of {name}"),
-            (_, true) => format!("{count} callers of {name}"),
-            (1, false) => format!("{name} calls 1 function"),
-            (_, false) => format!("{name} calls {count} functions"),
-        };
+        let said = asked.lists.said(count, &name);
         let tree = match asked.row {
             Some(row) => {
                 let open = self.rooms_state.open.as_mut();
@@ -347,7 +368,7 @@ impl HexApp {
             None => CallTree {
                 from: asked.from,
                 root: asked.of,
-                incoming: asked.incoming,
+                lists: asked.lists,
                 rows,
                 at: 0,
                 drawn: false,
@@ -395,11 +416,7 @@ impl HexApp {
         let name = title(&tree.root);
         room.set_lenses(vec![CodeLensItem {
             line: 0,
-            title: if tree.incoming {
-                format!("What calls {name}")
-            } else {
-                format!("What {name} calls")
-            },
+            title: tree.lists.heading(&name),
             above: true,
             command: String::new(),
         }]);
@@ -450,9 +467,9 @@ impl HexApp {
         let state = tree.rows[named].state;
         if state == State::Closed && (right || toggled) {
             let of = tree.rows[named].function.clone();
-            let (from, incoming) = (tree.from.clone(), tree.incoming);
+            let (from, lists) = (tree.from.clone(), tree.lists);
             if let Some(of) = of {
-                self.rooms_ask_calls_of(from, of, incoming, Some(named));
+                self.rooms_ask_calls_of(from, of, lists, Some(named));
             }
         } else if state == State::Open && (left || toggled) {
             tree.close(named);
@@ -525,6 +542,19 @@ mod tests {
     }
 
     #[test]
+    fn a_type_stands_at_its_declaration() {
+        let file = Path::new("shapes.cpp");
+        let types = [call(file, "Shape", 0).other, call(file, "Solid", 2).other];
+        let read = |_: &Path| "struct Shape {};\n\n  struct Solid : Shape {};\n".to_owned();
+        let rows = rows_of(as_calls(&types), Hierarchy::Supertypes, 0, PositionEncodingKind::Utf16, read);
+        let text = "\u{25b8} Shape  \u{b7}  shapes.cpp  \u{b7}  struct Shape {};\n\
+                    \u{25b8} Solid  \u{b7}  shapes.cpp  \u{b7}  struct Solid : Shape {};";
+        assert_eq!(tree_text(&rows).0, text);
+        assert_eq!(Hierarchy::Supertypes.said(2, "Cube"), "2 supertypes of Cube");
+        assert_eq!(Hierarchy::Callers.said(0, "Door on ready"), "The game itself calls Door on ready.");
+    }
+
+    #[test]
     fn the_callers_open_and_take_the_keys_while_their_editor_is_back_in_the_tab() {
         let dir = std::env::temp_dir().join(format!("hex-calls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary folder");
@@ -539,7 +569,7 @@ mod tests {
             id: RequestId::next(),
             from: file.clone(),
             of: call(&file, "one", 0).other,
-            incoming: true,
+            lists: Hierarchy::Callers,
             row,
         };
         let states = |app: &HexApp| {

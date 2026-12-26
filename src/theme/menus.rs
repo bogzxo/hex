@@ -1973,6 +1973,8 @@ impl MainMenuController {
             run("editor.called"),
             Rule::ActiveFile,
         );
+        self.add("Go/symbols", "Show Supertypes", "", "", run("editor.supertypes"), Rule::ActiveFile);
+        self.add("Go/symbols", "Show Subtypes", "", "", run("editor.subtypes"), Rule::ActiveFile);
         self.add(
             "Go/symbols",
             "Rename Symbol...",
