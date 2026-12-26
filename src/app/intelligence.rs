@@ -3130,7 +3130,10 @@ mod hover_walk_tests {
         let mut window = Window(GameEngine::new(Default::default()));
         window.0.set_scene(app);
         window.frame();
-        window.app().open_file_at(file, None, None);
+        window.app().open_file_at(file.clone(), None, None);
+        // What is missing for Rust is looked for beside all this. The line that says it moves the text down, and on a busy
+        // computer it came between the card and the press on its button. So it is there from the start.
+        window.app().guidance_found(&file, false);
         window.frame();
         window.frame();
 
