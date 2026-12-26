@@ -994,6 +994,9 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 debug.paused_value(&script, "this").is_some()
             });
             assert!(app(&mut window).tools.debug.is_game());
+            let listed = app(&mut window).tools.debug.file_breakpoints(&script);
+            let listed: Vec<_> = listed.iter().map(|it| (it.line, it.verified)).collect();
+            assert_eq!(listed, [(ready, true)], "the game took it");
 
             // The mouse rests on a value, which shows what is in it. Something in it opens with a click.
             let text = window.text();
