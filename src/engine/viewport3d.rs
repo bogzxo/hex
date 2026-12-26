@@ -2806,10 +2806,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hex-trial-{}", std::process::id()));
         std::fs::create_dir_all(root.join("models")).unwrap();
         let file = root.join(super::super::character::FIGURE_PLACE);
-        std::fs::write(&file, super::super::character::FIGURE).unwrap();
+        std::fs::write(&file, super::super::character::plain_figure()).unwrap();
         // Its own clips serve as those of another file.
         let other = root.join("other.glb");
-        std::fs::write(&other, super::super::character::FIGURE).unwrap();
+        std::fs::write(&other, super::super::character::plain_figure()).unwrap();
         let mut view = view();
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
@@ -2844,7 +2844,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hex-figure-{}", std::process::id()));
         std::fs::create_dir_all(root.join("models")).unwrap();
         let file = root.join(super::super::character::FIGURE_PLACE);
-        std::fs::write(&file, super::super::character::FIGURE).unwrap();
+        std::fs::write(&file, super::super::character::plain_figure()).unwrap();
         let mut view = view();
         view.project = Some(root.clone());
         view.spawn_3d(&file, None, Some(Vec3::ZERO));
@@ -3094,7 +3094,7 @@ mod tests {
         view.selected = None;
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
-        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto one")));
+        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto a block")));
     }
 
     #[test]
