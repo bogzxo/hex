@@ -38,8 +38,8 @@ const SANDBOX: &str = "HEX_TEST_SESSION";
 /// Where the browser of a test writes the address it was started with.
 const OPENED: &str = "opened.txt";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
-/// Only for what never happens: on a machine with much else to do a game takes a minute to load.
-const LONG: Duration = Duration::from_secs(300);
+/// Only for what never happens. A game is there within a few seconds.
+const LONG: Duration = Duration::from_secs(60);
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {

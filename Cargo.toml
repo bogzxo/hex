@@ -86,6 +86,10 @@ wgpu-hal = { path = "../horizon/rust/vendor/wgpu-hal" }
 [profile.dev]
 debug = 0
 
+# Cooking a mesh takes over a minute without this, and tests cook some. Its checks stay on.
+[profile.dev.package.horizon-nanite]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1
