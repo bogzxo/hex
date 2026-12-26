@@ -55,6 +55,8 @@ pub(super) struct SessionState {
     terminal_seen_tabs: bool,
     /// The state of the scenes of the Engine workspace that was last looked at, and when its copy is due.
     scenes_copied: (u64, Option<Instant>),
+    /// The notices about mistakes in Hex's own files, each with its file.
+    pub(super) mistakes_said: Vec<(PathBuf, String)>,
 }
 
 impl Default for SessionState {
@@ -73,6 +75,7 @@ impl Default for SessionState {
             terminal_dirty: false,
             terminal_seen_tabs: false,
             scenes_copied: (0, None),
+            mistakes_said: Vec::new(),
         }
     }
 }
@@ -416,6 +419,9 @@ impl super::HexApp {
                 false,
             );
         }
+        for mistake in report.mistakes {
+            self.settings_files_say(&mistake);
+        }
         for warning in report.warnings {
             self.log_output(format!("[session] {warning}"));
         }
@@ -642,8 +648,8 @@ impl super::HexApp {
                 .settings
                 .borrow_mut()
                 .load_workspace(Some(folder), storage.as_ref());
-            if let Some(msg) = err {
-                self.set_status(msg, true);
+            if let Some(mistake) = err {
+                self.settings_files_say(&mistake);
             }
         }
         let settings_id = self.settings_panel;

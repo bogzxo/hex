@@ -494,7 +494,7 @@ impl SettingsPanel {
             if let Some(message) = err {
                 self.status = Some(SettingsPanelStatus {
                     tone: StatusTone::Error,
-                    message,
+                    message: message.to_string(),
                 });
             }
         }
@@ -575,6 +575,8 @@ impl SettingsPanel {
         };
 
         let mut credential_warning = false;
+        // A mistake in one of the files keeps none of the others from being saved.
+        let mut failed: Vec<String> = Vec::new();
         let user_target = self
             .user_path
             .clone()
@@ -594,17 +596,7 @@ impl SettingsPanel {
                         credential_warning = true;
                     }
                 }
-                Err(err) => {
-                    let message = err.to_string();
-                    self.status = Some(SettingsPanelStatus {
-                        tone: StatusTone::Error,
-                        message: message.clone(),
-                    });
-                    self.events.push(SettingsPanelEvent::SaveFailed {
-                        message: message.clone(),
-                    });
-                    return Err(message);
-                }
+                Err(err) => failed.push(err.to_string()),
             }
         }
 
@@ -612,21 +604,17 @@ impl SettingsPanel {
         if self.settings.borrow().workspace_path().is_some()
             && let Some(ws_err) = self.settings.borrow_mut().save_workspace(storage.as_ref())
         {
-            self.status = Some(SettingsPanelStatus {
-                tone: StatusTone::Error,
-                message: ws_err.clone(),
-            });
-            self.events.push(SettingsPanelEvent::SaveFailed {
-                message: ws_err.clone(),
-            });
-            return Err(ws_err);
+            failed.push(ws_err);
         }
 
         // Persist keybinding overrides when a path is supplied.
         if let Some(kpath) = &self.keys_path
             && let Err(err) = self.keybindings.borrow().save_to(storage.as_ref(), kpath)
         {
-            let message = err.to_string();
+            failed.push(err.to_string());
+        }
+        if !failed.is_empty() {
+            let message = failed.join("; ");
             self.status = Some(SettingsPanelStatus {
                 tone: StatusTone::Error,
                 message: message.clone(),

@@ -8,13 +8,14 @@
 use super::backups::{
     BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, UnsavedBackups,
 };
-use super::keybindings::Keybindings;
+use super::keybindings::{Keybindings, KeybindingsError};
 use super::model::{
     CredentialError, CredentialStore, HexSettings, KEYS_FILE, LEGACY_FILE, LEGACY_KEYS_FILE,
     LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, SESSION_FILE, SETTINGS_FILE,
     UnavailableCredentialStore, portable_path_str,
 };
 use super::persistence::{load_with_legacy, save_to_with_store};
+use super::shared::FileMistake;
 use super::text::load_texts;
 use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
 use crate::dock::Dock;
@@ -1197,6 +1198,8 @@ pub struct StartupReport {
     pub ui_scale: f32,
     pub used_legacy_settings: bool,
     pub migrated_appearance: bool,
+    /// Files that people write by hand and that have a mistake. What could be read of them counts.
+    pub mistakes: Vec<FileMistake>,
     pub warnings: Vec<String>,
 }
 
@@ -1471,9 +1474,7 @@ impl SessionController {
         );
         report.used_legacy_settings = loaded.used_legacy;
         report.migrated_appearance = loaded.migrated_appearance;
-        if let Some(err) = loaded.load_error {
-            report.warnings.push(err);
-        }
+        report.mistakes.extend(loaded.mistake);
         *settings = loaded.settings;
 
         // 1b. Hex's texts, when the user has a file of their own (the English is in the code).
@@ -1488,7 +1489,10 @@ impl SessionController {
             &paths.keys_file,
             paths.legacy_keys_file.as_deref(),
         ) {
-            report.warnings.push(err.to_string());
+            match err {
+                KeybindingsError::Mistake(mistake) => report.mistakes.push(mistake),
+                other => report.warnings.push(other.to_string()),
+            }
         }
 
         // 3. Recent files (hex_recent.txt).
@@ -1649,10 +1653,8 @@ impl SessionController {
         }
 
         // 6. Load workspace overrides (.hex/settings.hor) for the resolved folder.
-        if let Some(folder) = report.resolved_workspace.as_deref()
-            && let Some(err) = settings.load_workspace(Some(folder), storage.as_ref())
-        {
-            report.warnings.push(err);
+        if let Some(folder) = report.resolved_workspace.as_deref() {
+            report.mistakes.extend(settings.load_workspace(Some(folder), storage.as_ref()));
         }
 
         // 7. The unsaved text of a Hex that did not end properly.

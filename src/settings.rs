@@ -60,6 +60,7 @@ pub use model::{
     family_of, matching_terminal_theme, mode_of, parse_rulers, portable_path_str, rulers_text,
     scroll_speed_of, skin_and_family, theme_follow_needs_pin, variant_of, workspace_trust_key,
 };
+pub use shared::FileMistake;
 pub use panel::{
     KeysSortColumn, SettingsPanel, SettingsPanelEvent, SettingsPanelStatus, SettingsPanelTab,
     StatusTone,

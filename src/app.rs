@@ -42,6 +42,7 @@ mod rename;
 mod reveal;
 mod rooms;
 pub(crate) mod session;
+mod settings_files;
 #[cfg(test)]
 pub(crate) mod session_tests;
 mod shell;
@@ -2078,6 +2079,7 @@ impl HexApp {
         };
         self.dawn_on_saved(p, text.as_deref());
         self.terminal_file_saved(p);
+        self.settings_files_saved(p, true);
         self.testing_file_saved(p);
         self.engine_script_saved(p, text.as_deref());
         // A running game goes on with the script as it was saved.
@@ -2099,6 +2101,7 @@ impl HexApp {
         let (text, name) = tab.map(|tab| (tab.saved_text().to_owned(), tab.name().to_owned())).unzip();
         self.tools.on_document_saved(path, text);
         self.session_on_document_saved(Some(path), name.as_deref().unwrap_or_default());
+        self.settings_files_saved(path, false);
         self.tabs_dirty = true;
     }
 

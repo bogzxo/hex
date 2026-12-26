@@ -672,6 +672,8 @@ pub struct SavedPreset {
 pub(crate) struct PendingWorkspaceWrite {
     pub path: std::path::PathBuf,
     pub editor_values: Vec<(String, Value)>,
+    /// What this Hex had in common with the file, so that nothing somebody wrote in it meanwhile is lost.
+    pub then: Vec<(String, Value)>,
 }
 
 // ---- Main HexSettings struct --------------------------------------------------------------------

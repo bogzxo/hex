@@ -1,7 +1,46 @@
 //! Files that more than one Hex writes, and that people edit while Hex runs: a save only puts in what this Hex changed.
 
+use horizon_ui::settings::{SettingsReadError, SettingsSections, SettingsStorage};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+
+/// A mistake in a file that people write by hand, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMistake {
+    pub file: PathBuf,
+    pub message: String,
+    /// From 1, or 0 when it is about the whole file.
+    pub line: usize,
+    pub column: usize,
+}
+
+impl FileMistake {
+    pub(super) fn new(file: &Path, wrong: SettingsReadError) -> Self {
+        Self { file: file.to_path_buf(), message: wrong.message, line: wrong.line, column: wrong.column }
+    }
+
+    /// What is wrong in the settings at `file`, if something is.
+    pub fn in_settings(storage: &dyn SettingsStorage, file: &Path) -> Option<Self> {
+        SettingsSections::try_read(storage, file).err().map(|wrong| Self::new(file, wrong))
+    }
+
+    /// `settings.hor`, or `.hex/settings.hor` for the one of a project.
+    pub fn name(&self) -> String {
+        let name = self.file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let of_a_project = self.file.parent().is_some_and(|folder| folder.ends_with(super::model::WORKSPACE_FOLDER));
+        if of_a_project { format!("{}/{name}", super::model::WORKSPACE_FOLDER) } else { name }
+    }
+}
+
+impl std::fmt::Display for FileMistake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = self.message.trim_end_matches('.');
+        match self.line {
+            0 => write!(f, "{} can't be read, {message}", self.name()),
+            line => write!(f, "{} has a mistake in line {line}, {message}", self.name()),
+        }
+    }
+}
 
 /// Names and values as a file lists them.
 pub type Entries<V> = Vec<(String, V)>;
@@ -56,6 +95,25 @@ pub fn merged<V: Clone + PartialEq>(ours: &[(String, V)], then: &[(String, V)], 
 /// The entries of `ours` that `file` has too, which are the ones a load took from it.
 pub fn taken_from<V: Clone, W>(ours: Entries<V>, file: &[(String, W)]) -> Entries<V> {
     ours.into_iter().filter(|(name, _)| file.iter().any(|(key, _)| key == name)).collect()
+}
+
+/// What Hex and a file have in common after what somebody wrote in it was taken in: `before` and `after` are what Hex had, `then`
+/// what was in common until now, and `now` is the file. What was changed in Hex and isn't in the file yet counts as such still.
+pub fn common_after<V: Clone + PartialEq>(
+    before: &[(String, V)],
+    then: &[(String, V)],
+    now: &[(String, V)],
+    after: &[(String, V)],
+) -> Entries<V> {
+    fn find<'a, V>(list: &'a [(String, V)], name: &str) -> Option<&'a V> {
+        list.iter().find(|(key, _)| key == name).map(|(_, value)| value)
+    }
+    let common = now.iter().filter_map(|(name, in_file)| {
+        let changed_here = find(before, name) != find(then, name);
+        let value = if changed_here { in_file } else { find(after, name)? };
+        Some((name.clone(), value.clone()))
+    });
+    common.collect()
 }
 
 #[cfg(test)]

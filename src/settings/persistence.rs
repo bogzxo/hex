@@ -4,7 +4,7 @@
 //! All filesystem access goes strictly through caller-supplied paths and [`SettingsStorage`].
 //! Constructing [`HexSettings::default`] performs no I/O.
 
-use super::shared::{Entries, merged, taken_from};
+use super::shared::{Entries, FileMistake, common_after, merged, taken_from};
 use super::model::*;
 use super::table::{is_known, is_usual, usual_values};
 use horizon_hidl::Value;
@@ -47,14 +47,14 @@ pub struct LoadReport {
     pub migrated_appearance: bool,
     pub pinned_appearance: bool,
     pub load_error: Option<String>,
+    /// Where the file has a mistake. What can be read of it counts all the same, and no save writes over it.
+    pub mistake: Option<FileMistake>,
 }
 
 /// Reads just `no_ai` and built-in module enable flags from raw `settings.hor` text
-/// before module initialization.
-pub fn prepare_modules_from_text(
-    text: &str,
-) -> Result<(bool, Vec<(&'static str, bool)>), SettingsReadError> {
-    let sections = SettingsSections::read_text(text)?;
+/// before module initialization. A mistake elsewhere in the text switches nothing back on.
+pub fn prepare_modules_from_text(text: &str) -> (bool, Vec<(&'static str, bool)>) {
+    let (sections, _) = SettingsSections::read_some_text(text);
     let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
     let editor_map: BTreeMap<String, Value> = editor.into_iter().collect();
     let no_ai = matches!(editor_map.get("no_ai"), Some(Value::Bool(true)));
@@ -68,14 +68,12 @@ pub fn prepare_modules_from_text(
             (id, enabled)
         })
         .collect();
-    Ok((no_ai, modules))
+    (no_ai, modules)
 }
 
 /// Reads only the `macos_system_momentum` flag from raw `settings.hor` text, defaulting to `true`.
 pub fn prepare_macos_system_momentum(text: &str) -> bool {
-    let Ok(sections) = SettingsSections::read_text(text) else {
-        return true;
-    };
+    let (sections, _) = SettingsSections::read_some_text(text);
     let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
     editor
         .iter()
@@ -86,6 +84,8 @@ pub fn prepare_macos_system_momentum(text: &str) -> bool {
 
 /// Loads user settings from `path`, falling back to `legacy_path` (`hex_settings.hor`) if present
 /// and `path` has no `editor` section yet. Never touches any path not passed in.
+///
+/// Of a file with a mistake everything counts that can be read. It costs nobody the rest of their settings, and nothing is written.
 pub fn load_with_legacy(
     storage: &dyn SettingsStorage,
     path: &Path,
@@ -100,20 +100,9 @@ pub fn load_with_legacy(
     let start = sections_of(&settings, &UnavailableCredentialStore).0;
     settings.synced.set(path, start.iter().map(|(name, entries)| (*name, plain(entries))).collect());
 
-    let all = match SettingsSections::try_read(storage, path) {
-        Ok(props) => props,
-        Err(err) => {
-            let message = err.to_string();
-            settings.load_error = Some(message.clone());
-            return LoadReport {
-                settings,
-                used_legacy: false,
-                migrated_appearance: false,
-                pinned_appearance: false,
-                load_error: Some(message),
-            };
-        }
-    };
+    let (all, wrong) = SettingsSections::try_read_some(storage, path);
+    let mut mistake = wrong.map(|wrong| FileMistake::new(path, wrong));
+    let whole = mistake.is_none();
 
     let has_modern_editor = all
         .as_ref()
@@ -123,42 +112,21 @@ pub fn load_with_legacy(
     let editor_props = if has_modern_editor {
         all.as_ref()
             .map(|props| SettingsSections::section(props, SettingsSections::EDITOR))
-    } else if let Some(old) = legacy_path
+    } else if whole
+        && let Some(old) = legacy_path
         && storage.exists(old)
     {
-        match storage.read(old) {
-            Ok(old_text) => match SettingsSections::read_text(&old_text) {
-                Ok(props) => {
-                    used_legacy = true;
-                    Some(props)
-                }
-                Err(err) => {
-                    let message = err.to_string();
-                    settings.load_error = Some(message.clone());
-                    return LoadReport {
-                        settings,
-                        used_legacy: true,
-                        migrated_appearance: false,
-                        pinned_appearance: false,
-                        load_error: Some(message),
-                    };
-                }
-            },
-            Err(err) => {
-                let message = err.to_string();
-                settings.load_error = Some(message.clone());
-                return LoadReport {
-                    settings,
-                    used_legacy: true,
-                    migrated_appearance: false,
-                    pinned_appearance: false,
-                    load_error: Some(message),
-                };
-            }
-        }
+        used_legacy = true;
+        let (props, wrong) = SettingsSections::try_read_some(storage, old);
+        mistake = wrong.map(|wrong| FileMistake::new(old, wrong));
+        props
     } else {
         None
     };
+    // Nothing is written at the start as long as there is a mistake.
+    let whole = mistake.is_none();
+    let load_error = mistake.as_ref().map(ToString::to_string);
+    settings.load_error.clone_from(&load_error);
 
     if editor_props.is_none() && all.is_none() {
         let mut pinned_appearance = false;
@@ -172,10 +140,11 @@ pub fn load_with_legacy(
         }
         return LoadReport {
             settings,
-            used_legacy: false,
+            used_legacy,
             migrated_appearance: false,
             pinned_appearance,
-            load_error: None,
+            load_error,
+            mistake,
         };
     }
 
@@ -226,6 +195,7 @@ pub fn load_with_legacy(
             settings.appearance_version = Some(APPEARANCE_VERSION);
         }
         if migrated_appearance
+            && whole
             && let Some(orig) = original_path
             && !(storage.exists(path) && all.is_none())
         {
@@ -294,7 +264,8 @@ pub fn load_with_legacy(
         let sections = sections_of(&settings, &UnavailableCredentialStore).0;
         let taken = sections.into_iter().map(|(name, entries)| {
             let in_file = SettingsSections::section(file, name);
-            let mut taken = taken_from(plain(&entries), &in_file);
+            // Not all is known of a file with a mistake, so nothing Hex has now counts as a change that somebody made.
+            let mut taken = if whole { taken_from(plain(&entries), &in_file) } else { plain(&entries) };
             // A key that stands there for all to read is never written like that, so it isn't among the entries. It was taken
             // all the same, and goes from the file when it is protected or cleared here.
             let known = taken.iter().any(|(key, _)| key == PREDICTION_API_KEY);
@@ -309,7 +280,8 @@ pub fn load_with_legacy(
         used_legacy,
         migrated_appearance,
         pinned_appearance,
-        load_error: None,
+        load_error,
+        mistake,
     }
 }
 
@@ -525,6 +497,86 @@ pub fn save_to_with_store(
     })
 }
 
+impl HexSettings {
+    /// Takes in what somebody wrote in the settings file by hand while Hex runs. What was changed in Hex and isn't in the file yet
+    /// stays. A file with a mistake changes nothing, and the answer says where it is.
+    pub fn take_in_file(&mut self, storage: &dyn SettingsStorage, path: &Path) -> Option<FileMistake> {
+        let file = match SettingsSections::try_read(storage, path) {
+            Ok(file) => file.unwrap_or_default(),
+            Err(wrong) => return Some(FileMistake::new(path, wrong)),
+        };
+        self.load_error = None;
+        type Sections = Vec<(&'static str, Entries<Value>)>;
+        let has = |settings: &Self| -> Sections {
+            let sections = sections_of(settings, &UnavailableCredentialStore).0;
+            sections.into_iter().map(|(name, entries)| (name, plain(&entries))).collect()
+        };
+        let section = |list: &Sections, name: &str| -> Entries<Value> {
+            list.iter().find(|(of, _)| *of == name).map(|(_, entries)| entries.clone()).unwrap_or_default()
+        };
+        let names = [SettingsSections::EDITOR, SettingsSections::EXTENSIONS, SettingsSections::TERMINAL];
+        let (before, then) = (has(self), self.synced.of(path).unwrap_or_default());
+        for name in names {
+            let ours = section(&before, name);
+            let next = merged(&ours, &section(&then, name), &SettingsSections::section(&file, name));
+            if next != ours {
+                self.take_section(name, &ours, next);
+            }
+        }
+        let after = has(self);
+        let common = names.map(|name| {
+            let now = SettingsSections::section(&file, name);
+            (name, common_after(&section(&before, name), &section(&then, name), &now, &section(&after, name)))
+        });
+        self.synced.set(path, common.into());
+        None
+    }
+
+    /// Has `next` in a section of the settings file instead of `ours`.
+    fn take_section(&mut self, name: &str, ours: &[(String, Value)], next: Entries<Value>) {
+        let gone = |next: &[(String, Value)]| -> Vec<String> {
+            let gone = ours.iter().filter(|(key, _)| !next.iter().any(|(of, _)| of == key));
+            gone.map(|(key, _)| key.clone()).collect()
+        };
+        match name {
+            SettingsSections::EXTENSIONS => {
+                for id in gone(&next) {
+                    self.extension_settings.remove(&id);
+                }
+                for (id, value) in next {
+                    if let Value::Object(values) = value {
+                        self.extension_settings.insert(id, values.into_iter().collect());
+                    }
+                }
+            }
+            SettingsSections::TERMINAL => {
+                self.terminal = super::terminal::usual_terminal_settings();
+                self.terminal.read(&next);
+                self.terminal_file = next;
+            }
+            _ => {
+                for key in gone(&next) {
+                    self.user_values.remove(&key);
+                    if !self.workspace_values.contains_key(&key)
+                        && let Some(usual) = usual_values().get(&key)
+                    {
+                        self.try_apply(&key, usual.clone());
+                    }
+                }
+                for (key, value) in next {
+                    if ours.iter().any(|(of, now)| *of == key && *now == value) {
+                        continue;
+                    }
+                    self.user_values.insert(key.clone(), value.clone());
+                    if !self.workspace_values.contains_key(&key) {
+                        self.try_apply(&key, value);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn appearance_marker_path(settings_path: &Path) -> PathBuf {
     let mut name = settings_path.as_os_str().to_os_string();
     name.push(APPEARANCE_MARKER_SUFFIX);
@@ -683,6 +735,8 @@ mod tests {
             }
             let mut hex = load_with_legacy(&DiskStorage, &file, None, false, true).settings;
             assert_eq!(hex.load_error.is_some(), at_first.is_some());
+            // What stands in front of the bracket that is missing counts.
+            assert_eq!(hex.tab_size == 7, at_first.is_some());
             let usual = hex.theme.clone();
             if let Some(text) = at_first {
                 hex.theme = "Too early".to_owned();
@@ -701,6 +755,14 @@ mod tests {
             assert_eq!(now.user_values.get("theme_mode"), Some(&Value::String("light".to_owned())));
         }
         std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    /// A text from before the settings were sectioned, or one that says who may do what, counts as far as it can be read.
+    #[test]
+    fn a_mistake_switches_nothing_on_that_was_off() {
+        let text = "let settings = {\n    editor: {\n        no_ai: true,\n        macos_system_momentum: false,\n        no_ai: true,\n    },\n};\n";
+        assert!(prepare_modules_from_text(text).0);
+        assert!(!prepare_macos_system_momentum(text));
     }
 
     #[test]

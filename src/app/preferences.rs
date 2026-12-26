@@ -1057,7 +1057,7 @@ impl super::HexApp {
                     }
                 }
                 SettingsPanelEvent::SaveFailed { message } => {
-                    self.set_status(format!("Could not save settings: {message}"), true);
+                    self.settings_files_save_failed(&message);
                 }
                 SettingsPanelEvent::Notice {
                     tone,
@@ -1103,7 +1103,7 @@ impl super::HexApp {
         model_changed
     }
 
-    fn preferences_rebaseline_panel(&mut self) {
+    pub(super) fn preferences_rebaseline_panel(&mut self) {
         if let Some(id) = self.subwindows_settings_widget() {
             if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
                 panel.rebaseline();

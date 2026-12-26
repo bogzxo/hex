@@ -4,7 +4,7 @@
 //! into the user's `settings.hor`. Security-sensitive keys (`mcp_server`, `link*`, `no_ai`,
 //! `agent_data_folder`, `discord_presence`) cannot be overridden by a workspace.
 
-use super::shared::{merged, taken_from};
+use super::shared::{Entries, FileMistake, merged, taken_from};
 use super::model::*;
 use super::table::usual_values;
 use horizon_hidl::Value;
@@ -287,37 +287,32 @@ impl HexSettings {
     ///
     /// Restores user values (or defaults) for previously overridden keys before applying the new
     /// folder's overrides. If the file for the *same* workspace is malformed, keeps existing
-    /// overrides intact and returns the error message.
+    /// overrides intact and returns the mistake. Of another folder's file what can be read counts.
     pub fn load_workspace(
         &mut self,
         folder: Option<&Path>,
         storage: &dyn SettingsStorage,
-    ) -> Option<String> {
+    ) -> Option<FileMistake> {
         let at = folder.map(workspace_path_of);
         let mut read: Option<BTreeMap<String, Value>> = None;
         let mut in_file = Vec::new();
-        let mut error: Option<String> = None;
+        let mut error: Option<FileMistake> = None;
 
         if let Some(target) = &at {
-            if let Some(pending) = self
-                .pending_workspace_writes
-                .iter()
-                .find(|w| same_path(&w.path, target))
-            {
-                read = Some(pending.editor_values.iter().cloned().collect());
-            } else {
-                match SettingsSections::try_read(storage, target) {
-                    Ok(Some(props)) => {
-                        let editor = SettingsSections::section(&props, SettingsSections::EDITOR);
-                        in_file.clone_from(&editor);
-                        read = Some(editor.into_iter().collect());
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        error = Some(err.to_string());
-                    }
+            let (file, wrong) = SettingsSections::try_read_some(storage, target);
+            error = wrong.map(|wrong| FileMistake::new(target, wrong));
+            let editor = file.map(|file| SettingsSections::section(&file, SettingsSections::EDITOR));
+            let pending = self.pending_workspace_writes.iter().find(|w| same_path(&w.path, target));
+            read = match (pending, editor) {
+                (Some(waits), Some(editor)) if error.is_none() => {
+                    Some(merged(&waits.editor_values, &waits.then, &editor).into_iter().collect())
                 }
-            }
+                (Some(waits), _) => Some(waits.editor_values.iter().cloned().collect()),
+                (None, editor) => {
+                    in_file = editor.clone().unwrap_or_default();
+                    editor.map(|editor| editor.into_iter().collect())
+                }
+            };
         }
 
         let same = match (&at, &self.workspace_path) {
@@ -365,7 +360,7 @@ impl HexSettings {
         if let Some(path) = self.workspace_path.as_deref().filter(|_| !in_file.is_empty()) {
             self.workspace_synced.set(path, taken_from(overlay.into_iter().collect(), &in_file));
         }
-        None
+        error
     }
 
     /// Sets a workspace-scoped key and persists `.hex/settings.hor` via `storage`.
@@ -443,29 +438,17 @@ impl HexSettings {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
-        let ours = entries.clone();
-        // What somebody else has written since stays.
-        let file = SettingsSections::try_read(storage, &target).ok().flatten();
-        let mut same = false;
-        let entries = match (self.workspace_synced.of(&target), file) {
-            (then, Some(file)) => {
-                let now = SettingsSections::section(&file, SettingsSections::EDITOR);
-                let entries = merged(&entries, &then.unwrap_or_default(), &now);
-                same = entries.len() == now.len() && entries.iter().all(|entry| now.contains(entry));
-                entries
-            }
-            _ => entries,
-        };
+        let then = self.workspace_synced.of(&target).unwrap_or_default();
 
-        match if same { Ok(()) } else { write_workspace_file(storage, &target, &entries) } {
+        match write_workspace_file(storage, &target, &entries, &then) {
             Ok(()) => {
-                self.workspace_synced.set(&target, ours);
+                self.workspace_synced.set(&target, entries);
                 self.forget_workspace_write(&target);
                 None
             }
             Err(err) => {
                 let already_pending = self.workspace_write_pending(&target);
-                self.remember_workspace_write(target, entries, now_ms);
+                self.remember_workspace_write(target, entries, then, now_ms);
                 if already_pending {
                     None
                 } else {
@@ -519,8 +502,9 @@ impl HexSettings {
         let mut remaining_writes = Vec::new();
 
         for write in queued {
-            match write_workspace_file(storage, &write.path, &write.editor_values) {
+            match write_workspace_file(storage, &write.path, &write.editor_values, &write.then) {
                 Ok(()) => {
+                    self.workspace_synced.set(&write.path, write.editor_values);
                     if let Some(ref cur) = current_path
                         && same_path(&write.path, cur)
                     {
@@ -563,7 +547,8 @@ impl HexSettings {
     fn remember_workspace_write(
         &mut self,
         path: PathBuf,
-        editor_values: Vec<(String, Value)>,
+        editor_values: Entries<Value>,
+        then: Entries<Value>,
         now_ms: u64,
     ) {
         if let Some(existing) = self
@@ -572,10 +557,12 @@ impl HexSettings {
             .find(|w| same_path(&w.path, &path))
         {
             existing.editor_values = editor_values;
+            existing.then = then;
         } else {
             self.pending_workspace_writes.push(PendingWorkspaceWrite {
                 path,
                 editor_values,
+                then,
             });
         }
         self.workspace_retry_failures = 0;
@@ -592,15 +579,25 @@ impl HexSettings {
     }
 }
 
+/// Puts `ours` into the folder's file. What somebody else has written in it since it had `then` in common with Hex stays.
 fn write_workspace_file(
     storage: &dyn SettingsStorage,
     path: &Path,
-    editor_values: &[(String, Value)],
+    ours: &[(String, Value)],
+    then: &[(String, Value)],
 ) -> Result<(), String> {
-    let entries: Vec<(String, Value, Option<String>)> = editor_values
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone(), None))
-        .collect();
+    let entries = match SettingsSections::try_read(storage, path).ok().flatten() {
+        Some(file) => {
+            let now = SettingsSections::section(&file, SettingsSections::EDITOR);
+            let entries = merged(ours, then, &now);
+            if entries.len() == now.len() && entries.iter().all(|entry| now.contains(entry)) {
+                return Ok(());
+            }
+            entries
+        }
+        None => ours.to_vec(),
+    };
+    let entries: Vec<(String, Value, Option<String>)> = entries.into_iter().map(|(k, v)| (k, v, None)).collect();
     let sections = [(SettingsSections::EDITOR, entries)];
     let text = SettingsSections::try_write_with(
         storage,

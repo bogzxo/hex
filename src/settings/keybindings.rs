@@ -4,12 +4,12 @@
 //! Port of `DawnScene.Keys.cs`, `DawnScene.Keys.VisualStudio.cs`, and
 //! `DawnScene.KeysWindow.Conflicts.cs`.
 
-use super::shared::{Entries, LastSynced, merged, taken_from};
+use super::shared::{Entries, FileMistake, LastSynced, common_after, merged, taken_from};
 use crate::app::commands::canonical_command_id;
 use crate::bridge::{AppAction, CommandDescriptor};
-use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
+use horizon_hidl::{HidlDocument, HidlObject, Value, read_some_declarations};
 use horizon_ui::commands::{KeyChord, format_chord, parse_chord, tidy_shortcut};
-use horizon_ui::settings::SettingsStorage;
+use horizon_ui::settings::{SettingsReadError, SettingsStorage};
 use std::{
     collections::{BTreeMap, HashSet},
     io,
@@ -22,6 +22,8 @@ use thiserror::Error;
 pub enum KeybindingsError {
     #[error("keys parse error: {0}")]
     Parse(String),
+    #[error("{0}")]
+    Mistake(FileMistake),
     #[error("keys I/O error: {0}")]
     Io(#[from] io::Error),
 }
@@ -937,6 +939,7 @@ impl Keybindings {
     }
 
     /// Loads user overrides from `dawn_keys.hor` (or optional legacy `keys.hor`) and applies them.
+    /// Of a file with a mistake every key counts that can be read, and the mistake is the error.
     pub fn load_from(
         &mut self,
         storage: &dyn SettingsStorage,
@@ -951,8 +954,7 @@ impl Keybindings {
         let Some(file) = target else {
             return Ok(0);
         };
-        let text = storage.read(file)?;
-        let pairs = parse_keys_hor(&text)?;
+        let (pairs, wrong) = read_some_keys(&storage.read(file)?);
         let mut applied = 0usize;
         for (label, key) in &pairs {
             if self.rebind(label, key, true) {
@@ -960,7 +962,40 @@ impl Keybindings {
             }
         }
         self.synced.set(file, taken_from(self.hand_keys(), &trimmed(pairs)));
-        Ok(applied)
+        match wrong {
+            Some(wrong) => Err(KeybindingsError::Mistake(FileMistake::new(file, wrong))),
+            None => Ok(applied),
+        }
+    }
+
+    /// Takes in what somebody wrote in the keys file by hand while Hex runs. Keys that were changed in Hex and aren't in the file yet
+    /// stay. A file with a mistake changes nothing, and the answer says where it is.
+    pub fn take_in_file(&mut self, storage: &dyn SettingsStorage, path: &Path) -> Option<FileMistake> {
+        let read = match storage.read(path) {
+            Ok(text) => parse_keys_hor(&text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(SettingsReadError { message: error.to_string(), line: 0, column: 0 }),
+        };
+        let now = match read {
+            Ok(pairs) => trimmed(pairs),
+            Err(wrong) => return Some(FileMistake::new(path, wrong)),
+        };
+        let (before, then) = (self.hand_keys(), self.synced.of(path).unwrap_or_default());
+        let next = merged(&before, &then, &now);
+        for (label, _) in before.iter().filter(|(label, _)| !next.iter().any(|(of, _)| of == label)) {
+            self.reset_command(label);
+        }
+        for (label, key) in next.iter().filter(|pair| !before.contains(pair)) {
+            self.rebind(label, key, true);
+        }
+        self.synced.set(path, common_after(&before, &then, &now, &self.hand_keys()));
+        None
+    }
+
+    /// What is wrong in the keys at `file`, if something is.
+    pub fn mistake_in(storage: &dyn SettingsStorage, file: &Path) -> Option<FileMistake> {
+        let wrong = parse_keys_hor(&storage.read(file).ok()?).err()?;
+        Some(FileMistake::new(file, wrong))
     }
 
     /// Writes only user hand overrides to `path` in `let keys = { ... };` `.hor` format.
@@ -972,7 +1007,8 @@ impl Keybindings {
     ) -> Result<bool, KeybindingsError> {
         let hand = self.hand_keys();
         // One that can't be read is somebody's work too, and an error here.
-        let file = storage.exists(path).then(|| parse_keys_hor(&storage.read(path)?)).transpose()?;
+        let read = |text: String| parse_keys_hor(&text).map_err(|wrong| KeybindingsError::Mistake(FileMistake::new(path, wrong)));
+        let file = if storage.exists(path) { Some(read(storage.read(path)?)?) } else { None };
         let keys = match (self.synced.of(path), &file) {
             (Some(then), _) if then == hand => return Ok(false),
             (Some(then), Some(file)) => merged(&hand, &then, &trimmed(file.clone())),
@@ -1000,25 +1036,33 @@ pub fn chords_overlap(a: KeyChord, b: KeyChord) -> bool {
 }
 
 /// Parses a `dawn_keys.hor` / `keys.hor` file (`let keys = { "Label": "Ctrl+Alt+F" };`).
-pub fn parse_keys_hor(text: &str) -> Result<Vec<(String, String)>, KeybindingsError> {
-    let globals = run_with_host(text, |name, _| {
-        Err(format!("a keys file can't call {name}"))
-    })
-    .map_err(|e| KeybindingsError::Parse(e.to_string()))?;
+/// All of it or the mistake, since a file is written from what was read.
+pub fn parse_keys_hor(text: &str) -> Result<Vec<(String, String)>, SettingsReadError> {
+    match read_some_keys(text) {
+        (_, Some(wrong)) => Err(wrong),
+        (pairs, None) => Ok(pairs),
+    }
+}
 
-    let Some((_, Value::Object(entries))) = globals.iter().find(|(name, _)| name == "keys") else {
-        return Err(KeybindingsError::Parse(
-            "keys file must declare `let keys = { ... };`.".to_string(),
-        ));
+/// The keys that can be read, and the first mistake. The file is read as data, nothing in it runs.
+fn read_some_keys(text: &str) -> (Vec<(String, String)>, Option<SettingsReadError>) {
+    let (globals, wrong) = read_some_declarations("keys", text);
+    let mut wrong = wrong.map(|wrong| SettingsReadError { message: wrong.message, line: wrong.line, column: wrong.column });
+    let Some(Value::Object(entries)) = globals.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value) else {
+        let nothing = || SettingsReadError { message: "it needs `let keys = { ... };`".to_owned(), line: 0, column: 0 };
+        return (Vec::new(), Some(wrong.unwrap_or_else(nothing)));
     };
-
-    let mut out = Vec::new();
+    let mut keys = Vec::with_capacity(entries.len());
     for (label, value) in entries {
         if let Value::String(written) = value {
-            out.push((label.clone(), written.clone()));
+            keys.push((label, written));
+        } else if wrong.is_none() {
+            let line = text.lines().position(|line| line.contains(&label)).map_or(0, |line| line + 1);
+            let message = format!("the key of {label} has to stand in quotes");
+            wrong = Some(SettingsReadError { message, line, column: usize::from(line > 0) });
         }
     }
-    Ok(out)
+    (keys, wrong)
 }
 
 /// Serializes user shortcut overrides into Hex's canonical `dawn_keys.hor` format.
