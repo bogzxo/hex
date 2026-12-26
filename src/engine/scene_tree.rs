@@ -377,10 +377,12 @@ impl SceneTree {
     ) {
         let t = ctx.theme;
         ctx.canvas.fill_rect(bounds, t.surface);
+        // As wide as their words, which a larger font makes longer than any fixed width.
+        let switch = ["Local", "Remote"].map(|text| (ctx.font.measure(text, 13.0).x + 16.0).max(51.0).ceil());
         label(
             ctx.canvas,
             ctx.font,
-            if playing && bounds.width < 230.0 {
+            if playing && bounds.width < 130.0 + switch.iter().sum::<f32>() {
                 "Tree"
             } else {
                 "Scene Tree"
@@ -393,9 +395,11 @@ impl SceneTree {
         pill(ctx, add, "+", false);
         hits.push(Region::new(add, Hit::AddEntity, "Create entity"));
         if playing {
-            let right = add.x - 4.0;
-            for (i, remote) in [false, true].into_iter().enumerate() {
-                let area = Rect::new(right - 106.0 + i as f32 * 53.0, add.y, 51.0, add.height);
+            let mut right = add.x - 6.0;
+            for remote in [true, false] {
+                let width = switch[usize::from(remote)];
+                let area = Rect::new(right - width, add.y, width, add.height);
+                right = area.x - 2.0;
                 pill(
                     ctx,
                     area,
