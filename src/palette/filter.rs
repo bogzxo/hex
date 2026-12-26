@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use horizon_ui::commands::{Choice, RecentList, match_spans, rank_match};
+use horizon_ui::commands::{Choice, RecentList, is_exact_match, match_spans, rank_match};
 
 use super::model::PaletteCommand;
 
@@ -126,6 +126,7 @@ pub fn filter_and_rank(
             (
                 !row.enabled,
                 row.rank,
+                !is_exact_match(&row.choice.display_text(), trimmed),
                 recent_slot.unwrap_or(usize::MAX),
                 *orig,
             )
