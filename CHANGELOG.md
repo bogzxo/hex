@@ -24,6 +24,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Source Control follows a switch, a commit or a pull sooner, since Hex starts two git programs for that and no longer eight.
 - A branch that has the name of a tag can be checked out, merged and deleted.
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
+- When `hidl` is missing, Hex says that it comes with Hex and what to do.
 
 ## Release 14, not out yet
 

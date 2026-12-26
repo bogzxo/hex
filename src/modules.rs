@@ -1,7 +1,7 @@
 //! On-demand optional module manager matching C# `HexModuleCatalog` (`hex-module-v1`).
 //!
 //! Modules live separately from `hex-ide.exe` under `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\`
-//! (with dev-build fallbacks in `<exe_dir>\modules\<id>\`, `<exe_dir>\`, and `D:\Dev\rust\bin\`),
+//! (else in `<exe_dir>\modules\<id>\` or `<exe_dir>\`, where a published Hex has the programs that come with it),
 //! keeping `hex-ide.exe` small, memory usage low, and `--no-module` / `--face=terminal` startup fast.
 
 use std::fs;
@@ -237,7 +237,7 @@ impl ModuleInstallState {
             Self::BuiltIn => "built-in",
             Self::Installed {
                 dev_fallback: true, ..
-            } => "dev",
+            } => "comes with Hex",
             Self::Installed { .. } => "installed",
             Self::Downloading => "downloading",
             Self::Error(_) => "error",
@@ -506,7 +506,7 @@ fn discover_one(
 /// 1. `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\<bin>`
 /// 2. `<exe_dir>\modules\<id>\<bin>`
 /// 3. `<exe_dir>\<bin>`
-/// 4. `D:\Dev\rust\bin\<bin>` (offline Windows dev fallback)
+/// 4. [`own_builds`], in a Hex that is being worked on
 #[must_use]
 pub fn resolve_module_binary(id: ModuleId, stem: &str) -> Option<PathBuf> {
     let root = modules_root_dir();
@@ -544,14 +544,13 @@ pub fn resolve_module_binary_with(
             }
         }
     }
-    #[cfg(target_os = "windows")]
-    {
-        let dev = Path::new(r"D:\Dev\rust\bin").join(&file);
-        if dev.is_file() {
-            return Some(dev);
-        }
-    }
-    None
+    own_builds().map(|folder| folder.join(&file)).filter(|program| program.is_file())
+}
+
+/// The folder where the computer that Hex is written on has its newest programs, for tests and trials, which run far
+/// from any `hidl`. A published Hex has its programs beside it and knows nothing of this folder.
+pub(crate) fn own_builds() -> Option<&'static Path> {
+    (cfg!(windows) && cfg!(debug_assertions)).then(|| Path::new(r"D:\Dev\rust\bin"))
 }
 
 /// Removes downloaded files for `id` under `%LOCALAPPDATA%\HexRust\modules\<id>`.
