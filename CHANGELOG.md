@@ -2,6 +2,10 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 14.1, 26 December 2026
+
+- A paste into the terminal no longer carries control characters. Only the text, its tabs and the ends of its lines reach the shell.
+
 ## Release 14, 26 December 2026
 
 ### What to know first
