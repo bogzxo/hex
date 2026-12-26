@@ -412,7 +412,7 @@ impl Widget for ExtensionContributedView {
             let bar = Rect::new(x, b.bottom() - 28.0, w, 22.0);
             ctx.canvas.fill_rect(bar, ctx.theme.surface);
             ctx.canvas.stroke_rect(bar, 3.0, 1.0, ctx.theme.border);
-            let label = format!("{} edit(s) awaiting approval", self.pending_edits.len());
+            let label = format!("{} to approve", crate::words::counted(self.pending_edits.len(), "edit"));
             ctx.canvas.text(ctx.font, &label, Vec2::new(bar.x + 8.0, bar.y + 4.0), SMALL_PX, ctx.theme.text);
         }
     }

@@ -17,6 +17,7 @@ use horizon_ui::theme::TextRole;
 use horizon_ui::{Action, EventCtx, Paint, Widget};
 
 use super::facts::{format_size, format_size_exact, looks_like_text, parse_image_header};
+use crate::words::counted;
 
 /// Default card dimensions requested by the Explorer `QuickLook` spec.
 pub const QUICKLOOK_WIDTH: f32 = 720.0;
@@ -67,7 +68,7 @@ pub fn load_quicklook(path: &Path) -> (String, QuickLookContent) {
             .map(|rd| rd.flatten().count())
             .unwrap_or(0);
         return (
-            format!("{count} item(s)"),
+            counted(count, "item"),
             QuickLookContent::Directory { entries: count },
         );
     }
@@ -324,7 +325,7 @@ impl Widget for QuickLookView {
                 draw_text_mid(
                     c,
                     font,
-                    &format!("Folder with {entries} item(s)"),
+                    &format!("Folder with {}", counted(*entries, "item")),
                     body.x + 8.0,
                     body.center().y,
                     title_px,

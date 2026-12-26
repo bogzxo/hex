@@ -414,8 +414,8 @@ impl super::HexApp {
         if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
                 format!(
-                    "Skipped {} missing file(s) from previous session",
-                    report.skipped_documents.len()
+                    "{} of the last session couldn't be found",
+                    crate::words::counted(report.skipped_documents.len(), "file")
                 ),
                 false,
             );

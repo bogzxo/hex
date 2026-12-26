@@ -20,6 +20,7 @@ use crate::editor::{Editor, EditorTab, TabId};
 use crate::tools::lifecycle::lies_in;
 use crate::tools::lsp::Asker;
 use crate::workspace::{ExplorerPanel, UndoEntry, Workspace, paths_same};
+use crate::words::counted;
 
 /// A step of an edit that was carried out, with what it takes to go back.
 #[derive(Debug, Clone)]
@@ -71,11 +72,6 @@ pub(in crate::app) struct Asked {
     token: u64,
     answers: Vec<String>,
     asker: Asker,
-}
-
-fn counted(count: usize, what: &str) -> String {
-    let s = if count == 1 { "" } else { "s" };
-    format!("{count} {what}{s}")
 }
 
 fn unusable(why: impl Into<String>) -> IntelligenceRefusal {

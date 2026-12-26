@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use crate::modules::{ModuleId, resolve_module_binary};
+use crate::words::counted;
 
 use super::line_diff::{self, GitHunk, StructuralDiff};
 
@@ -475,7 +476,7 @@ pub fn summarize_hor_diff(before: &str, after: &str) -> Vec<String> {
         &line_diff::as_strs(&old_lines),
         &line_diff::as_strs(&new_lines),
     );
-    vec![format!("{} line hunk(s) changed", hunks.len())]
+    vec![format!("{} changed", counted(hunks.len(), "hunk"))]
 }
 
 /// Semantic 3-way merge helper for `.hor` files.
@@ -517,15 +518,15 @@ pub fn format_hor_merge_status(outcome: &MergeOutcome) -> String {
         let more = outcome.conflicts.len().saturating_sub(names.len());
         if more > 0 {
             format!(
-                "Structural .hor merge left {} conflict(s): {} (+{} more).",
-                outcome.conflicts.len(),
+                "Structural .hor merge left {}: {} (+{} more).",
+                counted(outcome.conflicts.len(), "conflict"),
                 names.join(", "),
                 more
             )
         } else {
             format!(
-                "Structural .hor merge left {} conflict(s): {}.",
-                outcome.conflicts.len(),
+                "Structural .hor merge left {}: {}.",
+                counted(outcome.conflicts.len(), "conflict"),
                 names.join(", ")
             )
         }

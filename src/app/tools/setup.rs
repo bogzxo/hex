@@ -1384,7 +1384,7 @@ impl super::super::HexApp {
         self.tools_state.setup.queued_steps = items.iter().map(|i| i.step_id.clone()).collect();
         self.tools_state.setup.running_step = None;
         self.tools_state.setup.push_log(
-            format!("Starting {} setup step(s)...", items.len()),
+            format!("Starting {}...", crate::words::counted(items.len(), "setup step")),
             false,
             true,
         );

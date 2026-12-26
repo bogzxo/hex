@@ -28,6 +28,7 @@ use crate::hex_link::{
     Contact, DEFAULT_PORT, HexLink, LinkConfig, LinkEvent, PairedDevice, connect_peer,
     generate_invite, load_paired_devices, machine_name, save_paired_devices,
 };
+use crate::words::counted;
 
 /// The status item of a Link that is up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,9 +514,10 @@ impl super::HexApp {
         let connected = state.devices.iter().filter(|d| d.connected).count();
         let tooltip = if connected > 0 {
             format!(
-                "Hex Link is on, listening on port {} as {}. {connected} device(s) connected. Click to open Devices",
+                "Hex Link is on, listening on port {} as {}. {} connected. Click to open Devices",
                 link.port(),
-                link.device_name()
+                link.device_name(),
+                counted(connected, "device")
             )
         } else if state.greeted == 0 {
             format!(
@@ -525,10 +527,10 @@ impl super::HexApp {
             )
         } else {
             format!(
-                "Hex Link is on, listening on port {} as {}. {} device(s) knocked, none paired. Click to open Devices",
+                "Hex Link is on, listening on port {} as {}. {} asked to connect, none is paired. Click to open Devices",
                 link.port(),
                 link.device_name(),
-                state.greeted
+                counted(state.greeted as usize, "device")
             )
         };
         Some(HexLinkStatusItem {
@@ -574,7 +576,7 @@ impl super::HexApp {
                     .count();
                 if connected > 0 {
                     self.set_status(
-                        format!("Shared current selection with {connected} linked device(s)"),
+                        format!("Shared the selection with {}", counted(connected, "linked device")),
                         false,
                     );
                 } else if self.hex_link_is_on() {

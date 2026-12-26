@@ -24,6 +24,7 @@ use crate::workspace::{
     ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
     WORKSPACE_EXTENSION, WorkspaceEvent,
 };
+use crate::words::counted;
 
 /// Per-instance host state for workspace integration.
 /// Add `workspace_state: WorkspaceState` to `HexApp` and initialize with `WorkspaceState::default()`.
@@ -1166,12 +1167,12 @@ impl super::HexApp {
         let notice = if let Some(warning) = backup_warnings.first() {
             Some((
                 format!(
-                    "Renamed, but {} recovery backup(s) kept at the old name: {warning}{}",
-                    backup_warnings.len(),
+                    "Renamed, but {} kept at the old name: {warning}{}",
+                    counted(backup_warnings.len(), "recovery backup"),
                     if collisions.is_empty() {
                         String::new()
                     } else {
-                        format!(" ({} tab(s) could not be retargeted)", collisions.len())
+                        format!(" ({} could not be retargeted)", counted(collisions.len(), "tab"))
                     }
                 ),
                 true,
@@ -1179,8 +1180,8 @@ impl super::HexApp {
         } else if !collisions.is_empty() {
             Some((
                 format!(
-                    "Could not retarget {} tab(s) to {} ({}); open tabs kept at the old path{}",
-                    collisions.len(),
+                    "Could not retarget {} to {} ({}); open tabs kept at the old path{}",
+                    counted(collisions.len(), "tab"),
                     collisions.join(", "),
                     if kept_dirty > 0 {
                         "unsaved edits preserved"
@@ -1188,7 +1189,7 @@ impl super::HexApp {
                         "destination already open"
                     },
                     if moved > 0 {
-                        format!(" — {moved} other tab(s) moved")
+                        format!(". {} moved", counted(moved, "other tab"))
                     } else {
                         String::new()
                     },
@@ -1197,7 +1198,7 @@ impl super::HexApp {
             ))
         } else if moved > 0 && is_dir {
             Some((
-                format!("Moved {moved} open tab(s) to '{}'", display_name(to)),
+                format!("Moved {} to '{}'", counted(moved, "open tab"), display_name(to)),
                 false,
             ))
         } else {

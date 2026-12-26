@@ -31,6 +31,7 @@ use crate::workspace::paths::{file_name_str, file_stem_dotnet, full_path, paths_
 use crate::workspace::tags::FinderTags;
 use crate::workspace::tree::{ExplorerViewMode, NodeKind, TreeRow};
 use crate::workspace::watch::WorkspaceEvent;
+use crate::words::counted;
 
 /// How many paths [`ExplorerPanel`] remembers git's word on before it starts over.
 const MAX_KNOWN_GIT_CHANGES: usize = 4096;
@@ -1673,11 +1674,11 @@ impl ExplorerPanel {
             }
             MenuCommand::Cut(paths) => {
                 self.workspace.cut_paths(&paths);
-                self.push_notice(format!("Cut {} item(s)", paths.len()), false);
+                self.push_notice(format!("Cut {}", counted(paths.len(), "item")), false);
             }
             MenuCommand::Copy(paths) => {
                 self.workspace.copy_paths(&paths);
-                self.push_notice(format!("Copied {} item(s)", paths.len()), false);
+                self.push_notice(format!("Copied {}", counted(paths.len(), "item")), false);
             }
             MenuCommand::Paste(folder) => {
                 let results = self.workspace.paste_into(&folder);
@@ -1686,7 +1687,7 @@ impl ExplorerPanel {
                 if let Some(err) = err_msg {
                     self.push_notice(err.to_string(), true);
                 } else if ok_count > 0 {
-                    self.push_notice(format!("Pasted {ok_count} item(s)"), false);
+                    self.push_notice(format!("Pasted {}", counted(ok_count, "item")), false);
                 }
             }
             MenuCommand::Duplicate(path) => match self.workspace.duplicate(&path) {
@@ -1857,7 +1858,7 @@ impl ExplorerPanel {
                     let paths = self.workspace.selected_paths();
                     if !paths.is_empty() {
                         self.workspace.copy_paths(&paths);
-                        self.push_notice(format!("Copied {} item(s)", paths.len()), false);
+                        self.push_notice(format!("Copied {}", counted(paths.len(), "item")), false);
                     }
                     ctx.consume();
                     ctx.redraw();
@@ -1867,7 +1868,7 @@ impl ExplorerPanel {
                     let paths = self.workspace.selected_paths();
                     if !paths.is_empty() {
                         self.workspace.cut_paths(&paths);
-                        self.push_notice(format!("Cut {} item(s)", paths.len()), false);
+                        self.push_notice(format!("Cut {}", counted(paths.len(), "item")), false);
                     }
                     ctx.consume();
                     ctx.redraw();

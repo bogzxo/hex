@@ -1261,7 +1261,7 @@ impl super::HexApp {
                         self.tools_state.intelligence.code_actions =
                             Some(CodeActionsSession { mark, actions });
                     }
-                    self.set_status(format!("{count} code action(s) — {first}"), false);
+                    self.set_status(format!("{}: {first}", crate::words::counted(count, "code action")), false);
                 } else {
                     self.tools_state.intelligence.code_actions = None;
                 }

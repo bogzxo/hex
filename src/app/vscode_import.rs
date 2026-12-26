@@ -18,6 +18,7 @@ use serde_json::Value;
 use super::HexApp;
 use crate::bridge::AppAction;
 use crate::settings::{KEYS_FILE, Keybindings, Settings, save_to};
+use crate::words::counted;
 
 /// Code's base editor font size: `editor.fontSize` over it is Hex's code zoom.
 const BASE_FONT_PX: f64 = 14.0;
@@ -686,12 +687,12 @@ impl HexApp {
 
         self.vscode_import_save(report.keys > 0);
         self.preferences_refresh();
-        let mut said = format!("Imported {} VS Code setting(s)", report.set);
+        let mut said = format!("Imported {} from VS Code", counted(report.set, "setting"));
         if report.keys > 0 {
-            said.push_str(&format!(" and {} key(s)", report.keys));
+            said.push_str(&format!(", {}", counted(report.keys, "key")));
         }
         if snippets > 0 {
-            said.push_str(&format!(", {snippets} file(s) of snippets"));
+            said.push_str(&format!(", {} of snippets", counted(snippets, "file")));
         }
         if report.left > 0 {
             said.push_str(&format!(", {} left (Hex has no match)", report.left));

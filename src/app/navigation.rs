@@ -81,6 +81,7 @@ use crate::search::{
     normalize_path_key, parse_quick_open_query, recency_weights, relative_to,
     walk_quick_open_files,
 };
+use crate::words::counted;
 
 /// Where pickers and the command palette sit: in front of every window and bar.
 pub(super) const PICKER_Z: i32 = 50_000;
@@ -471,14 +472,6 @@ fn poll_build<T>(slot: &mut Option<Receiver<(u64, T)>>, generation: u64) -> Opti
     }
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    if count == 1 {
-        format!("1 {noun}")
-    } else {
-        format!("{count} {noun}s")
-    }
-}
-
 /// A place said the way a person would, a folder by its name (`WhereLabel`).
 fn where_label(roots: &[PathBuf]) -> String {
     match roots {
@@ -487,7 +480,7 @@ fn where_label(roots: &[PathBuf]) -> String {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| one.display().to_string()),
-        many => format!("the workspace ({})", plural(many.len(), "folder")),
+        many => format!("the workspace ({})", counted(many.len(), "folder")),
     }
 }
 
@@ -1682,7 +1675,7 @@ impl super::HexApp {
         if tabs {
             let rows = self.nav_tab_rows(typed.trim(), &self.nav_roots());
             self.mount_active_editor();
-            let hint = plural(rows.len(), "open tab");
+            let hint = counted(rows.len(), "open tab");
             self.nav_apply_rows(generation, rows, hint);
             return;
         }
@@ -1928,7 +1921,7 @@ impl super::HexApp {
         match found {
             Some((name, count, rows)) => (
                 rows,
-                format!("{name} has {}. Enter a line number.", plural(count, "line")),
+                format!("{name} has {}. Enter a line number.", counted(count, "line")),
             ),
             None => (Vec::new(), "Open a file to go to a line in it.".to_owned()),
         }
@@ -2026,7 +2019,7 @@ impl super::HexApp {
         };
         (
             rows,
-            format!("{} in this file", plural(symbols.len(), "symbol")),
+            format!("{} in this file", counted(symbols.len(), "symbol")),
         )
     }
 
@@ -2077,7 +2070,7 @@ impl super::HexApp {
         };
         let hint = format!(
             "{} in {place}   \u{b7}   > commands   @ symbols   : line   # workspace",
-            plural(files.len(), "file")
+            counted(files.len(), "file")
         );
         let recency = recency_weights(&recent);
         run_in_background(move || {

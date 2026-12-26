@@ -1889,7 +1889,7 @@ impl super::HexApp {
                 why: if c.state == ChatState::Waiting {
                     "Waiting for you".to_owned()
                 } else {
-                    format!("{} new message(s)", c.unread)
+                    crate::words::counted(c.unread as usize, "new message")
                 },
             })
             .collect();

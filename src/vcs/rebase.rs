@@ -301,7 +301,7 @@ pub fn execute_rebase(plan: &RebasePlan) -> Result<String, String> {
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }
-    Ok(format!("Rebased {} commit(s) onto {}.", plan.commits.len(), plan.base))
+    Ok(format!("Rebased {} onto {}.", crate::words::counted(plan.commits.len(), "commit"), plan.base))
 }
 
 #[derive(Clone, Copy, Debug)]

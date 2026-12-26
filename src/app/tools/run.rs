@@ -24,6 +24,7 @@ use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
 use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
+use crate::words::counted;
 
 use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity};
@@ -678,7 +679,7 @@ impl super::super::HexApp {
         }
         self.tools.output.append_line(
             OutputChannelId::LanguageServers,
-            format!("Workspace trust revoked; stopped the debug session and {count} language server(s)."),
+            format!("Workspace trust revoked. The debug session and {} were stopped.", counted(count, "language server")),
             OutputStream::System,
             false,
         );
@@ -826,10 +827,10 @@ impl super::super::HexApp {
                 None => format!("{:?}", server.state),
             };
             lines.push(format!(
-                "Language server '{}' ({}): {state}, {} document(s), root {}",
+                "Language server '{}' ({}): {state}, {}, root {}",
                 server.name,
                 server.language_id,
-                server.document_count,
+                counted(server.document_count, "document"),
                 server.root.display()
             ));
         }

@@ -32,6 +32,7 @@ pub mod theme;
 pub mod tools;
 mod trust_record;
 pub mod vcs;
+mod words;
 pub mod workspace;
 
 pub use app::{HexApp, LaunchOptions};

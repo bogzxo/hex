@@ -214,9 +214,9 @@ impl ExtensionEvent {
         match self {
             Self::LayoutTree { path, result, stale, .. } => match result {
                 Ok(nodes) => format!(
-                    "Layout tree of {}: {} node(s){}",
+                    "Layout tree of {}: {}{}",
                     name_of(path),
-                    nodes.iter().map(|n| n.walk().len()).sum::<usize>(),
+                    crate::words::counted(nodes.iter().map(|n| n.walk().len()).sum(), "node"),
                     if *stale { " (document changed since)" } else { "" }
                 ),
                 Err(e) => format!("Layout tree of {} failed: {e}", name_of(path)),
