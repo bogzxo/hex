@@ -889,13 +889,22 @@ impl super::HexApp {
         }
 
         self.terminal_autostart_shells();
+    }
 
-        if self.terminal_state.prompt.is_none()
-            && self.palette.is_none()
+    /// Shows the next question that waited for a list to close. Every frame, whether there is a terminal or not, since git asks for
+    /// names in the same card.
+    pub(super) fn terminal_next_prompt(&mut self) {
+        if !self.terminal_prompt_must_wait()
             && let Some(next) = self.terminal_state.prompt_queue.pop_front()
         {
             self.terminal_open_prompt(next);
         }
+    }
+
+    /// Whether another question or a list has the keyboard now. `palette` says it as of the last frame until this one has begun, and
+    /// what is chosen from a list often asks something in between.
+    fn terminal_prompt_must_wait(&self) -> bool {
+        self.terminal_state.prompt.is_some() || self.nav_picker_open() || self.shell_command_palette_open() || self.dawn_picker_open()
     }
 
     /// After the user explicitly used the terminal, tabs and splits created with the dock's own
@@ -1261,7 +1270,7 @@ impl super::HexApp {
     }
 
     fn terminal_open_prompt(&mut self, request: PromptRequest) {
-        if self.terminal_state.prompt.is_some() || self.palette.is_some() {
+        if self.terminal_prompt_must_wait() {
             self.terminal_state.prompt_queue.push_back(request);
             return;
         }

@@ -3712,6 +3712,7 @@ impl HexApp {
         if self.bottom_mounted && self.terminal_panel.is_some() {
             self.terminal_poll(c);
         }
+        self.terminal_next_prompt();
         for text in self
             .extensions_take_clipboard()
             .into_iter()
