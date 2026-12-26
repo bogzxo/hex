@@ -28,6 +28,7 @@ use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
+use crate::dusk_mode::DuskFace;
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
 use crate::theme::{WelcomeStep, bottom_tab_icon_name};
 
@@ -240,7 +241,7 @@ const CENTER_SEARCH_KEEP: f32 = 240.0;
 const CENTER_PROFILE_W: f32 = 96.0;
 /// The room the mode pills take at the right of the title bar, which `shell/` places: four pills
 /// of their text plus 44, `PILL_GAP` apart, 14 from the window buttons.
-const PILL_LABELS: [&str; 4] = ["Dawn", "Engine", "Agentic", "Dusk"];
+const PILL_LABELS: [&str; 4] = ["Code", "Engine", "Agentic", "Terminal"];
 const PILL_EXTRA_W: f32 = 44.0;
 const PILL_GAP: f32 = 4.0;
 const PILLS_TO_BUTTONS: f32 = 14.0;
@@ -1398,7 +1399,7 @@ impl HexApp {
     /* ---------------------------------------------------------------------------------------- */
 
     /// What the command line asked for that needs the workbench to exist: `--diff left right`,
-    /// `--face` / `--dusk`, and `--view design`.
+    /// `--face`, and `--view design`.
     pub(super) fn chrome_apply_launch(&mut self) {
         if let Some((left, right)) = self.options.diff.clone() {
             self.chrome_open_diff(&left, &right);
@@ -1409,33 +1410,30 @@ impl HexApp {
             }
         }
         if let Some(face) = self.options.face.clone() {
-            match face.trim().to_ascii_lowercase().as_str() {
-                "dawn" | "editor" | "" => {}
-                "engine" | "horizon" => {
+            match DuskFace::from_argument(&face) {
+                Some(DuskFace::Dawn) => {}
+                Some(DuskFace::Engine) => {
                     if self.module_enabled(crate::modules::ModuleId::Engine) {
                         self.engine_enter();
                     } else {
                         self.set_status("Engine module is disabled.", true);
                     }
                 }
-                "dusk" | "noon" => {
+                Some(DuskFace::Dusk) => {
                     if self.module_enabled(crate::modules::ModuleId::Dusk) {
                         self.dusk_enter();
                     } else {
-                        self.set_status("Dusk module is disabled.", true);
+                        self.set_status("Terminal module is disabled.", true);
                     }
                 }
-                "agentic" | "agents" => {
+                Some(DuskFace::Agentic) => {
                     if self.module_enabled(crate::modules::ModuleId::Agentic) {
                         self.shell_run_mode_command("shell.mode.agentic");
                     } else {
                         self.set_status("Agentic module is disabled.", true);
                     }
                 }
-                other => self.set_status(
-                    format!("Unknown face '{other}', starting in the editor."),
-                    true,
-                ),
+                None => self.set_status(format!("--face knows no '{face}', it takes code, engine, agentic or terminal"), true),
             }
         }
     }

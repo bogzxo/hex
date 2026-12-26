@@ -10,12 +10,12 @@ The switch is at the top of the window.
 
 | Workspace | What it is for |
 |---|---|
-| **Dawn** | Code and layouts |
+| **Code** | Code and layouts |
 | **Engine** | Scenes and prefabs, and playing the game |
 | **Agentic** | Work with agents |
-| **Dusk** | The terminal |
+| **Terminal** | Terminals over the whole window |
 
-All of them show the same project, so a script you save in Dawn is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Dawn is shown as text with its live preview beside it.
+All of them show the same project, so a script you save in Code is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Code is shown as text with its live preview beside it.
 
 ## Go somewhere
 

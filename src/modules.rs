@@ -2,7 +2,7 @@
 //!
 //! Modules live separately from `hex-ide.exe` under `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\`
 //! (with dev-build fallbacks in `<exe_dir>\modules\<id>\`, `<exe_dir>\`, and `D:\Dev\rust\bin\`),
-//! keeping `hex-ide.exe` small, memory usage low, and `--no-module` / `--face=dusk` startup fast.
+//! keeping `hex-ide.exe` small, memory usage low, and `--no-module` / `--face=terminal` startup fast.
 
 use std::fs;
 use std::io;
@@ -92,7 +92,7 @@ impl ModuleId {
             Self::Engine => "Horizon Engine",
             Self::Agentic => "Agentic Workspace",
             Self::LocalAi => "Local AI",
-            Self::Dusk => "Dusk Terminal",
+            Self::Dusk => "Terminal Workspace",
             Self::Designer => "Layout Designer",
             Self::Notebooks => "Notebooks",
             Self::Link => "Hex Link",
@@ -108,7 +108,7 @@ impl ModuleId {
             Self::Engine => "External horizon-player runtime preview, inspector, and publishing.",
             Self::Agentic => "Multi-agent orchestration workspace and MCP server integration.",
             Self::LocalAi => "Local AI model library and inline edit predictions.",
-            Self::Dusk => "Integrated Dusk terminal workspace and Quake dropdown.",
+            Self::Dusk => "Terminals over the whole window, and the Quake dropdown.",
             Self::Designer => "Visual HIDL layout designer and property inspector.",
             Self::Notebooks => "Interactive notebook documents and table views.",
             Self::Link => "Peer-to-peer workspace sharing and remote approvals.",

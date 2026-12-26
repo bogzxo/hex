@@ -170,7 +170,7 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
     vec![
         cmd(
             "agentic.toggle",
-            "Agents: Show Agents or Dawn",
+            "Agents: Show Agents or Code",
             "Ctrl+Alt+A",
         ),
         cmd("agents.new", "Agents: New Chat", ""),

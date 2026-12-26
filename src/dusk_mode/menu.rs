@@ -89,14 +89,14 @@ pub fn menus() -> Vec<DuskMenu> {
                 Separator,
                 keyed("Output Page", "dusk.page", "F6", "output"),
                 keyed("Toggle Quake Dropdown", "dusk.toggle_quake", "", "terminal"),
-                keyed("Switch to Dawn", "dusk.leave", "Ctrl+Alt+Shift+D", "code"),
+                keyed("Switch to Code", "dusk.leave", "Ctrl+Alt+Shift+D", "code"),
             ],
         },
         DuskMenu {
             title: "Help",
             entries: vec![
                 item("Keyboard Shortcuts", "dusk.keys", "keyboard"),
-                item("About Dusk", "dusk.about", "info"),
+                item("About the Terminal", "dusk.about", "info"),
             ],
         },
     ]

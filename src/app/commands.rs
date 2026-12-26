@@ -124,7 +124,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ),
         (
             "dawn.time_machine",
-            "File: Local History",
+            "File: Time Machine (Local History)",
             "File",
             crate::settings::TIME_MACHINE,
         ),

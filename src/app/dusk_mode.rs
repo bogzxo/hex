@@ -54,7 +54,7 @@ pub(super) struct DuskModeState {
     saved: Option<DawnLayout>,
     /// Widget that held keyboard focus before entering Dusk, restored on leave.
     saved_focus: Option<WidgetId>,
-    /// `--face=dusk` was looked at (once, when the window is built).
+    /// `--face=terminal` was looked at (once, when the window is built).
     launch_applied: bool,
     /// `--terminal-cwd` / `--cwd` was handed to the first terminal.
     cwd_applied: bool,
@@ -88,17 +88,17 @@ impl super::HexApp {
         vec![
             descriptor(
                 command::TOGGLE,
-                "View: Switch Between Dawn and Dusk",
+                "View: Switch Between Code and Terminal",
                 MODE_SHORTCUT,
             ),
-            descriptor(command::ENTER, "View: Show Dusk (Terminal Workspace)", ""),
-            descriptor(command::LEAVE, "View: Show Dawn (Code Workspace)", ""),
+            descriptor(command::ENTER, "View: Show Terminal Workspace", ""),
+            descriptor(command::LEAVE, "View: Show Code Workspace", ""),
             descriptor(
                 command::PAGE,
-                "Dusk: Switch Page (Terminal, Output)",
+                "Terminal: Switch Between Terminal and Output",
                 PAGE_SHORTCUT,
             ),
-            descriptor(command::QUAKE, "Dusk: Toggle Quake Dropdown Terminal", ""),
+            descriptor(command::QUAKE, "Terminal: Toggle Quake Dropdown", ""),
         ]
     }
 
@@ -232,9 +232,9 @@ impl super::HexApp {
             if !self.dusk_mode_state.active {
                 self.dusk_enter();
             }
-            self.set_status("Dusk Quake dropdown opened", false);
+            self.set_status("Quake dropdown opened", false);
         } else {
-            self.set_status("Dusk Quake dropdown hidden", false);
+            self.set_status("Quake dropdown hidden", false);
         }
         self.layout_dirty = true;
         self.ui.request_redraw();
@@ -283,7 +283,7 @@ impl super::HexApp {
                 .push(AppAction::RunCommand("open_shortcuts".to_owned())),
             "about" => self.set_status(
                 format!(
-                    "Hex Dusk {} {}, the terminal workspace.",
+                    "Hex {} {}, the Terminal workspace.",
                     super::shell::RELEASE_NAME,
                     super::shell::RELEASE_VERSION
                 ),
@@ -323,7 +323,7 @@ impl super::HexApp {
             return;
         }
         if !self.module_enabled(crate::modules::ModuleId::Dusk) {
-            self.set_status("Dusk module is disabled.", true);
+            self.set_status("Terminal module is disabled.", true);
             return;
         }
         self.ensure_bottom_mounted();
@@ -459,7 +459,7 @@ impl super::HexApp {
         }
         let next = self.dusk_mode_state.page.toggled();
         self.dusk_set_page(next);
-        self.set_status(format!("Dusk: {}", next.label()), false);
+        self.set_status(format!("Terminal workspace: {}", next.label()), false);
     }
 
     pub(super) fn dusk_set_page(&mut self, page: DuskPage) {
@@ -514,7 +514,7 @@ impl super::HexApp {
     // Per frame
     // ---------------------------------------------------------------------------------------
 
-    /// Once a frame: `--face=dusk` is taken the first time the window exists, and while in Dusk
+    /// Once a frame: `--face=terminal` is taken the first time the window exists, and while in Dusk
     /// the terminal keeps the window (something that un-maximized the panel or brought the side
     /// bar back is put right).
     pub(super) fn dusk_tick(&mut self, _dt: f32) {

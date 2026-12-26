@@ -35,7 +35,7 @@ pub struct LaunchOptions {
     pub fresh: bool,
     /// `--view design|code|table`: the view the first file comes up in.
     pub view: Option<String>,
-    /// `--face dawn|engine|noon` (also `--face=engine`): the face asked for.
+    /// `--face code|engine|agentic|terminal` (also `--face=engine`): the face asked for.
     pub face: Option<String>,
     /// `--mcp`: the MCP server up for agents whatever the settings say.
     pub mcp: bool,
@@ -110,8 +110,7 @@ OPTIONS:
   --window                A window of its own rather than the Hex that's running
   --fresh                 Start clean: no workspace, tabs, backups or last file of before
   --view <design|code|table>  Which view the first file comes up in
-  --face <dawn|engine|agentic|dusk|noon>   Which face to start in
-  --dusk                      Alias for --face=dusk
+  --face <code|engine|agentic|terminal>   Which workspace to start in
   --cwd <DIR>             The folder the first terminal starts in
   --workspace <DIR>       Where layouts go when nobody says otherwise
   --size <WxH>            Window size (maximised otherwise)
@@ -262,7 +261,6 @@ where
                     opts.view = Some(value);
                 }
             }
-            "--dusk" => opts.face = Some("dusk".to_owned()),
             "--face" => {
                 if let Some(value) = optional_value(&args, &mut i) {
                     opts.face = Some(value);

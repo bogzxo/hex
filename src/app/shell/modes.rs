@@ -1,5 +1,5 @@
 //! The right end of the unified top bar (C# `DawnScene.Modes.cs`, `DawnScene.CompactTitleBar.cs`):
-//! the four workspace mode pills `[</> Dawn] [Engine] [Agentic] [>_ Dusk]` before the window buttons,
+//! the four workspace mode pills `[</> Code] [Engine] [Agentic] [>_ Terminal]` before the window buttons,
 //! the centered title ("Welcome  -  folder") and the quiet build line after it.
 
 use glam::vec2;
@@ -53,10 +53,10 @@ impl WorkspaceMode {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Dawn => "Dawn",
+            Self::Dawn => "Code",
             Self::Engine => "Engine",
             Self::Agentic => "Agentic",
-            Self::Dusk => "Dusk",
+            Self::Dusk => "Terminal",
         }
     }
 
@@ -757,7 +757,7 @@ impl HexApp {
             return;
         }
         if mode == WorkspaceMode::Dusk && !self.module_enabled(crate::modules::ModuleId::Dusk) {
-            self.set_status("Dusk module is disabled.", true);
+            self.set_status("Terminal module is disabled.", true);
             return;
         }
         if mode != WorkspaceMode::Dusk && self.dusk_active() {

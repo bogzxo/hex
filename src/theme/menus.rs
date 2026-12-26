@@ -2545,7 +2545,7 @@ impl MainMenuController {
         let rows = [
             (
                 "Agents/open",
-                "Show Agents or Dawn",
+                "Show Agents or Code",
                 "Ctrl+Alt+A",
                 "robot",
                 "agentic.toggle",

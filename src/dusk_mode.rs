@@ -57,10 +57,10 @@ impl DuskFace {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Dawn => "Dawn",
+            Self::Dawn => "Code",
             Self::Engine => "Engine",
             Self::Agentic => "Agentic",
-            Self::Dusk => "Dusk",
+            Self::Dusk => "Terminal",
         }
     }
 
@@ -79,10 +79,10 @@ impl DuskFace {
     #[must_use]
     pub const fn argument(self) -> &'static str {
         match self {
-            Self::Dawn => "dawn",
+            Self::Dawn => "code",
             Self::Engine => "engine",
             Self::Agentic => "agentic",
-            Self::Dusk => "dusk",
+            Self::Dusk => "terminal",
         }
     }
 
@@ -90,16 +90,16 @@ impl DuskFace {
     #[must_use]
     pub fn from_argument(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "dawn" | "noon" => Some(Self::Dawn),
+            "code" => Some(Self::Dawn),
             "engine" => Some(Self::Engine),
-            "agentic" | "agents" => Some(Self::Agentic),
-            "dusk" | "terminal" => Some(Self::Dusk),
+            "agentic" => Some(Self::Agentic),
+            "terminal" => Some(Self::Dusk),
             _ => None,
         }
     }
 }
 
-/// What Hex asked to start in: `--face=dusk` (or `--face dusk`).
+/// What Hex asked to start in: `--face=terminal` (or `--face terminal`).
 #[must_use]
 pub fn wants_dusk(face: Option<&str>) -> bool {
     face.and_then(DuskFace::from_argument) == Some(DuskFace::Dusk)
@@ -164,14 +164,14 @@ impl Default for DawnLayout {
     }
 }
 
-/// The title bar's words in Dusk: the folder (or `Dusk` with none) and the quiet `- Dusk` after it.
+/// The title bar's words in Dusk: the folder (or `Terminal` with none) and the quiet `- Terminal` after it.
 #[must_use]
 pub fn title_for(folder: Option<&str>, tab: Option<&str>) -> (String, String) {
     match folder.filter(|f| !f.is_empty()) {
-        Some(folder) => (folder.to_owned(), "\u{b7} Dusk".to_owned()),
+        Some(folder) => (folder.to_owned(), "\u{b7} Terminal".to_owned()),
         None => (
-            tab.filter(|t| !t.is_empty()).unwrap_or("Dusk").to_owned(),
-            "\u{b7} Dusk".to_owned(),
+            tab.filter(|t| !t.is_empty()).unwrap_or("Terminal").to_owned(),
+            "\u{b7} Terminal".to_owned(),
         ),
     }
 }
@@ -185,8 +185,8 @@ mod tests {
         for face in DuskFace::ALL {
             assert_eq!(DuskFace::from_argument(face.argument()), Some(face));
         }
-        assert!(wants_dusk(Some("DUSK")));
-        assert!(!wants_dusk(Some("dawn")));
+        assert!(wants_dusk(Some("TERMINAL")));
+        assert!(!wants_dusk(Some("code")));
         assert!(!wants_dusk(None));
     }
 
@@ -199,6 +199,6 @@ mod tests {
     #[test]
     fn title_names_the_folder() {
         assert_eq!(title_for(Some("horizon"), None).0, "horizon");
-        assert_eq!(title_for(None, None).0, "Dusk");
+        assert_eq!(title_for(None, None).0, "Terminal");
     }
 }

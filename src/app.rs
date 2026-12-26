@@ -1318,7 +1318,7 @@ impl HexApp {
         }
     }
 
-    /// Mounts the Dawn editor slot, welcome screen, and extensions host (deferred on `--face=dusk`).
+    /// Mounts the Dawn editor slot, welcome screen, and extensions host (deferred on `--face=terminal`).
     pub(super) fn ensure_dawn_core_mounted(&mut self) {
         if self.dawn_core_mounted {
             if self.deferred_startup_done && !self.extensions_started {
@@ -1365,7 +1365,7 @@ impl HexApp {
 
     fn build_ui(&mut self) {
         // Disk discovery (`modules.discover()`) and built-in extension activation are deferred
-        // until after Frame 1 paints so Dawn and `--face=dusk` open immediately.
+        // until after Frame 1 paints so Dawn and `--face=terminal` open immediately.
         self.theme.apply_to_ui(&mut self.ui);
         if let Some(scale) = self.options.ui_scale {
             self.interface_scale = scale;
@@ -1470,15 +1470,11 @@ impl HexApp {
             wb.set_exclusive_routing(true);
         }
 
-        let fast_dusk = self
-            .options
-            .face
-            .as_deref()
-            .is_some_and(|f| matches!(f.trim().to_ascii_lowercase().as_str(), "dusk" | "noon"))
+        let fast_dusk = crate::dusk_mode::wants_dusk(self.options.face.as_deref())
             && self.module_enabled(crate::modules::ModuleId::Dusk);
 
         // Lazy Frame-0 mounting: only construct the active sidebar view when visible, and skip
-        // Dawn editor/sidebar/extensions entirely when launched directly into `--face=dusk`.
+        // Dawn editor/sidebar/extensions entirely when launched directly into `--face=terminal`.
         if !fast_dusk {
             if self.sidebar_visible {
                 self.ensure_sidebar_page_mounted(self.sidebar_view);

@@ -175,7 +175,7 @@ impl HexApp {
             action: AppAction::RunCommand(id.to_owned()),
         };
         vec![
-            command(CONFIGURE, "Snippets: Edit the Ones for This Language", "Preferences"),
+            command(CONFIGURE, "Snippets: Configure Snippets for This Language", "Preferences"),
             command(INSERT, "Snippets: Insert Snippet...", "Edit"),
         ]
     }
@@ -201,7 +201,7 @@ impl HexApp {
             return;
         }
         if found.is_empty() {
-            self.set_status("There are no snippets for this language yet, \"Snippets: Edit the Ones for This Language\" makes some.", false);
+            self.set_status("There are no snippets for this language yet, \"Snippets: Configure Snippets for This Language\" makes some.", false);
             return;
         }
         found.sort_by_key(|one| one.name.to_lowercase());

@@ -2,11 +2,11 @@
 
 /// The command and its earlier label.
 pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
+    ("agentic.toggle", "Agents: Show Agents or Dawn"),
     ("dawn.carets_line_ends", "Edit: Add Carets at Line Ends"),
     ("dawn.clipboard_pin", "Edit: Pin a Copy"),
     ("dawn.focus", "View: Stage Focus Mode"),
     ("dawn.switch_view", "View: Switch Editor View"),
-    ("dawn.time_machine", "File: Time Machine (Local History)"),
     ("debug.abandon_entry", "Abandon the Faulted Entry"),
     ("debug.breakpoint.message", "Edit Breakpoint Message"),
     ("debug.close_why", "Why: Close"),
@@ -24,6 +24,11 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("designer.distribute_down", "Layout Designer: Distribute Down"),
     ("designer.hidl_tree", "Layout Designer: Ask the HIDL Server for the Layout Tree"),
     ("designer.screen_check", "Layout Designer: Check the Layout Against Every Preset Screen"),
+    ("dusk.enter", "View: Show Dusk (Terminal Workspace)"),
+    ("dusk.leave", "View: Show Dawn (Code Workspace)"),
+    ("dusk.page", "Dusk: Switch Page (Terminal, Output)"),
+    ("dusk.toggle", "View: Switch Between Dawn and Dusk"),
+    ("dusk.toggle_quake", "Dusk: Toggle Quake Dropdown Terminal"),
     ("edit.add_caret_above", "Edit: Add Caret Above"),
     ("edit.add_caret_below", "Edit: Add Caret Below"),
     ("edit.collapse_carets", "Edit: Collapse to One Caret"),
