@@ -3063,7 +3063,7 @@ impl HexApp {
         let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
         let (cursor_text, language_text) = match self.previews_status_override() {
             Some((cursor, lang)) => (cursor, lang.to_owned()),
-            None => (cursor_text, language),
+            None => (cursor_text, self.tools_language_text(language)),
         };
 
         // No line, language or encoding with no document, or where no document is on show.

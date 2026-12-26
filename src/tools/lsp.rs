@@ -278,6 +278,8 @@ struct ManagedServer {
     solution: Option<PathBuf>,
     server: Arc<LanguageServer>,
     failed_reported: bool,
+    /// What it is at work on, for the status bar.
+    work: Option<String>,
 }
 
 /// Host-callable LSP coordinator. Cheap and side-effect-free when constructed via `Default`.
@@ -385,6 +387,7 @@ impl LspManager {
                     solution: solution.map(Path::to_path_buf),
                     server,
                     failed_reported: false,
+                    work: None,
                 },
             );
         }
@@ -718,6 +721,12 @@ impl LspManager {
             .get(&doc_key(path))
             .and_then(|d| self.servers.get(&d.server_key))
             .is_some_and(|m| !m.server.is_ready() && m.server.failure().is_none())
+    }
+
+    /// What the server of a file is at work on, such as `Indexing 45%`. Until that is done it may know only a part.
+    pub fn work_of(&self, path: &Path) -> Option<&str> {
+        let document = self.documents.get(&doc_key(path))?;
+        self.servers.get(&document.server_key)?.work.as_deref()
     }
 
     pub fn server_label(&self, path: &Path) -> Option<&str> {
@@ -1263,6 +1272,7 @@ impl LspManager {
                 }
                 events.push(LspEvent::Diagnostics(pub_diag));
             }
+            managed.work = managed.server.progress().map(|work| work.to_string());
             while let Some(said) = managed.server.take_said() {
                 events.push(LspEvent::Message(said));
             }
@@ -1583,7 +1593,7 @@ impl LspManager {
         assert!(server.wait_ready(Duration::from_secs(10)), "the server is there");
         let key = make_server_key(&spec.name, &root, None);
         let server = Arc::new(server);
-        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false };
+        let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None };
         self.servers.insert(key, managed);
         self.start_with_spec(&spec, "", &root, None, path, lines).expect("it is open");
         ServerOverPipes(heard)

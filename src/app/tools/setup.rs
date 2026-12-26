@@ -1314,6 +1314,21 @@ impl super::super::HexApp {
         })
     }
 
+    /// The language of the active file as the status bar shows it, with what its server is at work on. Who sees no
+    /// suggestions then knows that the server is still reading the project.
+    pub(in crate::app) fn tools_language_text(&self, language: String) -> String {
+        let Some(path) = self.editor.active_path().filter(|_| !language.is_empty()) else {
+            return language;
+        };
+        if self.tools.lsp.is_starting(path) {
+            return format!("{language} \u{b7} Starting language server");
+        }
+        match self.tools.lsp.work_of(path) {
+            Some(work) => format!("{language} \u{b7} {work}"),
+            None => language,
+        }
+    }
+
     /// Opens the floating `GuidedSetupWindow` (`Overview` | `<Language>` | `All Languages`).
     pub(in crate::app) fn tools_open_server_setup(&mut self) {
         self.shell_close_command_palette();
