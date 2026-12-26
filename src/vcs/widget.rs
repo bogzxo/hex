@@ -20,13 +20,15 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::controls::TextBox;
 use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph};
 use horizon_ui::theme::{READABLE_CONTRAST, TextRole, composite, ensure_contrast};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
+use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
 use super::SourceControl;
 use super::blame::{format_relative_time, now_unix_secs};
 use super::graph::{GitGraphRow, max_lanes};
+use super::message_box::MessageBox;
 use super::status::GitChange;
 use super::stories::{StoryBoard, StoryFile};
 use super::view::{
@@ -41,7 +43,8 @@ const HEADER_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
 /// The room the header keeps for its title: the inset, "Source Control" at 15px and a gap.
 const HEADER_TITLE_ROOM: f32 = 134.0;
 const MODE_BAR_HEIGHT: f32 = 26.0;
-const COMMIT_INPUT_HEIGHT: f32 = 32.0;
+/// The line under the message that says it is too long.
+const LENGTH_NOTE_HEIGHT: f32 = 18.0;
 const COMMIT_BUTTON_HEIGHT: f32 = 30.0;
 const FILTER_HEIGHT: f32 = 28.0;
 const NOTICE_HEIGHT: f32 = 26.0;
@@ -139,6 +142,8 @@ struct LayoutRects {
     mode_bar: Rect,
     mode_tabs: [(Rect, SidebarMode); 3],
     commit_input: Rect,
+    /// What is wrong with the length of the message, and where that is said.
+    length_note: Option<(Rect, String)>,
     commit_button: Rect,
     amend_toggle: Rect,
     filter_input: Rect,
@@ -166,7 +171,15 @@ pub struct SourceControlView {
     flat: RefCell<Option<(u64, Rc<Vec<FlatRow>>)>>,
     paper: RefCell<Option<Paper>>,
     mode: SidebarMode,
+    message: MessageBox,
+    /// The repository whose message is shown.
+    message_of: Option<PathBuf>,
+    filter_box: TextBox,
     focus_target: TextTarget,
+    /// The field that had the caret when the keyboard went elsewhere. It gets it back.
+    left_from: TextTarget,
+    /// The field in which a button is held.
+    pressed_in: TextTarget,
     selected_row_id: Option<String>,
     selected_stash: Option<usize>,
     hover_pos: Option<Vec2>,
@@ -197,7 +210,12 @@ impl SourceControlView {
             flat: RefCell::new(None),
             paper: RefCell::new(None),
             mode: SidebarMode::Changes,
+            message: MessageBox::new(),
+            message_of: None,
+            filter_box: filter_box(),
             focus_target: TextTarget::None,
+            left_from: TextTarget::Commit,
+            pressed_in: TextTarget::None,
             selected_row_id: None,
             selected_stash: None,
             hover_pos: None,
@@ -228,6 +246,93 @@ impl SourceControlView {
     #[must_use]
     pub fn mode(&self) -> SidebarMode {
         self.mode
+    }
+
+    /// The font of the commit message, that of the code.
+    pub fn set_code_font(&mut self, font: Font) {
+        self.message.set_font(font);
+    }
+
+    /// Shows what the controller has. A commit empties the message, a branch or a merge brings one along, Escape empties the
+    /// filter.
+    fn show_texts(&mut self) {
+        let ctrl = self.controller.borrow();
+        let repo = ctrl.active_repository();
+        let draft = repo.map_or("", |repo| ctrl.commit_draft_for(repo));
+        let is_other = self.message_of.as_deref() != repo;
+        self.message.show(draft, is_other, repo.is_some());
+        if is_other {
+            self.message_of = repo.map(PathBuf::from);
+        }
+        if self.filter_box.text() != ctrl.filter() {
+            self.filter_box.set_text(ctrl.filter());
+        }
+        let hint = match self.mode {
+            SidebarMode::Graph => "Filter commits...",
+            SidebarMode::Stashes => "Filter stashes...",
+            SidebarMode::Changes => "Filter changes...",
+        };
+        if self.filter_box.placeholder != hint {
+            self.filter_box.set_placeholder(hint);
+        }
+        // The graph has no message.
+        if self.mode == SidebarMode::Graph && self.focus_target == TextTarget::Commit {
+            self.focus_target = TextTarget::None;
+        }
+    }
+
+    fn field(rects: &LayoutRects, target: TextTarget) -> Rect {
+        match target {
+            TextTarget::None => Rect::ZERO,
+            TextTarget::Commit => rects.commit_input,
+            TextTarget::Filter => rects.filter_input,
+        }
+    }
+
+    fn field_at(rects: &LayoutRects, point: Vec2) -> TextTarget {
+        let is_there = |&target: &TextTarget| Self::field(rects, target).contains(point);
+        [TextTarget::Commit, TextTarget::Filter].into_iter().find(is_there).unwrap_or_default()
+    }
+
+    /// Runs `act` with the filter field as if it were a widget of its own.
+    fn with_filter<R>(&mut self, bounds: Rect, ctx: &mut EventCtx, act: impl FnOnce(&mut TextBox, &mut EventCtx) -> R) -> R {
+        let field = self.compute_rects(bounds).filter_input;
+        let holds = ctx.focused && self.focus_target == TextTarget::Filter;
+        let filter_box = &mut self.filter_box;
+        let act = |ctx: &mut EventCtx| {
+            ctx.focused = holds;
+            act(filter_box, ctx)
+        };
+        ctx.forward(field, act).0
+    }
+
+    /// Gives an event to one of the fields, and the controller what changed in it.
+    fn send_to(&mut self, target: TextTarget, ctx: &mut EventCtx, event: &Event) {
+        let bounds = ctx.bounds;
+        match target {
+            TextTarget::None => return,
+            TextTarget::Commit => {
+                let field = self.compute_rects(bounds).commit_input;
+                self.message.event(field, ctx, self.focus_target == target, event);
+            }
+            TextTarget::Filter => self.with_filter(bounds, ctx, |filter, ctx| filter.event(ctx, event)),
+        }
+        self.keep_texts(ctx);
+    }
+
+    fn keep_texts(&mut self, ctx: &mut EventCtx) {
+        if let Some(message) = self.message.take_changed() {
+            self.controller.borrow_mut().set_commit_message(message.to_owned());
+            ctx.redraw();
+        }
+        if self.filter_box.text() != self.controller.borrow().filter() {
+            self.controller.borrow_mut().set_filter(self.filter_box.text().to_owned());
+            self.scroll_ease.stop();
+            self.graph_ease.stop();
+            self.scroll_offset = 0.0;
+            self.graph_scroll = 0.0;
+            ctx.redraw();
+        }
     }
 
     /// Switches the visible Source Control pane without firing background Git work.
@@ -402,11 +507,15 @@ impl SourceControlView {
         let pad_x = 10.0;
         let inner_w = (bounds.width - pad_x * 2.0).max(0.0);
 
-        let (commit_input, commit_button, amend_toggle) = if self.mode == SidebarMode::Graph {
-            (Rect::ZERO, Rect::ZERO, Rect::ZERO)
+        let (commit_input, length_note, commit_button, amend_toggle) = if self.mode == SidebarMode::Graph {
+            (Rect::ZERO, None, Rect::ZERO, Rect::ZERO)
         } else {
-            let input = Rect::new(bounds.x + pad_x, y, inner_w, COMMIT_INPUT_HEIGHT);
-            y += COMMIT_INPUT_HEIGHT + 8.0;
+            // The files below keep the larger part of the panel.
+            let input = Rect::new(bounds.x + pad_x, y, inner_w, self.message.height(inner_w, bounds.height * 0.4));
+            y += input.height;
+            let too_long = self.message.too_long(self.controller.borrow().message_lengths());
+            let length_note = too_long.map(|note| (Rect::new(input.x, y + 2.0, inner_w, LENGTH_NOTE_HEIGHT), note));
+            y += if length_note.is_some() { LENGTH_NOTE_HEIGHT + 4.0 } else { 8.0 };
 
             // The Amend checkbox sits beside the Commit button (VS Code's amend, C# `git.amend_command`).
             let amend_w = 62.0_f32.min(inner_w * 0.4);
@@ -418,7 +527,7 @@ impl SourceControlView {
             );
             let amend = Rect::new(btn.right() + 8.0, y, amend_w, COMMIT_BUTTON_HEIGHT);
             y += COMMIT_BUTTON_HEIGHT + 10.0;
-            (input, btn, amend)
+            (input, length_note, btn, amend)
         };
 
         let filter_input = Rect::new(bounds.x + pad_x, y, inner_w, FILTER_HEIGHT);
@@ -475,6 +584,7 @@ impl SourceControlView {
             mode_bar,
             mode_tabs,
             commit_input,
+            length_note,
             commit_button,
             amend_toggle,
             filter_input,
@@ -824,7 +934,7 @@ impl SourceControlView {
         true
     }
 
-    fn handle_pointer_down(&mut self, ctx: &mut EventCtx, pos: Vec2, button: MouseButton) {
+    fn handle_pointer_down(&mut self, ctx: &mut EventCtx, event: &Event, pos: Vec2, button: MouseButton) {
         ctx.focus();
         let rects = self.compute_rects(ctx.bounds);
 
@@ -872,6 +982,19 @@ impl SourceControlView {
                     return;
                 }
             }
+        }
+
+        // A press in a field is the field's. The right button opens the menu of texts there once it is let go.
+        let field = Self::field_at(&rects, pos);
+        if field != TextTarget::None {
+            if self.focus_target != field {
+                self.leave_field(ctx, event);
+            }
+            self.focus_target = field;
+            self.pressed_in = field;
+            self.send_to(field, ctx, event);
+            ctx.redraw();
+            return;
         }
 
         if button == MouseButton::Right
@@ -937,19 +1060,6 @@ impl SourceControlView {
                 }
             }
 
-            // Commit input / button / filter input
-            if rects.commit_input.contains(pos) {
-                self.focus_target = TextTarget::Commit;
-                ctx.redraw();
-                ctx.consume();
-                return;
-            }
-            if rects.filter_input.contains(pos) {
-                self.focus_target = TextTarget::Filter;
-                ctx.redraw();
-                ctx.consume();
-                return;
-            }
             if rects.amend_toggle.contains(pos) {
                 self.focus_target = TextTarget::None;
                 // Without git there is nothing to amend, and the controller leaves it off.
@@ -1181,25 +1291,30 @@ impl SourceControlView {
         ctx.redraw();
     }
 
-    fn handle_key(&mut self, ctx: &mut EventCtx, key: Key, mods: horizon_input::Modifiers) {
+    /// Tells the field with the caret that it loses it.
+    fn leave_field(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let left = Event { event: InputEvent::Focus(false), ..event.clone() };
+        self.send_to(self.focus_target, ctx, &left);
+        self.focus_target = TextTarget::None;
+        self.pressed_in = TextTarget::None;
+    }
+
+    /// Does what a key asks for in the panel. Says whether the key belongs to the field with the caret instead.
+    fn handle_key(&mut self, ctx: &mut EventCtx, key: Key, mods: horizon_input::Modifiers) -> bool {
         if key == Key::Escape {
             if self.menu.take().is_some() || self.pending_confirm.take().is_some() {
                 ctx.redraw();
                 ctx.consume();
-                return;
+                return false;
             }
             if self.focus_target == TextTarget::Filter {
                 self.controller.borrow_mut().set_filter(String::new());
-                self.focus_target = TextTarget::None;
-                ctx.redraw();
-                ctx.consume();
-                return;
             }
             if self.focus_target != TextTarget::None {
                 self.focus_target = TextTarget::None;
                 ctx.redraw();
                 ctx.consume();
-                return;
+                return false;
             }
         }
 
@@ -1210,7 +1325,7 @@ impl SourceControlView {
             }
             ctx.redraw();
             ctx.consume();
-            return;
+            return false;
         }
 
         // Ctrl+Alt+Enter or Ctrl+Enter commits from anywhere inside the sidebar.
@@ -1226,43 +1341,31 @@ impl SourceControlView {
                     ctx,
                 );
                 ctx.consume();
-                return;
+                return false;
             }
         }
 
         if self.focus_target == TextTarget::Commit {
-            if key == Key::Up || key == Key::Down {
-                // Walk the recent commit messages (older with Up, newer with Down).
-                let mut ctrl = self.controller.borrow_mut();
-                if let Some(repo) = ctrl.active_repository().map(PathBuf::from) {
-                    ctrl.recall_message(&repo, key == Key::Up);
-                }
-                ctx.redraw();
-                ctx.consume();
-                return;
+            if !self.message.leaves_with(key, mods) {
+                return MessageBox::takes(key, mods);
             }
-            if key == Key::Backspace {
-                let mut ctrl = self.controller.borrow_mut();
-                if let Some(repo) = ctrl.active_repository().map(PathBuf::from) {
-                    let mut draft = ctrl.commit_draft_for(&repo).to_owned();
-                    draft.pop();
-                    ctrl.set_commit_message(draft);
-                }
-                ctx.redraw();
-                ctx.consume();
+            // Walk the recent commit messages (older with Up, newer with Down).
+            let older = key == Key::Up;
+            let mut ctrl = self.controller.borrow_mut();
+            if let Some(repo) = ctrl.active_repository().map(PathBuf::from) {
+                ctrl.recall_message(&repo, older);
+                self.message.show_recalled(ctrl.commit_draft_for(&repo), older);
             }
-            return;
+            ctx.redraw();
+            ctx.consume();
+            return false;
         }
         if self.focus_target == TextTarget::Filter {
-            if key == Key::Backspace {
-                let mut ctrl = self.controller.borrow_mut();
-                let mut next = ctrl.filter().to_owned();
-                next.pop();
-                ctrl.set_filter(next);
-                ctx.redraw();
-                ctx.consume();
+            // Down goes on to what was found.
+            if key != Key::Down {
+                return !matches!(key, Key::Enter | Key::KeypadEnter | Key::Tab | Key::Up);
             }
-            return;
+            self.focus_target = TextTarget::None;
         }
 
         match self.mode {
@@ -1270,6 +1373,7 @@ impl SourceControlView {
             SidebarMode::Graph => self.handle_graph_key(ctx, key),
             SidebarMode::Stashes => {}
         }
+        false
     }
 
     fn handle_changes_key(&mut self, ctx: &mut EventCtx, key: Key) {
@@ -1372,38 +1476,6 @@ impl SourceControlView {
             ctx.consume();
         }
     }
-
-    fn handle_text(&mut self, ctx: &mut EventCtx, text: &str) {
-        if text.is_empty() || text.chars().all(char::is_control) {
-            return;
-        }
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
-        if clean.is_empty() {
-            return;
-        }
-        match self.focus_target {
-            TextTarget::Commit => {
-                let mut ctrl = self.controller.borrow_mut();
-                if let Some(repo) = ctrl.active_repository().map(PathBuf::from) {
-                    let mut draft = ctrl.commit_draft_for(&repo).to_owned();
-                    draft.push_str(&clean);
-                    ctrl.set_commit_message(draft);
-                }
-                ctx.redraw();
-                ctx.consume();
-            }
-            TextTarget::Filter => {
-                let mut ctrl = self.controller.borrow_mut();
-                let mut next = ctrl.filter().to_owned();
-                next.push_str(&clean);
-                ctrl.set_filter(next);
-                self.scroll_offset = 0.0;
-                ctx.redraw();
-                ctx.consume();
-            }
-            TextTarget::None => {}
-        }
-    }
 }
 
 impl Widget for SourceControlView {
@@ -1433,7 +1505,53 @@ impl Widget for SourceControlView {
     }
 
     fn accepts_text(&self) -> bool {
-        self.focus_target != TextTarget::None
+        match self.focus_target {
+            TextTarget::None => false,
+            TextTarget::Commit => self.controller.borrow().active_repository().is_some(),
+            TextTarget::Filter => true,
+        }
+    }
+
+    fn theme_changed(&mut self, theme: &Theme) {
+        self.message.theme_changed(theme);
+        self.filter_box.theme_changed(theme);
+    }
+
+    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
+        self.message.scale_changed(ui_scale, display_scale);
+        self.filter_box.scale_changed(ui_scale, display_scale);
+    }
+
+    fn prepare_measure(&mut self, _font: &Font) -> bool {
+        self.message.prepare_measure()
+    }
+
+    fn interpolating(&self) -> bool {
+        self.mode != SidebarMode::Graph && self.message.interpolating()
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
+        let rects = self.compute_rects(bounds);
+        match Self::field_at(&rects, point) {
+            _ if self.menu.is_some() => Vec::new(),
+            TextTarget::None => Vec::new(),
+            TextTarget::Commit => self.message.menu(rects.commit_input, point),
+            TextTarget::Filter => self.filter_box.context_menu_at(rects.filter_input, point),
+        }
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        let bounds = ctx.bounds;
+        let done = match self.focus_target {
+            TextTarget::None => false,
+            TextTarget::Commit => {
+                let field = self.compute_rects(bounds).commit_input;
+                self.message.menu_action(field, ctx, id)
+            }
+            TextTarget::Filter => self.with_filter(bounds, ctx, |filter, ctx| filter.on_context_menu_action(id, ctx)),
+        };
+        self.keep_texts(ctx);
+        done
     }
 
     fn accepts_scroll(&self) -> bool {
@@ -1448,6 +1566,13 @@ impl Widget for SourceControlView {
         if self.controller.borrow_mut().pump() {
             ctx.redraw();
         }
+        self.show_texts();
+        let bounds = ctx.bounds;
+        if self.mode != SidebarMode::Graph {
+            let field = self.compute_rects(bounds).commit_input;
+            self.message.tick(field, ctx, self.focus_target == TextTarget::Commit, dt);
+        }
+        self.with_filter(bounds, ctx, |filter, ctx| filter.tick(ctx, dt));
         self.tick_stories(ctx, dt);
         let ease = match self.mode {
             SidebarMode::Graph => &self.graph_ease,
@@ -1470,12 +1595,14 @@ impl Widget for SourceControlView {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        self.show_texts();
         match &event.event {
             InputEvent::Pointer(ptr) => match ptr.phase {
                 Phase::Down if ptr.button != MouseButton::Middle => {
-                    self.handle_pointer_down(ctx, ptr.position, ptr.button);
+                    self.handle_pointer_down(ctx, event, ptr.position, ptr.button);
                 }
                 Phase::Move => {
+                    self.send_to(self.pressed_in, ctx, event);
                     let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
                     let next_in = ctx.bounds.contains(ptr.position);
                     self.hover_pos = next_in.then_some(ptr.position);
@@ -1492,7 +1619,8 @@ impl Widget for SourceControlView {
                         ctx.redraw();
                     }
                 }
-                Phase::Down | Phase::Up | Phase::Cancel => {}
+                Phase::Up | Phase::Cancel => self.send_to(std::mem::take(&mut self.pressed_in), ctx, event),
+                Phase::Down => {}
             },
             InputEvent::MouseMotion(pos) => {
                 let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
@@ -1503,6 +1631,13 @@ impl Widget for SourceControlView {
                 }
             }
             InputEvent::Scroll(scroll) => {
+                let field = self.compute_rects(ctx.bounds).commit_input;
+                // With Ctrl the wheel makes code larger, which this isn't.
+                if field.contains(event.mouse) && self.message.scrolls(field) && !event.modifiers.primary() {
+                    self.send_to(TextTarget::Commit, ctx, event);
+                    ctx.consume();
+                    return;
+                }
                 let body = self.scroll_body(ctx.bounds);
                 if body.contains(event.mouse) {
                     let max_scroll = self.max_body_scroll(body.height);
@@ -1525,13 +1660,25 @@ impl Widget for SourceControlView {
                 key,
                 down: true,
                 repeat: _,
-            } => self.handle_key(ctx, *key, event.modifiers),
-            InputEvent::Text(text) => self.handle_text(ctx, text),
-            InputEvent::Paste(text) => self.handle_text(ctx, text),
+            } => {
+                if self.handle_key(ctx, *key, event.modifiers) {
+                    self.send_to(self.focus_target, ctx, event);
+                }
+            }
             InputEvent::Focus(false) => {
-                self.focus_target = TextTarget::None;
+                self.left_from = self.focus_target;
+                self.leave_field(ctx, event);
                 self.menu = None;
                 ctx.redraw();
+            }
+            InputEvent::Focus(true) => {
+                self.focus_target = self.left_from;
+                self.show_texts();
+                self.send_to(self.focus_target, ctx, event);
+                ctx.redraw();
+            }
+            InputEvent::Text(_) | InputEvent::Paste(_) | InputEvent::Composition { .. } => {
+                self.send_to(self.focus_target, ctx, event);
             }
             _ => {}
         }
@@ -1646,6 +1793,10 @@ impl Widget for SourceControlView {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
+        self.paint_between(ctx, 1.0);
+    }
+
+    fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
         if ctx.bounds.is_empty() {
             return;
         }
@@ -1790,17 +1941,20 @@ impl Widget for SourceControlView {
 
         // Commit box input + button (hidden on the Graph tab so commits get full sidebar height).
         if self.mode != SidebarMode::Graph {
-            paint_commit_box(
+            let hint = if commit_box.placeholder.is_empty() { "Commit message" } else { &commit_box.placeholder };
+            self.message.paint(rects.commit_input, ctx, self.focus_target == TextTarget::Commit, hint, fraction);
+            if let Some((place, note)) = &rects.length_note {
+                let note = fit_text(font, note, caption_px, place.width);
+                draw_text_centered_y(ctx.canvas, font, &note, place.x + 2.0, place.center().y, caption_px, theme.warning());
+            }
+            paint_commit_button(
                 ctx.canvas,
                 font,
                 theme,
                 &commit_box,
-                rects.commit_input,
                 rects.commit_button,
-                self.focus_target == TextTarget::Commit,
                 self.hover_pos
                     .is_some_and(|p| rects.commit_button.contains(p)),
-                body_px,
                 caption_px,
                 radius,
             );
@@ -1825,21 +1979,18 @@ impl Widget for SourceControlView {
         }
 
         // Filter input
-        paint_text_input(
-            ctx.canvas,
+        self.filter_box.paint(&mut Paint {
+            canvas: &mut *ctx.canvas,
             font,
             theme,
-            rects.filter_input,
-            filter,
-            match self.mode {
-                SidebarMode::Graph => "Filter commits...",
-                SidebarMode::Stashes => "Filter stashes...",
-                SidebarMode::Changes => "Filter changes...",
-            },
-            self.focus_target == TextTarget::Filter,
-            caption_px,
-            radius,
-        );
+            bounds: rects.filter_input,
+            viewport: ctx.viewport,
+            scale: ctx.scale,
+            focused: ctx.focused && self.focus_target == TextTarget::Filter,
+            hovered: self.hover_pos.is_some_and(|p| rects.filter_input.contains(p)),
+            pressed: false,
+            enabled: ctx.enabled,
+        });
 
         // Optional Stash action bar
         if let Some((stash_btn, stash_all_btn)) = rects.stash_bar {
@@ -2277,36 +2428,16 @@ fn readable_side(ink: Color) -> Color {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_commit_box(
+fn paint_commit_button(
     canvas: &mut Canvas,
     font: &Font,
     theme: &Theme,
     state: &CommitBoxState,
-    input_rect: Rect,
     button_rect: Rect,
-    focused: bool,
     button_hovered: bool,
-    body_px: f32,
     caption_px: f32,
     radius: f32,
 ) {
-    let placeholder = if state.placeholder.is_empty() {
-        "Commit message"
-    } else {
-        &state.placeholder
-    };
-    paint_text_input(
-        canvas,
-        font,
-        theme,
-        input_rect,
-        &state.message,
-        placeholder,
-        focused,
-        body_px,
-        radius,
-    );
-
     let (fill, on_fill) = crate::theme::accent_fill_and_ink(theme);
     let bg = if state.ready {
         if button_hovered {
@@ -2340,55 +2471,12 @@ fn paint_commit_box(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_text_input(
-    canvas: &mut Canvas,
-    font: &Font,
-    theme: &Theme,
-    rect: Rect,
-    value: &str,
-    placeholder: &str,
-    focused: bool,
-    px: f32,
-    radius: f32,
-) {
-    canvas.rounded_rect(rect, radius, theme.background);
-    canvas.stroke_rect(
-        rect,
-        radius,
-        if focused { 1.5 } else { 1.0 },
-        if focused { theme.accent } else { theme.border },
-    );
-    let inner_w = (rect.width - 20.0).max(0.0);
-    let shown = if value.is_empty() {
-        fit_text(font, placeholder, px, inner_w)
-    } else {
-        value.to_owned()
-    };
-    let ink = if value.is_empty() {
-        theme.muted
-    } else {
-        theme.text
-    };
-    canvas.clipped(Rect::new(rect.x + 9.0, rect.y, inner_w, rect.height), |c| {
-        draw_text_centered_y(c, font, &shown, rect.x + 10.0, rect.center().y, px, ink);
-        if focused {
-            let cx = rect.x
-                + 10.0
-                + if value.is_empty() {
-                    0.0
-                } else {
-                    font.measure(value, px).x
-                }
-                + 1.0;
-            c.line(
-                Vec2::new(cx, rect.y + 6.0),
-                Vec2::new(cx, rect.bottom() - 6.0),
-                1.5,
-                theme.accent,
-            );
-        }
-    });
+fn filter_box() -> TextBox {
+    let mut field = TextBox::new("");
+    field.set_max_length(400);
+    // The size of the letters in the list below.
+    field.set_text_scale(12.5 / 14.0);
+    field
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3174,7 +3262,7 @@ fn graph_commit_matches(commit: &super::graph::GitGraphCommit, query_lower: &str
             .any(|r| r.to_ascii_lowercase().contains(query_lower))
 }
 
-fn draw_text_centered_y(
+pub(super) fn draw_text_centered_y(
     canvas: &mut Canvas,
     font: &Font,
     text: &str,
@@ -3236,7 +3324,7 @@ fn draw_icon_glyph(
     );
 }
 
-fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
+pub(super) fn fit_text(font: &Font, text: &str, px: f32, max_width: f32) -> String {
     if max_width <= 0.0 || text.is_empty() {
         return String::new();
     }
@@ -3372,6 +3460,204 @@ mod question_tests {
         }
         // Git itself refuses that one if it would lose something.
         assert_eq!(question_before(&delete(false)), None);
+    }
+}
+
+#[cfg(test)]
+mod message_tests {
+    use horizon_input::{InputState, Modifiers};
+    use horizon_ui::{Ui, WidgetId};
+
+    use super::*;
+
+    const BOUNDS: Rect = Rect::new(0.0, 0.0, 400.0, 700.0);
+
+    /// The panel with two repositories that have a commit each.
+    struct Panel {
+        ui: Ui,
+        id: WidgetId,
+        input: InputState,
+        vcs: SharedSourceControl,
+        folder: PathBuf,
+    }
+
+    impl Panel {
+        fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("hex-message-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            let repositories = ["first", "second"].map(|name| {
+                let repository = folder.join(name);
+                std::fs::create_dir_all(&repository).unwrap();
+                let git = |arguments: &[&str]| {
+                    let done = std::process::Command::new("git").arg("-C").arg(&repository).args(arguments).output().unwrap();
+                    assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+                };
+                git(&["init", "-q", "-b", "main"]);
+                for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+                    git(&["config", key, value]);
+                }
+                std::fs::write(repository.join("a"), "1").unwrap();
+                git(&["add", "-A"]);
+                git(&["commit", "-q", "-m", &format!("Begin {name}")]);
+                repository
+            });
+            let vcs: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
+            vcs.borrow_mut().attach_workspace(repositories.into());
+            let mut ui = Ui::new();
+            let id = ui.add(SourceControlView::new(Rc::clone(&vcs)));
+            ui.style_mut(id).unwrap().size = BOUNDS.size();
+            let mut panel = Self { ui, id, input: InputState::default(), vcs, folder };
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while panel.vcs.borrow().repositories().iter().filter(|repository| repository.status.is_some()).count() < 2 {
+                assert!(std::time::Instant::now() < until, "both repositories are read");
+                panel.vcs.borrow_mut().tick(0.25);
+                panel.frame();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panel.goes_to("first");
+            panel
+        }
+
+        fn frame(&mut self) {
+            self.ui.update(&self.input, BOUNDS, 0.016);
+            self.input.end_frame();
+            self.ui.draw(&mut Canvas::new(), 1.0);
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.input.push(event);
+            self.frame();
+        }
+
+        fn goes_to(&mut self, repository: &str) {
+            let root = self.folder.join(repository);
+            self.vcs.borrow_mut().set_active_repository(Some(root));
+            self.frame();
+            assert!(self.vcs.borrow().active_repository().is_some_and(|active| active.ends_with(repository)));
+        }
+
+        fn view(&self) -> &SourceControlView {
+            self.ui.get(self.id).unwrap()
+        }
+
+        fn click(&mut self, target: TextTarget) {
+            let at = SourceControlView::field(&self.view().compute_rects(BOUNDS), target).center();
+            for down in [true, false] {
+                self.send(InputEvent::mouse(MouseButton::Left, down, at));
+            }
+            assert_eq!(self.view().focus_target, target);
+        }
+
+        fn types(&mut self, text: &str) {
+            for letter in text.chars() {
+                self.send(InputEvent::Text(letter.to_string()));
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.send(InputEvent::key(key, true));
+            self.send(InputEvent::key(key, false));
+        }
+
+        fn with_primary(&mut self, key: Key) {
+            let mac = cfg!(target_os = "macos");
+            self.send(InputEvent::Modifiers(Modifiers { control: !mac, super_key: mac, ..Modifiers::default() }));
+            self.key(key);
+            self.send(InputEvent::Modifiers(Modifiers::default()));
+        }
+
+        fn draft(&self) -> String {
+            let vcs = self.vcs.borrow();
+            vcs.commit_draft_for(vcs.active_repository().unwrap()).to_owned()
+        }
+
+        fn end(self) {
+            let folder = self.folder.clone();
+            drop(self);
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn a_message_is_written_like_any_text() {
+        let mut panel = Panel::new("text");
+        panel.click(TextTarget::Commit);
+        let low = panel.view().compute_rects(BOUNDS).commit_input.height;
+        panel.types("Frst line");
+        panel.key(Key::Home);
+        panel.key(Key::Right);
+        panel.types("i");
+        assert_eq!(panel.draft(), "First line");
+        panel.key(Key::End);
+        panel.key(Key::Enter);
+        panel.types("why");
+        assert_eq!(panel.draft(), "First line\nwhy");
+        assert!(panel.view().compute_rects(BOUNDS).commit_input.height > low + 5.0, "it grows with its text");
+        panel.with_primary(Key::Z);
+        assert!(panel.draft().starts_with("First line") && !panel.draft().contains("why"), "{:?}", panel.draft());
+        panel.with_primary(Key::A);
+        panel.types("x");
+        assert_eq!(panel.draft(), "x");
+        panel.end();
+    }
+
+    #[test]
+    fn a_line_that_is_too_long_is_named_while_the_caret_is_in_it() {
+        let mut panel = Panel::new("long");
+        panel.vcs.borrow_mut().set_message_lengths(10, 20);
+        panel.click(TextTarget::Commit);
+        let note = |panel: &Panel| panel.view().compute_rects(BOUNDS).length_note.map(|(_, note)| note);
+        panel.types("0123456789");
+        assert_eq!(note(&panel), None);
+        panel.types("ab");
+        assert_eq!(note(&panel).as_deref(), Some("2 characters over 10 in this line"));
+        panel.key(Key::Enter);
+        panel.types("0123456789ab");
+        assert_eq!(note(&panel), None, "the other lines may be longer");
+        panel.end();
+    }
+
+    #[test]
+    fn every_repository_keeps_its_message_and_older_ones_come_back() {
+        let mut panel = Panel::new("drafts");
+        panel.click(TextTarget::Commit);
+        panel.types("for the first");
+        panel.goes_to("second");
+        assert_eq!(panel.draft(), "");
+        panel.types("mine");
+        panel.goes_to("first");
+        assert_eq!(panel.draft(), "for the first");
+        panel.goes_to("second");
+        assert_eq!(panel.draft(), "mine");
+        // Up goes to the beginning of the text first, and from there to the messages before.
+        panel.key(Key::Home);
+        panel.key(Key::Up);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while panel.draft() == "mine" {
+            assert!(std::time::Instant::now() < until, "the older message comes");
+            panel.key(Key::Up);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(panel.draft(), "Begin second");
+        panel.key(Key::End);
+        panel.key(Key::Down);
+        assert_eq!(panel.draft(), "mine");
+        panel.end();
+    }
+
+    #[test]
+    fn the_filter_is_written_in_its_middle_and_emptied_with_escape() {
+        let mut panel = Panel::new("filter");
+        panel.click(TextTarget::Filter);
+        panel.types("abd");
+        panel.key(Key::Left);
+        panel.types("c");
+        assert_eq!(panel.vcs.borrow().filter(), "abcd");
+        assert_eq!(panel.draft(), "", "it isn't the message");
+        panel.key(Key::Escape);
+        assert_eq!(panel.vcs.borrow().filter(), "");
+        assert_eq!(panel.view().filter_box.text(), "");
+        panel.end();
     }
 }
 

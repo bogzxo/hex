@@ -1200,8 +1200,11 @@ impl HexApp {
             }
             SidebarView::SourceControl if self.vcs_panel.is_none() => {
                 let vcs_shared = Rc::clone(&self.vcs);
+                let font = self.theme.code_font_face();
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let w = pane_ui.add(SourceControlView::new(vcs_shared));
+                    let mut view = SourceControlView::new(vcs_shared);
+                    view.set_code_font(font);
+                    let w = pane_ui.add(view);
                     pane_ui.set_style(
                         w,
                         Style {

@@ -20,6 +20,7 @@ pub mod line_staging;
 pub mod merge;
 mod merge_panes;
 pub mod merge_widget;
+mod message_box;
 pub mod process;
 pub mod rebase;
 mod refs;
@@ -106,6 +107,7 @@ pub struct SourceControl {
     repo_indices: HashMap<String, usize>,
     active_repo: Option<PathBuf>,
     commit_drafts: HashMap<String, String>,
+    message_lengths: [usize; 2],
     smart_commit: SmartCommitMode,
     no_verify: bool,
     sign_off: bool,
@@ -235,6 +237,7 @@ impl Default for SourceControl {
             repo_indices: HashMap::new(),
             active_repo: None,
             commit_drafts: HashMap::new(),
+            message_lengths: [50, 72],
             smart_commit: SmartCommitMode::Ask,
             no_verify: false,
             sign_off: false,
@@ -2483,6 +2486,16 @@ impl SourceControl {
             self.commit_drafts.insert(path_key(&repo), message);
             self.dirty = true;
         }
+    }
+
+    /// How long the first line of a message and the others may be before the panel says so.
+    pub fn set_message_lengths(&mut self, subject: usize, line: usize) {
+        self.message_lengths = [subject, line];
+        self.dirty = true;
+    }
+
+    pub(crate) fn message_lengths(&self) -> [usize; 2] {
+        self.message_lengths
     }
 
     #[must_use]

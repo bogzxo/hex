@@ -39,7 +39,7 @@ use crate::settings::{
 use crate::terminal::Terminal;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
 use crate::tools::AddedServerSpec;
-use crate::vcs::SmartCommitMode;
+use crate::vcs::{SmartCommitMode, SourceControlView};
 use crate::workspace::ExplorerPanel;
 use horizon_terminal::settings::TerminalSettings;
 
@@ -973,6 +973,13 @@ impl super::HexApp {
             if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
                 term.set_font(face);
                 term.set_theme(&ui_theme);
+            }
+        });
+
+        let (vcs, face) = (self.vcs_panel, self.theme.code_font_face());
+        self.with_sidebar_ui(|ui| {
+            if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
+                view.set_code_font(face);
             }
         });
 
