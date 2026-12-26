@@ -369,6 +369,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("workbench.action.openSettings", "view.settings"),
     ("workbench.action.splitEditor", "editor.split"),
     ("workbench.action.splitEditorDown", "editor.split_down"),
+    ("workbench.action.moveEditorToNextGroup", "editor.move_to_next_group"),
+    ("workbench.action.moveEditorToPreviousGroup", "editor.move_to_previous_group"),
     ("workbench.action.toggleZenMode", "dawn.zen"),
     ("editor.action.toggleMinimap", "view.toggle_minimap"),
     ("editor.action.toggleRenderWhitespace", "view.toggle_whitespace"),

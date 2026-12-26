@@ -1968,6 +1968,12 @@ impl HexApp {
     }
 
     fn close_active_tab(&mut self) {
+        let (group, front) = (self.editor.group_in_use(), self.editor.active_tab().map(EditorTab::id));
+        // The other group has the file too, so only this one is done with it.
+        if front.is_some_and(|tab| self.with_editor(|ed| ed.leave_group(tab, group))) {
+            self.after_tab_change();
+            return;
+        }
         let closing = self.tab_identity(None);
         let prompt = self.with_editor(|ed| ed.request_close_active());
         let closed = match prompt {
@@ -2910,9 +2916,14 @@ impl HexApp {
     }
 
     fn sync_editor_tabs(&mut self) {
-        let (summaries, active) = self.with_editor(|ed| {
+        // The tab under the pointer stays the one it is until the button is up.
+        let host = self.workbench_host.and_then(|id| self.ui.get::<DockWorkbenchHost>(id));
+        if host.is_some_and(DockWorkbenchHost::holds_a_tab) {
+            return;
+        }
+        let summaries = self.with_editor(|ed| {
             ed.keep_changed_tabs();
-            (ed.tab_summaries(), ed.active_index())
+            ed.tab_summaries()
         });
         let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
         self.documents_state.shown_unsaved = unsaved.collect();
@@ -2927,35 +2938,38 @@ impl HexApp {
                 s
             })
             .collect();
-        if let Some(wb_id) = self.workbench_host {
-            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
-                let items: Vec<TabItem<String>> = summaries
-                    .into_iter()
-                    .map(|s| {
-                        // Scenes, prefabs, layouts and the manifest are told apart on the tab.
-                        let icon = s.path.as_deref().and_then(crate::workspace::hor_kind_icon);
-                        let mut label = s.name;
-                        if s.external_change == Some(ExternalChangeKind::Deleted) {
-                            label.push_str(" (deleted)");
-                        }
-                        if s.dirty {
-                            label.push_str(" *");
-                        }
-                        let item = TabItem::new(format!("tab-{}", s.id.0), label)
-                            .with_closable(!s.pinned)
-                            .with_slanted(s.preview);
-                        match icon {
-                            Some(icon) => item.with_icon(icon),
-                            None => item,
-                        }
-                    })
-                    .collect();
-                let mut strip = TabStrip::new(items);
-                if let Some(idx) = active {
-                    strip.set_active(idx);
-                }
-                wb.set_center_tabs(TabStripView::new(strip));
+        let item = |s: &crate::editor::TabSummary| {
+            // Scenes, prefabs, layouts and the manifest are told apart on the tab.
+            let icon = s.path.as_deref().and_then(crate::workspace::hor_kind_icon);
+            let mut label = s.name.clone();
+            if s.external_change == Some(ExternalChangeKind::Deleted) {
+                label.push_str(" (deleted)");
             }
+            if s.dirty {
+                label.push_str(" *");
+            }
+            let item = TabItem::new(format!("tab-{}", s.id.0), label)
+                .with_closable(!s.pinned)
+                .with_slanted(s.preview);
+            match icon {
+                Some(icon) => item.with_icon(icon),
+                None => item,
+            }
+        };
+        let rows = [0, 1].map(|group| {
+            let tabs: Vec<_> = self.editor.tabs_of_group(group).into_iter().map(|place| &summaries[place]).collect();
+            let mut strip = TabStrip::new(tabs.iter().map(|tab| item(tab)).collect::<Vec<TabItem<String>>>());
+            let shown = self.editor.shown_in_group(group);
+            if let Some(at) = tabs.iter().position(|tab| Some(tab.id) == shown) {
+                strip.set_active(at);
+            }
+            (tabs.iter().map(|tab| tab.id).collect(), strip)
+        });
+        let [(first, left), (second, right)] = rows;
+        self.documents_state.rows = [first, second];
+        if let Some(wb) = self.workbench_host.and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id)) {
+            wb.set_tabs_of(0, TabStripView::new(left));
+            wb.set_tabs_of(1, TabStripView::new(right));
         }
         self.tabs_dirty = false;
         self.status_cache = None;
@@ -3516,27 +3530,8 @@ impl HexApp {
             .map(|wb| (wb.drain_tab_actions(), wb.drain_routed_actions()))
             .unwrap_or_default();
 
-        for action in tab_actions {
-            match action {
-                Action::Selected(idx) => self.queue.push(AppAction::SelectTab(idx)),
-                Action::Custom(ref raw) => {
-                    if let Some(idx_str) = raw.strip_prefix("close:") {
-                        if let Ok(idx) = idx_str.parse::<usize>() {
-                            self.queue.push(AppAction::CloseTab(idx));
-                        }
-                    } else if let Some(index) = raw.strip_prefix("hex.tab_keep:") {
-                        let index = index.parse().ok();
-                        self.keep_tab(index.and_then(|index: usize| self.editor.tab(index)).map(EditorTab::id));
-                    } else if let Some((from, to)) = raw
-                        .strip_prefix("tab-moved:")
-                        .and_then(|places| places.split_once("->"))
-                        && let (Ok(from), Ok(to)) = (from.parse(), to.parse())
-                    {
-                        self.queue.push(AppAction::MoveTab(from, to));
-                    }
-                }
-                _ => {}
-            }
+        for (group, action) in tab_actions {
+            self.documents_route_tab_action(group, &action);
         }
 
         let btabs = self.bottom_tabs;

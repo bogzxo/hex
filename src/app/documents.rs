@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::{Ui, WidgetId};
+use horizon::ui::{Action, Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_syntax::FoldKind;
 use horizon_text::{LetterCase, TextDocument, TextPosition};
@@ -34,16 +34,18 @@ use horizon_text::{LetterCase, TextDocument, TextPosition};
 use super::saving_words;
 use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::dock::DockWorkbenchHost;
+use crate::dock::{DockWorkbenchHost, SecondRow};
 use crate::editor::{
     ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP,
-    SaveOutcome, SideBySideDiff, SplitDrag, SplitHandle, TabId,
+    SaveOutcome, SideBySideDiff, SplitDrag, SplitHandle, TabId, TabPlace,
 };
 use crate::theme::ComparisonMenu;
 
 /// Smallest width either split pane may be dragged to, and the smallest height when they are above each other.
 const MIN_PANE_W: f32 = 120.0;
 const MIN_PANE_H: f32 = 72.0;
+/// How far from an edge of the editor a tab is let go to split it there, as a part of its size.
+const EDGE: f32 = 1.0 / 3.0;
 /// Pointer distance from an even split within which the divider snaps to the middle.
 const SPLIT_SNAP_UNITS: f32 = 12.0;
 
@@ -101,6 +103,8 @@ struct AppliedLayout {
     top: i32,
     /// The width of the left pane, or the height of the upper one.
     first: i32,
+    /// The height of what stands between two panes above each other, the tabs and breadcrumbs of the lower one.
+    head: i32,
     active_left: bool,
 }
 
@@ -118,8 +122,15 @@ pub(super) struct DocumentsState {
     pub(super) told: Vec<TabId>,
     /// The tabs whose file was gone when the strip was last made.
     pub(super) shown_deleted: Vec<TabId>,
+    /// The tabs of each group in the order of its row, to know which one was clicked.
+    pub(super) rows: [Vec<TabId>; 2],
+    /// The tab that is dragged out of its row.
+    dragged: Option<TabId>,
+    /// The comparison of the group with the keyboard, and the one of the other group.
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
+    second_diff_slot: Option<WidgetId>,
+    mounted_second_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
     mounted_secondary: Option<TabId>,
     /// The tab that was in the second pane last, also while its editor is back in it.
@@ -140,7 +151,7 @@ pub(super) struct DocumentsState {
 impl DocumentsState {
     /// Whether the text of a tab other than the one in the editor slot is on screen.
     pub(super) fn mounted_beside(&self) -> bool {
-        self.mounted_diff.is_some() || self.mounted_secondary.is_some()
+        self.mounted_diff.is_some() || self.mounted_secondary.is_some() || self.mounted_second_diff.is_some()
     }
 }
 
@@ -393,6 +404,12 @@ fn room_to_split(room: Rect, stacked: bool) -> (f32, f32) {
     ((all - SPLIT_GAP).max(0.0), least)
 }
 
+/// The place in an action of a dragged tab.
+fn point_of(text: &str) -> Option<Vec2> {
+    let (x, y) = text.split_once(':')?;
+    Some(vec2(x.parse().ok()?, y.parse().ok()?))
+}
+
 fn pane(at: Rect) -> Style {
     Style {
         anchor: Origin::TopLeft,
@@ -434,6 +451,10 @@ impl super::HexApp {
         center.set_style(diff, fill_both());
         center.set_visible(diff, false);
 
+        let second_diff = center.add(SideBySideDiff::placeholder());
+        center.set_style(second_diff, pane(Rect::ZERO));
+        center.set_visible(second_diff, false);
+
         let secondary = center.add(CodeEditor::new(""));
         center.set_style(secondary, pane(Rect::ZERO));
         center.set_visible(secondary, false);
@@ -443,13 +464,14 @@ impl super::HexApp {
         center.set_visible(handle, false);
 
         self.documents_state.diff_slot = Some(diff);
+        self.documents_state.second_diff_slot = Some(second_diff);
         self.documents_state.secondary_slot = Some(secondary);
         self.documents_state.handle = Some(handle);
     }
 
     /// Returns every widget this module mounted to the `Editor`. Call before touching tabs.
     pub(super) fn documents_unmount(&mut self) {
-        self.documents_sync_mounts(None, None, false);
+        self.documents_sync_mounts([None, None], None, false);
     }
 
     /// Mounts what the active tab needs beyond the primary editor slot (the diff viewer, the
@@ -459,23 +481,18 @@ impl super::HexApp {
             return;
         }
         self.documents_ensure_slots();
-        let active = self.editor.active_tab();
-        let active_id = active.map(|t| t.id());
-        let want_diff = active.filter(|t| t.is_diff()).map(|t| t.id());
-        let want_secondary = if want_diff.is_none() && self.editor.is_split() {
-            self.editor.split_tabs().1.filter(|id| {
-                Some(*id) != active_id
-                    && self
-                        .editor
-                        .tab_by_id(*id)
-                        .is_some_and(|(_, tab)| tab.can_split())
-            })
-        } else {
-            None
-        };
-        let want_twin = want_diff.is_none() && self.editor.is_twin();
-        self.documents_sync_mounts(want_diff, want_secondary, want_twin);
+        let is_diff = |id: &TabId| self.editor.tab_by_id(*id).is_some_and(|(_, tab)| tab.is_diff());
+        let (front, beside) = (self.editor.active_tab().map(EditorTab::id), self.documents_tab_beside());
+        let want_diffs = [front.filter(is_diff), beside.filter(is_diff)];
+        let want_secondary = beside.filter(|id| !is_diff(id));
+        self.documents_sync_mounts(want_diffs, want_secondary, self.editor.is_twin());
         self.documents_layout();
+    }
+
+    /// The tab that the group without the keyboard shows, unless it is the one of the other group too.
+    pub(super) fn documents_tab_beside(&self) -> Option<TabId> {
+        let (front, beside) = self.editor.split_tabs();
+        beside.filter(|_| beside != front)
     }
 
     /// The tab whose editor is in the second split pane.
@@ -498,13 +515,27 @@ impl super::HexApp {
         wb.ensure_center_ui().get_mut::<CodeEditor>(slot).map(work)
     }
 
-    /// Runs `work` on the comparison that is in the window.
+    /// Runs `work` on the comparison that is in the window, in the group with the keyboard.
     pub(super) fn documents_with_shown_diff<R>(
         &mut self,
         work: impl FnOnce(&mut SideBySideDiff) -> R,
     ) -> Option<R> {
-        self.documents_state.mounted_diff?;
-        let slot = self.documents_state.diff_slot?;
+        self.documents_with_diff(false, work)
+    }
+
+    /// The same for the other group with `beside`.
+    pub(super) fn documents_with_diff<R>(
+        &mut self,
+        beside: bool,
+        work: impl FnOnce(&mut SideBySideDiff) -> R,
+    ) -> Option<R> {
+        let state = &self.documents_state;
+        let (mounted, slot) = if beside {
+            (state.mounted_second_diff, state.second_diff_slot)
+        } else {
+            (state.mounted_diff, state.diff_slot)
+        };
+        let slot = slot.filter(|_| mounted.is_some())?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?;
         wb.ensure_center_ui()
             .get_mut::<SideBySideDiff>(slot)
@@ -513,7 +544,7 @@ impl super::HexApp {
 
     fn documents_sync_mounts(
         &mut self,
-        want_diff: Option<TabId>,
+        want_diffs: [Option<TabId>; 2],
         want_secondary: Option<TabId>,
         want_twin: bool,
     ) {
@@ -528,20 +559,29 @@ impl super::HexApp {
         let state = &mut self.documents_state;
         let editor = &mut self.editor;
 
-        if state.mounted_diff != want_diff {
-            if let (Some(old), Some(slot_id)) = (state.mounted_diff.take(), state.diff_slot)
-                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
+        let mut diffs = [
+            (state.diff_slot, &mut state.mounted_diff, want_diffs[0]),
+            (state.second_diff_slot, &mut state.mounted_second_diff, want_diffs[1]),
+        ];
+        // Both go back into their tabs first, since two that change places would each be asked for while they are out.
+        for (slot, mounted, want) in &mut diffs {
+            if **mounted != *want
+                && let (Some(old), Some(slot)) = (mounted.take(), *slot)
+                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot)
                 && !editor.swap_tab_diff(old, slot)
             {
                 // The tab went away while mounted: do not hand its diff to the next tab.
                 *slot = SideBySideDiff::placeholder();
             }
-            if let (Some(id), Some(slot_id)) = (want_diff, state.diff_slot)
-                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
+        }
+        for (slot, mounted, want) in diffs {
+            if *mounted != want
+                && let (Some(id), Some(slot)) = (want, slot)
+                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot)
                 && editor.swap_tab_diff(id, slot)
             {
                 slot.take_colors(&theme);
-                state.mounted_diff = Some(id);
+                *mounted = Some(id);
             }
         }
 
@@ -595,39 +635,92 @@ impl super::HexApp {
             .unwrap_or(Rect::ZERO)
     }
 
-    /// The room that the two panes of a split share, below the rows above the text.
+    /// The room that the two panes of a split share, below the rows above the text and without what stands between them.
     fn documents_split_room(&self) -> Rect {
         let (body, top) = (self.documents_body_rect(), self.outline_text_top());
-        Rect::new(body.x, body.y + top, body.width.max(0.0), (body.height - top).max(0.0))
+        let height = body.height - top - self.documents_lower_head();
+        Rect::new(body.x, body.y + top, body.width.max(0.0), height.max(0.0))
+    }
+
+    /// The height of the tabs and the breadcrumbs of the lower one of two editors above each other.
+    fn documents_lower_head(&self) -> f32 {
+        if !self.editor.is_split() || !self.editor.is_split_stacked() {
+            return 0.0;
+        }
+        let host = self.workbench_host.and_then(|id| self.ui.get::<DockWorkbenchHost>(id));
+        host.map_or(0.0, |host| host.center_rects().0.height) + self.outline_crumbs_height()
+    }
+
+    /// How long the first of two panes is, in the direction the editor is split in.
+    fn documents_first_pane(&self) -> f32 {
+        let (usable, least) = room_to_split(self.documents_split_room(), self.editor.is_split_stacked());
+        if usable > least * 2.0 {
+            (usable * self.editor.split_ratio()).round().clamp(least, usable - least)
+        } else {
+            (usable * 0.5).round()
+        }
+    }
+
+    /// The place of a group from the corner of the document area, without its tabs. The breadcrumbs are at its top.
+    pub(super) fn documents_group_place(&self, group: usize) -> Rect {
+        let body = self.documents_body_rect();
+        let whole = Rect::new(0.0, 0.0, body.width, body.height);
+        if !self.editor.is_split() {
+            return if group == 0 { whole } else { Rect::ZERO };
+        }
+        let first = self.documents_first_pane();
+        if self.editor.is_split_stacked() {
+            let end = self.outline_text_top() + first;
+            let begin = end + SPLIT_GAP + self.documents_lower_head() - self.outline_crumbs_height();
+            [Rect::new(0.0, 0.0, body.width, end), Rect::new(0.0, begin, body.width, (body.height - begin).max(0.0))][group]
+        } else {
+            let begin = first + SPLIT_GAP;
+            [Rect::new(0.0, 0.0, first, body.height), Rect::new(begin, 0.0, (body.width - begin).max(0.0), body.height)][group]
+        }
+    }
+
+    /// The place of what a group shows, below the rows above it.
+    pub(super) fn documents_text_place(&self, group: usize) -> Rect {
+        let place = self.documents_group_place(group);
+        // The rows that belong to the program and not to a file are at the top only.
+        let is_lower = group == 1 && self.editor.is_split_stacked();
+        let top = if is_lower { self.outline_crumbs_height() } else { self.outline_text_top() };
+        Rect::new(place.x, place.y + top, place.width, (place.height - top).max(0.0))
+    }
+
+    /// Whether something else is shown in place of the editor of a tab, a picture or a table.
+    fn documents_is_covered(&self, tab: TabId) -> bool {
+        self.previews_has_picture(tab) || self.notebooks_table_is_of(tab)
     }
 
     fn documents_layout(&mut self) {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
-        let room = self.documents_split_room();
         let has_docs = !self.editor.is_empty();
         // The extensions manager, a contributed view or the merge editor own the center.
         let overlay = self.extensions_overlay_active();
-        // A picture, a rendered page or the layout designer fill the center in place of the editor.
+        // A picture, a rendered page or the layout designer stand in place of the editor.
         let covered = self.previews_covers_editor()
             || self.designer_covers_editor()
             || self.notebooks_table_covers_editor();
-        let diff_mounted = self.documents_state.mounted_diff.is_some();
-        let diff_shown = diff_mounted && !overlay;
-        let split = (self.documents_state.mounted_secondary.is_some()
-            || self.documents_state.mounted_twin)
-            && !diff_mounted
-            && !overlay
-            && !covered;
-        let active_left = self.editor.active_pane_is_left();
-        let (stacked, top) = (self.editor.is_split_stacked(), self.outline_text_top());
-        let (usable, least) = room_to_split(room, stacked);
-        let first = if split && usable > least * 2.0 {
-            (usable * self.editor.split_ratio()).round().clamp(least, usable - least)
+        let state = &self.documents_state;
+        let diff_mounted = state.mounted_diff.is_some();
+        let second_diff_shown = state.mounted_second_diff.is_some() && !overlay;
+        let second_shown = (state.mounted_secondary.is_some_and(|tab| !self.documents_is_covered(tab)) || state.mounted_twin)
+            && !overlay;
+        let split = self.editor.is_split() && !overlay;
+        let front = self.editor.group_in_use();
+        let stacked = self.editor.is_split_stacked();
+        let room = self.documents_split_room();
+        let first = self.documents_first_pane();
+        let places = [front, 1 - front].map(|group| self.documents_text_place(group));
+        let between = if stacked {
+            Rect::new(0.0, self.outline_text_top() + first, room.width, SPLIT_GAP)
         } else {
-            (usable * 0.5).round()
+            Rect::new(first, 0.0, SPLIT_GAP, self.documents_body_rect().height)
         };
+        let top = self.outline_text_top();
         let wanted = AppliedLayout {
             split,
             stacked,
@@ -635,28 +728,32 @@ impl super::HexApp {
             height: room.height.round() as i32,
             top: top.round() as i32,
             first: first as i32,
-            active_left,
+            head: self.documents_lower_head().round() as i32,
+            active_left: front == 0,
         };
 
         let slot = self.editor_slot;
-        let (diff, secondary, handle) = (
-            self.documents_state.diff_slot,
-            self.documents_state.secondary_slot,
-            self.documents_state.handle,
-        );
-        let changed = self.documents_state.applied != Some(wanted);
+        let state = &self.documents_state;
+        let (diff, second_diff, secondary, handle) =
+            (state.diff_slot, state.second_diff_slot, state.secondary_slot, state.handle);
+        let changed = state.applied != Some(wanted);
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
             return;
         };
+        let second_row = if !split {
+            SecondRow::None
+        } else if stacked {
+            SecondRow::Below(top + first + SPLIT_GAP)
+        } else {
+            SecondRow::Beside(first + SPLIT_GAP)
+        };
+        wb.place_tab_rows(second_row, front);
         let center = wb.ensure_center_ui();
 
-        show(center, diff, diff_shown);
-        show(
-            center,
-            slot,
-            has_docs && !diff_mounted && !overlay && !covered,
-        );
-        show(center, secondary, split);
+        show(center, diff, diff_mounted && !overlay);
+        show(center, second_diff, second_diff_shown);
+        show(center, slot, has_docs && !diff_mounted && !overlay && !covered);
+        show(center, secondary, second_shown);
         show(center, handle, split);
 
         if !changed {
@@ -664,31 +761,24 @@ impl super::HexApp {
         }
         self.documents_state.applied = Some(wanted);
         if split {
-            let part = |from: f32, length: f32| {
-                pane(if stacked {
-                    Rect::new(0.0, top + from, room.width, length)
-                } else {
-                    Rect::new(from, top, length, room.height)
-                })
-            };
-            let (before, behind) = (part(0.0, first), part(first + SPLIT_GAP, (usable - first).max(0.0)));
-            let (active, other) = if active_left { (before, behind) } else { (behind, before) };
-            if let Some(id) = slot {
-                center.set_style(id, active);
+            for id in [slot, diff].into_iter().flatten() {
+                center.set_style(id, pane(places[0]));
             }
-            if let Some(id) = secondary {
-                center.set_style(id, other);
+            for id in [secondary, second_diff].into_iter().flatten() {
+                center.set_style(id, pane(places[1]));
             }
             if let Some(id) = handle {
-                center.set_style(id, part(first, SPLIT_GAP));
+                center.set_style(id, pane(between));
                 if let Some(handle) = center.get_mut::<SplitHandle>(id) {
                     handle.set_stacked(stacked);
                 }
             }
-        } else if let Some(id) = slot {
-            let mut style = fill_both();
-            style.margin.top = top;
-            center.set_style(id, style);
+        } else {
+            for id in [slot, diff].into_iter().flatten() {
+                let mut style = fill_both();
+                style.margin.top = top;
+                center.set_style(id, style);
+            }
         }
     }
 
@@ -702,6 +792,17 @@ impl super::HexApp {
         self.documents_state.diff_slot
     }
 
+    #[cfg(test)]
+    pub(super) fn documents_second_diff_slot(&self) -> Option<WidgetId> {
+        self.documents_state.second_diff_slot
+    }
+
+    /// The center widget that shows what the group without the keyboard has, a text or a comparison.
+    fn documents_slot_beside(&self) -> Option<WidgetId> {
+        let state = &self.documents_state;
+        if state.mounted_second_diff.is_some() { state.second_diff_slot } else { state.secondary_slot }
+    }
+
     /// Whether nothing may open a row above or between the lines now. The pointer would suddenly be over another line,
     /// or a menu that belongs to a word would stand beside another one.
     pub(super) fn documents_text_stays(&self) -> bool {
@@ -713,7 +814,8 @@ impl super::HexApp {
         if self.mode_covers_workbench() {
             return false;
         }
-        let slots = [self.editor_slot, self.documents_state.secondary_slot, self.documents_state.diff_slot];
+        let state = &self.documents_state;
+        let slots = [self.editor_slot, state.secondary_slot, state.diff_slot, state.second_diff_slot];
         self.read_center_ui(|ui| ui.captured().is_some_and(|held| slots.contains(&Some(held)) && ui.is_visible(held)))
             .unwrap_or(false)
     }
@@ -778,6 +880,7 @@ impl super::HexApp {
         }
         let (room, stacked) = (self.documents_split_room(), self.editor.is_split_stacked());
         let (usable, least) = room_to_split(room, stacked);
+        self.tabs_dirty = true;
         if usable <= least * 2.0 {
             return;
         }
@@ -798,13 +901,13 @@ impl super::HexApp {
     /// The side with the keyboard is the file Hex is about: once the pointer is released, a click
     /// into the other pane makes that tab the active one (panes keep their sides).
     pub(super) fn documents_follow_split_focus(&mut self) {
-        let secondary_id = self.documents_state.mounted_secondary;
-        let Some(slot) = self.documents_state.secondary_slot else {
-            return;
-        };
-        if secondary_id.is_none() && !self.documents_state.mounted_twin {
+        if !self.editor.is_split() {
             return;
         }
+        // A picture or a table has a widget of its own.
+        let beside = self.documents_tab_beside();
+        let cover = beside.and_then(|tab| self.previews_picture_widget(tab).or_else(|| self.notebooks_table_widget(tab)));
+        let slots = [self.documents_slot_beside(), cover];
         let Some(wb_id) = self.workbench_host else {
             return;
         };
@@ -813,7 +916,7 @@ impl super::HexApp {
             .get_mut::<DockWorkbenchHost>(wb_id)
             .map(|wb| {
                 let center = wb.ensure_center_ui();
-                center.focused() == Some(slot) && center.captured().is_none()
+                center.focused().is_some() && slots.contains(&center.focused()) && center.captured().is_none()
             })
             .unwrap_or(false);
         if wants_focus {
@@ -822,19 +925,163 @@ impl super::HexApp {
     }
 
     fn documents_go_to_other_pane(&mut self) {
-        let Some(secondary_id) = self.documents_state.mounted_secondary else {
+        let group = 1 - self.editor.group_in_use();
+        if let Some(tab) = self.editor.shown_in_group(group) {
+            self.documents_show_in(group, tab);
+        }
+    }
+
+    /// Brings a tab to the front in one of the groups, which has the keyboard then.
+    pub(super) fn documents_show_in(&mut self, group: usize, tab: TabId) {
+        let is_there = self.editor.shown_in_group(group) == Some(tab);
+        if is_there && group != self.editor.group_in_use() && self.editor.is_twin() {
             self.documents_turn_twin();
-            return;
-        };
-        if let Some((index, _)) = self.editor.tab_by_id(secondary_id) {
+            self.tabs_dirty = true;
+        } else if let Some((index, _)) = self.editor.tab_by_id(tab) {
+            self.editor.aim_at_group(group);
             self.select_tab(index);
+        }
+    }
+
+    /// What was done with the tabs of a group.
+    pub(super) fn documents_route_tab_action(&mut self, group: usize, action: &Action) {
+        let row = &self.documents_state.rows[group];
+        let at = |place: &str| row.get(place.parse::<usize>().ok()?).copied();
+        let raw = match action {
+            Action::Selected(place) => {
+                if let Some(tab) = row.get(*place).copied() {
+                    self.documents_show_in(group, tab);
+                }
+                return;
+            }
+            Action::Custom(raw) => raw.as_str(),
+            _ => return,
+        };
+        if let Some(tab) = raw.strip_prefix("close:").and_then(at) {
+            self.documents_close_in(group, tab);
+        } else if let Some(tab) = raw.strip_prefix("hex.tab_keep:").and_then(at) {
+            self.keep_tab(Some(tab));
+        } else if let Some((from, to)) = raw.strip_prefix("tab-moved:").and_then(|places| places.split_once("->")) {
+            let place = |tab: Option<TabId>| self.editor.tab_by_id(tab?).map(|(place, _)| place);
+            let (moved, goes) = (at(from), at(to));
+            if let (Some(moved), Some(from), Some(to), Ok(row_to)) = (moved, place(moved), place(goes), to.parse()) {
+                self.move_tab(from, to);
+                // The row stays as the pointer left it until the button is up, and so does what is known of it.
+                let row = &mut self.documents_state.rows[group];
+                row.retain(|tab| *tab != moved);
+                row.insert(row.len().min(row_to), moved);
+            }
+            self.tabs_dirty = true;
+        } else if let Some(tab) = raw.strip_prefix("hex.tab_drag_start:").and_then(at) {
+            self.documents_state.dragged = Some(tab);
+        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_move:").and_then(point_of) {
+            let mark = self.documents_state.dragged.and_then(|tab| self.documents_drop_place(group, tab, point));
+            self.documents_mark_drop(mark.map(|(_, mark)| mark));
+        } else if let Some(point) = raw.strip_prefix("hex.tab_drag_drop:").and_then(point_of) {
+            let dragged = self.documents_state.dragged.take();
+            let place = dragged.and_then(|tab| Some((tab, self.documents_drop_place(group, tab, point)?.0)));
+            self.documents_mark_drop(None);
+            if let Some((tab, place)) = place {
+                let before = self.documents_tab_at(point).filter(|(row, _)| place == TabPlace::Group(*row));
+                self.documents_move_to_group(tab, place, before.map(|(_, tab)| tab));
+            }
+            self.tabs_dirty = true;
+        } else if raw == "hex.tab_drag_cancel" {
+            self.documents_state.dragged = None;
+            self.documents_mark_drop(None);
+            self.tabs_dirty = true;
+        }
+    }
+
+    /// Closes a tab of a group. The file stays open when the other group has it too.
+    pub(super) fn documents_close_in(&mut self, group: usize, tab: TabId) {
+        if self.with_editor(|ed| ed.leave_group(tab, group)) {
+            self.after_tab_change();
+        } else if let Some((index, _)) = self.editor.tab_by_id(tab) {
+            self.mount_active_editor();
+            self.queue.push(AppAction::CloseTab(index));
+        }
+        // The row has taken it away by itself, also when the question about unsaved text is answered with no.
+        self.tabs_dirty = true;
+    }
+
+    /// The tab at a point of the window, with the group whose row it is in.
+    pub(super) fn documents_tab_at(&mut self, point: Vec2) -> Option<(usize, TabId)> {
+        let font = self.ui.font.clone();
+        let (group, place) = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?.tab_at(&font, point)?;
+        Some((group, *self.documents_state.rows[group].get(place)?))
+    }
+
+    fn documents_mark_drop(&mut self, mark: Option<Rect>) {
+        if let Some(host) = self.workbench_host.and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id)) {
+            host.mark_drop(mark);
+        }
+    }
+
+    /// Where a tab goes that is let go at `point`, and what is marked for it. Without a second group each edge of the
+    /// editor makes one.
+    fn documents_drop_place(&self, from: usize, tab: TabId, point: Vec2) -> Option<(TabPlace, Rect)> {
+        let host = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
+        let body = host.center_rects().1;
+        if self.editor.is_split() {
+            let to = 1 - from;
+            let row = host.tab_rows()[to];
+            let place = self.documents_group_place(to);
+            let place = Rect::new(body.x + place.x, body.y + place.y, place.width, place.height);
+            let mark = [row, place].into_iter().find(|area| area.contains(point))?;
+            return Some((TabPlace::Group(to), mark));
+        }
+        let can_stay = self.editor.tab_count() > 1 || self.editor.tab_by_id(tab).is_some_and(|(_, tab)| tab.can_split());
+        if !body.contains(point) || !can_stay {
+            return None;
+        }
+        let (x, y) = ((point.x - body.x) / body.width, (point.y - body.y) / body.height);
+        let (group, stacked) = match (x, y) {
+            (..EDGE, _) => (0, false),
+            (x, _) if x > 1.0 - EDGE => (1, false),
+            (_, ..EDGE) => (0, true),
+            (_, y) if y > 1.0 - EDGE => (1, true),
+            _ => return None,
+        };
+        let half = if stacked { vec2(body.width, body.height * 0.5) } else { vec2(body.width * 0.5, body.height) };
+        let at = body.min() + half * if stacked { vec2(0.0, group as f32) } else { vec2(group as f32, 0.0) };
+        Some((TabPlace::NewGroup { group, stacked }, Rect::new(at.x, at.y, half.x, half.y)))
+    }
+
+    /// Puts a tab into another group, before one of its tabs or behind all of them.
+    fn documents_move_to_group(&mut self, tab: TabId, place: TabPlace, before: Option<TabId>) {
+        self.keep_tab(Some(tab));
+        let moved = self.with_editor(|ed| {
+            let moved = ed.move_to_group(tab, place);
+            if moved {
+                ed.put_before(tab, before);
+            }
+            moved
+        });
+        if moved {
+            self.after_tab_change();
+        } else {
+            self.mount_active_editor();
+            self.set_status("There is nothing to put this tab beside.", false);
+        }
+    }
+
+    /// The active tab goes into the first group, the left or upper one, or into the second.
+    fn documents_move_active(&mut self, group: usize) {
+        let Some(tab) = self.editor.active_tab().map(EditorTab::id) else { return };
+        let place = if self.editor.is_split() {
+            TabPlace::Group(group)
+        } else {
+            TabPlace::NewGroup { group, stacked: false }
+        };
+        if place != TabPlace::Group(self.editor.group_in_use()) {
+            self.documents_move_to_group(tab, place, None);
         }
     }
 
     /// The keyboard goes to the first pane of a split, the left or upper one, or to the second.
     fn documents_focus_pane(&mut self, left: bool) {
-        let is_there = self.documents_state.mounted_secondary.is_some() || self.documents_state.mounted_twin;
-        if !self.editor.is_split() || !is_there {
+        if !self.editor.is_split() {
             self.set_status("The editor isn't split.", false);
         } else if self.editor.active_pane_is_left() != left {
             self.documents_go_to_other_pane();
@@ -940,16 +1187,17 @@ impl super::HexApp {
                     self.preferences_refresh();
                 }
                 DiffViewAction::Stage { was, text, whole } => {
-                    let Some((path, staged)) = self.documents_shown_diff_of_git() else { continue };
+                    let Some((path, staged)) = self.documents_shown_diff_of_git(false) else { continue };
                     self.vcs.borrow_mut().stage_version(&path, staged, was, text, whole);
                 }
             }
         }
     }
 
-    /// The file whose comparison with one of Git's versions is in the window, and whether that is the staged one with the last commit.
-    pub(super) fn documents_shown_diff_of_git(&mut self) -> Option<(PathBuf, bool)> {
-        self.documents_with_shown_diff(|diff| {
+    /// The file whose comparison with one of Git's versions is in the group with the keyboard, or in the other one with `beside`, and
+    /// whether that is the staged one with the last commit.
+    pub(super) fn documents_shown_diff_of_git(&mut self, beside: bool) -> Option<(PathBuf, bool)> {
+        self.documents_with_diff(beside, |diff| {
             let is_gits = matches!(diff.kind, DiffKind::Changes | DiffKind::Staged);
             is_gits.then(|| (diff.path().to_path_buf(), diff.kind == DiffKind::Staged))
         })?
@@ -1084,9 +1332,11 @@ impl super::HexApp {
         let (id, state) = (Some(tab.id()), &self.documents_state);
         let slot_if = |shown: Option<TabId>, slot| if shown == id { slot } else { None };
         let there = if tab.is_diff() {
-            slot_if(state.mounted_diff, state.diff_slot).and_then(|slot| {
-                self.read_center_ui(|ui| ui.get::<SideBySideDiff>(slot).map(SideBySideDiff::is_right_dirty))
-            })
+            slot_if(state.mounted_diff, state.diff_slot)
+                .or_else(|| slot_if(state.mounted_second_diff, state.second_diff_slot))
+                .and_then(|slot| {
+                    self.read_center_ui(|ui| ui.get::<SideBySideDiff>(slot).map(SideBySideDiff::is_right_dirty))
+                })
         } else if tab.is_placeholder() {
             None
         } else {
@@ -1230,6 +1480,8 @@ impl super::HexApp {
             command("view.focus_right_editor", "View: Focus Right Editor", "View", "Ctrl+K Ctrl+Right"),
             command("view.focus_upper_editor", "View: Focus Upper Editor", "View", "Ctrl+K Ctrl+Up"),
             command("view.focus_lower_editor", "View: Focus Lower Editor", "View", "Ctrl+K Ctrl+Down"),
+            command("editor.move_to_next_group", "View: Move Editor into Next Group", "View", "Ctrl+K Shift+Right"),
+            command("editor.move_to_previous_group", "View: Move Editor into Previous Group", "View", "Ctrl+K Shift+Left"),
             command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
             command(
                 "places.forward",
@@ -1492,6 +1744,8 @@ impl super::HexApp {
             "editor.split_down" => self.documents_toggle_split(true),
             "view.focus_left_editor" | "view.focus_upper_editor" => self.documents_focus_pane(true),
             "view.focus_right_editor" | "view.focus_lower_editor" => self.documents_focus_pane(false),
+            "editor.move_to_next_group" => self.documents_move_active(1),
+            "editor.move_to_previous_group" => self.documents_move_active(0),
             "places.back" => self.documents_navigate(Editor::navigate_back, "There is nowhere further back to go."),
             "places.forward" => self.documents_navigate(Editor::navigate_forward, "There is nowhere further on to go."),
             "places.last_edit" => self.documents_navigate(Editor::go_to_last_edit, "There is no other edit to go to."),
@@ -1554,6 +1808,7 @@ impl super::HexApp {
         let was_split = self.editor.is_split();
         let split = self.with_editor(|ed| ed.toggle_split(stacked));
         self.mount_active_editor();
+        self.tabs_dirty = true;
         self.layout_dirty = true;
         if split {
             self.set_status(

@@ -497,7 +497,7 @@ fn compares(window: &mut Window, project: &Path, staged: bool) {
     let (root, file) = (project.to_path_buf(), project.join("main.rs"));
     app(window).vcs_state.pending_diff = Some((root.clone(), file.clone(), staged));
     app(window).vcs.borrow_mut().request_diff(root, file, staged);
-    until(window, |app| app.documents_shown_diff_of_git().is_some_and(|(_, is_staged)| is_staged == staged));
+    until(window, |app| app.documents_shown_diff_of_git(false).is_some_and(|(_, is_staged)| is_staged == staged));
     window.frame();
 }
 
@@ -513,7 +513,7 @@ fn a_comparison_asked_for_twice_keeps_its_tab() {
         }
         drop(vcs);
         window.frame();
-        until(&mut window, |app| app.vcs_state.pending_diff.is_none() && app.documents_shown_diff_of_git().is_some());
+        until(&mut window, |app| app.vcs_state.pending_diff.is_none() && app.documents_shown_diff_of_git(false).is_some());
         let is_preview = app(&mut window).editor.active_tab().map(crate::editor::EditorTab::is_preview);
         assert_eq!(is_preview, Some(!keeps));
     }

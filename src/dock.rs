@@ -38,7 +38,7 @@ pub use auxiliary::{
     AuxiliaryWindowManager, AuxiliaryWindowState, clamp_auxiliary_bounds, format_auxiliary_title,
 };
 pub use host::{
-    ActionOrigin, CENTER_TAB_BAR_HEIGHT, DockWorkbenchHost, RoutedAction, ZONE_AGENTS,
+    ActionOrigin, CENTER_TAB_BAR_HEIGHT, DockWorkbenchHost, RoutedAction, SecondRow, ZONE_AGENTS,
     ZONE_EDITOR_LEFT, ZONE_EDITOR_RIGHT, ZONE_TERMINAL,
 };
 pub use layout::{

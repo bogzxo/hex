@@ -192,7 +192,7 @@ pub(super) struct VcsState {
     /// asked for once and not on every poll.
     blame_asked: Option<(PathBuf, u64)>,
     /// The comparison whose versions were read last, whether it is one of staged changes, and the status they belong to.
-    versions_of: Option<(PathBuf, bool, u64)>,
+    versions_of: [Option<(PathBuf, bool, u64)>; 2],
     /// The file and document version the gutter last saw, and how long until it is measured.
     gutter_seen: Option<(PathBuf, u64)>,
     gutter_quiet: f32,
@@ -1175,30 +1175,36 @@ impl super::HexApp {
 
     /// The file of the comparison in the window was written, which is a change for a comparison that isn't an editor.
     pub(super) fn vcs_read_versions_again(&mut self) {
-        self.vcs_state.versions_of = None;
+        self.vcs_state.versions_of = Default::default();
     }
 
-    /// The comparison in the window goes along with what is staged and committed, in Hex or by another program.
+    /// The comparisons in the window go along with what is staged and committed, in Hex or by another program.
     fn vcs_follow_versions(&mut self) {
         let loaded = self.vcs.borrow_mut().take_versions();
-        let shown = self.documents_shown_diff_of_git().or_else(|| self.previews_shown_pair_of_git());
-        let Some((path, staged)) = shown else {
-            self.vcs_state.versions_of = None;
-            return;
-        };
-        for versions in loaded.into_iter().filter(|versions| versions.staged == staged && versions.path == path) {
-            if let Some(binary) = versions.binary {
-                self.previews_renew_versions(&path, staged, binary);
+        let [front, second] = self.previews_shown_pairs_of_git();
+        let shown = [self.documents_shown_diff_of_git(false).or(front), self.documents_shown_diff_of_git(true).or(second)];
+        for (beside, shown) in [false, true].into_iter().zip(shown) {
+            let Some((path, staged)) = shown else {
+                self.vcs_state.versions_of[usize::from(beside)] = None;
                 continue;
+            };
+            for versions in loaded.iter().filter(|versions| versions.staged == staged && versions.path == path) {
+                if let Some(binary) = versions.binary.clone() {
+                    self.previews_renew_versions(&path, staged, binary);
+                    continue;
+                }
+                let after = staged.then_some(versions.after.as_str());
+                self.documents_with_diff(beside, |diff| diff.take_versions(&versions.before, after));
             }
-            let after = staged.then_some(versions.after.as_str());
-            self.documents_with_shown_diff(|diff| diff.take_versions(&versions.before, after));
-        }
-        let Some(serial) = self.vcs.borrow().status_serial(&path) else { return };
-        let now = (path, staged, serial);
-        if self.vcs_state.versions_of.as_ref() != Some(&now) {
-            self.vcs.borrow_mut().request_versions(&now.0, staged);
-            self.vcs_state.versions_of = Some(now);
+            let Some(serial) = self.vcs.borrow().status_serial(&path) else { continue };
+            let now = Some((path, staged, serial));
+            let of = &mut self.vcs_state.versions_of[usize::from(beside)];
+            if *of != now {
+                *of = now;
+                if let Some((path, ..)) = of {
+                    self.vcs.borrow_mut().request_versions(path, staged);
+                }
+            }
         }
     }
 
