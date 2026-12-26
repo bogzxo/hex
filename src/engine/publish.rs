@@ -1078,7 +1078,7 @@ mod tests {
             ),
             (
                 "scenes/Main.scene.hor",
-                "// the level\nscene 2d\nentity Hero : prefabs.player { at: (0, 0) }\n",
+                "// the level\nscene 2d\nentity Hero : prefabs.player { position: (0, 0) }\n",
             ),
             (
                 "prefabs/player.prefab.hor",
@@ -1446,7 +1446,7 @@ mod tests {
     fn solid_project() -> PathBuf {
         let root = project();
         for (path, text) in [
-            ("scenes/Main.scene.hor", "scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 1, 0) }\n"),
+            ("scenes/Main.scene.hor", "scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\" { position: (0, 1, 0) }\n"),
             ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  position: (0, 0, 0),\n  Feet feet { reach: 1.5 },\n}\n"),
             (
                 "scripts/Feet.hor",
@@ -1548,7 +1548,7 @@ mod tests {
         for (path, text) in [
             (
                 "scenes/Main.scene.hor",
-                "scene 2d\nentity Box : \"assets/things/box.prefab.hor\" { at: (0, 0) }\nentity Usual { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\nentity Other { CanvasLayer canvas { layout: \"ui/extra.layout.hor\" } }\n",
+                "scene 2d\nentity Box : \"assets/things/box.prefab.hor\" { position: (0, 0) }\nentity Usual { CanvasLayer canvas { layout: \"layouts/hud.layout.hor\" } }\nentity Other { CanvasLayer canvas { layout: \"ui/extra.layout.hor\" } }\n",
             ),
             (
                 "assets/things/box.prefab.hor",

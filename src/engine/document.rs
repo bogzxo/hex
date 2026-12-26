@@ -3026,7 +3026,7 @@ entity Three: prefabs.thing {{}}
         // What differs from it is, also when it is what an entity without a prefab has by itself.
         let (text, document, now) = below(true, "    position: (4, 0, 0),\n    scale: (2, 2, 2),\n", "    position: (4, 0, 0),\n    scale: (2, 2, 2),\n");
         let place = document.entities[now].place(&document.source);
-        assert!(text.contains("at:") && text.contains("scale:"), "{text}");
+        assert!(text.contains("position:") && text.contains("scale:"), "{text}");
         assert!(place.position.length() < 1e-4 && (place.scale - Vec3::ONE).length() < 1e-4, "{text}");
         let _ = fs::remove_dir_all(&root);
     }
@@ -3041,8 +3041,8 @@ entity Three: prefabs.thing {{}}
         };
         assert_eq!(reverted(" zone.radius: 3 "), "");
         assert_eq!(reverted(" position: (1, 2), zone.radius: 3 "), " position: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, position: (1, 2), zone.radius: 3, layer: actors "), " position: (1, 2) ");
-        assert_eq!(reverted(" tag: hero, layer: actors, position: (1, 2) "), " position: (1, 2) ");
+        assert_eq!(reverted(" tags: [hero], position: (1, 2), zone.radius: 3, layer: actors "), " position: (1, 2) ");
+        assert_eq!(reverted(" tags: [hero], layer: actors, position: (1, 2) "), " position: (1, 2) ");
         assert_eq!(reverted(" position: (1, 2), Sprite2D look { tint: 0xffffff }, wall.x: 1 "), " position: (1, 2) ");
         assert_eq!(reverted(" position: (1, 2) "), " position: (1, 2) ");
     }
@@ -3116,7 +3116,7 @@ entity Three: prefabs.thing {{}}
 
     #[test]
     fn a_change_leaves_comments_and_unknown_fields_alone() {
-        let input = "// header\nscene 2d\n\nentity Root {\n    // position\n    at: (10, 4),\n    Sprite2D look { texture: \"hero.png\" },\n}\n";
+        let input = "// header\nscene 2d\n\nentity Root {\n    // place\n    position: (10, 4),\n    Sprite2D look { texture: \"hero.png\" },\n}\n";
         let mut document = doc(input);
         let mut t = document.entities[0].transform(&document.source);
         t.position.x = 12.0;
@@ -3225,34 +3225,34 @@ entity "My Crate": "props/crate.prefab.hor" {
 
     #[test]
     fn every_entry_has_its_comma_wherever_something_is_added() {
-        // The text, and what it is with the field `tag: a` and the component `Mover mover` added.
+        // The text, and what it is with the field `tags: [a]` and the component `Mover mover` added.
         let cases = [
             (
                 "entity A { position: (0, 0) }",
-                "entity A {\n    position: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0),\n    tags: [a],\n    Mover mover {},\n}",
             ),
             (
                 "entity A { position: (0, 0), }",
-                "entity A {\n    position: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0),\n    tags: [a],\n    Mover mover {},\n}",
             ),
-            ("entity A {}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
-            ("entity A {\n}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
+            ("entity A {}", "entity A {\n    tags: [a],\n    Mover mover {},\n}"),
+            ("entity A {\n}", "entity A {\n    tags: [a],\n    Mover mover {},\n}"),
             (
                 "entity A {\n    position: (0, 0) // here\n}",
-                "entity A {\n    position: (0, 0), // here\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0), // here\n    tags: [a],\n    Mover mover {},\n}",
             ),
             (
                 "entity A {\n    Sprite2D look {}\n    // more\n}",
-                "entity A {\n    tag: a,\n    Sprite2D look {},\n    // more\n    Mover mover {},\n}",
+                "entity A {\n    tags: [a],\n    Sprite2D look {},\n    // more\n    Mover mover {},\n}",
             ),
             (
                 "entity A {\n    position: (0, 0),\n    size: (1, 1) }",
-                "entity A {\n    position: (0, 0),\n    size: (1, 1),\n    tag: a,\n    Mover mover {},\n}",
+                "entity A {\n    position: (0, 0),\n    size: (1, 1),\n    tags: [a],\n    Mover mover {},\n}",
             ),
         ];
         for (source, wanted) in cases {
             let mut document = doc(&format!("scene 2d\n{source}\n"));
-            document.write_field(0, None, "tag", "a".into()).unwrap();
+            document.write_field(0, None, "tags", "[a]".into()).unwrap();
             document.add_component(0, "Mover").unwrap();
             assert_eq!(document.source, format!("scene 2d\n{wanted}\n"), "from {source}");
         }
@@ -3390,7 +3390,7 @@ entity Yard {
 
     #[test]
     fn a_place_in_3d_is_written_as_little_as_it_changed_and_undone() {
-        let input = "scene 3d\n\n// the hall\nentity Box {\n    at: (1, 2, 3), // here\n    PrototypeBlock3D block {},\n}\n";
+        let input = "scene 3d\n\n// the hall\nentity Box {\n    position: (1, 2, 3), // here\n    PrototypeBlock3D block {},\n}\n";
         let mut document = doc(input);
         assert!(document.is_3d());
         let mut place = document.entities[0].place(&document.source);
@@ -3525,7 +3525,7 @@ entity Yard {
     #[test]
     fn a_comment_in_a_block_on_one_line_gets_no_comma() {
         for (entity, expected) in [
-            ("{ at: (1, 0, 0), /* last */ }", "{\n    at: (1, 0, 0),\n    /* last */\n    rotation: (0, 90deg, 0),\n}"),
+            ("{ position: (1, 0, 0), /* last */ }", "{\n    position: (1, 0, 0),\n    /* last */\n    rotation: (0, 90deg, 0),\n}"),
             ("{ /* later */ }", "{\n    /* later */\n    rotation: (0, 90deg, 0),\n}"),
         ] {
             let mut document = doc(&format!("scene 3d\n\nentity Door {entity}\n"));

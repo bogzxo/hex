@@ -811,10 +811,10 @@ entity Two: prefabs.lamp {
         view.apply_changes(0, None).expect("applied");
         assert_eq!(text(&view), left_of(LAMPS), "the place, the name and the lock stay, and so does the other copy");
         let applied = prefab();
-        for there in ["radius: 80", "rotation: 30deg", "Hitbox2D body", "damage: 2", "\"a.png\"", "position: (1, 0)", "Sprite2D hand", "entity Ring"] {
+        for there in ["range: 80", "rotation: 30deg", "Hitbox2D body", "damage: 2", "\"a.png\"", "position: (1, 0)", "Sprite2D hand", "entity Ring"] {
             assert_eq!(applied.matches(there).count(), 1, "{there} in {applied}");
         }
-        for gone in ["radius: 30", "Collider2D", "(3, 4)", "(5, 5)", "Left", "locked", "remove"] {
+        for gone in ["range: 30", "Collider2D", "(3, 4)", "(5, 5)", "Left", "locked", "remove"] {
             assert!(!applied.contains(gone), "{gone} in {applied}");
         }
         assert_eq!(view.document.as_ref().expect("a scene").entities.iter().filter(|node| node.parent.is_none()).count(), 2);
