@@ -28,15 +28,6 @@ pub struct FilteredList {
     pub recent_count: usize,
 }
 
-/// Filter and rank `commands` against `query`, reusing [`horizon_ui::commands::rank_match`].
-///
-/// Ordering matches C# `UIChooser` intent:
-/// - Empty query: recents float to the top in MRU order (`recent_count` tracks the split),
-///   followed by remaining commands in catalog order.
-/// - Non-empty query: rank-first (exact prefix > word start > substring > category > initials
-///   > loose runs), breaking ties by recent position, then catalog order. Loose rank-5 matches
-///   are dropped whenever stronger matches exist.
-/// - Enabled rows always precede unavailable rows when `show_disabled` is true.
 /// A query of several words matches when every word does, in any order: "new hidl project" finds
 /// "HIDL: New Project...". Ranked behind a match of the whole query.
 fn rank_words(text: &str, query: &str) -> Option<i32> {
@@ -51,6 +42,21 @@ fn rank_words(text: &str, query: &str) -> Option<i32> {
     (count > 1).then_some(worst + 1)
 }
 
+/// A command is still found by the name it had before, behind those that have the query in their name now.
+fn rank_old_name(id: &str, query: &str) -> Option<i32> {
+    let name = super::old_names::of(id)?;
+    let rank = rank_match(name, query).or_else(|| rank_words(name, query))?;
+    Some(if rank < 4 { 4 } else { rank })
+}
+
+/// Filter and rank `commands` against `query`, reusing [`horizon_ui::commands::rank_match`].
+///
+/// - Empty query: recents float to the top in MRU order (`recent_count` tracks the split),
+///   followed by remaining commands in catalog order.
+/// - Non-empty query: rank-first (exact prefix > word start > substring > category > initials
+///   > loose runs), breaking ties by recent position, then catalog order. Loose rank-5 matches
+///   are dropped whenever stronger matches exist.
+/// - Enabled rows always precede unavailable rows when `show_disabled` is true.
 #[must_use]
 pub fn filter_and_rank(
     commands: &[PaletteCommand],
@@ -78,14 +84,12 @@ pub fn filter_and_rank(
             let full = choice.display_text();
             let best_label = rank_match(&choice.text, trimmed);
             let best_full = rank_match(&full, trimmed);
-            match (best_label, best_full) {
-                (Some(a), Some(b)) => a.min(b),
-                (Some(a), None) => a,
-                (None, Some(b)) => b,
-                (None, None) => match rank_words(&full, trimmed) {
-                    Some(rank) => rank,
-                    None => continue,
-                },
+            let now = best_label.into_iter().chain(best_full).min().or_else(|| rank_words(&full, trimmed));
+            // Letters that are only somewhere in the new name say less than the old name itself.
+            let before = if now.is_some_and(|rank| rank < 5) { None } else { rank_old_name(&cmd.id, trimmed) };
+            match now.into_iter().chain(before).min() {
+                Some(rank) => rank,
+                None => continue,
             }
         };
         if rank < best_rank {

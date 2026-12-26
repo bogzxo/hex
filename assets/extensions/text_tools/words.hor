@@ -35,7 +35,7 @@ func wrap_selection() {
     if open == null || open == "" || selected == null { return; }
     let before = open + selected.text;
     hex.replace(selected.from, selected.to, before + closing_of(open), caret: before.length);
-    if selected.text == "" { hex.say("wrapped nothing, the caret is between them"); }
+    if selected.text == "" { hex.say("wrapped nothing, the cursor is between them"); }
 }
 
 func change_words(change: func(text): text) {
@@ -47,7 +47,7 @@ func change_words(change: func(text): text) {
         let start = regex.replace("\\w+$", line[..from.column - 1], "").length;
         words = regex.find("^\\w*", line[start..]).text;
         if words == "" {
-            hex.say("no word at the caret");
+            hex.say("no word at the cursor");
             return;
         }
         from = { line: from.line, column: start + 1 };

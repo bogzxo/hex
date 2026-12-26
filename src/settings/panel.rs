@@ -1833,7 +1833,7 @@ impl SettingsPanel {
             font,
             theme,
             r.preset_save,
-            "Save Look",
+            "Save Preset",
             false,
             hovered(r.preset_save),
             false,
@@ -2006,7 +2006,7 @@ impl SettingsPanel {
         self.preset_undo = Some(undo);
         self.presets_changed(
             StatusTone::Success,
-            format!("Applied the look {name}."),
+            format!("Applied the preset {name}."),
             Some("appearance.undo_preset"),
         );
     }
@@ -2022,7 +2022,7 @@ impl SettingsPanel {
         }
         self.presets_changed(
             StatusTone::Info,
-            format!("Undid the look {}.", undo.applied),
+            format!("Undid the preset {}.", undo.applied),
             None,
         );
     }
@@ -2034,9 +2034,9 @@ impl SettingsPanel {
             _ => {
                 let taken: Vec<String> = self.preset_list().into_iter().map(|p| p.name).collect();
                 (1..)
-                    .map(|n| format!("My look {n}"))
+                    .map(|n| format!("My preset {n}"))
                     .find(|candidate| !taken.iter().any(|t| t.eq_ignore_ascii_case(candidate)))
-                    .unwrap_or_else(|| "My look".to_owned())
+                    .unwrap_or_else(|| "My preset".to_owned())
             }
         };
         let result = {
@@ -2047,15 +2047,15 @@ impl SettingsPanel {
         match result {
             Ok(kept) => self.presets_changed(
                 StatusTone::Success,
-                format!("Saved the look {kept}. Save writes it to your settings."),
+                format!("Saved the preset {kept}. Save writes it to your settings."),
                 None,
             ),
             Err(appearance::PresetError::Empty) => {
-                self.presets_changed(StatusTone::Error, "A look needs a name.".to_owned(), None);
+                self.presets_changed(StatusTone::Error, "A preset needs a name.".to_owned(), None);
             }
             Err(appearance::PresetError::BuiltIn) => self.presets_changed(
                 StatusTone::Error,
-                format!("{name} is one of Hex's own looks and cannot be saved over."),
+                format!("{name} is one of Hex's own presets and cannot be overwritten."),
                 None,
             ),
         }
@@ -2070,7 +2070,7 @@ impl SettingsPanel {
         };
         let removed = appearance::delete_preset(&mut self.settings.borrow_mut(), &name);
         if removed {
-            self.presets_changed(StatusTone::Info, format!("Deleted the look {name}."), None);
+            self.presets_changed(StatusTone::Info, format!("Deleted the preset {name}."), None);
         }
     }
 }

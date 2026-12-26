@@ -856,7 +856,7 @@ impl MarkdownPreview {
         let mut loaded = None;
         if let ImageSource::Local(path) = &source {
             if self.pictures_in_page >= MAX_PICTURES {
-                note = "too many pictures on this page".to_owned();
+                note = "too many images on this page".to_owned();
             } else {
                 match self.cache.get(path) {
                     Ok(picture) => {

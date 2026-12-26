@@ -1,4 +1,4 @@
-//! "Proof of Lightness" (`N30`): a card, opened from the Hex mark in the title bar, with this
+//! "Performance Overview" (`N30`): a card, opened from the Hex mark in the title bar, with this
 //! machine's own numbers: how long the window took to open, the memory Hex holds, the last frame's
 //! time, and what each helper process (language servers, debuggers) holds next to it.
 //!
@@ -255,7 +255,7 @@ impl Widget for LightnessCard {
         paint_elevation(ctx.canvas, b, 12.0, theme.elevated, Elevation::E3, theme);
         ctx.canvas.text(
             &font.semibold(),
-            "Proof of Lightness",
+            "Performance Overview",
             vec2(b.x + 16.0, b.y + 12.0),
             14.0,
             theme.text,

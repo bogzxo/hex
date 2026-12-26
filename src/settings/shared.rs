@@ -37,7 +37,7 @@ impl std::fmt::Display for FileMistake {
         let message = self.message.trim_end_matches('.');
         match self.line {
             0 => write!(f, "{} can't be read: {message}", self.name()),
-            line => write!(f, "{} has a mistake in line {line}: {message}", self.name()),
+            line => write!(f, "{} has an error in line {line}: {message}", self.name()),
         }
     }
 }

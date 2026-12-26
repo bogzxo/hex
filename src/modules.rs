@@ -96,7 +96,7 @@ impl ModuleId {
             Self::Designer => "Layout Designer",
             Self::Notebooks => "Notebooks",
             Self::Link => "Hex Link",
-            Self::Photos => "Photos Viewer",
+            Self::Photos => "Image Viewer",
         }
     }
 

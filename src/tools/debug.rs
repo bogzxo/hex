@@ -697,8 +697,8 @@ pub struct DebugManager {
 }
 
 /// What to do instead of going back by a line where it isn't possible.
-const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the time ribbon, while it is held. \
-                             How far back it can go is set in How Scripts Run.";
+const NOT_IN_A_GAME: &str = "A game goes back by whole ticks and not by lines, with Step Back or along the timeline, while it is held. \
+                             How far back it can go is set in Script Execution Settings.";
 
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
@@ -2074,7 +2074,7 @@ impl DebugManager {
     /// entry goes on. A budget fault cannot be patched.
     pub fn patch_fault(&mut self, expression: &str) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a fault".to_owned());
+            return Err("the session is not stopped on a runtime error".to_owned());
         }
         let s = self
             .session
@@ -2092,7 +2092,7 @@ impl DebugManager {
     /// `hidl/abandon`: ends the entry that trapped.
     pub fn abandon_entry(&mut self) -> Result<i64, String> {
         if !self.is_trapped() {
-            return Err("the session is not stopped on a fault".to_owned());
+            return Err("the session is not stopped on a runtime error".to_owned());
         }
         let s = self
             .session
@@ -2663,7 +2663,7 @@ impl DebugManager {
                             None
                         };
                         if let Some(text) = self.trap_text() {
-                            self.console.push_error(format!("Stopped on a fault: {text}"));
+                            self.console.push_error(format!("Stopped on a runtime error: {text}"));
                         }
                         refresh_on_stop = true;
                         events.push(DebugManagerEvent::SessionEvent(ev));
@@ -2884,7 +2884,7 @@ impl DebugManager {
                     }
                     (DebugRequestKind::PatchFault(expression), DebugAnswer::Custom { .. }) => {
                         self.console
-                            .push_info(format!("Patched the fault with {expression}; going on."));
+                            .push_info(format!("Continued with {expression} in place of the error."));
                     }
                     (DebugRequestKind::AbandonEntry, DebugAnswer::Custom { .. }) => {
                         self.console.push_info("Entry abandoned.");
@@ -3156,7 +3156,7 @@ mod tests {
         let mut debug = DebugManager::new();
         debug.attach_game(std::io::empty(), std::io::sink());
         assert!(!debug.step_back(), "it says nothing of a history");
-        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("How Scripts Run")));
+        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("Script Execution Settings")));
 
         let mut game = GameTime { oldest: 40, tick: 41, is_held: false };
         debug.ribbon_mut().set_game(Some(game));

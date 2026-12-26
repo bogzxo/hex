@@ -758,11 +758,11 @@ impl MergeModel {
             let mine_slice = ours[hunk.old_start..hunk.old_start + hunk.old_count].to_vec();
             let theirs_slice = other[hunk.new_start..hunk.new_start + hunk.new_count].to_vec();
             let mut marked = Vec::with_capacity(mine_slice.len() + theirs_slice.len() + 3);
-            marked.push("<<<<<<< Mine".to_owned());
+            marked.push("<<<<<<< Current".to_owned());
             marked.extend(mine_slice.iter().cloned());
             marked.push("=======".to_owned());
             marked.extend(theirs_slice.iter().cloned());
-            marked.push(">>>>>>> Theirs".to_owned());
+            marked.push(">>>>>>> Incoming".to_owned());
             regions.push(MergeRegion::Conflict {
                 base_lines: None,
                 mine_lines: mine_slice,

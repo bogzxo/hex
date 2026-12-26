@@ -418,7 +418,7 @@ impl VcsRequest {
             Self::MergeBranch { .. } => "Merge",
             Self::RebaseOnto { .. } => "Rebase",
             Self::WithoutHooks(request) => request.doing(),
-            _ => "Go On",
+            _ => "Continue",
         }
     }
 

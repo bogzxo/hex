@@ -577,14 +577,14 @@ impl MergeConflictView {
 
         if session.model.is_binary() {
             let mine_lbl = if session.mine_deleted {
-                "Delete (Mine)"
+                "Delete (Current)"
             } else {
-                "Keep Mine"
+                "Keep Current"
             };
             let theirs_lbl = if session.theirs_deleted {
-                "Delete (Theirs)"
+                "Delete (Incoming)"
             } else {
-                "Take Theirs"
+                "Keep Incoming"
             };
             push_btn(
                 &mut out,
@@ -644,14 +644,14 @@ impl MergeConflictView {
                 false,
             );
         }
-        if x + 220.0 < bounds.right() - right_reserve {
+        if x + 244.0 < bounds.right() - right_reserve {
             push_btn(
                 &mut out,
                 &mut x,
                 y,
                 h,
-                "All Mine",
-                72.0,
+                "All Current",
+                84.0,
                 HeaderAction::AllMine,
                 false,
             );
@@ -660,8 +660,8 @@ impl MergeConflictView {
                 &mut x,
                 y,
                 h,
-                "All Theirs",
-                80.0,
+                "All Incoming",
+                92.0,
                 HeaderAction::AllTheirs,
                 false,
             );
@@ -686,7 +686,7 @@ impl MergeConflictView {
         let save_w = 132.0;
         let close_r = Rect::new(bounds.right() - GAP - close_w, y, close_w, h);
         let save_r = Rect::new(close_r.x - GAP - save_w, y, save_w, h);
-        out.push((save_r, "Save Merged File", HeaderAction::Save, true));
+        out.push((save_r, "Complete Merge", HeaderAction::Save, true));
         out.push((close_r, "Close", HeaderAction::Close, false));
         out
     }
@@ -704,8 +704,8 @@ impl MergeConflictView {
         let items = [
             ("Accept Current", 104.0, HeaderAction::PickCurrent),
             ("Accept Incoming", 112.0, HeaderAction::PickIncoming),
-            ("Both (Mine)", 88.0, HeaderAction::PickBothMine),
-            ("Both (Theirs)", 94.0, HeaderAction::PickBothTheirs),
+            ("Both (Current First)", 138.0, HeaderAction::PickBothMine),
+            ("Both (Incoming First)", 144.0, HeaderAction::PickBothTheirs),
             ("Reset", 58.0, HeaderAction::ResetCurrent),
             ("Undo", 54.0, HeaderAction::Undo),
             ("Redo", 54.0, HeaderAction::Redo),

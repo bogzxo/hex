@@ -57,9 +57,9 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
 - **Ctrl+Shift+D** makes one more copy, as far away again as the last one, which is quick for a row of pillars.
 
-**Arrange** over the picture has what is done to several things at once. They can be lined up with the one you chose last, spread out with the same gap between them, or put into a group that moves as one.
+**Arrange** over the viewport has what is done to several things at once. They can be lined up with the one you chose last, spread out with the same gap between them, or put into a group that moves as one.
 
-To give something a surface, drag a picture from the assets onto it. The pictures that belong to it come along if they lie beside it and are named alike, such as `brick_basecolor.png`, `brick_normal.png` and `brick_orm.png`.
+To give something a surface, drag a texture from the assets onto it. The textures that belong to it come along if they lie beside it and are named alike, such as `brick_basecolor.png`, `brick_normal.png` and `brick_orm.png`.
 
 Every number can also be typed into the Inspector on the right. Ctrl+Z takes back whatever you did.
 
@@ -88,17 +88,17 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
-- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure and fog.
+- `WorldEnvironment3D` is the sky and the post-processing of the whole frame: exposure and fog.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
 
-How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on, and that is the right choice for nearly every game. Otherwise there are four values:
+How much of the GPU rendering may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the GPU it runs on, and that is the right choice for nearly every game. Otherwise there are four values:
 
-- `performance` is for small cards and graphics inside a processor. The picture is drawn at two thirds of its size and made larger, grass is thinner, light probes and mirrored things on the screen are off.
+- `performance` is for small and integrated GPUs. The game is rendered at two thirds of its resolution and upscaled, grass is thinner, light probes and screen-space reflections are off.
 - `balanced` is what most cards begin with.
 - `quality` has finer meshes from far away, sharper shadows and textures, and takes up to twice the memory for them. `auto` takes it for cards with 16 GB or more.
-- `cinematic` is for pictures and films that may take their time. `auto` never takes it.
+- `cinematic` is for screenshots and films that may take their time. `auto` never takes it.
 
 Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
 
@@ -122,7 +122,7 @@ A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain*
 
 ## What falls and what can be pushed
 
-Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `made_of` of its collider, stone, wood or metal for example. While `made_of` is `auto`, Hex goes by the names of its material and pictures, and what tells nothing weighs as much as wood.
+Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `made_of` of its collider, stone, wood or metal for example. While `made_of` is `auto`, Hex goes by the names of its material and textures, and what tells nothing weighs as much as wood.
 
 - A crate of one metre is a full block of wood to begin with, more than half a ton, and no player moves that. `hollow` says how much of it is empty, so `hollow: 0.85` makes a crate of it that can be pushed.
 - `mass` sets the kilograms yourself. As long as it is empty, the Inspector leaves it to size and material, and `friction` is the same.
@@ -145,7 +145,7 @@ Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. H
 
 ## Put in a model
 
-Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it into the folder `models` of the project and puts it into the scene. Pictures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it from there into the view, and it stands on whatever is under the pointer.
+Drag a `.glb` file from the Explorer or the Finder into the viewport. Hex copies it into the folder `models` of the project and puts it into the scene. Textures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a thumbnail. A file of more than 32 MB gets its thumbnail once it is in a scene. Drag it from there into the viewport, and it stands on whatever is under the pointer.
 
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
@@ -168,11 +168,11 @@ A stroke is one step of undo. **painted** in the Inspector says how much is pain
 A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four such layers over one mesh.
 
 1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, an earth that lies everywhere and a grass to paint, whose **paint** is `red`. Red, green and blue are only names, for the colours that the layers have in the mask.
-2. Give each `GroundLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
+2. Give each `GroundLayer3D` its textures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the textures lie on the floor.
 3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
 
-Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
+Hex keeps what you paint in an image in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
 The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
 
@@ -247,7 +247,7 @@ behaviour Door {
 
 `scenes.cellar` is the file `cellar.scene.hor`, and the editor offers the scenes there are. Everything in the old scene ends, also what its scripts still wait for. A variable of the file, as `coins` here, stays for the whole game. What stands inside of a behaviour begins anew with every scene.
 
-The old scene stays in the picture while the new one is read, then it fades. `change_scene(scenes.cellar, fade: 0s)` cuts at once, which suits a restart of the same level.
+The old scene stays on the screen while the new one is read, then it fades. `change_scene(scenes.cellar, fade: 0s)` cuts at once, which suits a restart of the same level.
 
 While you play in Hex, the scene that is open stays open, whichever one the game is in. The console says where the game went. What you change reaches the game when it is in the open scene.
 
@@ -259,7 +259,7 @@ on fixed_tick(dt) {
 }
 ```
 
-While the game holds the mouse, Escape gives it back first. Pressed again it ends the game. A click into the picture takes the mouse again.
+While the game holds the mouse, Escape gives it back first. Pressed again it ends the game. A click into the game takes the mouse again.
 
 `on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in Hex. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
 
@@ -313,7 +313,7 @@ Choose **Browser** as the platform in **Publish…** and the game becomes a fold
 
 To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
 
-A page has no threads. A `thread func` and `par map` give the same results there, but the game waits while they work. Split long work into smaller parts, or the picture stands still for a moment.
+A page has no threads. A `thread func` and `par map` give the same results there, but the game waits while they work. Split long work into smaller parts, or the game freezes for a moment.
 
 ## When something isn't as it should be
 

@@ -823,14 +823,14 @@ impl GitRepository {
             let model = if mine_deleted || theirs_deleted {
                 MergeModel::binary(base, mine, theirs)
             } else {
-                MergeModel::from_three_bytes(&base, &mine, &theirs, "Mine", "Base", "Theirs")
+                MergeModel::from_three_bytes(&base, &mine, &theirs, "Current", "Base", "Incoming")
             };
             return Ok(MergeSessionData {
                 repo: Some(self.root.clone()),
                 path: path.to_path_buf(),
                 title,
-                mine_label: "Mine (HEAD)".to_owned(),
-                theirs_label: "Theirs (Incoming)".to_owned(),
+                mine_label: "Current (HEAD)".to_owned(),
+                theirs_label: "Incoming".to_owned(),
                 base_label: "Base".to_owned(),
                 model,
                 stages,
@@ -857,8 +857,8 @@ impl GitRepository {
             repo: Some(self.root.clone()),
             path: path.to_path_buf(),
             title,
-            mine_label: "Mine".to_owned(),
-            theirs_label: "Theirs".to_owned(),
+            mine_label: "Current".to_owned(),
+            theirs_label: "Incoming".to_owned(),
             base_label: "Base".to_owned(),
             model,
             stages: None,
@@ -939,7 +939,7 @@ impl GitRepository {
                     format!(
                         "The Git conflict stages for {name} changed since the merge editor opened \
                          (another merge, rebase step, or checkout). Nothing was saved. Reopen the \
-                         merge editor from Source Control; your choices stay here until you close it."
+                         merge editor from Source Control; your merge result stays here until you close it."
                     ),
                 ));
             }

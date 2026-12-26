@@ -556,7 +556,7 @@ impl super::super::HexApp {
         } else {
             self.tools.output.append_line(
                 OutputChannelId::Debug,
-                "Run targets (run.select_target:N picks one; plain run.select_target steps to the next):",
+                "Launch configurations (run.select_target:N picks one; plain run.select_target steps to the next):",
                 OutputStream::System,
                 false,
             );
@@ -605,14 +605,14 @@ impl super::super::HexApp {
             ),
         };
         let Some(index) = index else {
-            self.set_status("No such run target. Show Run Targets lists them.", true);
+            self.set_status("No such launch configuration. Show Launch Configurations lists them.", true);
             return;
         };
         let config = configs[index].clone();
         self.tools.select_launch(Some(config.id.clone()));
         let root = self.tools.workspace_root().map(Path::to_path_buf);
         self.set_status(
-            format!("Run target: {}", config.label(root.as_deref())),
+            format!("Launch configuration: {}", config.label(root.as_deref())),
             false,
         );
         self.tools_state.debug_panel_dirty = true;
@@ -865,8 +865,8 @@ impl super::super::HexApp {
             .tools
             .chosen_launch(self.tools_state.project_summary.as_ref(), active.as_deref())
         {
-            Ok(config) => lines.push(format!("Run target: {}", config.label(root.as_deref()))),
-            Err(refusal) => lines.push(format!("Run target: {refusal}")),
+            Ok(config) => lines.push(format!("Launch configuration: {}", config.label(root.as_deref()))),
+            Err(refusal) => lines.push(format!("Launch configuration: {refusal}")),
         }
         lines.push(match self.tools.debug.state() {
             Some(state) => format!("Debug session: {state:?}"),

@@ -20,13 +20,13 @@ use horizon_text::LineEnding;
 
 /// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
 const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
-const MESSAGE_TIP: &str = "What Hex said last, click for all of it";
+const MESSAGE_TIP: &str = "Last message, click for all notifications";
 const CARET_TIP: &str = "Go to a line (Ctrl+G)";
 const LANGUAGE_TIP: &str = "Select Language Mode";
 const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
-const PROBLEMS_TIP: &str = "What is wrong, click for the list";
+const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
 const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
-const BELL_TIP: &str = "Notifications, click for everything Hex said";
+const BELL_TIP: &str = "Notifications, click for all of them";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
 const CARET_MIN_WIDTH: f32 = 96.0;
@@ -597,7 +597,7 @@ impl SurfaceStatus {
         match self {
             Self::None => "",
             Self::Code { .. } => "The selection and the zoom of the code",
-            Self::Picture { .. } => "The format and size of the picture",
+            Self::Picture { .. } => "The format and size of the image",
             Self::Designer { .. } => "Where the pointer is in the layout and how far it is zoomed",
         }
     }

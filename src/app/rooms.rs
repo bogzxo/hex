@@ -177,11 +177,11 @@ impl HexApp {
         [
             ("editor.peek_definition", "Peek Definition", "Alt+F12"),
             ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
-            ("editor.callers", "Show Callers", "Alt+Shift+H"),
-            ("editor.called", "Show Called Functions", ""),
-            ("editor.peek_change", "Peek Change at Caret", ""),
-            ("editor.peek_problem", "Peek Problem at Caret", "Alt+F8"),
-            ("editor.peek_test", "Peek Failed Test at Caret", ""),
+            ("editor.callers", "Show Incoming Calls", "Alt+Shift+H"),
+            ("editor.called", "Show Outgoing Calls", ""),
+            ("editor.peek_change", "Peek Change at Cursor", ""),
+            ("editor.peek_problem", "Peek Problem at Cursor", "Alt+F8"),
+            ("editor.peek_test", "Peek Failed Test at Cursor", ""),
         ]
         .into_iter()
         .map(|(id, label, shortcut)| CommandDescriptor {

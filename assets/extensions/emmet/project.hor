@@ -15,7 +15,7 @@ project {
             },
             tab: {
                 title: "Expand on Tab",
-                about: "Tab writes out the abbreviation before the caret if there is one, and indents if there isn't.",
+                about: "Tab writes out the abbreviation before the cursor if there is one, and indents if there isn't.",
                 default: true,
             },
         },

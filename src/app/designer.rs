@@ -967,12 +967,12 @@ impl super::HexApp {
             ),
             command(
                 "designer.data_only",
-                "Layout Designer: Show the Layout as Data Only",
+                "Layout Designer: Preview without Running Code",
                 "Layout",
             ),
             command(
                 "designer.hidl_tree",
-                "Layout Designer: Ask the HIDL Server for the Layout Tree",
+                "Layout Designer: Reload Layout Tree",
                 "Layout",
             ),
             command(
@@ -997,7 +997,7 @@ impl super::HexApp {
             ),
             command(
                 "designer.screen_check",
-                "Layout Designer: Check the Layout Against Every Preset Screen",
+                "Layout Designer: Check All Screen Sizes",
                 "Layout",
             ),
             command(
@@ -1007,7 +1007,7 @@ impl super::HexApp {
             ),
             command(
                 "designer.cycle_backdrop",
-                "Layout Designer: Cycle the Canvas Backdrop",
+                "Layout Designer: Change Canvas Background",
                 "Layout",
             ),
             command(
@@ -1043,22 +1043,22 @@ impl super::HexApp {
             ),
             command(
                 "designer.align_center_across",
-                "Layout Designer: Align Centers Across",
+                "Layout Designer: Align Horizontal Centers",
                 "Layout",
             ),
             command(
                 "designer.align_center_down",
-                "Layout Designer: Align Centers Down",
+                "Layout Designer: Align Vertical Centers",
                 "Layout",
             ),
             command(
                 "designer.distribute_across",
-                "Layout Designer: Distribute Across",
+                "Layout Designer: Distribute Horizontally",
                 "Layout",
             ),
             command(
                 "designer.distribute_down",
-                "Layout Designer: Distribute Down",
+                "Layout Designer: Distribute Vertically",
                 "Layout",
             ),
         ]

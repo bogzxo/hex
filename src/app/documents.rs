@@ -1257,25 +1257,19 @@ impl super::HexApp {
             ),
             command(
                 "edit.add_caret_above",
-                "Edit: Add Caret Above",
+                "Edit: Add Cursor Above",
                 "Edit",
                 "Ctrl+Alt+Up",
             ),
             command(
                 "edit.add_caret_below",
-                "Edit: Add Caret Below",
+                "Edit: Add Cursor Below",
                 "Edit",
                 "Ctrl+Alt+Down",
             ),
             command(
-                "edit.carets_at_line_ends",
-                "Edit: Add Carets at Line Ends",
-                "Edit",
-                "",
-            ),
-            command(
                 "edit.collapse_carets",
-                "Edit: Collapse to One Caret",
+                "Edit: Remove Secondary Cursors",
                 "Edit",
                 "Esc",
             ),
@@ -1868,9 +1862,9 @@ impl super::HexApp {
             DirtyCloseSheetWidget::new(
                 "File Deleted",
                 format!("{name} was deleted,\nand it has unsaved changes here. Nothing is written yet."),
-                "Write It Again",
+                "Save Again",
                 "Not Now",
-                "Save Under Another Name",
+                "Save As...",
             )
         } else {
             DirtyCloseSheetWidget::new(
@@ -1879,9 +1873,9 @@ impl super::HexApp {
                     "Another program changed {name},\nand it has unsaved changes here. Nothing is written yet.\n\
                      Ctrl+Z brings your changes back if you take the other."
                 ),
-                "Keep Mine",
-                "Take the Other",
-                "Save Under Another Name",
+                "Keep My Version",
+                "Reload from Disk",
+                "Save As...",
             )
         };
         sheet.middle = SheetOutcome::SaveAs;

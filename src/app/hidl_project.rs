@@ -31,7 +31,7 @@ pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.m
 pub(super) const EXTENSIONS_GUIDE: &str = "help.extensions";
 /// The guides of the Help menu: the command, the name of the page and its text.
 const GUIDES: [(&str, &str, &str); 3] = [
-    ("help.guide", "Finding Your Way Around Hex", include_str!("../../docs/guide/hex.md")),
+    ("help.guide", "Getting Started with Hex", include_str!("../../docs/guide/hex.md")),
     ("help.first_3d_game", "Your First 3D Game", GUIDE_3D),
     (EXTENSIONS_GUIDE, "Writing an Extension", include_str!("../../../hidl/docs/spec/v1/extensions.md")),
 ];
@@ -64,7 +64,7 @@ impl HexApp {
             },
             CommandDescriptor {
                 id: "help.guide",
-                label: "Help: Finding Your Way Around Hex",
+                label: "Help: Getting Started with Hex",
                 category: "Help",
                 shortcut: "",
                 action: AppAction::RunCommand("help.guide".to_owned()),

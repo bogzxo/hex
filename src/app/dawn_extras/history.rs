@@ -249,7 +249,7 @@ impl HexApp {
     /// The snapshots of the active file, each to compare or to restore.
     fn dawn_time_machine_list(&mut self) {
         let Some(path) = self.dawn_history_target() else {
-            self.set_status("Time Machine needs a saved file", false);
+            self.set_status("Local history needs a saved file", false);
             return;
         };
         let snapshots = snapshots_of(&path);
@@ -277,7 +277,7 @@ impl HexApp {
             restore.icon = "history".to_owned();
             rows.push((restore, DawnPick::HistoryRestore(snapshot.file.clone())));
         }
-        self.dawn_pick("Time Machine History (UTC)", rows);
+        self.dawn_pick("Local History (UTC)", rows);
     }
 
     /// The file the Time Machine acts on: the active text tab's, or the one last compared.
@@ -428,7 +428,7 @@ impl HexApp {
 
     fn dawn_scrub_start(&mut self) {
         let Some(path) = self.dawn_history_target() else {
-            self.set_status("Time Machine needs a saved file", false);
+            self.set_status("Local history needs a saved file", false);
             return;
         };
         let snapshots: Vec<(u64, PathBuf)> = snapshots_of(&path)

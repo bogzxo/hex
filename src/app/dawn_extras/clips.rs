@@ -140,7 +140,7 @@ impl HexApp {
                 (choice, if pin { DawnPick::ClipPin(i) } else { DawnPick::ClipPaste(i) })
             })
             .collect();
-        self.dawn_pick(if pin { "Pin or Unpin a Copy" } else { "Clipboard History" }, rows);
+        self.dawn_pick(if pin { "Pin or Unpin Clipboard Item" } else { "Clipboard History" }, rows);
     }
 
     /// Pastes entry `index` at the caret.

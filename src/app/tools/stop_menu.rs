@@ -84,7 +84,7 @@ pub(in crate::app) fn stop_commands() -> Vec<CommandDescriptor> {
     };
     vec![
         command("debug.breakpoint.condition", "Edit Breakpoint Condition..."),
-        command("debug.breakpoint.message", "Edit Breakpoint Message..."),
+        command("debug.breakpoint.message", "Edit Logpoint..."),
         command("debug.breakpoint.count", "Edit Breakpoint Hit Count..."),
     ]
 }
@@ -95,19 +95,19 @@ fn entries(stop: Option<&BreakpointSpec>, stopped: bool) -> Vec<Option<(&'static
         None => vec![
             Some(("Add Breakpoint", "toggle")),
             Some(("Add Conditional Breakpoint...", "condition")),
-            Some(("Add Breakpoint That Writes a Message...", "message")),
+            Some(("Add Logpoint...", "message")),
         ],
         Some(stop) => vec![
             Some(("Remove Breakpoint", "toggle")),
             Some(if stop.enabled { ("Disable Breakpoint", "enable") } else { ("Enable Breakpoint", "enable") }),
             None,
             Some(("Edit Condition...", "condition")),
-            Some(("Edit Message...", "message")),
+            Some(("Edit Logpoint...", "message")),
             Some(("Edit Hit Count...", "count")),
         ],
     };
     if stopped {
-        entries.extend([None, Some(("Run to This Line", "run_to"))]);
+        entries.extend([None, Some(("Run to Line", "run_to"))]);
     }
     entries
 }
@@ -251,9 +251,9 @@ mod tests {
             entries(stop, stopped).into_iter().flatten().map(|(label, _)| label).collect()
         };
         assert_eq!(labels(None, false)[0], "Add Breakpoint");
-        assert!(!labels(None, false).contains(&"Run to This Line"));
+        assert!(!labels(None, false).contains(&"Run to Line"));
         let mut stop = BreakpointSpec::new("a.hor".into(), 3);
-        assert!(labels(Some(&stop), true).contains(&"Run to This Line"));
+        assert!(labels(Some(&stop), true).contains(&"Run to Line"));
         assert!(labels(Some(&stop), true).contains(&"Disable Breakpoint"));
         stop.enabled = false;
         assert!(labels(Some(&stop), false).contains(&"Enable Breakpoint"));

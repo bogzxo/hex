@@ -1,5 +1,5 @@
 //! What Hex shows to help, hosted on the workbench: the readiness line above the code (`N1`), the
-//! tools that appear on first use (`N4`), the "Proof of Lightness" card (`N30`) and plain-English
+//! tools that appear on first use (`N4`), the "Performance Overview" card (`N30`) and plain-English
 //! errors (`N2`). The models live in `readiness`, `reveal`, `lightness` and `tools::explain`; this
 //! module places their widgets and carries out what they ask for.
 
@@ -473,7 +473,7 @@ impl HexApp {
             },
         );
         self.ui.set_z(id, z);
-        self.ui.set_tooltip(id, Some("Proof of Lightness"));
+        self.ui.set_tooltip(id, Some("Performance Overview"));
         self.guidance.mark = Some(id);
     }
 

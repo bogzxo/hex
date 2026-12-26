@@ -194,7 +194,7 @@ impl fmt::Display for LaunchRefusal {
             ),
             Self::Ambiguous(names) => write!(
                 f,
-                "Several things can be run. Pick one with Select Run Target \
+                "Several things can be run. Pick one with Select Launch Configuration \
                  (run.select_target): {}",
                 names.join(", ")
             ),

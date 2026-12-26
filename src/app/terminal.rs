@@ -76,7 +76,7 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.next_tab", "Terminal: Next Terminal"),
     ("terminal.previous_tab", "Terminal: Previous Terminal"),
     ("terminal.rename_tab", "Terminal: Rename Terminal..."),
-    ("terminal.toggle_zoom", "Terminal: Toggle Full-Size Pane"),
+    ("terminal.toggle_zoom", "Terminal: Toggle Maximized Pane"),
     ("terminal.previous_command", "Terminal: Go to Previous Command"),
     ("terminal.next_command", "Terminal: Go to Next Command"),
     ("terminal.select_output", "Terminal: Select Output of Last Command"),

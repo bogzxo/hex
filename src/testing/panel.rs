@@ -1028,7 +1028,7 @@ impl Widget for TestExplorerPanel {
                 vec![
                     horizon_ui::ContextMenuEntry::new(
                         format!("watch-it-fail:{index}"),
-                        "Watch It Fail",
+                        "Debug Failed Test",
                     )
                     .with_icon("debug-step-back"),
                 ]

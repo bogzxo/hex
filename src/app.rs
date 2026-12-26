@@ -1997,19 +1997,19 @@ impl HexApp {
         let (body, ok) = if quitting {
             (
                 format!(
-                    "Merge choices that are not saved: {list}. Quitting now discards them. Quit and discard them?"
+                    "These merge results are not saved: {list}. Quitting now discards them. Quit and discard them?"
                 ),
                 "Discard and Quit",
             )
         } else {
             (
                 format!(
-                    "The merge editor has choices that are not saved: {list}. Switching workspace closes it; the choices stay as a draft until Hex quits. Switch workspace?"
+                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until Hex quits. Switch workspace?"
                 ),
                 "Switch Workspace",
             )
         };
-        let req = ConfirmAlertRequest::new("Unsaved Merge Choices", body).with_labels(ok, "Cancel");
+        let req = ConfirmAlertRequest::new("Unsaved Merge Result", body).with_labels(ok, "Cancel");
         if !PlatformDialogs::confirm_alert(&req) {
             if self.vcs_has_active_merge() {
                 self.vcs_show_merge();
@@ -4072,11 +4072,11 @@ fn host_commands() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             shortcut: "Shift+Alt+R",
-            ..make("file.reveal", "File: Show in Folder", "File")
+            ..make("file.reveal", "File: Reveal in File Explorer", "File")
         },
         make(
             "preferences.look",
-            "Preferences: Look / Material...",
+            "Preferences: Appearance Preset...",
             "Preferences",
         ),
         make(
@@ -4089,8 +4089,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
         make("help.about", "Help: About Hex", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
         make("view.show_all_tools", "View: Show All Tools", "View"),
-        make("hex.lightness", "Help: Proof of Lightness", "Help"),
-        make("errors.fix_it", "Errors: Fix It", "Errors"),
+        make("hex.lightness", "Help: Performance Overview", "Help"),
+        make("errors.fix_it", "Errors: Quick Fix", "Errors"),
         make(
             "errors.toggle_explanations",
             "Errors: Toggle Plain Explanations",
@@ -4098,7 +4098,7 @@ fn host_commands() -> Vec<CommandDescriptor> {
         ),
         make(
             "errors.toggle_raw_first",
-            "Errors: Toggle Raw Message First",
+            "Errors: Show Compiler Message First",
             "Errors",
         ),
         make(

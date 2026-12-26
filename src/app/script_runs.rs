@@ -35,7 +35,7 @@ impl HexApp {
     pub(super) fn script_runs_commands() -> Vec<CommandDescriptor> {
         vec![CommandDescriptor {
             id: OPEN,
-            label: "Run: How Scripts Run and Are Built...",
+            label: "Run: Script Execution Settings...",
             category: "Run",
             shortcut: "",
             action: AppAction::RunCommand(OPEN.to_owned()),
@@ -59,7 +59,7 @@ impl HexApp {
         let window = match self.script_runs.window {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("How Scripts Run")
+                let frame = FloatingWindow::new("Script Execution Settings")
                     .with_icon("settings_gear")
                     .with_size(WindowSize::Large)
                     .with_height(HEIGHT)

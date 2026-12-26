@@ -84,7 +84,7 @@ pub fn is_picture_path(path: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PictureError {
     /// The extension is not one of [`PICTURE_EXTENSIONS`].
-    #[error("'{0}' is not a picture the viewer can show")]
+    #[error("'{0}' is not an image the viewer can show")]
     NotAPicture(String),
     /// The file is outside the document's folder and the authorised roots.
     #[error("'{0}' is outside the opened folders")]

@@ -995,7 +995,7 @@ impl MainMenuController {
         );
         self.add(
             "File/path",
-            "Reveal in Explorer",
+            "Reveal in File Explorer",
             "Shift+Alt+R",
             "files",
             run("file.reveal"),
@@ -1898,7 +1898,7 @@ impl MainMenuController {
         );
         self.add(
             "Go/symbols",
-            "Show Callers",
+            "Show Incoming Calls",
             "Alt+Shift+H",
             "",
             run("editor.callers"),
@@ -1906,7 +1906,7 @@ impl MainMenuController {
         );
         self.add(
             "Go/symbols",
-            "Show Called Functions",
+            "Show Outgoing Calls",
             "",
             "",
             run("editor.called"),
@@ -2046,7 +2046,7 @@ impl MainMenuController {
         );
         self.add(
             "Run/run",
-            "Select Run Target...",
+            "Select Launch Configuration...",
             "",
             "play",
             run("run.select_target"),
@@ -2126,7 +2126,7 @@ impl MainMenuController {
         );
         self.add(
             "Run/tasks",
-            "Configure Build and Run...",
+            "Configure Tasks...",
             "",
             "tools",
             run("tasks.configure_tasks"),
@@ -2250,7 +2250,7 @@ impl MainMenuController {
                 Rule::FailedTests,
             ),
             (
-                "Repeat Last Run",
+                "Rerun Last Run",
                 "Ctrl+R L",
                 "redo",
                 "test.repeat",
@@ -2306,7 +2306,7 @@ impl MainMenuController {
             ("Accept Both Changes", "Alt+3", "vcs.merge.accept_both"),
             ("Next Conflict", "", "vcs.merge.next"),
             ("Previous Conflict", "", "vcs.merge.prev"),
-            ("Show Merge Editor", "", "vcs.show_merge"),
+            ("Open Merge Editor", "", "vcs.show_merge"),
         ];
         for (label, shortcut, id) in conflicts {
             self.add(
@@ -2379,7 +2379,7 @@ impl MainMenuController {
                     ),
                     (
                         "caret",
-                        "Stage Change at Caret",
+                        "Stage Change at Cursor",
                         "",
                         "add",
                         "vcs.stage_change",
@@ -2387,7 +2387,7 @@ impl MainMenuController {
                     ),
                     (
                         "caret",
-                        "Revert Change at Caret",
+                        "Revert Change at Cursor",
                         "",
                         "discard",
                         "vcs.revert_change",
@@ -2631,7 +2631,7 @@ impl MainMenuController {
     fn build_help_menu(&mut self) {
         self.add(
             "Help/help",
-            "Finding Your Way Around Hex",
+            "Getting Started with Hex",
             "",
             "book",
             run("help.guide"),
@@ -2723,7 +2723,7 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
         );
         push(
             &mut model,
-            "Show Callers",
+            "Show Incoming Calls",
             "Alt+Shift+H",
             true,
             run("editor.callers"),
@@ -2980,7 +2980,7 @@ pub fn build_tab_context_menu(
     );
     push(
         &mut model,
-        "Reveal in Explorer",
+        "Reveal in File Explorer",
         String::new(),
         "files",
         facts.has_path,

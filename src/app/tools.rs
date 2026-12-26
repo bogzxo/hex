@@ -88,7 +88,7 @@ pub(super) struct ToolsState {
     pub(super) stop_prompt: Option<stop_menu::StopPrompt>,
     /// Which project the breakpoints are of, and when they are written.
     pub(super) stops: kept_stops::StopsState,
-    /// The window of "Configure Build and Run" (`app/tools/setup_f5.rs`).
+    /// The window of "Configure Tasks" (`app/tools/setup_f5.rs`).
     pub(super) setup_f5: setup_f5::SetupF5State,
 }
 
@@ -440,7 +440,7 @@ impl super::HexApp {
                 if found.is_empty() {
                     self.tools.output.append_line(
                         OutputChannelId::Tasks,
-                        "This folder has no tasks yet. Configure Build and Run in the Run menu writes a file with them.",
+                        "This folder has no tasks yet. Configure Tasks in the Run menu writes a file with them.",
                         OutputStream::System,
                         false,
                     );
@@ -675,7 +675,7 @@ impl super::HexApp {
                     self.tools_state.pending_task_plan = Some(plan);
                     return;
                 } else {
-                    self.set_status("No build task yet. Configure Build and Run in the Run menu sets one up.", false);
+                    self.set_status("No build task yet. Configure Tasks in the Run menu sets one up.", false);
                 }
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));

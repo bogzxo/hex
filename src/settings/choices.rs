@@ -159,7 +159,7 @@ fn shells_of(profiles: &[horizon_terminal::profiles::TerminalProfile]) -> Vec<Sh
 #[must_use]
 pub fn font_choices(current: &str, choices: &HostChoices) -> (Vec<String>, Vec<String>) {
     let mut values = vec![String::new()];
-    let mut labels = vec!["The skin's font".to_owned()];
+    let mut labels = vec!["The theme's font".to_owned()];
     for font in BUNDLED_FONTS {
         values.push(font.key().to_owned());
         labels.push(font.display_name().to_owned());

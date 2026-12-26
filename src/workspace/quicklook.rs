@@ -302,7 +302,7 @@ impl Widget for QuickLookView {
                 draw_text_mid(
                     c,
                     font,
-                    "Press Enter to open in the Picture Viewer",
+                    "Press Enter to open in the Image Viewer",
                     body.x + 8.0,
                     body.center().y + 14.0,
                     caption_px,

@@ -95,8 +95,8 @@ impl PaletteWhen {
             Self::ActiveFileDirty => "No unsaved changes",
             Self::HasOpenTabs => "Requires open tab",
             Self::HasSelection => "Requires text selection",
-            Self::SidebarVisible => "Requires visible sidebar",
-            Self::BottomVisible => "Requires visible bottom panel",
+            Self::SidebarVisible => "Requires visible side bar",
+            Self::BottomVisible => "Requires visible panel",
             Self::HasDiagnostics => "No diagnostics",
         }
     }

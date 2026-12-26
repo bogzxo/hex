@@ -69,11 +69,11 @@ use crate::vcs::{
 /// `Alt+4` both (theirs first), `Alt+F5` / `Shift+Alt+F5` next / previous, `Ctrl+S` save,
 /// `Ctrl+Z` undo, `Ctrl+Y` / `Ctrl+Shift+Z` redo, `Esc` close (keeps a draft).
 pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
-    ("vcs.show_merge", "Git: Show Merge Editor", "Git"),
+    ("vcs.show_merge", "Git: Open Merge Editor", "Git"),
     ("vcs.close_merge", "Git: Close Merge Editor", "Git"),
     (
         "vcs.discard_merge",
-        "Git: Discard Unsaved Merge Choices",
+        "Git: Discard Unsaved Merge Result",
         "Git",
     ),
     ("vcs.merge.next", "Git: Next Conflict", "Git"),
@@ -101,7 +101,7 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ("vcs.merge.reset", "Git: Reset Conflict", "Git"),
     ("vcs.merge.undo", "Git: Undo Merge Edit", "Git"),
     ("vcs.merge.redo", "Git: Redo Merge Edit", "Git"),
-    ("vcs.merge.save", "Git: Save Merged File", "Git"),
+    ("vcs.merge.save", "Git: Complete Merge", "Git"),
     (
         "vcs.structural_merge_hor",
         "Git: Structural Merge (.hor)",
@@ -116,12 +116,12 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ("vcs.undo_commit", "Git: Undo Last Commit", "Git"),
     ("vcs.stash_push", "Git: Stash Changes", "Git"),
     ("vcs.stash_pop", "Git: Pop Latest Stash", "Git"),
-    ("vcs.stage_change", "Git: Stage Change at Caret", "Git"),
-    ("vcs.revert_change", "Git: Revert Change at Caret", "Git"),
+    ("vcs.stage_change", "Git: Stage Change at Cursor", "Git"),
+    ("vcs.revert_change", "Git: Revert Change at Cursor", "Git"),
     ("vcs.file_history", "Git: Show File History", "Git"),
     (
         "vcs.show_line_commit",
-        "Git: Show Commit of Caret Line",
+        "Git: Show Commit of Current Line",
         "Git",
     ),
     (
@@ -136,7 +136,7 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "vcs.interactive_rebase",
-        "Git: Interactive Rebase Planner",
+        "Git: Interactive Rebase...",
         "Git",
     ),
     ("vcs.trusted", "Git: Show Trusted Repositories", "Git"),
@@ -441,7 +441,7 @@ impl super::HexApp {
         self.vcs_clear_merge_session();
         self.set_status(
             format!(
-                "Discarded unsaved merge choices for {}.",
+                "Discarded the unsaved merge result of {}.",
                 merge_file_name(&path)
             ),
             false,
@@ -1418,7 +1418,7 @@ impl super::HexApp {
         let name = merge_file_name(&flow.req.path);
         let text = match flow.stage {
             MergeFlowStage::Verifying => format!(
-                "Git did not answer in time while checking {name}. Nothing was saved; your choices stay in the merge editor."
+                "Git did not answer in time while checking {name}. Nothing was saved; your merge result stays in the merge editor."
             ),
             MergeFlowStage::Staging => format!(
                 "Git did not answer in time while staging {name}. The merged file is saved; check Source Control before saving again."
@@ -1518,7 +1518,7 @@ impl super::HexApp {
             None => self.set_status(format!("Opened merge editor for {name}"), false),
             Some(_) if restored => {
                 self.set_status(
-                    format!("Restored your unsaved merge choices for {name}."),
+                    format!("Restored your unsaved merge result of {name}."),
                     false,
                 );
             }

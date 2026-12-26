@@ -799,7 +799,7 @@ impl HexApp {
                 cmd
             })
             .collect();
-        self.shell_open_picker_rows("Look / Material", "Select a visual preset...", rows);
+        self.shell_open_picker_rows("Appearance Preset", "Select a visual preset...", rows);
     }
 
     /// Call after a key binding or the extension set changed (`preferences_on_keybindings_changed`

@@ -124,7 +124,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ),
         (
             "dawn.time_machine",
-            "File: Time Machine (Local History)",
+            "File: Local History",
             "File",
             crate::settings::TIME_MACHINE,
         ),
@@ -157,7 +157,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
             "Edit",
             "Ctrl+Shift+V",
         ),
-        ("dawn.clipboard_pin", "Edit: Pin a Copy", "Edit", ""),
+        ("dawn.clipboard_pin", "Edit: Pin Clipboard Item", "Edit", ""),
         (
             "dawn.clipboard_clear",
             "Edit: Clear Clipboard History",
@@ -193,7 +193,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("dawn.zen", "View: Zen Mode", "View", "Ctrl+K Z"),
         (
             "dawn.focus",
-            "View: Stage Focus Mode",
+            "View: Full Focus Mode",
             "View",
             "Shift+Alt+Z",
         ),
@@ -210,7 +210,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
             "View",
             "Ctrl+K M",
         ),
-        ("dawn.switch_view", "View: Switch Editor View", "View", ""),
+        ("dawn.switch_view", "View: Toggle Preview or Designer", "View", ""),
     ];
     ROWS.iter()
         .map(|&(id, label, category, shortcut)| CommandDescriptor {
@@ -361,14 +361,14 @@ pub fn catalog() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             id: "view.toggle_sidebar",
-            label: "View: Toggle Sidebar",
+            label: "View: Toggle Side Bar",
             category: "View",
             shortcut: "Ctrl+B",
             action: AppAction::ToggleSidebar,
         },
         CommandDescriptor {
             id: "view.toggle_bottom",
-            label: "View: Toggle Bottom Panel",
+            label: "View: Toggle Panel",
             category: "View",
             shortcut: "Ctrl+J",
             action: AppAction::ToggleBottomPanel,
@@ -452,14 +452,14 @@ pub fn catalog() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             id: super::navigation::RECENT_TAB,
-            label: "Go: Last Used Tab",
+            label: "Go: Previous Recently Used Tab",
             category: "Go",
             shortcut: "Ctrl+Tab",
             action: AppAction::RunCommand(super::navigation::RECENT_TAB.to_owned()),
         },
         CommandDescriptor {
             id: super::navigation::RECENT_TAB_BACK,
-            label: "Go: Tab Used Longest Ago",
+            label: "Go: Next Recently Used Tab",
             category: "Go",
             shortcut: "Ctrl+Shift+Tab",
             action: AppAction::RunCommand(super::navigation::RECENT_TAB_BACK.to_owned()),
@@ -576,8 +576,8 @@ pub fn build_menu_bar() -> MenuBar {
     );
     bar.add_item_action(view, "Quick Open...", cmd_id::QUICK_OPEN, "Ctrl+P");
     bar.add_separator(view);
-    bar.add_item_action(view, "Toggle Sidebar", cmd_id::TOGGLE_SIDEBAR, "Ctrl+B");
-    bar.add_item_action(view, "Toggle Bottom Panel", cmd_id::TOGGLE_BOTTOM, "Ctrl+J");
+    bar.add_item_action(view, "Toggle Side Bar", cmd_id::TOGGLE_SIDEBAR, "Ctrl+B");
+    bar.add_item_action(view, "Toggle Panel", cmd_id::TOGGLE_BOTTOM, "Ctrl+J");
     bar.add_separator(view);
     bar.add_item_action(view, "Explorer", cmd_id::SHOW_EXPLORER, "Ctrl+Shift+E");
     bar.add_item_action(view, "Search", cmd_id::SHOW_SEARCH, "");
@@ -600,8 +600,8 @@ pub fn build_menu_bar() -> MenuBar {
     bar.add_separator(go);
     bar.add_item_action(go, "Go to Definition", cmd_id::GO_TO_DEFINITION, "F12");
     bar.add_item_action(go, "Find References", cmd_id::FIND_REFERENCES, "Shift+F12");
-    bar.add_item_action(go, "Show Callers", cmd_id::SHOW_CALLERS, "Alt+Shift+H");
-    bar.add_item_action(go, "Show Called Functions", cmd_id::SHOW_CALLED, "");
+    bar.add_item_action(go, "Show Incoming Calls", cmd_id::SHOW_CALLERS, "Alt+Shift+H");
+    bar.add_item_action(go, "Show Outgoing Calls", cmd_id::SHOW_CALLED, "");
     bar.add_separator(go);
     bar.add_item_action(go, "Refresh Workspace", cmd_id::REFRESH_WORKSPACE, "");
 

@@ -954,7 +954,7 @@ impl super::super::HexApp {
                             self.set_status(why_not, true);
                         }
                     }
-                    None => self.set_status("Put the caret on a variable first", false),
+                    None => self.set_status("Put the cursor on a variable first", false),
                 }
                 true
             }
@@ -975,7 +975,7 @@ impl super::super::HexApp {
             "debug.pin_value" => {
                 match self.tools_word_at_caret() {
                     Some(name) => self.tools_pin_value(&name),
-                    None => self.set_status("Put the caret on a variable first", false),
+                    None => self.set_status("Put the cursor on a variable first", false),
                 }
                 true
             }

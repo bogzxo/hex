@@ -181,13 +181,13 @@ impl Tool {
             Self::Source => "Edit the Markdown text; F7 switches between source and preview",
             Self::Page => "Read Markdown natively; F7 switches between source and preview",
             Self::Split => "Source and preview side by side, scrolling together",
-            Self::Fit => "Fit the picture to the window (0)",
-            Self::Actual => "One picture pixel to one screen pixel (1)",
+            Self::Fit => "Fit the image to the window (0)",
+            Self::Actual => "One image pixel to one screen pixel (1)",
             Self::ZoomOut => "Zoom out (-)",
             Self::ZoomIn => "Zoom in (+)",
-            Self::Turn => "Turn the picture a quarter clockwise (R)",
+            Self::Turn => "Rotate the image 90° clockwise (R)",
             Self::Checker => "Checkerboard behind transparent parts (B)",
-            Self::Grid => "Grid between picture pixels when zoomed in far (G)",
+            Self::Grid => "Grid between image pixels when zoomed in far (G)",
             Self::ExposureDown => "HDR: a quarter stop darker, Shift a whole stop ([)",
             Self::ExposureUp => "HDR: a quarter stop brighter, Shift a whole stop (])",
             Self::Tone => "HDR: Reinhard, ACES or Linear tone map (T)",
@@ -558,7 +558,7 @@ impl Parts<'_> {
                                 pane.applied = None;
                                 (format!("Reloaded {}", summary.status()), false)
                             }
-                            Err(err) => (format!("Picture not reloaded: {err}"), true),
+                            Err(err) => (format!("Image not reloaded: {err}"), true),
                         });
                     }
                 }
@@ -937,7 +937,7 @@ impl super::HexApp {
             Some(Ok(loaded)) => loaded,
             Some(Err(err)) => {
                 self.set_status(
-                    format!("{} couldn't be read as a picture: {err}", file_label(path)),
+                    format!("{} couldn't be read as an image: {err}", file_label(path)),
                     true,
                 );
                 return true;
@@ -1017,7 +1017,7 @@ impl super::HexApp {
             Some(Err(err)) => {
                 self.previews_state.failed.insert(id);
                 self.set_status(
-                    format!("{} couldn't be read as a picture: {err}", file_label(&path)),
+                    format!("{} couldn't be read as an image: {err}", file_label(&path)),
                     true,
                 );
             }
@@ -1223,50 +1223,50 @@ impl super::HexApp {
                 "View: Markdown Preview Side by Side",
                 "",
             ),
-            command("preview.picture_fit", "View: Picture Fit to Window", ""),
-            command("preview.picture_actual", "View: Picture Actual Size", ""),
-            command("preview.picture_cover", "View: Picture Fill Window", ""),
-            command("preview.picture_zoom_in", "View: Picture Zoom In", ""),
-            command("preview.picture_zoom_out", "View: Picture Zoom Out", ""),
-            command("preview.picture_turn", "View: Picture Turn Clockwise", ""),
+            command("preview.picture_fit", "View: Image Fit to Window", ""),
+            command("preview.picture_actual", "View: Image Actual Size", ""),
+            command("preview.picture_cover", "View: Image Fill Window", ""),
+            command("preview.picture_zoom_in", "View: Image Zoom In", ""),
+            command("preview.picture_zoom_out", "View: Image Zoom Out", ""),
+            command("preview.picture_turn", "View: Image Turn Clockwise", ""),
             command(
                 "preview.picture_checkerboard",
-                "View: Picture Toggle Checkerboard",
+                "View: Image Toggle Checkerboard",
                 "",
             ),
             command(
                 "preview.picture_grid",
-                "View: Picture Toggle Pixel Grid",
+                "View: Image Toggle Pixel Grid",
                 "",
             ),
             command(
                 "preview.picture_exposure_down",
-                "View: HDR Picture Exposure Down",
+                "View: HDR Image Exposure Down",
                 "",
             ),
             command(
                 "preview.picture_exposure_up",
-                "View: HDR Picture Exposure Up",
+                "View: HDR Image Exposure Up",
                 "",
             ),
             command(
                 "preview.picture_tonemap",
-                "View: HDR Picture Cycle Tone Map",
+                "View: HDR Image Cycle Tone Map",
                 "",
             ),
             command(
                 "preview.picture_false_color",
-                "View: HDR Picture Toggle False Colour",
+                "View: HDR Image Toggle False Colour",
                 "",
             ),
             command(
                 "preview.picture_zebras",
-                "View: HDR Picture Toggle Out-of-Gamut Zebras",
+                "View: HDR Image Toggle Out-of-Gamut Zebras",
                 "",
             ),
             command(
                 "preview.picture_split",
-                "View: HDR Picture Toggle Split with Clipped Screen",
+                "View: HDR Image Compare with SDR",
                 "",
             ),
         ]
@@ -1435,7 +1435,7 @@ impl super::HexApp {
         op: impl FnOnce(&mut PicturePane, &mut Ui) -> Option<String>,
     ) {
         let View::Picture(id) = self.previews_view() else {
-            self.set_status("Open a picture first.", true);
+            self.set_status("Open an image first.", true);
             return;
         };
         let say = self.previews_parts().and_then(|p| {

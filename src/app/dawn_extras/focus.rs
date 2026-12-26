@@ -78,7 +78,7 @@ impl HexApp {
     fn dawn_focus_message(mode: Mode) -> &'static str {
         match mode {
             Mode::Zen => "Zen Mode (Ctrl+K Z or Esc leaves it)",
-            Mode::Stage => "Stage Focus Mode (Shift+Alt+Z or Esc leaves it)",
+            Mode::Stage => "Full Focus Mode (Shift+Alt+Z or Esc leaves it)",
         }
     }
 

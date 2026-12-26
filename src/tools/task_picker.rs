@@ -404,7 +404,7 @@ impl Widget for TaskPickerPanel {
         ctx.canvas.clipped(list, |c| {
             if visible.is_empty() {
                 let text = if self.picker.is_empty() {
-                    "No tasks yet. Configure Build and Run in the Run menu sets some up."
+                    "No tasks yet. Configure Tasks in the Run menu sets some up."
                 } else {
                     "No task matches."
                 };

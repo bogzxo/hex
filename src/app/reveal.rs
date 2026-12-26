@@ -60,8 +60,8 @@ features! {
     Explorer => "explorer", "Your files";
     // On the first long file.
     Outline => "outline", "Jump between the parts of this file";
-    Minimap => "minimap", "A picture of the whole file, click to jump";
-    Breadcrumbs => "breadcrumbs", "Where the caret is, click to go up";
+    Minimap => "minimap", "Minimap, click to jump";
+    Breadcrumbs => "breadcrumbs", "Where the cursor is, click to go up";
     // On the first search.
     SearchView => "search_view", "Search and replace across the project";
     // On the first install prompt.

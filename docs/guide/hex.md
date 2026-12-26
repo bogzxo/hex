@@ -15,7 +15,7 @@ The switch is at the top of the window.
 | **Agentic** | Work with agents |
 | **Dusk** | The terminal |
 
-All of them show the same project, so a script you save in Dawn is in the game you play in Engine. If there is a mistake in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Dawn is shown as text with its picture beside it.
+All of them show the same project, so a script you save in Dawn is in the game you play in Engine. If there is an error in it, the game goes on with the old scripts and says so, and Problems has the line. A scene opened in Dawn is shown as text with its live preview beside it.
 
 ## Go somewhere
 
@@ -25,7 +25,7 @@ All of them show the same project, so a script you save in Dawn is in the game y
 | Ctrl+T | Anything with a name, files and symbols in one list |
 | Ctrl+G | A line |
 | Ctrl+Shift+. | A symbol in this file |
-| F12 | Where the name under the caret comes from |
+| F12 | Where the name under the cursor comes from |
 | Shift+F12 | Everywhere it is used |
 | Ctrl+Tab | The tab you used last |
 | Ctrl+Shift+E | The tree of files |
@@ -43,7 +43,7 @@ All of them show the same project, so a script you save in Dawn is in the game y
 | F2 | Renames a symbol everywhere |
 | Shift+Alt+F | Formats the file |
 | Alt+Up, Alt+Down | Moves the line |
-| Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a caret above or below |
+| Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a cursor above or below |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
 

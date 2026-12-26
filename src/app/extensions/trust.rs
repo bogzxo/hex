@@ -101,7 +101,7 @@ impl HexApp {
         self.shell_notify(
             NoticeSeverity::Warning,
             format!("The extension \"{name}\" has changed since you trusted it, so it isn't running."),
-            vec![NoticeAction::new("Look at It…", AppAction::RunCommand(format!("{ASK_FOR_TRUST}{id}")))],
+            vec![NoticeAction::new("Show Details…", AppAction::RunCommand(format!("{ASK_FOR_TRUST}{id}")))],
         );
         true
     }

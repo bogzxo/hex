@@ -293,7 +293,7 @@ impl HdrBuffer {
         }
         let (w, h) = (width as usize, height as usize);
         if (w as u64) * (h as u64) > MAX_PFM_PIXELS {
-            return Err("picture too large".to_owned());
+            return Err("image too large".to_owned());
         }
         // One whitespace byte follows the scale and then the pixels begin
         let data = bytes.get(at + 1..).ok_or("no pixel data")?;

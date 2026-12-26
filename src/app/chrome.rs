@@ -1300,7 +1300,7 @@ impl HexApp {
         let mut steps = vec![
             WelcomeStep::new(
                 "look",
-                "Pick a look",
+                "Choose an appearance preset",
                 if look_chosen {
                     format!("Using {}", settings.preset)
                 } else {

@@ -680,7 +680,7 @@ impl HexApp {
             row.icon = notice.severity.icon().to_owned();
             rows.push(row);
         }
-        self.shell_open_picker_rows("Notifications", "Everything Hex said, newest first", rows);
+        self.shell_open_picker_rows("Notifications", "Notifications, newest first", rows);
     }
 
     /// Says history entry `index` again as the status message, without making it a new notice.

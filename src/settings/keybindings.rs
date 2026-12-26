@@ -7,6 +7,7 @@
 use super::shared::{Entries, FileMistake, LastSynced, common_after, merged, taken_from};
 use crate::app::commands::canonical_command_id;
 use crate::bridge::{AppAction, CommandDescriptor};
+use crate::palette::OLD_NAMES;
 use horizon_hidl::{HidlDocument, HidlObject, Value, read_some_declarations};
 use horizon_ui::commands::{KeyChord, format_chord, parse_chord, tidy_shortcut};
 use horizon_ui::settings::{SettingsReadError, SettingsStorage};
@@ -938,6 +939,23 @@ impl Keybindings {
             .collect()
     }
 
+    /// The pairs of a file with the labels that the commands have now. One under an earlier label counts as long as the file has none
+    /// under the current one.
+    fn by_current_label(&self, pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+        let pairs: Vec<_> = pairs.into_iter().map(|(label, key)| (trim_label(&label).to_owned(), key)).collect();
+        let is_known = |label: &str| self.entries.iter().any(|entry| entry.label == label);
+        let now = |label: &String| {
+            let (id, _) = OLD_NAMES.iter().filter(|_| !is_known(label)).find(|(_, old)| old == label)?;
+            Some(self.entries.iter().find(|entry| entry.command_id == *id)?.label.clone())
+        };
+        let renamed: Vec<_> = pairs.iter().map(|(label, _)| now(label)).collect();
+        let has_both = |label: &String| pairs.iter().any(|(other, _)| other == label);
+        let both = pairs.iter().zip(&renamed);
+        both.filter(|(_, new)| !new.as_ref().is_some_and(has_both))
+            .map(|((label, key), new)| (new.as_ref().unwrap_or(label).clone(), key.clone()))
+            .collect()
+    }
+
     /// Loads user overrides from `dawn_keys.hor` (or optional legacy `keys.hor`) and applies them.
     /// Of a file with a mistake every key counts that can be read, and the mistake is the error.
     pub fn load_from(
@@ -956,12 +974,13 @@ impl Keybindings {
         };
         let (pairs, wrong) = read_some_keys(&storage.read(file)?);
         let mut applied = 0usize;
+        let pairs = self.by_current_label(pairs);
         for (label, key) in &pairs {
             if self.rebind(label, key, true) {
                 applied += 1;
             }
         }
-        self.synced.set(file, taken_from(self.hand_keys(), &trimmed(pairs)));
+        self.synced.set(file, taken_from(self.hand_keys(), &pairs));
         match wrong {
             Some(wrong) => Err(KeybindingsError::Mistake(FileMistake::new(file, wrong))),
             None => Ok(applied),
@@ -977,7 +996,7 @@ impl Keybindings {
             Err(error) => Err(SettingsReadError { message: error.to_string(), line: 0, column: 0 }),
         };
         let now = match read {
-            Ok(pairs) => trimmed(pairs),
+            Ok(pairs) => self.by_current_label(pairs),
             Err(wrong) => return Some(FileMistake::new(path, wrong)),
         };
         let (before, then) = (self.hand_keys(), self.synced.of(path).unwrap_or_default());
@@ -1011,10 +1030,10 @@ impl Keybindings {
         let file = if storage.exists(path) { Some(read(storage.read(path)?)?) } else { None };
         let keys = match (self.synced.of(path), &file) {
             (Some(then), _) if then == hand => return Ok(false),
-            (Some(then), Some(file)) => merged(&hand, &then, &trimmed(file.clone())),
+            (Some(then), Some(file)) => merged(&hand, &then, &self.by_current_label(file.clone())),
             // It wasn't there when this Hex started, or had a mistake in it then.
             (None, Some(_)) if hand.is_empty() => return Ok(false),
-            (None, Some(file)) => merged(&hand, &[], &trimmed(file.clone())),
+            (None, Some(file)) => merged(&hand, &[], &self.by_current_label(file.clone())),
             // Without any keys the file is still written if there is one, or the old keys would be back at the next start.
             _ if hand.is_empty() && file.is_none() && self.synced.last().is_none_or(|then| then.is_empty()) => return Ok(false),
             _ => hand.clone(),
@@ -1077,11 +1096,6 @@ pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, Keybindi
         .declare("keys", keys, None)
         .write()
         .map_err(|e| KeybindingsError::Parse(e.to_string()))
-}
-
-/// The pairs with the labels as Hex has them.
-fn trimmed(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
-    pairs.into_iter().map(|(label, key)| (trim_label(&label).to_owned(), key)).collect()
 }
 
 fn trim_label(label: &str) -> &str {

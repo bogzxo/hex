@@ -508,8 +508,8 @@ impl HexApp {
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         };
         if changed {
-            let question = format!("Another program changed {} since it was opened. Write over it?", path.display());
-            let request = ConfirmAlertRequest::new("File Changed on Disk", question).with_labels("Keep Mine", "Cancel").critical(true);
+            let question = format!("Another program changed {} since it was opened. Overwrite it?", path.display());
+            let request = ConfirmAlertRequest::new("File Changed on Disk", question).with_labels("Overwrite", "Cancel").critical(true);
             if !PlatformDialogs::confirm_alert(&request) {
                 self.set_status(format!("{} is not saved.", path.display()), true);
                 return false;
@@ -536,7 +536,7 @@ impl HexApp {
             path.as_mut_os_string().push(".ipynb");
             // The dialog has only asked about the name without the ending.
             if path.exists() {
-                self.set_status(format!("{} is there already. Choose it by its whole name to write over it.", path.display()), true);
+                self.set_status(format!("{} is there already. Choose it by its whole name to overwrite it.", path.display()), true);
                 return false;
             }
         }

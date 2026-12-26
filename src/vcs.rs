@@ -183,7 +183,7 @@ impl Question {
     /// What waits for the answer, in one or two words for a button.
     #[must_use]
     pub fn doing(&self) -> &'static str {
-        self.requests.first().map_or("Go On", VcsRequest::doing)
+        self.requests.first().map_or("Continue", VcsRequest::doing)
     }
 }
 

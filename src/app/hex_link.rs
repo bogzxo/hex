@@ -241,7 +241,7 @@ impl super::HexApp {
                     outcome: Contact::Refused(why),
                 } => {
                     self.hex_link_state.refused += 1;
-                    notes.push((format!("Hex Link turned away {}: {why}", peer.ip()), false));
+                    notes.push((format!("Hex Link rejected {}: {why}", peer.ip()), false));
                 }
                 LinkEvent::Failed(why) => notes.push((format!("Hex Link listener: {why}"), true)),
             }

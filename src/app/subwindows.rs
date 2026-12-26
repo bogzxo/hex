@@ -146,7 +146,7 @@ const WHATS_CHANGED_NOTES: &[(&str, &str)] = &[
     ),
     (
         "Appearance Presets & OS Overrides",
-        "Save custom Theme + Mode + Material looks, undo the last preset change in one click, and see system accessibility overrides.",
+        "Save custom Theme + Mode + Material presets, undo the last preset change in one click, and see system accessibility overrides.",
     ),
     (
         "Bottom-Right Liquid Glass Quick Note",

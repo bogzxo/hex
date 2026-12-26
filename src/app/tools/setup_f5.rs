@@ -1,4 +1,4 @@
-//! The window of "Configure Build and Run" for a folder that has no `tasks.hor` yet. It writes one for the kind of
+//! The window of "Configure Tasks" for a folder that has no `tasks.hor` yet. It writes one for the kind of
 //! project that was chosen. A folder that has one gets that file opened, and nothing is ever written over it.
 
 use std::cell::RefCell;
@@ -263,7 +263,7 @@ pub(in crate::app) struct SetupF5State {
 }
 
 impl super::super::HexApp {
-    /// "Configure Build and Run": the file with the tasks, or the window that writes one.
+    /// "Configure Tasks": the file with the tasks, or the window that writes one.
     pub(in crate::app) fn tools_configure_tasks(&mut self) {
         let Some(root) = self.primary_root() else {
             self.set_status("Open a folder first, its tasks are saved in it.", true);
@@ -276,7 +276,7 @@ impl super::super::HexApp {
         let window = match self.tools_state.setup_f5.window {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("Configure Build and Run")
+                let frame = FloatingWindow::new("Configure Tasks")
                     .with_icon("debug-alt")
                     .with_size(WindowSize::Small)
                     .with_fixed_height(HEIGHT)

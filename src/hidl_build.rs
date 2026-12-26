@@ -303,7 +303,7 @@ impl HidlBuildCenterWindow {
         // What is done before the build.
         let gate_rows = [
             (
-                "Check for mistakes first",
+                "Check for errors first",
                 self.snap.gates.static_check,
                 Hit::GateCheck,
             ),
@@ -464,7 +464,7 @@ impl HidlBuildCenterWindow {
             self.draw_button(
                 ctx,
                 Rect::new(card.x + 14.0 + (bw + gap) * 2.0, by, bw, 26.0),
-                "Reveal in Explorer",
+                "Reveal in File Explorer",
                 Some("folder-opened"),
                 false,
                 Hit::RevealBtn,

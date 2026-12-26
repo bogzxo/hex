@@ -21,12 +21,12 @@ pub const DISPLAY: &str = "Appearance · Display";
 pub const TEXT_SIZE: &str = "Appearance · Text and size";
 pub const SCROLLING: &str = "Appearance · Scrolling and haptics";
 pub const WINDOW: &str = "Appearance · Window";
-pub const BACKDROP: &str = "Appearance · Background picture";
+pub const BACKDROP: &str = "Appearance · Background image";
 pub const RENDERING: &str = "Performance · Rendering";
 pub const POWER: &str = "Performance · Power";
 pub const LATENCY: &str = "Performance · Latency";
 pub const TEXT: &str = "Editor · Text";
-pub const CARET: &str = "Editor · Caret";
+pub const CARET: &str = "Editor · Cursor";
 pub const CODE: &str = "Editor · Code";
 pub const SAVE: &str = "Editor · Save and format";
 pub const FILES: &str = "Editor · Files";
@@ -37,7 +37,7 @@ pub const DESIGNER: &str = "Editor · Designer";
 pub const HIDL: &str = "Editor · HIDL";
 pub const STARTUP: &str = "Hex · Startup";
 pub const MODULES: &str = "Hex · Modules";
-pub const PHOTOS: &str = "Hex · Photos";
+pub const PHOTOS: &str = "Hex · Image viewer";
 pub const HORIZON: &str = "Hex · Horizon";
 pub const DISCORD: &str = "Hex · Discord";
 pub const AGENTS: &str = "AI · Agents";
@@ -149,6 +149,28 @@ pub fn legacy_keywords(key: &str) -> &'static str {
     }
 }
 
+/// What a setting was called before it got the name that other editors have for it.
+const OLD_NAMES: &[(&str, &str)] = &[
+    ("caret_fast_after", "fast caret delay"),
+    ("caret_fast_rate", "fast caret rate"),
+    ("caret_glide", "caret glide"),
+    ("code_zoom", "code zoom"),
+    ("cursor_style", "caret"),
+    ("effect_caret_glow", "caret glow"),
+    ("interface_size", "interface size"),
+    ("link_invite_rights", "default invite rights"),
+    ("mark_symbol", "mark symbol at caret"),
+    ("module_photos", "photos module"),
+    ("no_ai", "no ai"),
+    ("persistent_at_login", "start asleep at login"),
+    ("persistent_process", "persistent process"),
+    ("problems_in_lines", "problems in their lines"),
+    ("scroll_past_end", "scroll past the last line"),
+    ("text_smoothing", "text smoothing"),
+    ("whats_changed_on_update", "show what's changed"),
+    ("word_suggestions", "suggest words"),
+];
+
 /// Builds the full editor settings catalog for `horizon_ui::settings::SettingsPage`.
 pub fn settings_catalog() -> Vec<UiSetting> {
     let mut list = vec![
@@ -221,14 +243,14 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(TEXT),
         UiSetting::new(
             "problems_in_lines",
-            "Problems in Their Lines",
+            "Inline Diagnostics",
             SettingKind::Flag,
             "Write what is wrong with a line after its text. The whole line is tinted when this is off.",
         )
         .group(TEXT),
         UiSetting::new(
             "code_zoom",
-            "Code Zoom",
+            "Editor Zoom",
             SettingKind::Number,
             "Scale code font size relative to the editor UI.",
         )
@@ -265,15 +287,15 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "cursor_style",
             "Cursor Style",
             SettingKind::Choice,
-            "Shape of the text caret.",
+            "Shape of the text cursor.",
         )
         .group(CARET)
         .choices(["line", "block", "underline"]),
         UiSetting::new(
             "caret_glide",
-            "Caret Glide",
+            "Smooth Cursor Movement",
             SettingKind::Number,
-            "Seconds the caret glides when moving (0 snaps immediately).",
+            "Seconds the cursor glides when moving (0 snaps immediately).",
         )
         .group(CARET)
         .range(0.0, 0.3)
@@ -282,7 +304,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .unit("s"),
         UiSetting::new(
             "caret_fast_after",
-            "Fast Caret Delay",
+            "Cursor Repeat Delay",
             SettingKind::Number,
             "Seconds to hold an arrow key before accelerating.",
         )
@@ -293,9 +315,9 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .unit("s"),
         UiSetting::new(
             "caret_fast_rate",
-            "Fast Caret Rate",
+            "Cursor Repeat Rate",
             SettingKind::Number,
-            "Moves per second during fast caret repeat.",
+            "Moves per second while the cursor repeats fast.",
         )
         .group(CARET)
         .range(30.0, 200.0)
@@ -341,21 +363,21 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(CODE),
         UiSetting::new(
             "mark_symbol",
-            "Mark Symbol at Caret",
+            "Highlight Occurrences",
             SettingKind::Flag,
-            "Mark the other places the symbol at the caret is used at.",
+            "Highlight the other occurrences of the symbol at the cursor.",
         )
         .group(CODE),
         UiSetting::new(
             "scroll_past_end",
-            "Scroll Past the Last Line",
+            "Scroll Beyond Last Line",
             SettingKind::Flag,
             "A long file scrolls on until its last line is at the top.",
         )
         .group(CODE),
         UiSetting::new(
             "word_suggestions",
-            "Suggest Words",
+            "Word-Based Suggestions",
             SettingKind::Flag,
             "Suggest words of the open files while no language server runs for a file.",
         )
@@ -630,7 +652,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(STARTUP),
         UiSetting::new(
             "whats_changed_on_update",
-            "Show What's Changed",
+            "Show Release Notes after an Update",
             SettingKind::Flag,
             "Open release notes after an update.",
         )
@@ -644,14 +666,14 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(STARTUP),
         UiSetting::new(
             "persistent_process",
-            "Persistent Process",
+            "Keep Running in the Background",
             SettingKind::Flag,
             "Keep Hex asleep when closing the window for instant resume.",
         )
         .group(STARTUP),
         UiSetting::new(
             "persistent_at_login",
-            "Start Asleep at Login",
+            "Start in the Background at Login",
             SettingKind::Flag,
             "Launch persistent process at system login.",
         )
@@ -694,7 +716,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(MODULES),
         UiSetting::new(
             "module_photos",
-            "Photos Module",
+            "Image Viewer Module",
             SettingKind::Flag,
             "Enable integrated image viewer module.",
         )
@@ -762,7 +784,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
                 "theme",
                 "Theme",
                 SettingKind::Choice,
-                "Active skin and color family.",
+                "Active theme and color family.",
             )
             .group(THEME)
             .choices(themes.iter().map(|&(k, _)| k))
@@ -892,9 +914,9 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(MOTION),
         UiSetting::new(
             "effect_caret_glow",
-            "Caret Glow",
+            "Cursor Glow",
             SettingKind::Flag,
-            "Soft glow behind the active caret.",
+            "Soft glow behind the active cursor.",
         )
         .group(MOTION),
         UiSetting::new(
@@ -920,7 +942,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(MOTION),
         UiSetting::new(
             "interface_size",
-            "Interface Size",
+            "UI Scale",
             SettingKind::Number,
             "Overall editor UI scale multiplier.",
         )
@@ -931,7 +953,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .unit("×"),
         UiSetting::new(
             "text_smoothing",
-            "Text Smoothing",
+            "Font Smoothing",
             SettingKind::Choice,
             "Font edge antialiasing strategy.",
         )
@@ -1085,7 +1107,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(AGENTS),
         UiSetting::new(
             "no_ai",
-            "No AI",
+            "Turn Off All AI Features",
             SettingKind::Flag,
             "Disable all AI agents, chats, and prediction features (requires restart).",
         )
@@ -1172,7 +1194,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(LINK),
         UiSetting::new(
             "link_invite_rights",
-            "Default Invite Rights",
+            "Default Invite Permissions",
             SettingKind::Choice,
             "Default permissions granted by a Link invite.",
         )
@@ -1195,9 +1217,10 @@ pub fn settings_catalog() -> Vec<UiSetting> {
     ];
 
     for setting in &mut list {
-        let extra = legacy_keywords(&setting.key);
-        if !extra.is_empty() {
-            setting.keywords = extra.to_string();
+        let old = OLD_NAMES.iter().find(|(key, _)| *key == setting.key).map_or("", |(_, name)| *name);
+        let words = [legacy_keywords(&setting.key), old].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ");
+        if !words.is_empty() {
+            setting.keywords = words;
         }
     }
     list
@@ -1494,4 +1517,19 @@ pub fn build_settings_page(
         }
     }));
     page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OLD_NAMES, settings_catalog};
+
+    #[test]
+    fn a_setting_is_found_by_its_earlier_name() {
+        let list = settings_catalog();
+        for (key, name) in OLD_NAMES {
+            let setting = list.iter().find(|setting| setting.key == *key).unwrap_or_else(|| panic!("there is no {key}"));
+            assert!(setting.keywords.contains(name), "{key}: {}", setting.keywords);
+            assert_ne!(setting.title.to_lowercase(), *name, "{key} is still called so");
+        }
+    }
 }

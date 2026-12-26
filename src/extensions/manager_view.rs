@@ -888,7 +888,7 @@ impl Widget for ExtensionsManagerView {
                 canvas.text(ctx.font, &folder, Vec2::new(x.round(), y.round()), 12.0, ctx.theme.muted);
                 y += 22.0;
                 if card.trust != Trust::Missing {
-                    let label = "Take Trust Back";
+                    let label = "Revoke Trust";
                     let tw = ctx.font.measure(label, SMALL_PX).x;
                     let rect = Rect::new(x, y, (tw + 24.0).max(128.0), 26.0);
                     presses(rect, ManagerAction::TakeTrustBack { extension_id: id() });

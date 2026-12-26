@@ -16,7 +16,7 @@ namespace Emmet;
 
 @command("Expand abbreviation", shortcut: "Ctrl+Alt+E")
 func expand_here() {
-    if !expand(from_tab: false) { hex.say("no abbreviation before the caret"); }
+    if !expand(from_tab: false) { hex.say("no abbreviation before the cursor"); }
 }
 
 func main() {

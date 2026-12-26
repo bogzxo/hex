@@ -28,7 +28,7 @@ const CONTROL: f32 = 26.0;
 const FOOT: f32 = 100.0;
 
 /// What the row of the history says while there is none.
-const WITHOUT_HISTORY: &str = "Off. Without a history the variables of a mistake may be missing.";
+const WITHOUT_HISTORY: &str = "Off. Without a history the variables of an error may be missing.";
 
 /// The part of `project.hor` a value stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,8 +47,8 @@ impl Place {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Run => "Playing in Hex",
-            Self::Build => "Finished build",
+            Self::Run => "Editor",
+            Self::Build => "Release build",
             Self::Project => "For both",
         }
     }
@@ -227,21 +227,21 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
 /// Every value with the usual one in it. The forms are those of `hidl_forms.md`, "How scripts are compiled and run".
 pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
     let code = |place| {
-        let kind = Kind::words(&[("machine", "Machine code"), ("interpreted", "Step by step")]);
-        let what = "Reading the scripts step by step helps to find out whether a mistake is in the compiler.";
-        let row = Row::new(place, "code", "Scripts run as", kind, what, "Step by step is many times slower");
+        let kind = Kind::words(&[("machine", "Native code"), ("interpreted", "Interpreter")]);
+        let what = "The interpreter helps to find out whether an error is in the compiler.";
+        let row = Row::new(place, "code", "Execution mode", kind, what, "The interpreter is many times slower");
         Row { is_more: true, ..row }
     };
     let on = |place, name, label, what, cost| Row::new(place, name, label, Kind::Switch, what, cost);
     let history = |place| {
         let kind = Kind::Seconds { most: 600, step: 10 };
-        let what = "How far back the time line and Back can go. It ends earlier when its memory is full.";
-        Row::new(place, "history", "Go back in time", kind, what, "A large scene takes longer for one tick in every second")
+        let what = "How far back the timeline and Step Back can go. It ends earlier when its memory is full.";
+        Row::new(place, "history", "Time-travel debugging", kind, what, "A large scene takes longer for one tick in every second")
     };
     let memory = |place| {
         let kind = Kind::Megabytes { least: 1, most: 65_536, step: 64 };
         let what = "The most memory it takes to go back in time. When it is full, the oldest seconds go.";
-        Row::new(place, "history_memory", "With no more than", kind, what, "")
+        Row::new(place, "history_memory", "Memory limit", kind, what, "")
     };
     let states = |place| {
         let what = "Whether the state of the game can be saved under a name and loaded again.";
@@ -255,7 +255,7 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
             Place::Build,
             "debug",
             "For testers",
-            "A mistake in a script stops the game and shows it. Without this the call is left out and the game goes on.",
+            "An error in a script stops the game and shows it. Without this the call is left out and the game goes on.",
             "Not meant for players",
         ),
         on(Place::Build, "deny_warnings", "Warnings end the build", "The game is only built when its scripts have no warning left.", ""),
@@ -313,13 +313,13 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         place: Place::Build,
         label: "For players",
-        what: "Goes on after a mistake in a script, as well as it can.",
+        what: "Goes on after an error in a script, as well as it can.",
         values: &[("code", "machine"), ("debug", "false"), ("history", "0s"), ("states", "false")],
     },
     Preset {
         place: Place::Build,
         label: "For testers",
-        what: "Stops at a mistake and shows it, and Hex can go back in it.",
+        what: "Stops at an error and shows it, and Hex can go back in it.",
         values: &[("code", "machine"), ("debug", "true"), ("history", "30s"), ("history_memory", "256"), ("states", "true")],
     },
 ];
@@ -727,7 +727,7 @@ impl ScriptRunsWindow {
                 let wanted = if let Value::Number(seconds) = row.value { seconds } else { 0 };
                 let lines = match &self.measured {
                     Some(measured) => measured.lines(wanted),
-                    None => ["The running game has no history.".to_owned(), "The variables of a mistake may be missing.".to_owned(), String::new()],
+                    None => ["The running game has no history.".to_owned(), "The variables of an error may be missing.".to_owned(), String::new()],
                 };
                 for line in lines.iter().filter(|line| !line.is_empty()) {
                     canvas.text(&font, line, Vec2::new(at.x, y), 11.5, theme.text);

@@ -13,7 +13,7 @@ use crate::vcs::trust::{self, About};
 use crate::vcs::{Answer, Asked, Question};
 
 const CANCEL: &str = "Cancel";
-const TRUST: &str = "Trust and Go On";
+const TRUST: &str = "Trust and Continue";
 const WIDTH: f32 = 540.0;
 /// How many names the question has room for.
 const MOST_NAMED: usize = 8;
@@ -60,7 +60,7 @@ impl HexApp {
             choices.push(DialogChoice::new(TRUST).risky(true));
         }
         let without = question.can_go_without().then(|| match question.doing() {
-            "Go On" => "Go On without the Project's Hooks".to_owned(),
+            "Continue" => "Continue without the Project's Hooks".to_owned(),
             doing => format!("{doing} without the Project's Hooks"),
         });
         choices.extend(without.clone().map(DialogChoice::new));
@@ -98,7 +98,7 @@ impl HexApp {
     /// Lists what was trusted. A row takes it back.
     pub(super) fn vcs_list_trusted(&mut self) {
         let rows = trust::trusted().into_iter().map(|(about, place)| {
-            let mut choice = Choice::new("t", format!("Stop trusting  {place}"));
+            let mut choice = Choice::new("t", format!("Revoke trust of  {place}"));
             choice.detail = match about {
                 About::Settings => "its settings may start programs",
                 About::Hooks => "its files may run as hooks",
