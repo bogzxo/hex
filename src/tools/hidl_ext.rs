@@ -183,6 +183,13 @@ impl ExtensionEvent {
         }
     }
 
+    /// Which server answered. Each counts its requests by itself, so an id says nothing without it.
+    pub fn server_key(&self) -> &str {
+        match self {
+            Self::LayoutTree { server_key, .. } | Self::KnowledgeUpdated { server_key, .. } | Self::Custom { server_key, .. } => server_key,
+        }
+    }
+
     /// Whether the document changed after the server answered about it.
     pub fn is_stale(&self) -> bool {
         match self {
