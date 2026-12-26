@@ -12,6 +12,7 @@ use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_ui::Paint;
+use horizon_ui::lists::middle_cut;
 
 use super::color_popover::{curve_points, paint_curve};
 use super::conditions;
@@ -1246,6 +1247,16 @@ impl Inspector {
     }
 }
 
+/// How wide the labels of these lines are in a row of this width. The longest one fits, and what stands beside it keeps more than
+/// half of the row.
+fn label_column(font: &horizon_graphics::Font, items: &[Item], row: f32) -> f32 {
+    let labels = items.iter().filter_map(|item| match item {
+        Item::Field { label, .. } => Some(font.measure(label, 13.0).x),
+        _ => None,
+    });
+    (labels.fold(0.0, f32::max) + 9.0).ceil().clamp((row * 0.4).min(116.0), row * 0.46)
+}
+
 /// Paints lines below each other in `clip`, `scroll` further up. Answers with where the last one ends.
 pub(super) fn paint_items(
     ctx: &mut Paint<'_>,
@@ -1258,6 +1269,7 @@ pub(super) fn paint_items(
     let t = ctx.theme;
     let mut end = clip.y - scroll;
     let font = ctx.font;
+    let label_width = label_column(font, items, clip.width - 18.0);
     ctx.canvas.clipped(clip, |canvas| {
         for item in items.iter() {
             let y = end;
@@ -1396,11 +1408,9 @@ pub(super) fn paint_items(
                     if !row.intersects(clip) {
                         continue;
                     }
-                    let label_width = (row.width * 0.4).min(116.0);
                     let label_area = Rect::new(row.x, row.y, label_width - 4.0, row.height);
-                    canvas.clipped(label_area, |canvas| {
-                        label(canvas, font, name, row.x + 3.0, row.y + 5.0, t.text)
-                    });
+                    let name = middle_cut(font, name, 13.0, label_area.width - 3.0);
+                    label(canvas, font, &name, row.x + 3.0, row.y + 5.0, t.text);
                     let field = Rect::new(
                         row.x + label_width,
                         row.y + 1.0,
@@ -1813,5 +1823,27 @@ mod inherited_tests {
         }
         assert!(wrong.is_empty(), "{} of {written}\n{}", wrong.len(), wrong.join("\n"));
         assert!(written > 300, "{written}");
+    }
+
+    /// The dock is about 290 pixels wide, and all fields of the environment stand in it.
+    #[test]
+    fn the_column_of_labels_fits_the_longest_and_leaves_room_for_the_values() {
+        let font = horizon_graphics::Font::default();
+        let source = "scene 3d\nentity Sky {\n    Environment3D environment {},\n}\n";
+        let doc = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let inspector = Inspector::default();
+        let items = inspector.items(&doc, 0, &[], None);
+        let labels: Vec<_> = items.iter().filter_map(|item| if let Item::Field { label, .. } = item { Some(label.clone()) } else { None }).collect();
+        assert!(labels.iter().any(|label| &**label == "Ambient occlusion"), "{labels:?}");
+        let row = 272.0;
+        let column = label_column(&font, &items, row);
+        assert!(column <= row * 0.46);
+        for label in &labels {
+            assert_eq!(middle_cut(&font, label, 13.0, column - 7.0), &**label, "in {column} pixels");
+        }
+        // A longer one than half of the row is shortened with dots.
+        let long = "A field with a name that nobody can read in a dock";
+        assert!(middle_cut(&font, long, 13.0, column - 7.0).contains("..."));
+        assert_eq!(label_column(&font, &[], row), row * 0.4);
     }
 }
