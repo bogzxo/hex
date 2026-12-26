@@ -24,7 +24,8 @@ use crate::bridge::{AppAction, DiagnosticItem, Severity};
 use crate::engine::publish::dialog::{fit, wrap};
 use crate::tools::Tools;
 use crate::tools::debug::{
-    BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset,
+    BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset, shown_value,
+    value_offset,
 };
 use crate::tools::debug_console::InputLine;
 use crate::tools::explain::Explanation;
@@ -1221,10 +1222,11 @@ impl Widget for DebugPanel {
                         if *reference > 0 {
                             self.draw_chevron(c, x - 11.0, row_rect.y, *expanded, ctx.theme.text);
                         }
-                        let name = format!("{name} = ");
-                        let value_x = x + ctx.font.measure(&name, FONT_PX).x;
+                        let name = format!("{name} =");
+                        let value_x = x + value_offset(ctx.font, FONT_PX, &name);
                         let (at, plain) = (row_rect.y + 3.0, ctx.theme.text);
                         let unset = is_unset(value, type_name.as_deref());
+                        let value = shown_value(value, type_name.as_deref());
                         let muted = ctx.theme.muted;
                         c.text(ctx.font, &name, Vec2::new(x, at), FONT_PX, if unset { muted } else { plain });
                         let color = match (*changed, unset) {
@@ -1256,7 +1258,7 @@ impl Widget for DebugPanel {
                         is_error,
                         ..
                     } => {
-                        let text = format!("{expression}: {value}");
+                        let text = format!("{expression}: {}", shown_value(value, None));
                         c.text(
                             ctx.font,
                             &text,

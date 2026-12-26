@@ -11,7 +11,7 @@ use horizon_tooling::DebugVariable;
 use horizon_ui::theme::Elevation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
-use super::debug::{DebugManager, is_unset};
+use super::debug::{DebugManager, is_unset, shown_value, value_offset};
 use super::debug_console::InputLine;
 use super::debug_ui::{edit_key, paint_input};
 
@@ -281,8 +281,9 @@ impl DataTip {
         }
         let (font, theme) = (ctx.font, ctx.theme);
         let y = (place.y + (place.height - font.line_height(FONT_PX)) * 0.5).round();
-        let name = format!("{name} = ");
-        let value_x = place.x + font.measure(&name, FONT_PX).x;
+        let name = format!("{name} =");
+        let value_x = place.x + value_offset(font, FONT_PX, &name);
+        let shown = shown_value(&value.value, value.type_name.as_deref());
         let color = match (changed, is_unset(&value.value, value.type_name.as_deref())) {
             (true, _) => theme.accent,
             (false, true) => theme.muted,
@@ -290,9 +291,9 @@ impl DataTip {
         };
         ctx.canvas.clipped(place, |c| {
             c.text(font, &name, Vec2::new(place.x, y), FONT_PX, theme.muted);
-            c.text(font, &value.value, Vec2::new(value_x, y), FONT_PX, color);
+            c.text(font, shown, Vec2::new(value_x, y), FONT_PX, color);
             if let Some(ty) = &value.type_name {
-                let x = value_x + font.measure(&value.value, FONT_PX).x + 8.0;
+                let x = value_x + font.measure(shown, FONT_PX).x + 8.0;
                 c.text(font, ty, Vec2::new(x, y + 1.0), SMALL_PX, theme.muted);
             }
         });

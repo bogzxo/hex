@@ -324,6 +324,17 @@ pub fn is_unset(value: &str, type_name: Option<&str>) -> bool {
     value == UNSET && type_name.is_none_or(str::is_empty)
 }
 
+/// What the panels write for a value, `not set` for a variable without one.
+pub fn shown_value<'a>(value: &'a str, type_name: Option<&str>) -> &'a str {
+    if is_unset(value, type_name) { "not set" } else { value }
+}
+
+/// How far behind the start of `name =` the value goes. A space at the end of a text has no width of its own.
+pub fn value_offset(font: &horizon_graphics::Font, size: f32, name: &str) -> f32 {
+    let width = |text: &str| font.measure(text, size).x;
+    width(name) + width("= =") - width("==")
+}
+
 /// Whether a step overtook the request, so there is no answer and nothing went wrong.
 fn overtaken(answer: &DebugAnswer) -> bool {
     matches!(answer, DebugAnswer::Failed(message) if message == "cancelled")
@@ -3207,6 +3218,8 @@ mod tests {
         assert!(is_unset("not set yet", Some("")));
         assert!(!is_unset("not set yet", Some("text")));
         assert!(!is_unset("2", Some("int")));
+        assert_eq!(shown_value("not set yet", None), "not set");
+        assert_eq!(shown_value("not set yet", Some("text")), "not set yet");
     }
 
     #[test]

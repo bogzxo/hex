@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use horizon_tooling::{LiveValue, LiveValuesResult};
 
-use crate::tools::debug::DebugManager;
+use crate::tools::debug::{DebugManager, shown_value};
 
 /// The deepest a value tree is followed.
 const MAX_DEPTH: usize = 8;
@@ -57,7 +57,7 @@ pub struct ValueRow {
 impl ValueRow {
     /// `name = value`.
     pub fn line(&self) -> String {
-        format!("{} = {}", self.name, self.value)
+        format!("{} = {}", self.name, shown_value(&self.value, self.type_name.as_deref()))
     }
 }
 
