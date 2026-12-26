@@ -4708,7 +4708,8 @@ mod script_saved_tests {
             ("wind", "Wind"),
             ("terrain", "Yard terrain, 128 m"),
             ("stairs", "Stairs"),
-            ("light", "DirectionalLight3D"),
+            // All lights fit equally well, and what fits equally well keeps its order.
+            ("light", "OmniLight3D"),
             ("wall", "Room of single walls"),
         ] {
             assert_eq!(first(view, typed).as_deref(), Some(wanted), "{typed}");

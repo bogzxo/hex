@@ -350,10 +350,10 @@ mod tests {
     fn a_river_lies_on_the_terrain_with_all_its_points() {
         let mut view = looking("scene 3d\n", Vec3::new(20.0, 60.0, 30.0), Vec3::new(20.0, 30.0, 0.0));
         assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
-        // It rises to one side, and a little to the other one.
-        let area = Area::new(IVec2::splat(-64), IVec2::splat(65));
-        let mut hill = Heights::new(1.0);
-        let heights: Vec<f32> = (0..area.count()).map(|n| 20.0 + (n % 129) as f32 * 0.25 + (n / 129) as f32 * 0.0625).collect();
+        // It rises to one side, and a little to the other one. A new terrain has its heights half a metre apart.
+        let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
+        let mut hill = Heights::new(0.5);
+        let heights: Vec<f32> = (0..area.count()).map(|n| 20.0 + (n % 257) as f32 * 0.125 + (n / 257) as f32 * 0.03125).collect();
         hill.write(area, &heights);
         {
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
