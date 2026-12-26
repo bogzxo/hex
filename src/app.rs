@@ -1008,6 +1008,10 @@ impl HexApp {
     /// Gives the keyboard to the text, from the side bar as well.
     fn focus_center(&mut self) {
         self.focus_editor_slot();
+        self.take_keyboard_from_panels();
+    }
+
+    fn take_keyboard_from_panels(&mut self) {
         if let Some(host) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
         {

@@ -38,10 +38,15 @@ impl HexApp {
         true
     }
 
+    /// Opens a file to work in it, so the keyboard goes there from the file tree too. After a click for looking it stays
+    /// in the tree, where F2 and Delete mean the file.
     pub(super) fn open_file_to_stay(&mut self, path: PathBuf, at: Option<(usize, usize)>) {
         let (line, column) = at.unzip();
         self.open_file_at(path.clone(), line, column);
         let shown = self.editor.active_tab().filter(|tab| tab.is_of(&path)).map(EditorTab::id);
+        if shown.is_some() {
+            self.take_keyboard_from_panels();
+        }
         self.keep_tab(shown);
     }
 
@@ -67,7 +72,7 @@ mod tests {
     use super::super::tab_tests::names;
     use super::super::typing_tests::Window;
     use crate::bridge::AppAction;
-    use crate::dock::DockWorkbenchHost;
+    use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
     use crate::editor::{DiffKind, TabSummary};
     use crate::workspace::ExplorerPanel;
 
@@ -252,8 +257,10 @@ mod tests {
         click(&mut window, "two.rs");
         assert_eq!(names(&mut window), ["main.rs", "two.rs"]);
         assert_eq!(in_italics(&mut window).as_deref(), Some("two.rs"));
+        assert_eq!(app(&mut window).keyboard_pane().as_deref(), Some(SIDEBAR_ID), "F2 and Delete mean the file");
         click(&mut window, "two.rs");
         assert_eq!(in_italics(&mut window), None);
+        assert_eq!(app(&mut window).keyboard_pane(), None, "somebody wants to write in it");
         click(&mut window, "one.rs");
         assert_eq!(names(&mut window), ["main.rs", "two.rs", "one.rs"]);
         let _ = fs::remove_dir_all(project.parent().expect("the folder of the test"));

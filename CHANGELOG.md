@@ -44,6 +44,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The terminal asks before it pastes several lines into a shell that would run each of them at once, such as PowerShell. The settings can turn that off.
 - The setting for pasting into the terminal with a right click does so. It had no effect before.
 - A file is given to its language server once when Hex starts. Some servers got it twice and checked it twice.
+- A double click on a file in the file tree puts the keyboard into its text. After a single click it stays in the tree, where F2 renames the file and Delete deletes it.
 - Auto Save also saves a file that you leave before its pause is over. It stayed unsaved until you came back. With Auto Save on, closing such a file asks nothing, unless another program changed it.
 - A closed file that opens again with Back, Forward or Reopen Closed Tab has its errors and suggestions again.
 - Import VS Code Settings brings over the keys of about 230 commands, and a key that you took away in VS Code is free in Hex too. It knew 60 commands before.
