@@ -1986,10 +1986,11 @@ impl Editor {
     }
 
     /// Reads the file of the shown tab in another encoding. `false` when not all of its bytes have a character there, and
-    /// then the file can't be saved from here. Nothing happens to a tab with unsaved changes.
+    /// then the file can't be saved from here. Nothing happens to a tab with unsaved changes that can be saved first.
     pub fn reopen_active_as(&mut self, encoding: TextEncoding) -> Result<bool, EditorError> {
         self.finish_saves();
-        let index = self.active.filter(|&index| !self.tabs[index].is_dirty() && !self.tabs[index].is_diff());
+        let may = |tab: &EditorTab| (!tab.is_dirty() || tab.bytes_lost) && !tab.is_diff();
+        let index = self.active.filter(|&index| may(&self.tabs[index]));
         let index = index.ok_or(EditorError::MissingPath)?;
         let path = self.tabs[index].path.clone().ok_or(EditorError::MissingPath)?;
         let (loaded, lost) = read_as(&path, encoding)?;
