@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_input::Key;
 use horizon_ui::commands::KeyStroke;
 
@@ -247,6 +247,32 @@ fn a_deleted_scene_is_asked_about_and_written_again() {
     let scene = open.scene.clone();
     open.until("written once more", |_| scene.exists());
     assert_eq!(open.on_disk(), a_scene(2));
+}
+
+#[test]
+fn hex_stays_open_until_somebody_decides_about_a_rig_file() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("changed-rig");
+    let project = open.folder.join("project");
+    let rig = open.view(|view| view.open_changed_rig(&project));
+    let theirs = "let rig = { ragdoll: { colliders: { head: { radius: 0.2 } } } };";
+    fs::write(&rig, theirs).expect("another program");
+    let on_disk = || fs::read_to_string(&rig).expect("the rig file");
+    // The scene is saved, the rig waits for an answer.
+    app(&mut open.window).dispatch(AppAction::SaveAll);
+    open.until("a question", Open::is_asked);
+    let question = app(&mut open.window).documents_question().expect("a question");
+    assert!(question.contains("giant.rig.hor"), "{question}");
+    open.until("written", |open| open.unsaved().is_empty());
+    open.answer(SheetOutcome::Cancel);
+    assert_eq!(on_disk(), theirs);
+    dialogs.push_save_choice(SaveChoice::Save);
+    assert!(!app(&mut open.window).confirm_engine_documents_for_exit(), "it would close");
+    assert_eq!(on_disk(), theirs);
+    open.answer(SheetOutcome::Save);
+    assert!(on_disk().contains("bones"), "{}", on_disk());
+    assert!(app(&mut open.window).confirm_engine_documents_for_exit(), "nothing is left to ask");
 }
 
 #[test]

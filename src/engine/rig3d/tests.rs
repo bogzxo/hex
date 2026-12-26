@@ -12,7 +12,7 @@ use horizon_ui::{EventCtx, Paint, Theme};
 use super::super::camera3d::Eye;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
-use super::super::{EngineWorkspaceView, Hit};
+use super::super::{EngineWorkspaceView, Hit, SaveNews};
 use super::panel::layout;
 use super::tab::RigTab;
 use super::*;
@@ -349,6 +349,173 @@ fn a_file_from_another_program_is_a_step_too() {
     std::fs::write(folder.file(), "let rig = {").unwrap();
     editor.changed(&[]);
     assert!(editor.status().1 && editor.edit().is_some(), "{:?}", editor.status());
+}
+
+const THEIRS: &str = "let rig = { ragdoll: { colliders: { head: { radius: 0.2 } } } };";
+
+/// The Rig Editor with two bones confirmed and not saved.
+fn changed_editor(folder: &Folder, rig: &Arc<Rig>) -> RigEditor {
+    let mut editor = open(folder, rig);
+    press(&mut editor, Press::ConfirmAll);
+    assert!(editor.is_changed());
+    editor
+}
+
+fn has_mine(editor: &RigEditor) -> bool {
+    editor.is_changed() && editor.edit().unwrap().file().bones.len() == 1
+}
+
+fn on_disk(folder: &Folder) -> RigFile {
+    RigFile::read(&std::fs::read_to_string(folder.file()).unwrap()).unwrap()
+}
+
+#[test]
+fn a_file_that_another_program_changed_is_only_written_over_by_who_says_so() {
+    let folder = Folder::new("mine");
+    let rig = person(&[("LeftForeArm", "Lever")]);
+    let mut editor = changed_editor(&folder, &rig);
+    // Nobody has told it yet.
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    assert_eq!(editor.save(), Ok(vec![]));
+    assert!(editor.asks() && !editor.asks(), "it is said once");
+    assert!(has_mine(&editor) && std::fs::read_to_string(folder.file()).unwrap() == THEIRS);
+    // The same news again is none, and each try to save asks again.
+    editor.changed(&[folder.file()]);
+    assert!(!editor.asks());
+    assert!(editor.save().unwrap().is_empty() && editor.asks());
+    // A third text that came before the answer is asked about as well.
+    let third = "let rig = { skeleton_hash: \"0\" };";
+    std::fs::write(folder.file(), third).unwrap();
+    assert!(editor.keep_mine().unwrap().is_empty() && editor.asks() && has_mine(&editor));
+    assert_eq!(std::fs::read_to_string(folder.file()).unwrap(), third);
+    assert_eq!(editor.keep_mine().unwrap().len(), 2);
+    assert!(!editor.asks() && !editor.is_changed());
+    assert_eq!((on_disk(&folder).bones.len(), on_disk(&folder).colliders.len()), (1, 0));
+    // That was its own text, so nothing is asked after that.
+    editor.changed(&[]);
+    editor.key(Key::Z, CTRL);
+    assert!(editor.save().is_ok() && !editor.asks() && !folder.file().exists());
+}
+
+#[test]
+fn a_change_from_outside_takes_nothing_away_that_is_not_saved() {
+    let folder = Folder::new("theirs");
+    let rig = person(&[("LeftForeArm", "Lever")]);
+    let mut editor = changed_editor(&folder, &rig);
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    editor.changed(&[folder.file()]);
+    assert!(editor.asks() && has_mine(&editor) && editor.status().1, "{:?}", editor.status());
+    // With the other one in it, a step back brings the own changes, and then it is known what the file has.
+    editor.take_other().unwrap();
+    assert!(!editor.is_changed() && editor.edit().unwrap().file().colliders.contains_key("head") && !editor.asks());
+    editor.key(Key::Z, CTRL);
+    assert!(has_mine(&editor));
+    assert_eq!(editor.save().unwrap().len(), 2);
+    assert_eq!((on_disk(&folder).bones.len(), on_disk(&folder).colliders.len()), (1, 0));
+
+    // One that can't be read is no reason to throw anything away either.
+    press(&mut editor, Press::AutoMap);
+    std::fs::write(folder.file(), "let rig = {").unwrap();
+    editor.changed(&[]);
+    assert!(editor.is_changed() && editor.asks());
+    assert!(editor.take_other().is_err() && editor.is_changed());
+    // The same text with other line ends, as Git writes it, is no other one. Nor is one with the same changes.
+    let mut editor = {
+        std::fs::remove_file(folder.file()).unwrap();
+        changed_editor(&folder, &rig)
+    };
+    editor.save().unwrap();
+    let text = std::fs::read_to_string(folder.file()).unwrap();
+    std::fs::write(folder.file(), text.replace('\n', "\r\n")).unwrap();
+    editor.key(Key::Z, CTRL);
+    editor.changed(&[]);
+    assert!(editor.is_changed() && !editor.asks());
+    editor.key(Key::Y, CTRL);
+    std::fs::write(folder.file(), "let rig = { skeleton_hash: \"0\" };").unwrap();
+    editor.changed(&[]);
+    assert!(!editor.asks() && editor.edit().unwrap().file().is_empty(), "nothing was unsaved");
+    press(&mut editor, Press::ConfirmAll);
+    std::fs::write(folder.file(), &text).unwrap();
+    assert!(editor.save().is_ok() && !editor.asks() && !editor.is_changed(), "both did the same");
+}
+
+#[test]
+fn a_file_that_was_deleted_outside_is_asked_about_and_written_again() {
+    let folder = Folder::new("deleted");
+    std::fs::write(folder.file(), THEIRS).unwrap();
+    let rig = person(&[("LeftForeArm", "Lever")]);
+    let mut editor = changed_editor(&folder, &rig);
+    std::fs::remove_file(folder.file()).unwrap();
+    assert!(editor.save().unwrap().is_empty() && editor.asks() && has_mine(&editor));
+    assert!(!folder.file().exists() && editor.status().0.contains("was deleted"), "{:?}", editor.status());
+    assert_eq!(editor.keep_mine().unwrap().len(), 2);
+    assert_eq!((on_disk(&folder).bones.len(), on_disk(&folder).colliders.len()), (1, 1));
+    // Without changes it goes along, and a step back is there.
+    std::fs::remove_file(folder.file()).unwrap();
+    editor.changed(&[folder.file()]);
+    assert!(!editor.asks() && !editor.is_changed() && editor.edit().unwrap().file().is_empty());
+    editor.key(Key::Z, CTRL);
+    assert!(has_mine(&editor));
+}
+
+impl EngineWorkspaceView {
+    /// Opens the rig of a model that is put into this project, with a change that isn't saved. Gives back the file for it.
+    pub(crate) fn open_changed_rig(&mut self, root: &Path) -> PathBuf {
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join(MODEL), include_bytes!("../character/figure.glb")).unwrap();
+        let mut tab = RigTab::new(Library3D::new(root), &root.join(MODEL)).unwrap();
+        let mut editor = RigEditor::new(root, MODEL);
+        wait(&mut editor, &person(&[("LeftForeArm", "Lever")]));
+        press(&mut editor, Press::ConfirmAll);
+        tab.editor = editor;
+        let file = tab.file();
+        self.open_editor(&root.join(MODEL), |_| Ok(Box::new(tab)));
+        file
+    }
+}
+
+#[test]
+fn hex_asks_about_a_rig_file_as_it_does_about_a_scene() {
+    let folder = Folder::new("asks");
+    let mut view = EngineWorkspaceView::new();
+    view.project = Some(folder.0.clone());
+    let file = view.open_changed_rig(&folder.0);
+    assert_eq!(file, folder.file());
+    let asked = |view: &mut EngineWorkspaceView| {
+        view.saves_tick().0.into_iter().filter(|news| *news == SaveNews::Changed(folder.file())).count()
+    };
+    let is_theirs = || std::fs::read_to_string(folder.file()).unwrap() == THEIRS;
+    std::fs::write(&file, THEIRS).unwrap();
+    // Ctrl+S, Save All and closing Hex with "Save" all stop at the question, also behind a scene.
+    assert!(!view.save() && asked(&mut view) == 1 && is_theirs());
+    assert!(!view.save_aside() && asked(&mut view) == 1 && is_theirs());
+    view.editors.go_behind();
+    assert!(view.save_all_aside().is_none() && asked(&mut view) == 1 && is_theirs());
+    assert!(view.save_unsaved_documents().is_err() && asked(&mut view) == 1 && is_theirs());
+    assert!(view.is_unsaved(&file) && !view.unsaved_documents().is_empty());
+    assert_eq!(asked(&mut view), 0, "once for each");
+
+    // News from outside asks by itself.
+    let other = THEIRS.replace("0.2", "0.3");
+    std::fs::write(&file, &other).unwrap();
+    view.editors.files_changed(&[file.clone()]);
+    assert_eq!(asked(&mut view), 1);
+
+    // Under another name the own changes lie beside it, and the editor has the other file.
+    let copy = folder.0.join("models/Mine.rig.hor");
+    assert!(view.save_as(&file, &folder.0.join("models/Mine")));
+    assert_eq!(RigFile::read(&std::fs::read_to_string(&copy).unwrap()).unwrap().bones.len(), 1);
+    assert!(!view.is_unsaved(&file) && std::fs::read_to_string(&file).unwrap() == other);
+    // The three answers go to the editor that has the file.
+    view.open_editor(&folder.0.join(MODEL), |_| Err("it is open".into()));
+    view.history(false);
+    assert!(view.is_unsaved(&file) && !view.save_as(&file, &folder.0.join("models/Mine")), "a copy is there already");
+    std::fs::write(&file, THEIRS).unwrap();
+    assert!(!view.save() && view.take_other(&file) && !view.is_unsaved(&file) && is_theirs());
+    view.history(false);
+    std::fs::remove_file(&file).unwrap();
+    assert!(!view.save() && !file.exists() && view.keep_mine(&file));
+    assert!(!view.is_unsaved(&file) && on_disk(&folder).bones.len() == 1);
 }
 
 #[test]

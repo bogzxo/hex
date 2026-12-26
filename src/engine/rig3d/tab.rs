@@ -328,6 +328,15 @@ impl Drop for RigTab {
     }
 }
 
+impl RigTab {
+    /// The model is cooked anew, since its retargeted clips go by the mapping.
+    fn written(&self, files: &[PathBuf]) {
+        if !files.is_empty() {
+            self.library.models.borrow_mut().changed(files);
+        }
+    }
+}
+
 impl FileEditor for RigTab {
     fn path(&self) -> &Path {
         &self.path
@@ -337,13 +346,32 @@ impl FileEditor for RigTab {
         self.editor.is_changed()
     }
 
+    fn file(&self) -> PathBuf {
+        self.editor.path()
+    }
+
     fn save(&mut self) -> Result<(), String> {
         let files = self.editor.save()?;
-        if !files.is_empty() {
-            // The model is cooked anew, since its retargeted clips go by the mapping.
-            self.library.models.borrow_mut().changed(&files);
-        }
+        self.written(&files);
         Ok(())
+    }
+
+    fn asks(&mut self) -> bool {
+        self.editor.asks()
+    }
+
+    fn keep_mine(&mut self) -> Result<(), String> {
+        let files = self.editor.keep_mine()?;
+        self.written(&files);
+        Ok(())
+    }
+
+    fn take_other(&mut self) -> Result<(), String> {
+        self.editor.take_other()
+    }
+
+    fn save_as(&mut self, target: &Path) -> Result<(), String> {
+        self.editor.save_as(target)
     }
 
     fn history(&mut self, redo: bool) {
@@ -388,7 +416,7 @@ impl FileEditor for RigTab {
                 self.shown = Some(edit.anatomy().clone());
                 ctx.redraw();
             }
-            let (cooked, now) = (&self.editor.disk.bones, &edit.file().bones);
+            let (cooked, now) = (&self.editor.cooked, &edit.file().bones);
             if self.preview.tick(&self.library.root, &self.model, cooked, now, self.window_in_front) {
                 ctx.redraw();
             }

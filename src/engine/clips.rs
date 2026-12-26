@@ -204,14 +204,29 @@ fn read_list(root: &Path, model: &str) -> Result<ClipList, String> {
     }
 }
 
-/// The rig file beside a model or a file with clips. An empty one if there is none yet.
-pub(super) fn read_rig(file: &Path) -> Result<RigFile, String> {
-    let beside = PathBuf::from(file_of(&file.to_string_lossy().replace('\\', "/")));
+fn rig_beside(file: &Path) -> PathBuf {
+    PathBuf::from(file_of(&file.to_string_lossy().replace('\\', "/")))
+}
+
+/// The text of the rig file beside a model or a file with clips. `None` if there is none yet.
+pub(super) fn rig_text(file: &Path) -> Result<Option<String>, String> {
+    let beside = rig_beside(file);
     match std::fs::read_to_string(&beside) {
-        Ok(text) => RigFile::read(&text).map_err(|error| format!("{} can't be read: {error}", name_of(&beside))),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RigFile::default()),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{} can't be read: {error}", name_of(&beside))),
     }
+}
+
+/// What that text says. Nothing if there is none.
+pub(super) fn rig_of_text(file: &Path, text: Option<&str>) -> Result<RigFile, String> {
+    let read = |text| RigFile::read(text).map_err(|error| format!("{} can't be read: {error}", name_of(&rig_beside(file))));
+    text.map_or(Ok(RigFile::default()), read)
+}
+
+/// The rig file beside a model or a file with clips. An empty one if there is none yet.
+pub(super) fn read_rig(file: &Path) -> Result<RigFile, String> {
+    rig_of_text(file, rig_text(file)?.as_deref())
 }
 
 /// What somebody mapped by hand for another file with the same bones, so that a whole pack is asked about only once.

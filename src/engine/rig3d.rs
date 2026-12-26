@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::components3d::RagdollShape;
-use horizon::motion::{MappingState, Role};
+use horizon::motion::{ByHand, MappingState, Role};
 use horizon::physics3d::Bend3D;
 use horizon::render3d::nanite::mesh3d::import::{FolderFiles, import_motion};
 use horizon::render3d::nanite::mesh3d::rig::Rig;
@@ -18,7 +18,7 @@ use horizon::rig3d::{ColliderEdit, LimitEdit, RigEdit, RigFile, file_of, skeleto
 use horizon_core::Rect;
 use horizon_input::{Key, Modifiers};
 
-use super::clips::{read_rig, write_beside};
+use super::clips::{rig_of_text, rig_text, write_beside};
 
 mod bones;
 mod colliders;
@@ -115,8 +115,8 @@ struct Row {
     edited: bool,
 }
 
-/// What a thread reads of a model: the hash of its skeleton and the file beside it.
-type Read = Result<(String, RigFile), String>;
+/// What a thread reads of a model: the hash of its skeleton and the file beside it, with its text.
+type Read = Result<(String, RigFile, Option<String>), String>;
 
 /// The rig of one model while it is open.
 pub(super) struct RigEditor {
@@ -128,8 +128,15 @@ pub(super) struct RigEditor {
     read: Option<RigFile>,
     rig: Option<Arc<Rig>>,
     edit: Option<RigEdit>,
-    /// The file as it is on the disk.
-    disk: RigFile,
+    /// The text of the file as it was read or written here last. `None` if there was none.
+    disk: Option<String>,
+    /// The bones that the file on the disk maps by hand, which the model is cooked with.
+    cooked: ByHand,
+    /// The text that another program left there since then, while there are changes here that it doesn't have. Neither is
+    /// thrown away before somebody decides.
+    other: Option<Option<String>>,
+    /// That hasn't been said yet, or somebody tried to save again.
+    asks: bool,
     stage: Stage,
     part: Option<Part>,
     /// The next click in the viewport maps a bone to what is selected. Whoever selects a bone by clicking it there only wants to
@@ -163,12 +170,13 @@ fn title(role: Role) -> String {
 }
 
 fn read_model(root: &Path, model: &str) -> Read {
-    let file = read_rig(&root.join(model))?;
+    let text = rig_text(&root.join(model))?;
+    let file = rig_of_text(&root.join(model), text.as_deref())?;
     let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
     let imported = import_motion(model, &bytes, &files).map_err(|error| error.to_string())?;
-    Ok((skeleton_hash(&imported), file))
+    Ok((skeleton_hash(&imported), file, text))
 }
 
 impl RigEditor {
@@ -187,7 +195,10 @@ impl RigEditor {
             read: None,
             rig: None,
             edit: None,
-            disk: RigFile::default(),
+            disk: None,
+            cooked: ByHand::new(),
+            other: None,
+            asks: false,
             stage: Stage::default(),
             part: None,
             takes_click: false,
@@ -207,8 +218,8 @@ impl RigEditor {
     pub fn poll(&mut self, rig: Option<Option<&Arc<Rig>>>) -> bool {
         if let Some(reads) = &self.reads {
             match reads.try_recv() {
-                Ok(Ok((hash, mut file))) => {
-                    self.disk = file.clone();
+                Ok(Ok((hash, mut file, text))) => {
+                    (self.disk, self.cooked) = (text, file.bones.clone());
                     if !file.skeleton_hash.is_empty() && file.skeleton_hash != hash {
                         let says = "The model has other bones than when this rig file was saved. Look through what is mapped.";
                         self.said = Some((says.into(), true));
@@ -252,6 +263,11 @@ impl RigEditor {
     /// The file that it is about, as a path in the project.
     pub fn file(&self) -> String {
         file_of(&self.model)
+    }
+
+    /// Where that is on the disk.
+    pub fn path(&self) -> PathBuf {
+        self.root.join(self.file())
     }
 
     pub fn edit(&self) -> Option<&RigEdit> {
@@ -648,46 +664,133 @@ impl RigEditor {
     // ---- The file
 
     /// Writes the file beside the model, or takes it away if nothing is different from what the engine finds. Gives back the
-    /// files that are others now. The model is one of them, since its retargeted clips are made anew.
+    /// files that are others now. The model is one of them, since its retargeted clips are made anew. If another program changed
+    /// the file meanwhile, nothing is written, and it [`asks`](Self::asks).
     pub fn save(&mut self) -> Result<Vec<PathBuf>, String> {
         self.let_go();
+        if !self.is_changed() {
+            return Ok(vec![]);
+        }
+        // News of other programs comes every second or two, and only while the engine is on show.
+        let now = rig_text(&self.root.join(&self.model))?;
+        if is_same(&now, &self.disk) {
+            return self.write();
+        }
+        self.ask(now).map(|()| vec![])
+    }
+
+    fn write(&mut self) -> Result<Vec<PathBuf>, String> {
         let file = self.file();
-        let Some(edit) = self.edit.as_mut().filter(|edit| edit.is_changed()) else { return Ok(vec![]) };
+        let Some(edit) = &mut self.edit else { return Ok(vec![]) };
         let path = self.root.join(&file);
-        match edit.text()? {
-            Some(text) => drop(write_beside(&self.root, &file, &text)?),
+        let text = edit.text()?;
+        match &text {
+            Some(text) => drop(write_beside(&self.root, &file, text)?),
             None => match std::fs::remove_file(&path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{file} can't be removed: {error}")),
                 _ => {}
             },
         }
         edit.was_saved();
-        self.disk = if edit.file().is_empty() { RigFile::default() } else { edit.file().clone() };
-        let says = if edit.file().is_empty() { "Nothing is changed any more, so there is no rig file." } else { "Saved beside the model." };
+        self.cooked.clone_from(&edit.file().bones);
+        let says = if text.is_none() { "Nothing is changed any more, so there is no rig file." } else { "Saved beside the model." };
+        (self.disk, self.other, self.asks) = (text, None, false);
         self.say(Ok(says.into()));
         Ok(vec![path, self.root.join(&self.model)])
     }
 
+    /// Another program left this in the file while there are changes here. Only if it has them too there is nothing to decide.
+    fn ask(&mut self, now: Option<String>) -> Result<(), String> {
+        let theirs = rig_of_text(&self.root.join(&self.model), now.as_deref());
+        // A model whose file can't be read is cooked without it.
+        self.cooked = theirs.as_ref().map(|theirs| theirs.bones.clone()).unwrap_or_default();
+        let is_all = |mine: &RigFile, theirs: RigFile| *mine == RigFile { skeleton_hash: mine.skeleton_hash.clone(), ..theirs };
+        if theirs.is_ok_and(|theirs| self.edit.as_ref().is_some_and(|edit| is_all(edit.file(), theirs))) {
+            return self.take_other();
+        }
+        let what = if now.is_none() { "deleted" } else { "changed" };
+        self.say(Err(format!("{} was {what} by another program. Nothing is written before you decide.", self.file())));
+        (self.other, self.asks) = (Some(now), true);
+        Ok(())
+    }
+
+    /// Whether somebody has to be asked now which file counts. It is said once, and again by each try to save.
+    pub fn asks(&mut self) -> bool {
+        std::mem::take(&mut self.asks)
+    }
+
+    /// Writes what is here over what another program left in the file. If that is another text again by now, it asks once more.
+    pub fn keep_mine(&mut self) -> Result<Vec<PathBuf>, String> {
+        self.let_go();
+        let now = rig_text(&self.root.join(&self.model))?;
+        if self.other.as_ref().is_some_and(|other| is_same(other, &now)) || is_same(&now, &self.disk) {
+            return self.write();
+        }
+        self.ask(now).map(|()| vec![])
+    }
+
+    /// Goes on with what is in the file now, as one step that can be undone.
+    pub fn take_other(&mut self) -> Result<(), String> {
+        let model = self.root.join(&self.model);
+        let now = rig_text(&model)?;
+        let mut file = rig_of_text(&model, now.as_deref())?;
+        let Some(edit) = &mut self.edit else { return Ok(()) };
+        file.skeleton_hash.clone_from(&edit.file().skeleton_hash);
+        let is_news = file != *edit.file();
+        self.cooked.clone_from(&file.bones);
+        edit.take(file);
+        (self.disk, self.other, self.asks) = (now, None, false);
+        if is_news {
+            self.say(Ok(format!("{} was changed by another program. Undo goes back.", self.file())));
+        }
+        Ok(())
+    }
+
+    /// Writes what is here into another file, and goes on with what its own has now.
+    pub fn save_as(&mut self, target: &Path) -> Result<(), String> {
+        self.let_go();
+        let Some(edit) = &self.edit else { return Ok(()) };
+        let folder = target.parent().unwrap_or(Path::new(""));
+        write_beside(folder, &target.file_name().unwrap_or_default().to_string_lossy(), &edit.file().write()?)?;
+        self.take_other()
+    }
+
     /// These files of the project are others now, or any of them if there are none.
     pub fn changed(&mut self, files: &[PathBuf]) {
-        let path = self.root.join(self.file());
-        if !files.is_empty() && !files.contains(&path) {
+        if !files.is_empty() && !files.contains(&self.path()) {
             return;
         }
-        match read_rig(&self.root.join(&self.model)) {
+        let model = self.root.join(&self.model);
+        let now = rig_text(&model);
+        if self.edit.is_none() {
             // It couldn't be read before, or isn't read yet.
-            Ok(_) if self.edit.is_none() => *self = Self::new(&self.root, &self.model),
-            Ok(file) if file == self.disk => {}
-            Ok(mut file) => {
-                self.disk = file.clone();
-                if let Some(edit) = &mut self.edit {
-                    file.skeleton_hash = edit.file().skeleton_hash.clone();
-                    edit.take(file);
-                }
-                self.say(Ok(format!("{} was changed by another program. Undo goes back.", self.file())));
+            match now.and_then(|text| rig_of_text(&model, text.as_deref())) {
+                Ok(_) => *self = Self::new(&self.root, &self.model),
+                Err(why) => self.wrong = Some(why),
             }
-            Err(why) if self.edit.is_some() => self.say(Err(format!("{why}. Saving here replaces it"))),
-            Err(why) => self.wrong = Some(why),
+            return;
         }
+        let taken = match now {
+            Ok(now) if is_same(&now, &self.disk) => {
+                (self.other, self.asks) = (None, false);
+                Ok(())
+            }
+            Ok(_) if !self.is_changed() => self.take_other(),
+            // Once is enough for the same text.
+            Ok(now) if self.other.as_ref().is_some_and(|other| is_same(other, &now)) => Ok(()),
+            Ok(now) => self.ask(now),
+            Err(why) => Err(why),
+        };
+        if let Err(why) = taken {
+            self.say(Err(why));
+        }
+    }
+}
+
+/// Whether two texts of a file say the same. Git may give it other line ends.
+fn is_same(one: &Option<String>, other: &Option<String>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => one.lines().eq(other.lines()),
+        (one, other) => one.is_none() && other.is_none(),
     }
 }
