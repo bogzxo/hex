@@ -1,0 +1,71 @@
+//! Every panel ends at its lower edge. What is below it nobody sees, neither the last entry of a list nor the line that
+//! somebody types into a full terminal.
+
+use horizon_core::Rect;
+
+use super::shortcut_tests::{app, with_a_file};
+use super::typing_tests::Window;
+
+/// A window with this scale of the screen, and the place where its status bar begins. Panels at the side and at the bottom end there.
+pub(super) fn with_an_edge(name: &str, scale: f32) -> (Window, std::path::PathBuf, f32) {
+    let (mut window, folder) = with_a_file(&format!("{name}-{scale}"));
+    window.0.resize([(1600.0 * scale) as u32, (1000.0 * scale) as u32], scale);
+    window.frame();
+    let hex = app(&mut window);
+    let edge = hex.status_bar.and_then(|bar| hex.ui.bounds(bar)).expect("the status bar").y;
+    (window, folder, edge)
+}
+
+#[test]
+fn the_panels_at_the_bottom_end_at_the_status_bar() {
+    for scale in [1.0, 2.0] {
+        let (mut window, folder, edge) = with_an_edge("last-line", scale);
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        hex.tools_mount_debug_widgets();
+        // Without a shell, the lines come from the test.
+        hex.terminal_with(|terminal| terminal.open_tab(None, None, false));
+        hex.terminal_reveal();
+        window.frame();
+        window.comes_to_rest();
+
+        let hex = app(&mut window);
+        let ids = hex.tools_state.panel_ids;
+        let panels = [
+            ("Problems", hex.problems_panel),
+            ("Output", hex.output_panel),
+            ("Debug Console", ids.console),
+            ("the values", ids.values),
+            ("the tasks", ids.picker),
+            ("the terminal", hex.terminal_panel),
+        ]
+        .map(|(name, id)| (name, id.expect(name)));
+        let mut place = Rect::default();
+        for (name, panel) in panels {
+            app(&mut window).with_bottom_ui(|ui| panels.iter().for_each(|(_, id)| ui.set_visible(*id, *id == panel)));
+            window.frame();
+            window.frame();
+            let shown = |ui: &mut horizon_ui::Ui| ui.bounds(panel).filter(|_| ui.is_visible(panel));
+            place = app(&mut window).with_bottom_ui(shown).flatten().expect(name);
+            assert!(place.height > 100.0, "{name} has no room, {place:?}");
+            assert!(place.bottom() <= edge + 0.5, "{name} goes to {}, the edge is at {edge}, scale {scale}", place.bottom());
+        }
+
+        // The last of these panels is the terminal, and it is full.
+        let lines: String = (1..100).map(|line| format!("{line}\r\n")).collect();
+        let (height, last) = app(&mut window)
+            .terminal_with(|terminal| {
+                let pane = terminal.active_pane_mut().expect("a pane");
+                pane.feed_str(&lines);
+                pane.feed_str("typed");
+                (pane.source().rows() as f32 * pane.cell_size().y, pane.source().cursor().y)
+            })
+            .expect("the terminal");
+        let rows = app(&mut window).terminal_with(|terminal| terminal.active_pane().expect("a pane").source().rows());
+        assert_eq!(Some(last + 1), rows, "what is typed is in the last row");
+        let top = place.y + crate::terminal::TAB_BAR_HEIGHT;
+        assert!(top + height <= edge + 0.5, "the last row ends at {}, the edge is at {edge}, scale {scale}", top + height);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

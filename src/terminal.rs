@@ -71,7 +71,7 @@ const MOST_REPORT_BYTES: usize = 6000;
 pub const ASK_AGENT_ACTION: &str = "ask_agent_to_fix";
 
 /// Height of the integrated terminal tab strip in logical pixels.
-const TAB_BAR_HEIGHT: f32 = 28.0;
+pub(crate) const TAB_BAR_HEIGHT: f32 = 28.0;
 const TAB_BAR_FONT_SIZE: f32 = 12.0;
 const TAB_PAD_X: f32 = 10.0;
 const TAB_CLOSE_W: f32 = 18.0;

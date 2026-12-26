@@ -217,16 +217,7 @@ impl HexApp {
                 sorts[i] = id;
             }
             let list = ui.add_child(root, OutlineList::new());
-            ui.set_style(
-                list,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(0.0, HEADER_H),
-                    fill: Fill::Both,
-                    ..Style::default()
-                },
-            );
+            ui.set_style(list, super::below_header(HEADER_H));
             ui.set_visible(root, false);
             // Put away or brought back, the pane slides with the side bar as `Horizon.UI`'s drawers do.
             let _ = ui.set_visual_property(root, "slide", horizon::ui::VisualValue::Text("left"));
@@ -899,6 +890,30 @@ impl HexApp {
         }
         if let Some(background) = self.outline_state.crumbs.background {
             self.ui.set_z(background, 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::panel_tests::with_an_edge;
+    use crate::app::shortcut_tests::app;
+
+    /// The last name in a long file is at the lower edge and not below it.
+    #[test]
+    fn the_list_of_the_outline_ends_at_the_status_bar() {
+        for scale in [1.0, 2.0] {
+            let (mut window, folder, edge) = with_an_edge("outline-end", scale);
+            app(&mut window).outline_toggle();
+            window.frame();
+            window.comes_to_rest();
+            let hex = app(&mut window);
+            let list = hex.outline_state.widgets.as_ref().expect("the outline").list;
+            let place = hex.with_sidebar_ui(|ui| ui.bounds(list)).flatten().expect("its place");
+            assert!(place.height > 100.0, "it has no room, {place:?}");
+            assert!(place.bottom() <= edge + 0.5, "it goes to {}, the edge is at {edge}, scale {scale}", place.bottom());
+            drop(window);
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }

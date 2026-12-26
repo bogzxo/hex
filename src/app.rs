@@ -63,6 +63,8 @@ mod lost_work_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
+mod panel_tests;
+#[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
 mod shortcut_tests;
@@ -154,6 +156,15 @@ const RAIL_GAP: f32 = 4.0;
 const RAIL_TOP_PAD: f32 = 8.0;
 const RAIL_BOTTOM_PAD: f32 = 10.0;
 const TAB_STRIP_H: f32 = 36.0;
+
+/// What fills a panel below a header of this height. With an offset the lower end would be past the edge of the panel.
+fn below_header(height: f32) -> Style {
+    Style {
+        fill: Fill::Both,
+        margin: horizon_core::Insets::new(0.0, height, 0.0, 0.0),
+        ..Style::default()
+    }
+}
 
 /// How many characters are selected. Counting them copies the selected text, so it is done once for
 /// each selection and not once a frame.
@@ -1304,16 +1315,7 @@ impl HexApp {
             let prob_w = pane_ui.add(ProblemsPanel::new());
             let out_w = pane_ui.add(OutputPanel::new());
             for w in [term_w, prob_w, out_w] {
-                pane_ui.set_style(
-                    w,
-                    Style {
-                        anchor: Origin::TopLeft,
-                        pivot: Some(Origin::TopLeft),
-                        position: vec2(0.0, TAB_STRIP_H),
-                        fill: Fill::Both,
-                        ..Default::default()
-                    },
-                );
+                pane_ui.set_style(w, below_header(TAB_STRIP_H));
             }
             (btabs, bcollapse, term_w, prob_w, out_w)
         }) else {
@@ -2865,7 +2867,7 @@ impl HexApp {
             }
             for id in panels {
                 if let Some(style) = pane_ui.style_mut(id) {
-                    style.position = vec2(0.0, top);
+                    style.margin.top = top;
                 }
             }
         });

@@ -19,6 +19,7 @@ use horizon_tooling::{
 };
 
 use crate::app::outline::CRUMB_H;
+use crate::app::{TAB_STRIP_H, below_header};
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
@@ -33,8 +34,6 @@ use crate::tools::{
     TaskPickerPanel, TimelineBar, is_watch, task_for_run_command,
 };
 
-/// The height of the bottom pane's tab strip the bottom widgets sit under.
-const TAB_STRIP_H: f32 = 32.0;
 const SIDEBAR_TIMELINE_H: f32 = 40.0;
 /// The height of the time ribbon at the top of the editor area.
 const TIME_RIBBON_H: f32 = 40.0;
@@ -438,16 +437,7 @@ impl super::super::HexApp {
             let values = ui.add(values);
             let picker = ui.add(TaskPickerPanel::new());
             for w in [console, values, picker] {
-                ui.set_style(
-                    w,
-                    Style {
-                        anchor: Origin::TopLeft,
-                        pivot: Some(Origin::TopLeft),
-                        position: vec2(0.0, TAB_STRIP_H),
-                        fill: Fill::Both,
-                        ..Default::default()
-                    },
-                );
+                ui.set_style(w, below_header(TAB_STRIP_H));
                 ui.set_visible(w, false);
             }
             (console, values, picker)
