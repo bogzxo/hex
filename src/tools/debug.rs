@@ -1939,11 +1939,6 @@ impl DebugManager {
         self.trap.as_ref().map(|trap| fault_text(trap, self.is_hidl()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn stops(&self) -> u64 {
-        self.stops
-    }
-
     /// Whether the session stopped for the first time since this was last asked.
     pub fn take_first_stop(&mut self) -> bool {
         std::mem::take(&mut self.first_stop)

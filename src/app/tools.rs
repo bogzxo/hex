@@ -62,6 +62,8 @@ pub(super) struct ToolsState {
     pub(super) last_gutter_path: Option<PathBuf>,
     /// Last debug execution line synced to the editor (`None` when not stopped in active file).
     pub(super) last_exec_line: Option<Option<u32>>,
+    /// The program stopped, and its line isn't in the middle of the code yet.
+    centers_stop: bool,
     /// Tracks whether `DebugPanel` needs a snapshot refresh on this tick.
     pub(super) debug_panel_dirty: bool,
     pub(super) debug_trust_needed: bool,
@@ -861,6 +863,7 @@ impl super::HexApp {
                     let extras = &mut self.tools_state.extras;
                     match sess_ev.kind {
                         horizon_tooling::DebugEventKind::Stopped => {
+                            self.tools_state.centers_stop = true;
                             extras.heat_request.note_stop();
                             extras.live_values.note_stop();
                             extras.heatmap.dimmed_last_run = false;
@@ -982,6 +985,31 @@ impl super::HexApp {
         // synchronized.
         self.tools_refresh_debug_overlays(debugger_spoke);
         self.tools_sync_active_editor_gutter();
+        self.tools_center_stop();
+    }
+
+    /// Brings the line a program stopped at to the middle of the code, once its text is on the screen and the caret is
+    /// in it.
+    fn tools_center_stop(&mut self) {
+        if !self.tools_state.centers_stop {
+            return;
+        }
+        let Some(at) = self.tools.debug.active_location() else {
+            self.tools_state.centers_stop = self.tools.debug.is_stopped();
+            return;
+        };
+        let is_its_text = |path: &Path| crate::tools::debug::same_debug_source(&at.path, path);
+        if !self.editor.active_path().is_some_and(is_its_text) {
+            return;
+        }
+        let is_there = self.with_mounted_editor(|code| {
+            let is_there = code.document().caret().line == at.line;
+            if is_there {
+                code.reveal_caret_in_the_middle();
+            }
+            is_there
+        });
+        self.tools_state.centers_stop = is_there != Some(true);
     }
 
     fn tools_handle_lsp_event(&mut self, ev: LspEvent) {

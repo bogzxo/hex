@@ -931,6 +931,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 .toggle_breakpoint(&script, ready);
             keys(&mut window, "F5");
             stopped_at(&mut window, ready);
+            shows_the_stop(&mut window, ready);
             wait(&mut window, "the values", |app| {
                 let debug = &app.tools.debug;
                 debug.paused_value(&script, "this").is_some()
@@ -962,8 +963,13 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 .tools
                 .debug
                 .toggle_breakpoint(&script, tick);
+            // The call stack came up at the first stop. Somebody who goes back to the files stays there at the next one.
+            assert!(app(&mut window).sidebar_shows(SidebarView::Tools));
+            app(&mut window).reveal_sidebar_view(SidebarView::Explorer);
             keys(&mut window, "F5");
             stopped_at(&mut window, tick);
+            shows_the_stop(&mut window, tick);
+            assert!(app(&mut window).sidebar_shows(SidebarView::Explorer));
             assert_eq!(
                 app(&mut window).editor.active_path(),
                 Some(script.as_path())
@@ -971,6 +977,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             assert!(app(&mut window).tools.debug.stopped_in().is_some());
             keys(&mut window, "F10");
             stopped_at(&mut window, tick + 1);
+            shows_the_stop(&mut window, tick + 1);
 
             // Without the debugger the game goes on, until another breakpoint calls it back.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
@@ -1086,16 +1093,11 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
                 let debug = &app.tools.debug;
                 debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line)
             });
+            shows_the_stop(&mut window, line as u32);
             let hex = app(&mut window);
             assert!(hex.sidebar_shows(SidebarView::Tools), "the call stack comes up at the first stop");
             let text = hex.tools.debug.trap_text().expect("the fault");
             assert!(text.starts_with("Index 1 is out of"), "{text}");
-            // Somebody who goes back to the files stays there at the next stop.
-            hex.reveal_sidebar_view(SidebarView::Explorer);
-            let stops = hex.tools.debug.stops();
-            keys(&mut window, "F5");
-            wait(&mut window, "the fault again", |app| app.tools.debug.stops() > stops);
-            assert!(app(&mut window).sidebar_shows(SidebarView::Explorer));
             keys(&mut window, "Shift+F5");
 
             // Without the debugger it only says what failed.
@@ -1107,6 +1109,17 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             keys(&mut window, "Shift+F5");
         },
     );
+}
+
+/// The line a program stopped at is marked, and can be read with what is around it.
+fn shows_the_stop(window: &mut Window, line: u32) {
+    wait(window, &format!("line {line} in the middle"), |app| {
+        let is_shown = |code: &mut horizon::ui::editor::CodeEditor| {
+            let is_in_view = |line| code.place_of(TextPosition::new(line as usize, 0)).is_some();
+            code.execution_line() == Some(line) && [line - 5, line, line + 5].into_iter().all(is_in_view)
+        };
+        app.with_mounted_editor(is_shown) == Some(true)
+    });
 }
 
 /// What the game says to the debugger, held back until it may be heard.
