@@ -47,9 +47,8 @@ pub fn terminal_group(key: &str) -> &'static str {
         "profile" | "wsl" | "close_on_exit" | "start_in" | "shell_integration" => "Shell",
         "highlight_line" | "plain_profiles" | "completion" | "completion_tools"
         | "highlight_output" => "Highlighting",
-        "copy_on_select" | "right_click_paste" | "bell" | "clipboard_write" | "quake_key" => {
-            "Input and bell"
-        }
+        "copy_on_select" | "right_click_paste" | "multi_line_paste_warning" | "bell" | "clipboard_write"
+        | "quake_key" => "Input and bell",
         "history" | "history_size" | "scrollback" | "restore_sessions" => "Scrollback",
         _ => "Plugins",
     }
@@ -61,6 +60,7 @@ fn title_of(key: &str) -> String {
         "terminal_minimap" => return "Minimap".to_owned(),
         "wsl" => return "WSL profiles".to_owned(),
         "history" => return "Command history".to_owned(),
+        "multi_line_paste_warning" => return "Multi-line paste warning".to_owned(),
         "clipboard_write" => return "Programs may set the clipboard".to_owned(),
         _ => {}
     }

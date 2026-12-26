@@ -53,6 +53,7 @@ use horizon_terminal::split_tree::SplitOrientation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
 use super::panels::route_terminal_event;
+use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
 use crate::terminal::{
@@ -1044,6 +1045,8 @@ impl super::HexApp {
                     self.set_status(format!("Terminal: {message}"), true);
                 }
                 TerminalEvent::RestartRequested { tab } => self.terminal_restart_shell(tab),
+                TerminalEvent::PasteRequested { tab } => self.shell_ask_clipboard(ClipboardFor::Terminal(tab)),
+                TerminalEvent::PasteOfLines { tab, text } => self.terminal_ask_about_lines(tab, &text),
                 TerminalEvent::ZoomRequested { steps } => self.terminal_zoom(steps),
                 TerminalEvent::TabClosed { tab } => {
                     self.terminal_state.seen_panes.remove(&tab);
@@ -1228,6 +1231,35 @@ impl super::HexApp {
     }
 
     /// Opens an `http(s)` link in the system browser after an explicit click.
+    /// A shell without bracketed paste runs every line that is pasted at once, before anybody has read it there.
+    fn terminal_ask_about_lines(&mut self, tab: TerminalTabId, text: &str) {
+        const SHOWN: usize = 5;
+        let lines: Vec<&str> = text.trim_end().lines().collect();
+        let mut preview: String = lines
+            .iter()
+            .take(SHOWN)
+            .map(|line| one_line(line).chars().take(100).chain(['\n']).collect::<String>())
+            .collect();
+        if lines.len() > SHOWN {
+            preview.push_str(&format!("and {} more\n", lines.len() - SHOWN));
+        }
+        let request = ConfirmAlertRequest::new(
+            format!("Paste {} lines into the terminal?", lines.len()),
+            format!("{preview}\nThe shell runs each line at once."),
+        )
+        .with_labels("Paste", "Cancel");
+        if PlatformDialogs::confirm_alert(&request) {
+            self.terminal_with(|term| term.paste_in(tab, text, true));
+        }
+    }
+
+    /// The text of the clipboard, which a right click asked for.
+    pub(super) fn terminal_paste(&mut self, tab: TerminalTabId, text: &str) {
+        if !text.is_empty() {
+            self.terminal_with(|term| term.paste_in(tab, text, false));
+        }
+    }
+
     fn terminal_open_url(&mut self, target: &str) {
         // Only plain http(s) reaches the confirmation; the person sees the exact address first.
         let url = match validate_url(target) {

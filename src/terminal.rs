@@ -1083,6 +1083,19 @@ impl Terminal {
         true
     }
 
+    /// Pastes into the pane in front of `tab`. Lines that its shell would run at once are asked about first, unless
+    /// `is_agreed`.
+    pub fn paste_in(&mut self, tab: TerminalTabId, text: &str, is_agreed: bool) {
+        let Some(pane) = self.tab_mut(tab).and_then(TerminalTab::active_pane_mut) else {
+            return;
+        };
+        if is_agreed {
+            pane.paste(text);
+        } else {
+            pane.paste_or_ask(text);
+        }
+    }
+
     pub fn copy_selection(&mut self) -> Option<String> {
         let text = self.active_pane()?.selected_text();
         if text.is_empty() {
@@ -1987,6 +2000,16 @@ impl Terminal {
                 .push(TerminalEvent::RestartRequested { tab: tab_id });
         });
 
+        let events = Rc::clone(&self.events);
+        pane.set_on_right_click_paste(move || {
+            events.borrow_mut().push(TerminalEvent::PasteRequested { tab: tab_id });
+        });
+
+        let events = Rc::clone(&self.events);
+        pane.set_on_paste_of_lines(move |text| {
+            events.borrow_mut().push(TerminalEvent::PasteOfLines { tab: tab_id, text: text.to_owned() });
+        });
+
         if let Some(exists) = &self.file_exists {
             let check = Rc::clone(exists);
             pane.set_link_file_exists(move |path| check(path));
@@ -2847,6 +2870,8 @@ fn apply_options_to_pane(pane: &mut TerminalWidget, options: &TerminalOptions) {
     });
     pane.set_allow_clipboard(options.allow_clipboard_write);
     pane.set_copy_on_select(options.copy_on_select);
+    pane.set_right_click_pastes(options.right_click_paste);
+    pane.set_asks_before_lines(options.multi_line_paste_warning);
     pane.set_cursor_glide(if options.animations {
         options.cursor_glide
     } else {
@@ -3067,6 +3092,19 @@ mod tests {
         assert_eq!(terminal.run_text("two"), Ok(()));
         assert!(!terminal.give_waiting_texts(TASK_SHELL_STARTUP_SECS));
         assert_eq!(given(&mut terminal), "two\r");
+    }
+
+    #[test]
+    fn lines_are_pasted_once_somebody_has_agreed() {
+        let mut terminal = Terminal::new();
+        let tab = terminal.open_default_tab(None, None, false);
+        terminal.paste_in(tab, "one\ntwo", false);
+        assert_eq!(given(&mut terminal), "");
+        let asked = terminal.take_events();
+        let asked = asked.iter().any(|event| matches!(event, TerminalEvent::PasteOfLines { text, .. } if text == "one\ntwo"));
+        assert!(asked);
+        terminal.paste_in(tab, "one\ntwo", true);
+        assert_eq!(given(&mut terminal), "one\rtwo");
     }
 
     #[test]

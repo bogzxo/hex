@@ -123,6 +123,7 @@ pub struct TerminalOptions {
     pub allow_clipboard_write: bool,
     pub copy_on_select: bool,
     pub right_click_paste: bool,
+    pub multi_line_paste_warning: bool,
     pub bell: TerminalBellMode,
     pub ligatures: bool,
     pub split_ligatures_at_cursor: bool,
@@ -154,6 +155,7 @@ impl Default for TerminalOptions {
             allow_clipboard_write: false,
             copy_on_select: false,
             right_click_paste: false,
+            multi_line_paste_warning: true,
             bell: TerminalBellMode::Flash,
             ligatures: true,
             split_ligatures_at_cursor: true,
@@ -188,6 +190,7 @@ impl TerminalOptions {
         self.allow_clipboard_write = settings.clipboard_write;
         self.copy_on_select = settings.copy_on_select;
         self.right_click_paste = settings.right_click_paste;
+        self.multi_line_paste_warning = settings.multi_line_paste_warning;
         self.bell = TerminalBellMode::from_setting(&settings.bell);
         self.highlight_output = settings.highlight_output;
     }
@@ -245,6 +248,10 @@ pub enum TerminalEvent {
     TransportError { tab: TerminalTabId, message: String },
     /// A pane requested a restart after exiting (pressed Enter on ended bar).
     RestartRequested { tab: TerminalTabId },
+    /// A right click wants the text of the clipboard ([`crate::terminal::Terminal::paste_or_ask`]).
+    PasteRequested { tab: TerminalTabId },
+    /// Somebody has to say whether these lines are pasted, which the shell would run at once.
+    PasteOfLines { tab: TerminalTabId, text: String },
     /// A terminal command asked for bigger or smaller text by `steps` (0 resets).
     ZoomRequested { steps: f32 },
     /// The user right-clicked a tab (C# `TerminalPanel.OnTabMenu`: rename, split right, kill).

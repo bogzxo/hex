@@ -46,7 +46,7 @@ use crate::palette::{
     CommandSource, PaletteCommand, PaletteContext, PaletteController, PaletteOutcome,
 };
 use crate::settings::{Keybindings, SettingsPanel, SettingsPanelTab, THEME};
-use crate::terminal::Terminal;
+use crate::terminal::{Terminal, TerminalTabId};
 use crate::theme::{EditorShows, MainMenuController, MenuState};
 
 /// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
@@ -59,6 +59,8 @@ pub(super) enum ClipboardFor {
     Pasting,
     Comparing,
     Snippets,
+    /// A right click in this tab of the terminal.
+    Terminal(TerminalTabId),
 }
 
 /// Per-instance shell state held by `HexApp` as `shell_state`. [`Default`] is cheap and does no I/O.
@@ -1152,6 +1154,7 @@ impl HexApp {
             ClipboardFor::Comparing if text.is_empty() => self.set_status("The clipboard holds no text to compare.", true),
             ClipboardFor::Comparing => self.compare_with_clipboard(text),
             ClipboardFor::Snippets => self.snippets_take_clipboard(text),
+            ClipboardFor::Terminal(tab) => self.terminal_paste(tab, text),
             ClipboardFor::Pasting if text.is_empty() => {}
             ClipboardFor::Pasting => self.shell_paste_text(text),
         }
