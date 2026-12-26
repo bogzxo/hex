@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, EnvironmentPreset3D, GroundPart3D, Plants3D, Terrain3D, attach_to_bone};
+use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::Frame;
@@ -35,6 +35,7 @@ use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
 use super::path3d::Bend;
+use super::presets3d::Presets;
 use super::publish::dialog::wrap;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
@@ -373,6 +374,8 @@ pub(super) struct Viewport3D {
     pub(super) stage: Stage3D,
     /// The last documents, so that going back to one shows it at once.
     kept: HashMap<PathBuf, Kept>,
+    /// The presets that the shown scene knows.
+    presets: Option<Presets>,
     /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
     pick: Option<PickTicket>,
@@ -431,6 +434,7 @@ impl Viewport3D {
             brush: Brush::default(),
             ground_known: false,
             kept: HashMap::new(),
+            presets: None,
             hold: None,
             pick: None,
             picks_also: false,
@@ -542,11 +546,24 @@ impl Viewport3D {
         }
     }
 
+    /// Lets the scene know the presets of the project, which its volumes name.
+    fn give_presets(&mut self, presets: &Presets, place: impl Fn(&Path) -> String) {
+        if self.presets.as_ref().is_some_and(|known| known.is(presets)) {
+            return;
+        }
+        let own = presets.iter().filter(|preset| preset.wrong.is_none());
+        let own = own.filter_map(|preset| Some((AssetPath::new(&place(preset.path.as_deref()?)), preset.values.clone())));
+        self.scene.world.resources.insert(EnvironmentPresets3D::new(own));
+        self.scene.world.note_given();
+        self.presets = Some(presets.clone());
+    }
+
     /// Goes to another document of the same project, and keeps what there is of the one before.
     fn turn_to(&mut self, path: &Path) {
         if self.path == path {
             return;
         }
+        self.presets = None;
         // The game may be over by the time somebody comes back.
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
@@ -1389,6 +1406,7 @@ impl EngineWorkspaceView {
         view.turn_to(&document.path);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
+        view.give_presets(&self.names.index.presets, |path| self.reference(path));
         let painting = self.chosen_to_paint().is_some();
         let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
         view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);
@@ -1652,11 +1670,13 @@ impl EngineWorkspaceView {
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
         let waters = particles3d::WATERS.iter().map(|(name, _)| makes("Water", name));
         let weathers = environment3d::WEATHERS.iter().map(|(name, _)| makes(environment3d::WEATHER_MENU, name));
+        let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
         let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
-        effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters).collect()
+        let everywhere = effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters);
+        everywhere.chain([super::heading("Fog and colors of one place")]).chain(volumes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -1667,6 +1687,9 @@ impl EngineWorkspaceView {
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
         let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
+        if what == environment3d::VOLUME_MENU {
+            return self.add_volume(name, place);
+        }
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
         // In a prefab it is below the root.

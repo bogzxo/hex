@@ -16,8 +16,8 @@ environment Storm {
     },
     exposure: { bias: -0.2 },
     grading: {
-        white_temperature: 5900,
-        saturation: 0.75,
-        contrast: 1.08,
+        white_temperature: 6300,
+        saturation: 0.93,
+        contrast: 1.1,
     },
 }

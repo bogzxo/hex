@@ -14,7 +14,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::{Paint, Theme};
 
-use super::document::{Document, FileChange, Write, entries_of, field_value, measure};
+use super::document::{Document, FileChange, Write, entries_of, field_value, measure, quoted};
 use super::inspector::{self, Inspector, Item, Property};
 use super::presets3d::{self, Preset, Presets, Sky, sky_at};
 use super::project_names::why_no_name;
@@ -22,6 +22,8 @@ use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, label, schema3d};
 
 /// The component that has all of it but the sun and the lens.
 pub(super) const ENVIRONMENT: &str = "Environment3D";
+/// The component of a place with fog and colors of its own.
+pub(super) const VOLUME: &str = "EnvironmentVolume3D";
 const SUN: &str = "DirectionalLight3D";
 const CAMERA: &str = "Camera3D";
 
@@ -65,6 +67,7 @@ const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
             ("grading.saturation", 0.0, 2.0, ""),
             ("grading.contrast", 0.5, 1.6, ""),
             ("grading.lut_intensity", 0.0, 1.0, ""),
+            ("grading.storm_response", 0.0, 1.0, ""),
             ("foliage_amount", 0.0, 1.0, ""),
         ],
     ),
@@ -204,6 +207,40 @@ pub(super) const WEATHERS: &[(&str, &[(&str, &str)])] = &[
         "Snow",
         &[("wind.strength", "0.15"), ("weather.clouds", "0.8"), ("weather.snow", "0.5"), ("weather.temperature", "-4")],
     ),
+];
+
+/// The heading of the volumes in the menu for new entities.
+pub(super) const VOLUME_MENU: &str = "Environment volume";
+
+/// A place with fog and colors of its own to begin with.
+pub(super) struct ReadyVolume {
+    pub name: &'static str,
+    /// What its preset is called in a project.
+    preset: &'static str,
+    text: &'static str,
+    /// In metres. It stands on the ground.
+    size: Vec3,
+    /// So many metres around it the fog and the colors fade in.
+    blend: f32,
+}
+
+macro_rules! volume {
+    ($name:literal, $preset:literal, $size:expr, $blend:literal) => {
+        ReadyVolume {
+            name: $name,
+            preset: $preset,
+            text: include_str!(concat!("../../assets/environments/places/", $preset, ".environment.hor")),
+            size: Vec3::from_array($size),
+            blend: $blend,
+        }
+    };
+}
+
+pub(super) const VOLUMES: [ReadyVolume; 4] = [
+    volume!("Dark cellar", "dark_cellar", [10.0, 4.0, 10.0], 1.5),
+    volume!("Misty hollow", "misty_hollow", [24.0, 4.0, 24.0], 6.0),
+    volume!("Warm hall", "warm_hall", [14.0, 6.0, 10.0], 2.0),
+    volume!("Ice cave", "ice_cave", [16.0, 8.0, 16.0], 3.0),
 ];
 
 /// What a look sets, in the order of the numbers in [`LOOKS`].
@@ -862,6 +899,41 @@ impl EngineWorkspaceView {
         Ok(())
     }
 
+    /// Makes one of [`VOLUMES`] with its foot at `at`. `false` when there is none of that name.
+    pub(super) fn add_volume(&mut self, name: &str, at: Vec3) -> bool {
+        let Some(ready) = VOLUMES.iter().find(|ready| ready.name == name) else { return false };
+        let made = self.make_volume(ready, at);
+        let new = made.as_ref().ok().copied();
+        self.result(made.map(|_| ()));
+        if new.is_some() {
+            self.select(new);
+        }
+        true
+    }
+
+    /// Its preset comes into the project in the same step. One that the project has already stays as it is.
+    fn make_volume(&mut self, ready: &ReadyVolume, at: Vec3) -> Result<usize, String> {
+        let root = self.root.as_ref().ok_or("The fog and the colors of a volume are a file of a project, and none is open.")?;
+        let there = self.names.index.presets.iter().find(|preset| preset.name == ready.preset).and_then(|preset| preset.path.clone());
+        let path = there.unwrap_or_else(|| root.join(presets3d::FOLDER).join(format!("{}{}", ready.preset, presets3d::ENDING)));
+        let file = quoted(&self.reference(&path));
+        let is_new = !path.exists();
+        let changes = is_new.then(|| FileChange { path, before: String::new(), after: ready.text.replace("\r\n", "\n") });
+        let document = self.document.as_ref().ok_or("There is no scene.")?;
+        // In a prefab it is below the root.
+        let under = document.place_for(None);
+        let name = document.free_name(under, ready.name);
+        let Vec3 { x, y, z } = ready.size;
+        let shape = vec!["shape: box".to_owned(), format!("size: ({x}, {y}, {z})"), format!("offset: (0, {}, 0)", y * 0.5), "sensor: true".to_owned()];
+        let fields = vec![format!("preset: {file}"), format!("blend: {}", ready.blend)];
+        self.write_with_files(changes.into_iter().collect(), |document| document.create_with(&name, at, None, &[(VOLUME, fields), ("Collider3D", shape)]))?;
+        if is_new {
+            self.refresh_files();
+        }
+        let entities = self.document.iter().flat_map(|document| document.entities.iter());
+        entities.into_iter().position(|node| node.parent == under && node.name == name).ok_or_else(|| "The volume isn't there.".to_owned())
+    }
+
     /// Writes the file of a preset, as a step that can be undone.
     fn write_preset(&mut self, name: &str, after: String) -> Result<(), String> {
         let root = self.root.clone().ok_or("A preset is a file of a project, and none is open.")?;
@@ -940,6 +1012,8 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use horizon::components3d::{AssetPath, EnvironmentPresets3D, EnvironmentVolume3D};
+    use horizon::hidl::Value;
     use horizon_input::{InputEvent, MouseButton};
 
     use super::super::inspector::Kind;
@@ -1210,6 +1284,61 @@ mod tests {
         shown.view_mut().history(false);
         assert!(!bring.exists() && value(&shown, "weather.rain") == 0.95, "the scene keeps it, the file was the last step");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_volume_brings_its_preset_into_the_project_and_the_viewport_knows_it() {
+        let root = std::env::temp_dir().join(format!("hex-volumes-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut shown = open();
+        (shown.view_mut().root, shown.view_mut().project) = (Some(root.clone()), Some(root.clone()));
+        let read = |shown: &mut Shown| {
+            let files = shown.view().dock.files.clone();
+            shown.view_mut().names.read_now(&root, &files);
+            shown.frame();
+        };
+        assert!(shown.view_mut().create_blocks("Environment volume: Dark cellar"));
+        let path = root.join("environments/dark_cellar.environment.hor");
+        assert!(path.exists());
+        let source = shown.source().to_owned();
+        assert!(source.contains("preset: \"environments/dark_cellar.environment.hor\","), "{source}");
+        assert!(source.contains("sensor: true,") && source.contains("EnvironmentVolume3D"), "{source}");
+        read(&mut shown);
+        // What somebody has changed about the preset counts for the next volume too.
+        let own = std::fs::read_to_string(&path).unwrap().replace("density: 0.02", "density: 0.05");
+        std::fs::write(&path, &own).unwrap();
+        read(&mut shown);
+        assert!(shown.view_mut().create_blocks("Environment volume: Dark cellar"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), own);
+        assert_eq!(shown.source().matches("EnvironmentVolume3D").count(), 2);
+
+        shown.view().draw_3d(None, &mut horizon::Frame::default());
+        let known = |shown: &Shown| {
+            let held = shown.view().view3d.borrow();
+            let presets = held.as_ref().unwrap().scene.world.resources.get::<EnvironmentPresets3D>().unwrap().clone();
+            let preset = presets.get(&AssetPath::new("environments/dark_cellar.environment.hor")).map(|preset| preset.get("fog.density").cloned());
+            preset.flatten()
+        };
+        assert_eq!(known(&shown), Some(Value::Number(0.05)));
+        shown.view_mut().history(false);
+        assert_eq!(shown.source(), source);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_ready_volume_sets_only_what_counts_in_a_volume() {
+        for ready in &VOLUMES {
+            let file = format!("environments/{}.environment.hor", ready.preset);
+            let read = Presets::of_files(vec![(file.into(), ready.text.to_owned())]);
+            let preset = read.iter().find(|preset| preset.name == ready.preset).unwrap();
+            assert_eq!(preset.wrong, None, "{}", ready.name);
+            assert!(!preset.fields.is_empty());
+            for (field, _) in &preset.values.fields {
+                assert!(EnvironmentVolume3D::can_set(field), "{}: {field}", ready.name);
+                assert!(schema3d::field(ENVIRONMENT, field, |_| ()).is_some(), "{}: {field}", ready.name);
+            }
+        }
     }
 
     #[test]

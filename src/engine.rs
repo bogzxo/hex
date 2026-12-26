@@ -3103,6 +3103,9 @@ impl EngineWorkspaceView {
         {
             return Some((Category::Models, "a model"));
         }
+        if &*property.key == "preset" && self.is_field_of(id, property, environment3d::VOLUME) {
+            return Some((Category::Environments, "a preset of the environment"));
+        }
         match property.key.rsplit('.').next()? {
             "clip" | "audio" => Some((Category::Audio, "a sound")),
             "prefab" => Some((Category::Prefabs, "a prefab")),

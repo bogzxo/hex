@@ -16,8 +16,8 @@ environment Overcast {
     },
     exposure: { bias: 0.1 },
     grading: {
-        white_temperature: 6200,
-        saturation: 0.88,
+        white_temperature: 6350,
+        saturation: 0.95,
         contrast: 0.96,
     },
 }

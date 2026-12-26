@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
-use horizon::components3d::Collider3D;
+use horizon::components3d::{Collider3D, EnvironmentVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
@@ -18,6 +18,7 @@ use hidl_compiler::markers::{self, Shape};
 
 use super::camera3d::Eye;
 use super::document::{Document, Place3, instance_name};
+use super::environment3d::VOLUME;
 use super::project_names::{Index, ProjectNames, Rule};
 use super::world3d::DocumentWorld3D;
 use super::{Button, EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label};
@@ -51,7 +52,11 @@ const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("SpotLight3D", "light", 0xE9D35B),
     ("AudioSource3D", "sound", 0x5CCFCB),
     ("AudioListener3D", "radio", 0x5CCFCB),
+    (VOLUME, CLOUD, 0x5CCFCB),
 ];
+
+/// The icon of a place with fog and colors of its own. No kind of marker can have it.
+const CLOUD: &str = "cloud";
 
 /// How tall the figure is that stands at a place, in metres.
 const TALL: f32 = 1.8;
@@ -70,7 +75,8 @@ const MOST_CHOSEN: usize = 200;
 const NAMED: f32 = 14.0;
 
 pub(super) fn icon_of(name: &str) -> &'static str {
-    markers::ICONS.iter().position(|one| *one == name).map_or("question", |at| IN_THE_FONT[at])
+    let of_the_engine = if name == CLOUD { CLOUD } else { "question" };
+    markers::ICONS.iter().position(|one| *one == name).map_or(of_the_engine, |at| IN_THE_FONT[at])
 }
 
 pub(super) fn color_of(rgb: u32) -> Color {
@@ -170,8 +176,8 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
         let (kind, icon, color, shape) = if let Some(kind) = kinds {
             let marker = &kind.kind.marker;
             (Some(kind.kind.name.clone()), Some(marker.icon), marker.color, marker.shape)
-        } else if let Some((_, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
-            (None, Some(*icon), *color, Shape::Point)
+        } else if let Some((kind, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
+            (None, Some(*icon), *color, if *kind == VOLUME { Shape::Volume } else { Shape::Point })
         } else if is_own && node.kinds().next().is_none() && node.is_leaf() && document.entities[at].base.is_none() {
             (None, None, 0xC9C4DA, Shape::Point)
         } else {
@@ -445,6 +451,16 @@ fn paint_volume(
         for (a, b) in gizmos3d::edges(eye, area.size(), block) {
             canvas.line(area.min() + a, area.min() + b, if is_marked { 1.8 } else { 1.0 }, color);
         }
+        // So far around it its fog and its colors fade in.
+        let blend = world.get::<EnvironmentVolume3D>(mark.id).map_or(0.0, |volume| volume.blend);
+        if is_marked && blend > 0.0 {
+            // In metres, however large the entity is.
+            let (scale, ..) = block.0.to_scale_rotation_translation();
+            let around = block.1 + Vec3::splat(blend) / scale.abs().max(Vec3::splat(1e-3));
+            for (a, b) in gizmos3d::edges(eye, area.size(), (block.0, around)) {
+                canvas.line(area.min() + a, area.min() + b, 1.0, color.with_alpha(color.a * 0.4));
+            }
+        }
     }
 }
 
@@ -705,7 +721,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_in_the_font() {
-        for icon in IN_THE_FONT {
+        for icon in IN_THE_FONT.into_iter().chain([CLOUD]) {
             assert!(crate::theme::Theme::codicon(icon).is_some(), "{icon}");
         }
     }

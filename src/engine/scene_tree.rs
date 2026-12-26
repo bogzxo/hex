@@ -61,6 +61,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("Camera2D", "device-camera", "▱"),
     ("DirectionalLight3D", "color-mode", "☼"),
     ("Environment3D", "cloud", "☁"),
+    ("EnvironmentVolume3D", "cloud", "☁"),
     ("Water3D", "beaker", "≈"),
     ("River3D", "beaker", "≈"),
     ("Path3D", "git-commit", "~"),

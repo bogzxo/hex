@@ -144,6 +144,22 @@ Environment3D environment {
 - `weather.rain` and `weather.snow` go from 0 to 1. They fall around the camera, wherever the player goes.
 - The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `weather.dry_time` is how many seconds that takes. A wet floor is slippery.
 - Snow melts when `weather.temperature` is above 0.
+- Clouds and rain also make the colors duller and cooler. `grading.storm_response` is how much, and 0 leaves the colors alone.
+
+A cellar, a cave or a hollow with mist can have fog and colors of its own. **Fog and colors of one place** in the menu for new entities has some to begin with. Each is an `EnvironmentVolume3D` with a `Collider3D` beside it that has its shape, and with a preset in a file:
+
+```hidl
+entity Cellar {
+    position: (0, -4, 0),
+    EnvironmentVolume3D volume { preset: "environments/dark_cellar.environment.hor", blend: 1.5 },
+    Collider3D shape { shape: box, size: (10, 4, 10), offset: (0, 2, 0), sensor: true },
+},
+```
+
+- Of the preset, fog, exposure, bloom and color grading count in there. Wind, weather and time are the same everywhere.
+- `blend` is how many metres around the shape it fades in. The viewport shows that as a second box while the volume is chosen.
+- What counts is where the camera is. Fly into the volume in the viewport to see it.
+- Where two volumes overlap, the one with the higher `priority` lies over the other.
 
 ## What falls and what can be pushed
 

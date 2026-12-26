@@ -1,0 +1,13 @@
+// Fog that stays in a hollow, for a volume over a pond or a marsh.
+environment MistyHollow {
+    fog: {
+        density: 0.09,
+        falloff: 0,
+    },
+    exposure: { bias: 0.1 },
+    grading: {
+        white_temperature: 6200,
+        saturation: 0.85,
+        contrast: 0.94,
+    },
+}
