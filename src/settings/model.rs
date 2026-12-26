@@ -1336,7 +1336,9 @@ impl HexSettings {
             return;
         }
         let skin = self.editor_skin().to_string();
-        self.theme = family_of(&skin, value);
+        // Solstice with another accent is no light or dark side of it, so the mode alone would never lead there.
+        let is_accent = matches!(value, "solstice_dusk" | "solstice_noon" | "solstice_day_dusk" | "solstice_day_noon");
+        self.theme = if is_accent && skin == USUAL_SKIN { value.to_owned() } else { family_of(&skin, value) };
         self.legacy_theme_variant = Some(value.to_string());
         if self.theme_mode != "system" {
             self.theme_mode = mode_of(&skin, value).to_string();
