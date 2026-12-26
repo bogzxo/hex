@@ -1019,7 +1019,7 @@ fn blend(under: &mut [u8], source: [f32; 4]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn crc(bytes: &[u8]) -> u32 {
@@ -1033,7 +1033,7 @@ mod tests {
     }
 
     /// An RGBA PNG with one stored deflate block.
-    pub(super) fn png(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+    pub(in crate::engine) fn png(width: u32, height: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
         let mut raw = Vec::new();
         for row in pixels.chunks(width as usize) {
             raw.push(0);
