@@ -57,12 +57,17 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
     }
 }
 
+/// Why nothing is saved while a preview runs that isn't kept.
+const KEEP_OR_STOP: &str = "Keep Changes or stop the preview before saving.";
+
 #[derive(Default)]
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
     news: Vec<SaveNews>,
     /// What was said of each file that couldn't be written or read.
     trouble: HashMap<PathBuf, Vec<String>>,
+    /// Whether it was said that a preview has to be kept or stopped before a save.
+    waits_for_preview: bool,
     /// The pictures of grounds, which have threads of their own.
     masks: MaskFiles,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
@@ -250,7 +255,8 @@ impl EngineWorkspaceView {
     fn previews_only(&mut self) -> bool {
         let previews = self.is_preview();
         if previews {
-            self.end_save(Err("Keep Changes or stop the preview before saving.".into()), false);
+            self.end_save(Err(KEEP_OR_STOP.into()), false);
+            self.saves.waits_for_preview = true;
         }
         previews
     }
@@ -550,6 +556,10 @@ impl EngineWorkspaceView {
                     self.push_console(error, true);
                 }
             }
+        }
+        if self.saves.waits_for_preview && !self.is_preview() {
+            self.saves.waits_for_preview = false;
+            self.saves.news.push(SaveNews::Settled(vec![KEEP_OR_STOP.to_owned()]));
         }
         (std::mem::take(&mut self.saves.news), self.saves.is_busy())
     }
@@ -872,6 +882,24 @@ entity Two: prefabs.lamp {
         assert!(!text(&view).contains(mask) && fs::read_to_string(&prefab).expect("the prefab").contains(mask));
         let there = GroundPaint::read(&fs::read(&file).expect("the picture"), metres).expect("a picture");
         assert_eq!(there.png(), paint.png());
+    }
+
+    /// What stood in the way of a save is gone with the preview, and so is what was said about it.
+    #[test]
+    fn a_save_that_waits_for_the_end_of_a_preview_is_taken_back_with_it() {
+        let (_project, _path, mut view) = lamps("save-preview");
+        (view.running, view.play_keep) = (true, false);
+        assert!(!view.save());
+        let says = |news: &[SaveNews]| news.iter().any(|news| matches!(news, SaveNews::Failed(why) if why == KEEP_OR_STOP));
+        let goes = |news: &[SaveNews]| {
+            news.iter().any(|news| matches!(news, SaveNews::Settled(said) if said.iter().any(|said| said == KEEP_OR_STOP)))
+        };
+        let news = view.saves_tick().0;
+        assert!(says(&news) && !goes(&news));
+        assert!(!goes(&view.saves_tick().0), "it still runs");
+        view.running = false;
+        assert!(goes(&view.saves_tick().0));
+        assert!(!goes(&view.saves_tick().0), "once is enough");
     }
 
     /// Stopping such a preview takes its steps away, and with them the one that could bring the prefab back.
