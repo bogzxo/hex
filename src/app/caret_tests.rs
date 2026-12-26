@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use horizon_input::Key;
 use horizon_tooling::{LspPosition, LspRange, Place, PositionEncodingKind, TextEdit};
+use horizon_ui::commands::parse_chord;
 
-use crate::app::shortcut_tests::{app, with_a_file};
+use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::tab_tests::tap;
 use crate::app::tools::CodeActionsSession;
 use crate::app::tools::sessions::RenameSession;
@@ -106,6 +107,10 @@ fn fixes_open_beneath_the_caret_and_take_the_keys() {
     tap(&mut window, Key::Enter);
     window.frame();
     assert_eq!(window.text(), before.replacen("one", "two", 1));
+    // No server follows this file, so a fix for a text that isn't saved would be refused.
+    press(&mut window, parse_chord("Ctrl+S").expect("a shortcut").first);
+    app(&mut window).editor.finish_saves();
+    window.frame();
     offer(&mut window, &second);
     tap(&mut window, Key::Enter);
     window.frame();

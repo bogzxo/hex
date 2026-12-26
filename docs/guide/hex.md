@@ -70,6 +70,18 @@ A rename also changes files that aren't open. They get a tab and aren't saved un
 
 What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.
 
+## Compare what changed
+
+A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines.
+
+Beside every change are its buttons. **+** stages that change alone, and the arrow beside it reverts it. In a file that is staged, **−** takes the change out again. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
+
+The buttons at the top show both versions as one text, ignore whitespace at the ends of lines and collapse what is unchanged. Hex remembers that for all comparisons. A click on a row with "unchanged lines" opens it.
+
+The right side of a file that isn't staged can be written in, and **Ctrl+S** saves it. `Git: Open File from Diff` leads from there to the file itself.
+
+`File: Compare Active File With...` compares two files that have nothing to do with Git.
+
 ## Run and look inside
 
 | Key | What it does |

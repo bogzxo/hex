@@ -73,6 +73,7 @@ impl HexApp {
         let Some(mark) = self.tools_request_origin(None) else {
             return;
         };
+        self.mount_active_editor();
         let (tab_size, spaces) = self.format_steps();
         let at = mark.lsp;
         let id = self.tools.lsp.format_on_type(&mark.path, at.line, at.character, typed, tab_size, spaces);

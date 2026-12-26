@@ -18,6 +18,7 @@ use crate::app::shortcut_tests::app;
 use crate::app::typing_tests::Window;
 use crate::editor::DiffKind;
 use crate::engine::EngineWorkspaceView;
+use crate::test_parts::{Part, in_parts};
 
 const JOB: &str = "HEX_TEST_TO_KILL";
 const TEXT: &str = "first line\nsecond line\nthird line\n";
@@ -287,9 +288,10 @@ fn only(letter: char, text: &str) -> usize {
     text.len()
 }
 
-#[test]
-fn typed_text_survives_a_kill_at_any_moment() {
-    for (n, time) in [300, 1100, 2900, 3700, 4600].into_iter().enumerate() {
+in_parts!(typed_text_survives_a_kill_at_any_moment, kills_while_it_is_typed, one two three four five);
+
+fn kills_while_it_is_typed(part: Part) {
+    for (n, time) in [300, 1100, 2900, 3700, 4600].into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
         let folder = Folder::new(&format!("typing-{n}"));
         let Killed { safe, all, story } =
             Running::start("type", &folder).kill_after(Duration::from_millis(time));
@@ -328,22 +330,21 @@ fn caret(window: &mut Window) -> TextPosition {
     caret.expect("a tab")
 }
 
-#[test]
-fn typing_goes_on_right_behind_the_last_letter_after_a_kill() {
-    let mut came_back = 0;
-    for (n, time) in [1300, 2500, 3300, 4200, 5600].into_iter().enumerate() {
+in_parts!(typing_goes_on_right_behind_the_last_letter_after_a_kill, kills_before_the_next_letter, one two three four five);
+
+fn kills_before_the_next_letter(part: Part) {
+    for (n, time) in [1300, 2500, 3300, 4200, 5600].into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
         let folder = Folder::new(&format!("caret-{n}"));
         let _ = Running::start("inside", &folder).kill_after(Duration::from_millis(time));
         let mut next = hex(&folder.0);
         let text = tabs(&mut next)[0].1.clone();
         let typed = text.len() - TEXT.len();
-        came_back += usize::from(typed > 0);
+        assert!(typed > 0 || Duration::from_millis(time) <= MAY_BE_LOST, "nothing came back after {time} ms");
         let behind = TextPosition::new(INSIDE.line, INSIDE.column + typed);
         if typed > 0 {
             assert_eq!(caret(&mut next), behind, "{text}");
         }
     }
-    assert!(came_back >= 3, "{came_back}");
 }
 
 #[test]

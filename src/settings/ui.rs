@@ -314,6 +314,27 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(TEXT),
         UiSetting::new(
+            "diff_unified",
+            "Unified Diffs",
+            SettingKind::Flag,
+            "Show what changed in a file as one text. When this is off, the two versions are side by side.",
+        )
+        .group(TEXT),
+        UiSetting::new(
+            "diff_ignore_whitespace",
+            "Ignore Whitespace in Diffs",
+            SettingKind::Flag,
+            "Don't count a line as changed when only the spaces and tabs at its start or end are different.",
+        )
+        .group(TEXT),
+        UiSetting::new(
+            "diff_hide_unchanged",
+            "Collapse Unchanged Lines in Diffs",
+            SettingKind::Flag,
+            "Show only the changes with a few lines around them. A click opens the rest.",
+        )
+        .group(TEXT),
+        UiSetting::new(
             "code_zoom",
             "Editor Zoom",
             SettingKind::Number,

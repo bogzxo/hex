@@ -570,10 +570,11 @@ fn half_a_word_is_not_called_wrong_while_it_is_written() {
             });
             let wrong = |app: &mut HexApp| app.with_editor(|ed| ed.shared_diagnostics().len());
             assert_eq!(wrong(app(&mut window)), 0);
-            app(&mut window).with_mounted_editor(|code| {
+            let there = app(&mut window).with_mounted_editor(|code| {
                 let at = TextPosition::new(2, "    return ".len());
                 code.document_mut().move_to(at, false);
             });
+            there.expect("the script is in front");
             // Every letter is checked before the next one, and most of what is there is wrong. Hex says so once nothing was typed for a
             // moment. The clock of Hex stands still here and only goes on by what the test says, however long a check takes.
             let mut now = app(&mut window).now_ms();
@@ -584,8 +585,11 @@ fn half_a_word_is_not_called_wrong_while_it_is_written() {
                 assert_eq!(wrong(app(&mut window)), 0, "before the letter {letter}");
                 window.0.push_input(InputEvent::Text(letter.to_string()));
                 window.frame();
-                app(&mut window).tools.lsp.flush_document(&script);
-                wait(&mut window, "the check of a letter", |app| !app.tools.lsp.being_checked(&script));
+                // What is typed is formatted by the server as well, and that changes the text once more.
+                wait(&mut window, "the check of a letter", |app| {
+                    app.tools.lsp.flush_document(&script);
+                    !app.tools.lsp.being_checked(&script)
+                });
                 found += usize::from(!app(&mut window).tools.all_diagnostics().is_empty());
                 assert_eq!(wrong(app(&mut window)), 0, "after the letter {letter}");
             }

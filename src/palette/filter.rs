@@ -54,8 +54,9 @@ fn rank_old_name(id: &str, query: &str) -> Option<i32> {
 /// - Empty query: recents float to the top in MRU order (`recent_count` tracks the split),
 ///   followed by remaining commands in catalog order.
 /// - Non-empty query: rank-first (exact prefix > word start > substring > category > initials
-///   > loose runs), breaking ties by recent position, then catalog order. Loose rank-5 matches
-///   are dropped whenever stronger matches exist.
+///   > loose runs), breaking ties by recent position, then the shorter name, of which the query is
+///   the larger part, then catalog order. Loose rank-5 matches are dropped whenever stronger
+///   matches exist.
 /// - Enabled rows always precede unavailable rows when `show_disabled` is true.
 #[must_use]
 pub fn filter_and_rank(
@@ -132,6 +133,7 @@ pub fn filter_and_rank(
                 row.rank,
                 !is_exact_match(&row.choice.display_text(), trimmed),
                 recent_slot.unwrap_or(usize::MAX),
+                row.choice.display_text().chars().count(),
                 *orig,
             )
         });

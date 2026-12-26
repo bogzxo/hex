@@ -14,6 +14,7 @@ use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::editor::DiffLook;
 use crate::vcs::{
     GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
 };
@@ -364,7 +365,8 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     until(&mut window, |app| app.status_info().message.contains("Switched to the tag v1"));
     assert_eq!(git(&project, &["branch", "--show-current"]), "");
     assert_eq!(git(&project, &["rev-parse", "HEAD"]), first);
-    git(&project, &["branch", "-d", "v1"]);
+    // It has commits that the tag is behind of, which Git asks about.
+    git(&project, &["branch", "-D", "v1"]);
     picks(&mut window, "vcs.switch_branch", "main");
     is_on(&mut window, "main");
     // The list has a heading for each kind, and the branch that is checked out at the top.
@@ -485,6 +487,124 @@ fn a_repository_is_cloned_into_a_new_folder_and_opened_from_the_card() {
     assert!(!beside.join("nowhere").exists());
     app(&mut window).shell_press_card(Some("Try Again"));
     until(&mut window, |app| app.terminal_prompt_open());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// The comparison in the window, of the file that `with_branches` has.
+fn compares(window: &mut Window, project: &Path, staged: bool) {
+    let (root, file) = (project.to_path_buf(), project.join("main.rs"));
+    app(window).vcs_state.pending_diff = Some((root.clone(), file.clone(), staged));
+    app(window).vcs.borrow_mut().request_diff(root, file, staged);
+    until(window, |app| app.documents_shown_diff_of_git().is_some_and(|(_, is_staged)| is_staged == staged));
+    window.frame();
+}
+
+fn runs(window: &mut Window, command: &str) {
+    app(window).dispatch(AppAction::RunCommand(command.to_owned()));
+    window.frame();
+}
+
+/// How many changes the comparison shows, and what Git has staged of the file.
+fn shows(window: &mut Window, project: &Path, changes: usize, staged: &str) {
+    until(window, |app| app.documents_with_shown_diff(|diff| diff.hunks().len()) == Some(changes));
+    assert_eq!(git(project, &["show", ":main.rs"]), staged.trim());
+}
+
+#[test]
+fn single_changes_are_staged_and_unstaged_in_the_comparison() {
+    let (mut window, folder, project) = with_branches("hunks");
+    let lines = |all: [&str; 3]| all.join("\nb\nb\nb\nb\nb\nb\nb\nb\n") + "\n";
+    let (first, last) = (lines(["one", "two", "three"]), lines(["1", "2", "3"]));
+    commit(&project, &first, "three lines");
+    fs::write(project.join("main.rs"), &last).unwrap();
+    app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
+    compares(&mut window, &project, false);
+    shows(&mut window, &project, 3, &first);
+
+    let goes_to = |window: &mut Window, change: usize| {
+        app(window).documents_with_shown_diff(|diff| diff.go_to_hunk(change)).flatten().expect("the change");
+    };
+    goes_to(&mut window, 1);
+    runs(&mut window, "vcs.stage_change");
+    shows(&mut window, &project, 2, &lines(["one", "2", "three"]));
+    goes_to(&mut window, 0);
+    runs(&mut window, "vcs.stage_change");
+    shows(&mut window, &project, 1, &lines(["1", "2", "three"]));
+    // Another program stages something, and the comparison shows it.
+    fs::write(project.join("main.rs"), &first).unwrap();
+    git(&project, &["add", "main.rs"]);
+    fs::write(project.join("main.rs"), &last).unwrap();
+    app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
+    shows(&mut window, &project, 3, &first);
+
+    for left in [2, 1, 0] {
+        goes_to(&mut window, 0);
+        runs(&mut window, "vcs.stage_change");
+        until(&mut window, |app| app.documents_with_shown_diff(|diff| diff.hunks().len()) == Some(left));
+    }
+    assert_eq!(git(&project, &["status", "--porcelain"]), "M  main.rs", "all of the file is staged");
+
+    compares(&mut window, &project, true);
+    shows(&mut window, &project, 3, &last);
+    goes_to(&mut window, 2);
+    runs(&mut window, "vcs.revert_change");
+    assert!(app(&mut window).status_info().message_is_error, "what is staged can't be edited");
+    runs(&mut window, "vcs.unstage_change");
+    shows(&mut window, &project, 2, &lines(["1", "2", "three"]));
+    assert_eq!(fs::read_to_string(project.join("main.rs")).unwrap(), last, "the file itself stays as it is");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn nothing_is_staged_over_what_somebody_else_staged_meanwhile() {
+    let (mut window, folder, project) = with_branches("meanwhile");
+    commit(&project, "one\ntwo\n", "two lines");
+    fs::write(project.join("main.rs"), "1\ntwo\n").unwrap();
+    app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
+    compares(&mut window, &project, false);
+    shows(&mut window, &project, 1, "one\ntwo\n");
+    // The comparison doesn't know of this yet.
+    fs::write(project.join("other.txt"), "one\ntwo\nthree\n").unwrap();
+    let hash = git(&project, &["hash-object", "-w", "other.txt"]);
+    git(&project, &["update-index", "--cacheinfo", &format!("100644,{hash},main.rs")]);
+    let file = project.join("main.rs");
+    let sent = app(&mut window).vcs.borrow_mut().stage_version(&file, false, "one\ntwo\n".into(), "1\ntwo\n".into(), false);
+    assert!(sent);
+    until(&mut window, |app| app.status_info().message_is_error);
+    assert_eq!(git(&project, &["show", ":main.rs"]), "one\ntwo\nthree");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn how_a_comparison_looks_is_one_setting_for_all() {
+    let (mut window, folder, project) = with_branches("look");
+    commit(&project, "one\n", "one again");
+    fs::write(project.join("main.rs"), "two\n").unwrap();
+    app(&mut window).vcs.borrow_mut().request_refresh(project.clone());
+    compares(&mut window, &project, false);
+    let look = |window: &mut Window| app(window).documents_with_shown_diff(|diff| diff.look()).expect("a comparison");
+    runs(&mut window, "diff.toggle_mode");
+    window.frame();
+    assert!(look(&mut window).unified);
+    assert!(app(&mut window).settings.borrow().diff_unified);
+    runs(&mut window, "diff.toggle_unchanged");
+    runs(&mut window, "diff.toggle_whitespace");
+    let all = DiffLook { unified: true, ignore_space: true, hide_unchanged: true };
+    assert_eq!(look(&mut window), all);
+    // Another comparison looks like it from the start.
+    git(&project, &["add", "-A"]);
+    compares(&mut window, &project, true);
+    assert_eq!(look(&mut window), all);
+    // The file itself, at the line that is compared.
+    runs(&mut window, "diff.open_file");
+    window.frame();
+    let app = app(&mut window);
+    let is_file = app.with_editor(|editor| editor.active_tab().is_some_and(|tab| !tab.is_diff()));
+    app.mount_active_editor();
+    assert!(is_file, "the file is in front and not another comparison");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

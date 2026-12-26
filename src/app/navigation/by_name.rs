@@ -67,10 +67,11 @@ impl HexApp {
             [] => self.set_status(format!("No declaration of {} was found. {without}", wanted.name), false),
             [(path, line, column)] => {
                 let (path, line, column) = (path.clone(), *line, *column);
-                self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
                 if !self.rooms_take_definition(&path, line) {
-                    self.queue.push(AppAction::OpenFileAt { path, line, column });
+                    self.dispatch(AppAction::OpenFileAt { path, line, column });
                 }
+                // Afterwards, because opening the file has a word of its own.
+                self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
             }
             several => {
                 let length = wanted.name.len();

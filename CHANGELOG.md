@@ -19,7 +19,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Git:** a repository can be cloned. Commit, Stage, Unstage, Discard and Open Changes are commands. The commit message is a real text field with several lines and the messages you wrote before. When Git refuses something, Hex says why and lists the files that are in the way.
 - **Column selection:** Ctrl+Shift+Alt and the arrow keys select the same columns of several lines, and a mode in the Edit menu makes every drag do it.
 - **Snippets:** Surround with Snippet puts one around the selected lines. Snippets of VS Code work with their variables, choices and transforms.
-- **Comparing:** the text on the screen can be compared with another tab, a file or the clipboard.
+- **Comparing:** what is the same in both versions is level, and the words that changed have a colour of their own. Between the two sides each change has buttons that stage, unstage or revert it alone. Whitespace at the ends of lines can be ignored and unchanged lines can be collapsed. The text on the screen can be compared with another tab, a file or the clipboard.
 - Selections can be formatted, ranges fold by level, and breadcrumbs can be hidden. F7 goes to the next place where a symbol is used, and Go to Declaration is a command.
 - Go to Definition works without a language server, from the declarations that Hex finds in the project.
 - Files in an encoding from before Unicode, such as Windows 1252, are opened, searched, compared and saved as they are. The status bar has Reopen with Encoding and Save with Encoding.
@@ -30,7 +30,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
-- A tab says when its file was deleted on disk.
+- A tab stays when another program deletes its file and says that the file is gone. Saving brings it back.
+- A file opens in its own tab when only a comparison of it is open.
+- Close Saved Tabs closes the tab in front too, and the command palette puts the closest name first.
+- Without the minimap the scroll bar shows where the changes, finds, warnings and errors of the file are.
+- A comparison follows what is staged and committed, also by another program.
 - With several cursors, suggestions come up and are written at every cursor, and so are snippets.
 - Tabs in a text reach to the next tab stop, so columns that are aligned with them line up.
 - Format on Type works. Format Document takes the indentation of the file and not that of the settings.

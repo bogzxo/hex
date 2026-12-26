@@ -163,6 +163,8 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
     let names: Vec<_> = names.collect();
     assert!(names.contains(&"Old.rs".into()) && !names.contains(&"old.rs".into()), "{names:?}");
 
+    let mut whole = delete(&project);
+    whole["options"] = json!({ "recursive": true });
     let mut replaced = create(&kept);
     replaced["options"] = json!({ "overwrite": true });
     let outside = project.parent().expect("a folder").join("outside.rs");
@@ -173,7 +175,8 @@ fn files_are_made_renamed_and_deleted_and_never_replaced() {
         (rename(&renamed, &kept), "already a kept.rs"),
         (create(&outside), "isn't in an open folder"),
         (create(&up), "isn't in an open folder"),
-        (delete(&project), "root"),
+        (delete(&project), "isn't empty"),
+        (whole, "root"),
     ] {
         let refusal = apply(&mut window, std::slice::from_ref(&step)).expect_err(why).to_string();
         assert!(refusal.contains(why), "{refusal}");

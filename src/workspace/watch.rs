@@ -43,8 +43,8 @@ pub enum WorkspaceEvent {
         is_dir: bool,
         unsaved: bool,
     },
-    /// A tracked entry disappeared on disk or was moved to Trash.
-    FileRemoved { path: PathBuf, is_dir: bool },
+    /// A tracked entry disappeared on disk or was moved to Trash. `in_hex` when somebody asked Hex for that.
+    FileRemoved { path: PathBuf, is_dir: bool, in_hex: bool },
     /// A file or directory was renamed or moved via workspace file actions.
     PathRenamed {
         from: PathBuf,
@@ -446,6 +446,7 @@ impl WorkspaceWatcher {
                     events.push(WorkspaceEvent::FileRemoved {
                         path: entry.path,
                         is_dir,
+                        in_hex: false,
                     });
                 }
             }

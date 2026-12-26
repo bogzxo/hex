@@ -1257,7 +1257,6 @@ impl ExplorerPanel {
     /// `WorkspaceSwitched` event with no roots comes out of [`Self::take_events`].
     pub fn close_workspace(&mut self) {
         self.set_workspace(Workspace::empty());
-        self.push_notice("the workspace is closed, no folders".to_string(), false);
     }
 
     /// Move files and folders into `folder` (the "Move To..." answer): what is in the folder

@@ -38,7 +38,7 @@ pub use self::breadcrumbs::{
 };
 pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diagnostic};
 pub use self::diff::{
-    ChangeStep, DiffKind, DiffMode, DiffRowKind, DiffViewAction, SideBySideDiff, SideBySideRow,
+    ChangeAction, ChangeStep, DiffKind, DiffLook, DiffMode, DiffViewAction, SideBySideDiff,
 };
 pub use self::file_io::{
     EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
@@ -216,6 +216,8 @@ pub struct EditorViewConfig {
     pub tab_moves_focus: bool,
     /// A drag selects the same columns of every line.
     pub column_selection: bool,
+    /// How two versions of a file are compared.
+    pub diff: DiffLook,
 }
 
 impl Default for EditorViewConfig {
@@ -237,6 +239,7 @@ impl Default for EditorViewConfig {
             problems_in_lines: true,
             tab_moves_focus: false,
             column_selection: false,
+            diff: DiffLook::default(),
         }
     }
 }
@@ -418,6 +421,10 @@ impl EditorTab {
 
     pub fn is_diff(&self) -> bool {
         self.diff.is_some()
+    }
+
+    fn is_of(&self, path: &Path) -> bool {
+        self.path.as_deref().is_some_and(|it| paths_equal(it, path))
     }
 
     pub fn diff(&self) -> Option<&SideBySideDiff> {
@@ -706,18 +713,27 @@ impl Editor {
         self.tabs.iter().any(EditorTab::is_dirty)
     }
 
+    /// The tab with the text of `path`. A comparison of the file is another tab, which stays what it is.
     pub fn index_of_path(&self, path: &Path) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|t| t.path.as_deref().is_some_and(|p| paths_equal(p, path)))
+        self.tabs.iter().position(|tab| tab.diff.is_none() && tab.is_of(path))
     }
 
+    /// The tab that comes forward when `path` is opened. A comparison in which somebody wrote is one too, because the file
+    /// would otherwise be open twice with two different texts.
+    fn index_to_open(&self, path: &Path) -> Option<usize> {
+        self.index_of_path(path)
+            .or_else(|| self.tabs.iter().position(|tab| tab.diff.is_some() && tab.is_of(path) && tab.is_dirty()))
+    }
+
+    /// The editor with the keyboard in the active tab. A comparison has several of them.
     pub fn active_widget(&self) -> Option<&CodeEditor> {
-        self.active_tab().map(EditorTab::editor)
+        let tab = self.active_tab()?;
+        Some(tab.diff().map_or(&tab.widget, SideBySideDiff::focused_editor))
     }
 
     pub fn active_widget_mut(&mut self) -> Option<&mut CodeEditor> {
-        self.active_tab_mut().map(EditorTab::editor_mut)
+        let tab = self.active_tab_mut()?;
+        Some(tab.diff.as_deref_mut().map_or(&mut tab.widget, SideBySideDiff::focused_editor_mut))
     }
 
     /// Swaps the real Horizon [`CodeEditor`] widget of tab `id` with `slot`.
@@ -913,7 +929,7 @@ impl Editor {
 
     /// Opens `path` and distinguishes new tabs, already-open tabs, and binary prompts.
     pub fn open_checked(&mut self, path: &Path) -> Result<OpenOutcome, EditorError> {
-        if let Some(existing) = self.index_of_path(path) {
+        if let Some(existing) = self.index_to_open(path) {
             self.bring_forward(existing);
             return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
         }
@@ -956,7 +972,7 @@ impl Editor {
     /// Opens a file even if it contains NUL bytes, replacing `\0` with `'\u{2400}'`
     /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
     pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {
-        if let Some(existing) = self.index_of_path(path) {
+        if let Some(existing) = self.index_to_open(path) {
             self.bring_forward(existing);
             return Ok(self.tabs[existing].id);
         }
@@ -1346,22 +1362,22 @@ impl Editor {
         };
 
         let tab_idx = if let Some(idx) = existing {
-            let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
-            diff_view.set_font_size((self.config.base_font_px * self.zoom).clamp(6.0, 96.0));
-            diff_view.set_tab_size(self.config.tab_size);
-            if let Some(target_line) = line {
-                diff_view.jump_to_line(target_line);
-            }
+            // Where it was scrolled to and what was folded away stay when nothing is new.
             let tab = &mut self.tabs[idx];
+            if let Some(diff) = tab.diff.as_deref_mut() {
+                diff.title.clone_from(&title);
+                diff.take_versions(before, Some(after));
+                if let Some(target_line) = line {
+                    diff.jump_to_line(target_line);
+                }
+            }
             tab.name = title;
             tab.saved_text = after.into();
-            tab.diff = Some(Box::new(diff_view));
             idx
         } else {
             let id = self.alloc_id();
             let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
-            diff_view.set_font_size((self.config.base_font_px * self.zoom).clamp(6.0, 96.0));
-            diff_view.set_tab_size(self.config.tab_size);
+            diff_view.set_view(&self.config, self.zoom);
             if let Some(target_line) = line {
                 diff_view.jump_to_line(target_line);
             }
@@ -1411,7 +1427,7 @@ impl Editor {
         id
     }
 
-    /// Host convenience: opens a side-by-side comparison of `before` and `after` for `path`.
+    /// Opens a comparison of `before` and `after`, two texts that may have nothing to do with each other, for `path`.
     pub fn open_side_by_side_diff(
         &mut self,
         path: &Path,
@@ -1419,13 +1435,7 @@ impl Editor {
         before: &str,
         after: &str,
     ) -> TabId {
-        let id = self.open_diff(path, DiffKind::Compare, title, before, after, None);
-        if let Some(tab) = self.tab_by_id_mut(id)
-            && let Some(d) = tab.diff.as_deref_mut()
-        {
-            d.set_mode(DiffMode::SideBySide);
-        }
-        id
+        self.open_diff(path, DiffKind::Compare, title, before, after, None)
     }
 
     /// Compares the active document buffer against its file on disk (`DawnScene.CompareWithSaved`).
@@ -2065,7 +2075,7 @@ impl Editor {
         let Some(w) = self.active_widget_mut() else {
             return false;
         };
-        if !w.document().can_undo() {
+        if w.read_only || !w.document().can_undo() {
             return false;
         }
         w.document_mut().undo();
@@ -2076,7 +2086,7 @@ impl Editor {
         let Some(w) = self.active_widget_mut() else {
             return false;
         };
-        if !w.document().can_redo() {
+        if w.read_only || !w.document().can_redo() {
             return false;
         }
         w.document_mut().redo();
@@ -2773,6 +2783,9 @@ impl Editor {
         let cfg = self.config.clone();
         for tab in &mut self.tabs {
             apply_view_config(&mut tab.widget, &cfg, zoom);
+            if let Some(diff) = tab.diff.as_deref_mut() {
+                diff.set_view(&cfg, zoom);
+            }
         }
     }
 
@@ -2862,8 +2875,8 @@ impl Editor {
         let px = (self.config.base_font_px * self.zoom).clamp(6.0, 96.0);
         for tab in &mut self.tabs {
             tab.widget.set_font_size(px);
-            if let Some(diff) = tab.diff.as_deref_mut() {
-                diff.set_font_size(px);
+            for code in tab.diff.as_deref_mut().into_iter().flat_map(SideBySideDiff::editors_mut) {
+                code.set_font_size(px);
             }
         }
     }

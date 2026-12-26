@@ -645,10 +645,12 @@ impl HexApp {
         let Some((text, room_version)) = text else {
             return;
         };
-        if self.editor.index_of_path(path).is_none() && self.editor.open_background(path).is_none()
-        {
-            self.set_status(format!("Could not open {}", path.display()), true);
-            return;
+        if self.editor.index_of_path(path).is_none() {
+            self.editor.open_background(path);
+            if self.editor.index_of_path(path).is_none() {
+                self.set_status(format!("Could not open {}", path.display()), true);
+                return;
+            }
         }
         let version = self.rooms_on_path(path, |code| {
             adopt(code, &text);

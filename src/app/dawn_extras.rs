@@ -289,7 +289,7 @@ impl HexApp {
     }
 
     /// Something of the editor on or off, saved with the rest of the settings.
-    fn dawn_switch(&mut self, name: &str, setting: fn(&mut Settings) -> &mut bool) {
+    pub(super) fn dawn_switch(&mut self, name: &str, setting: fn(&mut Settings) -> &mut bool) {
         let on = {
             let mut settings = self.settings.borrow_mut();
             let on = setting(&mut settings);

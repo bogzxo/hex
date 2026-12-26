@@ -6,7 +6,8 @@ fail-fast = false
 # A test that takes a minute hangs. It is ended with all that it started, fails under its name, and the others go on.
 slow-timeout = { period = "30s", terminate-after = 2 }
 failure-output = "immediate-final"
-status-level = "slow"
+# A test that ends before a program it started is named as a leak.
+status-level = "leak"
 final-status-level = "slow"
 
 # How long each test took, in `target/nextest/default/junit.xml`.

@@ -1586,6 +1586,7 @@ impl Workspace {
         self.emit_event(WorkspaceEvent::FileRemoved {
             path: full.clone(),
             is_dir: record.is_dir,
+            in_hex: true,
         });
         if is_project_or_manifest(&full) {
             self.detect_projects();
@@ -1671,6 +1672,7 @@ impl Workspace {
                 self.emit_event(WorkspaceEvent::FileRemoved {
                     path: path.clone(),
                     is_dir: false,
+                    in_hex: true,
                 });
                 self.emit_project_if_manifest(path);
             }
@@ -1678,6 +1680,7 @@ impl Workspace {
                 self.emit_event(WorkspaceEvent::FileRemoved {
                     path: path.clone(),
                     is_dir: true,
+                    in_hex: true,
                 });
             }
         }
