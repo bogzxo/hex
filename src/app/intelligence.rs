@@ -459,14 +459,18 @@ impl super::HexApp {
         st.bulb.pending = None;
     }
 
-    /// Runs `f` on the live editor of the active tab, `None` when it is not the one in the slot.
+    /// Runs `f` on the live editor of the active tab. Whoever looked at the tabs before has taken it out of the window, so it goes
+    /// back there first. `None` when there is no such editor.
     pub(super) fn with_mounted_editor<R>(
         &mut self,
         f: impl FnOnce(&mut CodeEditor) -> R,
     ) -> Option<R> {
         let wanted = self.editor.active_tab().map(|t| t.id())?;
         if self.mounted_tab != Some(wanted) {
-            return None;
+            self.mount_active_editor();
+            if self.mounted_tab != Some(wanted) {
+                return None;
+            }
         }
         let (wb_id, slot_id) = (self.workbench_host?, self.editor_slot?);
         let wb = self.ui.get_mut::<crate::dock::DockWorkbenchHost>(wb_id)?;
@@ -3229,6 +3233,31 @@ mod tests {
         assert!(hex.intelligence_handle_other_response(&done));
         assert_eq!(hex.intelligence_state.rename_places, None);
         assert!(!hex.intelligence_handle_other_response(&done), "it was asked for once");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn signature_help_comes_right_after_another_answer() {
+        let (mut window, folder) = with_a_file("signature-second");
+        let hex = app(&mut window);
+        let path = hex.editor.active_path().map(Path::to_path_buf);
+        let done = |id, kind, answer| LspCompleted { id, server_key: String::new(), path: path.clone(), kind, answer };
+        // The comma asks how to format the line too. Whether that answer still fits is read from the tabs.
+        let mark = hex.tools_request_origin(None).expect("a caret");
+        let format = RequestId::next();
+        hex.tools_keep_mark(Some(format), mark);
+        hex.mount_active_editor();
+        let tab = hex.editor.active_tab().expect("a tab").id();
+        let line = hex.with_mounted_editor(|code| code.caret_position().line).expect("the editor");
+        let id = RequestId::next();
+        hex.intelligence_state.signature_pending = Some(SignatureRequest { id, tab, line, at: 0 });
+        let text = serde_json::json!({ "signatures": [{ "label": "two(a: int, b: int)", "parameters": [{ "label": "a: int" }, { "label": "b: int" }] }], "activeParameter": 1 });
+        let help = horizon_tooling::lsp_features::parse_signature_help(&text, 0);
+        hex.tools_handle_lsp_response(done(format, LspRequestKind::FormatOnType, Answer::Edits(Some(Vec::new()))));
+        hex.tools_handle_lsp_response(done(id, LspRequestKind::SignatureHelp, Answer::Signature(help)));
+        let shown = hex.with_mounted_editor(|code| code.services().signature_help().map(|help| help.parameters.clone()));
+        assert_eq!(shown.flatten(), Some(vec!["b: int".to_owned()]));
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }

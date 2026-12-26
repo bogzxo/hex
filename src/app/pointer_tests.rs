@@ -387,7 +387,7 @@ fn escape_ends_a_drag_and_carried_text_stays_where_it_was() {
 fn a_question_that_opens_during_a_drag_ends_it() {
     for carried in [true, false] {
         let (mut window, folder) = before_a_row(&format!("question-{carried}"));
-        let below = place(&mut window, 110, 0);
+        let below = room(&mut window, &ROWS[0]);
         let to = pull(&mut window, carried);
         open_while_held(&mut window, &ROWS[0]);
         let before = state(&mut window);
