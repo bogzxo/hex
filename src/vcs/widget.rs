@@ -3408,7 +3408,7 @@ mod question_tests {
             let start = std::time::Instant::now();
             while !done(&*controller.borrow()) {
                 assert!(start.elapsed().as_secs() < 30);
-                controller.borrow_mut().tick(0.25);
+                controller.borrow_mut().tick(std::time::Instant::now());
                 controller.borrow_mut().pump();
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -3510,7 +3510,7 @@ mod message_tests {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
             while panel.vcs.borrow().repositories().iter().filter(|repository| repository.status.is_some()).count() < 2 {
                 assert!(std::time::Instant::now() < until, "both repositories are read");
-                panel.vcs.borrow_mut().tick(0.25);
+                panel.vcs.borrow_mut().tick(std::time::Instant::now());
                 panel.frame();
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }

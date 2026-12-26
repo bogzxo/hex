@@ -156,19 +156,70 @@ const OLD_NAMES: &[(&str, &str)] = &[
     ("caret_glide", "caret glide"),
     ("code_zoom", "code zoom"),
     ("cursor_style", "caret"),
-    ("effect_caret_glow", "caret glow"),
     ("interface_size", "interface size"),
-    ("link_invite_rights", "default invite rights"),
     ("mark_symbol", "mark symbol at caret"),
     ("module_photos", "photos module"),
     ("no_ai", "no ai"),
-    ("persistent_at_login", "start asleep at login"),
     ("persistent_process", "persistent process"),
     ("problems_in_lines", "problems in their lines"),
     ("scroll_past_end", "scroll past the last line"),
-    ("text_smoothing", "text smoothing"),
-    ("whats_changed_on_update", "show what's changed"),
     ("word_suggestions", "suggest words"),
+];
+
+/// The settings that nothing in Hex reads yet. A file may hold them and keeps them, and the window leaves them out until
+/// they do something.
+const WITHOUT_EFFECT: &[&str] = &[
+    "aero_transparency",
+    "agents_auto_settle_seconds",
+    "agents_resume_after_limit",
+    "agents_reveal_terminal",
+    "csharp_colors",
+    "decorative_effects",
+    "discord_hide_globs",
+    "discord_idle_minutes",
+    "discord_presence",
+    "discord_show_file",
+    "discord_show_language_icon",
+    "discord_show_workspace",
+    "effect_caret_glow",
+    "effect_ripples",
+    "effect_sparks",
+    "effect_spotlight",
+    "effect_trail",
+    "effect_typing_sparks",
+    "frame_rate",
+    "git_account",
+    "glass_bend",
+    "glass_blur",
+    "glass_clarity",
+    "haptics",
+    "hdr_headroom_cap",
+    "hdr_simulate",
+    "link_discoverable",
+    "link_invite_rights",
+    "link_pair_biometrics",
+    "link_system_file_folders",
+    "link_talk_open_on_message",
+    "low_latency",
+    "macos_native_menu",
+    "macos_system_momentum",
+    "middle_scroll_speed",
+    "notify_agent_finished",
+    "notify_task_finished",
+    "persistent_at_login",
+    "reduce_on_battery",
+    "render_composition",
+    "render_scale",
+    "render_scale_percent",
+    "render_sharpness",
+    "render_upscaler",
+    "run_to_terminal",
+    "spell_check",
+    "spell_check_language",
+    "spelling_system",
+    "taskbar_progress",
+    "text_smoothing",
+    "whats_changed_on_update",
 ];
 
 /// Builds the full editor settings catalog for `horizon_ui::settings::SettingsPage`.
@@ -1215,6 +1266,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(AI),
     ];
+    list.retain(|setting| !WITHOUT_EFFECT.contains(&setting.key.as_str()));
 
     for setting in &mut list {
         let old = OLD_NAMES.iter().find(|(key, _)| *key == setting.key).map_or("", |(_, name)| *name);
@@ -1521,7 +1573,63 @@ pub fn build_settings_page(
 
 #[cfg(test)]
 mod tests {
-    use super::{OLD_NAMES, settings_catalog};
+    use std::fs;
+    use std::path::Path;
+
+    use super::{OLD_NAMES, WITHOUT_EFFECT, settings_catalog};
+
+    /// The code of Hex without comments, tests and what only stores, lists and converts settings.
+    fn code_that_reads_settings(folder: &Path, code: &mut String) {
+        const ONLY_KEEP: [&str; 11] = [
+            "appearance.rs", "choices.rs", "model.rs", "panel.rs", "persistence.rs", "profiles.rs", "shared.rs", "table.rs", "ui.rs",
+            "vscode_import.rs", "workspace.rs",
+        ];
+        let is_settings = folder.ends_with("settings");
+        for entry in fs::read_dir(folder).expect("the source of Hex").flatten() {
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            if path.is_dir() {
+                code_that_reads_settings(&path, code);
+            } else if name.ends_with(".rs") && !name.contains("test") && !(is_settings && ONLY_KEEP.contains(&name.as_str())) && name != "vscode_import.rs" {
+                let text = fs::read_to_string(&path).expect("a source file");
+                let text = text.split("#[cfg(test)]\nmod ").next().unwrap_or(&text);
+                for line in text.lines().filter(|line| !line.trim_start().starts_with("//")) {
+                    code.push_str(line);
+                    code.push('\n');
+                }
+            }
+        }
+    }
+
+    /// Someone who changes a setting expects that something happens. So each one in the window is read somewhere, and
+    /// one that is read now has to come out of the list of those that aren't.
+    #[test]
+    fn every_setting_in_the_window_does_something() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut code = String::new();
+        code_that_reads_settings(&source, &mut code);
+        // As a field, or as a text that a value is asked for with.
+        let is_there = |name: &str| {
+            code.match_indices(name).any(|(at, _)| {
+                let after = code[at + name.len()..].chars().next();
+                code[..at].ends_with(['.', '"']) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
+        };
+        let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
+        let is_read = |key: &str| {
+            // A row names the key and the field, which are the same but for a few.
+            let field = table.split_once(&format!("_row!(\"{key}\", ")).map(|(_, rest)| rest);
+            let field = field.and_then(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next());
+            let names = [Some(key), field];
+            names.into_iter().flatten().any(is_there)
+        };
+        // Read by a name that isn't in the table.
+        const BY_ANOTHER_NAME: [&str; 2] = ["files_associations", "edit_predictions_api_key"];
+        let shown = settings_catalog();
+        let none: Vec<_> = shown.iter().map(|setting| setting.key.as_str()).filter(|key| !is_read(key) && !BY_ANOTHER_NAME.contains(key)).collect();
+        assert!(none.is_empty(), "nothing reads {none:?}");
+        let read: Vec<_> = WITHOUT_EFFECT.iter().filter(|key| is_read(key)).collect();
+        assert!(read.is_empty(), "these do something now {read:?}");
+    }
 
     #[test]
     fn a_setting_is_found_by_its_earlier_name() {

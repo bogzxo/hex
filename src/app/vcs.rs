@@ -168,7 +168,8 @@ const MERGE_FLOW_TIMEOUT: Duration = Duration::from_secs(120);
 /// Cheap and side-effect-free: spawns no threads, reads no files, and starts no Git commands.
 #[derive(Default)]
 pub(super) struct VcsState {
-    blame_enabled: bool,
+    /// How long until the next fetch in the background.
+    pub(super) fetches_in: Option<Duration>,
     /// The file and document version blame was last asked for, so a version git cannot answer is
     /// asked for once and not on every poll.
     blame_asked: Option<(PathBuf, u64)>,
@@ -246,7 +247,7 @@ impl super::HexApp {
         let (open_requests, merge_sessions, merge_results, previews, news, notice) = {
             let mut vcs = self.vcs.borrow_mut();
             vcs.pump();
-            vcs.tick(dt);
+            self.vcs_state.fetches_in = vcs.tick(Instant::now());
             (
                 vcs.take_open_requests(),
                 vcs.take_merge_sessions(),
@@ -277,6 +278,7 @@ impl super::HexApp {
                     self.vcs_state.pending_diff = Some((repo, path, staged));
                 }
                 OpenRequest::Name(repo, name) => self.vcs_ask_for_name(repo, name),
+                OpenRequest::Sync(repo) => self.vcs_ask_to_sync(repo),
                 OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
             }
         }
@@ -305,7 +307,7 @@ impl super::HexApp {
         self.vcs_state.merge_dirty_hint = self.vcs_merge_dirty();
 
         self.vcs_sync_gutter(dt);
-        if self.vcs_state.blame_enabled {
+        if self.settings.borrow().git_blame {
             self.vcs_sync_blame_inlay();
         }
         self.vcs_open_file_history_when_ready();
@@ -1011,15 +1013,20 @@ impl super::HexApp {
         self.vcs_state.pending_save_confirm.as_ref()
     }
 
-    /// Toggles inline blame inlay hints on the active editor (requests blame only when enabled).
+    /// Turns the setting for the blame in the line of the caret on or off.
     pub(super) fn vcs_toggle_blame(&mut self) {
-        self.vcs_state.blame_enabled = !self.vcs_state.blame_enabled;
-        if self.vcs_state.blame_enabled {
+        let on = !self.settings.borrow().git_blame;
+        self.settings.borrow_mut().git_blame = on;
+        self.session_state.controller.mark_dirty();
+        self.set_status(if on { "Inline Git blame enabled." } else { "Inline Git blame disabled." }, false);
+    }
+
+    /// The setting is another one now, wherever it was changed.
+    pub(super) fn vcs_blame_switched(&mut self, on: bool) {
+        if on {
             self.vcs_request_active_blame();
-            self.set_status("Inline Git blame enabled.", false);
         } else {
             self.vcs_clear_blame_inlay();
-            self.set_status("Inline Git blame disabled.", false);
         }
     }
 

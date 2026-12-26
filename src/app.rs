@@ -3933,6 +3933,9 @@ impl HexApp {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
         }
+        if let Some(wait) = self.vcs_state.fetches_in {
+            c.commands.request_redraw_after(wait);
+        }
         // Nothing else wakes a window that rests for these three.
         let sends = self.tools.lsp.sends_at_ms();
         let message = self.shell_message_ends_ms();

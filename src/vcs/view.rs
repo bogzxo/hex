@@ -174,6 +174,8 @@ pub enum SourceControlAction {
     Push { repo: PathBuf },
     /// A pull and then a push (a publish for a branch that follows nothing).
     Sync { repo: PathBuf },
+    /// The same after the question about it. Without `asks_again` it isn't asked any more.
+    SyncNow { repo: PathBuf, asks_again: bool },
     /// A pull refused for changes in the way: stash them, pull, bring them back.
     StashAndPull { repo: PathBuf },
     /// A switch refused for changes in the way: stash them, switch, and keep the stash or bring them back there.
@@ -300,6 +302,8 @@ pub enum OpenRequest {
         staged: bool,
     },
     Name(PathBuf, NameFor),
+    /// Whether to pull and push now.
+    Sync(PathBuf),
     Copy(String),
 }
 

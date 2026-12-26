@@ -1129,8 +1129,8 @@ impl Default for HexSettings {
             link_system_file_folders: Vec::new(),
 
             git_enabled: true,
-            git_blame: true,
-            git_autofetch: true,
+            git_blame: false,
+            git_autofetch: false,
             git_autofetch_interval: 3.0,
             git_pull_mode: "default".to_string(),
             git_account: String::new(),
@@ -1588,6 +1588,14 @@ impl HexSettings {
         store: &dyn CredentialStore,
     ) -> Result<Option<String>, CredentialError> {
         self.edit_predictions_api_key.resolve(store)
+    }
+
+    /// The key that requests for predictions and edits carry: the one of the environment, or the one that was typed or
+    /// written into the settings.
+    pub fn prediction_key(&self) -> Option<String> {
+        let key = std::env::var(PREDICTION_KEY_ENV).ok();
+        let typed = || self.resolve_edit_predictions_api_key(&UnavailableCredentialStore).ok().flatten();
+        key.filter(|key| !key.is_empty()).or_else(typed).filter(|key| !key.is_empty())
     }
 
     /// Returns the opaque string safe for persistence (or `Err(Unavailable)` for unprotected keys).

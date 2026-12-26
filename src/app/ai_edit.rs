@@ -63,7 +63,7 @@ use crate::agentic::providers::{self, LocalCheck};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
 use crate::search::{Excludes, Glob};
-use crate::settings::{LOCAL_AI_LLAMACPP, LOCAL_AI_OLLAMA, OLLAMA_URL, PREDICTION_KEY_ENV};
+use crate::settings::{LOCAL_AI_LLAMACPP, LOCAL_AI_OLLAMA, OLLAMA_URL};
 
 const PROMPT_BODY: Vec2 = Vec2::new(420.0, 30.0);
 const CHOICE_EDIT: &str = "Edit";
@@ -329,9 +329,7 @@ impl super::HexApp {
         } else {
             s.ai_edit_model.trim().to_owned()
         };
-        let key = std::env::var(PREDICTION_KEY_ENV)
-            .ok()
-            .filter(|k| !k.is_empty());
+        let key = s.prediction_key();
         if s.edit_predictions_provider == "openai" {
             if name.is_empty() {
                 return Err("Edits need a model that can follow instructions.".to_owned());
@@ -360,9 +358,7 @@ impl super::HexApp {
     fn ai_predict_model(&self) -> Result<EditModel, String> {
         let s = self.settings.borrow();
         let name = s.edit_predictions_model.trim().to_owned();
-        let key = std::env::var(PREDICTION_KEY_ENV)
-            .ok()
-            .filter(|k| !k.is_empty());
+        let key = s.prediction_key();
         match s.edit_predictions_provider.as_str() {
             "llamacpp" => Ok(EditModel::LlamaCpp(self.ai_edit_local_setup())),
             "openai" if !name.is_empty() => Ok(EditModel::OpenAi {

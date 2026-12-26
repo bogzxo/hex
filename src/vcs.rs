@@ -38,6 +38,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use diff::{diff_lines, split_diff_lines};
 use refusals::{local_changes_in_the_way, push_rejected};
@@ -97,6 +98,9 @@ pub use view::{
 pub use widget::{GitGraphWidget, SharedSourceControl, SourceControlView};
 pub use worker::{VcsEvent, VcsRequest, VcsWorker, WakeCallback};
 
+/// How long after the first look at a repository its first fetch in the background comes.
+const FIRST_FETCH: Duration = Duration::from_secs(5);
+
 /// Top-level Source Control controller owned by the Hex application.
 pub struct SourceControl {
     worker: VcsWorker,
@@ -146,9 +150,11 @@ pub struct SourceControl {
     structural: Option<Arc<dyn StructuralDiff>>,
     history_cursor: HashMap<String, MessageHistory>,
     pull_mode: String,
+    /// Whether a sync is asked about first.
+    confirm_sync: bool,
     auto_fetch: bool,
-    fetch_every: f32,
-    fetch_in: f32,
+    fetch_every: Duration,
+    next_fetch: Option<Instant>,
     fetching: HashSet<String>,
     /// What waits for an answer about hooks or submodules, the first one first.
     questions: VecDeque<Question>,
@@ -268,9 +274,10 @@ impl Default for SourceControl {
             structural: Some(Arc::new(HidlStructuralDiff)),
             history_cursor: HashMap::new(),
             pull_mode: String::new(),
+            confirm_sync: false,
             auto_fetch: false,
-            fetch_every: 300.0,
-            fetch_in: 300.0,
+            fetch_every: Duration::from_secs(300),
+            next_fetch: None,
             fetching: HashSet::new(),
             questions: VecDeque::new(),
         }
@@ -958,30 +965,34 @@ impl SourceControl {
         self.pull_mode = mode.into();
     }
 
+    /// Whether to ask before a sync, since it sends commits away.
+    pub fn set_confirm_sync(&mut self, asks: bool) {
+        self.confirm_sync = asks;
+    }
+
     /// Fetches every repository that has a remote in the background every `minutes` while
     /// `enabled` (C# `git_autofetch`). Call [`Self::tick`] every frame.
     pub fn set_auto_fetch(&mut self, enabled: bool, minutes: u32) {
         self.auto_fetch = enabled;
-        self.fetch_every = (minutes.max(1) as f32) * 60.0;
-        self.fetch_in = self.fetch_in.min(self.fetch_every);
+        self.fetch_every = Duration::from_secs(u64::from(minutes.max(1)) * 60);
+        self.next_fetch = None;
     }
 
-    /// Advances the background fetch timer by `dt` seconds.
-    pub fn tick(&mut self, dt: f32) {
-        if !self.enabled || !self.auto_fetch {
-            return;
+    /// Fetches in the background when it is time. How long it is until the next time, `None` if there is nothing to
+    /// fetch.
+    pub fn tick(&mut self, now: Instant) -> Option<Duration> {
+        // A repository that Hex has a question about gets no git until it is answered.
+        let is_ready = |repo: &&RepositoryState| repo.has_remote && repo.asks.is_none() && repo.status.is_some();
+        let roots: Vec<PathBuf> = self.repos.iter().filter(is_ready).map(|repo| repo.root.clone()).collect();
+        if !self.enabled || !self.auto_fetch || roots.is_empty() {
+            self.next_fetch = None;
+            return None;
         }
-        self.fetch_in -= dt;
-        if self.fetch_in > 0.0 {
-            return;
+        let next = *self.next_fetch.get_or_insert(now + FIRST_FETCH);
+        if now < next {
+            return Some(next - now);
         }
-        self.fetch_in = self.fetch_every;
-        let roots: Vec<PathBuf> = self
-            .repos
-            .iter()
-            .filter(|r| r.has_remote)
-            .map(|r| r.root.clone())
-            .collect();
+        self.next_fetch = Some(now + self.fetch_every);
         for root in roots {
             let key = path_key(&root);
             if self.busy.contains_key(&key) || !self.fetching.insert(key) {
@@ -994,6 +1005,7 @@ impl SourceControl {
                 generation,
             });
         }
+        Some(self.fetch_every)
     }
 
     /// What the remote work of a repository needs: its branch, whether it follows one, and how
@@ -1100,8 +1112,18 @@ impl SourceControl {
         });
     }
 
-    /// A pull and then a push.
+    /// A pull and then a push, asked about first if the settings say so.
     pub fn sync(&mut self, repo: PathBuf) {
+        if self.enabled && self.confirm_sync && !self.is_busy(&repo) {
+            self.open_requests.push(OpenRequest::Sync(repo));
+            self.dirty = true;
+        } else {
+            self.sync_now(repo);
+        }
+    }
+
+    /// A pull and then a push.
+    pub fn sync_now(&mut self, repo: PathBuf) {
         if !self.enabled || self.remote_busy(&repo) {
             return;
         }
@@ -1884,6 +1906,7 @@ impl SourceControl {
             SourceControlAction::Pull { repo, rebase } => self.pull(repo, rebase),
             SourceControlAction::Push { repo } => self.push(repo),
             SourceControlAction::Sync { repo } => self.sync(repo),
+            SourceControlAction::SyncNow { repo, .. } => self.sync_now(repo),
             SourceControlAction::StashAndPull { repo } => self.stash_and_pull(repo),
             SourceControlAction::StashAndSwitch { repo, name, kind, brings } => {
                 self.stash_and_switch(repo, name, kind, brings);
@@ -2763,7 +2786,7 @@ mod tests {
         let start = Instant::now();
         while !done(vcs) {
             assert!(start.elapsed() < Duration::from_secs(30), "no {what}");
-            vcs.tick(0.25);
+            vcs.tick(Instant::now());
             vcs.pump();
             std::thread::sleep(Duration::from_millis(5));
         }

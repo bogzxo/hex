@@ -194,9 +194,21 @@ impl HexApp {
 
     /// Does what was picked or commanded, and offers a way on if git refuses it.
     pub(in crate::app) fn vcs_do(&mut self, action: SourceControlAction) {
+        if matches!(action, SourceControlAction::SyncNow { asks_again: false, .. }) {
+            self.settings.borrow_mut().git_confirm_sync = false;
+            self.session_state.controller.mark_dirty();
+        }
         let mut vcs = self.vcs.borrow_mut();
         self.vcs_state.failures_before = Some(vcs.failures());
         vcs.dispatch(action);
+    }
+
+    pub(super) fn vcs_ask_to_sync(&mut self, repo: PathBuf) {
+        let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
+        let way = |label: &str, asks_again| (label.to_owned(), SourceControlAction::SyncNow { repo: repo.clone(), asks_again });
+        let ways = vec![way("Sync", true), way("Sync, Don't Ask Again", false)];
+        let text = "This pulls the commits of the remote, then pushes yours.";
+        self.vcs_offer(&format!("Sync {on}?"), text, ways, CANCEL, None);
     }
 
     pub(super) fn vcs_ask_for_name(&mut self, repo: PathBuf, name: NameFor) {

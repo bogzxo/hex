@@ -87,6 +87,32 @@ struct ToolsKey {
     file_associations: BTreeMap<String, String>,
     added_servers: Vec<AddedServer>,
     csharp_analyzers_moved: bool,
+    just_my_code: bool,
+}
+
+/// The settings that Source Control is told, `git_blame` aside, which the window itself shows.
+#[derive(Clone, PartialEq)]
+struct GitKey {
+    enabled: bool,
+    smart_commit: String,
+    pull_mode: String,
+    confirm_sync: bool,
+    /// The minutes between two fetches, `None` for no fetches in the background.
+    fetch_every: Option<u32>,
+    message_lengths: [i32; 2],
+}
+
+impl GitKey {
+    fn of(s: &Settings) -> Self {
+        Self {
+            enabled: s.git_enabled,
+            smart_commit: s.git_smart_commit.clone(),
+            pull_mode: s.git_pull_mode.clone(),
+            confirm_sync: s.git_confirm_sync,
+            fetch_every: s.git_autofetch.then_some(s.git_autofetch_interval as u32),
+            message_lengths: [s.git_subject_length, s.git_line_length],
+        }
+    }
 }
 
 impl ToolsKey {
@@ -98,6 +124,7 @@ impl ToolsKey {
             file_associations: s.file_associations.clone(),
             added_servers: s.added_servers.clone(),
             csharp_analyzers_moved: s.csharp_analyzers_moved,
+            just_my_code: s.debug_just_my_code,
         }
     }
 }
@@ -119,8 +146,10 @@ struct Applied {
     associations: Vec<(String, String)>,
     /// `(files_exclude, search_exclude, search_use_ignore_files)`.
     excludes: (Vec<String>, Vec<String>, bool),
-    /// `(git_enabled, git_smart_commit)`.
-    git: (bool, String),
+    git: GitKey,
+    git_blame: bool,
+    /// Bits of `ui_animation` and of `scroll_speed`.
+    speeds: [u32; 2],
     /// `(trim_whitespace, final_newline)`, what a manual save tidies.
     save: (bool, bool),
     /// `(cursor_style, caret_glide bits)`, per editor.
@@ -177,7 +206,9 @@ impl Applied {
                 s.search_exclude.clone(),
                 s.search_use_ignore_files,
             ),
-            git: (s.git_enabled, s.git_smart_commit.clone()),
+            git: GitKey::of(s),
+            git_blame: s.git_blame,
+            speeds: [s.ui_animation(), s.scroll_speed].map(f32::to_bits),
             save: (s.trim_whitespace, s.final_newline),
             caret: (
                 s.cursor_style.clone(),
@@ -690,6 +721,12 @@ impl super::HexApp {
                 self.ui.set_appearance(appearance);
             }
         }
+        if previous.as_ref().is_none_or(|p| p.speeds != next.speeds) {
+            let [animation, scroll] = next.speeds.map(f32::from_bits);
+            // Without motion things are at their end at once, a speed of zero would hold them where they are.
+            horizon::tween::MotionPolicy::set_playback_speed(if animation > 0.0 { animation } else { 1.0 });
+            self.ui.set_scroll_speed(scroll);
+        }
 
         // 4. Editors: view config, zoom, associations, then each file's own indentation.
         let editor_changed = previous.as_ref().is_none_or(|p| {
@@ -797,15 +834,22 @@ impl super::HexApp {
 
         // 7. Git.
         if previous.as_ref().is_none_or(|p| p.git != next.git) {
-            let (enabled, smart) = &next.git;
-            let mode = match smart.as_str() {
+            let mode = match next.git.smart_commit.as_str() {
                 "always" => SmartCommitMode::Always,
                 "never" => SmartCommitMode::Never,
                 _ => SmartCommitMode::Ask,
             };
             let mut vcs = self.vcs.borrow_mut();
-            vcs.set_enabled(*enabled);
+            vcs.set_enabled(next.git.enabled);
             vcs.set_smart_commit(mode);
+            vcs.set_pull_mode(next.git.pull_mode.clone());
+            vcs.set_confirm_sync(next.git.confirm_sync);
+            vcs.set_auto_fetch(next.git.fetch_every.is_some(), next.git.fetch_every.unwrap_or(1));
+            let [subject, line] = next.git.message_lengths.map(|length| length.max(1) as usize);
+            vcs.set_message_lengths(subject, line);
+        }
+        if previous.as_ref().map_or(next.git_blame, |p| p.git_blame != next.git_blame) {
+            self.vcs_blame_switched(next.git_blame);
         }
 
         // 8. Terminal preferences, live on every open terminal (no shell is started or restarted).
@@ -868,6 +912,7 @@ impl super::HexApp {
         self.tools.set_server_policy(policy);
         self.tools
             .set_debug_adapter_path(DEBUGGER_ADAPTER, key.debugger_path.clone());
+        self.tools.debug.set_just_my_code(key.just_my_code);
     }
 
     /// Keeps the folders that `tools` trusts in step with the user's settings (`workspace_trust`, the user file only, so
