@@ -47,7 +47,6 @@ use crate::palette::{
 use crate::settings::{Keybindings, SettingsPanel, SettingsPanelTab, THEME};
 use crate::terminal::Terminal;
 use crate::theme::{MainMenuController, MenuState};
-use crate::tools::tasks::TaskGroup;
 
 /// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
 const PALETTE_GAP: f32 = 56.0;
@@ -1002,11 +1001,7 @@ impl HexApp {
                 self.shell_state.paste_requested = true;
                 true
             }
-            "test.run_all" => {
-                self.terminal_run_group(TaskGroup::Test);
-                true
-            }
-            // The rest of the Test menu is the Test Explorer's.
+            // The Test menu is the Test Explorer's. The test task has a command of its own, `tasks.run_test_task`.
             other if other.starts_with("test.") => self.testing_run_command(other),
             other if other.starts_with("agents.") => {
                 self.set_status("That needs a module this build does not have yet.", false);
