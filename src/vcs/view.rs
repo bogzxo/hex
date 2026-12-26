@@ -317,6 +317,8 @@ pub enum OpenRequest {
     /// Whether to pull and push now.
     Sync(PathBuf),
     Copy(String),
+    /// A page to show in the browser.
+    Browse(String),
     /// To ask where the repository is that somebody wants a copy of.
     Clone,
 }

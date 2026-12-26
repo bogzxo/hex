@@ -60,6 +60,8 @@ use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
+use crate::vcs::permalink::{LinkUse, LinkedPlace};
+use crate::vcs::repository::GitRepository;
 use crate::vcs::{
     BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
@@ -137,6 +139,8 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git: Show Commit of Current Line",
         "Git",
     ),
+    ("vcs.copy_permalink", "Git: Copy Permalink to Line", "Git"),
+    ("vcs.open_permalink", "Git: Open Permalink to Line", "Git"),
     (
         "vcs.create_checkpoint",
         "Git: Create Workspace Checkpoint",
@@ -297,6 +301,11 @@ impl super::HexApp {
                 OpenRequest::Name(repo, name) => self.vcs_ask_for_name(repo, name),
                 OpenRequest::Sync(repo) => self.vcs_ask_to_sync(repo),
                 OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
+                OpenRequest::Browse(page) => {
+                    if let Err(why) = super::previews::open_external_url(&page) {
+                        self.set_status(format!("The page wasn't opened: {why}"), true);
+                    }
+                }
                 OpenRequest::Clone => self.vcs_ask_what_to_clone(),
             }
         }
@@ -719,6 +728,14 @@ impl super::HexApp {
             }
             "vcs.show_line_commit" => {
                 self.vcs_show_line_commit();
+                true
+            }
+            "vcs.copy_permalink" => {
+                self.vcs_make_permalink(LinkUse::Copy);
+                true
+            }
+            "vcs.open_permalink" => {
+                self.vcs_make_permalink(LinkUse::Open);
                 true
             }
             "vcs.create_checkpoint" => {
@@ -1932,6 +1949,31 @@ impl super::HexApp {
     }
 
     /// Opens the commit that last changed the caret's line, from the blame of the active file.
+    /// Asks for the address of the selected lines, or of the one with the caret, on the web pages of the remote.
+    fn vcs_make_permalink(&mut self, then: LinkUse) {
+        let place = self.vcs_active_file().and_then(|path| {
+            let repo = self.vcs.borrow().repo_for_path(&path).map(|repo| repo.root.clone())?;
+            let file = GitRepository::new(&repo).relative(&path);
+            Some((path, (repo, file)))
+        });
+        let Some((path, (repo, file))) = place else {
+            self.set_status("Only a file in a Git repository has a permalink.", false);
+            return;
+        };
+        let lines = self.vcs_with_code_editor(|code| {
+            let document = code.document();
+            let (start, end) = (document.selection_start(), document.selection_end());
+            // A selection that ends at the start of a line doesn't mean that line.
+            let last = if end.line > start.line && end.column == 0 { end.line - 1 } else { end.line };
+            (start.line + 1, last + 1)
+        });
+        let unsaved = self.documents_state.shown_unsaved.iter().any(|id| {
+            self.editor.tab_by_id(*id).is_some_and(|(_, tab)| tab.is_of(&path))
+        });
+        let place = LinkedPlace { file, lines: lines.unwrap_or((1, 1)), unsaved };
+        self.vcs.borrow_mut().make_permalink(repo, place, then);
+    }
+
     fn vcs_show_line_commit(&mut self) {
         let Some(path) = self.vcs_active_file() else {
             return;

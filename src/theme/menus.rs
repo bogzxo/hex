@@ -2604,6 +2604,22 @@ impl MainMenuController {
                         "vcs.show_line_commit",
                         Rule::ActivePath,
                     ),
+                    (
+                        "history",
+                        "Copy Permalink to Line",
+                        "",
+                        "link",
+                        "vcs.copy_permalink",
+                        Rule::ActivePath,
+                    ),
+                    (
+                        "history",
+                        "Open Permalink to Line",
+                        "",
+                        "link-external",
+                        "vcs.open_permalink",
+                        Rule::ActivePath,
+                    ),
                 ],
             ),
         ];

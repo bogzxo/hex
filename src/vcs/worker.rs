@@ -19,6 +19,7 @@ use super::line_diff::{self, StructuralDiff};
 use super::merge::{
     DiskStamp, GitOperation, GitUnmergedFile, MergeRefusal, MergeRefusalKind, MergeSessionData,
 };
+use super::permalink::{LinkUse, LinkedPlace, Permalink, permalink};
 use super::{guard, process};
 use super::refs::RefsStamp;
 use super::repository::{BinaryVersions, GitRepository, Refs, Standing};
@@ -149,6 +150,11 @@ pub enum VcsRequest {
         repo: PathBuf,
         hash: String,
         generation: u64,
+    },
+    MakePermalink {
+        repo: PathBuf,
+        place: LinkedPlace,
+        then: LinkUse,
     },
     LoadStashes {
         repo: PathBuf,
@@ -365,6 +371,7 @@ impl VcsRequest {
             | Self::LoadBlame { repo, .. }
             | Self::LoadGraph { repo, .. }
             | Self::ShowCommit { repo, .. }
+            | Self::MakePermalink { repo, .. }
             | Self::LoadStashes { repo, .. }
             | Self::StashPush { repo, .. }
             | Self::StashApply { repo, .. }
@@ -445,6 +452,7 @@ impl VcsRequest {
             | Self::LoadBlame { .. }
             | Self::LoadGraph { .. }
             | Self::ShowCommit { .. }
+            | Self::MakePermalink { .. }
             | Self::LoadStashes { .. }
             | Self::StashShow { .. }
             | Self::OpenMerge { .. }
@@ -566,6 +574,10 @@ pub enum VcsEvent {
         generation: u64,
     },
     VersionsLoaded(FileVersions),
+    PermalinkMade {
+        link: Result<Permalink, String>,
+        then: LinkUse,
+    },
     BlameLoaded {
         repo: PathBuf,
         path: PathBuf,
@@ -994,6 +1006,9 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                     },
                 ),
             }
+        }
+        VcsRequest::MakePermalink { repo, place, then } => {
+            emit(tx, wake, VcsEvent::PermalinkMade { link: permalink(&repo, &place), then });
         }
         VcsRequest::LoadVersions { repo, path, staged } => {
             let (before, after, binary) = texts_or_bytes(&GitRepository::new(&repo), &path, staged);

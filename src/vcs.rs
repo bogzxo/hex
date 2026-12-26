@@ -22,6 +22,7 @@ pub mod merge;
 mod merge_panes;
 pub mod merge_widget;
 mod message_box;
+pub mod permalink;
 pub mod process;
 pub mod rebase;
 mod refs;
@@ -44,6 +45,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use diff::{diff_lines, split_diff_lines};
+use permalink::{LinkUse, LinkedPlace};
 use refusals::{local_changes_in_the_way, push_rejected};
 
 pub use blame::{GitBlameLine, format_relative_time, now_unix_secs, parse_blame_porcelain};
@@ -812,6 +814,13 @@ impl SourceControl {
     pub fn select_graph_row(&mut self, index: Option<usize>) {
         self.graph.selected_index = index.filter(|&i| i < self.graph.rows.len());
         self.dirty = true;
+    }
+
+    /// Asks for the address of a place on the web pages of the remote, to copy it or to open it.
+    pub fn make_permalink(&mut self, repo: PathBuf, place: LinkedPlace, then: LinkUse) {
+        if self.enabled {
+            self.worker.send(VcsRequest::MakePermalink { repo, place, then });
+        }
     }
 
     pub fn show_commit(&mut self, repo: PathBuf, hash: String) {
@@ -2229,6 +2238,19 @@ impl SourceControl {
                 self.history.file_path = Some(path);
                 self.history.file_commits = commits;
                 self.history.loading = false;
+                true
+            }
+            VcsEvent::PermalinkMade { link: Ok(link), then } => {
+                let (request, done) = match then {
+                    LinkUse::Copy => (OpenRequest::Copy(link.address), "Copied the permalink."),
+                    LinkUse::Open => (OpenRequest::Browse(link.address), "Opened the page in the browser."),
+                };
+                self.open_requests.push(request);
+                self.news = Some(link.note.map_or_else(|| done.to_owned(), |note| format!("{done} {note}")));
+                true
+            }
+            VcsEvent::PermalinkMade { link: Err(why), .. } => {
+                self.news = Some(why);
                 true
             }
             VcsEvent::VersionsLoaded(versions) => {

@@ -17,6 +17,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Images in Source Control:** the change of an image is shown as two images, side by side, with a line to swipe or with the pixels that differ marked. Two images of the file tree are compared the same way.
 - **Split Editor Down** puts the second editor below the first one, with Ctrl+K Ctrl+\. The same command again goes back to one editor, and Split Editor turns the two side by side.
 - **Run Selected Text** in the Terminal menu runs what is selected in the code in the terminal, or the line with the caret. The keyboard stays in the code.
+- **Permalinks:** Copy Permalink to Line in the Git menu copies the address of the selected lines on GitHub, GitLab, Bitbucket, Codeberg or SourceHut, at the commit you have, so that it shows the same lines for good. Open Permalink to Line opens the page. Hex says when the commit isn't pushed yet or the file has changed since.
 - **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
