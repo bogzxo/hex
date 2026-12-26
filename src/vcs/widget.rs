@@ -3382,6 +3382,7 @@ fn question_before(action: &SourceControlAction) -> Option<(String, String)> {
 #[cfg(test)]
 mod question_tests {
     use super::*;
+    use crate::vcs::test_repository::make;
     use crate::vcs::{GitOperation, SmartCommitMode};
 
     /// Presses Commit in a repository with two changes and nothing staged, answers with Enter if
@@ -3394,13 +3395,7 @@ mod question_tests {
             assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
             String::from_utf8_lossy(&done.stdout).trim_end().to_owned()
         };
-        git(&["init", "-q", "-b", "main"]);
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-            git(&["config", key, value]);
-        }
-        std::fs::write(folder.join("a"), "1").unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "one"]);
+        make(&folder, &[("main", "one", &[("a", "1")])]);
         std::fs::write(folder.join("a"), "2").unwrap();
         std::fs::write(folder.join("new"), "1").unwrap();
 
@@ -3471,6 +3466,7 @@ mod message_tests {
     use horizon_ui::{Ui, WidgetId};
 
     use super::*;
+    use crate::vcs::test_repository::make;
 
     const BOUNDS: Rect = Rect::new(0.0, 0.0, 400.0, 700.0);
 
@@ -3490,17 +3486,7 @@ mod message_tests {
             let repositories = ["first", "second"].map(|name| {
                 let repository = folder.join(name);
                 std::fs::create_dir_all(&repository).unwrap();
-                let git = |arguments: &[&str]| {
-                    let done = std::process::Command::new("git").arg("-C").arg(&repository).args(arguments).output().unwrap();
-                    assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
-                };
-                git(&["init", "-q", "-b", "main"]);
-                for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-                    git(&["config", key, value]);
-                }
-                std::fs::write(repository.join("a"), "1").unwrap();
-                git(&["add", "-A"]);
-                git(&["commit", "-q", "-m", &format!("Begin {name}")]);
+                make(&repository, &[("main", &format!("Begin {name}"), &[("a", "1")])]);
                 repository
             });
             let vcs: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));

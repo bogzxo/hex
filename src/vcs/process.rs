@@ -8,8 +8,9 @@ use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,12 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 thread_local! {
     /// Ends the `git` this thread waits for once it is set. `None` while what runs must finish.
     static CANCEL: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many programs this thread has started here.
+    pub(super) static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Lets `flag` end every `git` this thread runs from now on: a running one is killed and the next
@@ -126,14 +133,21 @@ pub fn validate_ref(value: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Probes whether `git` is available on `PATH` (only call from a background worker).
+/// Probes whether `git` is available on `PATH` (only call from a background worker). Once it was there, it isn't started
+/// again for this. Without one the next window looks again, since somebody may have installed it by then.
 #[must_use]
 pub fn probe_installed() -> bool {
+    static WAS_THERE: AtomicBool = AtomicBool::new(false);
     if !is_enabled() {
         return false;
     }
+    if WAS_THERE.load(Ordering::Relaxed) {
+        return true;
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| Path::new(".").to_path_buf());
-    run(&cwd, &["--version"], None, Duration::from_secs(10)).ok()
+    let is_there = run(&cwd, &["--version"], None, Duration::from_secs(10)).ok();
+    WAS_THERE.store(is_there, Ordering::Relaxed);
+    is_there
 }
 
 /// Runs `git` in `folder` with `arguments`, optional UTF-8 `stdin`, and a hard timeout.
@@ -211,9 +225,13 @@ pub(super) fn finish(
     cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    #[cfg(test)]
+    STARTED.set(STARTED.get() + 1);
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
-    let stdout_handle = child.stdout.take().map(spawn_reader);
-    let stderr_handle = child.stderr.take().map(spawn_reader);
+    // Both readers let go of this at the end, which is when the program ends.
+    let (still_reads, ended) = mpsc::channel::<()>();
+    let stdout_handle = child.stdout.take().map(|stream| spawn_reader(stream, still_reads.clone()));
+    let stderr_handle = child.stderr.take().map(|stream| spawn_reader(stream, still_reads));
     let stdin_handle = input.map(|bytes| {
         let bytes = bytes.to_vec();
         let mut stdin = child.stdin.take();
@@ -241,7 +259,9 @@ pub(super) fn finish(
                     let _ = child.wait();
                     break None;
                 }
-                thread::sleep(Duration::from_millis(10));
+                if ended.recv_timeout(Duration::from_millis(10)) == Err(RecvTimeoutError::Disconnected) {
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
             Err(err) => {
                 let _ = child.kill();
@@ -307,10 +327,11 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut stream: R) -> thread::JoinHandle<Vec<u8>> {
+fn spawn_reader<R: Read + Send + 'static>(mut stream: R, still_reads: Sender<()>) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stream.read_to_end(&mut buf);
+        drop(still_reads);
         buf
     })
 }

@@ -1,5 +1,6 @@
 use super::*;
 use crate::vcs::repository::GitRepository;
+use crate::vcs::test_repository::make;
 use crate::vcs::{Answer, RowKind, SourceControl, SourceControlAction, guard};
 use horizon_tooling::process::hidden;
 use std::time::{Duration, Instant};
@@ -26,11 +27,7 @@ impl Scratch {
         let root = self.at(name);
         fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
-        for text in ["one\n", "two\n"] {
-            fs::write(root.join("a.txt"), text).unwrap();
-            git(&root, &["add", "."]);
-            git(&root, &["commit", "-qm", "A step"]);
-        }
+        make(&root, &["one\n", "two\n"].map(|text| ("main", "A step", &[("a.txt", text)][..])));
         root
     }
 

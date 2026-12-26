@@ -30,6 +30,8 @@ pub mod repository;
 pub mod stash;
 pub mod status;
 pub mod stories;
+#[cfg(test)]
+pub(crate) mod test_repository;
 pub mod trust;
 pub mod view;
 pub mod widget;
@@ -81,7 +83,7 @@ pub use rebase::{
     GitCheckpoint, RebaseAction, RebaseCommit, RebasePlan, RebaseView, create_checkpoint,
     execute_rebase, format_rebase_todo, list_checkpoints, load_rebase_plan, restore_checkpoint,
 };
-pub use repository::GitRepository;
+pub use repository::{GitRepository, Refs, Standing};
 pub use stash::{GitStashEntry, STASH_LIST_FORMAT};
 pub use status::{
     GitBranch, GitChange, GitCommitOfFile, GitFileState, GitLogCommit, GitStatus, GitSubmodule,
@@ -502,21 +504,13 @@ impl SourceControl {
         }
     }
 
-    pub fn request_branches(&mut self, repo: PathBuf) {
+    /// Reads the branches or tags of `repo` anew. Every list of them asks for that when it opens.
+    pub fn request_refs(&mut self, repo: PathBuf, which: Refs) {
         if !self.enabled {
             return;
         }
         let generation = self.generation;
-        self.worker
-            .send(VcsRequest::LoadBranches { repo, generation });
-    }
-
-    pub fn request_tags(&mut self, repo: PathBuf) {
-        if !self.enabled {
-            return;
-        }
-        let generation = self.generation;
-        self.worker.send(VcsRequest::LoadTags { repo, generation });
+        self.worker.send(VcsRequest::LoadRefs { repo, which, generation });
     }
 
     pub fn request_history(&mut self, repo: PathBuf, revision: String, max_count: usize) {
@@ -1278,7 +1272,7 @@ impl SourceControl {
             .map(|r| r.branches.clone())
             .unwrap_or_default();
         if known.is_empty() {
-            self.request_branches(repo.to_path_buf());
+            self.request_refs(repo.to_path_buf(), Refs::Branches);
         }
         branch_choices(repo, &known, pick)
     }
@@ -1912,8 +1906,6 @@ impl SourceControl {
             SourceControlAction::RenameBranch { repo, from, to } => {
                 self.rename_branch(repo, from, to)
             }
-            SourceControlAction::LoadBranches { repo } => self.request_branches(repo),
-            SourceControlAction::LoadTags { repo } => self.request_tags(repo),
             SourceControlAction::LoadHistory {
                 repo,
                 revision,
@@ -2190,44 +2182,24 @@ impl SourceControl {
                 self.request_refresh(repo);
                 true
             }
-            VcsEvent::BranchesLoaded {
-                repo,
-                branches,
-                generation,
-            } => {
+            VcsEvent::RefsLoaded { repo, which, branches, tags, generation } => {
                 if generation < self.generation {
                     // Something was done meanwhile, and who asked still waits.
                     if self.repo(&repo).is_some() {
-                        self.request_branches(repo);
+                        self.request_refs(repo, which);
                     }
                     return false;
                 }
-                if let Some(state) = self.repo_mut(&repo) {
+                let Some(state) = self.repo_mut(&repo) else { return false };
+                if which != Refs::Tags {
                     state.branches = branches;
                     state.branches_serial += 1;
-                    true
-                } else {
-                    false
                 }
-            }
-            VcsEvent::TagsLoaded {
-                repo,
-                tags,
-                generation,
-            } => {
-                if generation < self.generation {
-                    if self.repo(&repo).is_some() {
-                        self.request_tags(repo);
-                    }
-                    return false;
-                }
-                if let Some(state) = self.repo_mut(&repo) {
+                if which != Refs::Branches {
                     state.tags = tags;
                     state.tags_serial += 1;
-                    true
-                } else {
-                    false
                 }
+                true
             }
             VcsEvent::HistoryLoaded {
                 repo,
@@ -2526,12 +2498,6 @@ impl SourceControl {
                         self.request_stashes(repo.clone());
                         self.request_refresh(repo);
                     } else {
-                        let refresh_refs = never_stale(action)
-                            && self.repo(&repo).is_some_and(|r| !r.branches.is_empty());
-                        if refresh_refs {
-                            self.request_branches(repo.clone());
-                            self.request_tags(repo.clone());
-                        }
                         self.request_refresh(repo);
                     }
                 }
@@ -2883,7 +2849,7 @@ mod tests {
                 merge_message: None,
                 has_remote: false,
                 left_out: guard::LeftOut::of(&repo),
-                operation: repository::GitRepository::new(&repo).operation(),
+                operation: repository::GitRepository::new(&repo).standing().operation,
                 generation: vcs.generation,
             };
             vcs.apply_event(event);

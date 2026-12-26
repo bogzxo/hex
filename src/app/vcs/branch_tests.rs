@@ -15,6 +15,7 @@ use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::editor::DiffLook;
+use crate::vcs::test_repository::make;
 use crate::vcs::{
     GitGraphCommit, GitOperation, MergeConflictView, NameFor, Notice, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
 };
@@ -38,15 +39,11 @@ fn commit(project: &Path, text: &str, message: &str) {
 fn with_branches(name: &str) -> (Window, PathBuf, PathBuf) {
     let (mut window, folder) = with_a_file(name);
     let project = folder.join("project");
-    git(&project, &["init", "-q", "-b", "main"]);
-    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-        git(&project, &["config", key, value]);
-    }
-    commit(&project, "one\n", "one");
-    git(&project, &["switch", "-q", "-c", "other"]);
-    commit(&project, "theirs\n", "theirs");
-    git(&project, &["switch", "-q", "main"]);
-    commit(&project, "ours\n", "ours");
+    make(&project, &[
+        ("main", "one", &[("main.rs", "one\n")]),
+        ("other", "theirs", &[("main.rs", "theirs\n")]),
+        ("main", "ours", &[("main.rs", "ours\n")]),
+    ]);
     app(&mut window).vcs_attach(vec![project.clone()]);
     until(&mut window, |app| state(app, |repo| repo.status.is_some()));
     (window, folder, project)
@@ -164,10 +161,13 @@ fn a_branch_is_picked_made_and_renamed() {
     assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
     until(&mut window, |app| app.dawn_picker_open());
     assert_eq!(app(&mut window).dawn_picker_placeholder(), "Select a branch or tag to switch to");
+    let read = |app: &HexApp| app.vcs.borrow().repositories().first().map(|repo| [repo.branches_serial, repo.tags_serial]);
+    let before = read(app(&mut window));
     window.types("other");
     window.key(Key::Enter, None);
     window.frame();
     is_on(&mut window, "other");
+    assert_eq!(read(app(&mut window)), before, "the next list reads them, so a switch doesn't have to");
     assert_eq!(fs::read_to_string(project.join("main.rs")).unwrap(), "theirs\n");
 
     // The first row makes a new one, and git takes no spaces.

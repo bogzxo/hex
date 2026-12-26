@@ -433,6 +433,8 @@ impl GitStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitBranch {
     pub name: String,
+    /// The name for a command that takes any commit. Of a branch and a tag with the same name git would take the tag.
+    pub as_commit: String,
     pub remote: bool,
     pub current: bool,
     pub upstream: Option<String>,
@@ -441,7 +443,8 @@ pub struct GitBranch {
 }
 
 impl GitBranch {
-    /// Parses NUL-separated `for-each-ref` lines, ordering current branch first, then local, then remote.
+    /// Parses NUL-separated `for-each-ref` lines, ordering current branch first, then local, then remote. A list can have
+    /// tags between them.
     #[must_use]
     pub fn parse_list(output: &str) -> Vec<Self> {
         let mut current = Vec::new();
@@ -463,13 +466,15 @@ impl GitBranch {
             ) else {
                 continue;
             };
-            if refname.ends_with("/HEAD") {
+            if refname.ends_with("/HEAD") || refname.starts_with(TAGS) {
                 continue;
             }
             let is_remote = refname.starts_with("refs/remotes/");
             let is_current = head == "*";
+            let name = ["refs/heads/", "refs/remotes/"].iter().find_map(|before| refname.strip_prefix(before));
             let branch = Self {
-                name: short.to_owned(),
+                name: name.unwrap_or(short).to_owned(),
+                as_commit: short.to_owned(),
                 remote: is_remote,
                 current: is_current,
                 upstream: (!upstream.is_empty()).then(|| upstream.to_owned()),
@@ -490,6 +495,8 @@ impl GitBranch {
     }
 }
 
+const TAGS: &str = "refs/tags/";
+
 /// Tag metadata parsed from `git for-each-ref refs/tags`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitTag {
@@ -499,6 +506,7 @@ pub struct GitTag {
 }
 
 impl GitTag {
+    /// The tags in a list that can have branches between them.
     #[must_use]
     pub fn parse_list(output: &str) -> Vec<Self> {
         let mut tags = Vec::new();
@@ -507,12 +515,9 @@ impl GitTag {
             if line.is_empty() {
                 continue;
             }
-            let mut parts = line.split('\0');
-            let (Some(name), Some(when), Some(subject)) =
-                (parts.next(), parts.next(), parts.next())
-            else {
-                continue;
-            };
+            let parts: Vec<&str> = line.split('\0').collect();
+            let [_, refname, _, _, when, subject] = parts[..] else { continue };
+            let Some(name) = refname.strip_prefix(TAGS) else { continue };
             tags.push(Self {
                 name: name.to_owned(),
                 when: when.to_owned(),

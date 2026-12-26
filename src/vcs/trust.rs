@@ -215,6 +215,20 @@ pub(super) fn look(folder: &Path) -> Verdict {
     found(folder, true).map_or_else(Verdict::Unknown, |found| found.verdict())
 }
 
+/// What is known of a repository by now, for a question that needs no git of its own.
+pub(super) struct AtHand {
+    /// The git folder of this work tree.
+    pub own: PathBuf,
+    pub has_remote: bool,
+}
+
+/// `None` where git may not be asked either.
+pub(super) fn at_hand(folder: &Path) -> Option<AtHand> {
+    let found = found(folder, true).ok()?;
+    let may_be_asked = IS_OFF.get() || !matches!(found.verdict(), Verdict::Unknown(_));
+    may_be_asked.then(|| AtHand { own: found.place.own.clone(), has_remote: found.has_remote })
+}
+
 /// What has to be asked before something writes: about the settings, the hooks, the submodules that are checked out,
 /// since a commit looks into them, and for a push the repositories on this computer that it goes to. Nothing if all of
 /// it is known.
@@ -489,6 +503,8 @@ struct Found {
     recurses: bool,
     /// What a push would do with the submodules in a terminal, `check` or `on-demand`.
     push_mode: Option<&'static str>,
+    /// Whether there is a remote to fetch from or to push to.
+    has_remote: bool,
 }
 
 impl Found {
@@ -815,7 +831,12 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         }
     });
     let push_mode = push_mode.flatten();
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode })
+    // Some have a line about `origin` for all repositories in their own settings, which is no remote yet.
+    let has_remote = lines.iter().any(|Line { setting, .. }| {
+        let what = setting.key.strip_prefix("remote.").and_then(|key| key.rsplit_once('.')).map(|(_, what)| what);
+        matches!(what, Some("url" | "pushurl" | "vcs")) && setting.value.as_ref().is_some_and(|value| !value.is_empty())
+    });
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode, has_remote })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.

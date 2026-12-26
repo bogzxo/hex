@@ -21,7 +21,7 @@ use super::merge::{
 };
 use super::{guard, process};
 use super::refs::RefsStamp;
-use super::repository::GitRepository;
+use super::repository::{GitRepository, Refs, Standing};
 use super::stash::GitStashEntry;
 use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, discover_repositories,
@@ -46,12 +46,9 @@ pub enum VcsRequest {
         repo: PathBuf,
         generation: u64,
     },
-    LoadBranches {
+    LoadRefs {
         repo: PathBuf,
-        generation: u64,
-    },
-    LoadTags {
-        repo: PathBuf,
+        which: Refs,
         generation: u64,
     },
     LoadHistory {
@@ -350,8 +347,7 @@ impl VcsRequest {
     pub fn repo(&self) -> Option<&Path> {
         match self {
             Self::RefreshStatus { repo, .. }
-            | Self::LoadBranches { repo, .. }
-            | Self::LoadTags { repo, .. }
+            | Self::LoadRefs { repo, .. }
             | Self::LoadHistory { repo, .. }
             | Self::LoadFileHistory { repo, .. }
             | Self::LoadDiff { repo, .. }
@@ -441,8 +437,7 @@ impl VcsRequest {
         match self {
             Self::Discover { .. }
             | Self::RefreshStatus { .. }
-            | Self::LoadBranches { .. }
-            | Self::LoadTags { .. }
+            | Self::LoadRefs { .. }
             | Self::LoadHistory { .. }
             | Self::LoadFileHistory { .. }
             | Self::LoadDiff { .. }
@@ -537,13 +532,10 @@ pub enum VcsEvent {
         operation: GitOperation,
         generation: u64,
     },
-    BranchesLoaded {
+    RefsLoaded {
         repo: PathBuf,
+        which: Refs,
         branches: Vec<GitBranch>,
-        generation: u64,
-    },
-    TagsLoaded {
-        repo: PathBuf,
         tags: Vec<GitTag>,
         generation: u64,
     },
@@ -860,6 +852,10 @@ fn worker_loop(
         guard::leave_hooks_out(is_without);
         handle_request(req, &tx, &wake);
         guard::leave_hooks_out(false);
+        if must_finish {
+            // The window asks for the status after that by itself. A look before it came would ask for another one.
+            next_look = Instant::now() + REFS_LOOK_EVERY;
+        }
     }
 }
 
@@ -893,9 +889,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             let git = GitRepository::new(&repo);
             match git.status() {
                 Ok(status) => {
-                    let merge_message = git.merge_message();
-                    let has_remote = git.has_remote();
-                    let operation = git.operation();
+                    let Standing { operation, merge_message, has_remote } = git.standing();
                     let left_out = LeftOut::of(git.root());
                     emit(
                         tx,
@@ -923,53 +917,12 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 ),
             }
         }
-        VcsRequest::LoadBranches { repo, generation } => {
-            let git = GitRepository::new(&repo);
-            match git.branches() {
-                Ok(branches) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::BranchesLoaded {
-                        repo,
-                        branches,
-                        generation,
-                    },
-                ),
-                Err(error) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::ActionFailed {
-                        repo,
-                        action: "git branch",
-                        error,
-                        generation,
-                    },
-                ),
-            }
-        }
-        VcsRequest::LoadTags { repo, generation } => {
-            let git = GitRepository::new(&repo);
-            match git.tags() {
-                Ok(tags) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::TagsLoaded {
-                        repo,
-                        tags,
-                        generation,
-                    },
-                ),
-                Err(error) => emit(
-                    tx,
-                    wake,
-                    VcsEvent::ActionFailed {
-                        repo,
-                        action: "git tag",
-                        error,
-                        generation,
-                    },
-                ),
-            }
+        VcsRequest::LoadRefs { repo, which, generation } => {
+            let event = match GitRepository::new(&repo).refs(which) {
+                Ok((branches, tags)) => VcsEvent::RefsLoaded { repo, which, branches, tags, generation },
+                Err(error) => VcsEvent::ActionFailed { repo, action: "git for-each-ref", error, generation },
+            };
+            emit(tx, wake, event);
         }
         VcsRequest::LoadHistory {
             repo,
@@ -2059,7 +2012,7 @@ fn without_submodules(repo: &Path) -> &'static str {
 
 /// Nothing to fetch from, pull from or push to without a remote.
 fn require_remote(git: &GitRepository) -> Result<(), String> {
-    if git.has_remote() {
+    if git.standing().has_remote {
         Ok(())
     } else {
         Err(
@@ -2107,7 +2060,7 @@ fn finish_branch_work(
     result: Result<(), String>,
 ) {
     if result.is_err() {
-        let operation = git.operation();
+        let operation = git.standing().operation;
         // Without a conflict it is something else, which git says itself.
         let conflicts = git.conflict_count();
         if operation != GitOperation::None && conflicts > 0 {
@@ -2223,6 +2176,7 @@ fn finish_action(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vcs::test_repository::make;
 
     #[test]
     fn closing_drops_what_reads_and_finishes_what_writes() {
@@ -2269,13 +2223,7 @@ mod tests {
             assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
             String::from_utf8_lossy(&done.stdout).trim_end().to_owned()
         };
-        git(&["init", "-q", "-b", "main"]);
-        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-            git(&["config", key, value]);
-        }
-        std::fs::write(folder.join("a"), "1\n2\n3\n4\n5\n").unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "one"]);
+        make(&folder, &[("main", "one", &[("a", "1\n2\n3\n4\n5\n")])]);
         std::fs::write(folder.join("a"), "1\n2\n3\n4\nfive\n").unwrap();
         std::fs::write(folder.join("new"), "mine\n").unwrap();
         let repository = GitRepository::new(&folder);
