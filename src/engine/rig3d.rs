@@ -157,6 +157,8 @@ pub(super) struct RigEditor {
     said: Option<(String, bool)>,
     /// Why nothing can be edited.
     wrong: Option<String>,
+    /// The model came without a skeleton. It may get one while Hex is open.
+    boneless: bool,
 }
 
 /// The name of a humanoid bone as a heading.
@@ -210,6 +212,7 @@ impl RigEditor {
             reveals: Default::default(),
             said: None,
             wrong: None,
+            boneless: false,
         }
     }
 
@@ -235,6 +238,8 @@ impl RigEditor {
             }
         }
         match rig {
+            // Blender gave it a skeleton meanwhile.
+            Some(Some(_)) if self.boneless => *self = Self::new(&self.root, &self.model),
             Some(Some(rig)) => {
                 if self.rig.as_ref().is_none_or(|own| !Arc::ptr_eq(own, rig)) {
                     self.rig = Some(rig.clone());
@@ -246,6 +251,7 @@ impl RigEditor {
                 }
             }
             Some(None) if self.wrong.is_none() => {
+                self.boneless = true;
                 self.wrong = Some(format!("{} has no skeleton, so there is nothing to map. Blender can give it one", self.model));
             }
             _ => {}
@@ -402,6 +408,7 @@ impl RigEditor {
         }
         let Some(edit) = &self.edit else { return (String::new(), false) };
         let says = match (self.stage, self.part) {
+            (Stage::BoneMapping, _) if edit.anatomy().four_legs => "A generic rig has no bones to map. Ragdoll shows its colliders.",
             (Stage::BoneMapping, None) if self.to_review().is_empty() => "All humanoid bones are mapped. Select one to change it.",
             (Stage::BoneMapping, None) => "Select a bone that needs review, or press Tab.",
             (Stage::BoneMapping, Some(part)) => {
@@ -772,6 +779,9 @@ impl RigEditor {
         }
         let taken = match now {
             Ok(now) if is_same(&now, &self.disk) => {
+                if self.other.is_some() {
+                    self.cooked = rig_of_text(&model, now.as_deref()).map(|file| file.bones).unwrap_or_default();
+                }
                 (self.other, self.asks) = (None, false);
                 Ok(())
             }

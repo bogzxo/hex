@@ -292,7 +292,12 @@ impl RigTab {
             return false;
         }
         match key {
-            Key::S if event.modifiers.primary() => ctx.emit(Action::Custom("engine:shortcut-save".into())),
+            Key::S if event.modifiers.primary() => {
+                if self.editor.is_sliding() {
+                    self.let_go(ctx);
+                }
+                ctx.emit(Action::Custom("engine:shortcut-save".into()));
+            }
             Key::F if !event.modifiers.primary() => {
                 self.frame(layout(area).view.size());
                 ctx.request_smooth();

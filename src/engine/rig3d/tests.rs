@@ -85,6 +85,35 @@ fn person(called: &[(&str, &str)]) -> Arc<Rig> {
     Arc::new(rig)
 }
 
+/// Something like a horse, 0.8 m high at the back, that looks along Z.
+fn horse() -> Arc<Rig> {
+    let mut rig = Rig::default();
+    let mut points: Vec<Vec3> = vec![];
+    let mut add = |name: &str, parent: Option<u32>, at: Vec3| {
+        let from = parent.map_or(Vec3::ZERO, |parent| points[parent as usize]);
+        let rest = Placement { translation: at - from, rotation: Quat::IDENTITY, scale: Vec3::ONE };
+        rig.joints.push(Joint { name: name.into(), parent, rest });
+        points.push(at);
+        let joint = rig.joints.len() as u32 - 1;
+        rig.bones.push(Bone { joint, bind: Affine3A::from_translation(-at), low: at - 0.06, high: at + 0.06 });
+        Some(joint)
+    };
+    let hips = add("Hips", None, vec3(0.0, 0.8, -0.4));
+    let spine = add("Spine", hips, vec3(0.0, 0.8, 0.0));
+    let chest = add("Spine2", spine, vec3(0.0, 0.8, 0.35));
+    let neck = add("Neck", chest, vec3(0.0, 0.9, 0.5));
+    add("Head", neck, vec3(0.0, 1.1, 0.7));
+    for (side, x) in [("Left", 0.12), ("Right", -0.12)] {
+        for (names, above, z, bent) in [(["Arm", "ForeArm", "Hand"], chest, 0.4, -0.05), (["UpLeg", "Leg", "Foot"], hips, -0.4, 0.08)] {
+            let upper = add(&format!("{side}{}", names[0]), above, vec3(x, 0.7, z));
+            let lower = add(&format!("{side}{}", names[1]), upper, vec3(x, 0.42, z + bent));
+            add(&format!("{side}{}", names[2]), lower, vec3(x, 0.1, z));
+        }
+    }
+    assert!(rig.is_sound());
+    Arc::new(rig)
+}
+
 fn open(folder: &Folder, rig: &Arc<Rig>) -> RigEditor {
     let mut editor = RigEditor::new(&folder.0, MODEL);
     wait(&mut editor, rig);
@@ -156,6 +185,16 @@ fn a_model_whose_bones_have_names_needs_no_file() {
 }
 
 /// Many models have a bone between the chest and the shoulders that moves hardly any skin, so the collider is on the one below.
+#[test]
+fn a_quadruped_is_told_that_there_is_nothing_to_map() {
+    let folder = Folder::new("horse");
+    let mut editor = open(&folder, &horse());
+    assert!(editor.edit().unwrap().anatomy().four_legs);
+    assert_eq!(editor.status().0, "A generic rig has no bones to map. Ragdoll shows its colliders.");
+    press(&mut editor, Press::Stage(Stage::Ragdoll));
+    assert_eq!(editor.status().0, "Select a collider to edit it.");
+}
+
 #[test]
 fn the_diagram_shows_the_bone_of_the_chest_that_has_the_collider() {
     let mut rig = Rig::clone(&person(&[]));
@@ -440,6 +479,26 @@ fn a_change_from_outside_takes_nothing_away_that_is_not_saved() {
 }
 
 #[test]
+fn a_file_that_gets_its_old_text_back_is_cooked_with_its_old_bones() {
+    let folder = Folder::new("back");
+    let rig = person(&[("LeftForeArm", "Lever")]);
+    let mut editor = changed_editor(&folder, &rig);
+    editor.save().unwrap();
+    let (mine, cooked) = (std::fs::read_to_string(folder.file()).unwrap(), editor.cooked.clone());
+    assert_eq!(cooked.len(), 1);
+    press(&mut editor, Press::AutoMap);
+    editor.key(Key::Z, CTRL);
+    editor.key(Key::Z, CTRL);
+    assert!(editor.is_changed());
+    for (text, bones) in [(THEIRS, &ByHand::new()), (&mine, &cooked)] {
+        std::fs::write(folder.file(), text).unwrap();
+        editor.changed(&[]);
+        assert_eq!((&editor.cooked, editor.is_changed()), (bones, true));
+    }
+    assert!(!editor.asks(), "there is nothing left to ask");
+}
+
+#[test]
 fn a_file_that_was_deleted_outside_is_asked_about_and_written_again() {
     let folder = Folder::new("deleted");
     std::fs::write(folder.file(), THEIRS).unwrap();
@@ -553,6 +612,9 @@ fn a_model_without_a_skeleton_says_so() {
     editor.poll(Some(None));
     assert!(editor.wrong.as_ref().is_some_and(|why| why.contains("has no skeleton")), "{:?}", editor.wrong);
     assert!(editor.edit().is_none());
+    // As the text says, somebody gives it one, while Hex is open.
+    wait(&mut editor, &person(&[]));
+    assert!(editor.wrong.is_none() && editor.edit().is_some(), "{:?}", editor.wrong);
 }
 
 #[test]
@@ -898,6 +960,21 @@ fn the_model_falls_as_a_ragdoll_and_stands_up_again() {
     send(&mut tab, InputEvent::key(Key::Escape, true), middle);
     go_on(&mut tab);
     assert!(tab.falls.is_none() && !tab.editor.is_simulating());
+}
+
+#[test]
+fn whoever_saves_with_a_slider_in_the_hand_lets_go_of_it() {
+    let folder = Folder::new("hand");
+    let (mut tab, _) = tab(&folder);
+    tab.editor.press(Press::Stage(Stage::Ragdoll), Rect::default(), 0.0);
+    tab.editor.select(Some(Part::Role(FOREARMS[0])));
+    tab.draw(WINDOW, None, &mut Frame { scale_factor: 1.0, ..Frame::default() });
+    let track = tab.spots.iter().find(|spot| spot.press == Press::Slide(Slider::Radius)).unwrap().area.center();
+    send(&mut tab, InputEvent::mouse(MouseButton::Left, true, track), track);
+    assert!(tab.editor.is_sliding() && tab.stage.is_held());
+    let event = Event { time: 0.0, event: InputEvent::key(Key::S, true), modifiers: CTRL, mouse: track };
+    tab.event(&mut event_ctx(), &event, WINDOW);
+    assert!(!tab.editor.is_sliding() && !tab.stage.is_held(), "the viewport doesn't answer any more");
 }
 
 #[test]
