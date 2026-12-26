@@ -982,10 +982,11 @@ impl HexApp {
         if self.dock.toggle_maximize_bottom_panel() {
             self.bottom_visible = true;
             self.sync_bottom_visibility();
-            self.bottom_take_keyboard();
         } else {
             self.shell_sync_dock_panels();
         }
+        // A click on the button takes the keyboard from the page, and somebody goes on typing there either way.
+        self.bottom_take_keyboard();
         self.dress_maximized_panel();
     }
 

@@ -365,6 +365,22 @@ fn a_maximized_panel_has_the_place_of_the_text_until_somebody_goes_there() {
     run(&mut window, AppAction::ToggleMaximizedPanel);
     assert_eq!(places(&mut window), [text_before, panel_before, files]);
 
+    // The button does the same, and what is typed after the click goes into the page both times. The output has
+    // nothing that takes the keyboard, so this is the console.
+    run(&mut window, AppAction::ShowBottomTab(BottomTab::DebugConsole));
+    window.comes_to_rest();
+    let page = app(&mut window).with_bottom_ui(|ui| ui.focused()).flatten().expect("the console has the keyboard");
+    for is_large in [true, false] {
+        let hex = app(&mut window);
+        let button = hex.bottom_maximize.expect("the button");
+        let at = hex.with_bottom_ui(|ui| ui.bounds(button)).flatten().expect("it is on show").center();
+        window.click(at.x, at.y);
+        assert_eq!(places(&mut window)[0] == 0.0, is_large, "the click reached the button");
+        assert_eq!(keyboard(&mut window), "bottom");
+        assert_eq!(app(&mut window).with_bottom_ui(|ui| ui.focused()), Some(Some(page)), "large {is_large}");
+    }
+    run(&mut window, output.clone());
+
     // A file that comes up is seen, and so is the text that somebody goes to.
     let main = folder.join("project").join("main.rs");
     for back in [AppAction::OpenFile(main), AppAction::ToggleBottomPanel] {
