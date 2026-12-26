@@ -51,6 +51,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The brush says where a plant field ends, and a click there makes the field larger. It used to paint nothing without a word.
 - The textures of a model are folded below its card in Assets. A click on their number shows them.
 - New grass in a scene with a terrain keeps off painted paths, bridges and the bed of a brook. It begins with `grows_on: base`, and in a scene without a terrain it still grows on everything.
+- The text of tooltips is sharp on a screen above 100 %. It was coarse there, with colored fringes.
+- The names in the Inspector have a column as wide as the longest one needs, and one that is still too long is cut in its middle.
 
 ## Release 15, 26 December 2026
 
