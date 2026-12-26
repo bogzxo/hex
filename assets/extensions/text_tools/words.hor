@@ -45,7 +45,7 @@ func change_words(change: func(text): text) {
     if words == "" {
         let line = (hex.lines(from.line, from.line) ?? [""])[0];
         let start = regex.replace("\\w+$", line[..from.column - 1], "").length;
-        words = regex.find("^\\w*", line[start..]).text;
+        words = regex.find("^\\w*", line[start..])?.text ?? "";
         if words == "" {
             hex.say("no word at the caret");
             return;

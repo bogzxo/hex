@@ -103,7 +103,7 @@ func numbered(written: text, turn: Turn?): text {
     var (all, at) = ("", 0);
     for mark in regex.find_all("\\$+(@-?\\d*)?", written) {
         let sign: text = mark.text;
-        let width: int = regex.find("^\\$+", sign).end;
+        let width: int = regex.find("^\\$+", sign)?.end ?? 1;
         let first = try core.text.int(regex.replace("^\\$+@?-?", sign, "")) else 1;
         let number = "-" in sign ? first + turn.of - turn.number : first + turn.number - 1;
         all += written[at..mark.start] + core.text.pad_start($"{number}", width, "0");
