@@ -1,11 +1,11 @@
-Provenance for D:\Dev\rust\hex\assets\icons\
+Where the files in assets/icons come from
 
-App icon binaries copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Hex.Shell\Assets\:
+App icon binaries, copied verbatim from the folder Hex.Shell/Assets of the C# Hex:
 - hex_icon.png / hex_icon.ico         (stable release icon)
 - hex_icon_dev.png / hex_icon_dev.ico (nightly/dev build icon)
 - hex_icon_gray.png / hex_icon_gray.ico (debug build icon)
 
-Vector icon layers copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Assets\macos\Hex.icon\Assets\:
+Vector icon layers, copied verbatim from the folder Assets/macos/Hex.icon/Assets of the C# Hex:
 - Monogram.svg
 - Sweep.svg
 
