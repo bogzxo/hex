@@ -481,7 +481,7 @@ impl MarkdownPreview {
         if anchor.is_empty() {
             return false;
         }
-        let font = ui.font.clone();
+        let font = Font::ui();
         let mut hit = None;
         for &id in &self.text_ids {
             let Some(&(y, width)) = self.placed.get(&id) else {
@@ -630,7 +630,7 @@ impl MarkdownPreview {
 
     fn adopt(&mut self, ui: &mut Ui, widget: impl Widget) -> Option<WidgetId> {
         let scroll = self.scroll_id()?;
-        let id = ui.add_child(scroll, widget);
+        let id = add_prose(ui, scroll, widget);
         self.owned.push(id);
         Some(id)
     }
@@ -896,14 +896,14 @@ impl MarkdownPreview {
             alt_text.set_markup(&format!("$(file-media) {}", rich_plain(&alt)));
             alt_text.wrap = true;
             alt_text.selectable = false;
-            let alt_id = ui.add_child(frame_id, alt_text);
+            let alt_id = add_prose(ui, frame_id, alt_text);
             let note_id = (!note.is_empty()).then(|| {
                 let mut t = RichText::new();
                 t.set_markup(&rich_plain(&note));
                 t.wrap = true;
                 t.muted = true;
                 t.selectable = false;
-                ui.add_child(frame_id, t)
+                add_prose(ui, frame_id, t)
             });
             ui.set_tooltip(frame_id, Some(tooltip.as_str()));
             (
@@ -924,7 +924,7 @@ impl MarkdownPreview {
             button.set_flat(true);
             button.set_animated(false);
             let _ = button.set_icon("link-external");
-            let id = ui.add_child(scroll, button);
+            let id = add_prose(ui, scroll, button);
             self.owned.push(id);
             self.link_buttons.insert(id, url);
             link_button = Some(id);
@@ -940,8 +940,9 @@ impl MarkdownPreview {
     fn restyle(&mut self, ui: &mut Ui, theme: &Theme) {
         let c = theme.colors();
         let ty = theme.typography();
-        let body = ty.body_px(&ui.font) * self.zoom;
-        let caption = ty.caption_px(&ui.font) * self.zoom;
+        let font = Font::ui();
+        let body = ty.body_px(&font) * self.zoom;
+        let caption = ty.caption_px(&font) * self.zoom;
         let mut frames: Vec<WidgetId> = Vec::new();
         let mut code_frames: Vec<WidgetId> = Vec::new();
         let mut alerts: Vec<(AlertKind, WidgetId, WidgetId, WidgetId)> = Vec::new();
@@ -1037,7 +1038,7 @@ impl MarkdownPreview {
         place(ui, root, origin.x, origin.y, bounds.width, bounds.height);
         place(ui, scroll, 0.0, 0.0, bounds.width, bounds.height);
 
-        let font = ui.font.clone();
+        let font = Font::ui();
         let room = bounds.width.max(120.0);
         let page_w = (PAGE_WIDTH * self.zoom).min((room - PAGE_MARGIN * 2.0).max(120.0));
         let margin = ((room - page_w) / 2.0).max(0.0);
@@ -1092,6 +1093,15 @@ impl MarkdownPreview {
 // ---------------------------------------------------------------------------------------------
 // Layout helpers
 // ---------------------------------------------------------------------------------------------
+
+/// Adds a widget of the page with the interface font. The page shares its [`Ui`] with the code editors, whose font is the
+/// code font as long as one of them is on show, so a page that took the font it finds would be measured with one and
+/// painted with the other.
+fn add_prose(ui: &mut Ui, parent: WidgetId, widget: impl Widget) -> WidgetId {
+    let id = ui.add_child(parent, widget);
+    ui.set_font(id, Some(Font::ui()));
+    id
+}
 
 struct LayoutCtx<'a> {
     ui: &'a mut Ui,
@@ -1557,6 +1567,39 @@ fn collect_styled(
                 frames.push(table.frame);
                 row_bgs.extend(table.row_bgs.iter().copied());
                 lines.extend(table.lines.iter().copied());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The page came up while the code font was still the one of the center, was measured with it and painted with the
+    /// other, so its first block was too low for its lines and got a scrollbar of its own.
+    #[test]
+    fn a_block_has_room_for_its_lines_whatever_font_the_editors_have() {
+        let theme = Theme::default();
+        let source = "# Mix\n\nA *small* project with **several** languages.\n\n- Rust\n- Python\n- TypeScript\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+        for before in [Font::mono(), Font::ui()] {
+            let mut ui = Ui::new();
+            ui.font = before;
+            let mut page = MarkdownPreview::new();
+            page.mount(&mut ui, None, &theme);
+            page.set_visible(&mut ui, true);
+            let window = Rect::new(0.0, 0.0, 1000.0, 800.0);
+            page.layout(&mut ui, window, &theme);
+            page.set_source(&mut ui, source, &theme);
+            for after in [Font::ui(), Font::mono()] {
+                ui.font = after;
+                ui.update(&horizon_input::InputState::default(), window, 0.0);
+                assert!(page.text_ids.len() > 4);
+                for &id in &page.text_ids {
+                    let (text, bounds) = (ui.get::<RichText>(id).expect("a text"), ui.bounds(id).expect("placed"));
+                    let hidden = text.max_scroll(&Font::ui(), bounds);
+                    assert!(hidden <= 0.5, "{hidden} of {:?} is out of sight", text.plain_text());
+                }
             }
         }
     }
