@@ -1017,6 +1017,11 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             keys(&mut window, "Escape");
             assert!(app(&mut window).data_tip_card().is_none());
             assert!(app(&mut window).tools.debug.is_stopped());
+            // It goes with the pointer that leaves the window, too.
+            move_to(&mut window, inside, on);
+            wait(&mut window, "the card once more", |app| app.data_tip_card().is_some());
+            window.0.input.pointer_left();
+            wait(&mut window, "the card to close", |app| app.data_tip_card().is_none());
 
             // F5 goes on, to a breakpoint that was set in the meantime, and F10 to the next line.
             app(&mut window)

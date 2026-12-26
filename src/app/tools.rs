@@ -774,7 +774,9 @@ impl super::HexApp {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
-        self.intelligence_note_pointer(c.input.mouse);
+        // Out of the window it rests on nothing.
+        let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
+        self.intelligence_note_pointer(at);
         self.tools_setup_frame();
         self.tools_poll_setup_f5();
         self.stops_follow_typing();
