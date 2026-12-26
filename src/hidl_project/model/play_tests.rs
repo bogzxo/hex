@@ -155,9 +155,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
         ("-input.axis(move_y)", "this.ticks > 40 ? -1.0 : 0.0"),
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
-        ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
-        ("animator.play(clip, 150ms, in_step);", "animator.play(clip, 150ms, in_step); print($\"plays {clip}\");"),
-        ("animator.blend_weight = share;", "animator.blend_weight = share; if (share > 0.9) print($\"as {blend}\");"),
+        ("        this.look();\n", "        this.ticks += 1;\n        print($\"plays {nodes.Figure.animator.clip} \");\n        this.look();\n"),
     ] {
         assert_eq!(script.matches(old).count(), 1, "{old}");
         script = script.replace(old, new);
@@ -167,11 +165,11 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "110"]);
     let said = said(&game);
     let mut from = 0;
-    for clip in ["plays walk", "as run", "plays run", "as sprint"] {
+    // `Locomotion3D` puts the clip there that does most of what one sees.
+    for clip in ["plays idle ", "plays run ", "plays sprint "] {
         from += said[from..].find(clip).unwrap_or_else(|| panic!("no {clip}\n{said}"));
     }
-    // Standing still at the beginning is what it does anyway, and nothing here is a fall.
-    assert!(!said.contains("plays idle") && !said.contains("plays fall"), "{said}");
+    assert!(!said.contains("plays fall") && !said.contains("plays jump"), "{said}");
 }
 
 /// A prefab names the bone a thing hangs on, and a script gives it another one.
