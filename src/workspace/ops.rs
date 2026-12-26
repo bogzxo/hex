@@ -520,11 +520,16 @@ pub(crate) fn move_on_disk(from: &Path, to: &Path) -> io::Result<()> {
             format!("there is no {}", from.display()),
         ));
     }
-    if to.exists() {
+    // `readme.md` becomes `README.md` though Windows finds it under both names.
+    let is_itself = paths_same(from, to);
+    if to.exists() && !is_itself {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("'{}' already exists.", file_name_str(to)),
         ));
+    }
+    if is_itself {
+        return fs::rename(from, to);
     }
     if from.is_dir() && is_under(to, from) {
         return Err(io::Error::new(
