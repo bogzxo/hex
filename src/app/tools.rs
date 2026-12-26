@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 use horizon::prelude::SceneContext;
 use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
-use horizon_tooling::{Answer, CompletionTrigger, LspRange, PositionEncodingKind};
+use horizon_tooling::{Answer, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind};
 
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
+use crate::editor::EditorTab;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
 use crate::tools::lsp::{Edited, LspCompleted, LspEvent, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
@@ -532,11 +533,12 @@ impl super::HexApp {
         let Some(mark) = self.tools_request_origin(None) else {
             return false;
         };
-        let asked = self
-            .tools
-            .request_definition(&mark.path, mark.lsp.line, mark.lsp.character)
-            .is_some();
-        let comes = asked || self.by_name_go_to_definition(&mark);
+        let asked = self.tools.request_definition(&mark.path, mark.lsp.line, mark.lsp.character);
+        if asked.is_some() {
+            self.tools_keep_mark(asked, mark);
+            return true;
+        }
+        let comes = self.by_name_go_to_definition(&mark);
         if !comes {
             self.tools_notify_no_server(&mark.path, "Go to Definition");
         }
@@ -1127,13 +1129,22 @@ impl super::HexApp {
                 if let Some(first) = places.into_iter().next() {
                     let path = PathBuf::from(first.path);
                     let line = first.range.start.line as usize;
-                    if !self.rooms_take_definition(&path, line) {
-                        self.queue.push(AppAction::OpenFileAt {
-                            path,
-                            line,
-                            column: first.range.start.character as usize,
-                        });
+                    if self.rooms_take_definition(&path, line) {
+                        return;
                     }
+                    // Whoever asks on the definition itself wants to know where it is used.
+                    let on_it = mark.is_some_and(|mark| {
+                        let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
+                        !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
+                    });
+                    if on_it && self.tools_find_references() {
+                        return;
+                    }
+                    self.queue.push(AppAction::OpenFileAt {
+                        path,
+                        line,
+                        column: first.range.start.character as usize,
+                    });
                 } else {
                     let what = match kind {
                         LspRequestKind::Declaration => "No declaration found",
@@ -1386,6 +1397,13 @@ impl super::HexApp {
         };
         format!("{action} needs {what}.")
     }
+}
+
+/// Whether a caret at `at` is in the name that begins where `range` does. Some servers give the whole declaration.
+const fn touches(range: LspRange, at: LspPosition) -> bool {
+    range.start.line == at.line
+        && range.start.character <= at.character
+        && (range.end.line > at.line || at.character <= range.end.character)
 }
 
 /// Computes the 0-based UTF-8 byte start of the identifier prefix before `column`.

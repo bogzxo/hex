@@ -272,6 +272,27 @@ fn go_to_declaration_asks_the_server_for_it() {
     let _ = fs::remove_dir_all(folder);
 }
 
+#[test]
+fn go_to_definition_on_the_definition_itself_lists_where_it_is_used() {
+    let (mut window, folder) = with_a_file("on-the-definition");
+    let file = folder.join("project").join("main.rs");
+    let lines = TEXT.split('\n').map(str::to_owned).collect();
+    let _server = app(&mut window).tools.lsp.open_over_pipes(&file, lines);
+    let caret = |window: &mut Window| app(window).with_mounted_editor(|code| code.document().caret());
+    let listed = |window: &mut Window| app(window).with_mounted_editor(|code| code.room_is_open()) == Some(true);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().move_to(TextPosition::new(3, 6), false));
+    let start = Instant::now();
+    for second in [false, true] {
+        run(&mut window, "lsp.go_to_definition");
+        while caret(&mut window) != Some(TextPosition::new(1, 0)) || listed(&mut window) != second {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}, {}", caret(&mut window), app(&mut window).status.message);
+            window.frame();
+        }
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 /// Two commands with the same keys would leave one of them without any.
 #[test]
 fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {

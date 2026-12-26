@@ -21,6 +21,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Run Selected Text** in the Terminal menu runs what is selected in the code in the terminal, or the line with the caret. The keyboard stays in the code.
 - **Permalinks:** Copy Permalink to Line in the Git menu copies the address of the selected lines on GitHub, GitLab, Bitbucket, Codeberg or SourceHut, at the commit you have, so that it shows the same lines for good. Open Permalink to Line opens the page. Hex says when the commit isn't pushed yet or the file has changed since.
 - **Ctrl+click** on a name goes to where it comes from, and on an address it opens the page in the browser. In Markdown it opens the file or goes to the heading that a link names. What a click would lead to is underlined while you hold Ctrl.
+- F12 on a definition itself lists where the name is used, if there is a language server.
 - **Go to Last Edit Location:** Ctrl+K Ctrl+Q leads from anywhere to where you wrote last, and once more to the place before that.
 - **Auto Save on Focus Change** saves when you go to another tab, another part of the window or another program.
 - **Subwords:** Ctrl+Alt+Left and Ctrl+Alt+Right stop at each part of a name such as `oneTwo` or `one_two`. The command palette has more that select and delete up to there.

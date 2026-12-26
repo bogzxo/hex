@@ -1696,7 +1696,7 @@ impl ServerOverPipes {
                     let result = match method {
                         Some("initialize") => serde_json::json!({ "capabilities": {
                             "textDocumentSync": 2, "hoverProvider": true, "documentFormattingProvider": true,
-                            "declarationProvider": true,
+                            "declarationProvider": true, "definitionProvider": true, "referencesProvider": true,
                             "codeActionProvider": {
                                 "codeActionKinds": ["quickfix", "source.fixAll", "source.organizeImports"], "resolveProvider": true,
                             },
@@ -1706,10 +1706,13 @@ impl ServerOverPipes {
                             let start = serde_json::json!({ "line": 0, "character": 0 });
                             serde_json::json!([{ "range": { "start": start, "end": start }, "newText": format!("{id} {name} ") }])
                         }
-                        // Everything is declared at the start of the second line.
-                        Some("textDocument/declaration") => {
-                            let start = serde_json::json!({ "line": 1, "character": 0 });
-                            serde_json::json!({ "uri": params["textDocument"]["uri"], "range": { "start": start, "end": start } })
+                        // Everything is declared at the start of the second line, and used at the start of the third too.
+                        Some(method @ ("textDocument/declaration" | "textDocument/definition" | "textDocument/references")) => {
+                            let at = |line: u32| {
+                                let start = serde_json::json!({ "line": line, "character": 0 });
+                                serde_json::json!({ "uri": params["textDocument"]["uri"], "range": { "start": start, "end": start } })
+                            };
+                            if method.ends_with("references") { serde_json::json!([at(1), at(2)]) } else { at(1) }
                         }
                         // Repairs come with their edit, all others are only named and prepared when they are asked for.
                         Some("textDocument/codeAction") => {
