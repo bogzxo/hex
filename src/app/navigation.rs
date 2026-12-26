@@ -336,9 +336,8 @@ struct Outline {
 /// A search result to select once its file is the active document.
 struct PendingSelect {
     path: PathBuf,
-    line: usize,
-    column: usize,
-    length: usize,
+    start: TextPosition,
+    end: TextPosition,
     armed: bool,
     ticks: u32,
 }
@@ -1454,12 +1453,10 @@ impl super::HexApp {
             }
             return;
         }
-        let (line, column, length) = (pending.line, pending.column, pending.length);
         self.with_editor(|ed| {
             if let Some(widget) = ed.active_widget_mut() {
                 let doc = widget.document_mut();
-                let from = doc.clamp(TextPosition::new(line, column));
-                let to = doc.clamp(TextPosition::new(line, column.saturating_add(length)));
+                let (from, to) = (doc.clamp(pending.start), doc.clamp(pending.end));
                 doc.select(from, to);
             }
         });
@@ -2331,11 +2328,12 @@ impl super::HexApp {
                 let found = place.and_then(|(path, line, column)| {
                     let mut results = panel.state().results().iter();
                     let result = results.find(|r| r.path == *path && r.line == line && r.column == column)?;
-                    (result.length > 0).then(|| PendingSelect {
+                    let (start, end) = (TextPosition::new(line, column), result.end());
+                    let end = TextPosition::new(end.0, end.1);
+                    (end > start).then(|| PendingSelect {
                         path: path.clone(),
-                        line,
-                        column,
-                        length: result.length,
+                        start,
+                        end,
                         armed: false,
                         ticks: 0,
                     })

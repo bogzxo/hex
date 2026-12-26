@@ -31,6 +31,7 @@ pub use quick_open::{
 };
 
 use crate::bridge::{ActionQueue, AppAction, DocumentLocation};
+use crate::words::counted;
 use glam::Vec2;
 use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
@@ -761,26 +762,23 @@ impl SearchState {
 
     // --- Replacement preview & explicit user-triggered edits ---
 
-    /// Computes what a match will become under the current `replace_text` when replacing.
+    /// What a match will become under the replace box, as much of it as fits a row. `None` while the replace row is
+    /// closed or nothing was searched.
     pub fn replace_preview(&self, result: &SearchResult) -> Option<String> {
-        self.preview_for(&result.line_text, result.match_start, result.length)
-    }
-
-    /// What the match at `start` (a byte of `line_text`, the line as the row shows it) will become
-    /// under the replace box, `None` while the replace row is closed or nothing was searched.
-    pub fn preview_for(&self, line_text: &str, start: usize, length: usize) -> Option<String> {
         if !self.replace_expanded {
             return None;
         }
         self.last_search.as_ref()?;
-        Some(replacement_text(
-            line_text,
-            start,
-            length,
-            &self.replace_text,
-            self.last_regex.as_ref(),
-            self.options,
-        ))
+        let (text, start, length) = match &result.over_lines {
+            Some(over) if over.text.is_empty() => return None,
+            Some(over) => (over.text.as_str(), 0, over.text.len()),
+            None => (result.line_text.as_str(), result.match_start, result.length),
+        };
+        let with = replacement_text(text, start, length, &self.replace_text, self.last_regex.as_ref(), self.options);
+        Some(match with.split_once('\n') {
+            Some((first, _)) => format!("{first}\u{2026}"),
+            None => with,
+        })
     }
 
     /// Explicitly replaces one listed match (leaving open buffers owned by the editor via
@@ -2303,7 +2301,7 @@ impl Widget for SearchPanel {
                     }
                     let (hit_x, px_hit) = (left + at(start), (at(end) - at(start)).max(2.0));
                     let preview = (end > start)
-                        .then(|| self.state.preview_for(line_text, start, item.length))
+                        .then(|| self.state.replace_preview(item))
                         .flatten();
                     if end > start {
                         let tint = if preview.is_some() {
@@ -2331,6 +2329,19 @@ impl Widget for SearchPanel {
                             Self::SMALL_PX,
                             ctx.theme.text,
                         );
+                    }
+                    if let Some(over) = &item.over_lines {
+                        // A match that ends with a line has nothing in the next one.
+                        let more = over.end.0 - item.line - usize::from(over.end.1 == 0);
+                        if more > 0 {
+                            c.text(
+                                ctx.font,
+                                &format!("+{}", counted(more, "line")),
+                                Vec2::new(left + at(line_text.len()) + px_with + 10.0, row_y + 4.0),
+                                Self::SMALL_PX,
+                                ctx.theme.muted,
+                            );
+                        }
                     }
                     if let Some(with) = &preview {
                         // What Replace would put there: the match struck through, the new text after it.
@@ -2567,8 +2578,17 @@ impl Widget for SearchPanel {
                 }
             }
             InputEvent::Paste(text) if ctx.focused => {
-                let single_line: String =
-                    text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+                // Several lines don't fit into the box, but a regular expression can say what they are.
+                let lines = text.trim_end_matches(['\r', '\n']);
+                let is_search = self.focused_field == Some(SearchField::Query) && lines.contains(['\r', '\n']);
+                if is_search && (self.select_all || self.state.query.is_empty()) {
+                    self.state.options.regex = true;
+                }
+                let single_line = if is_search && self.state.options.regex {
+                    horizon_text::literal_pattern(lines)
+                } else {
+                    text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect()
+                };
                 if !single_line.is_empty() && self.insert_text(&single_line) {
                     self.mark_active_field_edited();
                     ctx.consume();
@@ -2783,6 +2803,7 @@ mod arriving_tests {
             line,
             column: 0,
             length: 3,
+            over_lines: None,
             line_text: "hit".to_owned(),
             match_start: 0,
             display_text: String::new(),

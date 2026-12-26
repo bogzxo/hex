@@ -5,7 +5,7 @@
 use crate::bridge::DocumentLocation;
 use crate::editor::legacy;
 use crate::search::glob::{Excludes, IgnoreFile, Scope};
-use horizon_text::FindOptions;
+use horizon_text::{FindOptions, pattern_over_lines, unescaped};
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -32,7 +32,10 @@ pub struct SearchResult {
     pub relative: String,
     pub line: usize,
     pub column: usize,
+    /// How far it goes in its first line.
     pub length: usize,
+    /// The rest of a match that goes on in the next lines.
+    pub over_lines: Option<OverLines>,
     /// Trimmed line text shown in the grouped results tree.
     pub line_text: String,
     /// Byte offset of the match within `line_text` (saturated to 0 if trimmed).
@@ -41,7 +44,39 @@ pub struct SearchResult {
     pub display_text: String,
 }
 
+/// A match that goes on in the next lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverLines {
+    /// The line and the byte of it where the match ends.
+    pub end: (usize, usize),
+    /// All of it, with one character for the end of a line. Empty when it is a very long one.
+    pub text: String,
+}
+
 impl SearchResult {
+    /// The result for a match in the line `said`.
+    fn new(path: &Path, relative: &str, said: &str, line: usize, (column, length): (usize, usize)) -> Self {
+        let trimmed_start = said.trim_start();
+        let lead = said.len() - trimmed_start.len();
+        let trimmed = trimmed_start.trim_end();
+        Self {
+            path: path.to_path_buf(),
+            relative: relative.to_owned(),
+            line,
+            column,
+            length,
+            over_lines: None,
+            line_text: trimmed.to_owned(),
+            match_start: column.saturating_sub(lead),
+            display_text: format!("{relative}:{}  {trimmed}", line + 1),
+        }
+    }
+
+    /// The line and the byte of it where the match ends.
+    pub fn end(&self) -> (usize, usize) {
+        self.over_lines.as_ref().map_or((self.line, self.column + self.length), |over| over.end)
+    }
+
     /// Converts this result to the shared `bridge::DocumentLocation`.
     pub fn location(&self) -> DocumentLocation {
         DocumentLocation {
@@ -129,9 +164,16 @@ pub struct ReplacedFile {
     pub error: Option<String>,
 }
 
+/// Whether a search names the end of a line, so that it has to see all lines as one text ([`Lines`]).
+fn goes_over_lines(query: &str, options: FindOptions) -> bool {
+    options.regex && pattern_over_lines(query).is_some()
+}
+
 /// Compiles a search regex with bounded size and case-sensitivity options.
 pub fn build_regex(query: &str, options: FindOptions) -> Result<Regex, String> {
-    RegexBuilder::new(query)
+    let over_lines = pattern_over_lines(query);
+    RegexBuilder::new(over_lines.as_deref().unwrap_or(query))
+        .multi_line(over_lines.is_some())
         .case_insensitive(!options.match_case)
         .size_limit(MAX_REGEX_SIZE)
         .build()
@@ -193,6 +235,53 @@ pub fn all_matches_into(
         }
     } else {
         find_case_insensitive_literal(line, query, options.whole_word, into);
+    }
+}
+
+/// A text with one character for the end of a line, whatever it had before.
+struct Lines {
+    text: String,
+    /// Where each line begins, here and in the text as it was.
+    starts: Vec<(usize, usize)>,
+}
+
+impl Lines {
+    fn of(content: &str) -> Self {
+        let (mut text, mut starts, mut was) = (String::with_capacity(content.len()), vec![(0, 0)], 0);
+        for part in content.split_inclusive('\n') {
+            was += part.len();
+            let Some(line) = part.strip_suffix('\n') else {
+                text.push_str(part);
+                break;
+            };
+            text.push_str(line.strip_suffix('\r').unwrap_or(line));
+            text.push('\n');
+            starts.push((text.len(), was));
+        }
+        Self { text, starts }
+    }
+
+    /// The line and the byte of it at a place in the text.
+    fn place(&self, at: usize) -> (usize, usize) {
+        let line = self.starts.partition_point(|(start, _)| *start <= at) - 1;
+        (line, at - self.starts[line].0)
+    }
+
+    /// The same place in the text as it was.
+    fn before(&self, at: usize) -> usize {
+        let (line, column) = self.place(at);
+        self.starts[line].1 + column
+    }
+
+    fn line(&self, line: usize) -> &str {
+        let end = self.starts.get(line + 1).map_or(self.text.len(), |(start, _)| start - 1);
+        &self.text[self.starts[line].0..end]
+    }
+
+    /// The matches that count, which are never empty.
+    fn matches<'a>(&'a self, regex: &'a Regex, options: FindOptions) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+        let all = regex.find_iter(&self.text).map(|found| found.range());
+        all.filter(move |at| !at.is_empty() && (!options.whole_word || is_whole_word(&self.text, at.start, at.len())))
     }
 }
 
@@ -416,7 +505,8 @@ pub fn replacement_text(
     compiled: Option<&Regex>,
     options: FindOptions,
 ) -> String {
-    let text = filled_in(line, column, length, with, compiled);
+    let with = if compiled.is_some() { unescaped(with) } else { with.into() };
+    let text = filled_in(line, column, length, &with, compiled);
     match line.get(column..(column + length).min(line.len())) {
         Some(found) if options.keep_case => horizon_text::keep_case(found, &text),
         _ => text,
@@ -571,6 +661,11 @@ pub fn replace_in_text(
     options: FindOptions,
     compiled: Option<&Regex>,
 ) -> (String, usize) {
+    // A new line in what is put in is written like the first one of the file.
+    let ending = if text.find('\n').is_some_and(|at| text[..at].ends_with('\r')) { "\r\n" } else { "\n" };
+    if let Some(regex) = compiled.filter(|_| goes_over_lines(query, options)) {
+        return replace_over_lines(text, wanted, with, options, regex, ending);
+    }
     let lines_wanted: HashSet<usize> = wanted.iter().map(|&(l, _)| l).collect();
     let mut out = String::with_capacity(text.len());
     let mut matches = Vec::new();
@@ -596,7 +691,7 @@ pub fn replace_in_text(
                     continue;
                 }
                 out.push_str(&said[from..col]);
-                out.push_str(&replacement_text(said, col, len, with, compiled, options));
+                out.push_str(&replacement_text(said, col, len, with, compiled, options).replace('\n', ending));
                 from = col + len;
                 count += 1;
             }
@@ -613,6 +708,27 @@ pub fn replace_in_text(
         line += 1;
     }
 
+    (out, count)
+}
+
+/// [`replace_in_text`] for a search whose matches go over the ends of lines.
+fn replace_over_lines(
+    text: &str,
+    wanted: &HashSet<(usize, usize)>,
+    with: &str,
+    options: FindOptions,
+    regex: &Regex,
+    ending: &str,
+) -> (String, usize) {
+    let lines = Lines::of(text);
+    let (mut out, mut from, mut count) = (String::with_capacity(text.len()), 0, 0);
+    for at in lines.matches(regex, options).filter(|at| wanted.contains(&lines.place(at.start))) {
+        out.push_str(&text[from..lines.before(at.start)]);
+        from = lines.before(at.end);
+        out.push_str(&replacement_text(&lines.text, at.start, at.len(), with, Some(regex), options).replace('\n', ending));
+        count += 1;
+    }
+    out.push_str(&text[from..]);
     (out, count)
 }
 
@@ -1116,26 +1232,8 @@ fn scan_bytes_for_hits(
         let said = std::str::from_utf8(line_bytes)
             .map(std::borrow::Cow::Borrowed)
             .unwrap_or_else(|_| String::from_utf8_lossy(line_bytes));
-        let col = pos - line_start;
-        let trimmed_start = said.trim_start();
-        let lead = said.len() - trimmed_start.len();
-        let trimmed = trimmed_start.trim_end();
-        let rel = relative
-            .get_or_insert_with(|| relative_to(roots, path))
-            .clone();
-        let match_start = col.saturating_sub(lead);
-        let display_text = format!("{rel}:{}  {trimmed}", line_no + 1);
-
-        out.push(SearchResult {
-            path: path.to_path_buf(),
-            relative: rel,
-            line: line_no,
-            column: col,
-            length: nlen,
-            line_text: trimmed.to_owned(),
-            match_start,
-            display_text,
-        });
+        let relative = relative.get_or_insert_with(|| relative_to(roots, path));
+        out.push(SearchResult::new(path, relative, &said, line_no, (pos - line_start, nlen)));
         file_hit = true;
 
         // Advance non-overlapping past this match.
@@ -1164,6 +1262,9 @@ fn scan_text_lines_for_hits(
     remaining_budget: usize,
     out: &mut Vec<SearchResult>,
 ) -> bool {
+    if let Some(regex) = compiled.filter(|_| goes_over_lines(query, options)) {
+        return scan_all_lines_for_hits(content, path, roots, options, regex, remaining_budget, out);
+    }
     let mut file_hit = false;
     let mut relative: Option<String> = None;
     let mut line = 0usize;
@@ -1183,30 +1284,9 @@ fn scan_text_lines_for_hits(
         all_matches_into(said, query, options, compiled, matches);
         if !matches.is_empty() {
             file_hit = true;
-            let rel = relative
-                .get_or_insert_with(|| relative_to(roots, path))
-                .clone();
-            let trimmed_start = said.trim_start();
-            let lead = said.len() - trimmed_start.len();
-            let trimmed = trimmed_start.trim_end();
-
-            for &(col, len) in matches.iter() {
-                if out.len() >= remaining_budget {
-                    break;
-                }
-                let match_start = col.saturating_sub(lead);
-                let display_text = format!("{rel}:{}  {trimmed}", line + 1);
-                out.push(SearchResult {
-                    path: path.to_path_buf(),
-                    relative: rel.clone(),
-                    line,
-                    column: col,
-                    length: len,
-                    line_text: trimmed.to_owned(),
-                    match_start,
-                    display_text,
-                });
-            }
+            let relative = relative.get_or_insert_with(|| relative_to(roots, path));
+            let room = remaining_budget.saturating_sub(out.len());
+            out.extend(matches.iter().take(room).map(|at| SearchResult::new(path, relative, said, line, *at)));
         }
 
         let Some(nl) = newline else {
@@ -1217,6 +1297,36 @@ fn scan_text_lines_for_hits(
     }
 
     file_hit
+}
+
+/// [`scan_text_lines_for_hits`] for a search whose matches go over the ends of lines.
+fn scan_all_lines_for_hits(
+    content: &str,
+    path: &Path,
+    roots: &[PathBuf],
+    options: FindOptions,
+    regex: &Regex,
+    remaining_budget: usize,
+    out: &mut Vec<SearchResult>,
+) -> bool {
+    /// The most of a match that is kept to show what it becomes.
+    const KEPT: usize = 2000;
+    let lines = Lines::of(content);
+    let relative = relative_to(roots, path);
+    let before = out.len();
+    let room = remaining_budget.saturating_sub(before);
+    out.extend(lines.matches(regex, options).take(room).map(|at| {
+        let ((line, column), end) = (lines.place(at.start), lines.place(at.end));
+        let said = lines.line(line);
+        let length = if end.0 == line { end.1 - column } else { said.len() - column };
+        let mut result = SearchResult::new(path, &relative, said, line, (column, length));
+        result.over_lines = (end.0 > line).then(|| {
+            let text = if at.len() <= KEPT { lines.text[at].to_owned() } else { String::new() };
+            OverLines { end, text }
+        });
+        result
+    }));
+    out.len() > before
 }
 
 /// Runs a full cancellable workspace Find in Files pass across `roots`.
@@ -2022,6 +2132,44 @@ mod tests {
             let places: Vec<_> = found.results.iter().map(|hit| (hit.line, hit.column, hit.length)).collect();
             assert_eq!(places, [(1, column, query.len())], "{query}");
             assert_eq!(found.results[0].line_text, "// die Gr\u{f6}\u{df}e der T\u{fc}r");
+        }
+        fs::remove_dir_all(folder).expect("removed");
+    }
+
+    /// A match over several lines is found and replaced whatever ends the lines of the file, which stay as they are.
+    #[test]
+    fn a_match_goes_over_the_ends_of_lines_and_keeps_them() {
+        let folder = std::env::temp_dir().join(format!("hex-search-lines-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let options = FindOptions { regex: true, match_case: true, ..FindOptions::default() };
+        let query = r"if (\w+) \{\n\s*return;\n\}";
+        for ending in ["\n", "\r\n"] {
+            let file = folder.join("a.rs");
+            let text = "  if one {\n    return;\n}\nif two { return; }\nif three {\nreturn;\n}".replace('\n', ending);
+            fs::write(&file, &text).expect("written");
+            let search = |query: &str| {
+                let roots = [folder.clone()];
+                search_workspace(&roots, query, options, "", "", false, &Excludes::default(), &HashMap::new(), None).results
+            };
+            let found = search(query);
+            let places: Vec<_> = found.iter().map(|hit| (hit.line, hit.column, hit.length, hit.end())).collect();
+            assert_eq!(places, [(0, 2, 8, (2, 1)), (4, 0, 10, (6, 1))], "{ending:?}");
+            assert_eq!(found[0].line_text, "if one {");
+            assert_eq!(found[0].over_lines.as_ref().map(|over| over.text.as_str()), Some("if one {\n    return;\n}"));
+
+            // Only the one that was asked for, with a new line in what is put in.
+            let done = replace_in(&found[..1], query, r"guard($1);\n// $1", options, |_| None, |_, _| {});
+            assert_eq!((done[0].count, &done[0].error), (1, &None));
+            let rest = "if two { return; }\nif three {\nreturn;\n}";
+            let wanted = format!("  guard(one);\n// one\n{rest}").replace('\n', ending);
+            assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
+
+            // A line by itself can become two as well.
+            let found = search(r"\{ (\w+)");
+            assert_eq!(found[0].over_lines, None);
+            replace_in(&found, r"\{ (\w+)", r"{\n\t$1", options, |_| None, |_, _| {});
+            let wanted = wanted.replace("{ return", &format!("{{{ending}\treturn"));
+            assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
         }
         fs::remove_dir_all(folder).expect("removed");
     }
