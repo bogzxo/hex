@@ -191,28 +191,11 @@ impl super::HexApp {
             changed = true;
         }
         // Toggle bottom-pane child widgets directly without calling `sync_bottom_visibility()`.
-        let (term_id, prob_id, out_id, strip_id, collapse_id) = (
-            self.terminal_panel,
-            self.problems_panel,
-            self.output_panel,
-            self.bottom_tabs,
-            self.bottom_collapse,
-        );
+        self.bottom_show_page(page_tab);
+        let head = [self.bottom_tabs, self.bottom_collapse, self.bottom_maximize];
         self.with_bottom_ui(|pane_ui| {
-            if let Some(id) = term_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Terminal);
-            }
-            if let Some(id) = prob_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Problems);
-            }
-            if let Some(id) = out_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Output);
-            }
-            if let Some(strip) = strip_id {
-                pane_ui.set_visible(strip, false);
-            }
-            if let Some(btn) = collapse_id {
-                pane_ui.set_visible(btn, false);
+            for widget in head.into_iter().flatten() {
+                pane_ui.set_visible(widget, false);
             }
         });
         if changed {
@@ -436,14 +419,10 @@ impl super::HexApp {
         for id in rail {
             self.ui.set_visible(id, !hidden);
         }
-        let strip = self.bottom_tabs;
-        let collapse = self.bottom_collapse;
+        let head = [self.bottom_tabs, self.bottom_collapse, self.bottom_maximize];
         self.with_bottom_ui(|pane_ui| {
-            if let Some(strip) = strip {
-                pane_ui.set_visible(strip, !hidden);
-            }
-            if let Some(btn) = collapse {
-                pane_ui.set_visible(btn, !hidden);
+            for widget in head.into_iter().flatten() {
+                pane_ui.set_visible(widget, !hidden);
             }
         });
     }

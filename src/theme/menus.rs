@@ -1735,6 +1735,14 @@ impl MainMenuController {
         );
         self.add(
             "View/panels",
+            "Debug Console",
+            "Ctrl+Shift+Y",
+            "debug_console",
+            AppAction::RunCommand("debug.show_console".to_owned()),
+            Rule::BottomChecked(BottomTab::DebugConsole),
+        );
+        self.add(
+            "View/panels",
             "Terminal",
             "Ctrl+`",
             "terminal",

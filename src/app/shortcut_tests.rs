@@ -104,12 +104,13 @@ const IN_THE_EDITOR: CommandContext = CommandContext {
     engine_active: false,
     notebook_active: false,
     ai_editing: false,
+    has_results: false,
     macro_ready: false,
     now_seconds: 0.0,
 };
 
 /// The places the keyboard can be in, beside a file that is edited.
-fn elsewhere() -> [CommandContext; 6] {
+fn elsewhere() -> [CommandContext; 7] {
     let base = IN_THE_EDITOR;
     [
         CommandContext {
@@ -127,6 +128,10 @@ fn elsewhere() -> [CommandContext; 6] {
         },
         CommandContext {
             ai_editing: true,
+            ..base
+        },
+        CommandContext {
+            has_results: true,
             ..base
         },
         CommandContext {

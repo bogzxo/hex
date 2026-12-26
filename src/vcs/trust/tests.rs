@@ -92,9 +92,9 @@ fn commit(root: &Path) -> Result<(), String> {
     if said.ok() { Ok(()) } else { Err(said.said()) }
 }
 
-#[test]
-fn the_usual_kinds_of_repositories_never_ask() {
-    let scratch = Scratch::new("kinds");
+crate::test_parts::in_parts!(the_usual_kinds_of_repositories_never_ask, usual_kinds, one two three);
+fn usual_kinds(part: crate::test_parts::Part) {
+    let scratch = Scratch::new(&format!("kinds-{}", part.at));
     let origin = scratch.repository("origin");
     let address = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, origin.display().to_string().replace('\\', "/"));
     let clone = |name: &str, options: &[&str]| {
@@ -102,32 +102,48 @@ fn the_usual_kinds_of_repositories_never_ask() {
         git(&scratch.folder, &[&["clone", "-q"], options, &[address.as_str(), to.to_str().unwrap()]].concat());
         to
     };
-    let mut kinds = vec![
-        origin.clone(),
-        clone("plain", &[]),
-        clone("shallow", &["--depth=1"]),
-        clone("partial", &["--filter=blob:none"]),
-        clone("sparse", &["--sparse"]),
-        clone("shared", &["--shared"]),
+    let clones: [(&str, &[&str]); 5] = [
+        ("plain", &[]),
+        ("shallow", &["--depth=1"]),
+        ("partial", &["--filter=blob:none"]),
+        ("sparse", &["--sparse"]),
+        ("shared", &["--shared"]),
     ];
+    let mut kinds = vec![origin.clone()];
+    kinds.extend(clones.iter().enumerate().filter(|(case, _)| part.has(*case)).map(|(_, (name, options))| clone(name, options)));
 
-    let pushed = clone("pushed", &[]);
-    git(&pushed, &["switch", "-qc", "work/a.b"]);
-    git(&pushed, &["push", "-q", "-u", "origin", "work/a.b"]);
-    git(&pushed, &["config", "branch.work/a.b.description", "What it is for"]);
-    kinds.push(pushed);
+    if part.has(0) {
+        let pushed = clone("pushed", &[]);
+        git(&pushed, &["switch", "-qc", "work/a.b"]);
+        git(&pushed, &["push", "-q", "-u", "origin", "work/a.b"]);
+        git(&pushed, &["config", "branch.work/a.b.description", "What it is for"]);
+        kinds.push(pushed);
+    }
+    if part.has(1) {
+        let outer = clone("outer", &[]);
+        git(&outer, &["submodule", "--quiet", "add", &address, "libs/inner"]);
+        git(&outer, &["commit", "-qm", "A submodule"]);
+        kinds.extend([outer.join("libs/inner"), outer]);
+    }
+    if part.has(2) {
+        let tree = scratch.at("tree");
+        git(&origin, &["worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
+        kinds.extend([tree, with_large_files(&scratch, clone("large", &[]))]);
+    }
 
-    let outer = clone("outer", &[]);
-    git(&outer, &["submodule", "--quiet", "add", &address, "libs/inner"]);
-    git(&outer, &["commit", "-qm", "A submodule"]);
-    kinds.extend([outer.join("libs/inner"), outer]);
+    let asks: Vec<String> = kinds
+        .iter()
+        .flat_map(|root| {
+            let settings = if let Verdict::Unknown(asked) = look(root) { vec![asked] } else { Vec::new() };
+            settings.into_iter().chain(before_writing(root, true, true))
+        })
+        .map(|asked| format!("{}: {:?} {:?}", asked.folder.display(), asked.shown, asked.why))
+        .collect();
+    assert!(asks.is_empty(), "{} of {} ask: {asks:#?}", asks.len(), kinds.len());
+}
 
-    let tree = scratch.at("tree");
-    git(&origin, &["worktree", "add", "-q", "-b", "other", tree.to_str().unwrap()]);
-    kinds.push(tree);
-
-    // What Git LFS writes with `git lfs install --local`, `git lfs track` and its first use.
-    let large = clone("large", &[]);
+/// What Git LFS writes with `git lfs install --local`, `git lfs track` and its first use.
+fn with_large_files(scratch: &Scratch, large: PathBuf) -> PathBuf {
     for (key, value) in [
         ("lfs.repositoryformatversion", "0"),
         ("filter.lfs.clean", "git-lfs clean -- %f"),
@@ -147,17 +163,7 @@ fn the_usual_kinds_of_repositories_never_ask() {
         );
         fs::write(scratch.hook(&large, name), text).unwrap();
     }
-    kinds.push(large);
-
-    let asks: Vec<String> = kinds
-        .iter()
-        .flat_map(|root| {
-            let settings = if let Verdict::Unknown(asked) = look(root) { vec![asked] } else { Vec::new() };
-            settings.into_iter().chain(before_writing(root, true, true))
-        })
-        .map(|asked| format!("{}: {:?} {:?}", asked.folder.display(), asked.shown, asked.why))
-        .collect();
-    assert!(asks.is_empty(), "{} of {} ask: {asks:#?}", asks.len(), kinds.len());
+    large
 }
 
 #[test]

@@ -782,6 +782,8 @@ impl super::HexApp {
             AppAction::RunCommand(command) if command == RECENT_TAB_BACK => {
                 self.nav_walk_tabs(false);
             }
+            AppAction::RunCommand(command) if command == "search.next_result" => self.nav_step_result(true),
+            AppAction::RunCommand(command) if command == "search.previous_result" => self.nav_step_result(false),
             AppAction::OpenQuickOpen => self.nav_open_picker(NavPicker::Files),
             AppAction::GoToAll => self.nav_open_picker(NavPicker::GoToAll),
             AppAction::OpenGoToLine => self.nav_open_picker(NavPicker::GoToLine),
@@ -1154,10 +1156,13 @@ impl super::HexApp {
             Action::Submitted(id) => {
                 let picker = self.navigation_state.picker.as_ref();
                 let target = picker.and_then(|picker| target_of(picker, id)).cloned();
+                let beside = self.ui.get::<CommandPaletteView>(widget).is_some_and(CommandPaletteView::goes_beside);
                 // The caret goes back to where it was first, so the place left is the one
                 // remembered for going back, not the row that was arrowed over.
                 self.nav_close_picker();
-                if let Some(target) = target {
+                if let Some(target) = target
+                    && !(beside && self.nav_go_beside(&target))
+                {
                     self.nav_go(target);
                 }
             }
@@ -1178,6 +1183,18 @@ impl super::HexApp {
             Some((line, column)) => AppAction::OpenFileAt { path, line, column },
             None => AppAction::OpenFile(path),
         });
+    }
+
+    /// Opens what was chosen beside the file in use. `false` when that can't be, as for a text without a file.
+    fn nav_go_beside(&mut self, target: &NavTarget) -> bool {
+        let (path, at) = match target {
+            NavTarget::File { path, line, column } => (Some(path.clone()), line.map(|line| (line, column.unwrap_or(0)))),
+            NavTarget::Tab(id) => (self.editor.tab_by_id(*id).and_then(|(_, tab)| Some(tab.path()?.to_owned())), None),
+            NavTarget::Line { line, column } => (self.editor.active_path().map(Path::to_owned), Some((*line, *column))),
+        };
+        let Some(path) = path.filter(|_| !self.mode_covers_workbench()) else { return false };
+        self.queue.push(AppAction::OpenBeside { path, at });
+        true
     }
 
     /// Carries out the row that was chosen.
@@ -1237,9 +1254,9 @@ impl super::HexApp {
     /// Remembers that `action` is a jump, so that the spot it lands on glows once.
     pub(super) fn nav_arm_landing(&mut self, action: &AppAction) {
         let landing = match action {
-            AppAction::OpenFileAt { path, .. } | AppAction::PreviewFile { path, at: Some(_) } => {
-                Landing::File(path.clone())
-            }
+            AppAction::OpenFileAt { path, .. }
+            | AppAction::OpenBeside { path, at: Some(_) }
+            | AppAction::PreviewFile { path, at: Some(_) } => Landing::File(path.clone()),
             AppAction::GoToLine(..) => Landing::Now,
             AppAction::Undo | AppAction::Redo => Landing::Edited(self.nav_place()),
             AppAction::RunCommand(command)
@@ -2277,6 +2294,25 @@ impl super::HexApp {
         self.layout_dirty = true;
     }
 
+    /// Whether the search in all files has something to go through. A comparison in front has its own use for the keys.
+    pub(super) fn nav_has_results(&mut self) -> bool {
+        let panel = self.search_panel;
+        !self.editor.active_tab().is_some_and(crate::editor::EditorTab::is_diff)
+            && self.with_sidebar_ui(|ui| Some(!ui.get::<SearchPanel>(panel?)?.state().results().is_empty())).flatten()
+                == Some(true)
+    }
+
+    fn nav_step_result(&mut self, forward: bool) {
+        let panel = self.search_panel;
+        let goes = self.with_sidebar_ui(|ui| {
+            let bounds = ui.bounds(panel?).unwrap_or(Rect::ZERO);
+            Some(ui.get_mut::<SearchPanel>(panel?)?.step(forward, bounds))
+        });
+        if goes.flatten() != Some(true) {
+            self.set_status("There are no search results to go through.", false);
+        }
+    }
+
     /// Per-frame search view upkeep: ticks the panel with the open buffers, queues the actions it
     /// emits (opening results) and runs a confirmed Replace All.
     pub(super) fn nav_poll_search(&mut self, dt: f32) {
@@ -2322,6 +2358,7 @@ impl super::HexApp {
             for action in panel.drain_actions() {
                 let place = match &action {
                     AppAction::OpenFileAt { path, line, column }
+                    | AppAction::OpenBeside { path, at: Some((line, column)) }
                     | AppAction::PreviewFile { path, at: Some((line, column)) } => Some((path, *line, *column)),
                     _ => None,
                 };

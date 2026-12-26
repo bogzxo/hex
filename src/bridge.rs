@@ -56,16 +56,18 @@ pub enum BottomTab {
     Terminal,
     Problems,
     Output,
+    DebugConsole,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 3] = [Self::Terminal, Self::Problems, Self::Output];
+    pub const ALL: [Self; 4] = [Self::Terminal, Self::Problems, Self::Output, Self::DebugConsole];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Problems => "Problems",
             Self::Output => "Output",
+            Self::DebugConsole => "Debug Console",
         }
     }
 }
@@ -81,6 +83,12 @@ pub enum AppAction {
         path: PathBuf,
         line: usize,
         column: usize,
+    },
+    /// The file comes up beside the one in use, in the other half of the editor or in a new one, at a line and column if
+    /// there is one.
+    OpenBeside {
+        path: PathBuf,
+        at: Option<(usize, usize)>,
     },
     /// The file is only looked at, at a line and column if there is one: its tab is the one of the file that was looked
     /// at before.
@@ -113,6 +121,8 @@ pub enum AppAction {
     /// The view is brought up because something happened. The keyboard stays where it is.
     RevealSidebarView(SidebarView),
     ToggleBottomPanel,
+    /// The panel at the bottom takes the place of the editor too, or gives it back.
+    ToggleMaximizedPanel,
     /// A person goes there: the tab has the keyboard afterwards.
     ShowBottomTab(BottomTab),
     /// The tab is brought up because something happened. The keyboard stays where it is.

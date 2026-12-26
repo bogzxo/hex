@@ -820,12 +820,19 @@ impl HexApp {
     /// Whether the grid, not the editor, fills the center now. For the host's visibility code
     /// (`documents_layout` may also keep the editor slot hidden while this is true).
     pub(super) fn notebooks_table_covers_editor(&self) -> bool {
-        let Some(table) = &self.notebooks_state.table else {
-            return false;
-        };
         self.editor
             .active_tab()
-            .is_some_and(|tab| tab.id() == table.tab)
+            .is_some_and(|tab| self.notebooks_table_is_of(tab.id()))
+    }
+
+    /// Whether the grid shows the text of `tab`.
+    pub(super) fn notebooks_table_is_of(&self, tab: TabId) -> bool {
+        self.notebooks_state.table.as_ref().is_some_and(|table| table.tab == tab)
+    }
+
+    /// The center widget of the grid, when it shows the text of `tab`.
+    pub(super) fn notebooks_table_widget(&self, tab: TabId) -> Option<WidgetId> {
+        self.notebooks_state.table.as_ref().filter(|table| table.tab == tab).map(|table| table.widget)
     }
 
     /// Whether the active tab is a `.csv` or `.tsv` the grid can show.
@@ -868,7 +875,7 @@ impl HexApp {
             .with_editor(|ed| ed.tab_by_id(tab).map(|(_, t)| t.document().text()))
             .unwrap_or_default();
         let view = TableView::new(TableDocument::parse(&text, delimiter));
-        let Some((ui, _)) = self.notebooks_table_parts() else {
+        let Some(ui) = self.notebooks_table_ui() else {
             return;
         };
         let widget = ui.add(view);
@@ -886,18 +893,16 @@ impl HexApp {
         );
     }
 
-    fn notebooks_table_parts(&mut self) -> Option<(&mut Ui, Rect)> {
+    fn notebooks_table_ui(&mut self) -> Option<&mut Ui> {
         let wb_id = self.workbench_host?;
-        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
-        let body = wb.center_rects().1;
-        Some((wb.ensure_center_ui(), body))
+        Some(self.ui.get_mut::<DockWorkbenchHost>(wb_id)?.ensure_center_ui())
     }
 
     fn notebooks_table_close(&mut self) {
         let Some(table) = self.notebooks_state.table.take() else {
             return;
         };
-        if let Some((ui, _)) = self.notebooks_table_parts() {
+        if let Some(ui) = self.notebooks_table_ui() {
             ui.remove(table.widget);
         }
         self.sync_editor_visibility();
@@ -919,18 +924,18 @@ impl HexApp {
         };
         if self.editor.tab_by_id(tab).is_none() {
             if let Some(table) = self.notebooks_state.table.take()
-                && let Some((ui, _)) = self.notebooks_table_parts()
+                && let Some(ui) = self.notebooks_table_ui()
             {
                 ui.remove(table.widget);
             }
             return;
         }
-        let active = self.editor.active_tab().is_some_and(|t| t.id() == tab);
-        let Some((ui, body)) = self.notebooks_table_parts() else {
+        let group = [0, 1].into_iter().find(|group| self.editor.shown_in_group(*group) == Some(tab));
+        let body = group.map_or(Rect::ZERO, |group| self.documents_text_place(group));
+        let Some(ui) = self.notebooks_table_ui() else {
             return;
         };
-        let usable = body.width > 1.0 && body.height > 1.0;
-        let show = active && usable;
+        let show = body.width > 1.0 && body.height > 1.0;
         if ui.is_visible(widget) != show {
             ui.set_visible(widget, show);
         }

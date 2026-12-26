@@ -75,6 +75,8 @@ pub(super) struct ToolsState {
     pub(super) debug_trust_needed: bool,
     /// What waits for the user's yes to a folder.
     pub(super) after_trust: Option<run::AfterTrust>,
+    /// What the card says that offers a way on after a start that was refused.
+    refused: Option<String>,
     /// The Python that was found to have debugpy.
     pub(super) python_with_debugpy: Option<String>,
     /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
@@ -107,6 +109,10 @@ impl super::HexApp {
         primary: Option<PathBuf>,
         extra: Vec<PathBuf>,
     ) {
+        if primary.as_deref() != self.tools.workspace_root() {
+            self.tools_start_goes_on();
+            self.tools_forget_trust_question();
+        }
         self.tools
             .set_workspace_roots(primary.clone(), extra.clone());
         self.stops_of_project(primary.as_deref());
@@ -343,6 +349,10 @@ impl super::HexApp {
                         self.tools_notify_no_server(&loc.path, "The list of symbols");
                     }
                 }
+                true
+            }
+            "debug.trust_not_now" => {
+                self.tools_state.after_trust = None;
                 true
             }
             "debug.trust_workspace_and_run" => {
@@ -764,7 +774,9 @@ impl super::HexApp {
         // Before a breakpoint is taken away, for a game that was started to wait for it.
         self.tools_follow_game();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
-        self.intelligence_note_pointer(c.input.mouse);
+        // Out of the window it rests on nothing.
+        let at = if c.input.is_pointer_away() { horizon_core::Vec2::splat(-1.0e9) } else { c.input.mouse };
+        self.intelligence_note_pointer(at);
         self.tools_setup_frame();
         self.tools_poll_setup_f5();
         self.stops_follow_typing();
@@ -1142,14 +1154,11 @@ impl super::HexApp {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    if on_it && self.tools_find_references() {
+                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }
-                    self.queue.push(AppAction::OpenFileAt {
-                        path,
-                        line,
-                        column: first.range.start.character as usize,
-                    });
+                    self.queue.push(go);
                 } else {
                     let what = match kind {
                         LspRequestKind::Declaration => "No declaration found",

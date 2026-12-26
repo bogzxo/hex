@@ -13,7 +13,7 @@
 //! match on `SidebarView` elsewhere (dock layout, session) is touched: while it is shown the
 //! other panes of the side bar are hidden, and choosing any rail view hides it again.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use horizon::prelude::*;
 use horizon_core::Insets;
@@ -27,7 +27,7 @@ mod symbol_list;
 use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator, Glyph};
 use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
 use super::HexApp;
-use crate::editor::{Crumb, CrumbKind, CrumbTarget, OutlineCrumb, TabId};
+use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
 use crate::search::{SymbolKind, first_document_symbols};
 
 /// How long the typing has to stop before the outline is worked out again.
@@ -108,16 +108,17 @@ struct Piece {
     width: f32,
 }
 
-/// The breadcrumbs row: a background and the pieces, rebuilt when the crumbs change.
+/// The breadcrumbs of one editor group: a background and the pieces, rebuilt when the crumbs change.
 #[derive(Default)]
 struct CrumbBar {
     background: Option<WidgetId>,
     pieces: Vec<Piece>,
     key: String,
+    /// The tab that the declarations are of, and they themselves.
+    tab: Option<TabId>,
+    outline: Vec<OutlineCrumb>,
     /// What the row was last placed for: where, and how much of it.
     placed: Option<(Rect, usize)>,
-    shown: bool,
-    slot_margin: f32,
 }
 
 /// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
@@ -138,10 +139,25 @@ pub(super) struct OutlineState {
     rows_stale: bool,
     follow: Option<usize>,
     caret_line: usize,
-    crumbs: CrumbBar,
-    crumb_outline: Vec<OutlineCrumb>,
-    crumb_roots: Vec<PathBuf>,
-    crumb_probe: Option<(TabId, u64, usize, bool, bool)>,
+    /// One row for each editor group. Without a split only the first is there.
+    crumbs: [CrumbBar; 2],
+    crumbs_shown: bool,
+    /// The room above the text as it is laid out.
+    slot_margin: f32,
+    crumb_probe: Option<CrumbProbe>,
+}
+
+/// What the breadcrumbs were last read for.
+#[derive(PartialEq)]
+struct CrumbProbe {
+    tab: TabId,
+    version: u64,
+    caret_line: usize,
+    eligible: bool,
+    possible: bool,
+    group: usize,
+    /// The tab that the other group shows, and its name.
+    beside: Option<(TabId, String)>,
 }
 
 fn contains_ci(text: &str, query: &str) -> bool {
@@ -217,16 +233,7 @@ impl HexApp {
                 sorts[i] = id;
             }
             let list = ui.add_child(root, OutlineList::new());
-            ui.set_style(
-                list,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(0.0, HEADER_H),
-                    fill: Fill::Both,
-                    ..Style::default()
-                },
-            );
+            ui.set_style(list, super::below_header(HEADER_H));
             ui.set_visible(root, false);
             // Put away or brought back, the pane slides with the side bar as `Horizon.UI`'s drawers do.
             let _ = ui.set_visual_property(root, "slide", horizon::ui::VisualValue::Text("left"));
@@ -295,7 +302,7 @@ impl HexApp {
 
     #[allow(dead_code)]
     pub(super) fn outline_crumbs_visible(&self) -> bool {
-        self.outline_state.crumbs.shown
+        self.outline_state.crumbs_shown
     }
 
     /// Puts the outline pane's visibility right (called by `sync_sidebar_visibility`).
@@ -371,10 +378,21 @@ impl HexApp {
         }
         self.outline_sync_list();
         self.outline_sync_rail();
-        let possible = eligible && self.outline_crumbs_possible();
-        let probe_key = (id, version, caret_line, eligible, possible);
-        if settled || self.outline_state.crumb_probe != Some(probe_key) {
-            self.outline_state.crumb_probe = Some(probe_key);
+        // With two editors in view each says which file it has, whatever that is.
+        let eligible = eligible || self.editor.is_split();
+        let group = self.editor.group_in_use();
+        let beside = self.editor.shown_in_group(1 - group).and_then(|id| self.editor.tab_by_id(id));
+        let probe = CrumbProbe {
+            tab: id,
+            version,
+            caret_line,
+            eligible,
+            possible: eligible && self.outline_crumbs_possible(),
+            group,
+            beside: beside.map(|(_, tab)| (tab.id(), tab.name().to_owned())),
+        };
+        if settled || self.outline_state.crumb_probe.as_ref() != Some(&probe) {
+            self.outline_state.crumb_probe = Some(probe);
             self.outline_sync_crumbs(eligible);
         }
     }
@@ -391,6 +409,7 @@ impl HexApp {
     }
 
     fn outline_set_items(&mut self, symbols: Vec<crate::search::SymbolEntry>) {
+        let group = self.editor.group_in_use();
         let st = &mut self.outline_state;
         st.items = symbols
             .into_iter()
@@ -402,7 +421,8 @@ impl HexApp {
                 kind: s.kind,
             })
             .collect();
-        st.crumb_outline = st
+        st.crumbs[group].tab = st.tab;
+        st.crumbs[group].outline = st
             .items
             .iter()
             .map(|it| OutlineCrumb {
@@ -592,17 +612,21 @@ impl HexApp {
 
     /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.
     pub(super) fn outline_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(target) = self
-            .outline_state
-            .crumbs
-            .pieces
-            .iter()
-            .find(|piece| piece.id == widget)
-            .map(|piece| piece.target.clone())
+        let rows = self.outline_state.crumbs.iter().enumerate();
+        let pressed = rows.flat_map(|(group, row)| row.pieces.iter().map(move |piece| (group, piece)));
+        let Some((group, target)) =
+            pressed.into_iter().find(|(_, piece)| piece.id == widget).map(|(group, piece)| (group, piece.target.clone()))
         else {
             return false;
         };
         if matches!(action, Action::Pressed) {
+            // What is said of a file is done in the editor that shows it.
+            if target.is_some()
+                && group != self.editor.group_in_use()
+                && let Some(tab) = self.editor.shown_in_group(group)
+            {
+                self.documents_show_in(group, tab);
+            }
             match target {
                 Some(CrumbTarget::RevealFile) => {
                     // The explorer, shown (never toggled away), with the file selected in it.
@@ -649,24 +673,24 @@ impl HexApp {
     /* Breadcrumbs                                                                              */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Whether the breadcrumbs row has a place: a text tab that owns the whole centre.
+    /// Whether the breadcrumbs have a place: over a text, and over both editors of a split.
     fn outline_crumbs_possible(&self) -> bool {
         self.editor
             .active_tab()
-            .is_some_and(|tab| !tab.is_diff() && !tab.is_placeholder())
+            .is_some_and(|tab| (!tab.is_diff() && !tab.is_placeholder()) || self.editor.is_split())
             && self.settings.borrow().breadcrumbs
-            && !self.editor.is_split()
             && !self.designer_covers_editor()
             && !self.dawn_chrome_hidden()
             && !self.mode_covers_workbench()
-            && self.guidance_is_visible(super::reveal::Feature::Breadcrumbs)
+            // Somebody new to Hex sees them later, but which of two editors has which file isn't left for later.
+            && (self.editor.is_split() || self.guidance_is_visible(super::reveal::Feature::Breadcrumbs))
     }
 
     /// Builds the pieces for the active document's crumbs when they changed, and shows or hides
     /// the row. `eligible` is whether there is a document to show them for.
     fn outline_sync_crumbs(&mut self, eligible: bool) {
         let possible = eligible && self.outline_crumbs_possible();
-        if possible != self.outline_state.crumbs.shown && self.documents_text_stays() {
+        if possible != self.outline_state.crumbs_shown && self.documents_text_stays() {
             // Looked at again in the next frame, until the button is up.
             self.outline_state.crumb_probe = None;
             return;
@@ -678,36 +702,51 @@ impl HexApp {
         let roots = self.nav_roots();
         // The breadcrumbs are read from the tab, so its widget has to be back in it.
         self.unmount_active_editor();
-        let crumbs = self
-            .editor
-            .active_breadcrumbs(&roots, &self.outline_state.crumb_outline);
+        let here = self.editor.group_in_use();
+        let front = self.editor.active_tab().map(EditorTab::id);
+        let bars = &self.outline_state.crumbs;
+        let outline = if bars[here].tab == front { bars[here].outline.as_slice() } else { &[] };
+        let crumbs = self.editor.active_breadcrumbs(&roots, outline);
+        self.outline_set_crumbs(here, &crumbs);
+        // The other group's caret stays where it is, so what is said of its place is still right. Another file there is
+        // named without one.
+        let beside = self.editor.shown_in_group(1 - here).filter(|_| self.editor.is_split());
+        let tab = beside.and_then(|id| self.editor.tab_by_id(id)).map(|(_, tab)| tab);
+        // The caret of a second view isn't in the tab, where only the one with the text is.
+        let bar = &self.outline_state.crumbs[1 - here];
+        let is_named = tab.is_some_and(|tab| self.editor.is_twin() && bar.tab == beside && bar.key.contains(tab.name()));
+        let crumbs = tab.filter(|_| !is_named).map(|tab| {
+            let outline = if bar.tab == beside { bar.outline.as_slice() } else { &[] };
+            tab.breadcrumbs(&roots, outline)
+        });
+        if !is_named {
+            self.outline_set_crumbs(1 - here, &crumbs.unwrap_or_default());
+        }
+        self.outline_show_crumbs(true);
+    }
+
+    /// Puts the crumbs of a group there, unless they are the ones that are there.
+    fn outline_set_crumbs(&mut self, group: usize, crumbs: &[Crumb]) {
         let key = crumbs
             .iter()
             .map(|c| format!("{:?}:{}", c.kind, c.text))
             .collect::<Vec<_>>()
             .join("\u{1}");
-        if key != self.outline_state.crumbs.key || self.outline_state.crumbs.pieces.is_empty() {
-            self.outline_state.crumb_roots = roots;
-            self.outline_build_crumbs(&crumbs);
-            self.outline_state.crumbs.key = key;
+        if key != self.outline_state.crumbs[group].key {
+            self.outline_build_crumbs(group, crumbs);
+            self.outline_state.crumbs[group].key = key;
+            self.layout_dirty = true;
         }
-        self.outline_show_crumbs(true);
     }
 
-    fn outline_build_crumbs(&mut self, crumbs: &[Crumb]) {
-        let old: Vec<WidgetId> = self
-            .outline_state
-            .crumbs
-            .pieces
-            .drain(..)
-            .map(|piece| piece.id)
-            .collect();
+    fn outline_build_crumbs(&mut self, group: usize, crumbs: &[Crumb]) {
+        let old: Vec<WidgetId> = self.outline_state.crumbs[group].pieces.drain(..).map(|piece| piece.id).collect();
         for id in old {
             self.ui.remove(id);
         }
-        if self.outline_state.crumbs.background.is_none() {
+        if self.outline_state.crumbs[group].background.is_none() {
             let background = self.ui.add(CrumbGround);
-            self.outline_state.crumbs.background = Some(background);
+            self.outline_state.crumbs[group].background = Some(background);
         }
         let font = self.ui.font.clone();
         let px = self.theme.typography().body_px(&font) - 1.0;
@@ -730,43 +769,31 @@ impl HexApp {
                 CrumbKind::File => None,
                 _ => Some(crumb.target.clone()),
             };
-            self.outline_state
-                .crumbs
-                .pieces
-                .push(Piece { id, target, width });
+            self.outline_state.crumbs[group].pieces.push(Piece { id, target, width });
             if !last {
                 // a passive Codicon chevron: a disabled `Button` paints no glyph at all
                 let sep = self.ui.add(CrumbSeparator);
-                self.outline_state.crumbs.pieces.push(Piece {
+                self.outline_state.crumbs[group].pieces.push(Piece {
                     id: sep,
                     target: None,
                     width: 20.0,
                 });
             }
         }
-        self.outline_state.crumbs.placed = None;
+        self.outline_state.crumbs[group].placed = None;
     }
 
     fn outline_show_crumbs(&mut self, shown: bool) {
-        if self.outline_state.crumbs.shown != shown {
-            let ids: Vec<WidgetId> = self
-                .outline_state
-                .crumbs
-                .pieces
-                .iter()
-                .map(|piece| piece.id)
-                .chain(self.outline_state.crumbs.background)
-                .collect();
-            self.outline_state.crumbs.shown = shown;
-            for id in ids {
-                self.ui.set_visible(id, shown);
+        if self.outline_state.crumbs_shown != shown {
+            self.outline_state.crumbs_shown = shown;
+            for group in [0, 1] {
+                self.outline_place_crumbs(group, Rect::ZERO);
             }
-            self.outline_state.crumbs.placed = None;
             self.layout_dirty = true;
         }
         let top = self.outline_editor_top(shown);
-        if (self.outline_state.crumbs.slot_margin - top).abs() > 0.01 {
-            self.outline_state.crumbs.slot_margin = top;
+        if (self.outline_state.slot_margin - top).abs() > 0.01 {
+            self.outline_state.slot_margin = top;
             self.outline_set_slot_margin(top);
         }
     }
@@ -779,12 +806,12 @@ impl HexApp {
 
     /// The room above the text as it is laid out now.
     pub(super) fn outline_text_top(&self) -> f32 {
-        self.outline_state.crumbs.slot_margin
+        self.outline_state.slot_margin
     }
 
     /// The height of the breadcrumbs row, nothing while it is away.
     pub(super) fn outline_crumbs_height(&self) -> f32 {
-        if self.outline_state.crumbs.shown {
+        if self.outline_state.crumbs_shown {
             CRUMB_H
         } else {
             0.0
@@ -799,9 +826,9 @@ impl HexApp {
                 self.read_center_ui(|ui| ui.style(slot).filter(|s| s.fill != Fill::None).map(|s| s.margin.top))
                     .flatten()
             })
-            .unwrap_or(self.outline_state.crumbs.slot_margin);
+            .unwrap_or(self.outline_state.slot_margin);
         if (current - top).abs() > 0.01 {
-            self.outline_state.crumbs.slot_margin = top;
+            self.outline_state.slot_margin = top;
             self.outline_set_slot_margin(top);
         }
     }
@@ -832,73 +859,80 @@ impl HexApp {
         self.layout_dirty = true;
     }
 
-    /// Places the breadcrumbs row at the top of the centre body. Call from `fit_layout` with the
-    /// centre body rectangle.
+    /// Places the breadcrumbs at the top of each editor. Call from `fit_layout` with the centre body rectangle.
     pub(super) fn outline_layout_crumbs(&mut self, body: Rect) {
-        let shown = self.outline_state.crumbs.shown && !body.is_empty();
-        let top = if body.is_empty() {
-            0.0
-        } else {
-            self.outline_editor_top(shown)
-        };
+        let shown = self.outline_state.crumbs_shown && !body.is_empty();
+        let top = if body.is_empty() { 0.0 } else { self.outline_editor_top(shown) };
         self.outline_keep_slot_margin(top);
-        if !shown {
-            if let Some(background) = self.outline_state.crumbs.background {
-                self.ui.set_visible(background, false);
-            }
-            let ids: Vec<WidgetId> = self
-                .outline_state
-                .crumbs
-                .pieces
-                .iter()
-                .map(|p| p.id)
-                .collect();
-            for id in ids {
-                self.ui.set_visible(id, false);
-            }
-            self.outline_state.crumbs.placed = None;
+        for group in [0, 1] {
+            let place = self.documents_group_place(group);
+            let is_there = shown && !place.is_empty();
+            let row = Rect::new(body.x + place.x, body.y + place.y, place.width, CRUMB_H);
+            self.outline_place_crumbs(group, if is_there { row } else { Rect::ZERO });
+        }
+    }
+
+    /// What the breadcrumbs of a group say and where they are, empty while they aren't there.
+    #[cfg(test)]
+    pub(super) fn outline_crumbs_of(&self, group: usize) -> (String, Rect) {
+        let bar = &self.outline_state.crumbs[group];
+        let place = bar.placed.map_or(Rect::ZERO, |(place, _)| place);
+        let texts: Vec<_> = bar.key.split('\u{1}').filter_map(|crumb| Some(crumb.split_once(':')?.1)).collect();
+        (if place.is_empty() { String::new() } else { texts.join(" > ") }, place)
+    }
+
+    /// Places the breadcrumbs of a group in `row`, or puts them away when there is none.
+    fn outline_place_crumbs(&mut self, group: usize, row: Rect) {
+        let bar = &mut self.outline_state.crumbs[group];
+        let key = (row, bar.pieces.len());
+        if bar.placed.replace(key) == Some(key) {
             return;
         }
-        let key = (body, self.outline_state.crumbs.pieces.len());
-        if self.outline_state.crumbs.placed == Some(key) {
-            return;
-        }
-        self.outline_state.crumbs.placed = Some(key);
-        if let Some(background) = self.outline_state.crumbs.background {
-            self.ui.set_style(
-                background,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(body.x, body.y),
-                    size: vec2(body.width, CRUMB_H),
-                    ..Style::default()
-                },
-            );
-        }
-        let pieces = self.outline_state.crumbs.pieces.clone();
-        let mut x = body.x + CRUMB_LEFT;
-        for Piece { id, width, .. } in pieces {
-            if x + width > body.right() {
-                self.ui.set_visible(id, false);
-                continue;
-            }
-            self.ui.set_visible(id, true);
-            self.ui.set_style(
-                id,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(x, body.y + CRUMB_PAD_Y),
-                    size: vec2(width, CRUMB_H - CRUMB_PAD_Y * 2.0),
-                    ..Style::default()
-                },
-            );
-            self.ui.set_z(id, 2);
-            x += width;
-        }
-        if let Some(background) = self.outline_state.crumbs.background {
+        let at = |x: f32, y: f32, size: Vec2| Style {
+            anchor: Origin::TopLeft,
+            pivot: Some(Origin::TopLeft),
+            position: vec2(x, y),
+            size,
+            ..Style::default()
+        };
+        if let Some(background) = bar.background {
+            self.ui.set_visible(background, !row.is_empty());
+            self.ui.set_style(background, at(row.x, row.y, vec2(row.width, CRUMB_H)));
             self.ui.set_z(background, 1);
+        }
+        let mut x = row.x + CRUMB_LEFT;
+        for Piece { id, width, .. } in &bar.pieces {
+            let fits = !row.is_empty() && x + width <= row.right();
+            self.ui.set_visible(*id, fits);
+            if fits {
+                self.ui.set_style(*id, at(x, row.y + CRUMB_PAD_Y, vec2(*width, CRUMB_H - CRUMB_PAD_Y * 2.0)));
+                self.ui.set_z(*id, 2);
+                x += width;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::panel_tests::with_an_edge;
+    use crate::app::shortcut_tests::app;
+
+    /// The last name in a long file is at the lower edge and not below it.
+    #[test]
+    fn the_list_of_the_outline_ends_at_the_status_bar() {
+        for scale in [1.0, 2.0] {
+            let (mut window, folder, edge) = with_an_edge("outline-end", scale);
+            app(&mut window).outline_toggle();
+            window.frame();
+            window.comes_to_rest();
+            let hex = app(&mut window);
+            let list = hex.outline_state.widgets.as_ref().expect("the outline").list;
+            let place = hex.with_sidebar_ui(|ui| ui.bounds(list)).flatten().expect("its place");
+            assert!(place.height > 100.0, "it has no room, {place:?}");
+            assert!(place.bottom() <= edge + 0.5, "it goes to {}, the edge is at {edge}, scale {scale}", place.bottom());
+            drop(window);
+            let _ = std::fs::remove_dir_all(folder);
         }
     }
 }

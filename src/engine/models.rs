@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use glam::Affine3;
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
 use horizon::render3d::GpuLayer;
@@ -16,7 +17,7 @@ use horizon::render3d::nanite::{CollisionMesh, CookOptions};
 use horizon_graphics::Image;
 
 use super::document::{Document, field_value, unquote};
-use super::model_picture;
+use super::model_picture::Shape;
 
 const MESH: &str = "Mesh3D";
 /// Above that a file is only prepared for a scene that has the model, and not for its card alone.
@@ -53,6 +54,8 @@ type Drawn = (PathBuf, Option<Image>);
 pub(super) enum News {
     /// For its card among the assets.
     Says(PathBuf, String),
+    /// Its card can't show it, and why.
+    CannotShow(PathBuf, String),
     /// What it looks like, for its card.
     Picture(PathBuf, Image),
     /// It can't be shown, and why.
@@ -260,8 +263,7 @@ impl Models {
             let percent = match state {
                 Some(CookState::Ready(cooked)) => {
                     let header = cooked.mesh.header();
-                    let colors = model_picture::colors_of(&cooked.materials, &cooked.collision);
-                    ready.push((file.clone(), cooked.collision.clone(), colors));
+                    ready.push((file.clone(), cooked.clone()));
                     // A card has room for no more than that.
                     let count = header.source_triangles;
                     let text = format!("{} triangle{}", short(count), if count == 1 { "" } else { "s" });
@@ -272,8 +274,8 @@ impl Models {
                 }
                 Some(CookState::Failed(why)) => {
                     self.had.insert(file.clone(), written(&file));
-                    news.push(News::Says(file, "Can't be shown".into()));
-                    // Why a file that nothing uses is broken can wait until something does.
+                    news.push(News::CannotShow(file, why.to_string()));
+                    // A file that nothing uses says it only on its card.
                     news.extend(path.map(|path| News::Problem(format!("{path} can't be shown: {why}"))));
                     model.waits = None;
                     continue;
@@ -294,8 +296,10 @@ impl Models {
         if !ready.is_empty() {
             let (count, send) = (ready.len(), self.pictures.0.clone());
             let draw = move || {
-                for (file, mesh, colors) in ready {
-                    let picture = model_picture::draw_colored(&mesh.positions, &mesh.indices, colors);
+                for (file, cooked) in ready {
+                    let mut shape = Shape::default();
+                    shape.add_model(Affine3::IDENTITY, &cooked, None);
+                    let picture = shape.draw();
                     // Nobody waits for it any more when the project was closed.
                     if send.send((file, picture)).is_err() {
                         return;

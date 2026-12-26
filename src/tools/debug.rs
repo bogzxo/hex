@@ -2695,6 +2695,10 @@ impl DebugManager {
                             self.console.push_error(format!("Stopped on a runtime error: {text}"));
                         }
                         refresh_on_stop = true;
+                        // A debugger that took a breakpoint as it was asked for says nothing of it, nor how often one with a condition is met.
+                        for path in self.breakpoints.keys().cloned().collect::<Vec<_>>() {
+                            self.refresh_breakpoint_statuses(&session, &path);
+                        }
                         events.push(DebugManagerEvent::SessionEvent(ev));
                     }
                     DebugEventKind::Continued => {

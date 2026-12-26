@@ -115,6 +115,17 @@ pub const SEARCH_HINT: &str =
 /// How many matches are listed while a search still goes on. Each frame that brings some lists them all anew.
 const MOST_ARRIVING: usize = 2_000;
 
+/// Where the file of a result comes up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenResult {
+    /// In the tab for looking at files.
+    Preview,
+    /// In a tab that stays.
+    Tab,
+    /// Beside the file in use.
+    Beside,
+}
+
 /// Headless workspace Find & Replace controller matching C# `DawnScene.SearchView` and
 /// `DawnScene.SearchReplace`.
 ///
@@ -142,6 +153,8 @@ pub struct SearchState {
     groups: Vec<FileGroup>,
     collapsed_keys: HashSet<String>,
     selected_index: Option<usize>,
+    /// The selected one was opened, and isn't only lit because it is the first.
+    is_visited: bool,
     error: Option<String>,
     truncated: bool,
     files_scanned: usize,
@@ -182,6 +195,7 @@ impl SearchState {
             groups: Vec::new(),
             collapsed_keys: HashSet::new(),
             selected_index: None,
+            is_visited: false,
             error: None,
             truncated: false,
             files_scanned: 0,
@@ -615,6 +629,7 @@ impl SearchState {
         self.results = results;
         self.rebuild_groups();
         let kept = selected.and_then(|selected| self.results.iter().position(|result| place(result) == selected));
+        self.is_visited &= kept.is_some();
         self.selected_index = kept.or((!self.results.is_empty()).then_some(0));
     }
 
@@ -738,18 +753,30 @@ impl SearchState {
         Some(self.results[prev].location())
     }
 
-    /// Queues the opening of the selected result, in a tab that stays or in the one for looking at files, and returns it.
-    pub fn activate_selected(&mut self, stays: bool) -> Option<AppAction> {
+    /// Queues the opening of the selected result and returns it.
+    pub fn activate_selected(&mut self, how: OpenResult) -> Option<AppAction> {
         let idx = self.selected_index?;
         let item = self.results.get(idx)?;
         let (path, line, column) = (item.path.clone(), item.line, item.column);
-        let action = if stays {
-            AppAction::OpenFileAt { path, line, column }
-        } else {
-            AppAction::PreviewFile { path, at: Some((line, column)) }
+        let action = match how {
+            OpenResult::Preview => AppAction::PreviewFile { path, at: Some((line, column)) },
+            OpenResult::Tab => AppAction::OpenFileAt { path, line, column },
+            OpenResult::Beside => AppAction::OpenBeside { path, at: Some((line, column)) },
         };
         self.actions.push(action.clone());
+        self.is_visited = true;
         Some(action)
+    }
+
+    /// Opens the next match to look at it, or the one before. The first time it is the one that is lit already. `false`
+    /// when there is none.
+    fn step(&mut self, forward: bool) -> bool {
+        if !forward {
+            self.select_prev();
+        } else if self.is_visited || self.selected_index.is_none() {
+            self.select_next();
+        }
+        self.activate_selected(OpenResult::Preview).is_some()
     }
 
     fn clamp_selection(&mut self) {
@@ -1281,6 +1308,14 @@ impl SearchPanel {
 
     pub fn drain_actions(&mut self) -> Vec<AppAction> {
         self.state.drain_actions()
+    }
+
+    /// Goes to the next match or to the one before, wherever the keyboard is. `bounds` is where the panel is.
+    pub fn step(&mut self, forward: bool, bounds: Rect) -> bool {
+        let goes = self.state.step(forward);
+        let tree = self.layout_rects(bounds).tree_rect;
+        self.reveal_selected(tree);
+        goes
     }
 
     /// Returns `true` once if the user explicitly clicked the confirmed "Replace" button in the
@@ -2560,7 +2595,8 @@ impl Widget for SearchPanel {
                                 .last_click
                                 .replace((flat, event.time))
                                 .is_some_and(|(row, at)| row == flat && event.time - at < DOUBLE_CLICK_SECS);
-                            if self.state.activate_selected(double).is_some() {
+                            let how = if double { OpenResult::Tab } else { OpenResult::Preview };
+                            if self.state.activate_selected(how).is_some() {
                                 self.note(false);
                                 ctx.emit(Action::Selected(flat));
                             }
@@ -2654,8 +2690,10 @@ impl Widget for SearchPanel {
                     }
                     Key::Enter | Key::KeypadEnter => {
                         if self.focused_field.is_none() {
-                            // The results have the keys: Enter opens the selected match.
-                            if self.state.activate_selected(true).is_some()
+                            // The results have the keys: Enter opens the selected match, with Ctrl beside the file in use.
+                            let beside = event.modifiers.primary();
+                            let how = if beside { OpenResult::Beside } else { OpenResult::Tab };
+                            if self.state.activate_selected(how).is_some()
                                 && let Some(index) = self.state.selected_index
                             {
                                 self.note(false);

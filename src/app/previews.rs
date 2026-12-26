@@ -461,6 +461,10 @@ struct Parts<'a> {
     state: &'a mut PreviewsState,
     /// The document body in window space (the center `Ui` is positioned relative to its corner).
     window_body: Rect,
+    /// Where the editor of the group with the keyboard is, from that corner.
+    body: Rect,
+    /// The tab of the other group, and where its editor is.
+    beside: Option<(TabId, Rect)>,
 }
 
 fn pane_style(r: Rect) -> Style {
@@ -527,12 +531,7 @@ impl Parts<'_> {
         let st = &mut *self.state;
         // Leaves the room of the breadcrumbs and the other rows above the text, so preview toolbars never clip
         // under them.
-        let body = Rect::new(
-            0.0,
-            crumb_top,
-            self.window_body.width,
-            (self.window_body.height - crumb_top).max(0.0),
-        );
+        let body = self.body;
         let usable = body.width > 1.0 && body.height > 1.0;
         let mut say = None;
 
@@ -565,14 +564,16 @@ impl Parts<'_> {
             View::Picture(id) => Some(*id),
             _ => None,
         };
+        let places = [active_picture.map(|id| (id, body)), self.beside];
         for (id, pane) in &mut st.pictures {
-            let show = usable && Some(*id) == active_picture;
+            let place = places.iter().flatten().find(|(shown, _)| shown == id).map(|(_, place)| *place);
+            let place = place.filter(|place| place.width > 1.0 && place.height > 1.0);
             if let Some(root) = pane.preview.root() {
-                set_shown(ui, root, show);
+                set_shown(ui, root, place.is_some());
             }
-            if show && pane.applied != Some(body) {
-                pane.preview.layout(ui, body);
-                pane.applied = Some(body);
+            if let Some(place) = place.filter(|place| pane.applied != Some(*place)) {
+                pane.preview.layout(ui, place);
+                pane.applied = Some(place);
             }
         }
         if let Some(id) = active_picture {
@@ -599,7 +600,7 @@ impl Parts<'_> {
             View::Pair(id) if usable => Some(*id),
             _ => None,
         };
-        st.place_pairs(ui, active_pair, body);
+        st.place_pairs(ui, [active_pair.map(|id| (id, body)), self.beside]);
 
         // ---- the Markdown page --------------------------------------------------------------
         let markdown_shown = match (view, mode) {
@@ -802,6 +803,10 @@ impl super::HexApp {
     // ------------------------------------------------------------------
 
     fn previews_parts(&mut self) -> Option<Parts<'_>> {
+        let front = self.editor.group_in_use();
+        let body = self.documents_text_place(front);
+        let beside = self.documents_tab_beside().map(|tab| (tab, self.documents_text_place(1 - front)));
+        let beside = beside.filter(|_| !self.extensions_overlay_active());
         let wb_id = self.workbench_host?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
         let window_body = wb.center_rects().1;
@@ -811,7 +816,20 @@ impl super::HexApp {
             theme: &self.theme,
             state: &mut self.previews_state,
             window_body,
+            body,
+            beside,
         })
+    }
+
+    /// Whether a tab shows a picture, or two of them, in place of a text.
+    pub(super) fn previews_has_picture(&self, tab: TabId) -> bool {
+        self.previews_state.pictures.contains_key(&tab) || self.previews_state.pairs.contains_key(&tab)
+    }
+
+    /// The center widget with the picture of a tab.
+    pub(super) fn previews_picture_widget(&self, tab: TabId) -> Option<WidgetId> {
+        let pair = || self.previews_state.pairs.get(&tab)?.view();
+        self.previews_state.pictures.get(&tab).map_or_else(pair, |pane| pane.preview.root())
     }
 
     /// What the center shows for the active tab right now.

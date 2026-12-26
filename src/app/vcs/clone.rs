@@ -24,11 +24,6 @@ pub(super) struct Clones {
     typed: String,
 }
 
-/// What happens when a card is closed that only told something.
-fn nothing() -> AppAction {
-    AppAction::StatusMessage { text: String::new(), is_error: false }
-}
-
 fn button(label: &str, command: &str) -> NoticeAction {
     NoticeAction::new(label, AppAction::RunCommand(command.to_owned()))
 }
@@ -79,7 +74,7 @@ impl HexApp {
             Err(why) => return self.vcs_clone_failed(&why),
         };
         let card = format!("Cloning {} into {}", cloning.name(), beside.display());
-        self.shell_ask(NoticeSeverity::Info, card.clone(), vec![button("Cancel", "vcs.cancel_clone")], nothing());
+        self.shell_ask(NoticeSeverity::Info, card.clone(), vec![button("Cancel", "vcs.cancel_clone")], None);
         self.vcs_state.clones.card = card;
         self.vcs_state.clones.running = Some(cloning);
     }
@@ -106,7 +101,7 @@ impl HexApp {
                     buttons.push(NoticeAction::new("Open in New Window", AppAction::OpenFolderInNewWindow(folder.clone())));
                 }
                 let text = format!("{} was cloned into {}", cloning.name(), folder.display());
-                self.shell_ask(NoticeSeverity::Info, text, buttons, nothing());
+                self.shell_ask(NoticeSeverity::Info, text, buttons, None);
             }
             Err(_) if cloning.is_stopped() => self.set_status(format!("Cloning {} was cancelled.", cloning.name()), false),
             Err(why) => self.vcs_clone_failed(&format!("{} couldn't be cloned.\n{why}", cloning.name())),
@@ -122,7 +117,7 @@ impl HexApp {
             }
         }
         lines.truncate(MOST_LINES);
-        self.shell_ask(NoticeSeverity::Error, lines.join("\n"), vec![button("Try Again", "vcs.clone")], nothing());
+        self.shell_ask(NoticeSeverity::Error, lines.join("\n"), vec![button("Try Again", "vcs.clone")], None);
     }
 
     /// Hex closes and doesn't leave half a copy behind.

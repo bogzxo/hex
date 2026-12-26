@@ -131,9 +131,8 @@ impl HexApp {
             Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
-                position: vec2(0.0, 32.0),
                 fill: Fill::Both,
-                margin: Insets::new(8.0, 0.0, 8.0, 8.0),
+                margin: Insets::new(8.0, 32.0, 8.0, 8.0),
                 ..Style::default()
             },
         );
@@ -213,7 +212,7 @@ impl HexApp {
         }
         let editor_top = if chips.is_empty() { 32.0 } else { 56.0 };
         if let Some(mut style) = self.ui.style(editor).cloned() {
-            style.position = vec2(0.0, editor_top);
+            style.margin.top = editor_top;
             self.ui.set_style(editor, style);
         }
         if let Some(w) = self.dawn_state.note.widgets.as_mut() {
@@ -459,5 +458,29 @@ impl HexApp {
             return true;
         }
         panel == widget || editor == widget
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::panel_tests::with_an_edge;
+    use crate::app::shortcut_tests::app;
+
+    /// The last line of a long note is in the card and not below it.
+    #[test]
+    fn the_text_of_a_note_ends_in_its_card() {
+        for scale in [1.0, 2.0] {
+            let (mut window, folder, _) = with_an_edge("note-end", scale);
+            app(&mut window).dawn_note_toggle();
+            window.frame();
+            window.frame();
+            let hex = app(&mut window);
+            let (card, text) = hex.dawn_state.note.widgets.as_ref().map(|note| (note.panel, note.editor)).expect("the note");
+            let [card, text] = [card, text].map(|id| hex.ui.bounds(id).expect("its place"));
+            assert!(text.height > 100.0, "it has no room, {text:?}");
+            assert!(text.bottom() <= card.bottom(), "the text goes to {}, the card to {}, scale {scale}", text.bottom(), card.bottom());
+            drop(window);
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
 }

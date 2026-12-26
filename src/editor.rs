@@ -11,6 +11,7 @@ mod diagnostics;
 mod diff;
 mod disk;
 mod file_io;
+mod groups;
 pub(crate) mod legacy;
 mod nav;
 mod saving;
@@ -46,6 +47,7 @@ pub use self::file_io::{
     normalize_to_lf, paths_equal, read_binary_lossy, read_document_file, with_line_endings,
     write_atomic,
 };
+pub use self::groups::TabPlace;
 pub use self::nav::{EditPlaces, NavLocation, NavigationHistory};
 pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
 pub use self::saving::Written;
@@ -287,6 +289,8 @@ pub struct EditorTab {
     /// Whether the text differs from the saved one, and which two texts that was said of. It is asked for every tab
     /// in every frame.
     compared: RefCell<Option<Compared>>,
+    /// Which of the two groups of a split have it.
+    groups: [bool; 2],
 }
 
 /// The key of a document, the saved text it was compared with, and whether they differ.
@@ -295,6 +299,12 @@ type Compared = ((u64, u64), Arc<str>, bool);
 impl EditorTab {
     pub fn id(&self) -> TabId {
         self.id
+    }
+
+    /// Which of the two groups of a split have it.
+    #[must_use]
+    pub fn groups(&self) -> [bool; 2] {
+        self.groups
     }
 
     pub fn name(&self) -> &str {
@@ -456,6 +466,12 @@ impl EditorTab {
         self.diff.as_deref().map(|d| d.kind)
     }
 
+    /// Where the file is and which of its declarations the caret is in.
+    pub fn breadcrumbs(&self, roots: &[PathBuf], outline: &[OutlineCrumb]) -> Vec<Crumb> {
+        let outline = if self.can_split() { outline } else { &[] };
+        breadcrumbs(self.path(), &self.name, roots, outline, self.caret().line)
+    }
+
     pub fn can_split(&self) -> bool {
         self.diff.is_none() && !self.placeholder
     }
@@ -612,6 +628,8 @@ pub struct Editor {
     split_focused_secondary: bool,
     /// The active tab is in the left pane.
     split_active_left: bool,
+    /// Where the next tab comes to the front, if somebody said so.
+    aim: Option<groups::Aim>,
     twin: Option<Twin>,
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
@@ -645,6 +663,7 @@ impl Default for Editor {
             split_stacked: false,
             split_focused_secondary: false,
             split_active_left: true,
+            aim: None,
             twin: None,
             pending_close: None,
             last_external_poll: None,
@@ -719,13 +738,7 @@ impl Editor {
     /// the file, then the `outline` entries the caret's line is inside of. Empty without a tab, and
     /// for a diff (its title says where it is) only the file.
     pub fn active_breadcrumbs(&self, roots: &[PathBuf], outline: &[OutlineCrumb]) -> Vec<Crumb> {
-        let Some(tab) = self.active_tab() else {
-            return Vec::new();
-        };
-        if tab.diff.is_some() || tab.placeholder {
-            return breadcrumbs(tab.path(), &tab.name, roots, &[], 0);
-        }
-        breadcrumbs(tab.path(), &tab.name, roots, outline, tab.caret().line)
+        self.active_tab().map(|tab| tab.breadcrumbs(roots, outline)).unwrap_or_default()
     }
 
     pub fn open_paths(&self) -> Vec<PathBuf> {
@@ -850,6 +863,7 @@ impl Editor {
             widget_is_out: false,
             diff_is_out: false,
             compared: RefCell::default(),
+            groups: [false; 2],
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);
@@ -943,6 +957,7 @@ impl Editor {
             widget_is_out: false,
             diff_is_out: false,
             compared: RefCell::default(),
+            groups: [false; 2],
         });
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -993,7 +1008,7 @@ impl Editor {
     /// show. `None` when it cannot be read as text.
     pub fn open_background(&mut self, path: &Path) -> Option<TabId> {
         let front = self.active;
-        // It goes into neither pane.
+        // Neither group shows it.
         let split = std::mem::take(&mut self.split_enabled);
         let opened = match self.open_checked(path) {
             Ok(OpenOutcome::Opened(id) | OpenOutcome::AlreadyOpen(id)) => Some(id),
@@ -1001,6 +1016,7 @@ impl Editor {
         };
         self.split_enabled = split;
         self.active = front;
+        self.adopt_tabs();
         opened
     }
 
@@ -1133,15 +1149,18 @@ impl Editor {
     }
 
     /// Makes a tab the one for looking at files. Gives the tab that was it before, which is to be closed. One that is to
-    /// stay by now, or that is in the other pane, stays as an ordinary tab.
+    /// stay by now, or that the other group has too, stays as an ordinary tab.
     pub fn begin_preview(&mut self, id: TabId) -> Option<TabId> {
-        let beside = self.split_tabs().1;
+        // Each group has one of its own.
+        let (is_split, here) = (self.is_split(), self.group_in_use());
+        let is_here = |tab: &EditorTab| !is_split || tab.groups[here];
+        let is_only_here = |tab: &EditorTab| !is_split || !tab.groups[1 - here];
         let earlier = self
             .tabs
             .iter()
-            .find(|tab| tab.id != id && tab.is_preview() && Some(tab.id) != beside)
+            .find(|tab| tab.id != id && tab.is_preview() && is_here(tab) && is_only_here(tab))
             .map(EditorTab::id);
-        for tab in &mut self.tabs {
+        for tab in self.tabs.iter_mut().filter(|tab| is_here(tab)) {
             tab.preview = tab.id == id || Some(tab.id) == earlier;
         }
         earlier
@@ -1229,29 +1248,34 @@ impl Editor {
                 self.active = Some(act - 1);
             }
         }
-        self.sync_split_after_close(closed_id);
+        self.sync_split_after_close();
         closed_path
     }
 
-    /// Closes all clean tabs except `active` (and pinned tabs when `keep_pinned` is true).
+    /// Closes all clean tabs of the group in use except `active` (and pinned tabs when `keep_pinned` is true).
     /// Returns IDs of dirty tabs that still need user confirmation.
     pub fn close_others(&mut self, keep_pinned: bool) -> Vec<TabId> {
         let keep_id = self.active_tab().map(EditorTab::id);
-        self.close_matching(keep_pinned, |tab| Some(tab.id) != keep_id)
+        self.close_matching(keep_pinned, self.only_group(), |tab| Some(tab.id) != keep_id)
     }
 
-    /// Closes all clean tabs behind `active`, those to the right of it.
+    /// Closes all clean tabs behind `active` in its group, those to the right of it.
     /// Returns IDs of dirty tabs that still need user confirmation.
     pub fn close_right(&mut self, keep_pinned: bool) -> Vec<TabId> {
         let Some(active) = self.active else { return Vec::new() };
         let right: Vec<TabId> = self.tabs[active + 1..].iter().map(EditorTab::id).collect();
-        self.close_matching(keep_pinned, |tab| right.contains(&tab.id))
+        self.close_matching(keep_pinned, self.only_group(), |tab| right.contains(&tab.id))
     }
 
     /// Closes all clean tabs (keeping pinned tabs when `keep_pinned` is true).
     /// Returns IDs of dirty tabs that still need user confirmation.
     pub fn close_all(&mut self, keep_pinned: bool) -> Vec<TabId> {
-        self.close_matching(keep_pinned, |_| true)
+        self.close_matching(keep_pinned, None, |_| true)
+    }
+
+    /// The group in use, `None` where there is only one.
+    fn only_group(&self) -> Option<usize> {
+        self.is_split().then(|| self.group_in_use())
     }
 
     pub fn reopen_closed(&mut self) -> Result<Option<TabId>, EditorError> {
@@ -1490,6 +1514,7 @@ impl Editor {
                 widget_is_out: false,
             diff_is_out: false,
             compared: RefCell::default(),
+            groups: [false; 2],
             });
             self.tabs.len() - 1
         };
@@ -1741,16 +1766,14 @@ impl Editor {
         let Some(active) = self.active_tab().filter(|tab| tab.can_split()) else {
             return false;
         };
-        let id = active.id;
-        let view = active.widget.scroll_offset();
-        let mut widget = CodeEditor::new(active.widget.document().text());
-        // The other pane has the text. Whoever goes to this one gets the text there first.
-        widget.read_only = true;
-        widget.set_scroll_offset(view);
-        self.twin = Some(Twin {
-            widget,
-            is_set_up: false,
-        });
+        let (id, twin) = (active.id, Twin::of(active));
+        if !self.is_split() {
+            self.begin_groups(0);
+        }
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.groups = [true; 2];
+        }
+        self.twin = Some(twin);
         self.split_enabled = true;
         self.split_secondary = Some(id);
         self.split_focused_secondary = false;
@@ -1846,18 +1869,23 @@ impl Editor {
         if !target.can_split() {
             return false;
         }
+        let is_active = self.active_tab().map(EditorTab::id) == Some(id);
         if !self.is_split() {
             self.split_stacked = false;
+            if is_active {
+                return self.split_with_itself();
+            }
+            self.begin_groups(0);
+            self.split_enabled = true;
+            self.split_active_left = true;
         }
-        let active_id = self.active_tab().map(EditorTab::id);
-        if active_id == Some(id) {
-            return self.split_with_itself();
+        let side = usize::from(self.split_active_left);
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            tab.groups[side] = true;
         }
-        self.twin = None;
-        self.split_enabled = true;
         self.split_secondary = Some(id);
-        self.split_focused_secondary = true;
-        self.split_active_left = true;
+        self.split_focused_secondary = !is_active;
+        self.pair_up();
         true
     }
 
@@ -1866,6 +1894,7 @@ impl Editor {
         self.split_secondary = None;
         self.split_focused_secondary = false;
         self.twin = None;
+        self.aim = None;
     }
 
     // ---------------------------------------------------------------------
@@ -2931,6 +2960,7 @@ impl Editor {
             widget_is_out: false,
             diff_is_out: false,
             compared: RefCell::default(),
+            groups: [false; 2],
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);
@@ -3016,68 +3046,18 @@ impl Editor {
         }
     }
 
-    fn sync_split_after_select(&mut self, prev: Option<TabId>, next: TabId) {
-        if !self.split_enabled {
-            return;
-        }
-        let can_split = self.tab_by_id(next).is_some_and(|(_, t)| t.can_split());
-        if !can_split {
-            self.unsplit();
-            return;
-        }
-        if self.is_twin() {
-            return;
-        }
-        // Another file came into the pane: the one that was shown twice stays beside it.
-        self.twin = None;
-        if self.split_secondary == Some(next) {
-            // Keep the two panes showing distinct tabs when swapping focus onto the secondary tab.
-            self.split_secondary = prev.filter(|&id| id != next);
-            self.split_focused_secondary = false;
-            self.split_active_left = !self.split_active_left;
-        }
-        if self.split_secondary.is_none() {
-            self.unsplit();
-        }
-    }
-
-    fn sync_split_after_close(&mut self, closed_id: TabId) {
-        if !self.split_enabled {
-            return;
-        }
-        if self.twin.is_some() {
-            if self.split_secondary == Some(closed_id) {
-                self.unsplit();
-            }
-            return;
-        }
-        if self.split_secondary == Some(closed_id) {
-            let active_id = self.active_tab().map(EditorTab::id);
-            self.split_secondary = self
-                .tabs
-                .iter()
-                .rev()
-                .find(|t| Some(t.id) != active_id && t.can_split())
-                .map(EditorTab::id);
-        }
-        // The pane whose file closed shows the one that is beside it already.
-        let active_id = self.active_tab().map(EditorTab::id);
-        if self.split_secondary.is_none() || self.split_secondary == active_id {
-            self.unsplit();
-        }
-    }
-
     fn cycle_tabs(&mut self, by: isize) -> bool {
-        let len = self.tabs.len();
-        if len <= 1 {
+        let here = self.tabs_of_group(self.group_in_use());
+        if here.len() <= 1 {
             return false;
         }
-        let current = self.active.unwrap_or(0) as isize;
-        let next = (current + by).rem_euclid(len as isize) as usize;
-        self.select_tab(next)
+        let current = here.iter().position(|place| Some(*place) == self.active).unwrap_or(0) as isize;
+        let next = (current + by).rem_euclid(here.len() as isize) as usize;
+        self.select_tab(here[next])
     }
 
-    fn close_matching<F>(&mut self, keep_pinned: bool, should_close: F) -> Vec<TabId>
+    /// With a `group` only its tabs, and one that the other group has too is only taken out of it.
+    fn close_matching<F>(&mut self, keep_pinned: bool, group: Option<usize>, should_close: F) -> Vec<TabId>
     where
         F: Fn(&EditorTab) -> bool,
     {
@@ -3086,8 +3066,12 @@ impl Editor {
         let mut kept = Vec::with_capacity(self.tabs.len());
         let mut closed_paths: Vec<(PathBuf, bool)> = Vec::new();
 
-        for tab in self.tabs.drain(..) {
-            let keep = !should_close(&tab) || (keep_pinned && tab.pinned);
+        for mut tab in self.tabs.drain(..) {
+            let mut keep = !should_close(&tab) || (keep_pinned && tab.pinned);
+            if let Some(group) = group.filter(|_| !keep) {
+                keep = !tab.groups[group] || tab.groups[1 - group];
+                tab.groups[group] &= !keep;
+            }
             if keep {
                 kept.push(tab);
             } else if tab.is_dirty() {
@@ -3107,16 +3091,7 @@ impl Editor {
         self.active = active_id
             .and_then(|id| self.tabs.iter().position(|t| t.id == id))
             .or_else(|| self.tabs.len().checked_sub(1));
-        if self.split_enabled {
-            let still_has_secondary = self
-                .split_secondary
-                .is_some_and(|sid| self.tabs.iter().any(|t| t.id == sid && t.can_split()));
-            let active_ok = self.active_tab().is_some_and(EditorTab::can_split);
-            let enough = self.is_twin() || self.twin.is_none() && self.tabs.len() >= 2;
-            if !still_has_secondary || !active_ok || !enough {
-                self.unsplit();
-            }
-        }
+        self.sync_split_after_close();
         dirty
     }
 

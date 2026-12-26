@@ -83,6 +83,7 @@ pub const fn bottom_tab_icon_name(tab: BottomTab) -> &'static str {
         BottomTab::Terminal => "terminal",
         BottomTab::Problems => "warning",
         BottomTab::Output => "output",
+        BottomTab::DebugConsole => "debug_console",
     }
 }
 

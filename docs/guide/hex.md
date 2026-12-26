@@ -49,7 +49,7 @@ All of them show the same project, so a script you save in Code is in the game y
 
 ## Find and replace
 
-**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters.
+**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **F4** goes through the results in all files and **Shift+F4** back, also while the keyboard is in the code. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters.
 
 ## Write
 
@@ -66,6 +66,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+K Ctrl+0 and Ctrl+K Ctrl+J | Folds and unfolds everything |
+| Ctrl+K Ctrl+- and Ctrl+K Ctrl+= | Folds and unfolds everything except where the caret is |
 | Ctrl+K Ctrl+8 and Ctrl+K Ctrl+9 | Folds and unfolds what is between `#region` and `#endregion` |
 | Ctrl+K Ctrl+, | Folds the selected lines |
 | Ctrl+\ | Two files side by side |
@@ -88,6 +89,14 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 ## Look through files
 
 A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
+
+## Two editors side by side
+
+**Ctrl+\\** splits the editor, and the same again makes it one. Each half has its own tabs, with the path of its file above the text.
+
+Drag a tab into the other half to move it there, or to the edge of the text to split the editor at that side. **Ctrl+K Shift+Right** and **Ctrl+K Shift+Left** move the tab without the mouse, and **Ctrl+K Ctrl+Right** and **Ctrl+K Ctrl+Left** go to the other half. A file can be open in both. It stays one text, so what you write in one half is in the other at once, and closing its tab in one half leaves the other as it is.
+
+**Ctrl+Enter** opens a file beside the one in use, in the file tree, in Go to File (**Ctrl+P**) and on a search result. **Ctrl+K F12**, or a click with **Ctrl** and **Alt**, does the same with the definition of a name.
 
 ## Compare what changed
 
@@ -116,9 +125,15 @@ The change of an image is shown as two images. They stand beside each other, or 
 | F10 | One line further |
 | F11 | Into the function that is called |
 
-While the program stands still, the values are beside the lines of the code.
+While the program stands still, the values are beside the lines of the code. **Ctrl+Shift+Y** opens the Debug Console in the panel at the bottom. An expression that you type there is worked out with the values of the function where the program stopped.
 
 **Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
+
+The button with the four corners at the right end of the panel gives it the place of the editor too. The text comes back as soon as you go to it or open a file.
+
+PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
+
+When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
 
 ## Try the rules of a game
 

@@ -15,7 +15,7 @@ use std::path::Path;
 use glam::{Affine2, Vec2, vec2};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::commands::{CaretReach, Choice, RecentList};
 use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph, shortcut_shown};
 use horizon_ui::motion::ExpandCollapseMotion;
@@ -81,6 +81,8 @@ pub struct CommandPaletteView {
     hosted: bool,
     /// The last row chosen was clicked, not entered with the keyboard.
     pointer_submit: bool,
+    /// Ctrl, on a Mac Command, was held for it: a file is to come up beside the one in use.
+    goes_beside: bool,
 }
 
 impl CommandPaletteView {
@@ -113,6 +115,7 @@ impl CommandPaletteView {
             faded_sent: false,
             hosted: false,
             pointer_submit: false,
+            goes_beside: false,
         };
         view.refilter(true);
         view.motion.set_expanded(true);
@@ -479,8 +482,15 @@ impl CommandPaletteView {
         (index < self.filtered_count()).then_some(index)
     }
 
-    fn submit_selected(&mut self, ctx: &mut EventCtx) {
+    /// Whether what was chosen is to come up beside the file in use.
+    #[must_use]
+    pub fn goes_beside(&self) -> bool {
+        self.goes_beside
+    }
+
+    fn submit_selected(&mut self, ctx: &mut EventCtx, held: Modifiers) {
         ctx.consume();
+        self.goes_beside = held.primary();
         let Some(sel) = self.selected else {
             return;
         };
@@ -769,7 +779,7 @@ impl Widget for CommandPaletteView {
                 }
                 Key::Enter | Key::KeypadEnter => {
                     self.pointer_submit = false;
-                    self.submit_selected(ctx);
+                    self.submit_selected(ctx, event.modifiers);
                 }
                 Key::Escape => {
                     self.close();
@@ -792,7 +802,7 @@ impl Widget for CommandPaletteView {
                     if self.is_row_enabled(idx) {
                         self.selected = Some(idx);
                         self.pointer_submit = true;
-                        self.submit_selected(ctx);
+                        self.submit_selected(ctx, event.modifiers);
                     } else {
                         ctx.consume();
                     }

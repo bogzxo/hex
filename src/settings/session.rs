@@ -229,7 +229,12 @@ pub struct OpenDocumentRef {
     /// A file a preview shows instead of the text editor (a picture): reopened by the host as a
     /// picture tab, never read as text.
     pub placeholder: bool,
+    /// Which of the two groups of a split editor have a tab for it, neither when the editor wasn't split.
+    pub groups: [bool; 2],
 }
+
+/// What the session calls the groups that a file was open in.
+const GROUPS: [(&str, [bool; 2]); 3] = [("first", [true, false]), ("second", [false, true]), ("both", [true, true])];
 
 impl OpenDocumentRef {
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -244,6 +249,7 @@ impl OpenDocumentRef {
             folds: ClosedFolds::default(),
             language_override: None,
             placeholder: false,
+            groups: [false; 2],
         }
     }
 }
@@ -592,6 +598,7 @@ impl SessionState {
                     folds: ClosedFolds::default(),
                     language_override: lang,
                     placeholder: false,
+                    groups: [false; 2],
                 }
             })
             .collect();
@@ -682,6 +689,9 @@ impl SessionState {
                 }
                 if doc.preview {
                     obj = obj.add("preview", true);
+                }
+                if let Some((name, _)) = GROUPS.iter().find(|(_, groups)| *groups == doc.groups) {
+                    obj = obj.add("groups", *name);
                 }
                 if !doc.folds.ranges.is_empty() {
                     obj = obj.add("folds", doc.folds.text());
@@ -894,6 +904,8 @@ impl SessionState {
                     .filter(|n| n.is_finite())
                     .unwrap_or(0.0);
                 let folds = props.iter().find(|(name, _)| name == "folds").and_then(|(_, folds)| folds.as_str());
+                let groups = props.iter().find(|(name, _)| name == "groups").and_then(|(_, groups)| groups.as_str());
+                let groups = groups.and_then(|groups| GROUPS.iter().find(|(name, _)| *name == groups));
                 let language_override = props
                     .iter()
                     .find(|(k, _)| k == "language_override")
@@ -916,6 +928,7 @@ impl SessionState {
                     folds: folds.and_then(ClosedFolds::read).unwrap_or_default(),
                     language_override,
                     placeholder,
+                    groups: groups.map_or([false; 2], |(_, groups)| *groups),
                 });
             }
         }
@@ -1171,6 +1184,7 @@ fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Terminal => "terminal",
         BottomTab::Problems => "problems",
         BottomTab::Output => "output",
+        BottomTab::DebugConsole => "debug_console",
     }
 }
 
@@ -1178,6 +1192,7 @@ fn parse_bottom_tab(key: &str) -> BottomTab {
     match key {
         "problems" => BottomTab::Problems,
         "output" => BottomTab::Output,
+        "debug_console" => BottomTab::DebugConsole,
         _ => BottomTab::Terminal,
     }
 }
@@ -1496,6 +1511,7 @@ impl SessionController {
                 folds: ClosedFolds::of(tab.document()),
                 language_override: tab.language_override().map(str::to_string),
                 placeholder,
+                groups: if editor.is_split() { tab.groups() } else { [false; 2] },
             });
         }
         let active_document_index = editor
@@ -1762,6 +1778,14 @@ impl SessionController {
                 editor.set_split_stacked(split.stacked);
                 editor.set_active_pane_left(split.active_left);
                 editor.focus_split_pane(split.focus_secondary);
+                // A session of before the groups had tabs of their own names none, so all are where the active one is.
+                let here = usize::from(!split.active_left);
+                let groups = documents.iter().zip(&restored_tabs).enumerate().filter_map(|(place, (doc, tab))| {
+                    let group = if place == split.secondary { 1 - here } else { here };
+                    let usual = [group == 0, group == 1];
+                    Some(((*tab)?, if doc.groups == [false; 2] { usual } else { doc.groups }))
+                });
+                editor.restore_groups(groups);
             }
             self.last_saved_session = Some(session);
         }

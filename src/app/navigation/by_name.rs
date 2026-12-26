@@ -11,7 +11,6 @@ use super::normalize_path_key;
 use crate::HexApp;
 use crate::app::rooms::Reference;
 use crate::app::tools::sessions::RequestMark;
-use crate::bridge::AppAction;
 use crate::search::{SymbolEntry, has_symbol_outline};
 
 /// How long the first reading of the declarations is waited for.
@@ -68,7 +67,8 @@ impl HexApp {
             [(path, line, column)] => {
                 let (path, line, column) = (path.clone(), *line, *column);
                 if !self.rooms_take_definition(&path, line) {
-                    self.dispatch(AppAction::OpenFileAt { path, line, column });
+                    let action = self.rooms_way_to_definition(path, line, column);
+                    self.dispatch(action);
                 }
                 // Afterwards, because opening the file has a word of its own.
                 self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
@@ -139,6 +139,7 @@ fn same_language(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::bridge::AppAction;
     use std::fs;
     use std::time::Duration;
 

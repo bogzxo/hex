@@ -19,7 +19,8 @@ use horizon_tooling::{
 };
 
 use crate::app::outline::CRUMB_H;
-use crate::bridge::AppAction;
+use crate::app::{TAB_STRIP_H, below_header};
+use crate::bridge::{AppAction, BottomTab};
 use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
 use crate::tools::data_tip::DataTip;
@@ -33,8 +34,6 @@ use crate::tools::{
     TaskPickerPanel, TimelineBar, is_watch, task_for_run_command,
 };
 
-/// The height of the bottom pane's tab strip the bottom widgets sit under.
-const TAB_STRIP_H: f32 = 32.0;
 const SIDEBAR_TIMELINE_H: f32 = 40.0;
 /// The height of the time ribbon at the top of the editor area.
 const TIME_RIBBON_H: f32 = 40.0;
@@ -56,6 +55,8 @@ pub(in crate::app) struct PanelIds {
     sidebar_timeline: Option<WidgetId>,
     pub(in crate::app) datatip: Option<WidgetId>,
     pub(in crate::app) console: Option<WidgetId>,
+    /// What covers the pages of the bottom panel.
+    pub(in crate::app) in_front: Option<BottomWidget>,
     pub(in crate::app) values: Option<WidgetId>,
     pub(in crate::app) picker: Option<WidgetId>,
     pub(in crate::app) last_toolbar_visible: Option<bool>,
@@ -335,7 +336,6 @@ impl ExtrasState {
 /// Which bottom widget [`super::super::HexApp::tools_show_bottom_widget`] brings up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum BottomWidget {
-    Console,
     Values,
     Picker,
 }
@@ -438,16 +438,7 @@ impl super::super::HexApp {
             let values = ui.add(values);
             let picker = ui.add(TaskPickerPanel::new());
             for w in [console, values, picker] {
-                ui.set_style(
-                    w,
-                    Style {
-                        anchor: Origin::TopLeft,
-                        pivot: Some(Origin::TopLeft),
-                        position: vec2(0.0, TAB_STRIP_H),
-                        fill: Fill::Both,
-                        ..Default::default()
-                    },
-                );
+                ui.set_style(w, below_header(TAB_STRIP_H));
                 ui.set_visible(w, false);
             }
             (console, values, picker)
@@ -480,31 +471,32 @@ impl super::super::HexApp {
     pub(super) fn tools_show_bottom_widget(&mut self, which: BottomWidget) -> bool {
         let ids = self.tools_state.panel_ids;
         let chosen = match which {
-            BottomWidget::Console => ids.console,
             BottomWidget::Values => ids.values,
             BottomWidget::Picker => ids.picker,
         };
         let Some(chosen) = chosen else {
             return false;
         };
-        let host_widgets = [self.terminal_panel, self.problems_panel, self.output_panel];
+        let host_widgets = [self.terminal_panel, self.problems_panel, self.output_panel, ids.console];
         self.with_bottom_ui(|ui| {
             for id in host_widgets.into_iter().flatten() {
                 ui.set_visible(id, false);
             }
-            for id in [ids.console, ids.values, ids.picker].into_iter().flatten() {
+            for id in [ids.values, ids.picker].into_iter().flatten() {
                 ui.set_visible(id, id == chosen);
             }
         });
+        self.tools_state.panel_ids.in_front = Some(which);
         self.tools_state.debug_panel_dirty = true;
         true
     }
 
     /// Hides the bottom widgets of this module (the host shows its own tab again).
     pub(in crate::app) fn tools_hide_bottom_widgets(&mut self) {
+        self.tools_state.panel_ids.in_front = None;
         let ids = self.tools_state.panel_ids;
         self.with_bottom_ui(|ui| {
-            for id in [ids.console, ids.values, ids.picker].into_iter().flatten() {
+            for id in [ids.values, ids.picker].into_iter().flatten() {
                 ui.set_visible(id, false);
             }
         });
@@ -843,7 +835,7 @@ impl super::super::HexApp {
                     "Patch with a value from the debug console: :patch <expression>",
                     false,
                 );
-                self.tools_show_bottom_widget(BottomWidget::Console);
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::DebugConsole));
                 true
             }
             "debug.add_watch" => {
@@ -857,9 +849,7 @@ impl super::super::HexApp {
                 true
             }
             "debug.show_console" | "hidl.console" => {
-                if !self.tools_show_bottom_widget(BottomWidget::Console) {
-                    self.set_status("The debug console is not mounted yet", true);
-                }
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::DebugConsole));
                 true
             }
             "hidl.values" => {

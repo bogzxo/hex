@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
 use horizon::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
 use horizon::assets3d::{CookService, CookState, MeshSource};
 use horizon::components3d::{BlockCsg3D, Material3D, Mesh3D, PrototypeBlock3D};
@@ -17,7 +16,7 @@ use horizon::render3d::nanite::CookOptions;
 use horizon::scene::World;
 use horizon_graphics::Image;
 
-use super::model_picture::{self, shown};
+use super::model_picture::{Shape, shown};
 
 /// A picture without the models that take longer is better than none.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -26,29 +25,6 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const MOST_MODELS: usize = 48;
 /// Triangles after which nothing more is added. At this size nobody sees what is missing.
 const MOST_TRIANGLES: usize = 2_000_000;
-
-/// Triangles of everything in the prefab, and the colour of each.
-#[derive(Default)]
-struct Shape {
-    positions: Vec<[f32; 3]>,
-    triangles: Vec<[u32; 3]>,
-    colors: Vec<[f32; 3]>,
-}
-
-impl Shape {
-    fn add(
-        &mut self,
-        place: glam::Affine3,
-        positions: impl Iterator<Item = Vec3>,
-        triangles: &[[u32; 3]],
-        color: impl Fn(usize) -> [f32; 3],
-    ) {
-        let first = self.positions.len() as u32;
-        self.positions.extend(positions.map(|at| place.transform_point3(at).to_array()));
-        self.triangles.extend(triangles.iter().map(|triangle| triangle.map(|at| first + at)));
-        self.colors.extend((0..triangles.len()).map(color));
-    }
-}
 
 /// The renderer shows a name it doesn't know as putty.
 fn preset(name: &str) -> PrototypePreset {
@@ -92,7 +68,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
         for block in entity.components::<PrototypeBlock3D>().filter(|block| block.csg != BlockCsg3D::Subtract) {
             let mesh = block.spec().mesh();
             let color = own.unwrap_or_else(|| shown(preset(&block.material).material().base_color));
-            shape.add(place, mesh.positions.iter().copied(), &mesh.indices, |_| color);
+            shape.add(place, mesh.positions.iter().copied(), &mesh.indices, color);
         }
         for mesh in entity.components::<Mesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
             models.push((mesh.asset.clone(), place, own));
@@ -108,7 +84,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
         let mut service = CookService::new(root, WorkScheduler::new(1));
         let until = Instant::now() + PATIENCE;
         for (asset, place, color) in models {
-            if shape.triangles.len() > MOST_TRIANGLES {
+            if shape.triangle_count() > MOST_TRIANGLES {
                 break;
             }
             made_from.push(root.join(asset.file()));
@@ -116,10 +92,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
             while Instant::now() < until {
                 match service.state(ticket) {
                     Some(CookState::Ready(cooked)) => {
-                        let mesh = &cooked.collision;
-                        let colors = model_picture::colors_of(&cooked.materials, mesh);
-                        let positions = mesh.positions.iter().map(|at| Vec3::from(*at));
-                        shape.add(place, positions, &mesh.indices, |at| color.unwrap_or_else(|| colors(at)));
+                        shape.add_model(place, &cooked, color);
                         break;
                     }
                     Some(CookState::Failed(_)) | None => break,
@@ -128,7 +101,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
             }
         }
     }
-    Ok(model_picture::draw_colored(&shape.positions, &shape.triangles, |at| shape.colors[at]))
+    Ok(shape.draw())
 }
 
 #[cfg(test)]
@@ -158,5 +131,31 @@ mod tests {
         assert!(upper[2] > upper[0], "blue above: {upper:?}");
         assert!(lower[0] > lower[2], "orange below: {lower:?}");
         assert!(empty.unwrap().is_none());
+    }
+
+    /// It used to be grey, since only the colour of the material counted and the texture has the colours.
+    #[test]
+    fn a_model_has_the_colours_of_its_texture() {
+        let root = std::env::temp_dir().join(format!("hex-textured-picture-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let half = |x: usize| if x < 32 { [230, 20, 20, 255] } else { [20, 20, 230, 255] };
+        let pixels: Vec<[u8; 4]> = (0..64 * 64).map(|at| half(at % 64)).collect();
+        std::fs::write(root.join("models/paint.png"), super::super::thumbs::tests::png(64, 64, &pixels)).unwrap();
+        std::fs::write(root.join("models/board.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd paint.png\n").unwrap();
+        let board = "mtllib board.mtl\nusemtl paint\nv -1 0 0\nv 1 0 0\nv 1 2 0\nv -1 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+                     f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+        std::fs::write(root.join("models/board.obj"), board).unwrap();
+        let file = root.join("Board.prefab.hor");
+        std::fs::write(&file, "prefab 3d\nentity Board {\n  Mesh3D mesh { asset: \"models/board.obj\" }\n}\n").unwrap();
+        let picture = draw(&root, &file, &mut Vec::new());
+        std::fs::remove_dir_all(&root).unwrap();
+        let picture = picture.unwrap().unwrap();
+        let (texels, width) = (picture.rgba(), picture.width() as usize);
+        let mut rows = texels.as_chunks::<4>().0.chunks(width);
+        let middle = rows.nth(picture.height() as usize / 2).unwrap();
+        let row: Vec<[u8; 4]> = middle.iter().copied().filter(|texel| texel[3] == 255).collect();
+        let (left, right) = (row[row.len() / 4], row[row.len() * 3 / 4]);
+        assert!(left[0] > left[2] + 60, "red on the left: {left:?}");
+        assert!(right[2] > right[0] + 60, "blue on the right: {right:?}");
     }
 }

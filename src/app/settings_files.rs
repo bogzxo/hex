@@ -97,7 +97,8 @@ impl HexApp {
             column: mistake.column.saturating_sub(1),
         };
         let open = NoticeAction::new(format!("Open {}", mistake.name()), open);
-        self.shell_notify(NoticeSeverity::Warning, text.clone(), vec![open]);
+        // It stays, as nothing is saved until somebody repairs the file.
+        self.shell_ask(NoticeSeverity::Warning, text.clone(), vec![open], None);
         self.session_state.mistakes_said.push((mistake.file.clone(), text));
     }
 

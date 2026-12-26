@@ -3,18 +3,22 @@
 use std::fs;
 use std::sync::Arc;
 
+use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
+use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
-use horizon_ui::commands::KeyStroke;
+use horizon_ui::commands::{KeyStroke, parse_chord};
 
 use crate::app::commands::CommandContext;
 use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
 use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::editor::EditorTab;
 use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
+use crate::tools::debug_ui::DebugConsolePanel;
 
 /// Types a letter and says whether the file in front has it.
 fn typing_arrives(window: &mut Window) -> bool {
@@ -218,6 +222,8 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
         ("view.tools", ["sidebar", "text", "sidebar"]),
         ("panel.problems", ["bottom", "bottom", "bottom"]),
         ("panel.output", ["bottom", "bottom", "bottom"]),
+        ("view.maximize_panel", ["bottom", "bottom", "bottom"]),
+        ("debug.show_console", ["bottom", "bottom", "bottom"]),
         ("vcs.refresh", ["text", "text", "text"]),
         ("dawn.zen", ["text", "text", "text"]),
         ("dawn.focus", ["text", "text", "text"]),
@@ -243,6 +249,103 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
         let _ = fs::remove_dir_all(&folder);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The name of the tab of the bottom panel that is marked.
+fn marked(window: &mut Window) -> String {
+    let hex = app(window);
+    let strip = hex.bottom_tabs.expect("the tabs");
+    let at = hex.with_bottom_ui(|ui| ui.get_mut::<TabStripView>(strip).and_then(|view| view.strip.active())).flatten();
+    BottomTab::ALL[at.expect("a tab")].label().to_owned()
+}
+
+#[test]
+fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
+    let (mut window, folder) = with_a_file("console");
+    begin_again(&mut window);
+    let code = text(&mut window);
+    press(&mut window, parse_chord("Ctrl+Shift+Y").expect("a shortcut").first);
+    window.frame();
+    window.0.push_input(InputEvent::Text("1 + 1".to_owned()));
+    window.frame();
+    window.frame();
+    assert_eq!(marked(&mut window), "Debug Console");
+    let hex = app(&mut window);
+    assert!(hex.bottom_visible && hex.bottom_tab == BottomTab::DebugConsole);
+    let console = hex.tools_state.panel_ids.console.expect("the console");
+    let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+    assert_eq!(typed.flatten().as_deref(), Some("1 + 1"));
+    assert_eq!(text(&mut window), code);
+
+    // Nothing else is left beside the terminal, neither the console nor what covers the tabs. Without a shell, as the
+    // terminal isn't what is looked at.
+    let hex = app(&mut window);
+    hex.terminal_with(|terminal| terminal.open_tab(None, None, false));
+    for before in ["debug.show_console", "hidl.values"] {
+        app(&mut window).dispatch(AppAction::RunCommand(before.to_owned()));
+        window.frame();
+        let hex = app(&mut window);
+        let (terminal, ids) = (hex.terminal_panel.expect("the terminal"), hex.tools_state.panel_ids);
+        assert!(!hex.with_bottom_ui(|ui| ui.is_visible(terminal)).expect("a panel"), "{before}");
+        hex.terminal_reveal();
+        window.frame();
+        let pages = [terminal, ids.console.expect("the console"), ids.values.expect("the values")];
+        let shown = app(&mut window).with_bottom_ui(|ui| pages.map(|page| ui.is_visible(page)));
+        assert_eq!(shown, Some([true, false, false]), "{before}");
+        assert_eq!(marked(&mut window), "Terminal", "{before}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// How high the text and the panel at the bottom are, and how wide the files are beside them.
+fn places(window: &mut Window) -> [f32; 3] {
+    window.comes_to_rest();
+    let hex = app(window);
+    let host = hex.workbench_host.and_then(|id| hex.ui.get::<DockWorkbenchHost>(id)).expect("the workbench");
+    let workspace = host.dock_host.workspace();
+    let of = |pane: &str| {
+        let groups = workspace.arranged_groups();
+        groups.iter().find(|group| group.pane_ids.iter().any(|id| id == pane)).map_or(Rect::ZERO, |group| group.rect)
+    };
+    [host.center_rects().1.height, of(BOTTOM_ID).height, of(SIDEBAR_ID).width]
+}
+
+#[test]
+fn a_maximized_panel_has_the_place_of_the_text_until_somebody_goes_there() {
+    let (mut window, folder) = with_a_file("maximized");
+    begin_again(&mut window);
+    let run = |window: &mut Window, action: AppAction| {
+        app(window).dispatch(action);
+        window.frame();
+    };
+    let output = AppAction::ShowBottomTab(BottomTab::Output);
+    run(&mut window, output.clone());
+    let [text_before, panel_before, files] = places(&mut window);
+    assert!(text_before > 100.0 && panel_before > 100.0 && files > 100.0, "{text_before} {panel_before} {files}");
+
+    run(&mut window, AppAction::ToggleMaximizedPanel);
+    let [no_text, panel, still_files] = places(&mut window);
+    assert_eq!((no_text, still_files), (0.0, files));
+    assert!(panel > text_before + panel_before, "{panel} of {text_before} and {panel_before}");
+    assert_eq!(keyboard(&mut window), "bottom");
+    run(&mut window, AppAction::ToggleMaximizedPanel);
+    assert_eq!(places(&mut window), [text_before, panel_before, files]);
+
+    // A file that comes up is seen, and so is the text that somebody goes to.
+    let main = folder.join("project").join("main.rs");
+    for back in [AppAction::OpenFile(main), AppAction::ToggleBottomPanel] {
+        run(&mut window, output.clone());
+        run(&mut window, AppAction::ToggleMaximizedPanel);
+        assert_eq!(places(&mut window)[0], 0.0, "{back:?}");
+        run(&mut window, back.clone());
+        assert!(places(&mut window)[0] >= text_before, "{back:?}");
+    }
+    // Closed while it was large, it comes back as high as it was before.
+    run(&mut window, output.clone());
+    assert_eq!(places(&mut window), [text_before, panel_before, files]);
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
 }
 
 #[test]

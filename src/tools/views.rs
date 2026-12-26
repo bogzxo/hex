@@ -769,7 +769,8 @@ impl DebugPanel {
                         label,
                         detail: tags.join(" · "),
                         enabled: bp.enabled,
-                        verified: bp.verified,
+                        // Until the debugger has answered there is nothing wrong with it, like in the gutter.
+                        verified: bp.verified || bp.adapter_id.is_none(),
                     });
                     if self.selected_breakpoint.as_ref() == Some(&(bp.path.clone(), bp.line)) {
                         rows.push(DebugRow::BreakpointEdit {
@@ -3045,6 +3046,26 @@ mod tests {
         assert_eq!(label(&spot), "go.hor:60");
         spot.verified = true;
         assert_eq!(label(&spot), "go.hor:61");
+    }
+
+    /// Grey is a breakpoint that the debugger couldn't place, in the list like in the gutter.
+    #[test]
+    fn a_breakpoint_without_an_answer_yet_is_listed_as_one_that_works() {
+        let mut spot = BreakpointSpec::new(PathBuf::from("scripts/go.hor"), 59);
+        let works = |spot: &BreakpointSpec| {
+            let mut panel = DebugPanel::new();
+            panel.breakpoints = vec![spot.clone()];
+            let row = panel.build_rows().into_iter().find_map(|row| match row {
+                DebugRow::Breakpoint { verified, .. } => Some(verified),
+                _ => None,
+            });
+            row.expect("its row")
+        };
+        assert!(works(&spot));
+        spot.adapter_id = Some(3);
+        assert!(!works(&spot));
+        spot.verified = true;
+        assert!(works(&spot));
     }
 
     /// A running game takes a script when it is saved, so there is nothing to fix and resume.

@@ -126,8 +126,9 @@ impl Widget for ContextMenu {
 pub(super) struct TabMenuState {
     widget: Option<WidgetId>,
     actions: HashMap<u64, TabMenuAction>,
-    /// The tab the open menu is for, by identity: its index can move while the menu is up.
-    target: Option<TabId>,
+    /// The tab the open menu is for, by identity: its index can move while the menu is up. The group is the one whose
+    /// row it was opened in.
+    target: Option<(usize, TabId)>,
     /// The editor's own right-click menu (Go to Definition, Undo, Find ...).
     editor_widget: Option<WidgetId>,
     editor_actions: HashMap<u64, AppAction>,
@@ -228,47 +229,34 @@ impl HexApp {
         }
     }
 
-    /// Which tab of the center strip is under `point` (in UI units), if any.
-    fn shell_tab_at(&mut self, point: Vec2) -> Option<usize> {
-        let wb_id = self.workbench_host?;
-        let font = self.ui.font.clone();
-        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
-        let (strip, _) = wb.center_rects();
-        if strip.is_empty() || !strip.contains(point) {
-            return None;
-        }
-        wb.center_tabs_mut()?.strip.tab_at(&font, strip, point)
-    }
-
     /// Opens the tab menu for the tab under `at`; nothing happens where there is none, or while a
     /// modal dialog or the command palette has the keyboard.
     /// Returns `true` when `at` is on a tab (whether or not the menu could open), so the caller
     /// does not offer the editor's menu there.
     fn shell_open_tab_menu_at(&mut self, at: Vec2) -> bool {
-        let Some(index) = self.shell_tab_at(at) else {
+        let Some((group, id)) = self.documents_tab_at(at) else {
             return false;
         };
         let ctx = self.shell_command_context();
         if ctx.modal_open || ctx.palette_open {
             return true;
         }
-        let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        let summaries = self.with_editor(|ed| ed.tab_summaries());
         self.mount_active_editor();
-        let Some(tab) = summaries.get(index) else {
+        let Some(tab) = summaries.iter().find(|tab| tab.id == id) else {
             return true;
         };
-        let can_open_to_side = !(active == Some(index) && self.editor.is_twin())
-            && self
-                .editor
-                .tab(index)
-                .is_some_and(crate::editor::EditorTab::can_split);
+        let row = self.editor.tabs_of_group(group);
+        // A split has two groups, and a file that both show can't go anywhere else.
+        let can_open_to_side = self.editor.shown_in_group(1 - group) != Some(id)
+            && self.editor.tab(tab.index).is_some_and(crate::editor::EditorTab::can_split);
         let facts = TabMenuFacts {
             pinned: tab.pinned,
             preview: tab.preview,
             has_path: tab.path.is_some(),
             can_open_to_side,
-            has_others: summaries.len() > 1,
-            has_right: index + 1 < summaries.len(),
+            has_others: row.len() > 1,
+            has_right: row.last().is_some_and(|last| *last != tab.index),
             has_saved: summaries.iter().any(|s| !s.dirty && !s.pinned),
         };
         let keybindings = Rc::clone(&self.keybindings);
@@ -280,15 +268,15 @@ impl HexApp {
 
         // Whatever else was up (the menu bar's popup) gives way.
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
-        let id = self.shell_tab_menu_widget(&model, false);
+        let widget = self.shell_tab_menu_widget(&model, false);
         let font = self.ui.font.clone();
-        if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
+        if let Some(menu) = self.ui.get_mut::<ContextMenu>(widget) {
             menu.set_menu(model);
             menu.open_at(at, &font);
         }
-        self.ui.set_focus(Some(id));
+        self.ui.set_focus(Some(widget));
         self.shell_state.tabs.actions = actions;
-        self.shell_state.tabs.target = Some(tab.id);
+        self.shell_state.tabs.target = Some((group, id));
         true
     }
 
@@ -475,8 +463,8 @@ impl HexApp {
         let picked = self.shell_state.tabs.actions.get(id).copied();
         let target = self.shell_state.tabs.target.take();
         self.shell_menu_gives_keys_back(widget);
-        if let (Some(picked), Some(target)) = (picked, target) {
-            self.shell_run_tab_action(target, picked);
+        if let (Some(picked), Some((group, target))) = (picked, target) {
+            self.shell_run_tab_action(group, target, picked);
         }
         true
     }
@@ -486,7 +474,7 @@ impl HexApp {
         summaries.iter().position(|s| s.id == id)
     }
 
-    fn shell_run_tab_action(&mut self, target: TabId, action: TabMenuAction) {
+    fn shell_run_tab_action(&mut self, group: usize, target: TabId, action: TabMenuAction) {
         let (summaries, _) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
         self.mount_active_editor();
         let Some(index) = Self::shell_tab_index(&summaries, target) else {
@@ -494,15 +482,15 @@ impl HexApp {
             return;
         };
         match action {
-            TabMenuAction::Close => self.queue.push(AppAction::CloseTab(index)),
+            TabMenuAction::Close => self.documents_close_in(group, target),
             // The commands work from the active tab, so the tab the menu was for becomes it first.
             TabMenuAction::CloseOthers => {
-                self.queue.push(AppAction::SelectTab(index));
+                self.documents_show_in(group, target);
                 self.queue
                     .push(AppAction::RunCommand("documents.close_others".to_owned()));
             }
             TabMenuAction::CloseRight => {
-                self.queue.push(AppAction::SelectTab(index));
+                self.documents_show_in(group, target);
                 self.queue
                     .push(AppAction::RunCommand("documents.close_right".to_owned()));
             }
@@ -512,6 +500,10 @@ impl HexApp {
             TabMenuAction::CloseSaved => self.documents_close_saved(),
             TabMenuAction::KeepOpen => self.keep_tab(Some(target)),
             TabMenuAction::TogglePin => self.shell_toggle_tab_pin(index),
+            // The side is the other one than where the tab is.
+            TabMenuAction::OpenToSide if self.editor.is_split() && group != self.editor.group_in_use() => {
+                self.documents_show_in(1 - group, target);
+            }
             TabMenuAction::OpenToSide => self.documents_open_to_side(index),
             TabMenuAction::CopyPath => {
                 if let Some(path) = summaries[index].path.as_deref() {

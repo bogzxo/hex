@@ -98,10 +98,11 @@ impl HexApp {
             return false;
         }
         let name = self.extensions.get(id).map_or_else(|| id.to_owned(), |entry| on_one_line(entry.name()));
-        self.shell_notify(
+        self.shell_ask(
             NoticeSeverity::Warning,
             format!("The extension \"{name}\" has changed since you trusted it, so it isn't running."),
             vec![NoticeAction::new("Show Details...", AppAction::RunCommand(format!("{ASK_FOR_TRUST}{id}")))],
+            None,
         );
         true
     }

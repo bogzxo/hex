@@ -222,6 +222,8 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("view.focus_panel", "View: Focus Panel", "View", ""),
         ("view.focus_next_part", "View: Focus Next Part", "View", "F6"),
         ("view.focus_previous_part", "View: Focus Previous Part", "View", "Shift+F6"),
+        ("notifications.accept", "Notifications: Accept Primary Action", "View", "Ctrl+Shift+A"),
+        ("notifications.close_all", "Notifications: Close All", "View", ""),
         (
             "dawn.language_mode",
             "View: Change Language Mode",
@@ -392,6 +394,13 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::ToggleBottomPanel,
         },
         CommandDescriptor {
+            id: "view.maximize_panel",
+            label: "View: Toggle Maximized Panel",
+            category: "View",
+            shortcut: "",
+            action: AppAction::ToggleMaximizedPanel,
+        },
+        CommandDescriptor {
             id: "view.explorer",
             label: "View: Show Explorer",
             category: "View",
@@ -481,6 +490,20 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             category: "Go",
             shortcut: "Ctrl+Shift+Tab",
             action: AppAction::RunCommand(super::navigation::RECENT_TAB_BACK.to_owned()),
+        },
+        CommandDescriptor {
+            id: "search.next_result",
+            label: "Search: Go to Next Result",
+            category: "Search",
+            shortcut: "F4",
+            action: AppAction::RunCommand("search.next_result".to_owned()),
+        },
+        CommandDescriptor {
+            id: "search.previous_result",
+            label: "Search: Go to Previous Result",
+            category: "Search",
+            shortcut: "Shift+F4",
+            action: AppAction::RunCommand("search.previous_result".to_owned()),
         },
         CommandDescriptor {
             id: "go.next_tab",
@@ -801,6 +824,8 @@ pub struct CommandContext {
     pub notebook_active: bool,
     /// An edit by the AI is asked for or waits for an answer.
     pub ai_editing: bool,
+    /// The search in all files lists something, and no comparison is in front, where its keys mean something else.
+    pub has_results: bool,
     /// A recorded macro can be replayed, which goes before the Explorer on the same key.
     pub macro_ready: bool,
     /// Monotonic time in seconds used for chord wait and missed-hint expiration.
@@ -1169,6 +1194,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "go.next_tab"
         | "go.prev_tab" => ctx.has_active_document,
         "debug.stop" | "debug.restart" => ctx.is_debugging || ctx.game_running,
+        "search.next_result" | "search.previous_result" => ctx.has_results,
         // The file tree, the designer and tables rename with the same key.
         "lsp.rename" | "lsp.hover" => ctx.editor_focused,
         // The fields for text use these keys to move by words.

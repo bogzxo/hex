@@ -158,6 +158,7 @@ impl super::super::HexApp {
             if self.debug_errors_stop_the_game(&root, true) {
                 return;
             }
+            self.tools_start_goes_on();
             self.engine_enter();
             self.engine_run();
             return;
@@ -205,6 +206,7 @@ impl super::super::HexApp {
         if self.debug_waits(&plan.configuration, built.as_deref()) {
             return;
         }
+        self.tools_start_goes_on();
         if self.editor.active_path().is_some() {
             self.save_all_now();
         }
@@ -382,6 +384,7 @@ impl super::super::HexApp {
             if self.debug_errors_stop_the_game(&root, false) {
                 return false;
             }
+            self.tools_start_goes_on();
             self.engine_enter();
             self.engine_run_undebugged();
             return true;
@@ -400,6 +403,7 @@ impl super::super::HexApp {
                 return false;
             }
         };
+        self.tools_start_goes_on();
         if self.editor.active_path().is_some() {
             self.save_all_now();
         }
@@ -456,10 +460,9 @@ impl super::super::HexApp {
              you trust the code in it.",
             named.join(" and ")
         );
-        if let Some(before) = self.tools_state.after_trust.take()
-            && before.said != said
-        {
-            self.shell_take_back(&[before.said]);
+        let asked = self.tools_state.after_trust.as_ref().is_some_and(|before| before.said == said);
+        if !asked {
+            self.tools_forget_trust_question();
         }
         self.tools_state.after_trust = Some(AfterTrust { said: said.clone(), folders, then: Box::new(then) });
         self.tools_state.debug_trust_needed = true;
@@ -467,7 +470,33 @@ impl super::super::HexApp {
         self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
         let label = if doing.contains(SERVER) { "Trust & Start" } else { "Trust & Run" };
         let yes = NoticeAction::new(label, AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
-        self.shell_notify(NoticeSeverity::Warning, said, vec![yes]);
+        if !asked {
+            let not_now = AppAction::RunCommand("debug.trust_not_now".to_owned());
+            self.shell_ask(NoticeSeverity::Warning, said, vec![yes], Some(not_now));
+        }
+    }
+
+    /// Nobody has to answer any more whether a folder is trusted.
+    pub(super) fn tools_forget_trust_question(&mut self) {
+        if let Some(waits) = self.tools_state.after_trust.take() {
+            self.shell_take_back(&[waits.said]);
+        }
+    }
+
+    /// Says why nothing was started, on a card whose buttons lead on. It stays until one is pressed or a start works.
+    pub(in crate::app) fn tools_say_refused(&mut self, severity: NoticeSeverity, text: String, actions: Vec<NoticeAction>) {
+        if self.tools_state.refused.as_ref() != Some(&text) {
+            self.tools_start_goes_on();
+        }
+        self.tools_state.refused = Some(text.clone());
+        self.shell_ask(severity, text, actions, None);
+    }
+
+    /// Nothing stands in the way of a start any more, so the card about the one before goes.
+    pub(in crate::app) fn tools_start_goes_on(&mut self) {
+        if let Some(said) = self.tools_state.refused.take() {
+            self.shell_take_back(&[said]);
+        }
     }
 
     /// Says why nothing started, in the status line and in Output, and does the one helpful
@@ -507,7 +536,7 @@ impl super::super::HexApp {
             LaunchRefusal::AdapterMissing { .. } if !plain_run => {
                 self.ensure_bottom_output();
                 self.set_status("Not started: the debug adapter is missing.", false);
-                self.shell_notify(
+                self.tools_say_refused(
                     NoticeSeverity::Error,
                     text,
                     vec![NoticeAction::new(
@@ -634,9 +663,7 @@ impl super::super::HexApp {
             self.set_status("This workspace is already trusted.", false);
             return;
         }
-        if let Some(waits) = self.tools_state.after_trust.take() {
-            self.shell_take_back(&[waits.said]);
-        }
+        self.tools_forget_trust_question();
         self.tools_trust(&folders);
     }
 
@@ -666,7 +693,7 @@ impl super::super::HexApp {
     pub(super) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
-        self.tools_state.after_trust = None;
+        self.tools_forget_trust_question();
         self.tools.debug.stop();
         let running = self.tools.lsp.running_servers().into_iter();
         let stopping: Vec<String> = running

@@ -1318,6 +1318,12 @@ impl DebugConsolePanel {
         }
     }
 
+    /// What stands in the line at the prompt.
+    #[cfg(test)]
+    pub fn typed(&self) -> &str {
+        &self.input.text
+    }
+
     pub fn drain_actions(&mut self) -> Vec<DebugViewAction> {
         std::mem::take(&mut self.view_actions)
     }

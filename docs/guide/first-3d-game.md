@@ -190,6 +190,8 @@ A `Path3D` without a river is a line for whatever moves in the scene, such as a 
 
 Drag a `.glb` file from the Explorer or the Finder into the viewport. Hex copies it into the folder `models` of the project and puts it into the scene. Textures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a thumbnail. A file of more than 32 MB gets its thumbnail once it is in a scene. Drag it from there into the viewport, and it stands on whatever is under the pointer.
 
+A `.glb` file that has only animations is no model, so its card says how long the animation is, and the filter **Animations** shows all of them. Choose a character in the scene and drag the card into the viewport, and it plays on that character.
+
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.

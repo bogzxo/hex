@@ -20,7 +20,7 @@ use horizon_ui::editor::CodeEditor;
 use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
-use crate::editor::SideBySideDiff;
+use crate::editor::{SPLIT_GAP, SideBySideDiff};
 
 use super::layout::FocusRegion;
 
@@ -56,6 +56,44 @@ const TAB_TEAR_THRESHOLD_PX: f32 = 8.0;
 /// Most routed widget actions kept between two [`DockWorkbenchHost::drain_routed_actions`] calls;
 /// the oldest are dropped past this (counted by [`DockWorkbenchHost::dropped_routed_actions`]).
 const MAX_ROUTED_ACTIONS: usize = 1024;
+
+/// Where the tabs of the second editor group are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SecondRow {
+    /// There is one group.
+    #[default]
+    None,
+    /// Beside the first row, this far from the left edge of the center.
+    Beside(f32),
+    /// Over the lower editor, this far below the first row.
+    Below(f32),
+}
+
+/// The tabs of one editor group.
+struct TabRow {
+    ui: RefCell<Ui>,
+    widget: WidgetId,
+    input: InputState,
+}
+
+impl TabRow {
+    fn new(strip: TabStripView, theme: Option<Theme>, scales: Option<(f32, f32)>) -> Self {
+        let mut ui = Ui::new();
+        if let Some(theme) = theme {
+            ui.set_theme(theme);
+        }
+        if let Some((ui_scale, display_scale)) = scales {
+            ui.set_scales(ui_scale, display_scale);
+        }
+        let widget = ui.add(strip);
+        left_align_tabs(&mut ui, widget);
+        Self { ui: RefCell::new(ui), widget, input: InputState::default() }
+    }
+
+    fn view(&mut self) -> Option<&mut TabStripView> {
+        self.ui.get_mut().get_mut::<TabStripView>(self.widget)
+    }
+}
 
 /// Which nested [`Ui`] raised a [`RoutedAction`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,14 +224,19 @@ pub struct DockWorkbenchHost {
     center_wrap_hint_active: Cell<bool>,
     center_input: InputState,
     retained_center_focus: Option<WidgetId>,
-    tabs_ui: RefCell<Ui>,
-    tabs_widget: Option<WidgetId>,
-    tabs_input: InputState,
+    rows: [TabRow; 2],
+    second_row: SecondRow,
+    /// The row of the group with the keyboard, and the one that has the pointer.
+    front_row: usize,
+    held_row: usize,
+    /// Where a tab that is dragged would go.
+    drop_mark: Option<Rect>,
     center_captured: bool,
     tabs_captured: bool,
     capture_owner: CaptureOwner,
     external_drag_active: bool,
-    tab_press: Option<(usize, Vec2)>,
+    /// The tab under the pointer when the button went down, by its id, since the row moves its tabs meanwhile.
+    tab_press: Option<(String, Vec2)>,
     tab_clicks: super::TabClickTracker,
     /// The closable tab a middle-button press began on; the release on the same tab closes it.
     middle_press: Option<usize>,
@@ -201,7 +244,7 @@ pub struct DockWorkbenchHost {
     /// Escape was pressed in this frame, so what is cancelled in it is taken back and not only ended.
     takes_back: Cell<bool>,
     tab_drag_active: bool,
-    pending_tab_actions: VecDeque<Action>,
+    pending_tab_actions: VecDeque<(usize, Action)>,
     pending_center_actions: VecDeque<(WidgetId, Action)>,
     router: ActionRouter,
     kb_region: KbRegion,
@@ -251,11 +294,7 @@ impl DockWorkbenchHost {
     /// Creates a new hosting widget around `dock_host` and `center_tabs`.
     #[must_use]
     pub fn new(dock_host: DockHost, center_tabs: TabStripView) -> Self {
-        let mut tabs_ui = Ui::new();
-        let tabs_widget = Some(tabs_ui.add(center_tabs));
-        if let Some(id) = tabs_widget {
-            left_align_tabs(&mut tabs_ui, id);
-        }
+        let nothing = TabStripView::from_labels(std::iter::empty::<&str>());
         Self {
             dock_host,
             dock_layout_revision: None,
@@ -275,9 +314,11 @@ impl DockWorkbenchHost {
             center_wrap_hint_active: Cell::new(false),
             center_input: InputState::default(),
             retained_center_focus: None,
-            tabs_ui: RefCell::new(tabs_ui),
-            tabs_widget,
-            tabs_input: InputState::default(),
+            rows: [center_tabs, nothing].map(|strip| TabRow::new(strip, None, None)),
+            second_row: SecondRow::None,
+            front_row: 0,
+            held_row: 0,
+            drop_mark: None,
             center_captured: false,
             tabs_captured: false,
             capture_owner: CaptureOwner::None,
@@ -349,34 +390,89 @@ impl DockWorkbenchHost {
     /// Replaces the center tab strip widget inside the retained tab bar UI without
     /// disturbing the embedded center editor's keyboard/caret focus.
     pub fn set_center_tabs(&mut self, strip: TabStripView) {
-        let mut tabs_ui = Ui::new();
-        if let Some(theme) = self.theme {
-            tabs_ui.set_theme(theme);
-        }
-        if let Some((ui_scale, display_scale)) = self.scales {
-            tabs_ui.set_scales(ui_scale, display_scale);
-        }
-        let id = tabs_ui.add(strip);
-        left_align_tabs(&mut tabs_ui, id);
-        self.tabs_widget = Some(id);
-        self.tabs_input = InputState::default();
+        self.set_tabs_of(0, strip);
+    }
+
+    /// The same for one of the two rows of tabs.
+    pub fn set_tabs_of(&mut self, row: usize, strip: TabStripView) {
+        self.rows[row] = TabRow::new(strip, self.theme, self.scales);
         self.tabs_captured = false;
         self.tab_press = None;
         self.tab_drag_active = false;
-        *self.tabs_ui.get_mut() = tabs_ui;
         self.restore_center_focus_if_retained();
     }
 
-    /// Returns a reference to the hosted center [`TabStripView`] UI.
+    /// Whether the pointer holds a tab, which must stay the one it is until the button is up.
     #[must_use]
-    pub fn center_tabs_ui(&self) -> std::cell::Ref<'_, Ui> {
-        self.tabs_ui.borrow()
+    pub fn holds_a_tab(&self) -> bool {
+        self.tab_drag_active || self.tab_press.is_some()
+    }
+
+    /// Says where the second row of tabs is, and which of the rows belongs to the group with the keyboard.
+    pub fn place_tab_rows(&mut self, second: SecondRow, front: usize) {
+        (self.second_row, self.front_row) = (second, front);
+    }
+
+    /// Marks where a dragged tab would go, `None` for nowhere.
+    pub fn mark_drop(&mut self, place: Option<Rect>) {
+        self.drop_mark = place;
+    }
+
+    /// Where the two rows of tabs are. The second is empty without a second group.
+    #[must_use]
+    pub fn tab_rows(&self) -> [Rect; 2] {
+        let (row, body) = self.center_rects();
+        if row.is_empty() {
+            return [Rect::ZERO; 2];
+        }
+        match self.second_row {
+            SecondRow::None => [row, Rect::ZERO],
+            SecondRow::Beside(at) => {
+                let at = at.clamp(0.0, row.width);
+                let first = Rect::new(row.x, row.y, (at - SPLIT_GAP).max(0.0), row.height);
+                [first, Rect::new(row.x + at, row.y, row.width - at, row.height)]
+            }
+            SecondRow::Below(at) => {
+                let at = at.clamp(0.0, body.height);
+                [row, Rect::new(body.x, body.y + at, body.width, row.height.min(body.height - at))]
+            }
+        }
+    }
+
+    /// The row of tabs that `point` is on.
+    #[must_use]
+    pub fn tab_row_at(&self, point: Vec2) -> Option<usize> {
+        self.tab_rows().iter().position(|row| !row.is_empty() && row.contains(point))
+    }
+
+    /// The room that the buttons at the right take from a row. They stand over the row that ends at the upper right.
+    fn reserve_of(&self, row: usize) -> f32 {
+        let last = usize::from(matches!(self.second_row, SecondRow::Beside(_)));
+        if row == last { self.tab_trailing_reserve } else { 0.0 }
+    }
+
+    /// Which tab of the center is at `point`, as its row and its place in it.
+    pub fn tab_at(&mut self, font: &Font, point: Vec2) -> Option<(usize, usize)> {
+        let row = self.tab_row_at(point)?;
+        let at = strip_rect(self.tab_rows()[row], self.reserve_of(row));
+        Some((row, self.rows[row].view()?.strip.tab_at(font, at, point)?))
+    }
+
+    /// Where a tab of a row is, for a test that goes there with the mouse.
+    #[cfg(test)]
+    pub fn place_of_tab(&mut self, font: &Font, row: usize, place: usize) -> Rect {
+        let at = strip_rect(self.tab_rows()[row], self.reserve_of(row));
+        self.rows[row].view().expect("the row").strip.tab_bounds(font, at, place)
     }
 
     /// Returns a mutable reference to the hosted center [`TabStripView`], if present.
     pub fn center_tabs_mut(&mut self) -> Option<&mut TabStripView> {
-        let id = self.tabs_widget?;
-        self.tabs_ui.get_mut().get_mut::<TabStripView>(id)
+        self.rows[0].view()
+    }
+
+    /// The tabs of one of the two rows.
+    pub fn tabs_of_mut(&mut self, row: usize) -> Option<&mut TabStripView> {
+        self.rows[row].view()
     }
 
     /// Last layout bounds assigned to this workbench host.
@@ -715,10 +811,11 @@ impl DockWorkbenchHost {
             return;
         }
         self.tab_trailing_reserve = clamped;
-        if let Some(id) = self.tabs_widget
-            && let Some(view) = self.tabs_ui.get_mut().get_mut::<TabStripView>(id)
-        {
-            view.set_trailing_inset(clamped);
+        for row in 0..self.rows.len() {
+            let reserve = self.reserve_of(row);
+            if let Some(view) = self.rows[row].view() {
+                view.set_trailing_inset(reserve);
+            }
         }
     }
 
@@ -759,15 +856,12 @@ impl DockWorkbenchHost {
 
     /// Where the active document tab is, while the center tab row is on show.
     pub fn active_tab_rect(&mut self, font: &horizon_graphics::Font) -> Option<Rect> {
-        let (row, _) = self.center_rects();
+        let row = self.tab_rows()[self.front_row];
         if row.is_empty() {
             return None;
         }
-        let row = strip_rect(row, self.tab_trailing_reserve);
-        let view = self
-            .tabs_ui
-            .get_mut()
-            .get_mut::<TabStripView>(self.tabs_widget?)?;
+        let row = strip_rect(row, self.reserve_of(self.front_row));
+        let view = self.rows[self.front_row].view()?;
         let active = view.strip.active()?;
         Some(view.strip.tab_bounds(font, row, active)).filter(|tab| !tab.is_empty())
     }
@@ -907,8 +1001,8 @@ impl DockWorkbenchHost {
         had_external || had_tab
     }
 
-    /// Drains actions emitted by the center document tab strip and tab-drag gestures.
-    pub fn drain_tab_actions(&mut self) -> Vec<Action> {
+    /// Drains actions emitted by the center document tab strips and tab-drag gestures, each with its row.
+    pub fn drain_tab_actions(&mut self) -> Vec<(usize, Action)> {
         self.pending_tab_actions.drain(..).collect()
     }
 
@@ -975,14 +1069,15 @@ impl DockWorkbenchHost {
         self.center_captured = ui.captured().is_some();
     }
 
-    /// The ids of the tabs the center strip shows, in order.
+    /// Hands an action of the row that has the pointer to the app.
+    fn push_tab_action(&mut self, action: Action) {
+        self.pending_tab_actions.push_back((self.held_row, action));
+    }
+
+    /// The ids of the tabs the row with the pointer shows, in order.
     fn strip_ids(&mut self) -> Vec<String> {
-        let Some(id) = self.tabs_widget else {
-            return Vec::new();
-        };
-        self.tabs_ui
-            .get_mut()
-            .get_mut::<TabStripView>(id)
+        self.rows[self.held_row]
+            .view()
             .map(|view| view.strip.tabs().iter().map(|t| t.id.clone()).collect())
             .unwrap_or_default()
     }
@@ -994,7 +1089,7 @@ impl DockWorkbenchHost {
             .pending_tab_actions
             .iter()
             .skip(seen)
-            .any(|a| matches!(a, Action::Custom(raw) if raw.starts_with("close:")))
+            .any(|(_, a)| matches!(a, Action::Custom(raw) if raw.starts_with("close:")))
         {
             return;
         }
@@ -1008,7 +1103,7 @@ impl DockWorkbenchHost {
             .position(|(b, a)| b != a)
             .unwrap_or(after.len());
         let action = Action::Custom(format!("close:{index}"));
-        self.pending_tab_actions.push_back(action.clone());
+        self.push_tab_action(action.clone());
         if !self.router.exclusive {
             ctx.emit(action);
         }
@@ -1023,11 +1118,8 @@ impl DockWorkbenchHost {
         phase: Phase,
         point: Vec2,
     ) -> bool {
-        let tab_rect = strip_rect(tab_rect, self.tab_trailing_reserve);
-        let Some(id) = self.tabs_widget else {
-            return false;
-        };
-        let Some(view) = self.tabs_ui.get_mut().get_mut::<TabStripView>(id) else {
+        let tab_rect = strip_rect(tab_rect, self.reserve_of(self.held_row));
+        let Some(view) = self.rows[self.held_row].view() else {
             return false;
         };
         let hit = view.strip.tab_at(&ctx.font, tab_rect, point);
@@ -1040,7 +1132,7 @@ impl DockWorkbenchHost {
             Phase::Up => match (self.middle_press.take(), hit) {
                 (Some(pressed), Some(over)) if pressed == over && closable => {
                     let action = Action::Custom(format!("close:{over}"));
-                    self.pending_tab_actions.push_back(action.clone());
+                    self.push_tab_action(action.clone());
                     if !self.router.exclusive {
                         ctx.emit(action);
                     }
@@ -1055,36 +1147,35 @@ impl DockWorkbenchHost {
 
     /// A second click on a tab soon after the first says so with `hex.tab_keep:`. The row is made anew when another tab
     /// comes to the front, so it can't tell by itself.
-    fn note_tab_click(&mut self, ctx: &mut EventCtx, tab_rect: Rect, point: Vec2, time: f64) {
-        let tab_rect = strip_rect(tab_rect, self.tab_trailing_reserve);
-        let view = self.tabs_widget.and_then(|id| self.tabs_ui.get_mut().get_mut::<TabStripView>(id));
-        let Some(view) = view else { return };
-        let Some(index) = view.strip.tab_at(&ctx.font, tab_rect, point) else { return };
-        if view.strip.tabs().get(index).is_some_and(|tab| self.tab_clicks.record_click(&tab.id, time)) {
-            self.pending_tab_actions.push_back(Action::Custom(format!("hex.tab_keep:{index}")));
+    fn note_tab_click(&mut self, ctx: &mut EventCtx, tab_rect: Rect, point: Vec2, time: f64) -> Option<String> {
+        let tab_rect = strip_rect(tab_rect, self.reserve_of(self.held_row));
+        let strip = &self.rows[self.held_row].view()?.strip;
+        let index = strip.tab_at(&ctx.font, tab_rect, point)?;
+        let id = strip.tabs().get(index)?.id.clone();
+        if self.tab_clicks.record_click(&id, time) {
+            self.push_tab_action(Action::Custom(format!("hex.tab_keep:{index}")));
         }
+        Some(id)
     }
 
     /// Throws away the strip's own move/tear-off log (the app hears of a move through the
     /// `tab-moved:` action), which would otherwise only grow.
     fn discard_strip_events(&mut self) {
-        let Some(id) = self.tabs_widget else {
-            return;
-        };
-        if let Some(view) = self.tabs_ui.get_mut().get_mut::<TabStripView>(id) {
+        for view in self.rows.iter_mut().filter_map(TabRow::view) {
             let _ = view.strip.take_tab_events();
         }
     }
 
     fn forward_to_tabs_ui(&mut self, ctx: &mut EventCtx, tab_rect: Rect, event: &Event) {
-        let tab_rect = strip_rect(tab_rect, self.tab_trailing_reserve);
+        let row = self.held_row;
+        let tab_rect = strip_rect(tab_rect, self.reserve_of(row));
         let ids_before = self.strip_ids();
         let seen = self.pending_tab_actions.len();
-        self.tabs_input.mouse = event.mouse;
-        self.tabs_input.modifiers = event.modifiers;
-        self.tabs_input.push_at(event.time, event.event.clone());
-        let tabs_ui = self.tabs_ui.get_mut();
-        let tabs_input = &mut self.tabs_input;
+        let TabRow { ui: tabs_ui, input: tabs_input, .. } = &mut self.rows[row];
+        tabs_input.mouse = event.mouse;
+        tabs_input.modifiers = event.modifiers;
+        tabs_input.push_at(event.time, event.event.clone());
+        let tabs_ui = tabs_ui.get_mut();
         let pending = &mut self.pending_tab_actions;
         let captured = &mut self.tabs_captured;
         let exclusive = self.router.exclusive;
@@ -1093,7 +1184,7 @@ impl DockWorkbenchHost {
             tabs_input.end_frame();
             for (_id, action) in tabs_ui.drain_actions() {
                 let action = normalize_tab_action(action);
-                pending.push_back(action.clone());
+                pending.push_back((row, action.clone()));
                 if !exclusive {
                     sub.emit(action);
                 }
@@ -1158,12 +1249,9 @@ impl DockWorkbenchHost {
         });
     }
 
-    fn active_tab_index(&mut self) -> Option<usize> {
-        let id = self.tabs_widget?;
-        self.tabs_ui
-            .get_mut()
-            .get_mut::<TabStripView>(id)
-            .and_then(|v| v.strip.active())
+    /// Where the tab with this id is now in the row that is held.
+    fn place_of_id(&mut self, id: &str) -> Option<usize> {
+        self.rows[self.held_row].view()?.strip.tabs().iter().position(|tab| tab.id == id)
     }
 
     fn pointer_point(event: &Event) -> Option<Vec2> {
@@ -1223,6 +1311,29 @@ impl DockWorkbenchHost {
         }
     }
 
+    /// The tabs of one editor group.
+    fn paint_tab_row(&self, ctx: &mut Paint<'_>, row: usize) {
+        let place = self.tab_rows()[row];
+        if place.is_empty() {
+            return;
+        }
+        let (reserve, TabRow { ui, widget, input }) = (self.reserve_of(row), &self.rows[row]);
+        let mut ui = ui.borrow_mut();
+        if self.theme.is_none() {
+            ui.theme = *ctx.theme;
+        }
+        if let Some(view) = ui.get_mut::<TabStripView>(*widget) {
+            view.set_trailing_inset(reserve);
+            // The editor's tabs step back while a tool pane or the other group has the keyboard.
+            view.set_quiet(!self.center_has_keyboard() || row != self.front_row);
+        }
+        let full_strip = strip_rect(place, 0.0);
+        if ui.viewport() != full_strip {
+            ui.update(input, full_strip, 0.0);
+        }
+        ctx.canvas.clipped(strip_rect(place, reserve), |canvas| ui.draw(canvas, ctx.scale));
+    }
+
     fn cancel_and_emit(&mut self, ctx: &mut EventCtx) {
         let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
         let had_tab = self.tab_drag_active;
@@ -1233,7 +1344,7 @@ impl DockWorkbenchHost {
         ctx.release();
         if had_tab {
             let action = Action::Custom("hex.tab_drag_cancel".to_owned());
-            self.pending_tab_actions.push_back(action.clone());
+            self.push_tab_action(action.clone());
             ctx.emit(action);
         }
         if had_external {
@@ -1247,7 +1358,9 @@ impl Widget for DockWorkbenchHost {
     fn theme_changed(&mut self, theme: &Theme) {
         self.theme = Some(*theme);
         self.dock_host.theme_changed(theme);
-        self.tabs_ui.get_mut().set_theme(*theme);
+        for row in &mut self.rows {
+            row.ui.get_mut().set_theme(*theme);
+        }
         if let Some(ui) = self.center_ui.get_mut().as_mut() {
             ui.set_theme(*theme);
         }
@@ -1256,7 +1369,9 @@ impl Widget for DockWorkbenchHost {
     fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
         self.scales = Some((ui_scale, display_scale));
         self.dock_host.scale_changed(ui_scale, display_scale);
-        self.tabs_ui.get_mut().set_scales(ui_scale, display_scale);
+        for row in &mut self.rows {
+            row.ui.get_mut().set_scales(ui_scale, display_scale);
+        }
         if let Some(ui) = self.center_ui.get_mut().as_mut() {
             ui.set_scales(ui_scale, display_scale);
         }
@@ -1284,6 +1399,7 @@ impl Widget for DockWorkbenchHost {
         let (_tab_rect, body_rect) = self.center_rects();
         if !body_rect.is_empty()
             && body_rect.contains(point)
+            && self.tab_row_at(point).is_none()
             && let Some(ui) = self.center_ui.borrow().as_ref()
         {
             return Some(ui.cursor());
@@ -1377,25 +1493,13 @@ impl Widget for DockWorkbenchHost {
         let (tab_rect, body_rect) = self.center_rects();
         if !tab_rect.is_empty() {
             ctx.canvas.fill_rect(tab_rect, ctx.theme.surface);
-            let mut tabs_ui = self.tabs_ui.borrow_mut();
-            if self.theme.is_none() {
-                tabs_ui.theme = *ctx.theme;
+            self.paint_tab_row(ctx, 0);
+            if let SecondRow::Beside(at) = self.second_row {
+                self.paint_tab_row(ctx, 1);
+                // The line between the editors goes on between their tabs.
+                let x = tab_rect.x + at - SPLIT_GAP * 0.5 - 0.5;
+                ctx.canvas.fill_rect(Rect::new(x, tab_rect.y, 1.0, tab_rect.height), ctx.theme.border);
             }
-            if let Some(id) = self.tabs_widget
-                && let Some(view) = tabs_ui.get_mut::<TabStripView>(id)
-            {
-                view.set_trailing_inset(self.tab_trailing_reserve);
-                // The editor's tabs step back while a tool pane has the keyboard.
-                view.set_quiet(!self.center_has_keyboard());
-            }
-            let full_strip = strip_rect(tab_rect, 0.0);
-            if tabs_ui.viewport() != full_strip {
-                tabs_ui.update(&self.tabs_input, full_strip, 0.0);
-            }
-            let clipped_strip = strip_rect(tab_rect, self.tab_trailing_reserve);
-            ctx.canvas.clipped(clipped_strip, |canvas| {
-                tabs_ui.draw(canvas, ctx.scale);
-            });
             let line = Rect::new(
                 tab_rect.x,
                 (tab_rect.bottom() - 1.0).floor(),
@@ -1423,6 +1527,17 @@ impl Widget for DockWorkbenchHost {
             ctx.canvas.clipped(body_rect, |canvas| {
                 ui.draw(canvas, ctx.scale);
             });
+        }
+        let below = self.tab_rows()[1];
+        if matches!(self.second_row, SecondRow::Below(_)) && !below.is_empty() {
+            ctx.canvas.fill_rect(below, ctx.theme.surface);
+            self.paint_tab_row(ctx, 1);
+            let line = Rect::new(below.x, (below.bottom() - 1.0).floor(), below.width, 1.0);
+            ctx.canvas.fill_rect(line, ctx.theme.border);
+        }
+        if let Some(mark) = self.drop_mark.filter(|_| self.tab_drag_active) {
+            ctx.canvas.fill_rect(mark, ctx.theme.accent.with_alpha(0.18));
+            ctx.canvas.stroke_rect(mark, 0.0, 1.0, ctx.theme.accent);
         }
     }
 
@@ -1471,10 +1586,15 @@ impl Widget for DockWorkbenchHost {
             }
             return;
         }
-        let (tab_rect, body_rect) = self.center_rects();
+        let (_, body_rect) = self.center_rects();
         self.sync_editor_zones(body_rect);
+        // What the pointer has left has nothing under it any more.
         self.center_input.modifiers = event.modifiers;
-        self.tabs_input.modifiers = event.modifiers;
+        self.center_input.mouse = event.mouse;
+        for row in &mut self.rows {
+            row.input.modifiers = event.modifiers;
+            row.input.mouse = event.mouse;
+        }
         self.note_pane_focus();
         if self.route_middle_capture(ctx, body_rect, event) {
             return;
@@ -1547,7 +1667,7 @@ impl Widget for DockWorkbenchHost {
                             "hex.tab_drag_move:{:.1}:{:.1}",
                             p.position.x, p.position.y
                         ));
-                        self.pending_tab_actions.push_back(action.clone());
+                        self.push_tab_action(action.clone());
                         ctx.emit(action);
                         ctx.redraw();
                         ctx.consume();
@@ -1563,7 +1683,7 @@ impl Widget for DockWorkbenchHost {
                             "hex.tab_drag_drop:{:.1}:{:.1}",
                             p.position.x, p.position.y
                         ));
-                        self.pending_tab_actions.push_back(action.clone());
+                        self.push_tab_action(action.clone());
                         ctx.emit(action);
                         self.restore_center_focus_if_retained();
                         ctx.redraw();
@@ -1616,6 +1736,7 @@ impl Widget for DockWorkbenchHost {
 
         // Captured child UI owns follow-up pointer events until release.
         if self.tabs_captured || matches!(self.capture_owner, CaptureOwner::TabStrip(_)) {
+            let held = self.tab_rows()[self.held_row];
             if let InputEvent::Pointer(p) = &event.event {
                 if p.phase == Phase::Cancel {
                     self.cancel_and_emit(ctx);
@@ -1625,21 +1746,23 @@ impl Widget for DockWorkbenchHost {
                 if p.phase == Phase::Move
                     && !self.dock_host.is_dragging_pane()
                     && !self.dock_host.is_dragging_splitter()
-                    && let Some((tab_idx, origin)) = self.tab_press
-                    && !tab_rect.is_empty()
-                    && (p.position.y < tab_rect.y - TAB_TEAR_THRESHOLD_PX
-                        || p.position.y > tab_rect.bottom() + TAB_TEAR_THRESHOLD_PX)
-                    && (p.position.y - origin.y).abs() >= TAB_TEAR_THRESHOLD_PX
+                    && let Some((id, origin)) = self.tab_press.clone()
+                    && let Some(tab_idx) = self.place_of_id(&id)
+                    && !held.is_empty()
+                    && ((p.position.y < held.y - TAB_TEAR_THRESHOLD_PX
+                        || p.position.y > held.bottom() + TAB_TEAR_THRESHOLD_PX)
+                        && (p.position.y - origin.y).abs() >= TAB_TEAR_THRESHOLD_PX
+                        || self.tab_row_at(p.position).is_some_and(|row| row != self.held_row))
                 {
                     self.tab_drag_active = true;
                     let start = Action::Custom(format!("hex.tab_drag_start:{tab_idx}"));
-                    self.pending_tab_actions.push_back(start.clone());
+                    self.push_tab_action(start.clone());
                     ctx.emit(start);
                     let moved = Action::Custom(format!(
                         "hex.tab_drag_move:{:.1}:{:.1}",
                         p.position.x, p.position.y
                     ));
-                    self.pending_tab_actions.push_back(moved.clone());
+                    self.push_tab_action(moved.clone());
                     ctx.emit(moved);
                     ctx.capture();
                     ctx.redraw();
@@ -1647,7 +1770,7 @@ impl Widget for DockWorkbenchHost {
                     return;
                 }
             }
-            self.forward_to_tabs_ui(ctx, tab_rect, event);
+            self.forward_to_tabs_ui(ctx, held, event);
             if Self::is_pointer_up(event) {
                 self.tab_press = None;
                 self.tabs_captured = false;
@@ -1685,7 +1808,9 @@ impl Widget for DockWorkbenchHost {
                 .iter()
                 .any(|f| f.window_rect.contains(point));
             if !over_floating {
-                if !tab_rect.is_empty() && tab_rect.contains(point) {
+                if let Some(row) = self.tab_row_at(point) {
+                    self.held_row = row;
+                    let tab_rect = self.tab_rows()[row];
                     if let InputEvent::Pointer(p) = &event.event
                         && p.button == MouseButton::Middle
                         && matches!(p.phase, Phase::Down | Phase::Up)
@@ -1697,15 +1822,16 @@ impl Widget for DockWorkbenchHost {
                     if let InputEvent::Pointer(p) = &event.event
                         && p.phase == Phase::Down
                     {
-                        if p.button == MouseButton::Left {
-                            self.note_tab_click(ctx, tab_rect, p.position, event.time);
-                        }
+                        let pressed = if p.button == MouseButton::Left {
+                            self.note_tab_click(ctx, tab_rect, p.position, event.time)
+                        } else {
+                            None
+                        };
                         self.forward_to_tabs_ui(ctx, tab_rect, event);
-                        let active_idx = self.active_tab_index();
-                        if let Some(idx) = active_idx {
-                            self.tab_press = Some((idx, p.position));
-                        }
-                        self.capture_owner = CaptureOwner::TabStrip(active_idx.unwrap_or(0));
+                        // The button on a tab has closed it by now.
+                        let place = pressed.as_deref().and_then(|id| self.place_of_id(id));
+                        self.tab_press = pressed.filter(|_| place.is_some()).map(|id| (id, p.position));
+                        self.capture_owner = CaptureOwner::TabStrip(place.unwrap_or(0));
                         ctx.capture();
                         ctx.consume();
                         return;
@@ -1820,22 +1946,25 @@ impl Widget for DockWorkbenchHost {
         }
         self.collect_pane_actions();
         self.note_pane_focus();
-        let (tab_rect, body_rect) = self.center_rects();
+        let (_, body_rect) = self.center_rects();
         self.sync_editor_zones(body_rect);
-        if !tab_rect.is_empty() {
-            self.tabs_input.modifiers = self.last_modifiers;
-            let tabs_ui = self.tabs_ui.get_mut();
-            if let Some(id) = self.tabs_widget
-                && let Some(view) = tabs_ui.get_mut::<TabStripView>(id)
-            {
-                view.set_trailing_inset(self.tab_trailing_reserve);
+        for (row, tab_rect) in self.tab_rows().into_iter().enumerate() {
+            if tab_rect.is_empty() {
+                continue;
+            }
+            let reserve = self.reserve_of(row);
+            let TabRow { ui: tabs_ui, widget, input } = &mut self.rows[row];
+            input.modifiers = self.last_modifiers;
+            let tabs_ui = tabs_ui.get_mut();
+            if let Some(view) = tabs_ui.get_mut::<TabStripView>(*widget) {
+                view.set_trailing_inset(reserve);
             }
             let full_strip = strip_rect(tab_rect, 0.0);
-            tabs_ui.update(&self.tabs_input, full_strip, dt);
-            self.tabs_input.end_frame();
+            tabs_ui.update(input, full_strip, dt);
+            input.end_frame();
             for (_id, action) in tabs_ui.drain_actions() {
                 let action = normalize_tab_action(action);
-                self.pending_tab_actions.push_back(action.clone());
+                self.pending_tab_actions.push_back((row, action.clone()));
                 if !self.router.exclusive {
                     ctx.emit(action);
                 }

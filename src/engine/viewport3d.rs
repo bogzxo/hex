@@ -1400,6 +1400,13 @@ impl EngineWorkspaceView {
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
+        let (is_new, more) = self.dock.poll_clips();
+        if is_new {
+            ctx.redraw();
+        }
+        if more {
+            ctx.redraw_after(LOADING);
+        }
         let Some(library) = self.library3d.get_mut() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
@@ -1410,6 +1417,7 @@ impl EngineWorkspaceView {
         for news in news {
             match news {
                 News::Says(file, text) => self.dock.say(file, &text),
+                News::CannotShow(file, why) => self.dock.cannot_show(file, &why),
                 News::Picture(file, picture) => self.thumbs.give(file, picture),
                 News::Problem(problem) => problems.push(problem),
             }
@@ -1631,6 +1639,10 @@ impl EngineWorkspaceView {
 
     /// These files of the project are others now, or any of them if there are none.
     pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
+        // A new list of files has looked at all of them already.
+        if !files.is_empty() {
+            self.dock.look_for_clips();
+        }
         if let Some(library) = self.library3d.get_mut() {
             library.models.borrow_mut().changed(files);
         }
@@ -1887,6 +1899,9 @@ impl EngineWorkspaceView {
     /// Something from the assets was let go over the picture. It lands on the surface there, on the grid. Shift
     /// aligns it to the surface, Ctrl leaves the grid.
     pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) {
+        if self.dock.is_animation(&path) {
+            return self.try_clips(path);
+        }
         if let Some(view) = self.view3d.get_mut() {
             view.dropped = Some(view.ask_place(path, at, area, held));
         }
@@ -1895,7 +1910,9 @@ impl EngineWorkspaceView {
     /// Shows where something from the assets would stand if it was let go there. Nothing once it is no longer held
     /// over the picture, or is nothing a scene can show.
     pub(super) fn carry_3d(&mut self, path: Option<&Path>, at: Vec2, area: Rect, held: Modifiers) {
-        let shows = path.is_some_and(|path| matches!(Category::path(path), Some(Category::Models | Category::Prefabs)));
+        let shows = path.is_some_and(|path| {
+            matches!(Category::path(path), Some(Category::Models | Category::Prefabs)) && !self.dock.is_animation(path)
+        });
         let Some(view) = self.view3d.get_mut() else { return };
         if shows && area.contains(at) {
             view.carried.get_or_insert_default().next = Some((at, held));
@@ -1906,6 +1923,9 @@ impl EngineWorkspaceView {
 
     /// Adds what a file holds, as far as it is something for a 3D scene.
     pub(super) fn spawn_3d(&mut self, path: &Path, parent: Option<usize>, at: Option<Vec3>) {
+        if self.dock.is_animation(path) {
+            return self.try_clips(path.to_owned());
+        }
         let relative = self.reference(path);
         match Category::path(path) {
             Some(Category::Prefabs) => self.create_3d(parent, None, Some(("prefab", &relative)), at),
@@ -2958,10 +2978,38 @@ mod tests {
         let says = |wanted: &Path, text: &str| {
             news.iter().any(|news| matches!(news, News::Says(file, said) if file == wanted && said == text))
         };
-        assert!(says(&files[0], "Can't be shown") && says(&files[1], "1 triangle") && says(&large, "40 MB"), "{news:?}");
+        assert!(says(&files[1], "1 triangle") && says(&large, "40 MB"), "{news:?}");
+        let why = news.iter().find_map(|news| match news {
+            News::CannotShow(file, why) if *file == files[0] => Some(why.as_str()),
+            _ => None,
+        });
+        assert!(why.is_some_and(|why| why.contains("broken.gltf")), "{news:?}");
         assert!(news.iter().any(|news| matches!(news, News::Picture(file, _) if *file == files[1])), "{news:?}");
         // Nothing in the scene is wrong, so there is nothing to complain about.
         assert!(!news.iter().any(|news| matches!(news, News::Problem(_))), "{news:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_animation_is_for_a_character_and_no_entity_by_itself() {
+        let root = std::env::temp_dir().join(format!("hex-animation-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("wave.gltf");
+        std::fs::write(&file, r#"{"asset":{"version":"2.0"},"animations":[{}]}"#).unwrap();
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.dock.set_files(Some(&root), vec![file.clone()]);
+        let started = Instant::now();
+        while view.dock.poll_clips().1 {
+            assert!(started.elapsed().as_secs() < 20, "the file is never read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let before = view.document.as_ref().unwrap().source.clone();
+        view.spawn_3d(&file, None, Some(Vec3::ZERO));
+        view.drop_3d(file, Vec2::ZERO, Rect::new(0.0, 0.0, 100.0, 100.0), Modifiers::default());
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        let said = view.dock.console.iter().filter(|line| line.text.contains("wave.gltf contains animation clips")).count();
+        assert_eq!(said, 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 

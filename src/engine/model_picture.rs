@@ -1,16 +1,22 @@
-//! The small picture of a model on its card among the assets, drawn by the processor. It is made from the mesh
-//! that physics uses, which is in memory anyway and coarse, so it needs no renderer and no window.
+//! The thumbnail of a model on its card among the assets, drawn by the processor. It is made from the coarse level
+//! that the renderer has of the mesh, and from small levels of its textures, so it needs no renderer and no window.
 
-use glam::{Vec2, Vec3};
-use horizon::render3d::nanite::CollisionMesh;
+use std::collections::HashMap;
+
+use glam::{Affine3, Vec2, Vec3};
+use horizon::assets3d::{CookedMesh, TextureFile};
+use horizon::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
+use horizon::render3d::nanite::payload::ClusterReader;
 use horizon_graphics::{Filter, Image};
 
-/// The side of the picture, and how many samples a pixel has along each axis.
+/// The side of the thumbnail, and how many samples a pixel has along each axis.
 const SIDE: usize = 64;
 const SAMPLES: usize = 3;
 /// The empty rim, in pixels.
 const RIM: f32 = 3.0;
+/// The largest level of a texture that is read for it.
+const TEXTURE: u32 = 256;
 
 /// What a model without a colour gets.
 pub(super) const GREY: [f32; 3] = [0.86, 0.87, 0.9];
@@ -20,114 +26,288 @@ pub(super) fn shown(color: [f32; 4]) -> [f32; 3] {
     [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0).powf(1.0 / 2.2))
 }
 
-/// The colour of a triangle by its number, from the materials a model came with and the slot of each triangle.
-pub(super) fn colors_of(materials: &[Option<ImportedMaterial>], mesh: &CollisionMesh) -> impl Fn(usize) -> [f32; 3] + use<> {
-    let one = |material: &Option<ImportedMaterial>| {
-        material.as_ref().map_or(Vec3::from(GREY), |material| {
-            // One with a map is white here, which is the grey of the others.
-            Vec3::from(shown(material.base_color.to_array())) * Vec3::from(GREY)
-        })
-    };
-    let colors: Vec<[f32; 3]> = materials.iter().map(|material| one(material).to_array()).collect();
-    let slots = mesh.slots.clone();
-    move |triangle| {
-        let slot = slots.get(triangle).copied().unwrap_or(0);
-        colors.get(usize::from(slot)).copied().unwrap_or(GREY)
+/// A small level of a texture, as a screen shows it.
+struct Texels {
+    side: usize,
+    rgba: Vec<u8>,
+}
+
+impl Texels {
+    fn read(file: &TextureFile) -> Option<Self> {
+        let mut read = file.load_from(TEXTURE).ok()?;
+        let (side, rgba) = (read.size as usize, read.mips.drain(..).next()?);
+        (side > 0 && rgba.len() == side * side * 4).then_some(Self { side, rgba })
+    }
+
+    /// The colour at a place, and how much of the surface is there.
+    fn at(&self, uv: Vec2) -> (Vec3, f32) {
+        // The texture goes on beside itself.
+        let place = (uv - uv.floor()) * self.side as f32;
+        let [x, y] = place.to_array().map(|at| (at as usize).min(self.side - 1));
+        self.texel(y * self.side + x)
+    }
+
+    fn texel(&self, number: usize) -> (Vec3, f32) {
+        let [red, green, blue, alpha] = [0, 1, 2, 3].map(|at| f32::from(self.rgba[number * 4 + at]) / 255.0);
+        (Vec3::new(red, green, blue), alpha)
+    }
+
+    /// The colour of all that isn't cut out.
+    fn mean(&self, cutout: f32) -> Option<Vec3> {
+        let there = (0..self.side * self.side).map(|at| self.texel(at)).filter(|(_, alpha)| *alpha >= cutout);
+        let (sum, count) = there.fold((Vec3::ZERO, 0), |(sum, count), (color, _)| (sum + color, count + 1));
+        (count > 0).then(|| sum / count as f32)
     }
 }
 
-/// A model from above and from one side, as large as fits, with a colour for each triangle, by its number. Nothing
-/// when it has no surface.
-pub(super) fn draw_colored(
-    positions: &[[f32; 3]],
-    triangles: &[[u32; 3]],
-    color: impl Fn(usize) -> [f32; 3],
-) -> Option<Image> {
-    let back = Vec3::new(0.6, 0.5, 1.0).normalize();
-    let right = Vec3::Y.cross(back).normalize();
-    let up = back.cross(right);
-    let light = (up * 0.8 + back * 0.6 - right * 0.4).normalize();
-    // Right, down, and towards the eye.
-    let seen: Vec<Vec3> = positions
-        .iter()
-        .map(|at| Vec3::from(*at))
-        .map(|at| Vec3::new(at.dot(right), -at.dot(up), at.dot(back)))
-        .collect();
-    let used = || triangles.iter().flatten().filter_map(|at| seen.get(*at as usize)).filter(|at| at.is_finite());
-    let low = used().copied().reduce(Vec3::min)?;
-    let high = used().copied().reduce(Vec3::max)?;
-    let size = (high - low).truncate();
-    let wide = SIDE * SAMPLES;
-    let room = wide as f32 - RIM * 2.0 * SAMPLES as f32;
-    let scale = room / size.max_element().max(1e-6);
-    let from = Vec2::splat(wide as f32 * 0.5) - (low + high).truncate() * 0.5 * scale;
+/// What a triangle looks like.
+#[derive(Clone, Copy)]
+struct Paint {
+    color: Vec3,
+    /// One with a texture has the number of it, where its corners lie on it, and how much has to be there not to be a hole.
+    texture: Option<(usize, [Vec2; 3], f32)>,
+}
 
-    let mut depth = vec![f32::MIN; wide * wide];
-    let mut shade = vec![Vec3::ZERO; wide * wide];
-    for (number, triangle) in triangles.iter().enumerate() {
-        let [Some(a), Some(b), Some(c)] = triangle.map(|at| seen.get(at as usize).filter(|at| at.is_finite())) else {
-            continue;
-        };
-        let normal = {
-            let [a, b, c] = triangle.map(|at| Vec3::from(positions[at as usize]));
-            let normal = (b - a).cross(c - a).normalize_or_zero();
-            // Both sides of a sheet are to be seen.
-            if normal.dot(back) < 0.0 { -normal } else { normal }
-        };
-        let bright = Vec3::from(color(number)) * (0.3 + 0.7 * normal.dot(light).max(0.0));
-        let [p, q, r] = [a, b, c].map(|at| at.truncate() * scale + from);
-        let area = (q - p).perp_dot(r - p);
-        if area.abs() < 1e-9 {
-            continue;
+/// All that is on one thumbnail.
+#[derive(Default)]
+pub(super) struct Shape {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    /// One for each triangle.
+    paints: Vec<Paint>,
+    textures: Vec<Texels>,
+}
+
+impl Shape {
+    pub(super) fn triangle_count(&self) -> usize {
+        self.triangles.len()
+    }
+
+    /// Something in one colour.
+    pub(super) fn add(&mut self, place: Affine3, positions: impl Iterator<Item = Vec3>, triangles: &[[u32; 3]], color: [f32; 3]) {
+        let first = self.positions.len() as u32;
+        self.positions.extend(positions.map(|at| place.transform_point3(at).to_array()));
+        self.triangles.extend(triangles.iter().map(|triangle| triangle.map(|at| first.saturating_add(at))));
+        let paint = Paint { color: color.into(), texture: None };
+        self.paints.resize(self.triangles.len(), paint);
+    }
+
+    /// A model with the colours and textures of its materials, or all of it in the colour of the entity.
+    pub(super) fn add_model(&mut self, place: Affine3, cooked: &CookedMesh, color: Option<[f32; 3]>) {
+        if self.add_level(place, cooked, color).is_some() {
+            return;
         }
-        let least = p.min(q).min(r).floor().max(Vec2::ZERO).as_uvec2();
-        let most = p.max(q).max(r).ceil().min(Vec2::splat(wide as f32)).max(Vec2::ZERO).as_uvec2();
-        for y in least.y..most.y {
-            for x in least.x..most.x {
-                let at = Vec2::new(x as f32, y as f32) + 0.5;
-                let (u, v, w) = ((q - at).perp_dot(r - at) / area, (r - at).perp_dot(p - at) / area, (p - at).perp_dot(q - at) / area);
-                let place = y as usize * wide + x as usize;
-                let near = u * a.z + v * b.z + w * c.z;
-                if u >= 0.0 && v >= 0.0 && w >= 0.0 && near > depth[place] {
-                    (depth[place], shade[place]) = (near, bright);
-                }
+        // From afar a plant isn't made of triangles, and a damaged file has none. What physics uses is always there.
+        let (mesh, first) = (&cooked.collision, self.triangles.len());
+        self.add(place, mesh.positions.iter().map(|at| Vec3::from(*at)), &mesh.indices, color.unwrap_or(GREY));
+        if color.is_none() {
+            let colors = mean_colors(cooked);
+            for (number, paint) in self.paints[first..].iter_mut().enumerate() {
+                let slot = mesh.slots.get(number).copied().unwrap_or(0);
+                paint.color = colors.get(usize::from(slot)).copied().unwrap_or(GREY.into());
             }
         }
     }
 
-    let mut out = Vec::with_capacity(SIDE * SIDE * 4);
-    for place in 0..SIDE * SIDE {
-        let (x, y) = (place % SIDE * SAMPLES, place / SIDE * SAMPLES);
-        let samples = (0..SAMPLES * SAMPLES).map(|i| (y + i / SAMPLES) * wide + x + i % SAMPLES);
-        let (sum, count) = samples.filter(|at| depth[*at] > f32::MIN).fold((Vec3::ZERO, 0), |(sum, count), at| (sum + shade[at], count + 1));
-        let shown = if count == 0 { Vec3::ZERO } else { sum / count as f32 };
-        out.extend(shown.to_array().map(|part| (part * 255.0) as u8));
-        out.push((count * 255 / (SAMPLES * SAMPLES)) as u8);
+    /// The level of the mesh whose mistakes are smaller than a sample. `None`, with nothing added, when it can't be had.
+    fn add_level(&mut self, place: Affine3, cooked: &CookedMesh, color: Option<[f32; 3]>) -> Option<()> {
+        let mesh = &cooked.mesh;
+        let header = mesh.header();
+        let size = Vec3::from(header.bounds_max) - Vec3::from(header.bounds_min);
+        let error = size.max_element() / (SIDE * SAMPLES) as f32;
+        let seen = mesh.clusters().iter().filter(|cluster| cluster.self_error <= error && error < cluster.parent_error);
+        let mut seen: Vec<_> = seen.collect();
+        if seen.is_empty() || seen.iter().any(|cluster| cluster.layout_bits & CLUSTER_BRICKS != 0) {
+            return None;
+        }
+        seen.sort_by_key(|cluster| cluster.page);
+
+        let mut part = Self::default();
+        let mut numbers = HashMap::new();
+        let (mut page, mut bytes, mut words) = (None, vec![0; PAGE_BYTES], Vec::new());
+        for cluster in seen {
+            if page != Some(cluster.page) {
+                mesh.read_page(cluster.page, &mut bytes).ok()?;
+                words.clear();
+                words.extend(bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)));
+                page = Some(cluster.page);
+            }
+            let read = ClusterReader::new(words.get(cluster.data_offset as usize..)?, cluster).filter(ClusterReader::has_places)?;
+            let first = part.positions.len() as u32;
+            part.positions.extend((0..read.vertex_count()).map(|at| place.transform_point3(read.position(at)).to_array()));
+            for triangle in (0..read.triangle_count()).map(|at| read.triangle(at)) {
+                let corners = triangle.vertices.map(usize::from);
+                if corners.iter().any(|at| *at >= read.vertex_count()) {
+                    return None;
+                }
+                part.triangles.push(corners.map(|at| first + at as u32));
+                part.paints.push(match color {
+                    Some(color) => Paint { color: color.into(), texture: None },
+                    None => {
+                        let slot = usize::from(triangle.material_slot);
+                        let material = cooked.materials.get(slot).and_then(Option::as_ref);
+                        let texture = *numbers.entry(slot).or_insert_with(|| {
+                            let read = Texels::read(cooked.textures.get(material?.base_color_map?)?)?;
+                            part.textures.push(read);
+                            Some(self.textures.len() + part.textures.len() - 1)
+                        });
+                        let own = corners.map(|at| read.color(at));
+                        painted(material, texture, corners.map(|at| read.uv(at)), own)
+                    }
+                });
+            }
+        }
+
+        let first = self.positions.len() as u32;
+        self.positions.append(&mut part.positions);
+        self.triangles.extend(part.triangles.iter().map(|triangle| triangle.map(|at| first + at)));
+        self.paints.append(&mut part.paints);
+        self.textures.append(&mut part.textures);
+        Some(())
     }
-    out.iter().skip(3).step_by(4).any(|alpha| *alpha > 0).then_some(())?;
-    Image::from_rgba(SIDE as u32, SIDE as u32, out, Filter::Linear).ok()
+
+    /// Everything from above and from one side, as large as fits. Nothing when there is no surface.
+    pub(super) fn draw(&self) -> Option<Image> {
+        let (positions, triangles) = (&self.positions, &self.triangles);
+        let back = Vec3::new(0.6, 0.5, 1.0).normalize();
+        let right = Vec3::Y.cross(back).normalize();
+        let up = back.cross(right);
+        let light = (up * 0.8 + back * 0.6 - right * 0.4).normalize();
+        // Right, down, and towards the eye.
+        let seen: Vec<Vec3> = positions
+            .iter()
+            .map(|at| Vec3::from(*at))
+            .map(|at| Vec3::new(at.dot(right), -at.dot(up), at.dot(back)))
+            .collect();
+        let used = || triangles.iter().flatten().filter_map(|at| seen.get(*at as usize)).filter(|at| at.is_finite());
+        let low = used().copied().reduce(Vec3::min)?;
+        let high = used().copied().reduce(Vec3::max)?;
+        let size = (high - low).truncate();
+        let wide = SIDE * SAMPLES;
+        let room = wide as f32 - RIM * 2.0 * SAMPLES as f32;
+        let scale = room / size.max_element().max(1e-6);
+        let from = Vec2::splat(wide as f32 * 0.5) - (low + high).truncate() * 0.5 * scale;
+
+        let mut depth = vec![f32::MIN; wide * wide];
+        let mut shade = vec![Vec3::ZERO; wide * wide];
+        for (number, triangle) in triangles.iter().enumerate() {
+            let [Some(a), Some(b), Some(c)] = triangle.map(|at| seen.get(at as usize).filter(|at| at.is_finite())) else {
+                continue;
+            };
+            let normal = {
+                let [a, b, c] = triangle.map(|at| Vec3::from(positions[at as usize]));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                // Both sides of a sheet are to be seen.
+                if normal.dot(back) < 0.0 { -normal } else { normal }
+            };
+            let paint = self.paints[number];
+            let bright = 0.3 + 0.7 * normal.dot(light).max(0.0);
+            let [p, q, r] = [a, b, c].map(|at| at.truncate() * scale + from);
+            let area = (q - p).perp_dot(r - p);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let least = p.min(q).min(r).floor().max(Vec2::ZERO).as_uvec2();
+            let most = p.max(q).max(r).ceil().min(Vec2::splat(wide as f32)).max(Vec2::ZERO).as_uvec2();
+            for y in least.y..most.y {
+                for x in least.x..most.x {
+                    let at = Vec2::new(x as f32, y as f32) + 0.5;
+                    let (u, v, w) = ((q - at).perp_dot(r - at) / area, (r - at).perp_dot(p - at) / area, (p - at).perp_dot(q - at) / area);
+                    let place = y as usize * wide + x as usize;
+                    let near = u * a.z + v * b.z + w * c.z;
+                    if u < 0.0 || v < 0.0 || w < 0.0 || near <= depth[place] {
+                        continue;
+                    }
+                    let mut color = paint.color;
+                    if let Some((texture, [a, b, c], cutout)) = paint.texture {
+                        let (there, alpha) = self.textures[texture].at(a * u + b * v + c * w);
+                        if alpha < cutout {
+                            continue;
+                        }
+                        color *= there;
+                    }
+                    (depth[place], shade[place]) = (near, color * bright);
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(SIDE * SIDE * 4);
+        for place in 0..SIDE * SIDE {
+            let (x, y) = (place % SIDE * SAMPLES, place / SIDE * SAMPLES);
+            let samples = (0..SAMPLES * SAMPLES).map(|i| (y + i / SAMPLES) * wide + x + i % SAMPLES);
+            let (sum, count) = samples.filter(|at| depth[*at] > f32::MIN).fold((Vec3::ZERO, 0), |(sum, count), at| (sum + shade[at], count + 1));
+            let shown = if count == 0 { Vec3::ZERO } else { sum / count as f32 };
+            out.extend(shown.to_array().map(|part| (part * 255.0) as u8));
+            out.push((count * 255 / (SAMPLES * SAMPLES)) as u8);
+        }
+        out.iter().skip(3).step_by(4).any(|alpha| *alpha > 0).then_some(())?;
+        Image::from_rgba(SIDE as u32, SIDE as u32, out, Filter::Linear).ok()
+    }
+}
+
+/// What a triangle of a model looks like. `own` are the colours of its corners, for a mesh that has some.
+fn painted(material: Option<&ImportedMaterial>, texture: Option<usize>, corners: [Vec2; 3], own: [Option<[u8; 4]>; 3]) -> Paint {
+    let mut color = material.map_or(Vec3::ONE, |material| shown(material.base_color.to_array()).into());
+    if let [Some(a), Some(b), Some(c)] = own {
+        let mean = [0, 1, 2].map(|part| (f32::from(a[part]) + f32::from(b[part]) + f32::from(c[part])) / 765.0);
+        color *= Vec3::from(shown([mean[0], mean[1], mean[2], 1.0]));
+    }
+    let scale = material.map_or(Vec2::ONE, |material| material.uv_scale);
+    match texture {
+        Some(texture) => {
+            let cutout = material.map_or(0.0, |material| material.alpha_cutout);
+            Paint { color, texture: Some((texture, corners.map(|at| at * scale), cutout)) }
+        }
+        None => Paint { color: color * Vec3::from(GREY), texture: None },
+    }
+}
+
+/// By material slot, the colour of the whole material.
+fn mean_colors(cooked: &CookedMesh) -> Vec<Vec3> {
+    let one = |material: &Option<ImportedMaterial>| {
+        let Some(material) = material else { return GREY.into() };
+        let map = material.base_color_map.and_then(|map| Texels::read(cooked.textures.get(map)?)?.mean(material.alpha_cutout));
+        Vec3::from(shown(material.base_color.to_array())) * map.unwrap_or(GREY.into())
+    };
+    cooked.materials.iter().map(one).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use glam::Vec3Swizzles;
+
     use super::*;
 
     #[test]
-    fn a_triangle_has_the_colour_of_its_material() {
+    fn a_triangle_has_the_colour_of_its_material_and_of_its_corners() {
         let of = |red, green, blue| {
             let base_color = glam::Vec4::new(red, green, blue, 1.0);
-            Some(ImportedMaterial { base_color, ..ImportedMaterial::default() })
+            ImportedMaterial { base_color, uv_scale: Vec2::splat(2.0), alpha_cutout: 0.5, ..ImportedMaterial::default() }
         };
-        let plain = CollisionMesh::default();
-        let [red, green, blue] = colors_of(&[of(0.95, 0.4, 0.2)], &plain)(0);
-        assert!(red > green + 0.15 && green > blue + 0.1, "copper: {red} {green} {blue}");
-        let two = CollisionMesh { slots: [1, 0].into(), ..CollisionMesh::default() };
-        let color = colors_of(&[of(1.0, 0.0, 0.0), of(0.0, 1.0, 0.0)], &two);
-        assert!(color(0)[1] > 0.5 && color(0)[0] < 0.1, "{:?}", color(0));
-        assert!(color(1)[0] > 0.5 && color(1)[1] < 0.1, "{:?}", color(1));
-        for none in [&[][..], &[None], &[of(1.0, 1.0, 1.0)]] {
-            assert_eq!(colors_of(none, &plain)(0), GREY);
+        let (corners, bare) = ([Vec2::ZERO, Vec2::X, Vec2::Y], [None; 3]);
+        let copper = painted(Some(&of(0.95, 0.4, 0.2)), None, corners, bare).color;
+        assert!(copper.x > copper.y + 0.15 && copper.y > copper.z + 0.1, "{copper}");
+        for none in [None, Some(&of(1.0, 1.0, 1.0))] {
+            assert_eq!(painted(none, None, corners, bare).color, Vec3::from(GREY));
         }
+        let red = painted(None, None, corners, [Some([255, 0, 0, 255]); 3]).color;
+        assert!(red.x > 0.8 && red.yz() == Vec2::ZERO, "{red}");
+        // With a texture it isn't the grey of the others, and the texture says the rest.
+        let paint = painted(Some(&of(1.0, 1.0, 1.0)), Some(3), corners, bare);
+        assert_eq!(paint.color, Vec3::ONE);
+        assert_eq!(paint.texture, Some((3, corners.map(|at| at * 2.0), 0.5)));
+    }
+
+    #[test]
+    fn a_texture_goes_on_beside_itself_and_its_holes_have_no_colour() {
+        let rgba = [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 0], [0, 255, 0, 0]].concat();
+        let texels = Texels { side: 2, rgba };
+        for (x, color) in [(0.1, Vec3::X), (0.6, Vec3::Z), (1.1, Vec3::X), (-0.4, Vec3::Z)] {
+            assert_eq!(texels.at(Vec2::new(x, 0.2)), (color, 1.0), "{x}");
+        }
+        assert_eq!(texels.at(Vec2::new(0.1, 0.9)).1, 0.0);
+        assert_eq!(texels.mean(0.5), Some(Vec3::new(0.5, 0.0, 0.5)));
+        assert_eq!(texels.mean(2.0), None);
     }
 
     #[test]
@@ -135,7 +315,11 @@ mod tests {
         let corners: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2 & 1].map(|x| x as f32 * 2.0)).collect();
         let sides = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
         let triangles: Vec<[u32; 3]> = sides.iter().flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]]).collect();
-        let draw = |triangles: &[[u32; 3]]| draw_colored(&corners, triangles, |_| GREY);
+        let draw = |triangles: &[[u32; 3]]| {
+            let mut shape = Shape::default();
+            shape.add(Affine3::IDENTITY, corners.iter().map(|at| Vec3::from(*at)), triangles, GREY);
+            shape.draw()
+        };
         let picture = draw(&triangles).unwrap();
         let pixels: Vec<[u8; 4]> = picture.rgba().as_chunks::<4>().0.to_vec();
         assert_eq!(pixels.len(), SIDE * SIDE);

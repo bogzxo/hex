@@ -151,16 +151,20 @@ impl HexApp {
         }
     }
 
-    /// The image whose change is in front, and whether it's the staged one.
-    pub(in crate::app) fn previews_shown_pair_of_git(&self) -> Option<(PathBuf, bool)> {
-        let View::Pair(id) = self.previews_view() else {
-            return None;
+    /// The image whose change the group with the keyboard shows, that of the other group, and whether each is the staged one.
+    pub(in crate::app) fn previews_shown_pairs_of_git(&self) -> [Option<(PathBuf, bool)>; 2] {
+        let front = match self.previews_view() {
+            View::Pair(id) => Some(id),
+            _ => None,
         };
-        let pane = self.previews_state.pairs.get(&id)?;
-        match pane.source {
-            PairSource::Git { staged } => Some((pane.path.clone(), staged)),
-            PairSource::File(_) => None,
-        }
+        let beside = self.editor.shown_in_group(1 - self.editor.group_in_use()).filter(|_| self.editor.is_split());
+        [front, beside].map(|id| {
+            let pane = self.previews_state.pairs.get(&id?)?;
+            match pane.source {
+                PairSource::Git { staged } => Some((pane.path.clone(), staged)),
+                PairSource::File(_) => None,
+            }
+        })
     }
 
     /// The versions of a change may be other ones now.
@@ -298,17 +302,17 @@ impl PreviewsState {
         }
     }
 
-    /// Puts the comparison `shown` into `body` and hides the others.
-    pub(super) fn place_pairs(&mut self, ui: &mut Ui, shown: Option<TabId>, body: Rect) {
+    /// Puts each comparison of `shown` into its place and hides the others.
+    pub(super) fn place_pairs(&mut self, ui: &mut Ui, shown: [Option<(TabId, Rect)>; 2]) {
         for (id, pane) in &mut self.pairs {
             let Some(view) = pane.view else {
                 continue;
             };
-            let is_shown = shown == Some(*id);
-            set_shown(ui, view, is_shown);
-            if is_shown && pane.applied != Some(body) {
-                ui.set_style(view, pane_style(body));
-                pane.applied = Some(body);
+            let place = shown.iter().flatten().find(|(shown, _)| shown == id).map(|(_, place)| *place);
+            set_shown(ui, view, place.is_some());
+            if let Some(place) = place.filter(|place| pane.applied != Some(*place)) {
+                ui.set_style(view, pane_style(place));
+                pane.applied = Some(place);
             }
         }
     }

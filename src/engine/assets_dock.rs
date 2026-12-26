@@ -9,11 +9,14 @@ use horizon_graphics::Font;
 use horizon_ui::Paint;
 use horizon_ui::lists::middle_cut;
 
+use self::clip_files::{ClipFiles, Clips};
 use super::anim_editor::AnimEditor;
 use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, Thumb, ThumbCache};
-use super::{Hint, Hit, Region, label, pill};
+use super::{Hint, Hit, Region, icon, label, pill};
+
+mod clip_files;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -39,6 +42,8 @@ pub(super) enum Category {
     Audio,
     Tilemaps,
     Models,
+    /// Files like those of models that hold nothing but animations. Only the list knows them, see [`ClipFiles`].
+    Animations,
     /// Pictures that belong to models. Only the list knows them, see [`rows`].
     Textures,
 }
@@ -54,6 +59,7 @@ impl Category {
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
         (Self::Models, "Models"),
+        (Self::Animations, "Animations"),
         (Self::Textures, "Textures"),
     ];
 
@@ -284,6 +290,9 @@ pub(super) struct AssetsDock {
     performer: Option<Performer>,
     /// What there is to say about a file beside its kind.
     notes: HashMap<PathBuf, Rc<str>>,
+    /// Why a file can't be shown.
+    reasons: HashMap<PathBuf, Rc<str>>,
+    clips: ClipFiles,
     /// The models whose cards were on show without a picture.
     pub bare: RefCell<Vec<PathBuf>>,
     /// How far the list of markers can be scrolled.
@@ -293,7 +302,44 @@ pub(super) struct AssetsDock {
 impl AssetsDock {
     /// Puts a line on the card of a file, in place of its kind.
     pub fn say(&mut self, file: PathBuf, text: &str) {
+        self.reasons.remove(&file);
         self.notes.insert(file, text.into());
+    }
+
+    /// Says on the card of a file that it can't be shown, and why to whoever rests the pointer on it.
+    pub fn cannot_show(&mut self, file: PathBuf, why: &str) {
+        self.say(file.clone(), "Can't be shown");
+        self.reasons.insert(file, format!("Can't be shown: {why}").into());
+    }
+
+    /// Whether a file holds nothing but animations, which are for a character and not for a scene.
+    pub fn is_animation(&self, file: &Path) -> bool {
+        self.clips.of(file).is_some()
+    }
+
+    /// Files were written, and a model can hold only animations now, or the other way round.
+    pub fn look_for_clips(&mut self) {
+        self.clips.look(&self.files);
+    }
+
+    /// Takes what was read about animations. Whether the cards are others now, and whether more is to come.
+    pub fn poll_clips(&mut self) -> (bool, bool) {
+        let is_new = self.clips.poll(&self.files);
+        if is_new {
+            self.sort_clips();
+        }
+        (is_new, self.clips.is_looking())
+    }
+
+    fn sort_clips(&mut self) {
+        for (row, file) in self.rows.iter_mut().zip(&self.files) {
+            match (row.category, self.clips.of(file)) {
+                (Some(Category::Models), Some(_)) => row.category = Some(Category::Animations),
+                (Some(Category::Animations), None) => row.category = Some(Category::Models),
+                _ => {}
+            }
+        }
+        *self.shown.get_mut() = None;
     }
 
     pub fn scan(root: &Path) -> Vec<(PathBuf, Stamp)> {
@@ -372,7 +418,8 @@ impl AssetsDock {
         self.performer = None;
         self.rows = rows(root, &files);
         self.files = files;
-        *self.shown.get_mut() = None;
+        self.clips.look(&self.files);
+        self.sort_clips();
     }
 
     /// The places in `files` of those the category and the search leave. A texture map stays
@@ -605,7 +652,10 @@ impl AssetsDock {
                         let thumb = thumbs.of(path);
                         if matches!(thumb, Thumb::Icon) && row.category == Some(Category::Models) {
                             let mut bare = self.bare.borrow_mut();
-                            if !bare.contains(path) {
+                            // One of animations has no picture, and would be prepared for nothing.
+                            if self.clips.is_looking() {
+                                again = true;
+                            } else if !bare.contains(path) {
                                 bare.push(path.clone());
                                 again = true;
                             }
@@ -616,6 +666,9 @@ impl AssetsDock {
                             .filter(|acting| acting.path == *path)
                         {
                             Some(acting) => acting.paint(canvas, t, picture),
+                            None if row.category == Some(Category::Animations) => {
+                                icon(canvas, ctx.font, picture, "play-circle", "\u{25b6}", t.readable_muted());
+                            }
                             None => thumbs::paint(
                                 canvas, t, ctx.font, picture, &thumb, path, !self.list, 1.0,
                             ),
@@ -649,16 +702,18 @@ impl AssetsDock {
                                 write(&row.relative, 5.0, right, t.text);
                             } else {
                                 write(&row.name, 10.0, end, t.text);
-                                let below = match self.notes.get(path) {
-                                    Some(note) => note,
-                                    None => row.category.map_or("Asset", Category::label),
+                                let clips = self.clips.of(path).map(Clips::says);
+                                let below = match (&clips, self.notes.get(path)) {
+                                    (Some(clips), _) => clips,
+                                    (None, Some(note)) => note,
+                                    (None, None) => row.category.map_or("Asset", Category::label),
                                 };
                                 write(below, 31.0, right, t.readable_muted());
                             }
                         });
                         let hint: Hint = match thumb {
                             Thumb::Missing(reason) => reason.into(),
-                            _ => Rc::clone(&row.relative).into(),
+                            _ => Rc::clone(self.reasons.get(path).unwrap_or(&row.relative)).into(),
                         };
                         hits.push(Region::new(visible, Hit::Asset(index), hint));
                     }
@@ -1057,6 +1112,52 @@ mod tests {
         let expected =
             ["Sprites", "Sprites", "Models", "Models", "Textures", "Sprites", "Textures", "Textures"];
         assert_eq!(kinds, expected);
+    }
+
+    #[test]
+    fn a_file_with_only_animations_is_no_model() {
+        let root = std::env::temp_dir().join(format!("hex-animations-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let glb = |json: &str| {
+            let length = |bytes: usize| (bytes as u32).to_le_bytes();
+            [&b"glTF\x02\0\0\0"[..], &length(20 + json.len()), &length(json.len()), b"JSON", json.as_bytes()].concat()
+        };
+        let walk = r#"{"animations":[{"samplers":[{"input":0}]}],"accessors":[{"max":[3.3]}]}"#;
+        let model = r#"{"animations":[{"samplers":[]}],"meshes":[{"primitives":[]}]}"#;
+        let files = ["chair.obj", "robot.glb", "walk.glb"].map(|name| root.join(name));
+        for (file, content) in files.iter().zip([vec![], glb(model), glb(walk)]) {
+            std::fs::write(file, content).unwrap();
+        }
+        let mut dock = AssetsDock::default();
+        dock.set_files(Some(&root), files.to_vec());
+        let read = |dock: &mut AssetsDock| {
+            let started = std::time::Instant::now();
+            while dock.poll_clips().1 {
+                assert!(started.elapsed().as_secs() < 20, "the files are never read");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            dock.rows.iter().map(|row| row.category.unwrap().label()).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&mut dock), ["Models", "Models", "Animations"]);
+        assert_eq!(dock.clips.of(&files[2]).map(Clips::says).as_deref(), Some("Animation, 3.3 s"));
+        dock.category = Category::Animations;
+        assert_eq!(*dock.shown(), [2]);
+        dock.category = Category::Models;
+        assert_eq!(*dock.shown(), [0, 1]);
+
+        // Another program writes a mesh into it, and takes that of the other one away. Both are longer now, as the time
+        // of a file is no finer than some disks keep it.
+        std::fs::write(&files[1], glb(&format!("{walk}  "))).unwrap();
+        std::fs::write(&files[2], glb(&format!("{model}        "))).unwrap();
+        dock.look_for_clips();
+        assert_eq!(read(&mut dock), ["Models", "Animations", "Models"]);
+
+        // What a card can't show says why, until there is something else to say.
+        dock.cannot_show(files[0].clone(), "it is empty");
+        assert_eq!((&*dock.notes[&files[0]], &*dock.reasons[&files[0]]), ("Can't be shown", "Can't be shown: it is empty"));
+        dock.say(files[0].clone(), "12 triangles");
+        assert!(dock.reasons.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
