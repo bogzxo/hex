@@ -54,7 +54,7 @@ use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::editor::{DiffKind, write_atomic};
+use crate::editor::{DiffKind, EditorViewConfig, write_atomic};
 use crate::vcs::{
     DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
@@ -191,6 +191,8 @@ pub(super) struct VcsState {
     /// Whether the merge editor currently owns the center area (false while hidden behind a
     /// document or manager; the session and buffer survive hiding).
     merge_shown: bool,
+    /// The look of the editors that the merge editor has too, and its zoom.
+    merge_look: Option<(EditorViewConfig, f32)>,
     /// Sessions that arrived before the center `Ui` could host the widget; retried on poll.
     deferred_sessions: Vec<MergeSessionData>,
     pending_save_confirm: Option<MergeSaveRequest>,
@@ -296,6 +298,7 @@ impl super::HexApp {
             self.vcs_handle_merge_result(result);
         }
         self.vcs_check_merge_flow_timeout();
+        self.vcs_dress_merge();
         self.vcs_drain_merge_saves();
         self.vcs_state.merge_dirty_hint = self.vcs_merge_dirty();
 
@@ -891,7 +894,35 @@ impl super::HexApp {
             id
         })?;
         self.vcs_state.merge_widget = Some(id);
+        self.vcs_state.merge_look = None;
         Some(id)
+    }
+
+    /// Gives the merge editor the font size and the other settings of the editors, when they changed.
+    fn vcs_dress_merge(&mut self) {
+        if !self.vcs_merge_visible() {
+            return;
+        }
+        let is_known = |(config, zoom): &(EditorViewConfig, f32)| config == self.editor.config() && *zoom == self.editor.zoom();
+        if self.vcs_state.merge_look.as_ref().is_some_and(is_known) {
+            return;
+        }
+        let look = (self.editor.config().clone(), self.editor.zoom());
+        let Some(id) = self.vcs_state.merge_widget else { return };
+        let host = self.workbench_host.and_then(|host| self.ui.get_mut::<DockWorkbenchHost>(host));
+        let Some(center) = host.and_then(DockWorkbenchHost::center_ui_mut) else { return };
+        let Some(view) = center.get_mut::<MergeConflictView>(id) else { return };
+        view.dress(|code| self.editor.dress(code));
+        self.vcs_state.merge_look = Some(look);
+        self.ui.request_redraw();
+    }
+
+    /// The size the wheel zoomed the texts of the merge editor to, once.
+    pub(super) fn vcs_take_merge_zoom(&mut self) -> Option<f32> {
+        if !self.vcs_merge_visible() {
+            return None;
+        }
+        self.vcs_merge_mut(MergeConflictView::take_zoomed_font_size).flatten()
     }
 
     /// Applies `merge_shown` to the center: merge editor visible, everything else it replaces
@@ -1459,6 +1490,7 @@ impl super::HexApp {
         self.vcs_state.merge_repo = repo;
         self.vcs_state.merge_shown = true;
         self.vcs_sync_merge_layout();
+        self.vcs_dress_merge();
         self.vcs_focus_merge();
         let restored = match &draft {
             Some(draft) => self

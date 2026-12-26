@@ -2677,6 +2677,11 @@ impl Editor {
         &self.config
     }
 
+    /// Gives an editor that isn't a tab the look of the tabs.
+    pub fn dress(&self, code: &mut CodeEditor) {
+        apply_view_config(code, &self.config, self.zoom);
+    }
+
     /// Let Tab leave the text, or type again. Returns what it does from now on.
     pub fn toggle_tab_moves_focus(&mut self) -> bool {
         let leaves = !self.config.tab_moves_focus;

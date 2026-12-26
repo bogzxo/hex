@@ -483,7 +483,7 @@ impl super::HexApp {
             })
             .flatten()
         });
-        let Some(px) = px else {
+        let Some(px) = px.or_else(|| self.vcs_take_merge_zoom()) else {
             return;
         };
         let zoom = px / self.editor.base_font_px();
@@ -633,10 +633,11 @@ impl super::HexApp {
         true
     }
 
-    /// The center paints with one font: the code font while an editor is on screen, the interface
+    /// The center paints with one font: the code font while an editor or the merge editor is on screen, the interface
     /// font while the page is prose only. A comparison of two font ids when nothing changes.
     pub(super) fn preferences_sync_center_face(&mut self) {
-        let prose = self.editor.active_tab().is_none() || self.previews_covers_editor();
+        let no_code = self.editor.active_tab().is_none() || self.previews_covers_editor();
+        let prose = no_code && !self.vcs_merge_visible();
         let Some(faces) = self.preferences_state.faces.as_ref() else {
             return;
         };

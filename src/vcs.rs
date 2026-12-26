@@ -18,6 +18,7 @@ pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
 pub mod merge;
+mod merge_panes;
 pub mod merge_widget;
 pub mod process;
 pub mod rebase;

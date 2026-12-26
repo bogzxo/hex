@@ -1,40 +1,36 @@
 //! Interactive 3-way merge conflict resolution widget built on `horizon_ui::Widget`.
 //!
-//! Direct Rust port of C# `Hex.Dawn.MergeEditor` + `DawnScene.Conflicts`.
-//!
-//! - Supports 3-way (`Mine` | `Result` | `Theirs`) and optional `Base` ancestor panes when wide,
-//!   automatically collapsing to stacked/tabbed layout when narrow.
-//! - Supports per-conflict `Accept Current`, `Accept Incoming`, `Accept Both (Mine First)`,
-//!   `Accept Both (Theirs First)`, `Reset`, `Accept All`, `Previous`/`Next`, inline editing of
-//!   the Result buffer with bounded undo history, and binary/delete-modify side selection.
+//! - Current and incoming text beside the result, or over it when there is less room, or the common ancestor in their
+//!   place. All of them are code editors, see `merge_panes`.
+//! - Per conflict: accept current, incoming, or both in either order, reset, and writing in the result. All of it is one
+//!   history of steps to go back. A side for binary files and files that one side deleted.
 //! - Never writes files directly or executes Git: clicking Save or pressing `Ctrl+S` emits an
 //!   explicit [`MergeSaveRequest`] drained via [`MergeConflictView::take_save_requests`].
 
-use std::cell::Cell;
-use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_text::{TextDocument, TextEdit};
+use horizon_ui::editor::CodeEditor;
 use horizon_ui::theme::TextRole;
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 use super::merge::{
     DiskStamp, GitUnmergedFile, MergeBlock, MergeChoice, MergeSaveRequest, MergeSessionData,
     MergeSide,
 };
+use super::merge_panes::MergePanes;
 use super::status::path_key;
 
 const HEADER_HEIGHT: f32 = 34.0;
 const ACTIONS_HEIGHT: f32 = 30.0;
-const PANE_LABEL_HEIGHT: f32 = 24.0;
-const LENS_HEIGHT: f32 = 20.0;
 const GAP: f32 = 6.0;
-const WIDE_THRESHOLD: f32 = 960.0;
-const HISTORY_LIMIT: usize = 301;
-const WHEEL_STEP: f32 = 42.0;
+/// The steps that are kept, as many as the text of the result keeps.
+const HISTORY_LIMIT: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderAction {
@@ -56,13 +52,6 @@ enum HeaderAction {
     Redo,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct LensHit {
-    rect: Rect,
-    block_idx: usize,
-    choice: MergeChoice,
-}
-
 /// Identity of a conflict file for draft bookkeeping: repository root plus file path, so the same
 /// relative file in two repositories (or a nested repository) never shares a draft.
 #[must_use]
@@ -74,12 +63,13 @@ pub fn merge_draft_key(repo: Option<&std::path::Path>, path: &std::path::Path) -
     )
 }
 
-/// One restorable editor state: the resolved blocks plus caret and selected conflict.
+/// What a step in the history of the result's text did to the blocks.
 #[derive(Clone, Debug)]
-struct Snapshot {
-    blocks: Vec<MergeBlock>,
-    caret: usize,
-    selected: usize,
+struct Step {
+    /// The name the text has for the step.
+    id: u64,
+    /// The blocks as they were before it, or as they were after it once it is taken back.
+    blocks: Vec<(usize, MergeBlock)>,
 }
 
 /// Unsaved resolution choices and edits for one conflict file, kept so closing the editor or
@@ -96,10 +86,11 @@ pub struct MergeDraft {
     pub result_text: String,
     blocks: Vec<MergeBlock>,
     selected: usize,
-    caret: usize,
     showing_base: bool,
-    undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
+    document: TextDocument,
+    steps: Vec<Step>,
+    done: usize,
+    forgotten: usize,
 }
 
 impl MergeDraft {
@@ -116,18 +107,18 @@ pub struct MergeConflictView {
     blocks: Vec<MergeBlock>,
     selected_block: usize,
     showing_base: bool,
-    caret: usize,
-    result_focused: bool,
-    result_scroll: f32,
-    side_scroll: f32,
     hover_pos: Option<Vec2>,
-    /// States before each edit, oldest first; the last entry is what `undo` restores.
-    history: VecDeque<Snapshot>,
-    /// States undone and not yet overwritten by a new edit, for `redo`.
-    redo_stack: Vec<Snapshot>,
+    panes: MergePanes,
+    /// The version of the result's text that the blocks have.
+    version: u64,
+    /// Where the caret was when it was last looked at.
+    caret: usize,
+    /// The steps of the result's history, oldest first. Those from `done` on are taken back.
+    steps: Vec<Step>,
+    done: usize,
+    /// Steps that can't be gone back any more.
+    forgotten: usize,
     save_requests: Vec<MergeSaveRequest>,
-    last_lenses: Vec<LensHit>,
-    last_body_px: Cell<f32>,
 }
 
 impl Default for MergeConflictView {
@@ -144,16 +135,14 @@ impl MergeConflictView {
             blocks: Vec::new(),
             selected_block: 0,
             showing_base: false,
-            caret: 0,
-            result_focused: false,
-            result_scroll: 0.0,
-            side_scroll: 0.0,
             hover_pos: None,
-            history: VecDeque::new(),
-            redo_stack: Vec::new(),
+            panes: MergePanes::new(),
+            version: 0,
+            caret: 0,
+            steps: Vec::new(),
+            done: 0,
+            forgotten: 0,
             save_requests: Vec::new(),
-            last_lenses: Vec::new(),
-            last_body_px: Cell::new(12.5),
         }
     }
 
@@ -170,40 +159,55 @@ impl MergeConflictView {
             .position(MergeBlock::is_conflict)
             .unwrap_or(0);
         self.showing_base = false;
-        self.caret = self.block_start_byte(self.selected_block);
-        self.result_focused = false;
-        self.result_scroll = 0.0;
-        self.side_scroll = 0.0;
-        self.history.clear();
-        self.redo_stack.clear();
-        self.last_lenses.clear();
+        self.forget_steps();
+        let path = session.path.to_string_lossy();
+        self.panes.open(&path, &session.model, &MergeBlock::join_all(&self.blocks));
+        self.version = self.panes.result().document().version();
         self.session = Some(session);
+        self.show_selected();
+        self.panes.mark(&self.blocks, self.selected_block);
     }
 
     pub fn clear_session(&mut self) {
         self.session = None;
         self.blocks.clear();
-        self.history.clear();
-        self.redo_stack.clear();
-        self.last_lenses.clear();
+        self.forget_steps();
+        self.panes.close();
+        self.version = self.panes.result().document().version();
+    }
+
+    fn forget_steps(&mut self) {
+        self.steps.clear();
+        self.done = 0;
+        self.forgotten = 0;
+    }
+
+    /// Gives the texts the look that code has elsewhere.
+    pub fn dress(&mut self, look: impl Fn(&mut CodeEditor)) {
+        self.panes.dress(look);
+    }
+
+    /// The size the wheel zoomed one of the texts to, once.
+    pub fn take_zoomed_font_size(&mut self) -> Option<f32> {
+        self.panes.take_zoomed_font_size()
     }
 
     /// Whether the user made any choice or edit that has not been undone back to the start.
     #[must_use]
     pub fn has_unsaved_changes(&self) -> bool {
-        self.session.is_some() && !self.history.is_empty()
+        self.session.is_some() && self.done + self.forgotten > 0
     }
 
     /// Whether [`Self::undo`] has a state to go back to.
     #[must_use]
     pub fn can_undo(&self) -> bool {
-        !self.history.is_empty()
+        self.done > 0
     }
 
     /// Whether [`Self::redo`] has an undone state to bring back.
     #[must_use]
     pub fn can_redo(&self) -> bool {
-        !self.redo_stack.is_empty()
+        self.done < self.steps.len()
     }
 
     /// Copies the unsaved choices and edits so they can outlive this session, or `None` when
@@ -211,7 +215,7 @@ impl MergeConflictView {
     #[must_use]
     pub fn draft(&self) -> Option<MergeDraft> {
         let session = self.session.as_ref()?;
-        if self.history.is_empty() {
+        if !self.has_unsaved_changes() {
             return None;
         }
         Some(MergeDraft {
@@ -222,10 +226,11 @@ impl MergeConflictView {
             result_text: self.result_text(),
             blocks: self.blocks.clone(),
             selected: self.selected_block,
-            caret: self.caret,
             showing_base: self.showing_base,
-            undo: self.history.clone(),
-            redo: self.redo_stack.clone(),
+            document: self.panes.result().document().clone(),
+            steps: self.steps.clone(),
+            done: self.done,
+            forgotten: self.forgotten,
         })
     }
 
@@ -245,11 +250,15 @@ impl MergeConflictView {
         }
         self.blocks = draft.blocks.clone();
         self.selected_block = draft.selected.min(self.blocks.len().saturating_sub(1));
-        self.caret = draft.caret.min(self.result_text().len());
         self.showing_base = draft.showing_base;
-        self.history = draft.undo.clone();
-        self.redo_stack = draft.redo.clone();
-        self.last_lenses.clear();
+        self.steps = draft.steps.clone();
+        self.done = draft.done;
+        self.forgotten = draft.forgotten;
+        self.panes.put_back(&draft.path.to_string_lossy(), draft.document.clone());
+        self.panes.result_mut().reveal_caret();
+        self.version = self.panes.result().document().version();
+        self.caret = self.caret_at();
+        self.panes.mark(&self.blocks, self.selected_block);
         true
     }
 
@@ -263,41 +272,113 @@ impl MergeConflictView {
 
     /// Steps back one edit or choice. Returns `false` when there is nothing to undo.
     pub fn undo(&mut self) -> bool {
-        let Some(previous) = self.history.pop_back() else {
-            return false;
-        };
-        self.redo_stack.push(self.snapshot());
-        self.apply_snapshot(previous);
-        true
+        self.step(self.can_undo(), TextDocument::undo)
     }
 
     /// Re-applies the most recently undone edit or choice.
     pub fn redo(&mut self) -> bool {
-        let Some(next) = self.redo_stack.pop() else {
-            return false;
+        self.step(self.can_redo(), TextDocument::redo)
+    }
+
+    fn step(&mut self, can: bool, step: impl FnOnce(&mut TextDocument)) -> bool {
+        if can {
+            let result = self.panes.result_mut();
+            step(result.document_mut());
+            result.reveal_caret();
+            self.follow();
+        }
+        can
+    }
+
+    /// Takes over what happened to the text of the result since the last look, and which conflict the caret is in.
+    fn follow(&mut self) {
+        let document = self.panes.result().document();
+        let changed = document.version() != self.version;
+        if changed {
+            let (back, forward) = (document.history_step(false), document.history_step(true));
+            let text = document.text();
+            self.version = document.version();
+            let place = |id: Option<u64>| self.steps.iter().rposition(|step| Some(step.id) == id);
+            // With everything taken back, the step that is next tells the place: older ones may be forgotten.
+            let done = place(back).map(|at| at + 1).or_else(|| place(forward).filter(|_| back.is_none()));
+            if let Some(done) = done {
+                self.walk_to(done);
+            }
+            self.take_typed(&text, back);
+        }
+        let caret = self.caret_at();
+        if !changed && caret == self.caret {
+            return;
+        }
+        self.caret = caret;
+        let before = self.selected_block;
+        self.selected_block = self.conflict_at(caret).unwrap_or(before);
+        if changed || self.selected_block != before {
+            self.panes.mark(&self.blocks, self.selected_block);
+        }
+    }
+
+    /// Goes back or forward until `done` steps are done.
+    fn walk_to(&mut self, done: usize) {
+        let mut swap = |step: &mut Step| {
+            for (at, block) in &mut step.blocks {
+                std::mem::swap(&mut self.blocks[*at], block);
+            }
         };
-        let current = self.snapshot();
-        if self.history.len() >= HISTORY_LIMIT {
-            self.history.pop_front();
+        if done < self.done {
+            self.steps[done..self.done].iter_mut().rev().for_each(&mut swap);
+        } else {
+            self.steps[self.done..done].iter_mut().for_each(&mut swap);
         }
-        self.history.push_back(current);
-        self.apply_snapshot(next);
-        true
+        self.done = done;
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            blocks: self.blocks.clone(),
-            caret: self.caret,
-            selected: self.selected_block,
+    /// Gives what was typed to the blocks it is in. It belongs to the step `id` of the text.
+    fn take_typed(&mut self, text: &str, id: Option<u64>) {
+        let old = self.result_text();
+        if old == text {
+            // A letter typed over the same one changes nothing, but it is a step of the text.
+            return self.remember(id, Vec::new());
+        }
+        let (place, new) = difference(&old, text, self.caret_at());
+        let were = MergeBlock::apply_edit(&mut self.blocks, place.start, place.end, new, &mut self.selected_block);
+        self.remember(id, were);
+    }
+
+    /// Keeps the blocks as they were before the step `id`, which may have begun with an earlier letter.
+    fn remember(&mut self, id: Option<u64>, were: Vec<(usize, MergeBlock)>) {
+        let Some(id) = id else { return };
+        if self.done == 0 || self.steps[self.done - 1].id != id {
+            self.steps.truncate(self.done);
+            self.steps.push(Step { id, blocks: Vec::new() });
+            if self.steps.len() > HISTORY_LIMIT {
+                self.steps.remove(0);
+                self.forgotten += 1;
+            }
+            self.done = self.steps.len();
+        }
+        let step = &mut self.steps[self.done - 1];
+        for (at, block) in were {
+            if !step.blocks.iter().any(|(known, _)| *known == at) {
+                step.blocks.push((at, block));
+            }
         }
     }
 
-    fn apply_snapshot(&mut self, snap: Snapshot) {
-        self.blocks = snap.blocks;
-        self.selected_block = snap.selected.min(self.blocks.len().saturating_sub(1));
-        self.caret = snap.caret.min(self.result_text().len());
-        self.last_lenses.clear();
+    fn caret_at(&self) -> usize {
+        let document = self.panes.result().document();
+        document.offset_of(document.caret())
+    }
+
+    /// The conflict that has the byte `at` of the result, or stands there without a line.
+    fn conflict_at(&self, at: usize) -> Option<usize> {
+        let mut start = 0;
+        self.blocks.iter().position(|block| {
+            let end = start + block.text.len();
+            let here = (start..end).contains(&at) || (start == end && start == at);
+            start = end;
+            here && block.is_conflict()
+        })
     }
 
     #[must_use]
@@ -328,7 +409,7 @@ impl MergeConflictView {
         std::mem::take(&mut self.save_requests)
     }
 
-    /// Resolves `block_idx` with `choice`, recording an undo snapshot.
+    /// Resolves `block_idx` with `choice`, as one step that can be undone.
     pub fn accept_block(&mut self, block_idx: usize, choice: MergeChoice) {
         if !self
             .blocks
@@ -337,11 +418,44 @@ impl MergeConflictView {
         {
             return;
         }
-        self.push_undo();
-        let next = self.blocks[block_idx].with_choice(choice);
-        self.blocks[block_idx] = next;
+        self.choose(block_idx..block_idx + 1, choice);
         self.selected_block = block_idx;
-        self.caret = self.block_start_byte(block_idx);
+        self.show_selected();
+        self.panes.mark(&self.blocks, self.selected_block);
+    }
+
+    /// Resolves the conflicts among `places` with `choice`.
+    fn choose(&mut self, places: Range<usize>, choice: MergeChoice) {
+        self.follow();
+        let old = &self.blocks[places.clone()];
+        let new: Vec<MergeBlock> =
+            old.iter().map(|block| if block.is_conflict() { block.with_choice(choice) } else { block.clone() }).collect();
+        if *old == *new {
+            return;
+        }
+        let start = self.block_start_byte(places.start);
+        let end = self.block_start_byte(places.end);
+        let document = self.panes.result_mut().document_mut();
+        let edit =
+            TextEdit { start: document.position_of(start), end: document.position_of(end), text: MergeBlock::join_all(&new) };
+        if !document.apply_edits(&[edit]) {
+            return;
+        }
+        let id = document.history_step(false);
+        self.version = document.version();
+        let mut were = Vec::new();
+        for (at, new) in places.zip(new) {
+            if self.blocks[at] != new {
+                were.push((at, std::mem::replace(&mut self.blocks[at], new)));
+            }
+        }
+        self.remember(id, were);
+    }
+
+    /// Puts the caret into the selected conflict.
+    fn show_selected(&mut self) {
+        self.panes.go_to(self.block_start_byte(self.selected_block));
+        self.caret = self.caret_at();
     }
 
     /// Resolves the currently selected conflict with `choice` (what the toolbar buttons and
@@ -357,15 +471,12 @@ impl MergeConflictView {
 
     /// Resolves every conflict block with `choice`.
     pub fn accept_all(&mut self, choice: MergeChoice) {
-        if self.conflict_count() == 0 {
-            return;
-        }
-        self.push_undo();
-        for block in &mut self.blocks {
-            if block.is_conflict() {
-                *block = block.with_choice(choice);
-            }
-        }
+        let first = self.blocks.iter().position(MergeBlock::is_conflict);
+        let last = self.blocks.iter().rposition(MergeBlock::is_conflict);
+        let (Some(first), Some(last)) = (first, last) else { return };
+        self.choose(first..last + 1, choice);
+        self.caret = self.caret_at();
+        self.panes.mark(&self.blocks, self.selected_block);
     }
 
     /// Steps selection to the next (`1`) or previous (`-1`) conflict block.
@@ -383,7 +494,8 @@ impl MergeConflictView {
             };
             if self.blocks[idx].is_conflict() {
                 self.selected_block = idx;
-                self.caret = self.block_start_byte(idx);
+                self.show_selected();
+                self.panes.mark(&self.blocks, self.selected_block);
                 return;
             }
         }
@@ -441,16 +553,6 @@ impl MergeConflictView {
             unresolved_count: 0,
         });
         true
-    }
-
-    /// Records the state before an edit so `undo` can return to it; a new edit ends any redo.
-    fn push_undo(&mut self) {
-        if self.history.len() >= HISTORY_LIMIT {
-            self.history.pop_front();
-        }
-        let before = self.snapshot();
-        self.history.push_back(before);
-        self.redo_stack.clear();
     }
 
     fn block_start_byte(&self, target: usize) -> usize {
@@ -626,30 +728,6 @@ impl MergeConflictView {
         )
     }
 
-    fn result_pane_rect(&self, bounds: Rect) -> Rect {
-        let body = self.body_rect(bounds);
-        let wide = body.width >= WIDE_THRESHOLD;
-        if self.showing_base {
-            if wide {
-                let half = (body.width - GAP) * 0.5;
-                Rect::new(body.x + half + GAP, body.y, half, body.height)
-            } else {
-                let top_h = (body.height * 0.32).min(150.0);
-                Rect::new(
-                    body.x,
-                    body.y + top_h + GAP,
-                    body.width,
-                    (body.height - top_h - GAP).max(0.0),
-                )
-            }
-        } else if wide {
-            let third = ((body.width - GAP * 2.0) / 3.0).max(0.0);
-            Rect::new(body.x + third + GAP, body.y, third, body.height)
-        } else {
-            body
-        }
-    }
-
     fn action_enabled(&self, action: HeaderAction) -> bool {
         match action {
             HeaderAction::Undo => self.can_undo(),
@@ -710,47 +788,77 @@ impl MergeConflictView {
         ctx.redraw();
     }
 
-    fn insert_text(&mut self, text: &str) {
-        if self.session.as_ref().is_none_or(|s| s.model.is_binary()) {
-            return;
-        }
-        let clean = text.replace("\r\n", "\n").replace('\r', "\n");
-        if clean.is_empty() {
-            return;
-        }
-        self.push_undo();
-        MergeBlock::apply_edit(
-            &mut self.blocks,
-            self.caret,
-            self.caret,
-            &clean,
-            &mut self.selected_block,
-        );
-        self.caret = (self.caret + clean.len()).min(self.result_text().len());
+    /// Does what a row of buttons over a conflict offers.
+    fn run_offer(&mut self, block: usize, word: &str) {
+        let choice = match word {
+            "current" => MergeChoice::Mine,
+            "incoming" => MergeChoice::Theirs,
+            "both" => MergeChoice::BothMineFirst,
+            "reset" => MergeChoice::Unresolved,
+            _ => {
+                if self.blocks.get(block).is_some_and(MergeBlock::is_conflict) {
+                    self.selected_block = block;
+                    self.show_selected();
+                    self.panes.mark(&self.blocks, block);
+                }
+                return;
+            }
+        };
+        self.accept_block(block, choice);
     }
 
-    fn backspace(&mut self) {
-        if self.caret == 0 || self.session.as_ref().is_none_or(|s| s.model.is_binary()) {
-            return;
+    /// Where a place in the result is on the screen.
+    #[cfg(test)]
+    pub(crate) fn place_on_screen(&self, bounds: Rect, font: &Font, at: horizon_text::TextPosition) -> Option<Vec2> {
+        use super::merge_panes::{Pane, TITLE_HEIGHT, layout};
+        let rooms = layout(self.body_rect(bounds), self.showing_base);
+        let (_, room) = rooms.into_iter().find(|(pane, _)| *pane == Pane::Result)?;
+        let room = Rect::new(room.x, room.y + TITLE_HEIGHT, room.width, room.height - TITLE_HEIGHT);
+        self.panes.result().position_screen_pos(room, font, at)
+    }
+
+    fn has_texts(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| !session.model.is_binary())
+    }
+
+    /// The keys of the merge editor. The rest is for the text.
+    fn run_key(&mut self, key: Key, event: &Event, ctx: &mut EventCtx) -> bool {
+        let held = event.modifiers;
+        let choice = match key {
+            Key::Number1 => Some(MergeChoice::Mine),
+            Key::Number2 => Some(MergeChoice::Theirs),
+            Key::Number3 => Some(MergeChoice::BothMineFirst),
+            Key::Number4 => Some(MergeChoice::BothTheirsFirst),
+            _ => None,
+        };
+        let only_alt = held.alt && !held.primary();
+        if let Some(choice) = choice.filter(|_| only_alt) {
+            self.accept_block(self.selected_block, choice);
+        } else if only_alt && key == Key::F5 {
+            self.step_conflict(if held.shift { -1 } else { 1 });
+        } else if held.primary() && !held.alt && key == Key::S {
+            if self.queue_save(true) {
+                ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
+            }
+        } else if held.primary() && !held.alt && key == Key::Z {
+            let _ = if held.shift { self.redo() } else { self.undo() };
+        } else if held.primary() && !held.alt && key == Key::Y {
+            let _ = self.redo();
+        } else if key == Key::Escape && self.closes_with_escape() {
+            ctx.emit(Action::Custom("vcs:merge_close".to_owned()));
+        } else {
+            return false;
         }
-        let full = self.result_text();
-        let mut prev = self.caret.min(full.len());
-        if prev == 0 {
-            return;
-        }
-        prev -= 1;
-        while prev > 0 && !full.is_char_boundary(prev) {
-            prev -= 1;
-        }
-        self.push_undo();
-        MergeBlock::apply_edit(
-            &mut self.blocks,
-            prev,
-            self.caret.min(full.len()),
-            "",
-            &mut self.selected_block,
-        );
-        self.caret = prev;
+        ctx.redraw();
+        ctx.consume();
+        true
+    }
+
+    /// Escape ends a search, a selection or further carets in the text first.
+    fn closes_with_escape(&self) -> bool {
+        let code = self.panes.holder();
+        let busy = code.is_find_open() || code.document().has_selection() || code.document().has_extra_carets();
+        !self.has_texts() || !busy
     }
 }
 
@@ -760,11 +868,32 @@ impl Widget for MergeConflictView {
     }
 
     fn accepts_text(&self) -> bool {
-        self.result_focused
+        self.has_texts() && self.panes.holder().accepts_text()
+    }
+
+    fn wants_tab(&self) -> bool {
+        self.has_texts() && self.panes.holder().wants_tab()
     }
 
     fn accepts_scroll(&self) -> bool {
         true
+    }
+
+    fn theme_changed(&mut self, theme: &Theme) {
+        self.panes.theme_changed(theme);
+        self.panes.mark(&self.blocks, self.selected_block);
+    }
+
+    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
+        self.panes.scale_changed(ui_scale, display_scale);
+    }
+
+    fn prepare_measure(&mut self, font: &Font) -> bool {
+        self.panes.prepare_measure(font)
+    }
+
+    fn interpolating(&self) -> bool {
+        self.has_texts() && self.panes.interpolating()
     }
 
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
@@ -772,12 +901,42 @@ impl Widget for MergeConflictView {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        if self.result_pane_rect(bounds).contains(point)
-            && !self.last_lenses.iter().any(|l| l.rect.contains(point))
-        {
-            Some(Cursor::Text)
-        } else {
-            Some(Cursor::Pointer)
+        let on_header = self.header_buttons(bounds).iter().any(|(rect, ..)| rect.contains(point));
+        if on_header || self.conflict_action_buttons(bounds).iter().any(|(rect, ..)| rect.contains(point)) {
+            return Some(Cursor::Pointer);
+        }
+        if !self.has_texts() {
+            return None;
+        }
+        self.panes.cursor(self.body_rect(bounds), self.showing_base, point)
+    }
+
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if !self.has_texts() {
+            return None;
+        }
+        let (code, room) = self.panes.text_at(self.body_rect(bounds), self.showing_base, point)?;
+        code.tooltip_at(room, point)
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
+        if !self.has_texts() {
+            return Vec::new();
+        }
+        self.panes.menu(self.body_rect(bounds), self.showing_base, point)
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        let body = self.body_rect(ctx.bounds);
+        let done = self.has_texts() && self.panes.menu_action(body, self.showing_base, id, ctx);
+        self.follow();
+        done
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if self.has_texts() {
+            self.panes.tick(self.body_rect(ctx.bounds), self.showing_base, ctx, dt);
+            self.follow();
         }
     }
 
@@ -786,132 +945,54 @@ impl Widget for MergeConflictView {
             return;
         }
         match &event.event {
-            InputEvent::Pointer(ptr) => match ptr.phase {
-                Phase::Move => {
-                    let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
-                    let next_in = ctx.bounds.contains(ptr.position);
-                    self.hover_pos = next_in.then_some(ptr.position);
-                    if prev_in || next_in {
-                        ctx.redraw();
-                    }
-                }
-                Phase::Down if ptr.button == MouseButton::Left => {
-                    ctx.focus();
-                    for (rect, _, action, _) in self.header_buttons(ctx.bounds) {
-                        if rect.contains(ptr.position) {
-                            self.run_header_action(action, ctx);
-                            ctx.consume();
-                            return;
-                        }
-                    }
-                    for (rect, _, action) in self.conflict_action_buttons(ctx.bounds) {
-                        if rect.contains(ptr.position) {
-                            self.run_header_action(action, ctx);
-                            ctx.consume();
-                            return;
-                        }
-                    }
-                    self.refresh_lens_hits(&ctx.font, ctx.bounds, self.last_body_px.get());
-                    let lens_hit = self
-                        .last_lenses
-                        .iter()
-                        .find(|l| l.rect.contains(ptr.position))
-                        .copied();
-                    if let Some(hit) = lens_hit {
-                        self.accept_block(hit.block_idx, hit.choice);
-                        ctx.redraw();
-                        ctx.consume();
-                        return;
-                    }
-                    let result_rect = self.result_pane_rect(ctx.bounds);
-                    self.result_focused = result_rect.contains(ptr.position);
+            InputEvent::Pointer(ptr) if ptr.phase == Phase::Move => {
+                let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
+                let next_in = ctx.bounds.contains(ptr.position);
+                self.hover_pos = next_in.then_some(ptr.position);
+                if prev_in || next_in {
                     ctx.redraw();
-                    ctx.consume();
                 }
-                _ => {}
-            },
-            InputEvent::Scroll(scroll) => {
-                let result_rect = self.result_pane_rect(ctx.bounds);
-                let dy = scroll.pixels(ctx.bounds.size()).y;
-                let delta = if dy.abs() > 0.01 {
-                    dy
-                } else {
-                    scroll.delta.y * WHEEL_STEP
-                };
-                if result_rect.contains(event.mouse) {
-                    self.result_scroll = (self.result_scroll - delta).max(0.0);
-                } else {
-                    self.side_scroll = (self.side_scroll - delta).max(0.0);
-                }
-                ctx.redraw();
-                ctx.consume();
             }
-            InputEvent::Key {
-                key, down: true, ..
-            } => {
-                let m = event.modifiers;
-                if m.alt && *key == Key::Number1 {
-                    self.accept_block(self.selected_block, MergeChoice::Mine);
-                } else if m.alt && *key == Key::Number2 {
-                    self.accept_block(self.selected_block, MergeChoice::Theirs);
-                } else if m.alt && *key == Key::Number3 {
-                    self.accept_block(self.selected_block, MergeChoice::BothMineFirst);
-                } else if m.alt && *key == Key::Number4 {
-                    self.accept_block(self.selected_block, MergeChoice::BothTheirsFirst);
-                } else if m.alt && *key == Key::F5 {
-                    self.step_conflict(if m.shift { -1 } else { 1 });
-                } else if m.primary() && *key == Key::S {
-                    if self.queue_save(true) {
-                        ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
-                    }
-                } else if m.primary() && *key == Key::Z && !m.shift {
-                    let _ = self.undo();
-                } else if (m.primary() && *key == Key::Y)
-                    || (m.primary() && m.shift && *key == Key::Z)
-                {
-                    let _ = self.redo();
-                } else if *key == Key::Escape {
-                    ctx.emit(Action::Custom("vcs:merge_close".to_owned()));
-                } else if self.result_focused && *key == Key::Backspace {
-                    self.backspace();
-                } else if self.result_focused && *key == Key::Enter {
-                    self.insert_text("\n");
-                } else {
+            InputEvent::Pointer(ptr) if ptr.phase == Phase::Down && ptr.button == MouseButton::Left => {
+                let header = self.header_buttons(ctx.bounds).into_iter().map(|(rect, _, action, _)| (rect, action));
+                let strip = self.conflict_action_buttons(ctx.bounds).into_iter().map(|(rect, _, action)| (rect, action));
+                let pressed = header.chain(strip).find(|(rect, _)| rect.contains(ptr.position));
+                if let Some((_, action)) = pressed {
+                    ctx.focus();
+                    self.run_header_action(action, ctx);
+                    ctx.consume();
                     return;
                 }
-                ctx.redraw();
-                ctx.consume();
             }
-            InputEvent::Text(text) if self.result_focused => {
-                let clean: String = text
-                    .chars()
-                    .filter(|c| !c.is_control() || *c == '\t')
-                    .collect();
-                if !clean.is_empty() {
-                    self.insert_text(&clean);
-                    ctx.redraw();
-                    ctx.consume();
-                }
-            }
-            InputEvent::Paste(text) if self.result_focused => {
-                self.insert_text(text);
-                ctx.redraw();
-                ctx.consume();
-            }
+            InputEvent::Key { key, down: true, .. } if self.run_key(*key, event, ctx) => return,
             _ => {}
+        }
+        if !self.has_texts() {
+            return;
+        }
+        let body = self.body_rect(ctx.bounds);
+        self.panes.keep_holder(body, self.showing_base);
+        let offer = self.panes.event(body, self.showing_base, ctx, event);
+        self.follow();
+        if let Some((block, word)) = offer {
+            self.run_offer(block, &word);
         }
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
+        self.paint_between(ctx, 1.0);
+    }
+
+    fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
         if ctx.bounds.is_empty() {
             return;
         }
         let theme = ctx.theme;
-        let font = ctx.font;
+        // The font of the center is the one code is written in while there is code on show.
+        let font = &Font::ui();
         let body_px = theme.text_size(12.5, TextRole::Body);
         let caption_px = theme.text_size(11.5, TextRole::Caption);
         let radius = theme.radius(4.0);
-        self.last_body_px.set(body_px);
 
         ctx.canvas.fill_rect(ctx.bounds, theme.background);
 
@@ -1049,268 +1130,26 @@ impl Widget for MergeConflictView {
             );
         }
 
-        // 3-way or Base + Result panes
-        let body = self.body_rect(ctx.bounds);
-        let wide = body.width >= WIDE_THRESHOLD;
-        if self.showing_base {
-            let (base_rect, res_rect) = if wide {
-                let half = (body.width - GAP) * 0.5;
-                (
-                    Rect::new(body.x, body.y, half, body.height),
-                    Rect::new(body.x + half + GAP, body.y, half, body.height),
-                )
-            } else {
-                let top_h = (body.height * 0.32).min(150.0);
-                (
-                    Rect::new(body.x, body.y, body.width, top_h),
-                    Rect::new(
-                        body.x,
-                        body.y + top_h + GAP,
-                        body.width,
-                        (body.height - top_h - GAP).max(0.0),
-                    ),
-                )
-            };
-            paint_readonly_pane(
-                ctx.canvas,
-                font,
-                theme,
-                base_rect,
-                &session.base_label,
-                session.model.base_text.as_deref().unwrap_or("(no base)"),
-                self.side_scroll,
-                body_px,
-                caption_px,
-            );
-            self.paint_result_pane(ctx.canvas, font, theme, res_rect, body_px, caption_px);
-        } else if wide {
-            let third = ((body.width - GAP * 2.0) / 3.0).max(0.0);
-            let mine_rect = Rect::new(body.x, body.y, third, body.height);
-            let res_rect = Rect::new(body.x + third + GAP, body.y, third, body.height);
-            let theirs_rect = Rect::new(body.x + (third + GAP) * 2.0, body.y, third, body.height);
-            paint_readonly_pane(
-                ctx.canvas,
-                font,
-                theme,
-                mine_rect,
-                &session.mine_label,
-                session.model.mine_text.as_deref().unwrap_or(""),
-                self.side_scroll,
-                body_px,
-                caption_px,
-            );
-            self.paint_result_pane(ctx.canvas, font, theme, res_rect, body_px, caption_px);
-            paint_readonly_pane(
-                ctx.canvas,
-                font,
-                theme,
-                theirs_rect,
-                &session.theirs_label,
-                session.model.theirs_text.as_deref().unwrap_or(""),
-                self.side_scroll,
-                body_px,
-                caption_px,
-            );
-        } else {
-            self.paint_result_pane(ctx.canvas, font, theme, body, body_px, caption_px);
-        }
+        let titles = [session.mine_label.as_str(), "Result", &session.theirs_label, &session.base_label];
+        self.panes.paint(self.body_rect(ctx.bounds), self.showing_base, titles, ctx, fraction);
     }
 }
 
-impl MergeConflictView {
-    /// Recomputes lens hit rects after layout/scroll changes so clicks stay exact.
-    pub fn refresh_lens_hits(&mut self, font: &Font, bounds: Rect, body_px: f32) {
-        self.last_lenses.clear();
-        let pane = self.result_pane_rect(bounds);
-        let lh = font.line_height(body_px).max(16.0);
-        let mut y = pane.y + PANE_LABEL_HEIGHT + 4.0 - self.result_scroll;
-        for (idx, block) in self.blocks.iter().enumerate() {
-            if block.is_conflict() {
-                let mut lx = pane.x + 8.0;
-                for (label, choice) in [
-                    ("Current", MergeChoice::Mine),
-                    ("Incoming", MergeChoice::Theirs),
-                    ("Both", MergeChoice::BothMineFirst),
-                    ("Reset", MergeChoice::Unresolved),
-                ] {
-                    let w = (label.len() as f32 * 6.8 + 10.0).max(42.0);
-                    let r = Rect::new(lx, y + 1.0, w, LENS_HEIGHT - 2.0);
-                    self.last_lenses.push(LensHit {
-                        rect: r,
-                        block_idx: idx,
-                        choice,
-                    });
-                    lx += w + 4.0;
-                }
-                y += LENS_HEIGHT;
-            }
-            let lines = block_line_count(&block.text);
-            y += lines as f32 * lh;
-        }
+/// The stretch in which `new` differs from `old`, and what stands there now. The caret, at the byte `caret` of `new`,
+/// tells which of two equal letters beside each other was typed or taken away.
+fn difference<'a>(old: &str, new: &'a str, caret: usize) -> (Range<usize>, &'a str) {
+    let more = new.len().saturating_sub(old.len());
+    let less = old.len().saturating_sub(new.len());
+    let at = caret.saturating_sub(more);
+    let same = |a: Option<&str>, b: Option<&str>| a.is_some() && a == b;
+    if same(old.get(..at), new.get(..at)) && same(old.get(at + less..), new.get(at + more..)) {
+        return (at..at + less, &new[at..at + more]);
     }
-
-    fn paint_result_pane(
-        &self,
-        canvas: &mut Canvas,
-        font: &Font,
-        theme: &Theme,
-        pane: Rect,
-        body_px: f32,
-        caption_px: f32,
-    ) {
-        canvas.fill_rect(pane, theme.background);
-        canvas.stroke_rect(
-            pane,
-            0.0,
-            if self.result_focused { 1.5 } else { 1.0 },
-            if self.result_focused {
-                theme.accent
-            } else {
-                theme.border
-            },
-        );
-        let title_bar = Rect::new(pane.x, pane.y, pane.width, PANE_LABEL_HEIGHT);
-        canvas.fill_rect(title_bar, theme.surface);
-        draw_text_mid(
-            canvas,
-            font,
-            "Result",
-            title_bar.x + 8.0,
-            title_bar.center().y,
-            caption_px,
-            theme.text,
-        );
-
-        let content = Rect::new(
-            pane.x + 1.0,
-            pane.y + PANE_LABEL_HEIGHT,
-            (pane.width - 2.0).max(0.0),
-            (pane.height - PANE_LABEL_HEIGHT - 1.0).max(0.0),
-        );
-        let lh = font.line_height(body_px).max(16.0);
-        canvas.clipped(content, |c| {
-            let mut y = content.y + 4.0 - self.result_scroll;
-            for (idx, block) in self.blocks.iter().enumerate() {
-                if block.is_conflict() {
-                    let tint = if block.resolved {
-                        theme.success
-                    } else {
-                        theme.warning()
-                    };
-                    let lens_bar = Rect::new(content.x, y, content.width, LENS_HEIGHT);
-                    c.fill_rect(lens_bar, tint.with_alpha(0.14));
-                    let mut lx = content.x + 8.0;
-                    for (label, _) in [
-                        ("Current", MergeChoice::Mine),
-                        ("Incoming", MergeChoice::Theirs),
-                        ("Both", MergeChoice::BothMineFirst),
-                        ("Reset", MergeChoice::Unresolved),
-                    ] {
-                        let w = (label.len() as f32 * 6.8 + 10.0).max(42.0);
-                        let r = Rect::new(lx, y + 1.0, w, LENS_HEIGHT - 2.0);
-                        c.rounded_rect(r, 3.0, tint.with_alpha(0.24));
-                        draw_text_mid(
-                            c,
-                            font,
-                            label,
-                            r.x + 5.0,
-                            r.center().y,
-                            caption_px,
-                            theme.text,
-                        );
-                        lx += w + 4.0;
-                    }
-                    y += LENS_HEIGHT;
-                }
-
-                let lines: Vec<&str> = if block.text.is_empty() {
-                    Vec::new()
-                } else {
-                    block
-                        .text
-                        .strip_suffix('\n')
-                        .unwrap_or(&block.text)
-                        .split('\n')
-                        .collect()
-                };
-                let block_h = lines.len().max(1) as f32 * lh;
-                if block.is_conflict() {
-                    let border_col = if block.resolved {
-                        theme.success.with_alpha(0.45)
-                    } else if idx == self.selected_block {
-                        theme.warning()
-                    } else {
-                        theme.warning().with_alpha(0.6)
-                    };
-                    c.stroke_rect(
-                        Rect::new(content.x + 2.0, y, (content.width - 4.0).max(0.0), block_h),
-                        2.0,
-                        1.0,
-                        border_col,
-                    );
-                }
-                for (li, line) in lines.iter().enumerate() {
-                    c.text(
-                        font,
-                        line,
-                        Vec2::new(content.x + 8.0, y + li as f32 * lh),
-                        body_px,
-                        theme.text,
-                    );
-                }
-                y += lines.len().max(1) as f32 * lh;
-            }
-        });
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_readonly_pane(
-    canvas: &mut Canvas,
-    font: &Font,
-    theme: &Theme,
-    pane: Rect,
-    title: &str,
-    text: &str,
-    scroll: f32,
-    body_px: f32,
-    caption_px: f32,
-) {
-    canvas.fill_rect(pane, theme.surface.lerp(theme.background, 0.4));
-    canvas.stroke_rect(pane, 0.0, 1.0, theme.border);
-    let title_bar = Rect::new(pane.x, pane.y, pane.width, PANE_LABEL_HEIGHT);
-    canvas.fill_rect(title_bar, theme.surface);
-    draw_text_mid(
-        canvas,
-        font,
-        title,
-        title_bar.x + 8.0,
-        title_bar.center().y,
-        caption_px,
-        theme.muted,
-    );
-    let content = Rect::new(
-        pane.x + 1.0,
-        pane.y + PANE_LABEL_HEIGHT,
-        (pane.width - 2.0).max(0.0),
-        (pane.height - PANE_LABEL_HEIGHT - 1.0).max(0.0),
-    );
-    let lh = font.line_height(body_px).max(16.0);
-    canvas.clipped(content, |c| {
-        let mut y = content.y + 4.0 - scroll;
-        for line in text.lines() {
-            if y + lh >= content.y && y <= content.bottom() {
-                c.text(
-                    font,
-                    line,
-                    Vec2::new(content.x + 8.0, y),
-                    body_px,
-                    theme.muted,
-                );
-            }
-            y += lh;
-        }
-    });
+    let letters = old.chars().zip(new.chars());
+    let start: usize = letters.take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let letters = old[start..].chars().rev().zip(new[start..].chars().rev());
+    let end: usize = letters.take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    (start..old.len() - end, &new[start..new.len() - end])
 }
 
 fn push_btn(
@@ -1327,18 +1166,6 @@ fn push_btn(
     *x += w + GAP;
 }
 
-fn block_line_count(text: &str) -> usize {
-    if text.is_empty() {
-        1
-    } else {
-        text.strip_suffix('\n')
-            .unwrap_or(text)
-            .split('\n')
-            .count()
-            .max(1)
-    }
-}
-
 fn draw_text_mid(
     canvas: &mut Canvas,
     font: &Font,
@@ -1350,4 +1177,219 @@ fn draw_text_mid(
 ) {
     let lh = font.line_height(px);
     canvas.text(font, text, Vec2::new(x, center_y - lh * 0.5), px, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use horizon_text::TextPosition;
+
+    use super::*;
+    use crate::vcs::merge::MergeModel;
+    use crate::vcs::merge_panes::Pane;
+
+    /// `b` and `g` are changed by one side, `d` and `f` by both. The second conflict has no line in the ancestor.
+    const BASE: &str = "a\nb\nc\nd\ne\nf\ng\n";
+    const MINE: &str = "a\nb1\nb2\nc\nmine\ne\nnew here\nf\ng\n";
+    const THEIRS: &str = "a\nb\nc\ntheirs\ntoo\ne\nnew there\nf\n";
+    const START: &str = "a\nb1\nb2\nc\nd\ne\nf\n";
+
+    fn session() -> MergeSessionData {
+        MergeSessionData {
+            repo: None,
+            path: PathBuf::from("a.rs"),
+            title: "a.rs".to_owned(),
+            mine_label: "Mine".to_owned(),
+            theirs_label: "Theirs".to_owned(),
+            base_label: "Base".to_owned(),
+            model: MergeModel::from_three_bytes(
+                BASE.as_bytes(),
+                MINE.as_bytes(),
+                THEIRS.as_bytes(),
+                "Mine",
+                "Base",
+                "Theirs",
+            ),
+            stages: None,
+            mine_deleted: false,
+            theirs_deleted: false,
+            disk: DiskStamp::default(),
+        }
+    }
+
+    fn view() -> MergeConflictView {
+        let mut view = MergeConflictView::new();
+        view.set_session(session());
+        assert_eq!(view.result_text(), START);
+        assert_eq!((view.conflict_count(), view.unresolved_count()), (2, 2));
+        view
+    }
+
+    fn write(view: &mut MergeConflictView, work: impl FnOnce(&mut TextDocument)) {
+        work(view.panes.result_mut().document_mut());
+        view.follow();
+        assert_eq!(view.result_text(), view.panes.result().document().text());
+    }
+
+    #[test]
+    fn what_is_typed_settles_the_conflict_it_is_in() {
+        let mut view = view();
+        // The caret begins at the first conflict.
+        write(&mut view, |text| text.type_char('x'));
+        write(&mut view, |text| text.type_char('y'));
+        assert_eq!(view.result_text(), START.replace("\nd", "\nxyd"));
+        assert_eq!(view.unresolved_count(), 1);
+        assert!(view.undo(), "the word is one step");
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+        assert!(!view.can_undo() && !view.has_unsaved_changes());
+        assert!(view.redo());
+        assert_eq!(view.unresolved_count(), 1);
+
+        write(&mut view, |text| {
+            text.move_to(TextPosition::new(0, 1), false);
+            text.type_char('!');
+        });
+        assert_eq!(view.unresolved_count(), 1, "that line is in no conflict");
+
+        // The one without a line gets what is typed where it stands.
+        view.step_conflict(1);
+        assert!(view.blocks[view.selected_block].text.is_empty());
+        write(&mut view, |text| text.insert("one\n"));
+        assert_eq!(view.result_text(), "a!\nb1\nb2\nc\nxyd\ne\none\nf\n");
+        assert_eq!(view.unresolved_count(), 0);
+    }
+
+    #[test]
+    fn a_choice_is_a_step_like_a_word_that_was_typed() {
+        let mut view = view();
+        let with = |lines: &str| START.replace("d\n", lines);
+        write(&mut view, |text| text.type_char('x'));
+        for (choice, lines) in [
+            (MergeChoice::Theirs, "theirs\ntoo\n"),
+            (MergeChoice::BothMineFirst, "mine\ntheirs\ntoo\n"),
+            (MergeChoice::Mine, "mine\n"),
+        ] {
+            assert!(view.accept_selected(choice));
+            assert_eq!(view.result_text(), with(lines));
+        }
+        for (lines, column) in [("mine\ntheirs\ntoo\n", 0), ("theirs\ntoo\n", 0), ("xd\n", 1), ("d\n", 0)] {
+            assert!(view.undo());
+            assert_eq!(view.result_text(), with(lines));
+            // The caret is where it was before that step, behind the letter that was typed.
+            assert_eq!(view.panes.result().document().caret(), TextPosition::new(4, column), "{lines}");
+        }
+        assert_eq!(view.unresolved_count(), 2);
+        assert!(view.redo() && view.redo());
+        assert_eq!(view.result_text(), with("theirs\ntoo\n"));
+
+        view.accept_all(MergeChoice::Mine);
+        assert_eq!(view.result_text(), "a\nb1\nb2\nc\nmine\ne\nnew here\nf\n");
+        assert_eq!(view.unresolved_count(), 0);
+        assert!(!view.can_redo());
+        view.accept_all(MergeChoice::Unresolved);
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+        assert!(view.undo(), "both came and went in one step");
+        assert_eq!(view.unresolved_count(), 0);
+    }
+
+    #[test]
+    fn a_draft_keeps_the_way_back() {
+        let mut view = view();
+        view.accept_selected(MergeChoice::Theirs);
+        write(&mut view, |text| text.type_char('x'));
+        let (text, draft) = (view.result_text(), view.draft().expect("something to keep"));
+        view.clear_session();
+        assert!(view.draft().is_none());
+        view.set_session(session());
+        assert!(view.restore_draft(&draft));
+        assert_eq!(view.result_text(), text);
+        assert_eq!(view.panes.result().document().text(), text);
+        assert!(view.undo() && view.undo());
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+        assert!(!view.can_undo());
+    }
+
+    #[test]
+    fn every_way_through_the_history_leads_back() {
+        for seed in 0..60_u32 {
+            let mut view = view();
+            let blocks = view.blocks.clone();
+            let mut random = seed.wrapping_mul(2_654_435_761) | 1;
+            let mut next = |below: usize| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                random as usize % below
+            };
+            for _ in 0..80 {
+                match next(9) {
+                    0 => drop(view.undo()),
+                    1 => drop(view.redo()),
+                    2 => view.step_conflict(if next(2) == 0 { 1 } else { -1 }),
+                    3 => {
+                        let choices = [
+                            MergeChoice::Mine,
+                            MergeChoice::Theirs,
+                            MergeChoice::BothTheirsFirst,
+                            MergeChoice::Unresolved,
+                        ];
+                        view.accept_selected(choices[next(4)]);
+                    }
+                    4 => {
+                        let (line, column) = (next(12), next(4));
+                        write(&mut view, |text| text.move_to(TextPosition::new(line, column), next(3) == 0));
+                    }
+                    5 => write(&mut view, TextDocument::backspace),
+                    6 => write(&mut view, TextDocument::new_line),
+                    _ => write(&mut view, |text| text.type_char(['a', 'b', 'é', '\u{1f389}'][next(4)])),
+                }
+                assert_eq!(view.result_text(), view.panes.result().document().text(), "seed {seed}");
+            }
+            let (text, unresolved) = (view.result_text(), view.unresolved_count());
+            let mut steps = 0;
+            while view.undo() {
+                steps += 1;
+            }
+            assert!(view.blocks == blocks, "seed {seed}: {:?}", view.result_text());
+            assert!(!view.has_unsaved_changes());
+            for _ in 0..steps {
+                assert!(view.redo());
+            }
+            assert_eq!((view.result_text(), view.unresolved_count()), (text, unresolved), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn the_caret_tells_equal_letters_apart() {
+        assert_eq!(difference("a\n\nb", "a\n\n\nb", 2), (1..1, "\n"));
+        assert_eq!(difference("a\n\nb", "a\n\n\nb", 3), (2..2, "\n"));
+        assert_eq!(difference("aaa", "aa", 1), (1..2, ""));
+        assert_eq!(difference("one two", "one 2", 5), (4..7, "2"));
+        assert_eq!(difference("xéx", "xèx", 3), (1..3, "è"));
+        assert_eq!(difference("same", "same", 2), (2..2, ""));
+    }
+
+    #[test]
+    fn each_text_has_its_conflicts_marked() {
+        let mut view = view();
+        let marked = |view: &MergeConflictView, pane: Pane| {
+            let code = view.panes.code(pane);
+            let lines = code.document().lines();
+            code.line_highlights().iter().map(|mark| lines[mark.line..mark.line + mark.count].join(" ")).collect::<Vec<_>>()
+        };
+        assert_eq!(marked(&view, Pane::Current), ["mine", "new here"]);
+        assert_eq!(marked(&view, Pane::Incoming), ["theirs too", "new there"]);
+        assert_eq!(marked(&view, Pane::Result), ["d"]);
+        assert_eq!(marked(&view, Pane::Base), ["d"]);
+        let offers = |view: &MergeConflictView| {
+            let lenses = view.panes.result().lenses().iter();
+            lenses.filter(|lens| lens.title == "Reset").map(|lens| lens.line).collect::<Vec<_>>()
+        };
+        assert!(offers(&view).is_empty());
+        view.run_offer(4, "nothing that is known");
+        let conflict = view.selected_block;
+        view.run_offer(conflict, "incoming");
+        assert_eq!(marked(&view, Pane::Result), ["theirs too"]);
+        assert_eq!(offers(&view), [4]);
+        assert!(view.panes.result().language() == horizon_syntax::Language::Rust);
+    }
 }

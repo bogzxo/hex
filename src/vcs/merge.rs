@@ -581,14 +581,16 @@ impl MergeBlock {
         }
     }
 
-    /// Applies an edit `[start..end)` -> `inserted` (UTF-8 char-safe byte offsets) across `blocks`.
+    /// Applies an edit `[start..end)` -> `inserted` (UTF-8 char-safe byte offsets) across `blocks`. The blocks it
+    /// changed come back as they were.
     pub fn apply_edit(
         blocks: &mut [Self],
         start: usize,
         end: usize,
         inserted: &str,
         selected: &mut usize,
-    ) {
+    ) -> Vec<(usize, Self)> {
+        let mut were = Vec::new();
         let mut offset = 0usize;
         let mut placed = false;
         let total_blocks = blocks.len();
@@ -614,6 +616,9 @@ impl MergeBlock {
                     edited.push_str(inserted);
                 }
                 edited.push_str(&blocks[i].text[to..]);
+                if edited != blocks[i].text {
+                    were.push((i, blocks[i].clone()));
+                }
                 if blocks[i].is_conflict() && edited != blocks[i].text {
                     blocks[i].resolved = true;
                     if let MergeRegion::Conflict {
@@ -634,6 +639,7 @@ impl MergeBlock {
             }
             offset = after;
         }
+        were
     }
 }
 

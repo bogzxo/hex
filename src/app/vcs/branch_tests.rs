@@ -11,7 +11,9 @@ use horizon_input::Key;
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
-use crate::vcs::{GitGraphCommit, GitOperation, NameFor, NoticeKind, RepositoryState, SourceControlAction, commit_row_menu};
+use crate::vcs::{
+    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RepositoryState, SourceControlAction, commit_row_menu,
+};
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
     let nowhere = folder.join("no-such-config");
@@ -271,6 +273,68 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     picks(&mut window, "vcs.delete_tag", "v1");
     until(&mut window, |app| app.status_info().message.contains("Deleted tag v1"));
     assert_eq!(git(&project, &["tag"]), "");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn the_merge_editor_is_written_in_like_a_file() {
+    use crate::app::shortcut_tests::press;
+    use crate::bridge::AppAction;
+    use horizon_ui::commands::KeyStroke;
+
+    let (mut window, folder, project) = with_branches("merge-editor");
+    let file = project.join("main.rs");
+    let font = |window: &mut Window| app(window).read_center_ui(|center| center.font.id());
+    let code_font = font(&mut window);
+    app(&mut window).queue.push(AppAction::RunCommand("file.close_tab".to_owned()));
+    until(&mut window, |app| app.editor.is_empty());
+    window.frame();
+    assert_ne!(font(&mut window), code_font, "there is no code on show");
+
+    let merge = std::process::Command::new("git").arg("-C").arg(&project).args(["merge", "other"]).output();
+    assert!(!merge.expect("git runs").status.success(), "both changed the line");
+    app(&mut window).vcs.borrow_mut().request_open_merge(project.clone(), file.clone());
+    until(&mut window, |app| app.vcs_merge_visible());
+    window.frame();
+    window.frame();
+    assert_eq!(font(&mut window), code_font);
+
+    // With a file open behind it, whose keys these are too.
+    app(&mut window).queue.push(AppAction::OpenFile(file.clone()));
+    until(&mut window, |app| !app.vcs_merge_visible() && !app.editor.is_empty());
+    let behind = window.text();
+    assert!(app(&mut window).vcs_run_command("vcs.show_merge"));
+    window.frame();
+    let result = |window: &mut Window| {
+        let of = |view: &mut MergeConflictView| (view.result_text(), view.unresolved_count());
+        app(window).vcs_merge_mut(of).expect("the merge editor")
+    };
+    let stroke = |key: Key| KeyStroke { key, control: false, shift: false, alt: false, raw_control: false };
+    let with_control = |key: Key| KeyStroke { control: true, ..stroke(key) };
+    assert_eq!(result(&mut window), ("one\n".to_owned(), 1));
+    window.types("x");
+    assert_eq!(result(&mut window), ("xone\n".to_owned(), 0));
+    press(&mut window, with_control(Key::Z));
+    assert_eq!(result(&mut window), ("one\n".to_owned(), 1));
+    press(&mut window, KeyStroke { alt: true, ..stroke(Key::Number2) });
+    assert_eq!(result(&mut window), ("theirs\n".to_owned(), 0));
+    press(&mut window, with_control(Key::Z));
+
+    let at = app(&mut window).read_center_ui(|center| {
+        let id = center.focused().expect("it has the keyboard");
+        let (bounds, view) = (center.bounds(id)?, center.get::<MergeConflictView>(id)?);
+        view.place_on_screen(bounds, &center.font, horizon_text::TextPosition::new(0, 2))
+    });
+    let at = at.flatten().expect("the line is on show");
+    window.click(at.x, at.y - 5.0);
+    window.types("!");
+    assert_eq!(result(&mut window), ("on!e\n".to_owned(), 0), "where the click was");
+    assert_eq!(window.text(), behind);
+
+    press(&mut window, with_control(Key::S));
+    until(&mut window, |app| !app.vcs_has_active_merge());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "on!e\n");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
