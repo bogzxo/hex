@@ -111,6 +111,8 @@ impl HexApp {
 
     /// Asks for what a server can do of a kind to the file in front.
     fn whole_file_ask(&mut self, path: &Path, kind: &str) -> Option<RequestId> {
+        // The answer has to be about the text as it is now, also when it changed in this frame.
+        self.documents_follow_typing();
         let encoding = self.tools.lsp.position_encoding_of(path);
         let range = self.with_editor(|ed| {
             let tab = ed.tabs().iter().find(|tab| !tab.is_diff() && tab.path().is_some_and(|it| paths_same(it, path)))?;
@@ -412,9 +414,15 @@ mod tests {
         hex.with_mounted_editor(|code| code.document().text()).expect("the file")
     }
 
+    fn is_dirty(hex: &mut HexApp) -> bool {
+        let dirty = hex.with_editor(|editor| editor.active_tab().expect("a tab").is_dirty());
+        hex.mount_active_editor();
+        dirty
+    }
+
     fn saves(window: &mut Window) {
         app(window).dispatch(AppAction::SaveActive);
-        until(window, "the save", |hex| hex.whole_file.save.is_none() && !hex.editor.active_tab().expect("a tab").is_dirty());
+        until(window, "the save", |hex| hex.whole_file.save.is_none() && !is_dirty(hex));
         app(window).editor.finish_saves();
         window.frame();
     }

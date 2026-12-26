@@ -113,6 +113,11 @@ impl Compared {
 
     /// Where a line of one text is in the other, `None` for one in a change. `right` when it is one of the new text.
     pub fn beside(&self, line: usize, right: bool) -> Option<usize> {
+        // An empty text has no line, but the editor shows one.
+        let lines = if right { self.new_lines } else { self.old_lines };
+        if line >= lines {
+            return None;
+        }
         let of = |hunk: &DiffHunk| if right { (new_of(hunk), old_of(hunk)) } else { (old_of(hunk), new_of(hunk)) };
         let before = self.hunks.partition_point(|hunk| of(hunk).0.end <= line);
         if self.hunks.get(before).is_some_and(|hunk| of(hunk).0.contains(&line)) {
