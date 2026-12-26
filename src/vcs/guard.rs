@@ -485,7 +485,7 @@ mod tests {
             self.git(&["init", "-q", "-b", "main"]);
             self.write("[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n");
             fs::write(self.root.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
-            make(&self.root, &["one\n", "two\n"].map(|text| ("main", "A step", &[("a.txt", text)][..])));
+            make(&self.root, &[("main", "A step", &[("a.txt", "one\n")]), ("main", "A step", &[("a.txt", "two\n")])]);
             fs::write(self.root.join("a.txt"), "put away\n").unwrap();
             self.git(&["stash", "push", "-q"]);
         }

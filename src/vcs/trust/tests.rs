@@ -27,7 +27,7 @@ impl Scratch {
         let root = self.at(name);
         fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
-        make(&root, &["one\n", "two\n"].map(|text| ("main", "A step", &[("a.txt", text)][..])));
+        make(&root, &[("main", "A step", &[("a.txt", "one\n")]), ("main", "A step", &[("a.txt", "two\n")])]);
         root
     }
 

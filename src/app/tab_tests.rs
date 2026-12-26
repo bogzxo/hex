@@ -379,10 +379,22 @@ fn at_once(window: &mut Window, keys: &str, one_frame: bool) {
             window.frame();
         }
     }
-    for _ in 0..200 {
-        window.frame();
+}
+
+/// Frames until this has happened, and some more in which nothing else may. The checks behind it say what is missing.
+fn settles(window: &mut Window, has_happened: impl Fn(&mut Window) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !has_happened(window) && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(1));
+        window.frame();
     }
+    for _ in 0..10 {
+        window.frame();
+    }
+}
+
+fn no_box_is_open(window: &mut Window) -> bool {
+    !app(window).nav_picker_open() && !app(window).shell_command_palette_open()
 }
 
 #[test]
@@ -397,18 +409,21 @@ fn what_is_typed_right_after_enter_goes_where_the_box_led() {
             (AppAction::GoToAll, "bee\n", "main.rs", 6),
             (AppAction::ToggleCommandPalette, "Next Tab\n", "one.rs", 0),
         ];
-        for (at, (open, asked, file, to)) in boxes.into_iter().enumerate() {
-            let (mut window, folder) = with_four_files(&format!("enter-{at}-{one_frame}"));
-            let main = folder.join("project/main.rs");
-            app(&mut window).open_file_at(main, Some(4), Some(0));
+        let (mut window, folder) = with_four_files(&format!("enter-{one_frame}"));
+        let main = folder.join("project/main.rs");
+        app(&mut window).open_file_at(main.clone(), None, None);
+        window.frame();
+        let with_symbol = format!("{}\nfn bee() {{}}\n", window.text());
+        for (open, asked, file, to) in boxes {
+            app(&mut window).open_file_at(main.clone(), Some(4), Some(0));
             window.frame();
-            let with_symbol = format!("{}\nfn bee() {{}}\n", window.text());
             app(&mut window).with_mounted_editor(|code| code.set_text(&with_symbol));
             window.frame();
 
             app(&mut window).dispatch(open);
             window.frame();
             at_once(&mut window, &format!("{asked}zq"), one_frame);
+            settles(&mut window, |window| no_box_is_open(window) && window.text().contains("zq"));
             let what = format!("{asked:?}, in one frame: {one_frame}");
             assert!(!app(&mut window).nav_picker_open(), "{what}");
             assert!(!app(&mut window).shell_command_palette_open(), "{what}");
@@ -417,8 +432,8 @@ fn what_is_typed_right_after_enter_goes_where_the_box_led() {
             let text = window.text();
             let typed = text.lines().nth(to).expect("the line");
             assert!(typed.contains("zq"), "{what}: {text}");
-            let _ = fs::remove_dir_all(&folder);
         }
+        let _ = fs::remove_dir_all(&folder);
     }
 }
 
@@ -441,6 +456,7 @@ fn a_shortcut_and_all_that_follows_it_can_come_in_one_frame() {
         }
     }
     at_once(&mut window, "two\nzq", true);
+    settles(&mut window, |window| no_box_is_open(window) && window.text().contains("zq"));
     assert!(!app(&mut window).nav_picker_open());
     assert_eq!(front(&mut window), "two.rs");
     assert!(window.text().starts_with("zq"), "{}", window.text());
@@ -457,6 +473,7 @@ fn a_line_after_the_name_counts_while_the_folder_is_still_read() {
     app(&mut window).dispatch(AppAction::OpenQuickOpen);
     window.frame();
     at_once(&mut window, "three:2:1\nzq", false);
+    settles(&mut window, |window| no_box_is_open(window) && window.text().contains("zq"));
     assert_eq!(front(&mut window), "three.rs");
     assert_eq!(window.text(), "fn a() {}\nzq");
     let _ = fs::remove_dir_all(&folder);
@@ -508,7 +525,7 @@ fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
     let part = vec![declared("read", "other.rs")];
     give.send(Some(part)).expect("a list that waits");
     give.send(None).expect("a list that waits");
-    at_once(&mut window, "", false);
+    settles(&mut window, no_box_is_open);
     assert!(!app(&mut window).nav_picker_open());
     assert_eq!(front(&mut window), "other.rs");
     let _ = fs::remove_dir_all(&folder);
@@ -524,6 +541,9 @@ fn enter_never_takes_a_file_from_the_list_of_something_else() {
         app(&mut window).dispatch(AppAction::OpenQuickOpen);
         window.frame();
         at_once(&mut window, "one", false);
+        settles(&mut window, |window| {
+            app(window).nav_listed().first().is_some_and(|path| path.ends_with("one.rs"))
+        });
         // The rows are those of `one`, and those of `two` do not come.
         app(&mut window).nav_picker_type("two");
         app(&mut window).nav_hold_the_list_back(true);
@@ -538,7 +558,7 @@ fn enter_never_takes_a_file_from_the_list_of_something_else() {
         } else {
             tap(&mut window, Key::Escape);
         }
-        at_once(&mut window, "", false);
+        settles(&mut window, no_box_is_open);
         assert!(!app(&mut window).nav_picker_open(), "found: {found}");
         assert_eq!(front(&mut window), if found { "two.rs" } else { "main.rs" });
         assert_eq!(window.text().starts_with("zq"), found, "{}", window.text());

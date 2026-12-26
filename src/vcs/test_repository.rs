@@ -53,6 +53,23 @@ pub(crate) fn make(folder: &Path, steps: &[Step]) {
     run(folder, &["reset", "-q", "--hard"], b"");
 }
 
+/// What the index has of these files, with one program for all of them.
+pub(crate) fn staged(folder: &Path, names: &[String]) -> Vec<Vec<u8>> {
+    let asked: String = names.iter().map(|name| format!(":{name}\n")).collect();
+    let said = run(folder, &["cat-file", "--batch"], asked.as_bytes());
+    let mut left = said.as_slice();
+    let next = |name: &String| {
+        // The hash, the kind and the size in a line, the bytes, and the end of a line.
+        let end = left.iter().position(|byte| *byte == b'\n').unwrap();
+        let size = String::from_utf8_lossy(&left[..end]).rsplit(' ').next().and_then(|size| size.parse::<usize>().ok());
+        let size = size.unwrap_or_else(|| panic!("{name} isn't staged"));
+        let bytes = left[end + 1..][..size].to_vec();
+        left = &left[end + 1 + size + 1..];
+        bytes
+    };
+    names.iter().map(next).collect()
+}
+
 fn data(told: &mut Vec<u8>, bytes: &[u8]) {
     writeln!(told, "data {}", bytes.len()).unwrap();
     told.extend(bytes);
@@ -79,7 +96,7 @@ fn files_in(folder: &Path, before: &str, found: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
-fn run(folder: &Path, arguments: &[&str], input: &[u8]) {
+fn run(folder: &Path, arguments: &[&str], input: &[u8]) -> Vec<u8> {
     let mut git = hidden("git");
     // The settings of whoever runs the tests don't count here.
     git.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", folder.join("no-such-config"));
@@ -88,4 +105,5 @@ fn run(folder: &Path, arguments: &[&str], input: &[u8]) {
     child.stdin.take().unwrap().write_all(input).unwrap();
     let done = child.wait_with_output().unwrap();
     assert!(done.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+    done.stdout
 }

@@ -1319,7 +1319,7 @@ mod tests {
     use horizon_tooling::process::hidden;
 
     use super::*;
-    use crate::vcs::test_repository::make;
+    use crate::vcs::test_repository::{make, staged};
 
     fn git(folder: &Path, arguments: &[&str]) {
         let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
@@ -1431,45 +1431,62 @@ mod tests {
         let marked = |text: &str| [bom, text.as_bytes()].concat();
         let windows = |text: &str| western(&text.replace('\n', "\r\n"));
         let to_bytes: [&dyn Fn(&str) -> Vec<u8>; 4] = [&western, &marked, &|text| text.as_bytes().to_vec(), &windows];
-        for (at, bytes) in to_bytes.into_iter().enumerate() {
-            let root = std::env::temp_dir().join(format!("hex-lines-{}-{at}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).expect("a folder");
-            let root = dunce::canonicalize(root).expect("a folder");
-            git(&root, &["init", "-q", "-b", "main"]);
-            git(&root, &["config", "core.autocrlf", "false"]);
-            let file = root.join("gr\u{f6}\u{df}e.c");
-            let before = "Gr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
-            fs::write(&file, bytes(before)).expect("written");
-            git(&root, &["add", "."]);
-            git(&root, &["commit", "-qm", "one"]);
+        let root = std::env::temp_dir().join(format!("hex-lines-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        let root = dunce::canonicalize(root).expect("a folder");
+        let names = [0, 1, 2, 3].map(|at| format!("gr\u{f6}\u{df}e-{at}.c"));
+        let files = names.each_ref().map(|name| root.join(name));
+        let write = |text: &str| {
+            for (file, bytes) in files.iter().zip(to_bytes) {
+                fs::write(file, bytes(text)).expect("written");
+            }
+        };
+        let before = "Gr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+        write(before);
+        make(&root, &[("main", "one", &[])]);
+        // A line on top, so that another one is the first, and one that changes.
+        let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
+        write(after);
 
-            // A line on top, so that another one is the first, and one that changes.
-            let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
-            fs::write(&file, bytes(after)).expect("written");
-            let hex = GitRepository::new(&root);
-            let (was, is) = hex.diff_texts(&file, false);
+        let hex = GitRepository::new(&root);
+        // It is about the lines and not about what git may start, which would ask it before each of these steps.
+        trust::switch_off(true);
+        let in_all = |what: &str, step: &dyn Fn(usize, &PathBuf) -> Result<(), String>| {
+            for (at, file) in files.iter().enumerate() {
+                step(at, file).unwrap_or_else(|error| panic!("{what} in {}: {error}", names[at]));
+            }
+        };
+        let are_staged = |text: &str| assert_eq!(staged(&root, &names), to_bytes.map(|bytes| bytes(text)), "{text:?}");
+        for file in &files {
+            let (was, is) = hex.diff_texts(file, false);
             assert_eq!([was, is].map(|text| text.replace("\r\n", "\n")), [before, after]);
-            let staged = || process::run_bytes(&root, &["show", &format!(":{}", hex.relative(&file))], DEFAULT_TIMEOUT).expect("staged");
-
-            hex.stage_line_range(&file, before, after, 0, 0).expect("the first line is staged");
-            let first = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
-            assert_eq!(staged(), bytes(first));
-            hex.unstage_line_range(&file, before, first, 0, 0).expect("and taken back");
-            assert_eq!(staged(), bytes(before));
+        }
+        in_all("the first line is staged", &|_, file| hex.stage_line_range(file, before, after, 0, 0));
+        let first = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+        are_staged(first);
+        in_all("it is taken back", &|_, file| hex.unstage_line_range(file, before, first, 0, 0));
+        are_staged(before);
+        in_all("it is staged as a whole", &|at, file| {
             let ends = if at == 3 { "\r\n" } else { "\n" };
-            hex.stage_text(&file, &first.replace('\n', ends)).expect("staged as a whole");
-            assert_eq!(staged(), bytes(first));
-            hex.revert_line_range(&file, first, after, 2, 2).expect("a line is thrown away");
-            assert_eq!(fs::read(&file).expect("the file"), bytes(first));
+            hex.stage_text(file, &first.replace('\n', ends))
+        });
+        are_staged(first);
+        in_all("a line is thrown away", &|_, file| hex.revert_line_range(file, first, after, 2, 2));
+        for (file, bytes) in files.iter().zip(to_bytes) {
+            assert_eq!(fs::read(file).expect("the file"), bytes(first));
+        }
 
-            git(&root, &["commit", "-qm", "two"]);
-            let lines = hex.blame(&file, first).expect("blame");
+        git(&root, &["commit", "-qm", "two"]);
+        for file in &files {
+            let lines = hex.blame(file, first).expect("blame");
             assert_eq!(lines.len(), 4);
             assert!(lines.iter().all(GitBlameLine::committed), "{lines:?}");
-            fs::remove_dir_all(root).expect("removed");
         }
+        trust::switch_off(false);
+        fs::remove_dir_all(root).expect("removed");
     }
+
     /// Git refuses a patch whose surroundings aren't those of the file. Other changes nearby and the end of the file are where
     /// they are easily wrong.
     #[test]
@@ -1478,13 +1495,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("a folder");
         let root = dunce::canonicalize(root).expect("a folder");
-        git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "core.autocrlf", "false"]);
-        let file = root.join("a.txt");
-        let hex = GitRepository::new(&root);
-        let staged = || hex.staged_content(&file).expect("staged");
-        // What was, what is, the lines that are picked, and what is staged then.
-        for (before, after, picked, first) in [
+        // What was, what is, the lines that are picked, and what is staged then. Each has a file of its own.
+        let cases = [
             ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (2, 2), "a\nb\nC\nd\n"),
             ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (0, 3), "A\nb\nC\nd\n"),
             // One of two changed lines stays in its place.
@@ -1496,20 +1508,32 @@ mod tests {
             ("a\nb\n", "A\nb", (0, 0), "A\nb\n"),
             // Two deletions with a line between them.
             ("a\nb\nc\nd\ne\n", "a\nc\ne\n", (1, 1), "a\nc\nd\ne\n"),
-        ] {
-            fs::write(&file, before).expect("written");
-            git(&root, &["add", "."]);
-            fs::write(&file, after).expect("written");
-            let what = format!("{before:?} {after:?} {picked:?}");
-            hex.stage_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
-            assert_eq!(staged(), first, "{what}");
-            // Thrown away in the file, the same lines are as they were and the others stay.
-            hex.revert_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
-            git(&root, &["add", "."]);
-            let left = staged();
-            hex.stage_line_range(&file, &left, after, 0, 9).unwrap_or_else(|error| panic!("{what}, {left:?}: {error}"));
-            assert_eq!(staged(), after, "{what}");
+        ];
+        let names: Vec<String> = (0..cases.len()).map(|at| format!("{at}.txt")).collect();
+        let files: Vec<PathBuf> = names.iter().map(|name| root.join(name)).collect();
+        let befores: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(cases.map(|case| case.0)).collect();
+        make(&root, &[("main", "one", &befores)]);
+        for (file, case) in files.iter().zip(&cases) {
+            fs::write(file, case.1).expect("written");
         }
+        let hex = GitRepository::new(&root);
+        // It is about the lines and not about what git may start, which would ask it before each of these steps.
+        trust::switch_off(true);
+        let staged = || staged(&root, &names).into_iter().map(|bytes| String::from_utf8(bytes).expect("text")).collect::<Vec<_>>();
+        for (file, case @ (before, after, (from, to), _)) in files.iter().zip(&cases) {
+            hex.stage_line_range(file, before, after, *from, *to).unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        }
+        assert_eq!(staged(), cases.map(|case| case.3));
+        // Thrown away in the file, the same lines are as they were and the others stay.
+        for (file, case @ (before, after, (from, to), _)) in files.iter().zip(&cases) {
+            hex.revert_line_range(file, before, after, *from, *to).unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        }
+        git(&root, &["add", "."]);
+        for ((file, case), left) in files.iter().zip(&cases).zip(staged()) {
+            hex.stage_line_range(file, &left, case.1, 0, 9).unwrap_or_else(|error| panic!("{case:?}, {left:?}: {error}"));
+        }
+        assert_eq!(staged(), cases.map(|case| case.1));
+        trust::switch_off(false);
         fs::remove_dir_all(root).expect("removed");
     }
 }
