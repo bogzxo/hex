@@ -1619,7 +1619,10 @@ impl Widget for SourceControlView {
                         ctx.redraw();
                     }
                 }
-                Phase::Up | Phase::Cancel => self.send_to(std::mem::take(&mut self.pressed_in), ctx, event),
+                Phase::Up | Phase::Cancel => {
+                    let pressed_in = std::mem::take(&mut self.pressed_in);
+                    self.send_to(pressed_in, ctx, event);
+                }
                 Phase::Down => {}
             },
             InputEvent::MouseMotion(pos) => {

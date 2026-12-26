@@ -108,14 +108,15 @@ mod tests {
         let mark = app.tools_request_origin(None).expect("a place in a file");
         app.mount_active_editor();
         let path = mark.path.clone();
-        app.tools_keep_mark(Some(-7), mark);
+        let id = RequestId::next();
+        app.tools_keep_mark(Some(id), mark);
         if !typed.is_empty() {
             app.with_mounted_editor(|code| code.insert_text(typed));
         }
         let at = LspPosition::new(insert.0, insert.1);
         let edits = vec![TextEdit { range: LspRange::new(at, at), new_text: insert.2.to_owned() }];
         let answer = Answer::Edits(Some(edits));
-        app.tools_handle_lsp_response(LspCompleted { id: -7, server_key: String::new(), path: Some(path), kind, answer });
+        app.tools_handle_lsp_response(LspCompleted { id, server_key: String::new(), path: Some(path), kind, answer });
         window.frame();
     }
 
