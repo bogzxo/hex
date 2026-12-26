@@ -791,7 +791,7 @@ mod encoding_tests {
         assert!(app(window).shell_run_status_command(id), "{id}");
         window.frame();
         let status = app(window).status_info();
-        (status.message.clone(), status.is_error)
+        (status.message.clone(), status.message_is_error)
     }
 
     fn save(window: &mut Window) {
