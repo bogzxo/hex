@@ -51,6 +51,8 @@ const NOTICE_HEIGHT: f32 = 26.0;
 const MOST_NOTICE_LINES: usize = 3;
 const CONFIRM_HEIGHT: f32 = 66.0;
 const ROW_PAD_X: f32 = 10.0;
+/// As in the file tree.
+const DOUBLE_CLICK_SECS: f64 = 0.5;
 /// The space over and under a paragraph.
 const PARAGRAPH_PAD: f32 = 3.0;
 const INDENT_STEP: f32 = 16.0;
@@ -181,6 +183,8 @@ pub struct SourceControlView {
     /// The field in which a button is held.
     pressed_in: TextTarget,
     selected_row_id: Option<String>,
+    /// The row that was clicked last, and when, for a double click.
+    last_click: Option<(String, f64)>,
     selected_stash: Option<usize>,
     hover_pos: Option<Vec2>,
     scroll_offset: f32,
@@ -217,6 +221,7 @@ impl SourceControlView {
             left_from: TextTarget::Commit,
             pressed_in: TextTarget::None,
             selected_row_id: None,
+            last_click: None,
             selected_stash: None,
             hover_pos: None,
             scroll_offset: 0.0,
@@ -1141,7 +1146,7 @@ impl SourceControlView {
         self.focus_target = TextTarget::None;
 
         match self.mode {
-            SidebarMode::Changes => self.handle_changes_click(ctx, rects.body, pos, button),
+            SidebarMode::Changes => self.handle_changes_click(ctx, rects.body, pos, button, event.time),
             SidebarMode::Graph => self.handle_graph_click(ctx, rects.body, pos, button),
             SidebarMode::Stashes => self.handle_stashes_click(ctx, rects.body, pos, button),
         }
@@ -1154,6 +1159,7 @@ impl SourceControlView {
         body: Rect,
         pos: Vec2,
         button: MouseButton,
+        time: f64,
     ) {
         let row_h = self.last_row_height.get();
         let flat = self.flat_rows();
@@ -1188,7 +1194,13 @@ impl SourceControlView {
         }
 
         if let Some(primary) = item.row.primary_action.clone() {
+            let last = self.last_click.replace((item.row.id.clone(), time));
+            let is_double = last.is_some_and(|(row, at)| row == item.row.id && time - at < DOUBLE_CLICK_SECS);
+            let is_comparison = matches!(primary, SourceControlAction::OpenDiff { .. });
             self.trigger_action(primary, ctx);
+            if is_double && is_comparison {
+                self.controller.borrow_mut().keep_comparison();
+            }
         }
     }
 

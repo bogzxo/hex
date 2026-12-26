@@ -29,6 +29,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Renamed files:** when a file or folder gets another name or place in the file tree, the imports that name it follow, if its language server can do that, as those of Rust and TypeScript do. Hex says what it changed, and one click takes it back.
 - **Folding without a language server:** Python, YAML, Lua, Ruby, HTML, XML and shell scripts fold by how far in a line begins, Markdown by its headings, lists and code blocks, TOML and INI by their tables, and a patch by its files. Arrays in JSON fold too. What is between `#region` and `#endregion` folds in every language. New commands fold all regions, all comments or the selected lines, with the keys of VS Code.
 - **Search over several lines:** `\n` in a regular expression goes over the end of a line, in the open file and in the search in all files. In the replacement `\n` is a new line and `\t` a tab. Several lines that you paste into a search box become such an expression.
+- **Tests of HIDL one by one:** each `test_` function of a script is a row of its own in the Test Explorer, which can be run and debugged alone. A test that plays in a scene names the scene, and a failure leads to the line where it happened.
 - **Type hierarchy:** Show Supertypes and Show Subtypes in the Go menu list what a type is made from and what is made from it, row by row like the calls of a function, where the language server knows it.
 
 ### Better
@@ -41,6 +42,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - What you folded in a file is still folded after a restart.
 - Up and Down in a search box bring back what you searched for before, also after a restart. F3 goes on with the last search in every file, not only in the one where it began.
 - Alt+Enter in the find box selects all matches at once, each with a caret of its own.
+- A replacement with a regular expression means the same in the open file and in all files, and `\u$1`, `\U$1`, `\l$1` and `\L$1` write a group with large or small letters.
 - Down in the search in files goes on to the results, where Enter opens one. Up from the first result leads back to the box.
 - Escape while a slider or a number is dragged puts the old value back.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.

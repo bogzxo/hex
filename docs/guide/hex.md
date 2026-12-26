@@ -49,7 +49,7 @@ All of them show the same project, so a script you save in Code is in the game y
 
 ## Find and replace
 
-**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression.
+**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open. **Up** and **Down** in the box bring back earlier searches, and **F3** goes to the next match in whichever file is open. **Alt+Enter** selects all matches at once, each with a caret of its own. With regular expressions on, `\n` is the end of a line, so that a search can go over several lines and a replacement can write them. Several lines that are pasted into the box become such an expression. In a replacement `$1` is what the first pair of brackets found, `\u$1` begins it with a capital and `\U$1` writes all of it in capitals, and `\l` and `\L` do the same with small letters.
 
 ## Write
 
@@ -87,7 +87,7 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 
 ## Look through files
 
-A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the file, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
+A click in the file tree, on a search result or on a change in Source Control opens the file in a tab with its title in italics. The next click shows its file in the same tab. The tab stays when you write in it, double-click it or the row, drag it, pin it, or press **Ctrl+K Enter**. **Preview Tabs** in the settings turns this off, so that each file gets its own tab.
 
 ## Compare what changed
 

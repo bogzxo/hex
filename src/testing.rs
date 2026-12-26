@@ -11,6 +11,7 @@
 //! channels drained by [`TestController::poll`] once a frame.
 
 pub mod discover;
+pub mod hidl;
 pub mod model;
 pub mod panel;
 pub mod runners;
@@ -552,29 +553,14 @@ impl TestController {
                 if failed.is_none() && !passed {
                     continue;
                 }
-                let summary = failed.map(|c| failure_summary(&c.result.message));
-                if project.kind == TestKind::Hidl {
-                    // A HIDL test is a file: its marks go on the functions the run named
-                    let source = lines.join("\n");
-                    let functions = crate::tools::debug::hidl_test_functions(&source);
-                    let culprit = failed.and_then(|c| hidl_function_of(&c.result.message));
-                    for (at, &(line, name)) in functions.iter().enumerate() {
-                        let is_culprit = culprit.map_or(at == 0, |culprit| culprit == name);
-                        if failed.is_none() || is_culprit {
-                            marks.push(FileTestMark {
-                                line: line as usize,
-                                passed: failed.is_none(),
-                                summary: summary.clone().unwrap_or_default(),
-                            });
-                        }
-                    }
-                } else if test.line > 0 {
-                    marks.push(FileTestMark {
-                        line: test.line - 1,
-                        passed: failed.is_none(),
-                        summary: summary.unwrap_or_default(),
-                    });
-                }
+                let Some(line) = header_in(project, test, lines) else {
+                    continue;
+                };
+                marks.push(FileTestMark {
+                    line,
+                    passed: failed.is_none(),
+                    summary: failed.map(|c| failure_summary(&c.result.message)).unwrap_or_default(),
+                });
             }
         }
         marks
@@ -606,18 +592,7 @@ impl TestController {
                 else {
                     continue;
                 };
-                let header = if project.kind == TestKind::Hidl {
-                    let source = lines.join("\n");
-                    let culprit = hidl_function_of(&case.result.message);
-                    let functions = crate::tools::debug::hidl_test_functions(&source);
-                    functions
-                        .iter()
-                        .find(|(_, name)| culprit.is_none_or(|culprit| culprit == *name))
-                        .map(|&(at, _)| at as usize)
-                } else {
-                    test.line.checked_sub(1)
-                };
-                let Some(header) = header.filter(|&header| header <= line) else {
+                let Some(header) = header_in(project, test, lines).filter(|&header| header <= line) else {
                     continue;
                 };
                 if nearest.as_ref().is_some_and(|(at, _)| *at > header) {
@@ -637,25 +612,18 @@ impl TestController {
         nearest
     }
 
-    /// For a failed HIDL test file: the `test_*` function the failure names, when it names one.
-    /// `None` when the file is no failed HIDL test.
+    /// The first failed test of a HIDL script that the debugger can run. One in a scene needs the engine.
     #[must_use]
-    pub fn hidl_failure(&self, file: &Path) -> Option<Option<String>> {
-        self.projects
-            .iter()
-            .filter(|project| project.kind == TestKind::Hidl)
-            .find_map(|project| {
-                let test = project
-                    .tests
-                    .iter()
-                    .find(|t| t.file.as_deref().is_some_and(|f| same_path(f, file)))?;
-                let case = self
-                    .results
-                    .get(&test_key(&project.id, &test.full_name))?
-                    .iter()
-                    .find(|c| c.result.outcome == TestOutcome::Failed)?;
-                Some(hidl_function_of(&case.result.message).map(str::to_owned))
-            })
+    pub fn hidl_failure(&self, file: &Path) -> Option<String> {
+        let failed = |project: &TestProject, test: &TestCase| {
+            let cases = self.results.get(&test_key(&project.id, &test.full_name));
+            cases.is_some_and(|cases| cases.iter().any(|case| case.result.outcome == TestOutcome::Failed))
+        };
+        self.projects.iter().filter(|project| project.kind == TestKind::Hidl).find_map(|project| {
+            let mut tests = project.tests.iter().filter(|test| test.scene.is_none());
+            let test = tests.find(|test| test.file.as_deref().is_some_and(|f| same_path(f, file)) && failed(project, test))?;
+            Some(test.name.clone())
+        })
     }
 
     fn apply_result(&mut self, parsed: ParsedResult) {
@@ -682,13 +650,7 @@ impl TestController {
         match cases.iter_mut().find(|c| c.name == parsed.name) {
             // A later line about the same test (a failure's text) fills in what the first lacked.
             Some(existing) => {
-                if kind == TestKind::Hidl
-                    && existing.result.outcome == TestOutcome::Failed
-                    && outcome == TestOutcome::Passed
-                {
-                    // Every function of a HIDL file reports under the file: one failure fails it
-                    counted = None;
-                } else if existing.result.outcome == outcome {
+                if existing.result.outcome == outcome {
                     counted = None;
                     if parsed.result.duration.is_some() {
                         existing.result.duration = parsed.result.duration;
@@ -748,12 +710,6 @@ impl TestController {
         {
             return found.full_name.clone();
         }
-        if kind == TestKind::Hidl {
-            if let Some(found) = project.tests.iter().find(|t| t.name == base) {
-                return found.full_name.clone();
-            }
-            return base;
-        }
         let (suite, name) = match kind {
             TestKind::Dotnet => base.rsplit_once('.').unwrap_or(("", base.as_str())),
             _ => base.rsplit_once("::").unwrap_or(("", base.as_str())),
@@ -763,6 +719,7 @@ impl TestController {
             full_name: base.clone(),
             suite,
             name,
+            scene: None,
             file: None,
             line: 0,
         });
@@ -934,7 +891,8 @@ impl TestController {
         TestView {
             key: key.to_owned(),
             full_name: test.full_name.clone(),
-            name: test.name.clone(),
+            name: test.scene.as_ref().map_or_else(|| test.name.clone(), |scene| format!("{} in {scene}", test.name)),
+            in_a_scene: test.scene.is_some(),
             outcome,
             running: waiting,
             duration,
@@ -974,10 +932,12 @@ pub struct FileTestMark {
     pub summary: String,
 }
 
-/// The `test_*` function a HIDL failure message starts with.
-fn hidl_function_of(message: &str) -> Option<&str> {
-    let name = message.split(':').next()?.trim();
-    name.starts_with("test_").then_some(name)
+/// The line where a test begins now, 0-based. Those of HIDL are found again by their names while somebody writes above them.
+fn header_in(project: &TestProject, test: &TestCase, lines: &[String]) -> Option<usize> {
+    match project.kind {
+        TestKind::Hidl => lines.iter().position(|line| crate::tools::debug::function_header(line) == Some(test.name.as_str())),
+        _ => test.line.checked_sub(1),
+    }
 }
 
 /// A failure message as `expected X · got Y` where it says both, else its first line.
@@ -1128,7 +1088,6 @@ fn run_command(
     let mut parser = OutputParser::new(kind, &command.cwd, unittest);
     let mut no_pytest = false;
     let mut killed = false;
-    let mut produced = 0usize;
     loop {
         match line_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => {
@@ -1136,10 +1095,9 @@ fn run_command(
                     no_pytest = true;
                 }
                 for parsed in parser.feed(&line) {
-                    produced += 1;
                     let _ = tx.send(RunMsg::Result(parsed));
                 }
-                let _ = tx.send(RunMsg::Line(line));
+                let _ = tx.send(RunMsg::Line(parser.shown(line)));
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -1165,34 +1123,8 @@ fn run_command(
             }
         }
         let _ = std::fs::remove_file(trx);
-    } else if kind == TestKind::Hidl
-        && produced == 0
-        && !killed
-        && let Some(test) = command.covers.first()
-    {
-        // A file that said nothing in a line of its own is one result by its exit code.
-        let _ = tx.send(RunMsg::Result(hidl_exit_result(test, exit)));
     }
     Ok((exit, no_pytest))
-}
-
-fn hidl_exit_result(test: &str, exit: Option<i32>) -> ParsedResult {
-    let outcome = if exit == Some(0) {
-        TestOutcome::Passed
-    } else {
-        TestOutcome::Failed
-    };
-    let mut result = TestResult::new(outcome);
-    if outcome == TestOutcome::Failed {
-        result.message = match exit {
-            Some(code) => format!("hidl test exited with {code}"),
-            None => "hidl test did not finish".to_owned(),
-        };
-    }
-    ParsedResult {
-        name: test.to_owned(),
-        result,
-    }
 }
 
 fn read_lines(source: impl std::io::Read, tx: &Sender<String>) {

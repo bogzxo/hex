@@ -15,8 +15,6 @@ pub struct PlannedCommand {
     pub program: String,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    /// Tests (by full name) this command answers for, used when it says nothing about them.
-    pub covers: Vec<String>,
     /// The `.trx` this command writes, read once it is done.
     pub trx: Option<PathBuf>,
 }
@@ -48,8 +46,6 @@ pub fn plan(
     trx_dir: &Path,
     python: Option<&str>,
 ) -> Vec<PlannedCommand> {
-    let all: Vec<String> = project.tests.iter().map(|t| t.full_name.clone()).collect();
-    let covers: Vec<String> = names.map_or_else(|| all.clone(), <[String]>::to_vec);
     match project.kind {
         TestKind::Rust => {
             let mut args = vec!["test".to_owned(), "--no-fail-fast".to_owned()];
@@ -62,7 +58,6 @@ pub fn plan(
                 program: "cargo".to_owned(),
                 args,
                 cwd: project.root.clone(),
-                covers,
                 trx: None,
             }]
         }
@@ -85,7 +80,6 @@ pub fn plan(
                 program: "dotnet".to_owned(),
                 args,
                 cwd: project.root.clone(),
-                covers,
                 trx: Some(trx_dir.join(file)),
             }]
         }
@@ -108,25 +102,10 @@ pub fn plan(
                 program: python,
                 args,
                 cwd: project.root.clone(),
-                covers,
                 trx: None,
             }]
         }
-        TestKind::Hidl => {
-            let program = hidl_program();
-            let files: Vec<&String> =
-                names.map_or_else(|| all.iter().collect(), |n| n.iter().collect());
-            files
-                .into_iter()
-                .map(|file| PlannedCommand {
-                    program: program.clone(),
-                    args: vec!["test".to_owned(), file.clone()],
-                    cwd: project.root.clone(),
-                    covers: vec![file.clone()],
-                    trx: None,
-                })
-                .collect()
-        }
+        TestKind::Hidl => super::hidl::commands(project, names),
     }
 }
 
@@ -137,10 +116,6 @@ pub fn plan_unittest(
     names: Option<&[String]>,
     python: &str,
 ) -> PlannedCommand {
-    let covers: Vec<String> = names.map_or_else(
-        || project.tests.iter().map(|t| t.full_name.clone()).collect(),
-        <[String]>::to_vec,
-    );
     let mut args = vec!["-m".to_owned(), "unittest".to_owned(), "-v".to_owned()];
     match names {
         Some(names) => args.extend(names.iter().map(|n| unittest_id(n))),
@@ -154,7 +129,6 @@ pub fn plan_unittest(
         program: python.to_owned(),
         args,
         cwd: project.root.clone(),
-        covers,
         trx: None,
     }
 }
@@ -275,7 +249,6 @@ pub struct OutputParser {
     rust_line: Regex,
     pytest_line: Regex,
     unittest_line: Regex,
-    tap_line: Regex,
 }
 
 impl OutputParser {
@@ -292,7 +265,6 @@ impl OutputParser {
             pytest_line: Regex::new(r"^(\S+::\S+?)\s+(PASSED|FAILED|SKIPPED|ERROR|XFAIL|XPASS)\b").expect("pytest line"),
             unittest_line: Regex::new(r"^(\w+) \(([\w.]+)\) \.\.\. (ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)$")
                 .expect("unittest line"),
-            tap_line: Regex::new(r"^\s*(ok|not ok|PASS|FAIL|SKIP|PASSED|FAILED|SKIPPED)\b[\s:-]*(?:\d+\s*[-:]?\s*)?(.*)$").expect("tap line"),
         }
     }
 
@@ -303,9 +275,15 @@ impl OutputParser {
             TestKind::Rust => self.feed_rust(line),
             TestKind::Python if self.unittest => self.feed_unittest(line),
             TestKind::Python => self.feed_pytest(line),
-            TestKind::Hidl => self.feed_tap(line),
+            TestKind::Hidl => super::hidl::result_in(line, &self.root).into_iter().collect(),
             TestKind::Dotnet => Vec::new(),
         }
+    }
+
+    /// A line as it is shown to somebody.
+    #[must_use]
+    pub fn shown(&self, line: String) -> String {
+        if self.kind == TestKind::Hidl { super::hidl::shown(&line) } else { line }
     }
 
     /// The output is over: failures' texts are attached to their tests and the last results come.
@@ -435,25 +413,6 @@ impl OutputParser {
             name: caps[2].to_owned(),
             result: TestResult::new(outcome),
         }]
-    }
-
-    fn feed_tap(&mut self, line: &str) -> Vec<ParsedResult> {
-        let Some(caps) = self.tap_line.captures(line) else {
-            return Vec::new();
-        };
-        let outcome = match &caps[1] {
-            "ok" | "PASS" | "PASSED" => TestOutcome::Passed,
-            "not ok" | "FAIL" | "FAILED" => TestOutcome::Failed,
-            _ => TestOutcome::Skipped,
-        };
-        let mut name = caps[2].trim().to_owned();
-        let mut result = TestResult::new(outcome);
-        // `path::test_x: reason` names the file, then says which of its functions and why
-        if let Some((n, message)) = name.split_once("::").or_else(|| name.split_once(':')) {
-            result.message = message.trim().to_owned();
-            name = n.trim().to_owned();
-        }
-        vec![ParsedResult { name, result }]
     }
 
     /// What a unittest dotted name (`dir.test_x.Class.method`) is as a pytest node id for `known`.

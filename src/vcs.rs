@@ -2722,6 +2722,11 @@ impl SourceControl {
         self.last_notice.as_ref()
     }
 
+    /// The comparison that was asked for last gets a tab that stays.
+    pub fn keep_comparison(&mut self) {
+        self.open_requests.push(OpenRequest::KeepDiff);
+    }
+
     /// Drains pending file/diff open requests for the editor shell to handle.
     pub fn take_open_requests(&mut self) -> Vec<OpenRequest> {
         std::mem::take(&mut self.open_requests)

@@ -5,7 +5,7 @@
 use crate::bridge::DocumentLocation;
 use crate::editor::legacy;
 use crate::search::glob::{Excludes, IgnoreFile, Scope};
-use horizon_text::{FindOptions, pattern_over_lines, unescaped};
+use horizon_text::{FindOptions, pattern_over_lines};
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -505,150 +505,18 @@ pub fn replacement_text(
     compiled: Option<&Regex>,
     options: FindOptions,
 ) -> String {
-    let with = if compiled.is_some() { unescaped(with) } else { with.into() };
-    let text = filled_in(line, column, length, &with, compiled);
-    match line.get(column..(column + length).min(line.len())) {
-        Some(found) if options.keep_case => horizon_text::keep_case(found, &text),
-        _ => text,
-    }
-}
-
-/// Computes the replacement string for one match, expanding regex capture groups the way .NET's
-/// `Match.Result` does (`$1`, `${1}`, `${name}`, `$0`, `$&`, `` $` ``, `$'`, `$+`, `$_`, `$$`) when
-/// `compiled` is `Some`. A `$` that names nothing is left as written, and `$1abc` is group 1
-/// followed by `abc` (the `regex` crate would read it as a group called `1abc`).
-fn filled_in(
-    line: &str,
-    column: usize,
-    length: usize,
-    with: &str,
-    compiled: Option<&Regex>,
-) -> String {
-    let Some(re) = compiled else {
+    let at = column..(column + length).min(line.len());
+    let Some(found) = line.get(at.clone()) else {
         return with.to_owned();
     };
-    if !with.contains('$') {
-        return with.to_owned();
-    }
-    let end = (column + length).min(line.len());
-    let Some(slice) = line.get(column..end) else {
-        return with.to_owned();
-    };
-    if let Some(caps) = re.captures(slice)
-        && let Some(m) = caps.get(0)
-        && m.start() == 0
-        && m.end() == slice.len()
-    {
-        return expand_dotnet(re, &caps, with, &line[..column], &line[end..], line);
-    }
-    // Fall back to line-anchored capture lookup when lookaround depends on surrounding text.
-    for caps in re.captures_iter(line) {
-        if let Some(m) = caps.get(0)
-            && m.start() == column
-            && m.end() == end
-        {
-            return expand_dotnet(re, &caps, with, &line[..column], &line[end..], line);
-        }
-    }
-    with.to_owned()
-}
-
-/// .NET replacement-pattern substitution (`Match.Result`) over one set of captures. `before` and
-/// `after` are the text on either side of the match and `input` the whole text it was found in.
-fn expand_dotnet(
-    re: &Regex,
-    caps: &regex::Captures<'_>,
-    template: &str,
-    before: &str,
-    after: &str,
-    input: &str,
-) -> String {
-    let bytes = template.as_bytes();
-    let group = |index: usize| caps.get(index).map_or("", |m| m.as_str());
-    let mut out = String::with_capacity(template.len() + 16);
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] != b'$' || i + 1 >= bytes.len() {
-            let ch = template[i..].chars().next().unwrap_or('$');
-            out.push(ch);
-            i += ch.len_utf8();
-            continue;
-        }
-        match bytes[i + 1] {
-            b'$' => {
-                out.push('$');
-                i += 2;
-            }
-            b'&' => {
-                out.push_str(group(0));
-                i += 2;
-            }
-            b'`' => {
-                out.push_str(before);
-                i += 2;
-            }
-            b'\'' => {
-                out.push_str(after);
-                i += 2;
-            }
-            b'+' => {
-                out.push_str(group(caps.len().saturating_sub(1)));
-                i += 2;
-            }
-            b'_' => {
-                out.push_str(input);
-                i += 2;
-            }
-            b'{' => {
-                let named = template[i + 2..].find('}').and_then(|close| {
-                    let name = &template[i + 2..i + 2 + close];
-                    let value = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
-                        name.parse::<usize>()
-                            .ok()
-                            .filter(|n| *n < caps.len())
-                            .map(group)
-                    } else {
-                        // A named group that didn't take part gives nothing, a name that isn't one stays as written.
-                        caps.name(name).map(|m| m.as_str()).or_else(|| {
-                            re.capture_names()
-                                .flatten()
-                                .any(|n| n == name)
-                                .then_some("")
-                        })
-                    };
-                    value.map(|text| (text, i + 2 + close + 1))
-                });
-                if let Some((text, next)) = named {
-                    out.push_str(text);
-                    i = next;
-                } else {
-                    out.push('$');
-                    i += 1;
-                }
-            }
-            b'0'..=b'9' => {
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j].is_ascii_digit() {
-                    j += 1;
-                }
-                match template[i + 1..j].parse::<usize>() {
-                    Ok(n) if n < caps.len() => {
-                        out.push_str(group(n));
-                        i = j;
-                    }
-                    _ => {
-                        out.push('$');
-                        i += 1;
-                    }
-                }
-            }
-            _ => {
-                out.push('$');
-                i += 1;
-            }
-        }
-    }
-    out
+    let text = compiled.and_then(|regex| {
+        // The match alone is quick to look at. If what stands around it matters, it's only found again in the whole line.
+        let alone = regex.captures(found).filter(|captures| captures.get_match().range() == (0..found.len()));
+        let captures = alone.or_else(|| regex.captures_iter(line).find(|captures| captures.get_match().range() == at))?;
+        Some(horizon_text::filled_in(with, regex, &captures, [&line[..at.start], &line[at.end..]]))
+    });
+    let text = text.unwrap_or_else(|| with.to_owned());
+    if options.keep_case { horizon_text::keep_case(found, &text) } else { text }
 }
 
 /// Replaces only the matches at `(line, column)` listed in `wanted`, preserving exact line endings.
@@ -2164,11 +2032,11 @@ mod tests {
             let wanted = format!("  guard(one);\n// one\n{rest}").replace('\n', ending);
             assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
 
-            // A line by itself can become two as well.
+            // A line by itself can become two as well, and a group can go in with a large letter.
             let found = search(r"\{ (\w+)");
             assert_eq!(found[0].over_lines, None);
-            replace_in(&found, r"\{ (\w+)", r"{\n\t$1", options, |_| None, |_, _| {});
-            let wanted = wanted.replace("{ return", &format!("{{{ending}\treturn"));
+            replace_in(&found, r"\{ (\w+)", r"{\n\t\u$1", options, |_| None, |_, _| {});
+            let wanted = wanted.replace("{ return", &format!("{{{ending}\tReturn"));
             assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
         }
         fs::remove_dir_all(folder).expect("removed");

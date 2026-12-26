@@ -308,6 +308,7 @@ pub fn rust_tests_in(source: &str, file: &Path, module: &[String]) -> Vec<TestCa
                 full_name: path.join("::"),
                 suite,
                 name,
+                scene: None,
                 file: Some(file.to_path_buf()),
                 line: index + 1,
             });
@@ -475,6 +476,7 @@ pub fn dotnet_tests_in(source: &str, file: &Path) -> Vec<TestCase> {
                         full_name,
                         suite,
                         name,
+                        scene: None,
                         file: Some(file.to_path_buf()),
                         line: index + 1,
                     });
@@ -607,6 +609,7 @@ pub fn python_tests_in(source: &str, file: &Path, root: &Path) -> Vec<TestCase> 
                 full_name: format!("{rel}::{name}"),
                 suite: rel.clone(),
                 name,
+                scene: None,
                 file: Some(file.to_path_buf()),
                 line: index + 1,
             });
@@ -615,6 +618,7 @@ pub fn python_tests_in(source: &str, file: &Path, root: &Path) -> Vec<TestCase> 
                 full_name: format!("{rel}::{class}::{name}"),
                 suite: format!("{rel}::{class}"),
                 name,
+                scene: None,
                 file: Some(file.to_path_buf()),
                 line: index + 1,
             });
@@ -627,42 +631,15 @@ pub fn python_tests_in(source: &str, file: &Path, root: &Path) -> Vec<TestCase> 
 // HIDL
 // ---------------------------------------------------------------------------------------------
 
-/// A script with a `test_*` function is one test, since `hidl test` runs all of a file.
 fn hidl_project(root: &Path, files: &[PathBuf]) -> Option<TestProject> {
-    let mut tests: Vec<TestCase> = files
-        .iter()
-        .filter_map(|file| {
-            let source = read_source(file)?;
-            let (line, _) = *crate::tools::debug::hidl_test_functions(&source).first()?;
-            let rel = file
-                .strip_prefix(root)
-                .map_or_else(|_| forward(file), forward);
-            let stem = file
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("test")
-                .trim_end_matches(".hor")
-                .trim_end_matches(".test")
-                .trim_end_matches("_test")
-                .to_owned();
-            let suite = Path::new(&rel)
-                .parent()
-                .map(forward)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "HIDL".to_owned());
-            Some(TestCase {
-                full_name: rel,
-                suite,
-                name: stem,
-                file: Some(file.clone()),
-                line: line as usize + 1,
-            })
-        })
-        .collect();
+    let mut files: Vec<(String, &PathBuf)> =
+        files.iter().map(|file| (file.strip_prefix(root).map_or_else(|_| forward(file), forward), file)).collect();
+    files.sort();
+    let of_file = |(path, file): (String, &PathBuf)| Some(super::hidl::tests_in(&read_source(file)?, file, &path));
+    let tests: Vec<TestCase> = files.into_iter().filter_map(of_file).flatten().collect();
     if tests.is_empty() {
         return None;
     }
-    tests.sort_by(|a, b| a.full_name.cmp(&b.full_name));
     let name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -724,7 +701,7 @@ mod tests {
         let found = discover_projects(std::slice::from_ref(&folder));
         let tests: Vec<_> = found.iter().flat_map(|project| &project.tests).map(|test| (test.name.as_str(), test.line)).collect();
         assert_eq!(found.len(), 1);
-        assert_eq!(tests, [("More", 1), ("Points", 5)]);
+        assert_eq!(tests, [("test_one", 1), ("test_two", 2), ("test_sum", 5)]);
         let _ = fs::remove_dir_all(folder);
     }
 

@@ -60,6 +60,8 @@ pub struct TestView {
     pub key: String,
     pub full_name: String,
     pub name: String,
+    /// It needs the engine, so the debugger alone can't run it.
+    pub in_a_scene: bool,
     pub outcome: TestOutcome,
     /// A run going has still to say how it came out; the row keeps its last outcome with a clock.
     pub running: bool,
@@ -96,9 +98,10 @@ pub enum TestPanelAction {
     RunFailed,
     Refresh,
     Cancel,
-    /// Debug this failed HIDL test file with its history recorded, to stop at the failure.
+    /// Debug this failed HIDL test with its history recorded, to stop at the failure.
     WatchItFail {
         path: PathBuf,
+        function: String,
     },
     /// Run these tests (`None` for the whole project).
     Run {
@@ -717,17 +720,16 @@ impl TestExplorerPanel {
         }
     }
 
-    /// The file of the failed HIDL test a row stands for.
-    fn watchable(&self, index: usize) -> Option<&PathBuf> {
+    /// The script and the function of the failed HIDL test a row stands for.
+    fn watchable(&self, index: usize) -> Option<(&PathBuf, &str)> {
         let (p, s, t) = match self.rows.get(index)?.target {
             Target::Test(p, s, t) | Target::Case(p, s, t, _) => (p, s, t),
             _ => return None,
         };
         let project = self.projects.get(p)?;
         let test = project.suites.get(s)?.tests.get(t)?;
-        (project.kind == TestKind::Hidl && test.outcome == TestOutcome::Failed)
-            .then_some(test.file.as_ref())
-            .flatten()
+        let can_be_debugged = project.kind == TestKind::Hidl && !test.in_a_scene && test.outcome == TestOutcome::Failed;
+        can_be_debugged.then_some((test.file.as_ref()?, test.name.as_str()))
     }
 
     fn row_at(&self, tree: Rect, point: Vec2) -> Option<usize> {
@@ -1037,15 +1039,15 @@ impl Widget for TestExplorerPanel {
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
-        let Some(path) = id
+        let Some((path, function)) = id
             .strip_prefix("watch-it-fail:")
             .and_then(|index| index.parse().ok())
             .and_then(|index| self.watchable(index))
-            .cloned()
         else {
             return false;
         };
-        self.actions.push(TestPanelAction::WatchItFail { path });
+        let (path, function) = (path.clone(), function.to_owned());
+        self.actions.push(TestPanelAction::WatchItFail { path, function });
         ctx.emit(Action::Custom(ACTION_ID.into()));
         ctx.redraw();
         true
