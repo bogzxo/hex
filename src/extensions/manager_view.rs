@@ -831,7 +831,7 @@ impl Widget for ExtensionsManagerView {
 
             let asks = matches!(card.trust, Trust::Missing | Trust::Changed);
             let act_label = if asks {
-                "Trust and Start…"
+                "Trust and Start..."
             } else if card.active {
                 "Deactivate"
             } else if card.format == ExtensionManifestFormat::ModuleJson {

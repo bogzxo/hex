@@ -2,6 +2,30 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 15, not out yet
+
+### New
+
+- **Linked editing:** whoever renames an opening tag in HTML, XML, Vue, Svelte or JSX renames the closing one with it, and the other way round. The settings can turn it off.
+- The search in files can keep to the open files. Its switch is in the box of the files to include, and Alt+O turns it.
+- Cut, Copy and Paste are in the Edit menu, with Copy with Syntax Highlighting for mails and documents. Remove Brackets takes a pair away and leaves what is between.
+- Files in the search results have their icon, and the folder is behind the name.
+- Reopen with Encoding and Save with Encoding are in the command palette too.
+- The settings have a speed for scrolling with the middle button.
+
+### Better
+
+- Escape while a slider or a number is dragged puts the old value back.
+- Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
+- The commit message has one frame and not two.
+- Lines that a comparison hides are only announced by the bar between them.
+- A rig file that Git or another program changed counts at once, in the scene and in a game that runs.
+- Save All asks when a rig was changed in the Rig Editor and as text, also while the disk is busy.
+- Source Control follows a switch, a commit or a pull sooner, since Hex starts two git programs for that and no longer eight.
+- A branch that has the name of a tag can be checked out, merged and deleted.
+- Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
+- When `hidl` is missing, Hex says that it comes with Hex and what to do.
+
 ## Release 14, not out yet
 
 ### What to know first

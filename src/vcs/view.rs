@@ -155,8 +155,6 @@ pub enum SourceControlAction {
     CreateBranch { repo: PathBuf, name: String, at: Option<String> },
     DeleteBranch { repo: PathBuf, name: String, force: bool },
     RenameBranch { repo: PathBuf, from: String, to: String },
-    LoadBranches { repo: PathBuf },
-    LoadTags { repo: PathBuf },
     LoadHistory { repo: PathBuf, revision: String, max_count: usize },
     LoadFileHistory { repo: PathBuf, path: PathBuf, max_count: usize },
     LoadBlame { repo: PathBuf, path: PathBuf, text: String, version: u64 },
@@ -338,6 +336,8 @@ impl Notice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
+    /// Git is still at it.
+    UnderWay,
     Info,
     /// Git did what it could, and the rest is left to the user.
     Warning,
@@ -489,8 +489,8 @@ pub fn branch_choices(repo: &Path, branches: &[GitBranch], pick: BranchPick) -> 
                 name,
                 kind: if branch.remote { RefKind::Remote } else { RefKind::Branch },
             }),
-            BranchPick::Merge => Some(SourceControlAction::MergeBranch { repo, name }),
-            BranchPick::Rebase => Some(SourceControlAction::RebaseOnto { repo, name }),
+            BranchPick::Merge => Some(SourceControlAction::MergeBranch { repo, name: branch.as_commit.clone() }),
+            BranchPick::Rebase => Some(SourceControlAction::RebaseOnto { repo, name: branch.as_commit.clone() }),
             BranchPick::Delete => Some(SourceControlAction::DeleteBranch {
                 repo,
                 name,
@@ -874,7 +874,7 @@ pub fn build_rows(
             items.push(button("git:init", "Initialize Repository", "add", tooltip, SourceControlAction::InitRepository { folder: first.clone() }));
         }
         let tooltip = "Copy a repository from a server into a new folder".to_owned();
-        items.push(button("git:clone", "Clone Repository…", "repo_clone", tooltip, SourceControlAction::Clone));
+        items.push(button("git:clone", "Clone Repository...", "repo_clone", tooltip, SourceControlAction::Clone));
         return items;
     }
 
@@ -1493,8 +1493,8 @@ pub fn commit_row_menu(repo: &Path, commit: &GitGraphCommit) -> Vec<ContextMenuI
     let at = || Some(hash());
     let mut items = vec![
         item("Show Commit", "git-commit", false, SourceControlAction::ShowCommit { repo: repo(), hash: hash() }),
-        item("New Branch Here…", "git-branch", true, SourceControlAction::AskForName { repo: repo(), name: NameFor::Branch { at: at() } }),
-        item("New Tag Here…", "tag", false, SourceControlAction::AskForName { repo: repo(), name: NameFor::Tag { at: at() } }),
+        item("New Branch Here...", "git-branch", true, SourceControlAction::AskForName { repo: repo(), name: NameFor::Branch { at: at() } }),
+        item("New Tag Here...", "tag", false, SourceControlAction::AskForName { repo: repo(), name: NameFor::Tag { at: at() } }),
     ];
     // Git would have to be told which side of a merge is meant.
     if commit.parents.len() < 2 {

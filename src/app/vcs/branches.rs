@@ -11,7 +11,7 @@ use horizon::ui::{Action, WidgetId};
 use super::super::HexApp;
 use super::super::dawn_extras::DawnPick;
 use super::refused::About;
-use crate::vcs::{BranchPick, GitOperation, GitTag, NameFor, RefKind, RepositoryState, SourceControlAction};
+use crate::vcs::{BranchPick, GitOperation, GitTag, NameFor, RefKind, Refs, RepositoryState, SourceControlAction};
 
 /// A list that didn't come by then doesn't open any more, since the user does something else by now.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
@@ -100,12 +100,12 @@ impl HexApp {
         let Some(repo) = self.vcs_root_or_say_so() else { return true };
         let mut vcs = self.vcs.borrow_mut();
         let known = vcs.repositories().iter().find(|state| state.root == repo).map(|state| list.serials(state));
-        if matches!(list, List::Branches(_)) {
-            vcs.request_branches(repo.clone());
-        }
-        if matches!(list, List::Branches(BranchPick::Switch) | List::TagsToDelete) {
-            vcs.request_tags(repo.clone());
-        }
+        let which = match list {
+            List::Branches(BranchPick::Switch) => Refs::All,
+            List::Branches(_) => Refs::Branches,
+            List::TagsToDelete => Refs::Tags,
+        };
+        vcs.request_refs(repo.clone(), which);
         drop(vcs);
         let serials = known.unwrap_or_else(|| vec![0; 2]);
         self.vcs_state.list = Some(Waiting { repo, list, serials, since: Instant::now() });
@@ -154,7 +154,7 @@ impl HexApp {
         };
         let mut rows = Vec::new();
         if list == List::Branches(BranchPick::Switch) {
-            let mut new = Choice::new("b", "New Branch…");
+            let mut new = Choice::new("b", "New Branch...");
             new.detail = format!("starts at {on}");
             new.icon = "add".to_owned();
             let name = NameFor::Branch { at: None };

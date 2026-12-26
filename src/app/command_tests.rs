@@ -333,6 +333,15 @@ fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
 }
 
 #[test]
+fn commands_that_ask_for_more_end_with_three_dots() {
+    let (mut window, folder) = with_a_file("dots");
+    let others: Vec<_> = app(&mut window).commands.iter().filter(|command| command.label.contains('…')).map(|command| command.label).collect();
+    assert!(others.is_empty(), "{others:?} have one character for the three");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn saved_tabs_are_closed_and_unsaved_ones_stay() {
     let (mut window, folder) = with_a_file("close-saved");
     for name in ["one.rs", "two.rs", "three.rs"] {
@@ -350,6 +359,23 @@ fn saved_tabs_are_closed_and_unsaved_ones_stay() {
     let left = app(&mut window).with_editor(|editor| editor.tab_summaries());
     let left: Vec<_> = left.into_iter().map(|tab| (tab.dirty, tab.path)).collect();
     assert!(matches!(&left[..], [(true, Some(path))] if path.ends_with("two.rs")), "{left:?}");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// A search or an answer of git names a file inside the project with other slashes than Windows has.
+#[cfg(windows)]
+#[test]
+fn an_opened_file_is_named_with_one_kind_of_slash() {
+    let (mut window, folder) = with_a_file("slashes");
+    let project = folder.join("project");
+    fs::create_dir_all(project.join("docs")).expect("a folder");
+    fs::write(project.join("docs").join("old.c"), "int a;\n").expect("a file");
+    app(&mut window).open_file_at(project.join("docs/old.c"), None, None);
+    let app = app(&mut window);
+    let shown = app.editor.active_path().expect("a file").to_string_lossy().into_owned();
+    assert!(shown.ends_with("docs\\old.c") && !shown.contains('/'), "{shown}");
+    assert_eq!(app.status.message, format!("Opened {shown}"));
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

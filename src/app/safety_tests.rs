@@ -71,6 +71,7 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.comment_selection",
     "edit.copy_line_down",
     "edit.copy_line_up",
+    "edit.cut",
     "edit.delete_line",
     "edit.delete_word_backward",
     "edit.delete_word_forward",
@@ -82,8 +83,10 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.open_line_above",
     "edit.open_line_below",
     "edit.outdent",
+    "edit.paste",
     "edit.toggle_block_comment",
     "edit.toggle_comment",
+    "edit.remove_brackets",
     "edit.transpose",
     "edit.sort_lines",
     "edit.sort_lines_backward",
@@ -385,7 +388,9 @@ fn keys_in(place: &Place, part: Part) -> Vec<String> {
             before = on_disk(&folder);
         }
         app(&mut window).shell_state.heard = Some(Vec::new());
-        if !keyboard_is_there(&mut window, place) {
+        // Ctrl+Backspace has emptied the palette before the Enter of the keypad comes, which then runs the first command.
+        let runs = place.name == "command palette" && matches!(stroke.key, Key::Enter | Key::KeypadEnter);
+        if runs || !keyboard_is_there(&mut window, place) {
             go_to(&mut window, &folder, place);
             app(&mut window).shell_state.heard = Some(Vec::new());
         }

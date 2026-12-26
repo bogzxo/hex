@@ -1750,6 +1750,8 @@ impl HexApp {
     }
 
     fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: Option<usize>) {
+        // One that was put together from the path of the project and one inside it can have both slashes on Windows.
+        let path: PathBuf = path.components().collect();
         // Pictures open in the preview viewer, never as text.
         if self.previews_open_picture(&path) {
             return;
@@ -2286,6 +2288,10 @@ impl HexApp {
 
     fn save_all(&mut self) {
         let results = self.with_editor(|ed| ed.save_all_aside());
+        // An editor of the engine looks at its file before it writes. What a tab has for the same file has to be there by then.
+        if results.iter().any(|(_, result)| matches!(result, Ok(SaveOutcome::Writing(path)) if self.engine_edits(path))) {
+            self.editor.finish_saves();
+        }
         let mut saved = 0usize;
         let mut writing = 0usize;
         let mut failed = 0usize;
@@ -3718,7 +3724,7 @@ impl HexApp {
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
         self.live_edit_frame(c.input);
-        if c.input.scroll.y != 0.0 {
+        if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
             self.preferences_take_wheel_zoom();
         }
         self.startup_frames = self.startup_frames.saturating_add(1);
@@ -3867,9 +3873,12 @@ impl HexApp {
         }
         // Paste, a comparison or a snippet: ask the desktop for the clipboard, the text comes back
         // through `desktop_event`.
-        let asks = self.shell_take_clipboard_requests();
+        let (asks, copied) = (self.shell_take_clipboard_requests(), self.shell_take_copied_html());
         if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {
             (0..asks).for_each(|_| queue.request_clipboard_text());
+            if let Some((html, text)) = copied {
+                queue.copy_html(html, text);
+            }
         }
         self.sync_title();
         self.chrome_sync_window(c, dt);

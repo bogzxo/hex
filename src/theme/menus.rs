@@ -869,7 +869,7 @@ impl MainMenuController {
             AppAction::OpenFolderDialog,
             Rule::Always,
         );
-        self.add("File/open", "Clone Repository…", "", "repo-clone", run("vcs.clone"), Rule::Always);
+        self.add("File/open", "Clone Repository...", "", "repo-clone", run("vcs.clone"), Rule::Always);
         if self.declare_sub(
             "File/open",
             "samples",
@@ -1111,6 +1111,10 @@ impl MainMenuController {
             AppAction::Redo,
             Rule::CanRedo,
         );
+        self.add("Edit/clipboard", "Cut", "Ctrl+X", "", run("edit.cut"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Copy", "Ctrl+C", "copy", run("edit.copy"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Paste", "Ctrl+V", "clippy", run("edit.paste"), Rule::ActiveFile);
+        self.add("Edit/clipboard", "Copy with Syntax Highlighting", "", "", run("edit.copy_with_colors"), Rule::ActiveFile);
         self.add(
             "Edit/find",
             "Find...",
@@ -1229,6 +1233,13 @@ impl MainMenuController {
                 "",
                 "",
                 "edit.select_to_bracket",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Remove Brackets",
+                "Ctrl+Alt+Backspace",
+                "",
+                "edit.remove_brackets",
             ),
             (
                 "Edit/selection/selection:lines",
@@ -2475,12 +2486,12 @@ impl MainMenuController {
                 "git-branch",
                 &["branch", "join", "going"],
                 &[
-                    ("branch", "Switch Branch…", "", "git-branch", "vcs.switch_branch", Rule::Repository),
-                    ("branch", "New Branch…", "", "add", "vcs.new_branch", Rule::Repository),
-                    ("branch", "Rename Branch…", "", "edit", "vcs.rename_branch", Rule::Repository),
-                    ("branch", "Delete Branch…", "", "trash", "vcs.delete_branch", Rule::Repository),
-                    ("join", "Merge a Branch…", "", "git-merge", "vcs.merge_branch", Rule::Repository),
-                    ("join", "Rebase onto a Branch…", "", "git-branch", "vcs.rebase_branch", Rule::Repository),
+                    ("branch", "Switch Branch...", "", "git-branch", "vcs.switch_branch", Rule::Repository),
+                    ("branch", "New Branch...", "", "add", "vcs.new_branch", Rule::Repository),
+                    ("branch", "Rename Branch...", "", "edit", "vcs.rename_branch", Rule::Repository),
+                    ("branch", "Delete Branch...", "", "trash", "vcs.delete_branch", Rule::Repository),
+                    ("join", "Merge a Branch...", "", "git-merge", "vcs.merge_branch", Rule::Repository),
+                    ("join", "Rebase onto a Branch...", "", "git-branch", "vcs.rebase_branch", Rule::Repository),
                     ("going", "Continue Merge or Rebase", "", "check", "vcs.continue", Rule::Repository),
                     ("going", "Abort Merge or Rebase", "", "close", "vcs.abort", Rule::Repository),
                 ],
@@ -2491,8 +2502,8 @@ impl MainMenuController {
                 "tag",
                 &["tag"],
                 &[
-                    ("tag", "New Tag…", "", "add", "vcs.new_tag", Rule::Repository),
-                    ("tag", "Delete Tag…", "", "trash", "vcs.delete_tag", Rule::Repository),
+                    ("tag", "New Tag...", "", "add", "vcs.new_tag", Rule::Repository),
+                    ("tag", "Delete Tag...", "", "trash", "vcs.delete_tag", Rule::Repository),
                 ],
             ),
             (

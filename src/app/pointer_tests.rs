@@ -320,7 +320,7 @@ fn rows_that_go(part: Part) {
     }
 }
 
-/// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
+// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
 in_parts!(a_row_waits_while_a_menu_hangs_at_the_caret, rows_beside_a_menu, one two);
 
 fn rows_beside_a_menu(part: Part) {
@@ -631,11 +631,15 @@ fn a_pinch_changes_the_size_of_the_text() {
     }
     let larger = size(&mut window);
     assert!((before * 1.25..before * 1.6).contains(&larger), "{before} to {larger}");
+    // It is the size of all code then, or the next setting that is applied puts the old one back in the middle of a pinch.
+    let kept = app(&mut window).settings.borrow().code_zoom;
+    assert!((kept - larger / before).abs() < 0.01, "the settings say {kept} and the text has {larger}");
     for _ in 0..12 {
         window.0.push_input(InputEvent::Magnify(-0.03));
         window.frame();
     }
-    assert!((size(&mut window) - before).abs() <= 1.0);
+    let after = size(&mut window);
+    assert!((after - before).abs() <= 1.0, "{before} to {larger} to {after}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

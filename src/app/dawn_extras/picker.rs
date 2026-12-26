@@ -89,7 +89,8 @@ impl HexApp {
         let screen = self.ui.viewport();
         let size = vec2(
             620.0_f32.min(screen.width.max(320.0_f32)),
-            (110.0_f32 + 28.0 * 10.0).min(screen.height.max(200.0_f32)),
+            // Ten rows below the field, or fewer: the list is never taller than what it has to show.
+            (56.0_f32 + 36.0 * 10.0).min(screen.height.max(200.0_f32)),
         );
         let previous_focus = self.ui.focused();
         let top = self.shell_frame_insets().top + 12.0;

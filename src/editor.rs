@@ -205,6 +205,7 @@ pub struct EditorViewConfig {
     pub ligatures: bool,
     pub rulers: Vec<usize>,
     pub indent_guides: bool,
+    pub linked_editing: bool,
     pub scroll_past_end: bool,
     pub bracket_scope_guides: bool,
     pub highlight_todos: bool,
@@ -231,6 +232,7 @@ impl Default for EditorViewConfig {
             ligatures: false,
             rulers: Vec::new(),
             indent_guides: true,
+            linked_editing: true,
             scroll_past_end: true,
             bracket_scope_guides: true,
             highlight_todos: true,
@@ -3298,6 +3300,7 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_ligatures(cfg.ligatures);
     widget.set_rulers(cfg.rulers.clone());
     widget.set_indent_guides(cfg.indent_guides);
+    widget.set_linked_editing(cfg.linked_editing);
     widget.scroll_past_end = cfg.scroll_past_end;
     widget.set_bracket_scope_guides(cfg.bracket_scope_guides);
     widget.set_highlight_todos(cfg.highlight_todos);

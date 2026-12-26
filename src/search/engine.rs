@@ -103,6 +103,13 @@ pub struct WalkedFile {
     pub modified: Option<SystemTime>,
 }
 
+/// A file in a tab, as its editor has it, saved or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenText {
+    pub path: PathBuf,
+    pub text: String,
+}
+
 /// Outcome of a workspace search pass.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchOutcome {
@@ -1237,7 +1244,8 @@ fn scan_text_lines_for_hits(
 }
 
 /// Runs a full cancellable workspace Find in Files pass across `roots`.
-/// Unsaved editor contents in `open_buffers` (keyed by normalized path) override disk content.
+/// Unsaved editor contents in `open_buffers` (keyed by normalized path) override disk content. With `only_open`
+/// nothing else is searched, and no folder is walked for it.
 ///
 /// Uses a multi-threaded raw-byte Boyer-Moore-Horspool scanner with per-worker reused scratch
 /// buffers for ASCII literal queries, checking only the first 512 bytes for NUL binary early-exit
@@ -1249,11 +1257,12 @@ pub fn search_workspace(
     options: FindOptions,
     include: &str,
     exclude: &str,
+    only_open: bool,
     excludes: &Excludes,
-    open_buffers: &HashMap<String, String>,
+    open_buffers: &HashMap<String, OpenText>,
     cancel: Option<&AtomicBool>,
 ) -> SearchOutcome {
-    search_and_tell(roots, query, options, include, exclude, excludes, open_buffers, cancel, &|_, _| {})
+    search_and_tell(roots, query, options, include, exclude, only_open, excludes, open_buffers, cancel, &|_, _| {})
 }
 
 /// [`search_workspace`] that tells what it found in a file as soon as it has read it, with the place the file has
@@ -1265,8 +1274,9 @@ fn search_and_tell(
     options: FindOptions,
     include: &str,
     exclude: &str,
+    only_open: bool,
     excludes: &Excludes,
-    open_buffers: &HashMap<String, String>,
+    open_buffers: &HashMap<String, OpenText>,
     cancel: Option<&AtomicBool>,
     tell: &(dyn Fn(usize, &[SearchResult]) + Sync),
 ) -> SearchOutcome {
@@ -1288,7 +1298,15 @@ fn search_and_tell(
     };
 
     let scope = Scope::parse(include, exclude);
-    let walked = walk_text_files(roots, excludes, cancel);
+    let walked = if only_open {
+        // Somebody who has a file open wants it searched, also where the settings leave its folder out.
+        let mut open: Vec<_> = open_buffers.iter().collect();
+        open.sort_unstable_by_key(|(key, _)| *key);
+        let open = open.into_iter().map(|(_, file)| (file.path.clone(), file.text.len() as u64));
+        open.map(|(path, length)| WalkedFile { path, length, modified: None }).collect()
+    } else {
+        walk_text_files(roots, excludes, cancel)
+    };
     if is_cancelled(cancel) {
         outcome.cancelled = true;
         return outcome;
@@ -1352,7 +1370,7 @@ fn search_and_tell(
                 None
             } else {
                 let norm_key = normalize_path_key(&file.path);
-                open_buffers.get(&norm_key)
+                open_buffers.get(&norm_key).map(|file| file.text.as_str())
             };
 
             if let Some(open) = open_override {
@@ -1638,8 +1656,9 @@ impl SearchRunner {
         options: FindOptions,
         include: String,
         exclude: String,
+        only_open: bool,
         excludes: Excludes,
-        open_buffers: HashMap<String, String>,
+        open_buffers: HashMap<String, OpenText>,
     ) {
         self.cancel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1658,6 +1677,7 @@ impl SearchRunner {
                         options,
                         &include,
                         &exclude,
+                        only_open,
                         &excludes,
                         &open_buffers,
                         Some(&cancel),
@@ -1676,6 +1696,7 @@ impl SearchRunner {
                 options,
                 &include,
                 &exclude,
+                only_open,
                 &excludes,
                 &open_buffers,
                 Some(&cancel),
@@ -2080,11 +2101,44 @@ mod tests {
         for (query, column) in [("Gr\u{f6}\u{df}e", 7), ("der", 15), ("DER", 15)] {
             let options = FindOptions { match_case: query != "DER", ..FindOptions::default() };
             let roots = [folder.clone()];
-            let found = search_workspace(&roots, query, options, "", "", &Excludes::default(), &HashMap::new(), None);
+            let found = search_workspace(&roots, query, options, "", "", false, &Excludes::default(), &HashMap::new(), None);
             let places: Vec<_> = found.results.iter().map(|hit| (hit.line, hit.column, hit.length)).collect();
             assert_eq!(places, [(1, column, query.len())], "{query}");
             assert_eq!(found.results[0].line_text, "// die Gr\u{f6}\u{df}e der T\u{fc}r");
         }
+        fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn only_the_open_files_are_searched_as_they_are_in_their_editors() {
+        let folder = std::env::temp_dir().join(format!("hex-search-open-{}", std::process::id()));
+        fs::create_dir_all(folder.join("src")).expect("a folder");
+        for name in ["src/a.rs", "src/b.rs", "c.md"] {
+            fs::write(folder.join(name), "needle\n").expect("written");
+        }
+        let elsewhere = folder.with_extension("elsewhere.rs");
+        let open = |path: PathBuf, text: &str| {
+            (normalize_path_key(&path), OpenText { path, text: text.to_owned() })
+        };
+        let open = HashMap::from([
+            open(folder.join("src/b.rs"), "one\ntwo needle\n"),
+            open(folder.join("c.md"), "needle\n"),
+            open(elsewhere.clone(), "needle\n"),
+        ]);
+        let roots = [folder.clone()];
+        let search = |include: &str, only_open: bool| -> Vec<(PathBuf, usize)> {
+            let options = FindOptions::default();
+            let found =
+                search_workspace(&roots, "needle", options, include, "", only_open, &Excludes::default(), &open, None);
+            found.results.into_iter().map(|hit| (hit.path, hit.line)).collect()
+        };
+        // Told apart by what is in the editor and not by what is on the disk, and in the order of their paths.
+        let of = |name: &str| folder.join(name);
+        let mut wanted = vec![(of("c.md"), 0), (of("src/b.rs"), 1), (elsewhere, 0)];
+        wanted.sort_by_key(|(path, _)| normalize_path_key(path));
+        assert_eq!(search("", true), wanted);
+        assert_eq!(search("src/**", true), [(of("src/b.rs"), 1)]);
+        assert_eq!(search("", false).len(), 3, "all of the folder");
         fs::remove_dir_all(folder).expect("removed");
     }
 
@@ -2178,6 +2232,7 @@ mod tests {
             },
             "",
             "",
+            false,
             &excludes,
             &empty_bufs,
             None,

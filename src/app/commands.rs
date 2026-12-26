@@ -206,6 +206,8 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("view.toggle_breadcrumbs", "View: Toggle Breadcrumbs", "View", ""),
         ("view.toggle_column_selection", "Edit: Toggle Column Selection Mode", "Edit", ""),
         ("file.encoding", "File: Change Line Endings or Encoding...", "File", ""),
+        ("encoding.reopen", "File: Reopen with Encoding...", "File", ""),
+        ("encoding.save", "File: Save with Encoding...", "File", ""),
         ("file.open_recent", "File: Open Recent...", "File", ""),
         ("file.clear_recent", "File: Clear Recently Opened", "File", ""),
         ("file.new_window", "File: New Window", "File", "Ctrl+Shift+N"),
@@ -1137,7 +1139,9 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
     match canonical {
         // The Engine workspace has a scene to save.
         "file.save" | "file.save_as" => ctx.has_active_document || ctx.engine_active,
-        "file.save_without_formatting" | "file.encoding" => ctx.has_active_document && !ctx.engine_active,
+        "file.save_without_formatting" | "file.encoding" | "encoding.reopen" | "encoding.save" => {
+            ctx.has_active_document && !ctx.engine_active
+        }
         "file.close_folder" | "workspace.save_as" => ctx.has_folder,
         // The scene lies over the text of the file and has its own way back.
         "edit.undo"

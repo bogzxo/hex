@@ -1087,7 +1087,8 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
                 let problems = app.editor.shared_diagnostics();
                 problems.iter().any(|problem| problem.path == script && problem.line == line && problem.is_error())
             };
-            for _ in 0..2 {
+            // The second game is a new one, which has to hear of a wrong script as well and has nothing of the first.
+            for is_second in [false, true] {
                 keys(&mut window, "F5");
                 wait(&mut window, "the game", |app| app.engine_is_connected());
                 // Another program writes it.
@@ -1099,6 +1100,11 @@ fn a_script_that_the_running_game_refuses_is_said_until_it_is_right() {
                 fs::write(&script, &right).expect("a script");
                 wait(&mut window, "the new scripts", |app| app.engine_state.refused.is_empty());
                 wait(&mut window, "an empty list", |app| !listed(app));
+                if is_second {
+                    keys(&mut window, "Shift+F5");
+                    wait(&mut window, "the end", |app| !app.engine_has_child());
+                    break;
+                }
 
                 // One that is right by itself is taken, and the other still waits, until its file is gone.
                 let other = project.join("scripts/Unfinished.hor");

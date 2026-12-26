@@ -437,7 +437,7 @@ impl LocalAiWindow {
                 self.draw_button(
                     ctx,
                     Rect::new(card.x + card.width - 112.0, ry + 6.0, 98.0, 28.0),
-                    "Browse…",
+                    "Browse...",
                     false,
                     Hit::BrowseServer,
                     &mut hits,
@@ -467,7 +467,7 @@ impl LocalAiWindow {
                 self.draw_button(
                     ctx,
                     Rect::new(card.x + card.width - 112.0, ry + 6.0, 98.0, 28.0),
-                    "Pick .gguf…",
+                    "Pick .gguf...",
                     true,
                     Hit::BrowseModel,
                     &mut hits,

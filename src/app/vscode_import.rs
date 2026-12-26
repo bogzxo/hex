@@ -190,6 +190,7 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
         ),
         "editor.scrollBeyondLastLine" => set!(s.scroll_past_end, flag(value)),
         "editor.guides.indentation" => set!(s.indent_guides, flag(value)),
+        "editor.linkedEditing" => set!(s.linked_editing, flag(value)),
         "editor.renderWhitespace" => set!(
             s.render_whitespace,
             choice(

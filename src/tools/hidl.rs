@@ -135,8 +135,8 @@ pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServe
         language_id: "hidl".into(),
         extensions: vec![".hor".into()],
         language_ids: BTreeMap::new(),
-        about: "HIDL, Horizon's interface language. Ships with Horizon as `hidl` (built from hidl-cli) \
-                next to Hex or on the PATH; set its path under Editor, Language servers."
+        about: "HIDL, the language of Horizon's scripts, scenes and layouts. Hex brings its server along as `hidl`. \
+                Another one can be set under Editor, Language servers."
             .into(),
         install: None,
         update: None,
@@ -184,8 +184,7 @@ pub fn sibling_of(exe: &Path, command: &str) -> Option<PathBuf> {
 /// 1. `configured` (user path, or a name looked up on `PATH`) when it is not the default name.
 /// 2. Managed HIDL module binary (`resolve_module_binary(ModuleId::Hidl, "hidl")`).
 /// 3. A sibling `hidl.exe` beside the running executable.
-/// 4. `D:\Dev\rust\bin\hidl.exe` (Windows canonical dev output) when present.
-/// 5. `hidl` on `PATH` / standard toolchain directories.
+/// 4. `hidl` on `PATH` / standard toolchain directories.
 ///
 /// Never mistakes `hex-ide.exe` (`exe`) for `hidl.exe`.
 pub fn resolve_hidl_binary(configured: Option<&str>) -> Option<PathBuf> {
@@ -211,13 +210,6 @@ pub fn resolve_hidl_binary_from(configured: Option<&str>, exe: Option<&Path>) ->
         && !is_embedded_hidl_for(&sibling, self_exe)
     {
         return Some(sibling);
-    }
-    #[cfg(windows)]
-    {
-        let canonical = Path::new(r"D:\Dev\rust\bin\hidl.exe");
-        if canonical.is_file() {
-            return Some(canonical.to_path_buf());
-        }
     }
     locate_on_path(HIDL_COMMAND)
         .filter(|found| exe.is_none_or(|self_exe| !is_embedded_hidl_for(found, self_exe)))
@@ -253,11 +245,9 @@ fn missing_hidl_from(
         .into_iter()
         .map(|root| root.join(HIDL_COMMAND))
         .chain(exe_dir.map(Path::to_path_buf))
+        .chain(crate::modules::own_builds().map(Path::to_path_buf))
         .map(|dir| dir.display().to_string())
         .collect();
-    if cfg!(windows) {
-        places.push(r"D:\Dev\rust\bin".to_owned());
-    }
     places.push("the folders on PATH".to_owned());
     let beside = match exe_dir {
         Some(dir) => format!("into {}", dir.display()),
@@ -265,7 +255,7 @@ fn missing_hidl_from(
     };
     (
         format!("{file} in {}", places.join(", ")),
-        format!("Build hidl-cli, then put {file} {beside} or on PATH, or set its path {SETTING}."),
+        format!("It comes with Hex. Install Hex again, put {file} {beside} or on PATH, or set its path {SETTING}."),
     )
 }
 

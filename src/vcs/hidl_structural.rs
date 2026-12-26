@@ -617,7 +617,7 @@ mod meaning_tests {
 
     #[test]
     fn comments_and_spacing_mean_nothing() {
-        let after = BEFORE.replace("  position: (0, 1)", "  // where\n    at: (0, 1)");
+        let after = BEFORE.replace("  position: (0, 1)", "  // where\n    position:  (0, 1)");
         assert!(semantic_changes(BEFORE, &after).is_empty());
     }
 }

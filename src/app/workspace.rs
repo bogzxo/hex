@@ -18,7 +18,7 @@ use horizon_tooling::FileChange;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::ExternalChangeKind;
-use crate::search::SearchPanel;
+use crate::search::{OpenText, SearchPanel, normalize_path_key};
 use crate::terminal::Terminal;
 use crate::workspace::{
     ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
@@ -1261,14 +1261,15 @@ impl super::HexApp {
         // The text of a tab is read from its editor, which has to be back in it. A comparison and
         // a picture have the name of a file and not its text.
         self.unmount_active_editor();
-        let open_buffers: HashMap<String, String> = self
+        let open_buffers: HashMap<String, OpenText> = self
             .editor
             .tabs()
             .iter()
             .filter(|t| !t.is_diff() && !t.is_placeholder())
             .filter_map(|t| {
                 let p = t.path()?;
-                Some((crate::search::normalize_path_key(p), t.document().text()))
+                let open = OpenText { path: p.to_path_buf(), text: t.document().text() };
+                Some((normalize_path_key(p), open))
             })
             .collect();
         self.mount_active_editor();

@@ -97,6 +97,8 @@ pub(super) struct ShellState {
     /// [`HexApp::shell_clipboard_text`] gets the answers.
     clipboard_for: VecDeque<ClipboardFor>,
     clipboard_to_ask: usize,
+    /// What was copied with its colours, as HTML and as bare text, until the desktop takes it.
+    copied_html: Option<(String, String)>,
     /// The key that started a command which goes on while it is held, and the command.
     held: Option<(Key, AppAction)>,
     /// What the keys would have started, kept instead of started while a test listens.
@@ -1109,6 +1111,22 @@ impl HexApp {
         if let Some(text) = text {
             self.tools_state.pending_clipboard = Some(text);
         }
+    }
+
+    /// Copies what [`Self::shell_copy_or_cut_selection`] does, with the colours of the code for programs that take them.
+    pub(super) fn shell_copy_with_colors(&mut self) {
+        let theme = self.ui.theme;
+        let copied = self.with_editor(|ed| {
+            let text = ed.copy_selection()?;
+            Some((ed.active_widget()?.html_to_copy(&theme), text))
+        });
+        self.mount_active_editor();
+        self.shell_state.copied_html = copied;
+    }
+
+    /// The HTML and the text that were copied with their colours since the last call.
+    pub(super) fn shell_take_copied_html(&mut self) -> Option<(String, String)> {
+        self.shell_state.copied_html.take()
     }
 
     /// How often the desktop is to be asked for the text of the clipboard since the last call. **Call** once a frame in

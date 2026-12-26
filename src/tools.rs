@@ -818,8 +818,8 @@ impl Tools {
                 spec.language_id
             ),
             _ if spec.name == HIDL_SERVER_NAME => format!(
-                "HIDL language server '{command}' was not found next to Hex or on PATH. Build hidl-cli, \
-                 then put `hidl` next to Hex or on PATH, or set its path under Editor, Language servers."
+                "HIDL language server '{command}' was not found next to Hex or on PATH. It comes with Hex. \
+                 Install Hex again, put it next to Hex or on PATH, or set its path under Editor, Language servers."
             ),
             Some(h) => format!(
                 "{} language server '{}' was not found. Install: {h}",

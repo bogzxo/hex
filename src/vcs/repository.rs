@@ -18,6 +18,7 @@ use super::merge::{
 };
 use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
 use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
+use super::trust::{self, AtHand};
 use super::view::RefKind;
 use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
@@ -26,6 +27,9 @@ use super::status::{
 use crate::editor::{TextEncoding, decode_bytes, detect_encoding, encode_text, legacy};
 
 const MAX_PATHS_PER_CALL: usize = 200;
+/// What [`GitBranch::parse_list`] and [`GitTag::parse_list`] read.
+const REF_FORMAT: &str =
+    "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(creatordate:relative)%00%(subject)";
 
 /// How an error starts when changes were put into a stash and are still there. The stash's name follows.
 pub const IN_THE_STASH: &str = "Your changes are in ";
@@ -33,6 +37,23 @@ pub const IN_THE_STASH: &str = "Your changes are in ";
 /// `GIT_EDITOR` outranks `-c core.editor`, so work that would open an editor for a message git
 /// already has (continue, rebase, cherry-pick, revert) says `true` there.
 const EDITOR_ACCEPTS: [(&str, &str); 2] = [("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true")];
+
+/// Which names of commits a list is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refs {
+    Branches,
+    Tags,
+    All,
+}
+
+/// What a repository is in the middle of, and whether it has a remote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub operation: GitOperation,
+    /// What git suggests for the commit that ends a merge, without its comments.
+    pub merge_message: Option<String>,
+    pub has_remote: bool,
+}
 
 /// Handle to a local Git repository root.
 #[derive(Clone, Debug)]
@@ -98,42 +119,20 @@ impl GitRepository {
         }
     }
 
-    /// Reads local and remote branch refs, ordered current first, then local, then remote.
-    pub fn branches(&self) -> Result<Vec<GitBranch>, String> {
-        let res = process::run(
-            &self.root,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(committerdate:relative)%00%(subject)",
-                "refs/heads",
-                "refs/remotes",
-            ],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if res.ok() {
-            Ok(GitBranch::parse_list(&res.output))
-        } else {
-            Err(res.said())
+    /// Reads the branches, the current one first, then local, then remote, and the tags, all with the newest first.
+    /// What isn't asked for stays empty.
+    pub fn refs(&self, which: Refs) -> Result<(Vec<GitBranch>, Vec<GitTag>), String> {
+        // For a branch this date is the one of its commit.
+        let mut arguments = vec!["for-each-ref", "--sort=-creatordate", REF_FORMAT];
+        if which != Refs::Tags {
+            arguments.extend(["refs/heads", "refs/remotes"]);
         }
-    }
-
-    /// Reads tags sorted newest first.
-    pub fn tags(&self) -> Result<Vec<GitTag>, String> {
-        let res = process::run(
-            &self.root,
-            &[
-                "for-each-ref",
-                "refs/tags",
-                "--sort=-creatordate",
-                "--format=%(refname:short)%00%(creatordate:relative)%00%(subject)",
-            ],
-            None,
-            DEFAULT_TIMEOUT,
-        );
+        if which != Refs::Branches {
+            arguments.push("refs/tags");
+        }
+        let res = process::run(&self.root, &arguments, None, DEFAULT_TIMEOUT);
         if res.ok() {
-            Ok(GitTag::parse_list(&res.output))
+            Ok((GitBranch::parse_list(&res.output), GitTag::parse_list(&res.output)))
         } else {
             Err(res.said())
         }
@@ -291,8 +290,10 @@ impl GitRepository {
     /// Runs `git blame --porcelain --contents - -- <path>` against the supplied buffer text.
     pub fn blame(&self, path: &Path, text: &str) -> Result<Vec<GitBlameLine>, String> {
         let rel = self.relative(path);
-        // In the encoding of the file, or every line with an umlaut would count as one that was just written.
-        let bytes = encode_text(text, self.encoding_on_disk(path)).unwrap_or_else(|_| text.as_bytes().to_vec());
+        // As the file has it, or every line with an umlaut or another line end would count as one that was just written.
+        let (encoding, ends_with_return) = self.form_to_write(path, false);
+        let text = if ends_with_return { &text.replace("\r\n", "\n").replace('\n', "\r\n") } else { text };
+        let bytes = encode_text(text, encoding).unwrap_or_else(|_| text.as_bytes().to_vec());
         let arguments = ["blame", "--porcelain", "--contents", "-", "--", &rel];
         let res = process::run_on(&self.root, &arguments, &bytes, DEFAULT_TIMEOUT);
         if res.ok() {
@@ -561,31 +562,26 @@ impl GitRepository {
         res.ok().then(|| res.output.trim_end().to_owned())
     }
 
-    /// Reads `MERGE_MSG` with `#` comment lines removed, or `None` when no merge is active.
+    /// What Hex shows beside every status. It stands in files whose place is known by then, so no git is started for it.
     #[must_use]
-    pub fn merge_message(&self) -> Option<String> {
-        let res = process::run(
-            &self.root,
-            &["rev-parse", "--git-path", "MERGE_MSG"],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if !res.ok() {
-            return None;
+    pub fn standing(&self) -> Standing {
+        const MARKERS: [(&str, GitOperation); 5] = [
+            ("rebase-merge", GitOperation::Rebasing),
+            ("rebase-apply", GitOperation::Rebasing),
+            ("MERGE_HEAD", GitOperation::Merging),
+            ("CHERRY_PICK_HEAD", GitOperation::CherryPicking),
+            ("REVERT_HEAD", GitOperation::Reverting),
+        ];
+        let Some(AtHand { own, has_remote }) = trust::at_hand(&self.root) else { return Standing::default() };
+        let operation = MARKERS.iter().find(|(name, _)| own.join(name).exists()).map(|(_, operation)| *operation);
+        let message = std::fs::read_to_string(own.join("MERGE_MSG")).unwrap_or_default();
+        let lines: Vec<&str> = message.lines().filter(|line| !line.starts_with('#')).collect();
+        let message = lines.join("\n").trim().to_owned();
+        Standing {
+            operation: operation.unwrap_or_default(),
+            merge_message: (!message.is_empty()).then_some(message),
+            has_remote,
         }
-        let rel = res.output.trim();
-        if rel.is_empty() {
-            return None;
-        }
-        let path = self.root.join(rel);
-        let raw = std::fs::read_to_string(path).ok()?;
-        let lines: Vec<&str> = raw
-            .lines()
-            .map(|l| l.trim_end_matches('\r'))
-            .filter(|l| !l.starts_with('#'))
-            .collect();
-        let cleaned = lines.join("\n").trim().to_owned();
-        (!cleaned.is_empty()).then_some(cleaned)
     }
 
     /// Stages the given paths (`git add --all -- ...`), batched at 200 paths per call.
@@ -712,50 +708,6 @@ impl GitRepository {
         process::validate_ref(to)?;
         let res = process::run(&self.root, &["branch", "-m", "--", from, to], None, DEFAULT_TIMEOUT);
         if res.ok() { Ok(()) } else { Err(res.said()) }
-    }
-
-    /// Detects a paused merge, rebase, cherry-pick, or revert operation.
-    #[must_use]
-    pub fn operation(&self) -> GitOperation {
-        const MARKERS: [(&str, GitOperation); 5] = [
-            ("rebase-merge", GitOperation::Rebasing),
-            ("rebase-apply", GitOperation::Rebasing),
-            ("MERGE_HEAD", GitOperation::Merging),
-            ("CHERRY_PICK_HEAD", GitOperation::CherryPicking),
-            ("REVERT_HEAD", GitOperation::Reverting),
-        ];
-        let res = process::run(
-            &self.root,
-            &[
-                "rev-parse",
-                "--git-path",
-                "rebase-merge",
-                "--git-path",
-                "rebase-apply",
-                "--git-path",
-                "MERGE_HEAD",
-                "--git-path",
-                "CHERRY_PICK_HEAD",
-                "--git-path",
-                "REVERT_HEAD",
-            ],
-            None,
-            DEFAULT_TIMEOUT,
-        );
-        if !res.ok() {
-            return GitOperation::None;
-        }
-        for (line, (_, op)) in res.output.lines().zip(MARKERS.iter()) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let at = self.root.join(trimmed);
-            if at.exists() {
-                return *op;
-            }
-        }
-        GitOperation::None
     }
 
     /// Aborts a paused merge, rebase, cherry-pick, or revert operation.
@@ -1095,13 +1047,6 @@ impl GitRepository {
 /// Remotes, branch work, tags, picked and reverted commits, and single-change staging
 /// (ports of C# `GitRepository` remote section, `GitRepository.Branches` and `StageText`).
 impl GitRepository {
-    /// Whether the repository has a remote at all (nothing to fetch from or push to without one).
-    #[must_use]
-    pub fn has_remote(&self) -> bool {
-        let res = process::run(&self.root, &["remote"], None, DEFAULT_TIMEOUT);
-        res.ok() && !res.output.trim().is_empty()
-    }
-
     /// What the remotes have that this has not, fetched without touching a branch.
     pub fn fetch(&self) -> Result<(), String> {
         self.network(&["fetch", "--all", "--prune", "--quiet"])
@@ -1374,11 +1319,107 @@ mod tests {
     use horizon_tooling::process::hidden;
 
     use super::*;
+    use crate::vcs::test_repository::{make, staged};
 
     fn git(folder: &Path, arguments: &[&str]) {
         let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
         let done = hidden("git").args(settings).args(arguments).current_dir(folder).output().expect("git runs");
         assert!(done.status.success(), "git {arguments:?}: {done:?}");
+    }
+
+    /// After every action Hex asks for the state. On Windows each program costs a tenth of a second there.
+    #[test]
+    fn what_a_repository_is_in_the_middle_of_is_known_without_git() {
+        let folder = std::env::temp_dir().join(format!("hex-standing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let root = folder.join("main");
+        fs::create_dir_all(&root).expect("a folder");
+        make(&root, &[
+            ("main", "one", &[("a.txt", "one\n")]),
+            ("other", "theirs", &[("a.txt", "theirs\n")]),
+            ("main", "ours", &[("a.txt", "ours\n")]),
+            ("main", "last", &[("a.txt", "last\n")]),
+        ]);
+        let hex = GitRepository::new(&root);
+        assert!(hex.status().is_ok());
+        let started = || process::STARTED.get();
+        let knows = |hex: &GitRepository, operation, message: Option<&str>| {
+            let before = started();
+            let standing = hex.standing();
+            assert_eq!((standing.operation, standing.merge_message.as_deref()), (operation, message));
+            assert_eq!(started(), before, "{operation:?} is known without a git");
+        };
+        // Each of them stops at the same line.
+        let stops = |folder: &Path, arguments: &[&str]| {
+            let done = hidden("git").args(arguments).current_dir(folder).output().expect("git runs");
+            assert!(!done.status.success(), "git {arguments:?}: {done:?}");
+        };
+        knows(&hex, GitOperation::None, None);
+        stops(&root, &["merge", "-q", "other"]);
+        knows(&hex, GitOperation::Merging, Some("Merge branch 'other'"));
+
+        // A linked work tree has its own.
+        let tree = folder.join("tree");
+        git(&root, &["worktree", "add", "-q", "-b", "third", tree.to_str().expect("a name"), "main"]);
+        let linked = GitRepository::new(&tree);
+        assert!(linked.status().is_ok());
+        knows(&linked, GitOperation::None, None);
+        stops(&tree, &["cherry-pick", "other"]);
+        knows(&linked, GitOperation::CherryPicking, Some("theirs"));
+        knows(&hex, GitOperation::Merging, Some("Merge branch 'other'"));
+
+        git(&root, &["merge", "--abort"]);
+        knows(&hex, GitOperation::None, None);
+        stops(&root, &["rebase", "-q", "other"]);
+        assert_eq!(hex.standing().operation, GitOperation::Rebasing);
+        git(&root, &["rebase", "--abort"]);
+        stops(&root, &["revert", "--no-edit", "HEAD~1"]);
+        assert_eq!(hex.standing().operation, GitOperation::Reverting);
+
+        // A setting for a remote that nobody has added is none.
+        git(&root, &["config", "remote.origin.prune", "true"]);
+        assert!(!hex.standing().has_remote);
+        git(&root, &["remote", "add", "origin", "https://example.com/a.git"]);
+        assert!(hex.standing().has_remote);
+        fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn one_git_gives_the_branches_and_the_tags() {
+        let root = std::env::temp_dir().join(format!("hex-refs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        make(&root, &[("old", "first", &[]), ("main", "second", &[]), ("new", "third", &[])]);
+        git(&root, &["tag", "light", "old"]);
+        git(&root, &["tag", "-a", "-m", "The words of the tag", "heavy", "main"]);
+        // A tag and a branch may have the same name.
+        git(&root, &["tag", "new", "old"]);
+        git(&root, &["update-ref", "refs/remotes/origin/main", "main"]);
+        git(&root, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let hex = GitRepository::new(&root);
+        assert!(hex.status().is_ok());
+
+        let before = process::STARTED.get();
+        let (branches, tags) = hex.refs(Refs::All).expect("the refs");
+        assert_eq!(process::STARTED.get(), before + 1);
+        let shown: Vec<(&str, bool, bool, &str)> = branches.iter().map(|b| (&*b.name, b.current, b.remote, &*b.subject)).collect();
+        let main = "origin/main";
+        assert_eq!(shown, [("main", true, false, "second"), ("new", false, false, "third"), ("old", false, false, "first"), (main, false, true, "second")]);
+        let shown: Vec<(&str, &str)> = tags.iter().map(|tag| (&*tag.name, &*tag.subject)).collect();
+        assert_eq!(shown, [("heavy", "The words of the tag"), ("light", "first"), ("new", "first")]);
+        assert_eq!(hex.refs(Refs::Branches), Ok((branches.clone(), Vec::new())));
+        assert_eq!(hex.refs(Refs::Tags), Ok((Vec::new(), tags)));
+
+        // Where a tag has the name of a branch, each command still gets the one that was picked.
+        let new = &branches[1];
+        hex.merge_branch(&new.as_commit).expect("the branch is merged");
+        assert_eq!(hex.last_message().as_deref(), Some("third"), "the tag is on a commit that is there already");
+        hex.switch_branch(&new.name, RefKind::Branch).expect("the branch is checked out");
+        hex.switch_branch("new", RefKind::Tag).expect("the tag is checked out");
+        assert_eq!(hex.last_message().as_deref(), Some("first"));
+        hex.delete_branch(&new.name, true).expect("the branch is deleted");
+        hex.delete_tag("new").expect("the tag is deleted");
+        fs::remove_dir_all(root).expect("removed");
     }
 
     /// What a comparison shows, and the lines that are staged, thrown away or explained, are in the encoding of the file and
@@ -1390,45 +1431,62 @@ mod tests {
         let marked = |text: &str| [bom, text.as_bytes()].concat();
         let windows = |text: &str| western(&text.replace('\n', "\r\n"));
         let to_bytes: [&dyn Fn(&str) -> Vec<u8>; 4] = [&western, &marked, &|text| text.as_bytes().to_vec(), &windows];
-        for (at, bytes) in to_bytes.into_iter().enumerate() {
-            let root = std::env::temp_dir().join(format!("hex-lines-{}-{at}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).expect("a folder");
-            let root = dunce::canonicalize(root).expect("a folder");
-            git(&root, &["init", "-q", "-b", "main"]);
-            git(&root, &["config", "core.autocrlf", "false"]);
-            let file = root.join("gr\u{f6}\u{df}e.c");
-            let before = "Gr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
-            fs::write(&file, bytes(before)).expect("written");
-            git(&root, &["add", "."]);
-            git(&root, &["commit", "-qm", "one"]);
+        let root = std::env::temp_dir().join(format!("hex-lines-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        let root = dunce::canonicalize(root).expect("a folder");
+        let names = [0, 1, 2, 3].map(|at| format!("gr\u{f6}\u{df}e-{at}.c"));
+        let files = names.each_ref().map(|name| root.join(name));
+        let write = |text: &str| {
+            for (file, bytes) in files.iter().zip(to_bytes) {
+                fs::write(file, bytes(text)).expect("written");
+            }
+        };
+        let before = "Gr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+        write(before);
+        make(&root, &[("main", "one", &[])]);
+        // A line on top, so that another one is the first, and one that changes.
+        let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
+        write(after);
 
-            // A line on top, so that another one is the first, and one that changes.
-            let after = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}ren\nx\n";
-            fs::write(&file, bytes(after)).expect("written");
-            let hex = GitRepository::new(&root);
-            let (was, is) = hex.diff_texts(&file, false);
+        let hex = GitRepository::new(&root);
+        // It is about the lines and not about what git may start, which would ask it before each of these steps.
+        trust::switch_off(true);
+        let in_all = |what: &str, step: &dyn Fn(usize, &PathBuf) -> Result<(), String>| {
+            for (at, file) in files.iter().enumerate() {
+                step(at, file).unwrap_or_else(|error| panic!("{what} in {}: {error}", names[at]));
+            }
+        };
+        let are_staged = |text: &str| assert_eq!(staged(&root, &names), to_bytes.map(|bytes| bytes(text)), "{text:?}");
+        for file in &files {
+            let (was, is) = hex.diff_texts(file, false);
             assert_eq!([was, is].map(|text| text.replace("\r\n", "\n")), [before, after]);
-            let staged = || process::run_bytes(&root, &["show", &format!(":{}", hex.relative(&file))], DEFAULT_TIMEOUT).expect("staged");
-
-            hex.stage_line_range(&file, before, after, 0, 0).expect("the first line is staged");
-            let first = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
-            assert_eq!(staged(), bytes(first));
-            hex.unstage_line_range(&file, before, first, 0, 0).expect("and taken back");
-            assert_eq!(staged(), bytes(before));
+        }
+        in_all("the first line is staged", &|_, file| hex.stage_line_range(file, before, after, 0, 0));
+        let first = "\u{c4}nderung\nGr\u{f6}\u{df}e\nT\u{fc}r\nx\n";
+        are_staged(first);
+        in_all("it is taken back", &|_, file| hex.unstage_line_range(file, before, first, 0, 0));
+        are_staged(before);
+        in_all("it is staged as a whole", &|at, file| {
             let ends = if at == 3 { "\r\n" } else { "\n" };
-            hex.stage_text(&file, &first.replace('\n', ends)).expect("staged as a whole");
-            assert_eq!(staged(), bytes(first));
-            hex.revert_line_range(&file, first, after, 2, 2).expect("a line is thrown away");
-            assert_eq!(fs::read(&file).expect("the file"), bytes(first));
+            hex.stage_text(file, &first.replace('\n', ends))
+        });
+        are_staged(first);
+        in_all("a line is thrown away", &|_, file| hex.revert_line_range(file, first, after, 2, 2));
+        for (file, bytes) in files.iter().zip(to_bytes) {
+            assert_eq!(fs::read(file).expect("the file"), bytes(first));
+        }
 
-            git(&root, &["commit", "-qm", "two"]);
-            let lines = hex.blame(&file, first).expect("blame");
+        git(&root, &["commit", "-qm", "two"]);
+        for file in &files {
+            let lines = hex.blame(file, first).expect("blame");
             assert_eq!(lines.len(), 4);
             assert!(lines.iter().all(GitBlameLine::committed), "{lines:?}");
-            fs::remove_dir_all(root).expect("removed");
         }
+        trust::switch_off(false);
+        fs::remove_dir_all(root).expect("removed");
     }
+
     /// Git refuses a patch whose surroundings aren't those of the file. Other changes nearby and the end of the file are where
     /// they are easily wrong.
     #[test]
@@ -1437,13 +1495,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("a folder");
         let root = dunce::canonicalize(root).expect("a folder");
-        git(&root, &["init", "-q", "-b", "main"]);
-        git(&root, &["config", "core.autocrlf", "false"]);
-        let file = root.join("a.txt");
-        let hex = GitRepository::new(&root);
-        let staged = || hex.staged_content(&file).expect("staged");
-        // What was, what is, the lines that are picked, and what is staged then.
-        for (before, after, picked, first) in [
+        // What was, what is, the lines that are picked, and what is staged then. Each has a file of its own.
+        let cases = [
             ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (2, 2), "a\nb\nC\nd\n"),
             ("a\nb\nc\nd\n", "A\nb\nC\nd\n", (0, 3), "A\nb\nC\nd\n"),
             // One of two changed lines stays in its place.
@@ -1455,20 +1508,32 @@ mod tests {
             ("a\nb\n", "A\nb", (0, 0), "A\nb\n"),
             // Two deletions with a line between them.
             ("a\nb\nc\nd\ne\n", "a\nc\ne\n", (1, 1), "a\nc\nd\ne\n"),
-        ] {
-            fs::write(&file, before).expect("written");
-            git(&root, &["add", "."]);
-            fs::write(&file, after).expect("written");
-            let what = format!("{before:?} {after:?} {picked:?}");
-            hex.stage_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
-            assert_eq!(staged(), first, "{what}");
-            // Thrown away in the file, the same lines are as they were and the others stay.
-            hex.revert_line_range(&file, before, after, picked.0, picked.1).unwrap_or_else(|error| panic!("{what}: {error}"));
-            git(&root, &["add", "."]);
-            let left = staged();
-            hex.stage_line_range(&file, &left, after, 0, 9).unwrap_or_else(|error| panic!("{what}, {left:?}: {error}"));
-            assert_eq!(staged(), after, "{what}");
+        ];
+        let names: Vec<String> = (0..cases.len()).map(|at| format!("{at}.txt")).collect();
+        let files: Vec<PathBuf> = names.iter().map(|name| root.join(name)).collect();
+        let befores: Vec<(&str, &str)> = names.iter().map(String::as_str).zip(cases.map(|case| case.0)).collect();
+        make(&root, &[("main", "one", &befores)]);
+        for (file, case) in files.iter().zip(&cases) {
+            fs::write(file, case.1).expect("written");
         }
+        let hex = GitRepository::new(&root);
+        // It is about the lines and not about what git may start, which would ask it before each of these steps.
+        trust::switch_off(true);
+        let staged = || staged(&root, &names).into_iter().map(|bytes| String::from_utf8(bytes).expect("text")).collect::<Vec<_>>();
+        for (file, case @ (before, after, (from, to), _)) in files.iter().zip(&cases) {
+            hex.stage_line_range(file, before, after, *from, *to).unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        }
+        assert_eq!(staged(), cases.map(|case| case.3));
+        // Thrown away in the file, the same lines are as they were and the others stay.
+        for (file, case @ (before, after, (from, to), _)) in files.iter().zip(&cases) {
+            hex.revert_line_range(file, before, after, *from, *to).unwrap_or_else(|error| panic!("{case:?}: {error}"));
+        }
+        git(&root, &["add", "."]);
+        for ((file, case), left) in files.iter().zip(&cases).zip(staged()) {
+            hex.stage_line_range(file, &left, case.1, 0, 9).unwrap_or_else(|error| panic!("{case:?}, {left:?}: {error}"));
+        }
+        assert_eq!(staged(), cases.map(|case| case.1));
+        trust::switch_off(false);
         fs::remove_dir_all(root).expect("removed");
     }
 }

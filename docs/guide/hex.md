@@ -35,7 +35,7 @@ All of them show the same project, so a script you save in Code is in the game y
 
 `File: Open Recent...` lists the folders and files you had open lately. **Ctrl+K F** closes the folder with its files, and files that aren't saved stay open.
 
-`Git: Clone Repository…` copies a Git repository into a new folder. It asks for the address, or only for `owner/name` if the repository is on GitHub, and then for the folder that the new one goes into. You can go on working meanwhile. The status bar says how far it is, and a card offers to open the copy when it is there.
+`Git: Clone Repository...` copies a Git repository into a new folder. It asks for the address, or only for `owner/name` if the repository is on GitHub, and then for the folder that the new one goes into. You can go on working meanwhile. The status bar says how far it is, and a card offers to open the copy when it is there.
 
 ## Several windows
 
@@ -45,7 +45,7 @@ All of them show the same project, so a script you save in Code is in the game y
 
 ## Find and replace
 
-**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project.
+**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project. The button with the three dots opens the boxes for the files to include and to exclude, and **Alt+O** searches only the files that are open.
 
 ## Write
 
@@ -66,6 +66,8 @@ All of them show the same project, so a script you save in Code is in the game y
 `Snippets: Surround with Snippet...` puts something around the lines that are selected, such as an `if` or a loop. Snippets have the form of VS Code, and `Snippets: Configure Snippets for This Language` opens the file for your own. One with `$TM_SELECTED_TEXT` in it can be put around something too. With several cursors a snippet or a suggestion is written at each of them.
 
 `Edit: Toggle Column Selection Mode` makes every drag select columns. While it is on, the status bar says so, and a click there switches it off.
+
+In HTML, XML and JSX the closing tag gets its new name while you write in the opening one, and the other way round. **Linked Editing** in the settings turns that off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
 

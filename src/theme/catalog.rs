@@ -2,6 +2,9 @@
 //! and built-in Hex look presets (matching C# `HexSettings.Appearance.cs`,
 //! `HexAppearance.cs`, `HexAeroColors.cs`, `HexLooks.cs`, and `HexIdentity.cs`).
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use horizon_core::Color;
 use horizon_ui::skin::{AssetResolver, SkinLoadError, SkinPack};
 
@@ -467,7 +470,15 @@ impl AssetResolver for EmbeddedFlatResolver {
     }
 }
 
-/// Load a real [`SkinPack`] from the embedded flat skin and themes.
+/// Load a real [`SkinPack`] from the embedded flat skin and themes. That runs the scripts of all themes, and the
+/// files are part of the program, so each theme is read once and the next window or changed setting gets a copy.
 pub(super) fn load_skin_pack(theme_key: &str) -> Result<SkinPack, SkinLoadError> {
-    SkinPack::load_themed(FLAT_SKIN_PATH, &EmbeddedFlatResolver, Some(theme_key))
+    static LOADED: Mutex<BTreeMap<String, SkinPack>> = Mutex::new(BTreeMap::new());
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pack) = loaded.get(theme_key) {
+        return Ok(pack.clone());
+    }
+    let pack = SkinPack::load_themed(FLAT_SKIN_PATH, &EmbeddedFlatResolver, Some(theme_key))?;
+    loaded.insert(theme_key.to_owned(), pack.clone());
+    Ok(pack)
 }

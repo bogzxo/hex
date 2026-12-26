@@ -716,6 +716,23 @@ fn the_palette_has_what_the_menus_offer() {
     let _ = fs::remove_dir_all(folder);
 }
 
+#[test]
+fn a_selection_is_copied_with_its_colours_and_without() {
+    let (mut window, folder) = with_a_file("copied-colours");
+    let ctrl = |key: Key| KeyStroke { key, control: true, shift: false, alt: false, raw_control: false };
+    press(&mut window, ctrl(Key::A));
+    window.types("let a = 1 < 2;");
+    press(&mut window, ctrl(Key::A));
+    let app = app(&mut window);
+    assert!(app.documents_run_command("edit.copy_with_colors"));
+    let (html, text) = app.shell_take_copied_html().expect("something copied");
+    assert_eq!(text, "let a = 1 < 2;");
+    assert!(html.contains("&lt;") && html.contains("color: #"), "{html}");
+    assert!(app.shell_take_copied_html().is_none());
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 /// Both counted bytes, so behind a word with an umlaut they were a letter too far.
 #[test]
 fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {

@@ -205,7 +205,7 @@ impl HidlProjectConfigWindow {
                 let what = "How strict types are, how scripts are compiled, and how far back in time a game can go.";
                 c.text(&f, what, Vec2::new(cx, y), 12.0, t.muted);
                 let rect = Self::scripts_rect(b);
-                ButtonFace::primary_if("Script Execution Settings…", true)
+                ButtonFace::primary_if("Script Execution Settings...", true)
                     .hovered(self.hover.is_some_and(|point| rect.contains(point)))
                     .px(12.5)
                     .paint(c, &f, t, rect);

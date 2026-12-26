@@ -244,7 +244,7 @@ impl HidlBuildCenterWindow {
             c.text(&ui_font, &self.snap.scripts, Vec2::new(words.x, card.y + 42.0), SMALL_PX, theme.muted);
         });
         let change = Rect::new(card.right() - 110.0, card.y + 22.0, 94.0, 28.0);
-        self.draw_button(ctx, change, "Change…", Some("settings-gear"), false, Hit::Settings, &mut hits);
+        self.draw_button(ctx, change, "Change...", Some("settings-gear"), false, Hit::Settings, &mut hits);
         y += 86.0;
 
         // Target & Output card
@@ -252,7 +252,7 @@ impl HidlBuildCenterWindow {
         ctx.canvas.rounded_rect(io_card, 8.0, theme.elevated);
         ctx.canvas.stroke_rect(io_card, 8.0, 1.0, line);
         let inp = if self.snap.input_path.is_empty() {
-            "(no target yet: click Browse… to pick a .hor file or project.hor)"
+            "(no target yet: click Browse... to pick a .hor file or project.hor)"
         } else {
             self.snap.input_path.as_str()
         };
@@ -292,7 +292,7 @@ impl HidlBuildCenterWindow {
                 94.0,
                 28.0,
             ),
-            "Browse…",
+            "Browse...",
             Some("folder"),
             false,
             Hit::BrowseTarget,

@@ -1,7 +1,7 @@
 //! On-demand optional module manager matching C# `HexModuleCatalog` (`hex-module-v1`).
 //!
 //! Modules live separately from `hex-ide.exe` under `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\`
-//! (with dev-build fallbacks in `<exe_dir>\modules\<id>\`, `<exe_dir>\`, and `D:\Dev\rust\bin\`),
+//! (else in `<exe_dir>\modules\<id>\` or `<exe_dir>\`, where a published Hex has the programs that come with it),
 //! keeping `hex-ide.exe` small, memory usage low, and `--no-module` / `--face=terminal` startup fast.
 
 use std::fs;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::app::args::ModuleOverride;
+use crate::tools::is_newer_version;
 
 /// Host ABI identifier matching C# `HexModuleManifest.CURRENT_HOST_ABI`.
 pub const HOST_ABI: &str = "hex-module-v1";
@@ -236,7 +237,7 @@ impl ModuleInstallState {
             Self::BuiltIn => "built-in",
             Self::Installed {
                 dev_fallback: true, ..
-            } => "dev",
+            } => "comes with Hex",
             Self::Installed { .. } => "installed",
             Self::Downloading => "downloading",
             Self::Error(_) => "error",
@@ -442,7 +443,7 @@ fn exe_filename(stem: &str) -> String {
 
 fn latest_compatible_version_dir(base: &Path) -> Option<(ModuleManifest, PathBuf)> {
     let entries = fs::read_dir(base).ok()?;
-    let mut best: Option<(String, ModuleManifest, PathBuf)> = None;
+    let mut best: Option<(ModuleManifest, PathBuf)> = None;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -451,13 +452,12 @@ fn latest_compatible_version_dir(base: &Path) -> Option<(ModuleManifest, PathBuf
         if let Some(manifest) = ModuleManifest::read_from_dir(&path)
             && manifest.is_compatible()
         {
-            let ver = manifest.version.clone();
-            if best.as_ref().is_none_or(|(prev, _, _)| ver > *prev) {
-                best = Some((ver, manifest, path));
+            if best.as_ref().is_none_or(|(found, _)| is_newer_version(&manifest.version, &found.version)) {
+                best = Some((manifest, path));
             }
         }
     }
-    best.map(|(_, m, p)| (m, p))
+    best
 }
 
 fn discover_one(
@@ -506,7 +506,7 @@ fn discover_one(
 /// 1. `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\<bin>`
 /// 2. `<exe_dir>\modules\<id>\<bin>`
 /// 3. `<exe_dir>\<bin>`
-/// 4. `D:\Dev\rust\bin\<bin>` (offline Windows dev fallback)
+/// 4. [`own_builds`], in a Hex that is being worked on
 #[must_use]
 pub fn resolve_module_binary(id: ModuleId, stem: &str) -> Option<PathBuf> {
     let root = modules_root_dir();
@@ -544,14 +544,13 @@ pub fn resolve_module_binary_with(
             }
         }
     }
-    #[cfg(target_os = "windows")]
-    {
-        let dev = Path::new(r"D:\Dev\rust\bin").join(&file);
-        if dev.is_file() {
-            return Some(dev);
-        }
-    }
-    None
+    own_builds().map(|folder| folder.join(&file)).filter(|program| program.is_file())
+}
+
+/// The folder where the computer that Hex is written on has its newest programs, for tests and trials, which run far
+/// from any `hidl`. A published Hex has its programs beside it and knows nothing of this folder.
+pub(crate) fn own_builds() -> Option<&'static Path> {
+    (cfg!(windows) && cfg!(debug_assertions)).then(|| Path::new(r"D:\Dev\rust\bin"))
 }
 
 /// Removes downloaded files for `id` under `%LOCALAPPDATA%\HexRust\modules\<id>`.
@@ -785,6 +784,17 @@ mod tests {
         assert_eq!(
             resolve_module_binary_with(ModuleId::Hidl, "hidl", Some(&modules_root), Some(&exe_dir)),
             Some(ver_bin)
+        );
+
+        // The numbers count and not the letters, by which 1.10 comes before 1.9.
+        for version in ["1.9.0", "1.10.0"] {
+            let dir = modules_root.join("hidl").join(version);
+            ModuleManifest { version: version.to_owned(), ..manifest.clone() }.write_to_dir(&dir).unwrap();
+            fs::write(dir.join(exe_filename("hidl")), version).unwrap();
+        }
+        assert_eq!(
+            resolve_module_binary_with(ModuleId::Hidl, "hidl", Some(&modules_root), Some(&exe_dir)),
+            Some(modules_root.join("hidl").join("1.10.0").join(exe_filename("hidl")))
         );
         let _ = fs::remove_dir_all(&tmp);
     }

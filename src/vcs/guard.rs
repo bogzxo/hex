@@ -423,7 +423,8 @@ fn entry_of(entry: &[u8]) -> Entry {
 mod tests {
     use super::*;
     use crate::test_parts::{Part, in_parts};
-    use crate::vcs::repository::GitRepository;
+    use crate::vcs::repository::{GitRepository, Refs};
+    use crate::vcs::test_repository::make;
     use std::path::PathBuf;
     use std::process::Stdio;
     use std::sync::OnceLock;
@@ -484,11 +485,7 @@ mod tests {
             self.git(&["init", "-q", "-b", "main"]);
             self.write("[user]\n\tname = T\n\temail = t@example.com\n[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n");
             fs::write(self.root.join(".gitattributes"), "*.txt filter=x diff=x\n").unwrap();
-            for text in ["one\n", "two\n"] {
-                fs::write(self.root.join("a.txt"), text).unwrap();
-                self.git(&["add", "."]);
-                self.git(&["commit", "-qm", "A step"]);
-            }
+            make(&self.root, &[("main", "A step", &[("a.txt", "one\n")]), ("main", "A step", &[("a.txt", "two\n")])]);
             fs::write(self.root.join("a.txt"), "put away\n").unwrap();
             self.git(&["stash", "push", "-q"]);
         }
@@ -537,11 +534,11 @@ mod tests {
             let _ = fs::remove_file(&self.marker);
             let git = GitRepository::new(root);
             let file = root.join("a.txt");
-            let _ = (git.status(), git.branches(), git.tags(), git.log("HEAD", 9), git.file_log(&file, 9));
+            let _ = (git.status(), git.refs(Refs::All), git.log("HEAD", 9), git.file_log(&file, 9));
             let _ = (git.has_commit(), git.conflict_count(), git.staged_content(&file), git.at_commit(&file, "HEAD"));
             let _ = (git.diff_file(&file, false), git.diff_file(&file, true), git.blame(&file, "six\n"));
             let _ = (git.show_commit("HEAD"), git.stash_list(), git.stash_show(0), git.last_message());
-            let _ = (git.operation(), git.unmerged_files(), git.has_remote(), git.recent_messages(3));
+            let _ = (git.standing(), git.unmerged_files(), git.recent_messages(3));
         }
     }
 
@@ -829,7 +826,7 @@ mod tests {
         assert!(scratch.ran());
     }
 
-    /// Git gives names out of the config on to commands of its own.
+    // Git gives names out of the config on to commands of its own.
     in_parts!(a_name_that_is_an_option_or_an_alias_stops_the_fetch_in_the_background, names_that_do_something, one two three);
 
     fn names_that_do_something(part: Part) {

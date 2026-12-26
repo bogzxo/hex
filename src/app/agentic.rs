@@ -412,7 +412,7 @@ impl super::HexApp {
             (None, Err(_)) => "MCP server: off".to_owned(),
         });
         lines.push(
-            "Local AI: Set Up llama.cpp… (ai.setup_llamacpp) picks the llama-server and model."
+            "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
                 .to_owned(),
         );
         self.agentic_state.diagnostics = Some(("Agent Systems".to_owned(), lines));
@@ -2489,6 +2489,8 @@ mod tests {
         let (mut window, folder) = with_a_file("trust-agent");
         let hex = app(&mut window);
         let kind = ProviderKind::ClaudeCode;
+        // The programs of this computer aren't asked for their versions, which on a busy one takes longer than the test.
+        hex.agentic_state.looked = true;
         hex.agentic_set_active(true);
         hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, ..ProviderInfo::checking(kind) }];
         let chat = hex.agentic_state.fleet.new_chat(kind, 1);

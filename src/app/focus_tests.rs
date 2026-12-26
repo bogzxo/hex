@@ -12,6 +12,8 @@ use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
 use crate::app::shortcut_tests::{LEAVE_ALONE, TEXT, app, begin_again, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::editor::EditorTab;
+use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
 
 /// Types a letter and says whether the file in front has it.
@@ -32,6 +34,31 @@ fn looks(window: &mut Window) -> String {
     format!("{ctx:?} {shown:?} {tabs:?} {:?}", hex.settings.borrow())
 }
 
+/// Closes and switches back what a command has opened and switched, which takes a tenth of the time of another window.
+/// `false` if something is left.
+fn put_back(window: &mut Window, settings: &Settings, fresh: &str) -> bool {
+    let hex = app(window);
+    let is_main = |tab: &EditorTab| tab.path().is_some_and(|path| path.ends_with("main.rs"));
+    let Some(main) = hex.editor.tabs().iter().position(is_main) else { return false };
+    hex.select_tab(main);
+    hex.with_editor(|editor| editor.close_others(false));
+    hex.settings.borrow_mut().clone_from(settings);
+    if !hex.sidebar_shows(SidebarView::Explorer) {
+        hex.reveal_sidebar_view(SidebarView::Explorer);
+    }
+    if hex.bottom_visible || hex.bottom_tab != BottomTab::Terminal {
+        hex.reveal_bottom_tab(BottomTab::Terminal);
+        hex.dispatch(AppAction::ToggleBottomPanel);
+    }
+    window.frame();
+    window.frame();
+    if !app(window).shell_command_context().has_active_document || text(window).as_deref() != Some(TEXT) {
+        return false;
+    }
+    begin_again(window);
+    looks(window) == fresh
+}
+
 in_parts!(
     escape_leads_back_to_the_text_from_everything_a_command_opens,
     escape_after_commands,
@@ -47,13 +74,16 @@ fn escape_after_commands(part: Part) {
     let mut left = 0;
     begin_again(&mut window);
     let mut fresh = looks(&mut window);
+    let mut settings = app(&mut window).settings.borrow().clone();
     for (n, command) in commands.into_iter().enumerate() {
         let id = command.id;
         if !part.has(n) {
             continue;
         }
-        // Escape is the shell's in a terminal, and with the last file closed there is no text.
-        let none = ["file.close_tab", "documents.close_all", "panel.terminal"];
+        // Escape is the shell's in a terminal, which is what the panel shows first, and with the last file closed there is no
+        // text. Closing the saved tabs closes the only one, and so does closing the folder.
+        let closes = ["file.close_tab", "documents.close_all", "documents.close_saved", "file.close_folder"];
+        let none = [&closes[..], &["panel.terminal", "view.focus_panel"]].concat();
         if LEAVE_ALONE.iter().any(|start| id.starts_with(start)) || none.contains(&&*id) {
             continue;
         }
@@ -79,11 +109,13 @@ fn escape_after_commands(part: Part) {
         if arrives && text(&mut window).as_deref() == Some(TEXT) {
             begin_again(&mut window);
         }
-        if looks(&mut window) != fresh {
+        if looks(&mut window) != fresh && !(arrives && put_back(&mut window, &settings, &fresh)) {
+            println!("{id} gets the next command another window");
             let _ = fs::remove_dir_all(&folder);
             (window, folder) = with_a_file("escape-commands");
             begin_again(&mut window);
             fresh = looks(&mut window);
+            settings = app(&mut window).settings.borrow().clone();
         }
     }
     let _ = fs::remove_dir_all(&folder);

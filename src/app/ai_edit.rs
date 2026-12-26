@@ -195,7 +195,7 @@ pub(super) fn ai_edit_commands() -> Vec<CommandDescriptor> {
         }
     }
     vec![
-        cmd("ai.edit", "AI: Edit Selection…", "Ctrl+I"),
+        cmd("ai.edit", "AI: Edit Selection...", "Ctrl+I"),
         cmd("ai.action_fix", "AI: Fix Problems Here", ""),
         cmd("ai.action_document", "AI: Add Documentation Comments", ""),
         cmd("ai.action_simplify", "AI: Simplify", ""),
@@ -206,8 +206,8 @@ pub(super) fn ai_edit_commands() -> Vec<CommandDescriptor> {
         cmd("ai.reject", "AI: Reject Edit", ""),
         cmd("ai.toggle_predictions", "Toggle Edit Predictions", ""),
         cmd("ai.predict_now", "Predict Now", ""),
-        cmd("ai.setup_llamacpp", "Local AI: Set Up llama.cpp…", ""),
-        cmd("ai.pick_gguf", "Local AI: Pick a Model File (.gguf)…", ""),
+        cmd("ai.setup_llamacpp", "Local AI: Set Up llama.cpp...", ""),
+        cmd("ai.pick_gguf", "Local AI: Pick a Model File (.gguf)...", ""),
     ]
 }
 
@@ -759,7 +759,7 @@ impl super::HexApp {
         self.ai_edit_state.rx = None;
         self.ai_edit_state.phase = Phase::Failed(why.clone());
         let extra = if why.starts_with("Llama.cpp stopped") || why.starts_with("Edits need") {
-            " Local AI: Set Up llama.cpp… (ai.setup_llamacpp) sets a model up."
+            " Local AI: Set Up llama.cpp... (ai.setup_llamacpp) sets a model up."
         } else {
             " Ctrl+R tries again, Esc closes."
         };

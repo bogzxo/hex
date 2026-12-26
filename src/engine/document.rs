@@ -930,10 +930,6 @@ fn entity_head(name: &str, prefab: Option<&str>) -> String {
     format!("entity {}{base}", entity_label(name))
 }
 
-pub(super) fn builtin(name: &str) -> bool {
-    COMPONENTS.contains(&name)
-}
-
 #[derive(Clone)]
 pub(super) struct Document {
     pub path: PathBuf,
@@ -2103,6 +2099,7 @@ impl Document {
         before.or_else(last).ok_or_else(|| "What was moved can't be found".into())
     }
 
+    #[cfg(test)]
     pub fn add_component(&mut self, index: usize, kind: &str) -> Result<(), String> {
         self.add_component_with_fields(index, kind, &[])
     }
@@ -2164,6 +2161,7 @@ impl Document {
         })
     }
 
+    #[cfg(test)]
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
         let removal = self.removal(&self.entities[index].components[component].range);
         self.patch(vec![(removal, String::new())], true)

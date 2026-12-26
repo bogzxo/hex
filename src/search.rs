@@ -16,7 +16,7 @@ mod quick_open;
 mod script_symbols;
 
 pub use engine::{
-    FileGroup, MAX_READ_BYTES, MOST_FOUND, ReplacedFile, SearchOutcome, SearchResult, SearchRunner, SearchSaid,
+    FileGroup, MAX_READ_BYTES, MOST_FOUND, OpenText, ReplacedFile, SearchOutcome, SearchResult, SearchRunner, SearchSaid,
     WalkedFile, all_matches, all_matches_into, build_regex, describe_options, first_match,
     group_results, in_text_or_comment, is_text_file, is_whole_word, is_word_char,
     normalize_path_key, relative_to, replace_in, replace_in_file, replace_in_text,
@@ -332,6 +332,8 @@ pub struct SearchState {
     replace_text: String,
     include_glob: String,
     exclude_glob: String,
+    /// Whether only the files that are open in tabs are searched.
+    only_open: bool,
     options: FindOptions,
     replace_expanded: bool,
     scope_expanded: bool,
@@ -374,6 +376,7 @@ impl SearchState {
             replace_text: String::new(),
             include_glob: String::new(),
             exclude_glob: String::new(),
+            only_open: false,
             options: FindOptions::default(),
             replace_expanded: false,
             scope_expanded: false,
@@ -425,6 +428,11 @@ impl SearchState {
 
     pub fn exclude_glob(&self) -> &str {
         &self.exclude_glob
+    }
+
+    /// Whether only the files that are open in tabs are searched.
+    pub fn only_open(&self) -> bool {
+        self.only_open
     }
 
     pub fn options(&self) -> FindOptions {
@@ -611,6 +619,17 @@ impl SearchState {
         }
     }
 
+    /// Searches the open files alone, or all of them again. The boxes that say where to look are shown with it, so that
+    /// the switch is seen that leaves files out.
+    pub fn toggle_only_open(&mut self) {
+        self.only_open = !self.only_open;
+        self.scope_expanded = true;
+        self.pending_confirm = None;
+        if !self.query.is_empty() {
+            self.debounce_remaining = Some(0.0);
+        }
+    }
+
     pub fn set_replace_expanded(&mut self, expanded: bool) {
         self.replace_expanded = expanded;
         if !expanded {
@@ -688,12 +707,12 @@ impl SearchState {
         };
         self.arriving.clear();
         self.dismissed.clear();
-        self.where_label = where_label(roots);
+        self.where_label = if self.only_open { "the open files".to_owned() } else { where_label(roots) };
         self.scan_started_at = Some(SystemTime::now());
     }
 
     /// Starts a cancellable workspace search immediately. Empty queries clear results.
-    pub fn search_now(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, String>) {
+    pub fn search_now(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, OpenText>) {
         self.debounce_remaining = None;
         self.pending_confirm = None;
         if self.query.is_empty() {
@@ -716,13 +735,14 @@ impl SearchState {
             self.options,
             self.include_glob.clone(),
             self.exclude_glob.clone(),
+            self.only_open,
             self.excludes.clone(),
             open_buffers.clone(),
         );
     }
 
     /// Runs a synchronous search (useful for deterministic headless callers).
-    pub fn search_sync(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, String>) {
+    pub fn search_sync(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, OpenText>) {
         self.debounce_remaining = None;
         self.pending_confirm = None;
         self.runner.cancel();
@@ -745,6 +765,7 @@ impl SearchState {
             self.options,
             &self.include_glob,
             &self.exclude_glob,
+            self.only_open,
             &self.excludes,
             open_buffers,
             None,
@@ -758,7 +779,7 @@ impl SearchState {
         &mut self,
         dt: f32,
         roots: &[PathBuf],
-        open_buffers: &HashMap<String, String>,
+        open_buffers: &HashMap<String, OpenText>,
     ) -> bool {
         let mut changed = self.poll_results();
         if let Some(left) = self.debounce_remaining {
@@ -1190,6 +1211,9 @@ impl SearchState {
         if self.query.is_empty() || self.last_search.is_none() {
             return SEARCH_HINT.to_owned();
         }
+        if self.results.is_empty() && self.only_open {
+            return "No results found in the open files.".to_owned();
+        }
         if self.results.is_empty() {
             return "No results found. Check the search options, file filters and search_exclude setting."
                 .to_owned();
@@ -1199,10 +1223,11 @@ impl SearchState {
         } else {
             "results"
         };
-        let f_word = if self.groups.len() == 1 {
-            "file"
-        } else {
-            "files"
+        let f_word = match (self.groups.len() == 1, self.only_open) {
+            (true, false) => "file",
+            (false, false) => "files",
+            (true, true) => "open file",
+            (false, true) => "open files",
         };
         let suffix = if self.truncated { " (capped)" } else { "" };
         format!(
@@ -1243,6 +1268,11 @@ enum CaretMove {
     WordRight,
     Home,
     End,
+}
+
+/// The name of a file and the folder it is in, `""` for one in the project's own folder.
+fn name_and_folder(relative: &str) -> (&str, &str) {
+    relative.rsplit_once(['/', '\\']).map_or((relative, ""), |(folder, name)| (name, folder))
 }
 
 /// What a row of the list shows.
@@ -1408,6 +1438,8 @@ impl SearchPanel {
     const LINE_H: f32 = 14.0;
     /// The width the toggles take at the end of the query box.
     const QUERY_PAD: f32 = 78.0;
+    /// The room in the box of files to include that its switch takes.
+    const INCLUDE_PAD: f32 = 28.0;
     /// The width of the "Open in Multibuffer" button.
     const MULTIBUFFER_W: f32 = 148.0;
     /// The size a fold chevron is drawn at.
@@ -1474,7 +1506,7 @@ impl SearchPanel {
         &mut self,
         dt: f32,
         roots: &[PathBuf],
-        open_buffers: &HashMap<String, String>,
+        open_buffers: &HashMap<String, OpenText>,
     ) -> bool {
         let mut changed = false;
         if std::mem::take(&mut self.pending_search) {
@@ -1498,7 +1530,7 @@ impl SearchPanel {
         self.focus_field(SearchField::Replace, true);
     }
 
-    pub fn search_now(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, String>) {
+    pub fn search_now(&mut self, roots: &[PathBuf], open_buffers: &HashMap<String, OpenText>) {
         self.pending_search = false;
         self.scroll_y = 0.0;
         self.state.search_now(roots, open_buffers);
@@ -1741,15 +1773,16 @@ impl SearchPanel {
         });
         y += 20.0 + Self::GAP;
 
-        let (include_input, exclude_input) = if self.state.scope_expanded {
+        let (include_input, btn_open, exclude_input) = if self.state.scope_expanded {
             y += 14.0; // label height
             let inc = Rect::new(inner_x, y, inner_w, Self::INPUT_H);
+            let open = Rect::new(inc.right() - btn_w - 2.0, y + 1.0, btn_w, Self::INPUT_H - 2.0);
             y += Self::INPUT_H + 18.0; // gap + label
             let exc = Rect::new(inner_x, y, inner_w, Self::INPUT_H);
             y += Self::INPUT_H + Self::GAP;
-            (Some(inc), Some(exc))
+            (Some(inc), Some(open), Some(exc))
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let message_h = self.message_lines(inner_w).len() as f32 * Self::LINE_H + 6.0;
@@ -1785,6 +1818,7 @@ impl SearchPanel {
             btn_more,
             btn_multibuffer,
             include_input,
+            btn_open,
             exclude_input,
             message_rect,
             confirm_rect,
@@ -1800,6 +1834,7 @@ impl SearchPanel {
             Key::C => self.state.toggle_match_case(),
             Key::W => self.state.toggle_whole_word(),
             Key::R => self.state.toggle_regex(),
+            Key::O => self.state.toggle_only_open(),
             Key::P => {
                 self.state.toggle_keep_case();
                 return true;
@@ -1922,6 +1957,38 @@ impl SearchPanel {
         ctx.canvas.text(ctx.font, label, at, Self::SMALL_PX, color);
     }
 
+    /// The switch that searches only the open files.
+    fn paint_open_toggle(&self, ctx: &mut Paint<'_>, rect: Rect) {
+        Self::paint_toggle(ctx, rect, "", self.state.only_open);
+        let Some(glyph) = crate::theme::Theme::codicon("book") else {
+            return;
+        };
+        let ink = if self.state.only_open { ctx.theme.accent } else { ctx.theme.muted };
+        let corner = Vec2::new(rect.x + (rect.width - Self::CHEVRON_PX) * 0.5, rect.y + (rect.height - Self::CHEVRON_PX) * 0.5);
+        ctx.canvas.text(&self.icon_font, glyph.encode_utf8(&mut [0; 4]), corner, Self::CHEVRON_PX, ink);
+    }
+
+    /// A file as the Explorer shows it, its folder behind its name.
+    fn paint_file(&self, canvas: &mut Canvas, font: &Font, theme: &horizon_ui::Theme, scale: f32, relative: &str, place: Rect) {
+        let (name, folder) = name_and_folder(relative);
+        let path = Path::new(name);
+        let side = Self::CHEVRON_PX;
+        let icon = Rect::new(place.x, (place.y + (place.height - side) * 0.5).round(), side, side);
+        let (logo, tint) = crate::workspace::file_look(path);
+        let ink = tint.unwrap_or(theme.muted);
+        if let Some(logo) = logo {
+            crate::workspace::ExplorerPanel::draw_devicon_glyph(canvas, logo, icon, ink, scale);
+        } else if let Some(glyph) = crate::theme::Theme::codicon(crate::workspace::file_icon_name(path)) {
+            canvas.text(&self.icon_font, glyph.encode_utf8(&mut [0; 4]), icon.min(), side, ink);
+        }
+        let mut x = place.x + side + 5.0;
+        for (text, ink) in [(name, theme.text), (folder, theme.muted)] {
+            let text = crate::vcs::widget::fit_text(font, text, Self::SMALL_PX, place.right() - x);
+            canvas.text(font, &text, Vec2::new(x, place.y + 4.0), Self::SMALL_PX, ink);
+            x += font.measure(&text, Self::SMALL_PX).x + 7.0;
+        }
+    }
+
     /// A fold chevron with its top left corner at `at`: down when `open`, right when folded.
     fn paint_chevron(&self, canvas: &mut Canvas, at: Vec2, open: bool, ink: Color) {
         let name = if open {
@@ -1970,6 +2037,7 @@ struct PanelLayout {
     btn_more: Rect,
     btn_multibuffer: Option<Rect>,
     include_input: Option<Rect>,
+    btn_open: Option<Rect>,
     exclude_input: Option<Rect>,
     message_rect: Rect,
     confirm_rect: Option<Rect>,
@@ -2011,6 +2079,7 @@ impl Widget for SearchPanel {
             (layout.btn_keep, "Preserve Case (Alt+P)"),
             (layout.btn_replace_all, "Replace All"),
             (Some(layout.btn_more), "Files to Include and Exclude"),
+            (layout.btn_open, "Search Only in Open Files (Alt+O)"),
             (Some(layout.chevron), "Toggle Replace"),
         ];
         let of = of.into_iter().find(|(rect, _)| rect.is_some_and(|rect| rect.contains(point)));
@@ -2106,10 +2175,13 @@ impl Widget for SearchPanel {
                 &self.state.include_glob,
                 "e.g. src/**, *.cs",
                 here,
-                0.0,
+                Self::INCLUDE_PAD,
                 caret,
                 all,
             );
+            if let Some(open) = layout.btn_open {
+                self.paint_open_toggle(ctx, open);
+            }
             ctx.canvas.text(
                 ctx.font,
                 "Files to exclude",
@@ -2307,13 +2379,6 @@ impl Widget for SearchPanel {
                         !group.collapsed,
                         ctx.theme.text,
                     );
-                    c.text(
-                        ctx.font,
-                        &group.relative,
-                        Vec2::new(tree.x + Self::PAD + arrow_w, header_y + 4.0),
-                        Self::SMALL_PX,
-                        ctx.theme.text,
-                    );
                     let badge = fmt_uint(group.matches.len(), "", &mut num_buf);
                     let b_sz = ctx.font.measure(badge, Self::SMALL_PX);
                     let badge_r = Rect::new(
@@ -2322,6 +2387,8 @@ impl Widget for SearchPanel {
                         b_sz.x + 8.0,
                         Self::ROW_H - 6.0,
                     );
+                    let place = Rect::new(tree.x + Self::PAD + arrow_w, header_y, badge_r.x - 6.0 - tree.x - Self::PAD - arrow_w, Self::ROW_H);
+                    self.paint_file(c, ctx.font, ctx.theme, ctx.scale, &group.relative, place);
                     c.rounded_rect(badge_r, 8.0, ctx.theme.elevated);
                     c.text(
                         ctx.font,
@@ -2550,6 +2617,7 @@ impl Widget for SearchPanel {
                     (Some(layout.btn_word), Key::W),
                     (Some(layout.btn_regex), Key::R),
                     (layout.btn_keep, Key::P),
+                    (layout.btn_open, Key::O),
                 ];
                 for (rect, key) in switches {
                     if rect.is_some_and(|rect| rect.contains(pos)) {
@@ -2591,7 +2659,7 @@ impl Widget for SearchPanel {
                 let boxes = [
                     (Some(layout.query), SearchField::Query, Self::QUERY_PAD),
                     (layout.replace_input, SearchField::Replace, 0.0),
-                    (layout.include_input, SearchField::Include, 0.0),
+                    (layout.include_input, SearchField::Include, Self::INCLUDE_PAD),
                     (layout.exclude_input, SearchField::Exclude, 0.0),
                 ];
                 for (rect, field, right_pad) in boxes {
@@ -2920,6 +2988,13 @@ mod arriving_tests {
         state.remember_search(&[]);
         state.show(vec![hit("a.rs", 1)]);
         assert_eq!(state.results().len(), 1);
+    }
+
+    #[test]
+    fn a_file_is_shown_by_its_name_with_its_folder_behind_it() {
+        assert_eq!(name_and_folder("src/app/main.rs"), ("main.rs", "src/app"));
+        assert_eq!(name_and_folder("src\\main.rs"), ("main.rs", "src"));
+        assert_eq!(name_and_folder("Cargo.toml"), ("Cargo.toml", ""));
     }
 
     #[test]

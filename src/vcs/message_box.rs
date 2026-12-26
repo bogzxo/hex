@@ -38,6 +38,7 @@ impl MessageBox {
         code.set_indent_guides(false);
         code.set_bracket_scope_guides(false);
         code.set_highlight_todos(false);
+        code.set_in_a_field(true);
         code.set_gutter_interactive(false);
         // Tab goes on to the next field, a message has no indents.
         code.set_tab_moves_focus(true);

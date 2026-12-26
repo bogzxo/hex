@@ -123,6 +123,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
             "run and debug"
         }
         "format_on_type" => "text",
+        "linked_editing" => "html xml jsx rename closing tag",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
         | "auto_save_delay" => "files",
         "reopen_last" | "persistent_process" | "persistent_at_login" => "files editor",
@@ -203,7 +204,6 @@ const WITHOUT_EFFECT: &[&str] = &[
     "low_latency",
     "macos_native_menu",
     "macos_system_momentum",
-    "middle_scroll_speed",
     "notify_agent_finished",
     "notify_task_finished",
     "persistent_at_login",
@@ -512,6 +512,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Format statement endings and new lines while typing.",
         )
         .group(SAVE),
+        UiSetting::new(
+            "linked_editing",
+            "Linked Editing",
+            SettingKind::Flag,
+            "Rename the closing tag together with the opening one in HTML, XML and JSX.",
+        )
+        .group(CODE),
         UiSetting::new(
             "trim_whitespace",
             "Trim Trailing Whitespace",

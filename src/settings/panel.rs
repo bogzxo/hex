@@ -130,9 +130,9 @@ impl ModuleSettingsSource {
                     format!("{} Package", id.title()),
                     SettingKind::Text,
                     format!(
-                        "{} — GitHub release from bogzxo/{}",
+                        "{}, releases at github.com/{}",
                         state.badge(),
-                        id.github_repo().trim_start_matches("bogzxo/")
+                        id.github_repo()
                     ),
                 )
                 .group(super::ui::MODULES)

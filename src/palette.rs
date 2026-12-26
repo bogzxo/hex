@@ -167,6 +167,8 @@ pub struct PaletteController {
     show_disabled: bool,
     apply_standard_when: bool,
     inline_calc: bool,
+    /// Offers the commands that only the palette itself has, such as the sizes of the text.
+    built_in: bool,
     static_commands: Vec<PaletteCommand>,
     dynamic_commands: Vec<PaletteCommand>,
     recents: RecentList,
@@ -201,6 +203,7 @@ impl PaletteController {
             show_disabled: true,
             apply_standard_when: false,
             inline_calc: true,
+            built_in: true,
             static_commands: Vec::new(),
             dynamic_commands: Vec::new(),
             recents: RecentList::new(DEFAULT_MAX_RECENTS),
@@ -227,6 +230,11 @@ impl PaletteController {
 
     pub fn set_hint(&mut self, hint: impl Into<String>) {
         self.hint = hint.into();
+    }
+
+    /// Shows only the rows it is given, for a list of something else than commands.
+    pub fn set_only_given_rows(&mut self) {
+        self.built_in = false;
     }
 
     /// Vertical anchor offset below the top edge of the viewport (e.g. title bar + menu bar + 12).
@@ -677,7 +685,7 @@ impl PaletteController {
                 out.push(cmd.clone());
             }
         }
-        for command in built_in_commands() {
+        for command in built_in_commands().filter(|_| self.built_in) {
             if !index_by_id.contains_key(command.id.as_str()) {
                 out.push(command);
             }

@@ -603,6 +603,7 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("detect_indentation", detect_indentation),
         flag_row!("line_numbers", line_numbers),
         flag_row!("indent_guides", indent_guides),
+        flag_row!("linked_editing", linked_editing),
         flag_row!("editorconfig", use_editorconfig),
         SettingRow {
             key: "rulers",

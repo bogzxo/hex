@@ -12,6 +12,7 @@ use super::assets_dock::Severity;
 use super::*;
 use crate::hidl_project::model::play_tests::{Made, is_in_order};
 use crate::hidl_project::{ProjectTemplate, TypingMode};
+use crate::test_parts::{Part, in_parts};
 
 /// A map with one place to stand on and no picture.
 const MAP: &str = r#"<map orientation="orthogonal" width="1" height="1" tilewidth="8" tileheight="8">
@@ -115,23 +116,27 @@ fn the_engine_reads(root: &Path) {
 }
 
 fn in_projects_of(template: ProjectTemplate) {
-    let made = Made::new(&format!("add-{template:?}"));
     for typing in TypingMode::ALL {
-        let root = made.project(template, &format!("{template:?} {}", typing.as_str()), typing);
-        with_a_map(&root);
-        for (prefab, solid) in [(false, false), (false, true), (true, false), (true, true)] {
-            add_everything(&root, prefab, solid);
-        }
-        // More than once, and in a 2D project as well, which the command palette offers.
-        let mut view = EngineWorkspaceView::new();
-        view.set_workspace_data(Some(root.clone()), None);
-        for _ in 0..3 {
-            view.add_character();
-            assert!(view.is_3d() && view.save());
-        }
-        the_engine_reads(&root);
-        is_in_order(&root);
+        in_a_project_of(template, typing);
     }
+}
+
+fn in_a_project_of(template: ProjectTemplate, typing: TypingMode) {
+    let made = Made::new(&format!("add-{template:?}-{}", typing.as_str()));
+    let root = made.project(template, &format!("{template:?} {}", typing.as_str()), typing);
+    with_a_map(&root);
+    for (prefab, solid) in [(false, false), (false, true), (true, false), (true, true)] {
+        add_everything(&root, prefab, solid);
+    }
+    // More than once, and in a 2D project as well, which the command palette offers.
+    let mut view = EngineWorkspaceView::new();
+    view.set_workspace_data(Some(root.clone()), None);
+    for _ in 0..3 {
+        view.add_character();
+        assert!(view.is_3d() && view.save());
+    }
+    the_engine_reads(&root);
+    is_in_order(&root);
 }
 
 #[test]
@@ -148,7 +153,7 @@ fn a_tilemap_starts_with_the_first_map_of_the_project() {
 
     let mut view = open();
     adds(&mut view, "a map without a file", |view| view.create_beside(Some("Tilemap2D")));
-    let last = &view.dock.console.last().expect("a line that says what is missing").text;
+    let last = &view.dock.console.back().expect("a line that says what is missing").text;
     assert!(last.contains("no map yet"), "{last}");
     assert!(!written(&view));
 
@@ -175,11 +180,12 @@ fn all_that_a_3d_game_can_be_given_is_in_order() {
     in_projects_of(ProjectTemplate::Scene3d);
 }
 
-#[test]
-fn all_that_a_project_without_a_game_can_be_given_is_in_order() {
-    for template in ProjectTemplate::ALL {
-        if !matches!(template, ProjectTemplate::Scene2d | ProjectTemplate::Scene3d) {
-            in_projects_of(template);
-        }
+in_parts!(all_that_a_project_without_a_game_can_be_given_is_in_order, projects_without_a_game, one two three);
+
+fn projects_without_a_game(part: Part) {
+    let without = ProjectTemplate::ALL.into_iter().filter(|it| !matches!(it, ProjectTemplate::Scene2d | ProjectTemplate::Scene3d));
+    let cases = without.flat_map(|template| TypingMode::ALL.map(|typing| (template, typing)));
+    for (_, (template, typing)) in cases.enumerate().filter(|(n, _)| part.has(*n)) {
+        in_a_project_of(template, typing);
     }
 }

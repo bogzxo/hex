@@ -261,6 +261,61 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
 }
 
 #[test]
+fn the_search_keeps_to_the_open_files_when_told_to() {
+    use crate::search::SearchPanel;
+
+    let folder = std::env::temp_dir().join(format!("hex-typing-open-files-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let project = folder.join("project");
+    fs::create_dir_all(&project).expect("a temporary folder");
+    for name in ["open.txt", "closed.txt"] {
+        fs::write(project.join(name), "needle\n").expect("a file");
+    }
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_folder(project.clone());
+    app.open_file_at(project.join("open.txt"), None, None);
+    app.dispatch(AppAction::OpenFindInFiles);
+    window.frame();
+    window.frame();
+    window.types("needle");
+
+    // The files the search found, and what it says of them, once it says so many.
+    fn found(window: &mut Window, files: usize) -> String {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            window.frame();
+            let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+            let id = app.search_panel.expect("a search panel");
+            let (scanning, groups, said) = app
+                .with_sidebar_ui(|ui| {
+                    let state = ui.get::<SearchPanel>(id).expect("mounted").state();
+                    (state.is_scanning(), state.file_count(), state.summary_text())
+                })
+                .expect("a side bar");
+            if !scanning && groups == files {
+                return said;
+            }
+            assert!(std::time::Instant::now() < end, "{groups} files, {said}");
+        }
+    }
+    assert_eq!(found(&mut window, 2), "2 results in 2 files");
+    window.holding(false, true);
+    window.key(Key::O, None);
+    window.holding(false, false);
+    assert_eq!(found(&mut window, 1), "1 result in 1 open file");
+    window.holding(false, true);
+    window.key(Key::O, None);
+    window.holding(false, false);
+    assert_eq!(found(&mut window, 2), "2 results in 2 files");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn typing_above_counted_lines_moves_their_counts() {
     let folder = std::env::temp_dir().join(format!("hex-typing-heat-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);

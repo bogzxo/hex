@@ -830,8 +830,14 @@ impl EngineWorkspaceView {
         if !others.is_empty() {
             self.editors.files_changed(&others);
         }
-        // The cooked models know their textures only by the files.
-        let models = of(&[Category::Models, Category::Sprites]);
+        // The cooked models know their textures only by the files. What stands beside a model is cooked into it as well.
+        let is_beside_a_model = |path: &&PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            name.ends_with(".rig.hor") || name.ends_with(".clips.hor")
+        };
+        let beside: Vec<_> = others.iter().filter(is_beside_a_model).cloned().collect();
+        let mut models = of(&[Category::Models, Category::Sprites]);
+        models.extend_from_slice(&beside);
         if !models.is_empty() {
             self.models_changed(&models);
         }
@@ -850,7 +856,8 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        let assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs]);
+        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs]);
+        assets.extend(beside);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
     }
@@ -4773,6 +4780,42 @@ mod script_saved_tests {
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
         assert!(view.scripts.is_empty() && view.behaviours.is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Git and every text editor write the files beside a model, and the scene goes on with what they say.
+    #[test]
+    fn a_rig_file_written_outside_cooks_its_model_again() {
+        let root = std::env::temp_dir().join(format!("hex-rig-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join("project.hor"), "project {\n}\n").unwrap();
+        std::fs::write(root.join("models/figure.glb"), include_bytes!("engine/character/figure.glb")).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        let library = view.library_3d(&root);
+        library.models.borrow_mut().need(horizon::render3d::GpuLayer(1), vec!["models/figure.glb".into()]);
+        // The rig of the model, once it is cooked and another one than `before`.
+        let cooked = |before: Option<&std::sync::Arc<horizon::render3d::nanite::mesh3d::rig::Rig>>| {
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            loop {
+                let mut models = library.models.borrow_mut();
+                models.poll(&mut Vec::new());
+                let rig = models.rig("models/figure.glb");
+                if let Some(rig) = rig.filter(|rig| before.is_none_or(|before| !std::sync::Arc::ptr_eq(before, rig))) {
+                    return rig;
+                }
+                drop(models);
+                assert!(std::time::Instant::now() < end, "not cooked, with one before: {}", before.is_some());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let first = cooked(None);
+        look(&mut view);
+        std::fs::write(root.join("models/figure.rig.hor"), "let rig = { ragdoll: { colliders: { head: { radius: 0.2 } } } };").unwrap();
+        let news = look(&mut view);
+        assert_eq!(news.assets, ["models/figure.rig.hor"], "a game that runs hears of it");
+        cooked(Some(&first));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

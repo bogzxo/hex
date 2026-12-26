@@ -23,6 +23,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "detect_indentation",
     "line_numbers",
     "indent_guides",
+    "linked_editing",
     "editorconfig",
     "rulers",
     "render_whitespace",

@@ -18,6 +18,11 @@ final-status-level = "slow"
 filter = "test(/^app::session_tests::/)"
 threads-required = 3
 
+# The long ones come first, so that none of them is still at work when everything else is through.
+[[profile.default.overrides]]
+filter = "test(/^app::(session_tests|focus_tests|safety_tests|pointer_tests|recovery_tests|vcs|extensions)::/) | test(/^vcs::/) | test(/publish::tests::/)"
+priority = 50
+
 # How long each test took, in `target/nextest/default/junit.xml`.
 [profile.default.junit]
 path = "junit.xml"

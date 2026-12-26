@@ -148,8 +148,8 @@ struct Applied {
     excludes: (Vec<String>, Vec<String>, bool),
     git: GitKey,
     git_blame: bool,
-    /// Bits of `ui_animation` and of `scroll_speed`.
-    speeds: [u32; 2],
+    /// Bits of `ui_animation`, `scroll_speed` and `middle_scroll_speed`.
+    speeds: [u32; 3],
     /// `(trim_whitespace, final_newline)`, what a manual save tidies.
     save: (bool, bool),
     /// `(cursor_style, caret_glide bits)`, per editor.
@@ -177,6 +177,7 @@ impl Applied {
                 .map(|r| *r as usize)
                 .collect(),
             indent_guides: s.indent_guides,
+            linked_editing: s.linked_editing,
             scroll_past_end: s.scroll_past_end,
             line_numbers: s.line_numbers,
             sticky_scroll: s.sticky_scroll,
@@ -214,7 +215,7 @@ impl Applied {
             ),
             git: GitKey::of(s),
             git_blame: s.git_blame,
-            speeds: [s.ui_animation(), s.scroll_speed].map(f32::to_bits),
+            speeds: [s.ui_animation(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
             save: (s.trim_whitespace, s.final_newline),
             caret: (
                 s.cursor_style.clone(),
@@ -508,7 +509,7 @@ impl super::HexApp {
         }
     }
 
-    /// `Ctrl` with the wheel zooms only the editor under the pointer. Gives the size it reached to
+    /// `Ctrl` with the wheel and a pinch zoom only the editor under the pointer. Gives the size it reached to
     /// every tab and keeps it with the settings.
     pub(super) fn preferences_take_wheel_zoom(&mut self) {
         let slots = [self.editor_slot, self.documents_secondary_slot()];
@@ -729,10 +730,11 @@ impl super::HexApp {
             }
         }
         if previous.as_ref().is_none_or(|p| p.speeds != next.speeds) {
-            let [animation, scroll] = next.speeds.map(f32::from_bits);
+            let [animation, scroll, middle] = next.speeds.map(f32::from_bits);
             // Without motion things are at their end at once, a speed of zero would hold them where they are.
             horizon::tween::MotionPolicy::set_playback_speed(if animation > 0.0 { animation } else { 1.0 });
             self.ui.set_scroll_speed(scroll);
+            self.ui.set_autoscroll_speed(middle);
         }
 
         // 4. Editors: view config, zoom, associations, then each file's own indentation.

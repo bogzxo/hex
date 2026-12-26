@@ -12,6 +12,8 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, paint_elevation};
 
+use crate::tools::programs;
+
 /// The card's width.
 pub const CARD_W: f32 = 340.0;
 /// [`Action::Custom`] the card emits for `Esc` or a click outside it.
@@ -157,13 +159,13 @@ fn sample(helpers: &[Helper]) -> Sample {
 
 #[cfg(windows)]
 fn resident_bytes(pids: &[u32]) -> Vec<(u32, u64)> {
-    let Ok(output) = horizon_tooling::process::hidden("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output()
-    else {
+    let mut command = horizon_tooling::process::hidden("tasklist");
+    command.args(["/FO", "CSV", "/NH"]);
+    // It ends with Hex. On a busy computer it takes seconds.
+    let Some(said) = programs::ask(command, programs::VERSION_LIMIT) else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&output.stdout)
+    said.out
         .lines()
         .filter_map(tasklist_row)
         .filter(|(pid, _)| pids.contains(pid))
@@ -177,13 +179,12 @@ fn resident_bytes(pids: &[u32]) -> Vec<(u32, u64)> {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let Ok(output) = horizon_tooling::process::hidden("ps")
-        .args(["-o", "pid=,rss=", "-p", &list])
-        .output()
-    else {
+    let mut command = horizon_tooling::process::hidden("ps");
+    command.args(["-o", "pid=,rss=", "-p", &list]);
+    let Some(said) = programs::ask(command, programs::VERSION_LIMIT) else {
         return Vec::new();
     };
-    String::from_utf8_lossy(&output.stdout)
+    said.out
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();

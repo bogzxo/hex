@@ -689,7 +689,7 @@ impl DevicesWindow {
             ctx.canvas.rounded_rect(menu, 6.0, t.elevated);
             ctx.canvas.stroke_rect(menu, 6.0, 1.0, t.border);
             for (i, (label, hit)) in [
-                ("Change listen port…", Hit::MenuChangePort),
+                ("Change listen port...", Hit::MenuChangePort),
                 ("Copy this address", Hit::MenuCopyAddr),
                 ("Share selection (Ctrl+K L)", Hit::MenuShareSelection),
             ]
