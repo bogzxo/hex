@@ -31,6 +31,7 @@ use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
+mod designs;
 mod rights;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";

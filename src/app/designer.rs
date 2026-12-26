@@ -536,7 +536,7 @@ impl super::HexApp {
     }
 
     /// Runs `op` on the designer of the active tab, if it is shown.
-    fn designer_with_view<R>(&mut self, op: impl FnOnce(&mut DesignerView) -> R) -> Option<R> {
+    pub(super) fn designer_with_view<R>(&mut self, op: impl FnOnce(&mut DesignerView) -> R) -> Option<R> {
         let View::Designer { id, .. } = self.designer_view() else {
             return None;
         };
