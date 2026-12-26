@@ -620,7 +620,6 @@ mod tests {
         let mut model = ServiceModel::default();
         model.set_available(true);
         assert!(!model.can_edit(1));
-        let (shape, _) = shape_from_tree(&tree());
         model.accept_tree(tree(), 1);
         assert!(model.can_edit(1));
         assert!(!model.can_edit(2));

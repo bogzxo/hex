@@ -361,7 +361,6 @@ fn a_game_is_opened_played_stopped_and_published() {
             let project = folder.join("game");
             copy(&sample, &project);
             let scene = project.join("scenes/World1_1.scene.hor");
-            let script = project.join("scripts/Game.hor");
             let mut window = start(folder, &[&project.display().to_string()]);
             app(&mut window).dispatch(AppAction::OpenFile(scene.clone()));
             window.frame();

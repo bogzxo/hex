@@ -3386,7 +3386,7 @@ mod paragraph_tests {
         let controller: SharedSourceControl = Rc::new(RefCell::new(SourceControl::new()));
         let view = SourceControlView::new(Rc::clone(&controller));
         *view.paper.borrow_mut() = Some(Paper { font: Font::ui(), width: 390.0, px: 12.5, row_h: 28.0 });
-        let mut bar_for = |text: &str| {
+        let bar_for = |text: &str| {
             controller.borrow_mut().refuse(text);
             let bar = view.compute_rects(Rect::new(0.0, 0.0, 390.0, 600.0)).notice_bar.expect("a notice");
             (bar.height, view.notice_lines(text, bar.width))

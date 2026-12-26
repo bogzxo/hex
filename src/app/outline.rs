@@ -19,7 +19,6 @@ use horizon::prelude::*;
 use horizon_core::Insets;
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::{Button, TextBox};
-use horizon_ui::panels::Panel;
 use horizon_ui::{Action, WidgetId};
 
 mod crumb_piece;

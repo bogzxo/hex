@@ -1,7 +1,7 @@
 //! Files that are dragged over the window from another program. Let go over a terminal their paths are typed there, over
 //! the file tree they are copied into the folder under the pointer, and anywhere else they are opened.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::Vec2;
@@ -157,6 +157,7 @@ impl HexApp {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use horizon_input::InputEvent;
