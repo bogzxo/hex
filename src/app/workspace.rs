@@ -668,23 +668,6 @@ impl super::HexApp {
         .unwrap_or(false)
     }
 
-    /// Returns `true` if any dirty tab has an unresolved external conflict or pending rename.
-    pub(super) fn workspace_has_unsaved_conflicts(&self) -> bool {
-        !self.workspace_state.conflicted_files.is_empty()
-            || !self.workspace_state.pending_retargets.is_empty()
-    }
-
-    /// Dirty tabs whose underlying file/folder moved while unsaved edits were present.
-    /// Old/new path pairs whose tab retarget was refused (destination already open); nothing was lost.
-    pub(super) fn workspace_pending_retargets(&self) -> &[(PathBuf, PathBuf)] {
-        &self.workspace_state.pending_retargets
-    }
-
-    /// Dirty tabs whose disk file was externally modified or removed.
-    pub(super) fn workspace_conflicted_files(&self) -> &[PathBuf] {
-        &self.workspace_state.conflicted_files
-    }
-
     // -------------------------------------------------------------------------
     // Internal coordination helpers
     // -------------------------------------------------------------------------

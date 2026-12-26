@@ -2817,7 +2817,7 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
         active,
         AppAction::FormatActive,
     );
-    // Group all 6 AI actions cleanly under a single `AI` submenu (`ai_edit_menu_commands()` order).
+    // The six actions with AI have a submenu of their own.
     model.add_separator();
     let mut ai_menu = MenuModel::new("AI");
     for (label, shortcut, id) in [

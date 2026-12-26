@@ -616,7 +616,6 @@ fn answer(window: &mut Window, text: &str) {
         mark,
         items: vec![item],
         incomplete: false,
-        selected: 0,
     });
 }
 

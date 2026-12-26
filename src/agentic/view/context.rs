@@ -58,7 +58,6 @@ impl AgenticView {
             Hit::Send => "Send message (Enter)",
             Hit::CopyCode(..) => "Copy code",
             Hit::CopyMessage(_) => "Copy message Markdown",
-            Hit::CopyLast => "Copy last answer",
             Hit::Retry => "Retry last prompt",
             Hit::OpenChangesStage => "View changes",
             Hit::ToggleTool(index) if self.expanded_tools.contains(&index) => {

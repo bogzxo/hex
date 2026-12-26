@@ -77,6 +77,7 @@ impl HexApp {
     }
 
     /// The frame of the open window in front of all others.
+    #[cfg(test)]
     pub(super) fn windows_front(&self) -> Option<WidgetId> {
         self.windows.top(&self.ui)
     }

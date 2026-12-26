@@ -30,7 +30,6 @@
 //! // command catalog (menus.rs / commands.rs):           extend with `crate::app::ai_edit::ai_edit_commands()`
 //! // status bar (chrome.rs), right side:                 if let Some(item) = self.ai_edit_status_item() { ... }
 //! //                                                    its press runs "ai.toggle_predictions".
-//! // editor right-click menu, "AI" submenu:              the ids in `ai_edit_menu_commands()`.
 //! // confirm_and_shutdown() / Quit:                      self.ai_edit_shutdown();
 //! ```
 //!
@@ -210,19 +209,6 @@ pub(super) fn ai_edit_commands() -> Vec<CommandDescriptor> {
         cmd("ai.setup_llamacpp", "Local AI: Set Up llama.cpp…", ""),
         cmd("ai.pick_gguf", "Local AI: Pick a Model File (.gguf)…", ""),
     ]
-}
-
-/// The ids of the right-click menu's AI submenu, in order (`Edit…`, the quick actions).
-pub(super) fn ai_edit_menu_commands() -> Vec<&'static str> {
-    let mut ids = vec!["ai.edit"];
-    ids.extend([
-        "ai.action_fix",
-        "ai.action_document",
-        "ai.action_simplify",
-        "ai.action_errors",
-        "ai.action_faster",
-    ]);
-    ids
 }
 
 impl super::HexApp {

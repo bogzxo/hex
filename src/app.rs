@@ -2334,34 +2334,6 @@ impl HexApp {
         }
     }
 
-    /// Route FindBar keys (`Ctrl+H`, `F3`, `Shift+F3`, `Escape`, `Enter`) before global shortcuts.
-    fn poll_find_bar_keys(&mut self, input: &InputState) -> bool {
-        if !self.find_bar.is_open() {
-            return false;
-        }
-        let mods = Modifiers {
-            control: input.down(Key::ControlLeft) || input.down(Key::ControlRight),
-            shift: input.down(Key::ShiftLeft) || input.down(Key::ShiftRight),
-            alt: input.down(Key::AltLeft) || input.down(Key::AltRight),
-            super_key: input.down(Key::SuperLeft) || input.down(Key::SuperRight),
-        };
-        let keys_to_check = [Key::Escape, Key::F3, Key::H, Key::Enter];
-        for key in keys_to_check {
-            if !input.pressed(key) {
-                continue;
-            }
-            if key == Key::H && !mods.control && !mods.super_key {
-                continue;
-            }
-            let handled = self.with_editor_and_find(|ed, find| find.handle_key(ed, key, mods));
-            self.mount_active_editor();
-            if handled {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Execute an `AppAction` immediately.
     pub fn dispatch(&mut self, action: AppAction) {
         if self.mode_covers_workbench() && commands::changes_the_code(&action) {

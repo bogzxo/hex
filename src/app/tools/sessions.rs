@@ -15,16 +15,15 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use horizon::ui::editor_services::{apply_lsp_edits, lsp_position_to_text_position};
-use horizon_text::{TextEdit as DocEdit, TextPosition};
-use horizon_tooling::lsp_encoding::column_to_byte;
+use horizon::ui::editor_services::apply_lsp_edits;
+use horizon_text::TextPosition;
 use horizon_tooling::{
     CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind,
 };
 
 use super::workspace_edits::{Asked, Edited};
 use crate::tools::lsp::RequestId;
-use crate::tools::{ExtensionEvent, HidlLayoutNode};
+use crate::tools::ExtensionEvent;
 
 /// The most requests whose marks are kept; answers to older ones are applied without a stale check
 /// of their own (the edit still has to fit the text).
@@ -58,7 +57,6 @@ pub(in crate::app) struct CompletionSession {
     pub(in crate::app) items: Vec<Completion>,
     /// The server only sent some of it and wants asking again as more is typed.
     pub(in crate::app) incomplete: bool,
-    pub(in crate::app) selected: usize,
 }
 
 /// What a hover said, with where.
@@ -84,15 +82,6 @@ pub(in crate::app) struct RenameSession {
     pub(in crate::app) range: Option<LspRange>,
 }
 
-/// The component tree the HIDL server last gave for a document.
-#[derive(Debug, Clone)]
-pub(in crate::app) struct LayoutSnapshot {
-    pub(in crate::app) path: PathBuf,
-    pub(in crate::app) version: Option<i32>,
-    pub(in crate::app) stale: bool,
-    pub(in crate::app) nodes: Vec<HidlLayoutNode>,
-}
-
 /// What the kept answers and requests of the language servers are, in one place for [`super::ToolsState`].
 #[derive(Debug, Default)]
 pub(in crate::app) struct IntelligenceState {
@@ -101,7 +90,6 @@ pub(in crate::app) struct IntelligenceState {
     pub(in crate::app) hover: Option<HoverSession>,
     pub(in crate::app) code_actions: Option<CodeActionsSession>,
     pub(in crate::app) rename: Option<RenameSession>,
-    pub(in crate::app) layout: Option<LayoutSnapshot>,
     pub(in crate::app) extension_events: Vec<ExtensionEvent>,
     /// The questions of servers that wait on a card, and how many there have been.
     pub(in crate::app) asked: Vec<Asked>,
@@ -171,14 +159,6 @@ impl fmt::Display for IntelligenceRefusal {
 }
 
 impl std::error::Error for IntelligenceRefusal {}
-
-/// What was done when a completion was accepted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) struct AcceptedCompletion {
-    /// Edits that came with it elsewhere (an import) that were left out because the text had
-    /// changed since they were written.
-    pub(in crate::app) additional_skipped: usize,
-}
 
 /// Where the caret of a document is and what it is made of, taken for a request or a check.
 struct Snapshot {
@@ -262,117 +242,6 @@ impl super::super::HexApp {
     }
 
     // -- accepting what is on offer -------------------------------------------------------
-
-    /// Moves the highlighted completion by `delta`, wrapping. Returns the new index.
-    pub(in crate::app) fn tools_completion_move(&mut self, delta: isize) -> Option<usize> {
-        let session = self.tools_state.intelligence.completion.as_mut()?;
-        let len = session.items.len() as isize;
-        if len == 0 {
-            return None;
-        }
-        session.selected = (session.selected as isize + delta).rem_euclid(len) as usize;
-        Some(session.selected)
-    }
-
-    /// Writes the completion `index` (the highlighted one when `None`) into the document and
-    /// dismisses the list. Replaces from the start of the word being completed to the caret, or
-    /// the range the server gave, and brings the edits that came with it (an import) when the text is
-    /// as it was. Typing since the request is followed on its line; any other change is
-    /// [`IntelligenceRefusal::Stale`].
-    pub(in crate::app) fn tools_accept_completion(
-        &mut self,
-        index: Option<usize>,
-    ) -> Result<AcceptedCompletion, IntelligenceRefusal> {
-        let session = self
-            .tools_state
-            .intelligence
-            .completion
-            .clone()
-            .ok_or(IntelligenceRefusal::NoSession)?;
-        let item = session
-            .items
-            .get(index.unwrap_or(session.selected))
-            .cloned()
-            .ok_or(IntelligenceRefusal::BadChoice)?;
-        let mark = session.mark;
-        let encoding = self.tools.lsp.position_encoding_of(&mark.path);
-        let result = self.with_editor(|ed| {
-            let tab = tab_index(ed, &mark.path)
-                .and_then(|i| ed.tab_mut(i))
-                .ok_or(IntelligenceRefusal::NotOpen)?;
-            let caret = tab.caret();
-            let doc = tab.document_mut();
-            let unchanged = doc.version() == mark.doc_version;
-            // Where the replacement starts and, for the text as it was, ends, on the line it was asked on
-            let start_column = match item
-                .replacement_start
-                .filter(|p| p.line as usize == mark.at.line)
-            {
-                Some(p) => column_to_byte(&mark.line_text, p.character, encoding),
-                None => mark.word_start,
-            };
-            let end_column = if unchanged {
-                match item
-                    .replacement_end
-                    .filter(|p| p.line as usize == mark.at.line)
-                {
-                    Some(p) => column_to_byte(&mark.line_text, p.character, encoding),
-                    None => mark.at.column,
-                }
-            } else {
-                // Typed since: the caret now ends what was typed, if it is still on the line
-                if caret.line != mark.at.line
-                    || doc.line_count() != mark.line_count
-                    || caret.column < start_column
-                    || !doc.line_at(mark.at.line).as_bytes().starts_with(
-                        &mark.line_text.as_bytes()[..start_column.min(mark.line_text.len())],
-                    )
-                {
-                    return Err(IntelligenceRefusal::Stale);
-                }
-                caret.column
-            };
-            let line = mark.at.line;
-            let text = item
-                .insert_text
-                .clone()
-                .unwrap_or_else(|| item.text.clone());
-            let mut batch = vec![DocEdit {
-                start: TextPosition::new(line, start_column),
-                end: TextPosition::new(line, end_column),
-                text,
-            }];
-            let mut skipped = 0;
-            if unchanged {
-                for extra in &item.additional_edits {
-                    let start = lsp_position_to_text_position(doc, extra.range.start, encoding);
-                    let end = lsp_position_to_text_position(doc, extra.range.end, encoding);
-                    batch.push(DocEdit {
-                        start,
-                        end,
-                        text: extra.new_text.clone(),
-                    });
-                }
-            } else {
-                skipped = item.additional_edits.len();
-            }
-            if doc.apply_edits(&batch) {
-                Ok(AcceptedCompletion {
-                    additional_skipped: skipped,
-                })
-            } else {
-                Err(IntelligenceRefusal::Unusable(
-                    "the completion's range does not fit the text".into(),
-                ))
-            }
-        });
-        if result.is_ok() {
-            self.tools_state.intelligence.completion = None;
-            self.tabs_dirty = true;
-            self.mount_active_editor();
-        }
-        result
-    }
 
     /// Applies the code action `index`: its edits, checked against the text they were written for,
     /// then its command, if it has one, asked of the server it came from. Dismisses the list.

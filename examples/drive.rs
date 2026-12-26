@@ -21,7 +21,7 @@
 //! ```
 //!
 //! Set `HEX_RUST_DATA_DIR` to a folder of its own. Without it nothing starts, so that nobody's settings change.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hex_ide::{AppAction, HexApp, LaunchOptions};

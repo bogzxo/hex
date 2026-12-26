@@ -259,7 +259,6 @@ struct ExtrasTrack {
     inlays_on: Option<(TabId, u64)>,
     lenses_on: Option<(TabId, u64)>,
     semantic_on: Option<u64>,
-    inline_on: Option<(TabId, u64, usize)>,
     /// The tab that was in front, to drop decorations when it changes.
     tab: Option<TabId>,
     /// The version the text last changed to and when, for the rest before asking again.
@@ -1539,7 +1538,7 @@ impl super::HexApp {
         if items.is_empty() {
             return false;
         }
-        self.tools_state.intelligence.completion = Some(CompletionSession { mark, items, incomplete: false, selected: 0 });
+        self.tools_state.intelligence.completion = Some(CompletionSession { mark, items, incomplete: false });
         self.ui.request_redraw();
         true
     }
@@ -1638,7 +1637,6 @@ impl super::HexApp {
                 mark,
                 items: list.items,
                 incomplete: list.incomplete,
-                selected: 0,
             });
         }
         self.mount_active_editor();

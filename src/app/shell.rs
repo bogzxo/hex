@@ -277,7 +277,7 @@ impl HexApp {
     /// ```ignore
     /// if let Some(action) = commands::poll_global_shortcut(c.input) { self.queue.push(action); }
     /// ```
-    /// with `self.shell_poll_shortcuts(c.input);` (keep the `poll_find_bar_keys` guard around it).
+    /// with `self.shell_poll_shortcuts(c.input);`.
     pub(super) fn shell_poll_shortcuts(&mut self, input: &InputState) {
         self.shell_poll_tab_menu(input);
         let ctx = self.shell_command_context();

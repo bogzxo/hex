@@ -824,7 +824,7 @@ fn first_script(
                 }
                 _ => {}
             }
-            let mut there = |window: &mut Window| match what {
+            let there = |window: &mut Window| match what {
                 "definition" => window.app().measure_path() == Some(file(n + 1)),
                 "suggestions" => {
                     let health = |code: &mut horizon::ui::editor::CodeEditor| {

@@ -22,8 +22,6 @@ pub(super) struct MessageBox {
     fill: Color,
     /// The text that the field and the draft of the repository both had last.
     known: String,
-    /// Whether a button that was pressed in it is still down.
-    pub(super) is_dragged: bool,
 }
 
 impl MessageBox {
@@ -45,7 +43,7 @@ impl MessageBox {
         code.set_tab_moves_focus(true);
         code.document_mut().set_close_pairs(false);
         code.set_font_size(12.5);
-        Self { code, font: Font::mono(), fill: Color::TRANSPARENT, known: String::new(), is_dragged: false }
+        Self { code, font: Font::mono(), fill: Color::TRANSPARENT, known: String::new() }
     }
 
     pub(super) fn set_font(&mut self, font: Font) {

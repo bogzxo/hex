@@ -385,21 +385,6 @@ impl super::HexApp {
         }
     }
 
-    /// The notice a chat shows for something Hex says about the agents (not the agent's own words).
-    fn agentic_note(&mut self, text: String) {
-        if self.agentic_state.fleet.selected_chat().is_none() {
-            self.agentic_new_chat();
-        }
-        let now = self.now_ms();
-        if let Some(id) = self.agentic_state.fleet.selected
-            && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
-        {
-            chat.messages.push(Message::new(Role::Notice, text, now));
-        }
-        self.agentic_state.stage = Stage::Chat;
-        self.agentic_state.dirty = true;
-    }
-
     /// "Agent systems...": every agent system, whether it is there, and how Hex serves them.
     /// Shown in a dismissible floating card instead of polluting the active chat transcript.
     fn agentic_show_systems(&mut self) {
@@ -858,18 +843,6 @@ impl super::HexApp {
             AgenticEvent::OpenSettings => self
                 .queue
                 .push(AppAction::RunCommand("settings.open".into())),
-            AgenticEvent::CopyLast => {
-                if let Some(text) = self
-                    .agentic_state
-                    .fleet
-                    .selected_chat()
-                    .and_then(|c| c.last_agent_text())
-                    .map(str::to_owned)
-                {
-                    self.agentic_state.clipboard.push(text);
-                    self.set_status("Copied the last answer", false);
-                }
-            }
             AgenticEvent::OpenFile(path) => {
                 let path = self.agentic_file_path(&path);
                 self.queue.push(AppAction::OpenFile(path));

@@ -24,7 +24,6 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::commands::Choice;
 use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
@@ -37,8 +36,7 @@ use crate::editor::TabId;
 use crate::extensions::{
     ASK_FOR_TRUST, EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest,
     ExtensionManifestFormat, ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
-    ExtensionViewContribution, Extensions, ExtensionsManagerView, Guarded, ManagerAction, Prepared,
-    TRUST_FILE, Trust, ViewHostAction,
+    ExtensionsManagerView, Guarded, ManagerAction, Prepared, TRUST_FILE, Trust, ViewHostAction,
 };
 
 /// How many messages of the extensions the manager lists, the newest ones.

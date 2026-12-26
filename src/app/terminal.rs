@@ -177,11 +177,6 @@ impl TerminalState {
     fn note_tab(&mut self, tab: TerminalTabId, panes: usize) {
         self.seen_panes.insert(tab, panes);
     }
-
-    /// True while a host-started task still runs.
-    pub(super) fn any_task_running(&self) -> bool {
-        !self.running_tasks.is_empty()
-    }
 }
 
 impl super::HexApp {

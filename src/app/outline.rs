@@ -891,12 +891,4 @@ impl HexApp {
             self.ui.set_z(background, 1);
         }
     }
-
-    /// The centre body rectangle `fit_layout` lays the welcome page and the breadcrumbs out in.
-    pub(super) fn outline_center_body(&self) -> Rect {
-        self.workbench_host
-            .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
-            .map(|wb| wb.center_rects().1)
-            .unwrap_or(Rect::ZERO)
-    }
 }
