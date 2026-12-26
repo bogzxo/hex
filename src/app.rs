@@ -609,7 +609,7 @@ impl HexApp {
 
     fn reveal_bottom_tab(&mut self, tab: BottomTab) {
         self.ensure_bottom_mounted();
-        // A host tab is chosen again: the debug console, values and task picker give way.
+        // A tab is chosen: the values and the task picker give way.
         self.tools_hide_bottom_widgets();
         self.bottom_tab = tab;
         self.bottom_visible = true;
@@ -632,13 +632,31 @@ impl HexApp {
         self.ui.get::<DockWorkbenchHost>(host)?.keyboard_pane()
     }
 
-    /// Gives the keyboard to the page of the bottom panel that is in front.
-    fn bottom_take_keyboard(&mut self) {
-        let page = match self.bottom_tab {
+    /// The page of the bottom panel that belongs to `tab`.
+    fn bottom_page(&self, tab: BottomTab) -> Option<WidgetId> {
+        match tab {
             BottomTab::Terminal => self.terminal_panel,
             BottomTab::Problems => self.problems_panel,
             BottomTab::Output => self.output_panel,
-        };
+            BottomTab::DebugConsole => self.tools_state.panel_ids.console,
+        }
+    }
+
+    /// Shows the page of `tab` in the bottom panel and hides the others.
+    fn bottom_show_page(&mut self, tab: BottomTab) {
+        let pages = BottomTab::ALL.map(|each| (self.bottom_page(each), each == tab));
+        self.with_bottom_ui(|pane_ui| {
+            for (page, shown) in pages {
+                if let Some(page) = page {
+                    pane_ui.set_visible(page, shown);
+                }
+            }
+        });
+    }
+
+    /// Gives the keyboard to the page of the bottom panel that is in front.
+    fn bottom_take_keyboard(&mut self) {
+        let page = self.bottom_page(self.bottom_tab);
         self.dock.focus_tool_panel(BOTTOM_ID);
         if let Some(host) = self.workbench_host {
             if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host) {
@@ -2882,19 +2900,7 @@ impl HexApp {
             return;
         }
         self.ensure_bottom_mounted();
-        let tab = self.bottom_tab;
-        let (term, prob, out) = (self.terminal_panel, self.problems_panel, self.output_panel);
-        self.with_bottom_ui(|pane_ui| {
-            if let Some(w) = term {
-                pane_ui.set_visible(w, tab == BottomTab::Terminal);
-            }
-            if let Some(w) = prob {
-                pane_ui.set_visible(w, tab == BottomTab::Problems);
-            }
-            if let Some(w) = out {
-                pane_ui.set_visible(w, tab == BottomTab::Output);
-            }
-        });
+        self.bottom_show_page(self.bottom_tab);
         self.shell_sync_dock_panels();
     }
 

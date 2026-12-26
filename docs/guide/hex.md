@@ -116,7 +116,7 @@ The change of an image is shown as two images. They stand beside each other, or 
 | F10 | One line further |
 | F11 | Into the function that is called |
 
-While the program stands still, the values are beside the lines of the code.
+While the program stands still, the values are beside the lines of the code. **Ctrl+Shift+Y** opens the Debug Console in the panel at the bottom. An expression that you type there is worked out with the values of the function where the program stopped.
 
 **Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
 

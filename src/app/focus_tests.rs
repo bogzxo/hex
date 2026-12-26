@@ -3,9 +3,10 @@
 use std::fs;
 use std::sync::Arc;
 
+use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_input::{InputEvent, Key};
-use horizon_ui::commands::KeyStroke;
+use horizon_ui::commands::{KeyStroke, parse_chord};
 
 use crate::app::commands::CommandContext;
 use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
@@ -15,6 +16,7 @@ use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::EditorTab;
 use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
+use crate::tools::debug_ui::DebugConsolePanel;
 
 /// Types a letter and says whether the file in front has it.
 fn typing_arrives(window: &mut Window) -> bool {
@@ -218,6 +220,7 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
         ("view.tools", ["sidebar", "text", "sidebar"]),
         ("panel.problems", ["bottom", "bottom", "bottom"]),
         ("panel.output", ["bottom", "bottom", "bottom"]),
+        ("debug.show_console", ["bottom", "bottom", "bottom"]),
         ("vcs.refresh", ["text", "text", "text"]),
         ("dawn.zen", ["text", "text", "text"]),
         ("dawn.focus", ["text", "text", "text"]),
@@ -243,6 +246,53 @@ fn a_panel_that_is_closed_or_only_brought_up_leaves_the_keyboard_with_the_text()
         let _ = fs::remove_dir_all(&folder);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The name of the tab of the bottom panel that is marked.
+fn marked(window: &mut Window) -> String {
+    let hex = app(window);
+    let strip = hex.bottom_tabs.expect("the tabs");
+    let at = hex.with_bottom_ui(|ui| ui.get_mut::<TabStripView>(strip).and_then(|view| view.strip.active())).flatten();
+    BottomTab::ALL[at.expect("a tab")].label().to_owned()
+}
+
+#[test]
+fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
+    let (mut window, folder) = with_a_file("console");
+    begin_again(&mut window);
+    let code = text(&mut window);
+    press(&mut window, parse_chord("Ctrl+Shift+Y").expect("a shortcut").first);
+    window.frame();
+    window.0.push_input(InputEvent::Text("1 + 1".to_owned()));
+    window.frame();
+    window.frame();
+    assert_eq!(marked(&mut window), "Debug Console");
+    let hex = app(&mut window);
+    assert!(hex.bottom_visible && hex.bottom_tab == BottomTab::DebugConsole);
+    let console = hex.tools_state.panel_ids.console.expect("the console");
+    let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+    assert_eq!(typed.flatten().as_deref(), Some("1 + 1"));
+    assert_eq!(text(&mut window), code);
+
+    // Nothing else is left beside the terminal, neither the console nor what covers the tabs. Without a shell, as the
+    // terminal isn't what is looked at.
+    let hex = app(&mut window);
+    hex.terminal_with(|terminal| terminal.open_tab(None, None, false));
+    for before in ["debug.show_console", "hidl.values"] {
+        app(&mut window).dispatch(AppAction::RunCommand(before.to_owned()));
+        window.frame();
+        let hex = app(&mut window);
+        let (terminal, ids) = (hex.terminal_panel.expect("the terminal"), hex.tools_state.panel_ids);
+        assert!(!hex.with_bottom_ui(|ui| ui.is_visible(terminal)).expect("a panel"), "{before}");
+        hex.terminal_reveal();
+        window.frame();
+        let pages = [terminal, ids.console.expect("the console"), ids.values.expect("the values")];
+        let shown = app(&mut window).with_bottom_ui(|ui| pages.map(|page| ui.is_visible(page)));
+        assert_eq!(shown, Some([true, false, false]), "{before}");
+        assert_eq!(marked(&mut window), "Terminal", "{before}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(&folder);
 }
 
 #[test]

@@ -195,7 +195,8 @@ impl HexApp {
             match self.bottom_tab {
                 BottomTab::Terminal => self.guidance_reveal(Feature::Terminal),
                 BottomTab::Problems => self.guidance_reveal(Feature::Problems),
-                _ => {}
+                BottomTab::DebugConsole => self.guidance_reveal(Feature::DebugPanel),
+                BottomTab::Output => {}
             }
         }
         if self.status.errors > 0 {

@@ -56,16 +56,18 @@ pub enum BottomTab {
     Terminal,
     Problems,
     Output,
+    DebugConsole,
 }
 
 impl BottomTab {
-    pub const ALL: [Self; 3] = [Self::Terminal, Self::Problems, Self::Output];
+    pub const ALL: [Self; 4] = [Self::Terminal, Self::Problems, Self::Output, Self::DebugConsole];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::Problems => "Problems",
             Self::Output => "Output",
+            Self::DebugConsole => "Debug Console",
         }
     }
 }

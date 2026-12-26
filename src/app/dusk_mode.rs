@@ -191,23 +191,9 @@ impl super::HexApp {
             changed = true;
         }
         // Toggle bottom-pane child widgets directly without calling `sync_bottom_visibility()`.
-        let (term_id, prob_id, out_id, strip_id, collapse_id) = (
-            self.terminal_panel,
-            self.problems_panel,
-            self.output_panel,
-            self.bottom_tabs,
-            self.bottom_collapse,
-        );
+        self.bottom_show_page(page_tab);
+        let (strip_id, collapse_id) = (self.bottom_tabs, self.bottom_collapse);
         self.with_bottom_ui(|pane_ui| {
-            if let Some(id) = term_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Terminal);
-            }
-            if let Some(id) = prob_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Problems);
-            }
-            if let Some(id) = out_id {
-                pane_ui.set_visible(id, page_tab == BottomTab::Output);
-            }
             if let Some(strip) = strip_id {
                 pane_ui.set_visible(strip, false);
             }

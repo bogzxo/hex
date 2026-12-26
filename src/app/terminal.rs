@@ -323,6 +323,7 @@ impl super::HexApp {
 
     /// Makes the Terminal bottom tab visible and focused (no shell started here).
     pub(super) fn terminal_reveal(&mut self) {
+        self.tools_hide_bottom_widgets();
         self.bottom_tab = BottomTab::Terminal;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);
@@ -368,7 +369,7 @@ impl super::HexApp {
     /// `AppAction::ToggleOrFocusTerminal`: hides the panel when the terminal is already the
     /// visible bottom tab, otherwise shows it and starts a shell if none is running.
     pub(super) fn terminal_toggle_or_focus(&mut self) {
-        if self.bottom_visible && self.bottom_tab == BottomTab::Terminal {
+        if self.terminal_visible() {
             self.bottom_visible = false;
             self.dock.set_tool_panel_visible(BOTTOM_ID, false);
             self.sync_bottom_visibility();
@@ -504,8 +505,7 @@ impl super::HexApp {
 
     /// Moves keyboard focus between the editor and the terminal (`hex_terminal_focus`).
     pub(super) fn terminal_toggle_focus(&mut self) {
-        let visible = self.bottom_visible && self.bottom_tab == BottomTab::Terminal;
-        if visible && self.terminal_is_focused() {
+        if self.terminal_visible() && self.terminal_is_focused() {
             self.focus_editor_slot();
         } else {
             self.terminal_show();
@@ -525,7 +525,7 @@ impl super::HexApp {
     }
 
     fn terminal_visible(&self) -> bool {
-        self.bottom_visible && self.bottom_tab == BottomTab::Terminal
+        self.bottom_visible && self.bottom_tab == BottomTab::Terminal && self.tools_state.panel_ids.in_front.is_none()
     }
 
     /// Files dropped on the window at `point` (UI space, the same as the terminal's pane

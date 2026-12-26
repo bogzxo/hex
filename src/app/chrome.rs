@@ -44,7 +44,6 @@ pub(super) struct ChromeState {
     strip: Vec<(BottomTab, WidgetId)>,
     strip_expand: Option<WidgetId>,
     strip_shown: bool,
-    strip_labels: [String; 3],
     strip_problems: Option<usize>,
     work_slot: Option<usize>,
     work_text: String,
@@ -308,7 +307,7 @@ impl HexApp {
 
         // The panel strip.
         self.chrome.strip.clear();
-        for tab in [BottomTab::Problems, BottomTab::Output, BottomTab::Terminal] {
+        for tab in [BottomTab::Problems, BottomTab::Output, BottomTab::DebugConsole, BottomTab::Terminal] {
             let mut button = Button::new(tab.label());
             button.set_flat(true);
             let _ = button.set_icon(bottom_tab_icon_name(tab));
@@ -783,7 +782,8 @@ impl HexApp {
             let used = match tab {
                 BottomTab::Problems => self.guidance_is_visible(Feature::Problems),
                 BottomTab::Terminal => self.guidance_is_visible(Feature::Terminal),
-                _ => true,
+                BottomTab::DebugConsole => self.guidance_is_visible(Feature::DebugPanel),
+                BottomTab::Output => true,
             };
             self.ui.set_visible(id, shown && used);
             if !used {
@@ -1200,20 +1200,11 @@ impl HexApp {
         let problems = self.status.errors + self.status.warnings;
         if self.chrome.strip_problems != Some(problems) {
             self.chrome.strip_problems = Some(problems);
-            let wanted = [
-                format!("Problems {problems}"),
-                "Output".to_owned(),
-                "Terminal".to_owned(),
-            ];
-            for (i, &(_, id)) in self.chrome.strip.iter().enumerate() {
-                if self.chrome.strip_labels[i] != wanted[i] {
-                    if let Some(button) = self.ui.get_mut::<Button>(id) {
-                        button.label = wanted[i].clone();
-                    }
-                    self.chrome.strip_labels[i] = wanted[i].clone();
-                    self.layout_dirty = true;
-                }
+            let strip = self.chrome.strip.iter().find(|(tab, _)| *tab == BottomTab::Problems);
+            if let Some(button) = strip.and_then(|&(_, id)| self.ui.get_mut::<Button>(id)) {
+                button.label = format!("Problems {problems}");
             }
+            self.layout_dirty = true;
         }
         if self.chrome.strip_shown
             != (!self.bottom_visible && !self.dawn_chrome_hidden() && !self.mode_covers_workbench())

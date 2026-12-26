@@ -1171,6 +1171,7 @@ fn bottom_tab_key(tab: BottomTab) -> &'static str {
         BottomTab::Terminal => "terminal",
         BottomTab::Problems => "problems",
         BottomTab::Output => "output",
+        BottomTab::DebugConsole => "debug_console",
     }
 }
 
@@ -1178,6 +1179,7 @@ fn parse_bottom_tab(key: &str) -> BottomTab {
     match key {
         "problems" => BottomTab::Problems,
         "output" => BottomTab::Output,
+        "debug_console" => BottomTab::DebugConsole,
         _ => BottomTab::Terminal,
     }
 }
