@@ -225,7 +225,7 @@ impl EngineWorkspaceView {
             return false;
         }
         if let Some(saved) = self.editors.save() {
-            return self.end_save(saved, wait);
+            return self.end_editors(saved, wait);
         }
         let handed_over = self.document.as_ref().map_or(Ok(()), |document| {
             // Who saves a scene without changes wants its file. With changes it is asked first.
@@ -237,6 +237,22 @@ impl EngineWorkspaceView {
             }
         });
         self.end_save(handed_over, wait)
+    }
+
+    /// Asks about the files of editors that another program changed as well. None of them is written before somebody decides.
+    fn ask_for_editors(&mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        for file in self.editors.questions() {
+            result = Err(why_not_saved(&file, &EditorError::Changed(file.clone())));
+            self.saves.changed(file);
+        }
+        result
+    }
+
+    /// The same as [`end_save`](Self::end_save) after something was done with the editors of files.
+    fn end_editors(&mut self, done: Result<(), String>, wait: bool) -> bool {
+        let fine = self.end_save(done, wait);
+        self.ask_for_editors().is_ok() && fine
     }
 
     /// Saves the shown document. Whether its file has it now, for who reads the file next.
@@ -275,6 +291,9 @@ impl EngineWorkspaceView {
     /// and is asked about again.
     pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
         self.finish_saves();
+        if let Some(kept) = self.editors.of_file(path).map(|editor| editor.keep_mine()) {
+            return self.end_editors(kept, false);
+        }
         let (saves, document) = self.kept(path);
         let Some(document) = document else { return false };
         let handed_over = match std::fs::read_to_string(path) {
@@ -290,6 +309,9 @@ impl EngineWorkspaceView {
 
     /// Shows what another program wrote into the file. One step back brings the changes made here again.
     pub(crate) fn take_other(&mut self, path: &Path) -> bool {
+        if let Some(taken) = self.editors.of_file(path).map(|editor| editor.take_other()) {
+            return self.end_editors(taken, false);
+        }
         let read = std::fs::read_to_string(path);
         let read = read.map_err(|source| why_not_saved(path, &EditorError::Io { path: path.to_owned(), source }));
         let taken = read.and_then(|text| {
@@ -312,12 +334,44 @@ impl EngineWorkspaceView {
             return false;
         }
         self.finish_saves();
+        if self.editors.of_file(path).is_some() {
+            let result = self.write_editor_as(path, target);
+            return self.end_editors(result, false);
+        }
         let named = with_ending(target, path);
         if super::same_file(&named, path) {
             return self.keep_mine(path);
         }
         let result = self.write_as(path, named, target);
         self.end_save(result, false)
+    }
+
+    /// The same for the editor whose changes go to `path`. It can't go on in another file, since a rig belongs to the model
+    /// beside it, so it goes on with what its own file has.
+    fn write_editor_as(&mut self, path: &Path, chosen: &Path) -> Result<(), String> {
+        let named = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let own = named(path);
+        let ending = own.split_once('.').map_or("", |(_, ending)| ending);
+        let mut name = named(chosen);
+        if !name.ends_with(&format!(".{ending}")) {
+            name = format!("{}.{ending}", name.strip_suffix(".hor").unwrap_or(&name));
+        }
+        let target = chosen.with_file_name(&name);
+        let same = super::same_file(&target, path);
+        // Whether to write over it was asked for the name that was chosen, not for the one it got here.
+        if !same && target != chosen && target.exists() {
+            return Err(format!("{name} is there already. Choose another name."));
+        }
+        if !same && self.is_unsaved(&target) {
+            return Err(format!("{name} is open. Choose another name."));
+        }
+        let editor = self.editors.of_file(path).ok_or("Nothing is open to save")?;
+        if same {
+            return editor.keep_mine();
+        }
+        editor.save_as(&target)?;
+        self.saves.news.push(SaveNews::Saved(target));
+        Ok(())
     }
 
     fn write_as(&mut self, path: &Path, target: PathBuf, chosen: &Path) -> Result<(), String> {
@@ -377,7 +431,7 @@ impl EngineWorkspaceView {
 
     /// Whether the document at `path` has changes that aren't in its file.
     pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
-        self.unsaved_open_documents().any(|document| document.path == path) || self.editors.unsaved().iter().any(|unsaved| unsaved == path)
+        self.unsaved_open_documents().any(|document| document.path == path) || self.editors.is_unsaved(path)
     }
 
     /// Hands every document that isn't saved to the disk without holding up the window. How many they are, or `None` if
@@ -390,7 +444,7 @@ impl EngineWorkspaceView {
             count += 1;
             result = result.and(self.saves.hand_over(document, true));
         }
-        (count == 0 || self.end_save(result, false)).then_some(count)
+        (count == 0 || self.end_editors(result, false)).then_some(count)
     }
 
     /// Changes the file of a prefab that a command loaded. What was on its way to it has to be there before.
@@ -473,6 +527,8 @@ impl EngineWorkspaceView {
             result = result.and(self.saves.hand_over(document, true));
         }
         let (_, errors) = self.collect_saves(None);
+        // Whoever closes Hex has to decide before as well.
+        let result = result.and(self.ask_for_editors());
         // Who asked for it says what failed. A question stays one.
         self.saves.news.retain(|news| !matches!(news, SaveNews::Failed(_)));
         result.and(errors.into_iter().next().map_or(Ok(()), Err))
@@ -561,6 +617,8 @@ impl EngineWorkspaceView {
                 }
             }
         }
+        // What an editor heard of its file meanwhile.
+        let _ = self.ask_for_editors();
         if self.saves.waits_for_preview && !self.is_preview() {
             self.saves.waits_for_preview = false;
             self.saves.news.push(SaveNews::Settled(vec![KEEP_OR_STOP.to_owned()]));

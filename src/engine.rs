@@ -34,6 +34,7 @@ pub(crate) use saves::SaveNews;
 mod prefabs;
 pub(crate) mod publish;
 mod path3d;
+mod rig3d;
 pub(crate) mod runtime;
 mod saves;
 mod schema3d;
@@ -131,6 +132,8 @@ enum Hit {
     OpenPrefab,
     ApplyPrefab,
     RevertPrefab,
+    /// The rig of a model, by its path in the project.
+    EditRig(String),
     AddComponent,
     Component(String),
     FoldComponent(usize),
@@ -2558,6 +2561,11 @@ impl EngineWorkspaceView {
             Hit::OpenPrefab => self.prefab_command("open"),
             Hit::ApplyPrefab => self.prefab_command("apply"),
             Hit::RevertPrefab => self.prefab_command("revert"),
+            Hit::EditRig(model) => {
+                if let Some(root) = self.project.clone().or_else(|| self.root.clone()) {
+                    self.open_rig(&root.join(horizon::assets3d::AssetPath::new(&model).file()));
+                }
+            }
             Hit::AddComponent if matches!(self.popup, Some(Popup::Components)) => (self.popup, self.edit) = (None, None),
             Hit::AddComponent => {
                 self.popup = Some(Popup::Components);
@@ -2609,6 +2617,7 @@ impl EngineWorkspaceView {
                             Some(Category::Scenes | Category::Prefabs) => self.load(path),
                             Some(Category::Scripts) => self.files_to_open.push((path, None)),
                             Some(Category::Sprites) => self.dock.tab = Tab::Animation,
+                            _ if incoming::is_model(&path) => self.open_rig(&path),
                             _ => {}
                         }
                     }
