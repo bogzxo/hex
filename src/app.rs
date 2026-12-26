@@ -2526,8 +2526,12 @@ impl HexApp {
             }
             AppAction::FormatActive => self.tools_format_active(),
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
-            AppAction::GoToDefinition => self.tools_go_to_definition(),
-            AppAction::FindReferences => self.tools_find_references(),
+            AppAction::GoToDefinition => {
+                self.tools_go_to_definition();
+            }
+            AppAction::FindReferences => {
+                self.tools_find_references();
+            }
             AppAction::NewTerminal => {
                 self.ensure_bottom_mounted();
                 self.terminal_new_tab(None);

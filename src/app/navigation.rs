@@ -50,6 +50,8 @@
 //! // File system changes / RefreshWorkspace: `self.nav_invalidate_index()`.
 //! ```
 
+mod by_name;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -361,6 +363,8 @@ pub(super) struct NavigationState {
     answered: u64,
     files: FileIndex,
     symbols: SymbolIndex,
+    /// The definition that is looked for without a language server.
+    by_name: Option<by_name::Wanted>,
     /// Outline of every open document, read again only when its version changes.
     outlines: HashMap<TabId, (u64, Arc<Vec<SymbolEntry>>)>,
     /// Files visited this session, most recent first.
@@ -543,6 +547,7 @@ const fn symbol_icon(kind: SymbolKind) -> &'static str {
         SymbolKind::Module => "symbol-namespace",
         SymbolKind::Entity => "symbol-object",
         SymbolKind::Event => "symbol-event",
+        SymbolKind::Implementation => "symbol-structure",
         SymbolKind::Other => "symbol-misc",
     }
 }
@@ -1219,6 +1224,7 @@ impl super::HexApp {
         self.workspace_tree_follows();
         self.nav_walk_tick();
         self.nav_poll_indexes();
+        self.by_name_tick();
         self.nav_poll_picker();
         self.nav_preview_selection();
         self.nav_apply_pending_select();
@@ -1541,6 +1547,7 @@ impl super::HexApp {
         let (tx, rx) = mpsc::channel();
         index.building = Some(rx);
         let roots = roots.to_vec();
+        let wake = self.tools.debug.waker();
         run_in_background(move || {
             let (hidden, skipped, use_ignore_files) = &rules;
             let excludes = Excludes::new(hidden, skipped, *use_ignore_files);
@@ -1553,6 +1560,9 @@ impl super::HexApp {
                 .take(MAX_INDEXED_FILES)
                 .map(|file| file.path);
             let _ = tx.send((generation, index_files(&roots, paths)));
+            if let Some(wake) = wake {
+                wake();
+            }
         });
     }
 
@@ -1576,12 +1586,17 @@ impl super::HexApp {
         index.cancel = Some(cancel.clone());
         let (tx, rx) = mpsc::channel();
         index.building = Some(rx);
+        let wake = self.tools.debug.waker();
         run_in_background(move || {
             index_symbols_in_parts(&files, Some(&*cancel), |part| {
                 let _ = tx.send(Some(part));
             });
             if !cancel.load(Ordering::Relaxed) {
                 let _ = tx.send(None);
+                // Go to Definition may wait for it in a window that stands still.
+                if let Some(wake) = wake {
+                    wake();
+                }
             }
         });
     }

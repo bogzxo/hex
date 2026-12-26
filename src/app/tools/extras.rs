@@ -1020,7 +1020,7 @@ impl super::super::HexApp {
         let count = u32::try_from(line_count).unwrap_or(u32::MAX);
         self.tools_state.extras.semantic_wants_full = false;
         if self.tools.request_semantic_tokens(&path, count).is_none() {
-            self.tools_notify_no_server(&path, "semantic highlighting");
+            self.tools_notify_no_server(&path, "Semantic highlighting");
         }
     }
 

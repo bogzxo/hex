@@ -33,6 +33,8 @@ pub enum SymbolKind {
     Entity,
     /// What a script does when something happens, `on ready`.
     Event,
+    /// `impl` of a type that is declared elsewhere.
+    Implementation,
     Other,
 }
 
@@ -53,6 +55,7 @@ impl SymbolKind {
             Self::Module => "module",
             Self::Entity => "entity",
             Self::Event => "event",
+            Self::Implementation => "impl",
             Self::Other => "symbol",
         }
     }
@@ -71,13 +74,19 @@ impl SymbolKind {
             Self::Module => "namespace",
             Self::Entity => "entity",
             Self::Event => "event",
+            Self::Implementation => "impl",
             Self::Other => "other",
         }
     }
 
     /// Whether Go to All lists this kind (`HexCodeIndex.GoesToAll`), the types and members of code.
     pub const fn goes_to_all(self) -> bool {
-        !matches!(self, Self::Module | Self::Event | Self::Other)
+        !matches!(self, Self::Module | Self::Event | Self::Implementation | Self::Other)
+    }
+
+    /// Whether a name comes from there, what Go to Definition goes to.
+    pub const fn is_declaration(self) -> bool {
+        !matches!(self, Self::Event | Self::Implementation | Self::Other)
     }
 
     /// What a kind adds to a name's score, types before members before values (`HexCodeIndex.KindScore`).
@@ -1473,7 +1482,7 @@ fn parse_rust_symbol(trimmed: &str) -> Option<(SymbolKind, &str, usize, bool)> {
         let target = r.split_whitespace().find(|t| !t.starts_with('<'))?;
         let name = ident_prefix(target)?;
         let off = trimmed.len() - r.len();
-        return Some((SymbolKind::Struct, name, off, true));
+        return Some((SymbolKind::Implementation, name, off, true));
     } else {
         return None;
     };

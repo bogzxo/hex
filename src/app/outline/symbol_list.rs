@@ -48,6 +48,7 @@ fn symbol_icon(kind: SymbolKind, is_impl: bool) -> &'static str {
         SymbolKind::Module => "symbol-module",
         SymbolKind::Entity => "symbol-object",
         SymbolKind::Event => "symbol-event",
+        SymbolKind::Implementation => "symbol-structure",
         SymbolKind::Other => "symbol-misc",
     }
 }
@@ -57,7 +58,11 @@ fn symbol_color(kind: SymbolKind, is_impl: bool, theme: &Theme) -> Color {
         return theme.muted;
     }
     match kind {
-        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Entity => {
+        SymbolKind::Class
+        | SymbolKind::Struct
+        | SymbolKind::Enum
+        | SymbolKind::Entity
+        | SymbolKind::Implementation => {
             theme.warning()
         }
         SymbolKind::Interface | SymbolKind::Trait => theme.info(),

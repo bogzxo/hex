@@ -323,7 +323,7 @@ impl super::HexApp {
             "lsp.document_symbols" => {
                 if let Some(loc) = self.active_location() {
                     if self.tools.request_document_symbols(&loc.path).is_none() {
-                        self.tools_notify_no_server(&loc.path, "document symbols");
+                        self.tools_notify_no_server(&loc.path, "The list of symbols");
                     }
                 }
                 true
@@ -500,7 +500,7 @@ impl super::HexApp {
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
             None if self.intelligence_offer_words(mark.clone()) => {}
-            None => self.tools_notify_no_server(&mark.path, "completion"),
+            None => self.tools_notify_no_server(&mark.path, "Code completion"),
         }
     }
 
@@ -514,23 +514,26 @@ impl super::HexApp {
             .request_hover(&mark.path, mark.lsp.line, mark.lsp.character);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "hover"),
+            None => self.tools_notify_no_server(&mark.path, "The hover tooltip"),
         }
     }
 
     /// Requests go-to-definition at the active caret.
-    pub(super) fn tools_go_to_definition(&mut self) {
+    /// `false` when no answer comes.
+    pub(super) fn tools_go_to_definition(&mut self) -> bool {
         self.rooms_forget_peek();
         let Some(mark) = self.tools_request_origin(None) else {
-            return;
+            return false;
         };
-        if self
+        let asked = self
             .tools
             .request_definition(&mark.path, mark.lsp.line, mark.lsp.character)
-            .is_none()
-        {
-            self.tools_notify_no_server(&mark.path, "go to definition");
+            .is_some();
+        let comes = asked || self.by_name_go_to_definition(&mark);
+        if !comes {
+            self.tools_notify_no_server(&mark.path, "Go to Definition");
         }
+        comes
     }
 
     /// Goes to what implements the symbol at the caret, or to where its type is declared.
@@ -541,9 +544,9 @@ impl super::HexApp {
         };
         let (path, line, character) = (&mark.path, mark.lsp.line, mark.lsp.character);
         let (asked, what) = if implementation {
-            (self.tools.request_implementation(path, line, character), "go to implementation")
+            (self.tools.request_implementation(path, line, character), "Go to Implementation")
         } else {
-            (self.tools.request_type_definition(path, line, character), "go to type definition")
+            (self.tools.request_type_definition(path, line, character), "Go to Type Definition")
         };
         if asked.is_none() {
             self.tools_notify_no_server(&mark.path, what);
@@ -551,17 +554,19 @@ impl super::HexApp {
     }
 
     /// Requests all references at the active caret (logs places to Output and jumps to first).
-    pub(super) fn tools_find_references(&mut self) {
+    /// `false` when no answer comes.
+    pub(super) fn tools_find_references(&mut self) -> bool {
         let Some(mark) = self.tools_request_origin(None) else {
-            return;
+            return false;
         };
-        if self
+        let asked = self
             .tools
             .request_references(&mark.path, mark.lsp.line, mark.lsp.character, true)
-            .is_none()
-        {
-            self.tools_notify_no_server(&mark.path, "find references");
+            .is_some();
+        if !asked {
+            self.tools_notify_no_server(&mark.path, "Find All References");
         }
+        asked
     }
 
     /// Asks whether the symbol at the caret can be renamed. The answer fills the rename session
@@ -576,7 +581,7 @@ impl super::HexApp {
             .request_prepare_rename(&mark.path, mark.lsp.line, mark.lsp.character);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "rename"),
+            None => self.tools_notify_no_server(&mark.path, "Rename Symbol"),
         }
     }
 
@@ -602,7 +607,7 @@ impl super::HexApp {
             .request_rename(&mark.path, mark.lsp.line, mark.lsp.character, trimmed);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "rename"),
+            None => self.tools_notify_no_server(&mark.path, "Rename Symbol"),
         }
     }
 
@@ -621,7 +626,7 @@ impl super::HexApp {
             .request_format(&mark.path, tab_size, insert_spaces);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "formatting"),
+            None => self.tools_notify_no_server(&mark.path, "Format Document"),
         }
     }
 
@@ -634,7 +639,7 @@ impl super::HexApp {
         let id = self.tools.request_code_actions(&mark.path, range, None);
         match id {
             Some(_) => self.tools_keep_mark(id, mark),
-            None => self.tools_notify_no_server(&mark.path, "code actions"),
+            None => self.tools_notify_no_server(&mark.path, "Quick Fix"),
         }
     }
 
@@ -1390,59 +1395,38 @@ impl super::HexApp {
     }
 
     pub(super) fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
-        let msg = match self.tools.select_server_for_document(path, None) {
-            ServerSelection::NoServer => {
-                let hor = path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("hor"));
-                if hor
-                    && !self
-                        .tools
-                        .policy
-                        .is_server_enabled(crate::tools::HIDL_SERVER_NAME)
-                {
-                    format!("The HIDL language server is off: no {action}.")
-                } else if hor {
-                    format!(
-                        "This .hor file's language is not HIDL: no language server for {action}."
-                    )
-                } else {
-                    format!("No language server configured for {action}.")
-                }
+        let said = self.tools_needs_server(path, action);
+        self.set_status(said, false);
+    }
+
+    /// Why `action` can't ask a language server about `path`.
+    pub(super) fn tools_needs_server(&self, path: &Path, action: &str) -> String {
+        let hidl = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("hor"));
+        let hidl_is_on = self.tools.policy.is_server_enabled(crate::tools::HIDL_SERVER_NAME);
+        let title = |server: &str| self.tools_server_title(server);
+        let what = match self.tools.select_server_for_document(path, None) {
+            ServerSelection::NoServer if hidl && !hidl_is_on => {
+                "the HIDL language server, which is turned off in the settings".to_owned()
             }
+            ServerSelection::NoServer if hidl => "a language server, and this .hor file isn't HIDL".to_owned(),
+            ServerSelection::NoServer => "a language server, and there is none for this kind of file".to_owned(),
             ServerSelection::Disabled { server_name } => {
-                format!("Language server '{server_name}' is disabled.")
+                format!("the {}, which is turned off in the settings", title(&server_name))
             }
-            ServerSelection::Selected {
-                spec,
-                needs_satisfied: false,
-                ..
-            } => format!("'{}' requires a project file before {action}.", spec.name),
-            ServerSelection::Selected {
-                spec,
-                located: None,
-                command,
-                ..
-            } => format!(
-                "'{}' ({command}) is not installed on PATH ({action} unavailable).",
-                spec.name
-            ),
-            ServerSelection::Selected {
-                spec,
-                trusted: false,
-                ..
-            } => format!(
-                "Opt in to '{}' in this workspace to enable {action}.",
-                spec.name
-            ),
+            ServerSelection::Selected { spec, needs_satisfied: false, .. } => {
+                format!("the {}, and that needs a project file", title(&spec.name))
+            }
+            ServerSelection::Selected { spec, located: None, .. } => {
+                format!("the {}, which isn't installed", title(&spec.name))
+            }
+            ServerSelection::Selected { spec, trusted: false, .. } => {
+                format!("the {}, which waits until this folder is trusted", title(&spec.name))
+            }
             ServerSelection::Selected { spec, .. } => {
-                format!(
-                    "Language server '{}' is not running for this file.",
-                    spec.name
-                )
+                format!("the {}, which doesn't run for this file", title(&spec.name))
             }
         };
-        self.set_status(msg, false);
+        format!("{action} needs {what}.")
     }
 }
 

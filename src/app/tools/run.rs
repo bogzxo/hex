@@ -719,7 +719,7 @@ impl super::super::HexApp {
             .select_server_for_document(&path, Some(lang.as_str()))
         {
             ServerSelection::NoServer => {
-                self.tools_notify_no_server(&path, "starting a language server");
+                self.set_status("There is no language server for this kind of file.", false);
                 return;
             }
             ServerSelection::Disabled { server_name } => {
@@ -768,7 +768,7 @@ impl super::super::HexApp {
     }
 
     /// A server as people know it, `Rust language server (rust-analyzer)`.
-    fn tools_server_title(&self, server: &str) -> String {
+    pub(in crate::app) fn tools_server_title(&self, server: &str) -> String {
         let catalog = &self.tools.catalog;
         let Some(spec) = catalog.server(server) else { return format!("{SERVER} {server}") };
         let language = self.editor.name_of_language(&spec.language_id).unwrap_or_else(|| server.to_owned());

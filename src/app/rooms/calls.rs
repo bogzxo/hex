@@ -241,7 +241,7 @@ impl HexApp {
             .prepare_calls(&mark.path, at.line, at.character)
         {
             Some(id) => self.rooms_state.asked.function = Some((id, mark.path, incoming)),
-            None => self.tools_notify_no_server(&mark.path, "calls"),
+            None => self.tools_notify_no_server(&mark.path, "The call hierarchy"),
         }
     }
 

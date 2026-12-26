@@ -1831,12 +1831,12 @@ impl super::HexApp {
     /// debugger when inspecting a symbol).
     fn intelligence_request_peek(&mut self, references: bool) {
         if references {
-            self.tools_find_references();
-            self.set_status("Peek References: querying language server…", false);
-        } else {
-            self.tools_go_to_definition();
+            if self.tools_find_references() {
+                self.set_status("Looking for the references…", false);
+            }
+        } else if self.tools_go_to_definition() {
             self.rooms_await_peek();
-            self.set_status("Peek Definition: querying language server…", false);
+            self.set_status("Looking for the definition…", false);
         }
     }
 
