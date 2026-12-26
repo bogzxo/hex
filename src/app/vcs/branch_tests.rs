@@ -12,7 +12,7 @@ use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::vcs::{
-    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RepositoryState, SourceControlAction, commit_row_menu,
+    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SourceControlAction, commit_row_menu,
 };
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
@@ -106,7 +106,7 @@ fn a_branch_is_picked_made_and_renamed() {
     let (mut window, folder, project) = with_branches("branches");
     assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
     until(&mut window, |app| app.dawn_picker_open());
-    assert_eq!(app(&mut window).dawn_picker_placeholder(), "Select a branch to switch to, now on main");
+    assert_eq!(app(&mut window).dawn_picker_placeholder(), "Select a branch or tag to switch to");
     window.types("other");
     window.key(Key::Enter, None);
     window.frame();
@@ -129,7 +129,7 @@ fn a_branch_is_picked_made_and_renamed() {
 
     // Git may need a while, and until then it is said.
     let vcs = Rc::clone(&app(&mut window).vcs);
-    vcs.borrow_mut().switch_branch(project.clone(), "main".to_owned(), false);
+    vcs.borrow_mut().switch_branch(project.clone(), "main".to_owned(), RefKind::Branch);
     assert_eq!(vcs.borrow().last_notice().unwrap().text, "Switching to main…");
     is_on(&mut window, "main");
     drop(window);
@@ -187,7 +187,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     git(&project, &["reset", "-q", "--hard"]);
     git(&project, &["clean", "-q", "-f"]);
     fs::write(project.join("main.rs"), "mine again\n").unwrap();
-    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "main".to_owned(), remote: false, brings: true };
+    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "main".to_owned(), kind: RefKind::Branch, brings: true };
     app(&mut window).vcs.borrow_mut().dispatch(action);
     answers(&mut window, "Close");
     assert_eq!(git(&project, &["stash", "list"]).lines().count(), 2);
@@ -200,7 +200,7 @@ fn changes_that_fit_come_along() {
     let (mut window, folder, project) = with_branches("fits");
     fs::write(project.join("other.rs"), "one\n").unwrap();
     git(&project, &["add", "-A"]);
-    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "other".to_owned(), remote: false, brings: true };
+    let action = SourceControlAction::StashAndSwitch { repo: project.clone(), name: "other".to_owned(), kind: RefKind::Branch, brings: true };
     app(&mut window).vcs_do(action);
     is_on(&mut window, "other");
     until(&mut window, |app| app.status_info().message.contains("came along"));
@@ -269,6 +269,23 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     window.key(Key::Enter, None);
     until(&mut window, |app| app.status_info().message.contains("as v1"));
     assert_eq!(git(&project, &["rev-parse", "v1"]), first);
+
+    // A tag is switched to without a branch, and the branch of the same name isn't meant.
+    git(&project, &["branch", "v1"]);
+    let switch = SourceControlAction::SwitchBranch { repo: project.clone(), name: "v1".to_owned(), kind: RefKind::Tag };
+    app(&mut window).vcs_do(switch);
+    until(&mut window, |app| app.status_info().message.contains("Switched to the tag v1"));
+    assert_eq!(git(&project, &["branch", "--show-current"]), "");
+    assert_eq!(git(&project, &["rev-parse", "HEAD"]), first);
+    git(&project, &["branch", "-d", "v1"]);
+    picks(&mut window, "vcs.switch_branch", "main");
+    is_on(&mut window, "main");
+    // The list has a heading for each kind, and the branch that is checked out at the top.
+    assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
+    until(&mut window, |app| app.dawn_picker_open());
+    let rows = app(&mut window).dawn_picker_rows();
+    assert_eq!(rows, ["New Branch…", "Branches", "main", "other", "Tags", "v1"]);
+    window.key(Key::Escape, None);
 
     picks(&mut window, "vcs.delete_tag", "v1");
     until(&mut window, |app| app.status_info().message.contains("Deleted tag v1"));

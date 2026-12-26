@@ -36,6 +36,8 @@ pub(in crate::app) enum DawnPick {
     StopTrusting(crate::vcs::trust::About, String),
     /// A branch or a tag, and what picking it does with it.
     Git(crate::vcs::SourceControlAction),
+    /// The heading of a group, or a row that only says something.
+    Nothing,
 }
 
 /// The open overlay: its widget, what had the keyboard before, and what each row does.
@@ -117,6 +119,14 @@ impl HexApp {
         self.ui.get::<CommandPalette>(open.widget).expect("a list").placeholder()
     }
 
+    /// The rows of the open list, with its headings.
+    #[cfg(test)]
+    pub(in crate::app) fn dawn_picker_rows(&self) -> Vec<String> {
+        let open = self.dawn_state.picker.open.as_ref().expect("a list");
+        let list = self.ui.get::<CommandPalette>(open.widget).expect("a list");
+        list.shown().map(|row| row.text.clone()).collect()
+    }
+
     /// Closes the overlay and gives the keyboard back to what had it.
     pub(super) fn dawn_close_picker(&mut self, restore_focus: bool) {
         let Some(open) = self.dawn_state.picker.open.take() else {
@@ -179,6 +189,7 @@ impl HexApp {
             DawnPick::Extension(at) => self.extension_picked(at),
             DawnPick::StopTrusting(about, place) => self.vcs_stop_trusting(about, &place),
             DawnPick::Git(action) => self.vcs_do(action),
+            DawnPick::Nothing => {}
         }
     }
 }

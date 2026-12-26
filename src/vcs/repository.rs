@@ -18,6 +18,7 @@ use super::merge::{
 };
 use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
 use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
+use super::view::RefKind;
 use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
     repo_relative,
@@ -646,12 +647,14 @@ impl GitRepository {
     }
 
     /// Switches to `branch`, creating a tracking local branch when `remote` is true.
-    pub fn switch_branch(&self, branch: &str, remote: bool) -> Result<(), String> {
+    pub fn switch_branch(&self, branch: &str, kind: RefKind) -> Result<(), String> {
         process::validate_ref(branch)?;
-        let args: &[&str] = if remote {
-            &["switch", "--track", "--", branch]
-        } else {
-            &["switch", "--", branch]
+        // A branch may have the same name as the tag.
+        let tag = format!("refs/tags/{branch}");
+        let args: &[&str] = match kind {
+            RefKind::Branch => &["switch", "--", branch],
+            RefKind::Remote => &["switch", "--track", "--", branch],
+            RefKind::Tag => &["switch", "--detach", &tag],
         };
         let res = process::run(&self.root, args, None, DEFAULT_TIMEOUT);
         if res.ok() { Ok(()) } else { Err(res.said()) }

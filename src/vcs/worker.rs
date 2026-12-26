@@ -26,7 +26,7 @@ use super::stash::GitStashEntry;
 use super::status::{
     GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, discover_repositories,
 };
-use super::view::{CommitThen, RemotePlan};
+use super::view::{CommitThen, RefKind, RemotePlan};
 
 /// Callback invoked after the worker enqueues a [`VcsEvent`] to wake the UI event loop.
 pub type WakeCallback = Arc<dyn Fn() + Send + Sync>;
@@ -110,7 +110,7 @@ pub enum VcsRequest {
     SwitchBranch {
         repo: PathBuf,
         name: String,
-        remote: bool,
+        kind: RefKind,
         generation: u64,
     },
     CreateBranch {
@@ -263,7 +263,7 @@ pub enum VcsRequest {
     StashAndSwitch {
         repo: PathBuf,
         name: String,
-        remote: bool,
+        kind: RefKind,
         brings: bool,
         message: String,
         generation: u64,
@@ -1186,11 +1186,14 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::SwitchBranch {
             repo,
             name,
-            remote,
+            kind,
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Switched to {name}.");
+            let summary = match kind {
+                RefKind::Tag => format!("Switched to the tag {name}. A commit made here is in no branch until you make one."),
+                _ => format!("Switched to {name}."),
+            };
             finish_action(
                 tx,
                 wake,
@@ -1199,7 +1202,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 &summary,
                 None,
                 generation,
-                git.switch_branch(&name, remote),
+                git.switch_branch(&name, kind),
             );
         }
         VcsRequest::CreateBranch {
@@ -1775,7 +1778,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::StashAndSwitch {
             repo,
             name,
-            remote,
+            kind,
             brings,
             message,
             generation,
@@ -1788,7 +1791,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 "git stash, git switch",
                 "Stashing your changes and switching...",
             );
-            let result = stash_around(&git, &message, brings, || git.switch_branch(&name, remote));
+            let result = stash_around(&git, &message, brings, || git.switch_branch(&name, kind));
             let summary = if brings {
                 format!("Switched to {name}, and your changes came along.")
             } else {

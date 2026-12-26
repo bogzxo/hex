@@ -139,7 +139,7 @@ pub enum SourceControlAction {
     Commit { repo: PathBuf, no_verify: bool, sign_off: bool },
     Amend { repo: PathBuf },
     UndoLastCommit { repo: PathBuf },
-    SwitchBranch { repo: PathBuf, name: String, remote: bool },
+    SwitchBranch { repo: PathBuf, name: String, kind: RefKind },
     CreateBranch { repo: PathBuf, name: String, at: Option<String> },
     DeleteBranch { repo: PathBuf, name: String, force: bool },
     RenameBranch { repo: PathBuf, from: String, to: String },
@@ -177,7 +177,7 @@ pub enum SourceControlAction {
     /// A pull refused for changes in the way: stash them, pull, bring them back.
     StashAndPull { repo: PathBuf },
     /// A switch refused for changes in the way: stash them, switch, and keep the stash or bring them back there.
-    StashAndSwitch { repo: PathBuf, name: String, remote: bool, brings: bool },
+    StashAndSwitch { repo: PathBuf, name: String, kind: RefKind, brings: bool },
     /// Commit with what is typed in the commit box, then push or sync.
     CommitThen { repo: PathBuf, then: CommitThen, no_verify: bool, sign_off: bool },
     /// The same with nothing staged: `paths`, every change the button counts, are staged first.
@@ -373,6 +373,16 @@ pub enum BranchPick {
     Delete,
 }
 
+/// What a name to switch to is a name of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    Branch,
+    /// A branch of a remote, which gets a branch here that follows it.
+    Remote,
+    /// Nothing is checked out as a branch then.
+    Tag,
+}
+
 /// One row of a branch picker; `action` is what picking it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchChoice {
@@ -434,7 +444,7 @@ pub fn branch_choices(repo: &Path, branches: &[GitBranch], pick: BranchPick) -> 
             BranchPick::Switch => Some(SourceControlAction::SwitchBranch {
                 repo,
                 name,
-                remote: branch.remote,
+                kind: if branch.remote { RefKind::Remote } else { RefKind::Branch },
             }),
             BranchPick::Merge => Some(SourceControlAction::MergeBranch { repo, name }),
             BranchPick::Rebase => Some(SourceControlAction::RebaseOnto { repo, name }),
@@ -1407,8 +1417,8 @@ pub fn context_menu_for_row(row: &SourceControlRow) -> Vec<ContextMenuItem> {
     items
 }
 
-/// What git is in the middle of, and the two ways out of it.
-fn operation_rows(repo: &RepositoryState) -> [SourceControlRow; 3] {
+/// What git is in the middle of, and the ways out of it. The commit button above finishes a merge.
+fn operation_rows(repo: &RepositoryState) -> Vec<SourceControlRow> {
     let operation = repo.operation;
     let id = |part: &str| format!("git:{}:operation:{part}", repo.root.display());
     let button = |part: &str, text: &str, tooltip: &str, action| SourceControlRow {
@@ -1422,16 +1432,18 @@ fn operation_rows(repo: &RepositoryState) -> [SourceControlRow; 3] {
     let mut doing = operation.doing().to_owned();
     doing[..1].make_ascii_uppercase();
     let root = || repo.root.clone();
-    [
-        SourceControlRow { icon: "git-merge", tone: RowTone::Warning, ..note_row(&id("what"), &doing) },
-        button(
+    let mut rows = vec![SourceControlRow { icon: "git-merge", tone: RowTone::Warning, ..note_row(&id("what"), &doing) }];
+    if operation != GitOperation::Merging {
+        rows.push(button(
             "continue",
             operation.continue_label(),
             "Goes on once the conflicts are resolved and staged.",
             SourceControlAction::ContinueOperation { repo: root(), operation },
-        ),
-        button("abort", operation.abort_label(), operation.abort_warning(), SourceControlAction::AbortOperation { repo: root(), operation }),
-    ]
+        ));
+    }
+    let abort = SourceControlAction::AbortOperation { repo: root(), operation };
+    rows.push(button("abort", operation.abort_label(), operation.abort_warning(), abort));
+    rows
 }
 
 /// The right-click menu of a commit in the graph.

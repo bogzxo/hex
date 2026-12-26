@@ -708,7 +708,7 @@ impl SourceControlView {
                 (count as f32 * GRAPH_ROW_HEIGHT - body_h).max(0.0)
             }
             SidebarMode::Stashes => {
-                let count = self.controller.borrow().stashes().entries.len();
+                let count = self.controller.borrow().shown_stashes().len();
                 (count as f32 * STASH_ROW_HEIGHT - body_h).max(0.0)
             }
         }
@@ -1143,13 +1143,10 @@ impl SourceControlView {
         let idx = idx as usize;
         let (repo, entry_index) = {
             let ctrl = self.controller.borrow();
-            let s = ctrl.stashes();
-            if idx >= s.entries.len() {
-                return;
-            }
-            (s.repo.clone(), s.entries[idx].index)
+            let Some(entry) = ctrl.shown_stashes().get(idx).map(|entry| entry.index) else { return };
+            (ctrl.stashes().repo.clone(), entry)
         };
-        self.selected_stash = Some(idx);
+        self.selected_stash = Some(entry_index);
         let Some(repo) = repo else {
             ctx.redraw();
             return;
@@ -1659,7 +1656,7 @@ impl Widget for SourceControlView {
         let graph_rows = &ctrl.graph().rows;
         let graph_selected = ctrl.graph().selected_index;
         let graph_loading = ctrl.graph().loading;
-        let stashes = &ctrl.stashes().entries;
+        let stashes = ctrl.shown_stashes();
         let stashes_loading = ctrl.stashes().loading;
         let active_branch = ctrl
             .active_repository()
@@ -1836,7 +1833,8 @@ impl Widget for SourceControlView {
             filter,
             match self.mode {
                 SidebarMode::Graph => "Filter commits...",
-                _ => "Filter changes...",
+                SidebarMode::Stashes => "Filter stashes...",
+                SidebarMode::Changes => "Filter changes...",
             },
             self.focus_target == TextTarget::Filter,
             caption_px,
@@ -1923,7 +1921,7 @@ impl Widget for SourceControlView {
                     font,
                     theme,
                     rects.body,
-                    stashes,
+                    &stashes,
                     stashes_loading,
                     self.selected_stash,
                     self.hover_pos,
@@ -2911,7 +2909,7 @@ fn paint_stashes(
     font: &Font,
     theme: &Theme,
     body: Rect,
-    entries: &[super::stash::GitStashEntry],
+    entries: &[&super::stash::GitStashEntry],
     loading: bool,
     selected: Option<usize>,
     hover_pos: Option<Vec2>,
@@ -2951,7 +2949,7 @@ fn paint_stashes(
             continue;
         }
         let rect = Rect::new(body.x, y, body.width, row_h);
-        if selected == Some(idx) {
+        if selected == Some(entry.index) {
             canvas.fill_rect(rect, theme.selection);
         } else if hover_pos.is_some_and(|p| rect.contains(p)) {
             canvas.fill_rect(rect, theme.hover.with_alpha(0.3));

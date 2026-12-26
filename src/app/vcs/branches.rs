@@ -10,7 +10,7 @@ use horizon::ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use super::super::dawn_extras::DawnPick;
-use crate::vcs::{BranchPick, GitOperation, NameFor, RepositoryState, SourceControlAction};
+use crate::vcs::{BranchPick, GitOperation, GitTag, NameFor, RefKind, RepositoryState, SourceControlAction};
 
 /// A list that didn't come by then doesn't open any more, since the user does something else by now.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
@@ -26,20 +26,34 @@ pub(super) enum List {
 }
 
 impl List {
-    /// How often this list of a repository was read.
-    fn serial(self, repo: &RepositoryState) -> u64 {
+    /// How often each part of this list was read in a repository.
+    fn serials(self, repo: &RepositoryState) -> Vec<u64> {
         match self {
-            Self::Branches(_) => repo.branches_serial,
-            Self::TagsToDelete => repo.tags_serial,
+            Self::Branches(BranchPick::Switch) => vec![repo.branches_serial, repo.tags_serial],
+            Self::Branches(_) => vec![repo.branches_serial],
+            Self::TagsToDelete => vec![repo.tags_serial],
         }
     }
+}
+
+fn heading(text: &str) -> (Choice, DawnPick) {
+    let mut row = Choice::new("b", text);
+    row.header = true;
+    (row, DawnPick::Nothing)
+}
+
+fn tag_row(tag: &GitTag, action: SourceControlAction) -> (Choice, DawnPick) {
+    let mut row = Choice::new("b", tag.name.clone());
+    row.detail = format!("{}  {}", tag.when, tag.subject);
+    row.icon = "tag".to_owned();
+    (row, DawnPick::Git(action))
 }
 
 /// A list that opens as soon as git has read it anew.
 pub(super) struct Waiting {
     repo: PathBuf,
     list: List,
-    serial: u64,
+    serials: Vec<u64>,
     since: Instant,
 }
 
@@ -82,13 +96,16 @@ impl HexApp {
         };
         let Some(repo) = self.vcs_root_or_say_so() else { return true };
         let mut vcs = self.vcs.borrow_mut();
-        let serial = vcs.repositories().iter().find(|state| state.root == repo).map_or(0, |state| list.serial(state));
-        match list {
-            List::Branches(_) => vcs.request_branches(repo.clone()),
-            List::TagsToDelete => vcs.request_tags(repo.clone()),
+        let known = vcs.repositories().iter().find(|state| state.root == repo).map(|state| list.serials(state));
+        if matches!(list, List::Branches(_)) {
+            vcs.request_branches(repo.clone());
+        }
+        if matches!(list, List::Branches(BranchPick::Switch) | List::TagsToDelete) {
+            vcs.request_tags(repo.clone());
         }
         drop(vcs);
-        self.vcs_state.list = Some(Waiting { repo, list, serial, since: Instant::now() });
+        let serials = known.unwrap_or_else(|| vec![0; 2]);
+        self.vcs_state.list = Some(Waiting { repo, list, serials, since: Instant::now() });
         true
     }
 
@@ -112,7 +129,8 @@ impl HexApp {
         let (repo, list) = (waiting.repo.clone(), waiting.list);
         let vcs = self.vcs.borrow();
         let state = vcs.repositories().iter().find(|state| state.root == repo);
-        let is_ready = state.is_some_and(|state| list.serial(state) != waiting.serial);
+        let is_ready =
+            state.is_some_and(|state| list.serials(state).iter().zip(&waiting.serials).all(|(now, before)| now != before));
         if !is_ready && waiting.since.elapsed() < LONGEST_WAIT {
             return;
         }
@@ -125,7 +143,7 @@ impl HexApp {
 
         let on = self.vcs_branch_of(&repo).unwrap_or_else(|| "HEAD".to_owned());
         let (title, none) = match list {
-            List::Branches(BranchPick::Switch) => (format!("Select a branch to switch to, now on {on}"), ""),
+            List::Branches(BranchPick::Switch) => ("Select a branch or tag to switch to".to_owned(), ""),
             List::Branches(BranchPick::Merge) => (format!("Select a branch to merge into {on}"), "There is no other branch to merge."),
             List::Branches(BranchPick::Rebase) => (format!("Select a branch to rebase {on} onto"), "There is no other branch to rebase onto."),
             List::Branches(BranchPick::Delete) => ("Select a branch to delete".to_owned(), "There is no other branch to delete."),
@@ -140,20 +158,30 @@ impl HexApp {
             rows.push((new, DawnPick::Git(SourceControlAction::AskForName { repo: repo.clone(), name })));
         }
         if let List::Branches(pick) = list {
-            for branch in self.vcs.borrow_mut().branch_choices(&repo, pick) {
-                let Some(action) = branch.action else { continue };
-                let mut row = Choice::new("b", branch.name);
-                row.detail = [branch.where_, branch.subject].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ");
-                row.icon = branch.icon.to_owned();
-                rows.push((row, DawnPick::Git(action)));
+            let (there, mut here): (Vec<_>, Vec<_>) =
+                self.vcs.borrow_mut().branch_choices(&repo, pick).into_iter().partition(|branch| branch.remote);
+            here.sort_by_key(|branch| !branch.current);
+            for (name, group) in [("Branches", here), ("Remote Branches", there)] {
+                if !group.is_empty() {
+                    rows.push(heading(name));
+                }
+                for branch in group {
+                    let mut row = Choice::new("b", branch.name);
+                    // The heading says already where a remote one is.
+                    let when = if branch.remote { String::new() } else { branch.where_ };
+                    row.detail = [when, branch.subject].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ");
+                    row.icon = branch.icon.to_owned();
+                    rows.push((row, branch.action.map_or(DawnPick::Nothing, DawnPick::Git)));
+                }
+            }
+            if pick == BranchPick::Switch && !tags.is_empty() {
+                rows.push(heading("Tags"));
+                let switch = |tag: &GitTag| SourceControlAction::SwitchBranch { repo: repo.clone(), name: tag.name.clone(), kind: RefKind::Tag };
+                rows.extend(tags.iter().map(|tag| tag_row(tag, switch(tag))));
             }
         } else {
-            for tag in tags {
-                let mut row = Choice::new("b", tag.name.clone());
-                row.detail = format!("{}  {}", tag.when, tag.subject);
-                row.icon = "tag".to_owned();
-                rows.push((row, DawnPick::Git(SourceControlAction::DeleteTag { repo: repo.clone(), name: tag.name })));
-            }
+            let delete = |tag: &GitTag| SourceControlAction::DeleteTag { repo: repo.clone(), name: tag.name.clone() };
+            rows.extend(tags.iter().map(|tag| tag_row(tag, delete(tag))));
         }
         if rows.is_empty() {
             return self.set_status(none, false);

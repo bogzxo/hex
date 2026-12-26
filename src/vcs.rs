@@ -85,7 +85,7 @@ pub use status::{
 pub use trust::Asked;
 pub use view::{
     BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
-    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind,
+    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind, RefKind,
     OpenRequest, PendingConfirm, RemotePlan, RepositoryState, RowAction, RowKind, RowTone,
     SHORTCUT_COMMIT, SHORTCUT_DISCARD, SHORTCUT_STAGE_TOGGLE, SHORTCUT_VIEW, SectionKind,
     SidebarMode, SmartCommitMode, SourceControlAction, SourceControlRow, StashState,
@@ -136,7 +136,7 @@ pub struct SourceControl {
     /// The branch that was last to be deleted, so a refusal can offer to do it all the same.
     last_delete: Option<(PathBuf, String)>,
     /// The switch that was last asked for, so a refusal can offer to stash and switch again.
-    last_switch: Option<(PathBuf, String, bool)>,
+    last_switch: Option<(PathBuf, String, RefKind)>,
     /// Per-file gutter state (git's copy of an open file and the lines that differ from it).
     gutter: HashMap<String, GutterEntry>,
     structural: Option<Arc<dyn StructuralDiff>>,
@@ -682,11 +682,11 @@ impl SourceControl {
             .send(VcsRequest::UndoLastCommit { repo, generation });
     }
 
-    pub fn switch_branch(&mut self, repo: PathBuf, name: String, remote: bool) {
+    pub fn switch_branch(&mut self, repo: PathBuf, name: String, kind: RefKind) {
         if !self.enabled {
             return;
         }
-        self.last_switch = Some((repo.clone(), name.clone(), remote));
+        self.last_switch = Some((repo.clone(), name.clone(), kind));
         // Git may take some seconds over a large folder.
         self.last_notice = Some(Notice { text: format!("Switching to {name}…"), kind: NoticeKind::Info });
         self.dirty = true;
@@ -694,7 +694,7 @@ impl SourceControl {
         self.worker.send(VcsRequest::SwitchBranch {
             repo,
             name,
-            remote,
+            kind,
             generation,
         });
     }
@@ -1131,7 +1131,7 @@ impl SourceControl {
 
     /// A switch refused for changes in the way: stash them (untracked too) and switch. They stay in the stash, or come
     /// along to the other branch.
-    pub fn stash_and_switch(&mut self, repo: PathBuf, name: String, remote: bool, brings: bool) {
+    pub fn stash_and_switch(&mut self, repo: PathBuf, name: String, kind: RefKind, brings: bool) {
         if !self.enabled {
             return;
         }
@@ -1141,7 +1141,7 @@ impl SourceControl {
         self.worker.send(VcsRequest::StashAndSwitch {
             repo,
             name,
-            remote,
+            kind,
             brings,
             message,
             generation,
@@ -1302,10 +1302,10 @@ impl SourceControl {
             });
         }
         if action.starts_with("git switch") && local_changes_in_the_way(error) {
-            if let Some((root, name, remote)) = self.last_switch.clone() {
+            if let Some((root, name, kind)) = self.last_switch.clone() {
                 for (label, brings) in [("Stash and Switch", false), ("Take Changes Along", true)] {
                     let (repo, name) = (root.clone(), name.clone());
-                    let action = SourceControlAction::StashAndSwitch { repo, name, remote, brings };
+                    let action = SourceControlAction::StashAndSwitch { repo, name, kind, brings };
                     actions.push(FailureAction { label: label.to_owned(), action });
                 }
             }
@@ -1803,8 +1803,8 @@ impl SourceControl {
                 }
             }
             SourceControlAction::UndoLastCommit { repo } => self.undo_last_commit(repo),
-            SourceControlAction::SwitchBranch { repo, name, remote } => {
-                self.switch_branch(repo, name, remote)
+            SourceControlAction::SwitchBranch { repo, name, kind } => {
+                self.switch_branch(repo, name, kind)
             }
             SourceControlAction::CreateBranch { repo, name, at } => self.create_branch(repo, name, at),
             SourceControlAction::DeleteBranch { repo, name, force } => {
@@ -1869,8 +1869,8 @@ impl SourceControl {
             SourceControlAction::Push { repo } => self.push(repo),
             SourceControlAction::Sync { repo } => self.sync(repo),
             SourceControlAction::StashAndPull { repo } => self.stash_and_pull(repo),
-            SourceControlAction::StashAndSwitch { repo, name, remote, brings } => {
-                self.stash_and_switch(repo, name, remote, brings);
+            SourceControlAction::StashAndSwitch { repo, name, kind, brings } => {
+                self.stash_and_switch(repo, name, kind, brings);
             }
             SourceControlAction::MergeBranch { repo, name } => self.merge_branch(repo, name),
             SourceControlAction::RebaseOnto { repo, name } => self.rebase_onto(repo, name),
@@ -2588,6 +2588,13 @@ impl SourceControl {
         &self.stashes
     }
 
+    /// The stashes whose message has what is typed in the filter field.
+    #[must_use]
+    pub fn shown_stashes(&self) -> Vec<&stash::GitStashEntry> {
+        let wanted = self.filter.trim().to_lowercase();
+        self.stashes.entries.iter().filter(|entry| entry.message.to_lowercase().contains(&wanted)).collect()
+    }
+
     /// Drains commit/stash text previews (`git show`, `git stash show -p`) for the host viewer.
     pub fn take_detail_previews(&mut self) -> Vec<DetailPreview> {
         std::mem::take(&mut self.detail_previews)
@@ -2871,6 +2878,10 @@ mod tests {
         git(&folder, &["add", "a.txt"]);
         git(&folder, &["stash", "push", "-q", "-m", "later"]);
         wait(&mut vcs, "stash", |v| v.stashes().entries.len() == 1);
+        for (typed, found) in [("LATE", 1), ("never", 0), ("", 1)] {
+            vcs.set_filter(typed.to_owned());
+            assert_eq!(vcs.shown_stashes().len(), found, "{typed}");
+        }
 
         // An explicit refresh loads it again, and an answer overtaken by another request still ends the loading.
         vcs.request_refresh_all();
