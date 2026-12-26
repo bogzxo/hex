@@ -568,29 +568,31 @@ fn both_stages_are_drawn_over_the_model() {
     let eye = eye(FROM_AHEAD, MIDDLE);
     // One of them is inside the model, with most of it behind the camera.
     let inside = Eye::towards(place().transform_point3(MIDDLE), place().transform_point3(MIDDLE + Vec3::Y));
-    let (font, theme) = (Font::default(), Theme::default());
     for stage in Stage::ALL {
         press(&mut editor, Press::Stage(stage));
         for part in [None, Some(Part::Role(FOREARMS[0])), Some(Part::Role(Role::Head))] {
             editor.select(part);
             for eye in [&eye, &inside] {
-                let mut canvas = Canvas::new();
-                let mut ctx = Paint {
-                    canvas: &mut canvas,
-                    font: &font,
-                    theme: &theme,
-                    bounds: view,
-                    viewport: view,
-                    scale: 1.0,
-                    focused: false,
-                    hovered: false,
-                    pressed: false,
-                    enabled: true,
-                };
-                editor.paint_view(&mut ctx, view, eye, &place(), Some(view.center()));
+                paint(view, |ctx| editor.paint_view(ctx, view, eye, &place(), Some(view.center())));
             }
         }
     }
+}
+
+fn paint(area: Rect, draw: impl FnOnce(&mut Paint<'_>)) {
+    let (mut canvas, font, theme) = (Canvas::new(), Font::default(), Theme::default());
+    draw(&mut Paint {
+        canvas: &mut canvas,
+        font: &font,
+        theme: &theme,
+        bounds: area,
+        viewport: area,
+        scale: 1.0,
+        focused: false,
+        hovered: false,
+        pressed: false,
+        enabled: true,
+    });
 }
 
 /// The tab as Hex has it, until the model stands there and somebody walks in the corner.
@@ -645,6 +647,12 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
         send(&mut tab, InputEvent::mouse(MouseButton::Left, down, corner), corner);
     }
     assert!(!tab.preview.plays() && tab.editor.part == Some(Part::Role(Role::Head)));
+
+    // Whatever can be clicked in the panels says what it does, and the viewport has no tooltip.
+    paint(WINDOW, |ctx| tab.paint(ctx, WINDOW));
+    let save = tab.spots.iter().find(|spot| spot.press == Press::Save).expect("the button to save").area.center();
+    assert!(tab.tooltip_at(WINDOW, save).is_some_and(|help| help.starts_with("Writes")));
+    assert_eq!(tab.tooltip_at(WINDOW, view.center()), None);
 
     // Without a foot nobody walks, and undo brings the walk back. Nothing is saved for that.
     tab.editor.press(Press::Part(Part::Role(Role::Foot(Side::Left))), Rect::default(), 0.0);

@@ -52,7 +52,7 @@ pub(in super::super) struct RigTab {
     room: Option<(Vec3, Vec3)>,
     /// What the ragdolls and IK of the world go by.
     shown: Option<Arc<Anatomy>>,
-    spots: Vec<Spot>,
+    pub(super) spots: Vec<Spot>,
     pointer: Option<Vec2>,
     /// Where the left button went down in the viewport, as long as the pointer hasn't left the place.
     pressed: Option<Vec2>,
@@ -310,12 +310,6 @@ impl RigTab {
         true
     }
 
-    /// What lies under the pointer, for the tooltip of a panel.
-    #[allow(dead_code)] // until an editor of a file can have tooltips
-    fn hint(&self) -> Option<&Spot> {
-        self.spots.iter().rfind(|spot| self.pointer.is_some_and(|at| spot.area.contains(at)))
-    }
-
     /// The name of the bone under the pointer, beside it.
     fn paint_name(&self, ctx: &mut Paint<'_>, view: Rect, at: Vec2) {
         let Some(name) = self.editor.hint_at(at - view.min(), view.size(), &self.stage.eye, &self.place()) else { return };
@@ -358,6 +352,12 @@ impl FileEditor for RigTab {
 
     fn files_changed(&mut self, files: &[PathBuf]) {
         self.editor.changed(files);
+    }
+
+    fn tooltip_at(&self, _area: Rect, point: Vec2) -> Option<String> {
+        // A value that is dragged stands in the panel already. The names of bones in the viewport are painted beside the pointer.
+        let spot = self.spots.iter().rfind(|spot| spot.area.contains(point)).filter(|_| !self.editor.is_sliding())?;
+        Some(spot.hint.clone())
     }
 
     fn window_in_front(&mut self, yes: bool) {
