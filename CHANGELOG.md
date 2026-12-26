@@ -41,6 +41,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - What you folded in a file is still folded after a restart.
 - Up and Down in a search box bring back what you searched for before, also after a restart. F3 goes on with the last search in every file, not only in the one where it began.
 - Alt+Enter in the find box selects all matches at once, each with a caret of its own.
+- A replacement with a regular expression means the same in the open file and in all files, and `\u$1`, `\U$1`, `\l$1` and `\L$1` write a group with large or small letters.
 - Down in the search in files goes on to the results, where Enter opens one. Up from the first result leads back to the box.
 - Escape while a slider or a number is dragged puts the old value back.
 - Lists to choose from are only as tall as their rows, and the lists of languages and encodings no longer hold commands of the palette.
