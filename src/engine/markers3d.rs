@@ -237,10 +237,6 @@ impl Marks {
         !asking.is_empty()
     }
 
-    pub fn of(&self, kind: &str) -> impl Iterator<Item = (&Mark, &Affine3A)> {
-        self.marks.iter().zip(&self.places).filter(move |(mark, _)| mark.kind.as_deref() == Some(kind))
-    }
-
     pub fn all(&self) -> impl Iterator<Item = (&Mark, &Affine3A)> {
         self.marks.iter().zip(&self.places)
     }

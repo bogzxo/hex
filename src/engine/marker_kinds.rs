@@ -792,7 +792,11 @@ impl KindDialog {
             InputEvent::Key { key: Key::Backspace | Key::Delete, down: true, .. } => {
                 let all = std::mem::take(&mut self.all);
                 let Some(held) = self.text(spot) else { return false };
-                if all { held.clear() } else { drop(held.pop()) }
+                if all {
+                    held.clear();
+                } else {
+                    held.pop();
+                }
             }
             _ => return false,
         }

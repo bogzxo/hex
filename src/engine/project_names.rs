@@ -14,7 +14,7 @@ use hidl_compiler::world::{self, Surroundings};
 use hidl_syntax::{Ast, NodeKind, TokenKind};
 
 use super::assets_dock::Category;
-use super::document::{Document, Field, FileChange, Script, field_value, script_enums, unquote};
+use super::document::{Document, Field, FileChange, script_enums, unquote};
 use super::prefabs;
 use super::tags::{self, TAGS};
 
@@ -752,7 +752,8 @@ impl ProjectNames {
         is_new
     }
 
-    /// Reads them now, for who needs the answer at once.
+    /// Reads them now, for a test that needs the answer at once.
+    #[cfg(test)]
     pub fn read_now(&mut self, root: &Path, files: &[PathBuf]) {
         (self.stale, self.reading) = (false, None);
         self.index = Arc::new(self.index.read(root, files, None));
@@ -790,14 +791,9 @@ impl ProjectNames {
 }
 
 /// The fields of a mark that are written, by their names.
-pub(super) fn written<'a>(mark: &'a Mark, name: &str) -> Option<&'a str> {
+#[cfg(test)]
+fn written<'a>(mark: &'a Mark, name: &str) -> Option<&'a str> {
     mark.fields.iter().find(|(key, _)| key == name).map(|(_, value)| &**value)
-}
-
-/// What a component of an entity has for `name`, or what its script has for it.
-pub(super) fn value_in(doc: &Document, part: &super::document::Component, name: &str, script: Option<&Script>) -> Option<String> {
-    let own = field_value(&part.fields, &doc.source, &[name]).map(str::to_owned);
-    own.or_else(|| script?.fields.iter().find(|field| field.name == name && !field.is_needed).map(|field| field.value.clone()))
 }
 
 #[cfg(test)]
