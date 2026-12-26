@@ -2554,6 +2554,12 @@ impl Editor {
         changed
     }
 
+    /// The tabs whose file was gone at the last look at the disk.
+    pub fn deleted_tabs(&self) -> impl Iterator<Item = TabId> {
+        let deleted = |tab: &&EditorTab| tab.external_change.kind() == Some(ExternalChangeKind::Deleted);
+        self.tabs.iter().filter(deleted).map(|tab| tab.id)
+    }
+
     /// Immediately inspects the disk file for `index` and updates its
     /// [`ExternalChangeState`]. Clean tabs with matching `disk_text` stay clean.
     pub fn check_tab_external_change(&mut self, index: usize) -> Option<ExternalChangeKind> {

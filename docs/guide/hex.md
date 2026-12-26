@@ -95,7 +95,7 @@ What is chosen moves, turns and is deleted together. The Inspector then changes 
 
 Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.
 
-When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself.
+When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
 
 ## Next
 

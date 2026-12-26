@@ -119,6 +119,8 @@ pub(super) struct DocumentsState {
     typed: [Option<(TabId, u64)>; 2],
     /// The tabs that were unsaved when the strip was last made.
     pub(super) shown_unsaved: Vec<TabId>,
+    /// The tabs whose file was gone when the strip was last made.
+    pub(super) shown_deleted: Vec<TabId>,
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,

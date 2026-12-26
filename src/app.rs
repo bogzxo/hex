@@ -115,7 +115,7 @@ use crate::bridge::{
 };
 use crate::dock::{ActionOrigin, BOTTOM_ID, Dock, DockWorkbenchHost, RoutedAction, SIDEBAR_ID};
 use crate::editor::{
-    ClosePromptChoice, Editor, EditorTab, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
+    ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
 use crate::search::{FindBar, SearchPanel};
@@ -2895,6 +2895,7 @@ impl HexApp {
         let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
         let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
         self.documents_state.shown_unsaved = unsaved.collect();
+        self.documents_state.shown_deleted = self.editor.deleted_tabs().collect();
         // Picture tabs show the preview's name; resolved before the Ui is borrowed.
         let summaries: Vec<_> = summaries
             .into_iter()
@@ -2912,11 +2913,13 @@ impl HexApp {
                     .map(|s| {
                         // Scenes, prefabs, layouts and the manifest are told apart on the tab.
                         let icon = s.path.as_deref().and_then(crate::workspace::hor_kind_icon);
-                        let label = if s.dirty {
-                            format!("{} *", s.name)
-                        } else {
-                            s.name
-                        };
+                        let mut label = s.name;
+                        if s.external_change == Some(ExternalChangeKind::Deleted) {
+                            label.push_str(" (deleted)");
+                        }
+                        if s.dirty {
+                            label.push_str(" *");
+                        }
                         let item =
                             TabItem::new(format!("tab-{}", s.id.0), label).with_closable(!s.pinned);
                         match icon {
@@ -3839,6 +3842,10 @@ impl HexApp {
         if !external.is_empty() {
             self.tabs_dirty = true;
             self.documents_handle_external(external);
+        }
+        if due && !self.editor.deleted_tabs().eq(self.documents_state.shown_deleted.iter().copied()) {
+            // The poll only names what is new, and a file can also come back.
+            self.tabs_dirty = true;
         }
 
         if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
