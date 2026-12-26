@@ -10,7 +10,7 @@ use horizon::content::{ContentStore, DiskSource};
 
 use super::assets_dock::Severity;
 use super::*;
-use crate::hidl_project::model::play_tests::{Made, is_in_order};
+use crate::hidl_project::model::play_tests::{Made, run, said};
 use crate::hidl_project::{ProjectTemplate, TypingMode};
 use crate::test_parts::{Part, in_parts};
 
@@ -136,7 +136,11 @@ fn in_a_project_of(template: ProjectTemplate, typing: TypingMode) {
         assert!(view.is_3d() && view.save());
     }
     the_engine_reads(&root);
-    is_in_order(&root);
+    // A component that stands alone waits for the one it belongs to, and the check says so with W020. Nothing else is wrong.
+    let check = run("hidl", &["check", &root.display().to_string()]);
+    let found = said(&check);
+    let other = found.lines().find(|line| line.contains("warning[") && !line.contains("warning[W020]"));
+    assert!(check.status.success() && other.is_none(), "{}\n{other:?}\n{found}", root.display());
 }
 
 #[test]
