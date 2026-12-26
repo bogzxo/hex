@@ -69,3 +69,27 @@ fn the_panels_at_the_bottom_end_at_the_status_bar() {
         let _ = std::fs::remove_dir_all(folder);
     }
 }
+
+#[test]
+fn the_gear_stays_in_its_corner_when_the_panel_opens() {
+    let (mut window, folder, edge) = with_an_edge("gear", 1.0);
+    let mut places = Vec::new();
+    for open in [false, true] {
+        let hex = app(&mut window);
+        if hex.bottom_visible != open {
+            hex.dispatch(crate::bridge::AppAction::ToggleBottomPanel);
+        }
+        window.frame();
+        window.comes_to_rest();
+        let hex = app(&mut window);
+        assert_eq!(hex.bottom_visible, open);
+        let gear = hex.activity_buttons.iter().find(|(view, _)| *view == crate::bridge::SidebarView::Settings);
+        let gear = hex.ui.bounds(gear.expect("the gear").1).expect("a place");
+        let rail = hex.activity_panel.and_then(|id| hex.ui.bounds(id)).expect("the activity bar");
+        assert!((rail.bottom() - edge).abs() < 0.5, "the bar ends at {}, the status bar begins at {edge}", rail.bottom());
+        places.push(gear);
+    }
+    assert_eq!(places[0], places[1]);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -3229,9 +3229,11 @@ impl HexApp {
                     .set_visible(id, !rail_hidden && !hide_agents && !unused.contains(&id));
             }
 
+            // The rail ends at the status bar, whether the strip of the closed panel is beside it or not.
+            let rail_h = body_h + strip_h;
             if let Some(style) = self.activity_panel.and_then(|id| self.ui.style_mut(id)) {
                 style.position = vec2(frame.left, top_y);
-                style.size = vec2(ACTIVITY_BAR_W, body_h);
+                style.size = vec2(ACTIVITY_BAR_W, rail_h);
             }
             // The views run down from the top, the settings gear is pinned to the bottom.
             let gear = self
@@ -3252,7 +3254,7 @@ impl HexApp {
                         top_y + RAIL_TOP_PAD + row as f32 * (RAIL_BTN + RAIL_GAP),
                     )
                 })
-                .chain(gear.map(|id| (id, top_y + body_h - RAIL_BOTTOM_PAD - RAIL_BTN)))
+                .chain(gear.map(|id| (id, top_y + rail_h - RAIL_BOTTOM_PAD - RAIL_BTN)))
                 .collect::<Vec<_>>();
             for (btn, y) in placed {
                 if let Some(style) = self.ui.style_mut(btn) {
