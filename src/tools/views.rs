@@ -744,7 +744,7 @@ impl DebugPanel {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("file");
-                    let label = format!("{file_name}:{}", bp.line.saturating_add(1));
+                    let label = format!("{file_name}:{}", bp.shown_line().saturating_add(1));
                     let mut tags = Vec::new();
                     if let Some(ref cond) = bp.condition {
                         tags.push(format!("if {cond}"));
@@ -1735,15 +1735,17 @@ impl Widget for DebugPanel {
                             } else {
                                 Some((path.clone(), *line))
                             };
+                            let is_it = |bp: &&BreakpointSpec| bp.path == *path && bp.line == *line;
+                            let shown = self.breakpoints.iter().find(is_it).map_or(*line, BreakpointSpec::shown_line);
                             let nav = DebugViewAction::OpenLocation {
                                 path: path.clone(),
-                                line: *line as usize,
+                                line: shown as usize,
                                 column: 0,
                             };
                             self.view_actions.push(nav);
                             self.app_actions.push(AppAction::OpenFileAt {
                                 path: path.clone(),
-                                line: *line as usize,
+                                line: shown as usize,
                                 column: 0,
                             });
                         }
@@ -3025,6 +3027,23 @@ mod tests {
         apply_debug_actions(&mut Tools::new(), vec![DebugViewAction::Restart, DebugViewAction::Stop], &mut out);
         let asked = ["debug.restart", "debug.stop"].map(|id| AppAction::RunCommand(id.to_owned()));
         assert_eq!(out, asked);
+    }
+
+    /// The dot is there too.
+    #[test]
+    fn a_breakpoint_is_listed_at_the_line_that_the_debugger_took() {
+        let mut spot = BreakpointSpec::new(PathBuf::from("scripts/go.hor"), 59);
+        spot.bound_line = 60;
+        let label = |spot: &BreakpointSpec| {
+            let mut panel = DebugPanel::new();
+            panel.breakpoints = vec![spot.clone()];
+            let rows = panel.build_rows().into_iter();
+            let mut labels = rows.filter_map(|row| if let DebugRow::Breakpoint { label, .. } = row { Some(label) } else { None });
+            labels.next().expect("its row")
+        };
+        assert_eq!(label(&spot), "go.hor:60");
+        spot.verified = true;
+        assert_eq!(label(&spot), "go.hor:61");
     }
 
     /// A running game takes a script when it is saved, so there is nothing to fix and resume.
