@@ -317,7 +317,7 @@ pub(crate) fn function_header(line: &str) -> Option<&str> {
     let mut words = without_attributes(line)
         .split(|c: char| c.is_whitespace() || c == '(' || c == '<')
         .filter(|word| !word.is_empty())
-        .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "static" | "extern"));
+        .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "once" | "static" | "extern"));
     matches!(words.next(), Some("func" | "fn" | "def" | "function"))
         .then(|| words.next())
         .flatten()
@@ -3286,7 +3286,7 @@ mod tests {
 
     #[test]
     fn adds_line_counts_up_by_function() {
-        let lines: Vec<String> = "func a(): int {\n  let x = 1;\n  x\n}\nfunc b() {\n  a();\n}"
+        let lines: Vec<String> = "func a(): int {\n  let x = 1;\n  x\n}\nonce async func b() {\n  a();\n}"
             .lines()
             .map(str::to_owned)
             .collect();

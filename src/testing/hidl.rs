@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use super::model::{StackFrame, TestCase, TestOutcome, TestProject, TestResult};
 use super::runners::{ParsedResult, PlannedCommand, hidl_program};
-use crate::tools::debug::hidl_test_functions;
+use crate::tools::debug::{function_header, hidl_test_functions};
 
 /// How one test went.
 #[derive(Deserialize)]
@@ -48,7 +48,9 @@ pub fn tests_in(source: &str, file: &Path, path: &str) -> Vec<TestCase> {
     let test = |(at, name): (u32, &str)| {
         let at = at as usize;
         // The attributes stand in front of the function or above it, with comments between them.
-        let above = lines[..at].iter().rev().take_while(|line| line.starts_with('@') || line.starts_with("//"));
+        // A line that has a function of its own behind its attributes says nothing about the next one.
+        let is_attribute = |line: &str| line.starts_with('@') && function_header(line).is_none();
+        let above = lines[..at].iter().rev().take_while(|line| is_attribute(line) || line.starts_with("//"));
         let mut attributes = std::iter::once(&lines[at]).chain(above);
         let scene = attributes.find_map(|line| line.split_once("@scene(")?.1.split([',', ')']).next());
         TestCase {
