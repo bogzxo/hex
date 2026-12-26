@@ -1373,6 +1373,7 @@ impl super::HexApp {
                 format!("the {}, which waits until this folder is trusted", title(&spec.name))
             }
             ServerSelection::Selected { spec, .. } if self.tools.lsp.serves(path) => {
+                let action = action.strip_prefix("The ").map_or_else(|| action.to_owned(), |rest| format!("the {rest}"));
                 return format!("The {} has nothing for {action}.", title(&spec.name));
             }
             ServerSelection::Selected { spec, .. } => {

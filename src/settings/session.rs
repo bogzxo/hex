@@ -199,7 +199,7 @@ impl OpenDocumentRef {
     }
 }
 
-/// The split editor: two documents side by side (`DawnEditorSplitTree`). The active document is
+/// The split editor: two documents side by side or above each other (`DawnEditorSplitTree`). The active document is
 /// the primary pane; this is the other one, by its place in `open_documents`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SplitSnapshot {
@@ -209,9 +209,12 @@ pub struct SplitSnapshot {
     pub ratio: f32,
     /// Whether the keyboard focus was in the second pane.
     pub focus_secondary: bool,
-    /// Whether the active document was in the left pane.
+    /// Whether the active document was in the left pane, or in the upper one.
     #[serde(default = "in_the_left_pane")]
     pub active_left: bool,
+    /// Whether the panes were above each other.
+    #[serde(default)]
+    pub stacked: bool,
 }
 
 fn in_the_left_pane() -> bool {
@@ -693,7 +696,9 @@ impl SessionState {
                 HidlObject::new()
                     .add("secondary", split.secondary as i32)
                     .add("ratio", split.ratio)
-                    .add("focus_secondary", split.focus_secondary),
+                    .add("focus_secondary", split.focus_secondary)
+                    .add("active_left", split.active_left)
+                    .add("stacked", split.stacked),
             );
         }
 
@@ -869,6 +874,11 @@ impl SessionState {
                             .find(|(name, _)| name == "active_left")
                             .and_then(|(_, v)| v.as_bool())
                             .unwrap_or(true),
+                        stacked: props
+                            .iter()
+                            .find(|(name, _)| name == "stacked")
+                            .and_then(|(_, v)| v.as_bool())
+                            .unwrap_or(false),
                     })
             }
             _ => None,
@@ -1408,6 +1418,7 @@ impl SessionController {
                 ratio: editor.split_ratio(),
                 focus_secondary: editor.focused_tab_id() == Some(secondary),
                 active_left: editor.active_pane_is_left(),
+                stacked: editor.is_split_stacked(),
             })
         });
 
@@ -1646,6 +1657,7 @@ impl SessionController {
                 && editor.open_to_side(secondary)
             {
                 editor.set_split_ratio(split.ratio);
+                editor.set_split_stacked(split.stacked);
                 editor.set_active_pane_left(split.active_left);
                 editor.focus_split_pane(split.focus_secondary);
             }

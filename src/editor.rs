@@ -592,6 +592,8 @@ pub struct Editor {
     split_enabled: bool,
     split_secondary: Option<TabId>,
     split_ratio: f32,
+    /// The panes are above each other and not side by side. The upper one counts as the left one.
+    split_stacked: bool,
     split_focused_secondary: bool,
     /// The active tab is in the left pane.
     split_active_left: bool,
@@ -624,6 +626,7 @@ impl Default for Editor {
             split_enabled: false,
             split_secondary: None,
             split_ratio: 0.5,
+            split_stacked: false,
             split_focused_secondary: false,
             split_active_left: true,
             twin: None,
@@ -1702,6 +1705,14 @@ impl Editor {
         }
     }
 
+    pub fn is_split_stacked(&self) -> bool {
+        self.split_stacked
+    }
+
+    pub fn set_split_stacked(&mut self, stacked: bool) {
+        self.split_stacked = stacked;
+    }
+
     pub fn split_ratio(&self) -> f32 {
         self.split_ratio
     }
@@ -1725,13 +1736,18 @@ impl Editor {
         true
     }
 
-    /// Shows the active file twice, side by side, or goes back to one pane.
-    pub fn toggle_split(&mut self) -> bool {
-        if self.is_split() {
+    /// Shows the active file twice, side by side or above each other. The same again goes back to one pane, and the other
+    /// way turns the two panes.
+    pub fn toggle_split(&mut self, stacked: bool) -> bool {
+        if self.is_split() && self.split_stacked == stacked {
             self.unsplit();
             return false;
         }
-        self.split_with_itself()
+        if !self.is_split() && !self.split_with_itself() {
+            return false;
+        }
+        self.split_stacked = stacked;
+        true
     }
 
     pub fn open_to_side(&mut self, id: TabId) -> bool {
@@ -1740,6 +1756,9 @@ impl Editor {
         };
         if !target.can_split() {
             return false;
+        }
+        if !self.is_split() {
+            self.split_stacked = false;
         }
         let active_id = self.active_tab().map(EditorTab::id);
         if active_id == Some(id) {

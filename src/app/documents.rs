@@ -40,8 +40,9 @@ use crate::editor::{
 };
 use crate::theme::ComparisonMenu;
 
-/// Smallest width either split pane may be dragged to.
+/// Smallest width either split pane may be dragged to, and the smallest height when they are above each other.
 const MIN_PANE_W: f32 = 120.0;
+const MIN_PANE_H: f32 = 72.0;
 /// Pointer distance from an even split within which the divider snaps to the middle.
 const SPLIT_SNAP_UNITS: f32 = 12.0;
 
@@ -93,9 +94,12 @@ fn change_lines(document: &mut TextDocument, name: &str, tab_size: usize) {
 #[derive(Clone, Copy, PartialEq)]
 struct AppliedLayout {
     split: bool,
+    stacked: bool,
     width: i32,
     height: i32,
-    left_w: i32,
+    top: i32,
+    /// The width of the left pane, or the height of the upper one.
+    first: i32,
     active_left: bool,
 }
 
@@ -380,12 +384,18 @@ fn fill_both() -> Style {
     }
 }
 
-fn pane(x: f32, w: f32, h: f32) -> Style {
+/// How long both panes are together in the direction they are split in, and how long each of them has to be at least.
+fn room_to_split(room: Rect, stacked: bool) -> (f32, f32) {
+    let (all, least) = if stacked { (room.height, MIN_PANE_H) } else { (room.width, MIN_PANE_W) };
+    ((all - SPLIT_GAP).max(0.0), least)
+}
+
+fn pane(at: Rect) -> Style {
     Style {
         anchor: Origin::TopLeft,
         pivot: Some(Origin::TopLeft),
-        position: vec2(x, 0.0),
-        size: vec2(w, h),
+        position: at.min(),
+        size: at.size(),
         fill: Fill::None,
         ..Default::default()
     }
@@ -422,11 +432,11 @@ impl super::HexApp {
         center.set_visible(diff, false);
 
         let secondary = center.add(CodeEditor::new(""));
-        center.set_style(secondary, pane(0.0, 0.0, 0.0));
+        center.set_style(secondary, pane(Rect::ZERO));
         center.set_visible(secondary, false);
 
         let handle = center.add(SplitHandle::new(drag));
-        center.set_style(handle, pane(0.0, SPLIT_GAP, 0.0));
+        center.set_style(handle, pane(Rect::ZERO));
         center.set_visible(handle, false);
 
         self.documents_state.diff_slot = Some(diff);
@@ -582,11 +592,17 @@ impl super::HexApp {
             .unwrap_or(Rect::ZERO)
     }
 
+    /// The room that the two panes of a split share, below the rows above the text.
+    fn documents_split_room(&self) -> Rect {
+        let (body, top) = (self.documents_body_rect(), self.outline_text_top());
+        Rect::new(body.x, body.y + top, body.width.max(0.0), (body.height - top).max(0.0))
+    }
+
     fn documents_layout(&mut self) {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
-        let body = self.documents_body_rect();
+        let room = self.documents_split_room();
         let has_docs = !self.editor.is_empty();
         // The extensions manager, a contributed view or the merge editor own the center.
         let overlay = self.extensions_overlay_active();
@@ -602,19 +618,20 @@ impl super::HexApp {
             && !overlay
             && !covered;
         let active_left = self.editor.active_pane_is_left();
-        let usable = (body.width - SPLIT_GAP).max(0.0);
-        let left_w = if split && usable > MIN_PANE_W * 2.0 {
-            (usable * self.editor.split_ratio())
-                .round()
-                .clamp(MIN_PANE_W, usable - MIN_PANE_W)
+        let (stacked, top) = (self.editor.is_split_stacked(), self.outline_text_top());
+        let (usable, least) = room_to_split(room, stacked);
+        let first = if split && usable > least * 2.0 {
+            (usable * self.editor.split_ratio()).round().clamp(least, usable - least)
         } else {
             (usable * 0.5).round()
         };
         let wanted = AppliedLayout {
             split,
-            width: body.width.round() as i32,
-            height: body.height.round() as i32,
-            left_w: left_w as i32,
+            stacked,
+            width: room.width.round() as i32,
+            height: room.height.round() as i32,
+            top: top.round() as i32,
+            first: first as i32,
             active_left,
         };
 
@@ -643,26 +660,31 @@ impl super::HexApp {
             return;
         }
         self.documents_state.applied = Some(wanted);
-        let h = body.height.max(0.0);
         if split {
-            let right_w = (usable - left_w).max(0.0);
-            let (active_x, active_w, other_x, other_w) = if active_left {
-                (0.0, left_w, left_w + SPLIT_GAP, right_w)
-            } else {
-                (left_w + SPLIT_GAP, right_w, 0.0, left_w)
+            let part = |from: f32, length: f32| {
+                pane(if stacked {
+                    Rect::new(0.0, top + from, room.width, length)
+                } else {
+                    Rect::new(from, top, length, room.height)
+                })
             };
+            let (before, behind) = (part(0.0, first), part(first + SPLIT_GAP, (usable - first).max(0.0)));
+            let (active, other) = if active_left { (before, behind) } else { (behind, before) };
             if let Some(id) = slot {
-                center.set_style(id, pane(active_x, active_w, h));
+                center.set_style(id, active);
             }
             if let Some(id) = secondary {
-                center.set_style(id, pane(other_x, other_w, h));
+                center.set_style(id, other);
             }
             if let Some(id) = handle {
-                center.set_style(id, pane(left_w, SPLIT_GAP, h));
+                center.set_style(id, part(first, SPLIT_GAP));
+                if let Some(handle) = center.get_mut::<SplitHandle>(id) {
+                    handle.set_stacked(stacked);
+                }
             }
         } else if let Some(id) = slot {
             let mut style = fill_both();
-            style.margin.top = center.style(id).map_or(0.0, |s| s.margin.top);
+            style.margin.top = top;
             center.set_style(id, style);
         }
     }
@@ -747,18 +769,21 @@ impl super::HexApp {
     /// A drag of the divider moves the split ratio; a double click puts it back to the middle.
     fn documents_apply_divider(&mut self) {
         let reset = self.documents_state.drag.take_reset();
-        let pointer_x = self.documents_state.drag.take_pointer_x();
-        if !self.editor.is_split() || (!reset && pointer_x.is_none()) {
+        let pointer = self.documents_state.drag.take_pointer();
+        if !self.editor.is_split() || (!reset && pointer.is_none()) {
             return;
         }
-        let body = self.documents_body_rect();
-        let usable = body.width - SPLIT_GAP;
-        if usable <= MIN_PANE_W * 2.0 {
+        let (room, stacked) = (self.documents_split_room(), self.editor.is_split_stacked());
+        let (usable, least) = room_to_split(room, stacked);
+        if usable <= least * 2.0 {
             return;
         }
-        let mut ratio = match (reset, pointer_x) {
-            (false, Some(x)) => (x - body.x - SPLIT_GAP * 0.5) / usable,
-            _ => 0.5,
+        let mut ratio = match pointer.filter(|_| !reset) {
+            Some(to) => {
+                let from_edge = to - room.min();
+                (if stacked { from_edge.y } else { from_edge.x } - SPLIT_GAP * 0.5) / usable
+            }
+            None => 0.5,
         };
         if (ratio - 0.5).abs() * usable < SPLIT_SNAP_UNITS {
             ratio = 0.5;
@@ -803,7 +828,7 @@ impl super::HexApp {
         }
     }
 
-    /// The keyboard goes to the left or the right pane of a split.
+    /// The keyboard goes to the first pane of a split, the left or upper one, or to the second.
     fn documents_focus_pane(&mut self, left: bool) {
         let is_there = self.documents_state.mounted_secondary.is_some() || self.documents_state.mounted_twin;
         if !self.editor.is_split() || !is_there {
@@ -1174,8 +1199,11 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
+            command("editor.split_down", "View: Split Editor Down", "View", "Ctrl+K Ctrl+\\"),
             command("view.focus_left_editor", "View: Focus Left Editor", "View", "Ctrl+K Ctrl+Left"),
             command("view.focus_right_editor", "View: Focus Right Editor", "View", "Ctrl+K Ctrl+Right"),
+            command("view.focus_upper_editor", "View: Focus Upper Editor", "View", "Ctrl+K Ctrl+Up"),
+            command("view.focus_lower_editor", "View: Focus Lower Editor", "View", "Ctrl+K Ctrl+Down"),
             command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
             command(
                 "places.forward",
@@ -1422,9 +1450,10 @@ impl super::HexApp {
     /// Runs a document command by id. Returns `false` when `cmd` is not one of ours.
     pub(super) fn documents_run_command(&mut self, cmd: &str) -> bool {
         match cmd {
-            "editor.split" => self.documents_toggle_split(),
-            "view.focus_left_editor" => self.documents_focus_pane(true),
-            "view.focus_right_editor" => self.documents_focus_pane(false),
+            "editor.split" => self.documents_toggle_split(false),
+            "editor.split_down" => self.documents_toggle_split(true),
+            "view.focus_left_editor" | "view.focus_upper_editor" => self.documents_focus_pane(true),
+            "view.focus_right_editor" | "view.focus_lower_editor" => self.documents_focus_pane(false),
             "places.back" => self.documents_navigate(true),
             "places.forward" => self.documents_navigate(false),
             "diff.compare_saved" => self.documents_compare_with_saved(),
@@ -1481,18 +1510,26 @@ impl super::HexApp {
         true
     }
 
-    fn documents_toggle_split(&mut self) {
+    fn documents_toggle_split(&mut self, stacked: bool) {
         let was_split = self.editor.is_split();
-        let split = self.with_editor(|ed| ed.toggle_split());
+        let split = self.with_editor(|ed| ed.toggle_split(stacked));
         self.mount_active_editor();
         self.layout_dirty = true;
         if split {
-            self.set_status("The file is shown twice, side by side.", false);
+            self.set_status(
+                match (was_split, stacked) {
+                    (false, false) => "The file is shown twice, side by side.",
+                    (false, true) => "The file is shown twice, one above the other.",
+                    (true, false) => "The editors are side by side.",
+                    (true, true) => "The editors are above each other.",
+                },
+                false,
+            );
             self.focus_editor_slot();
         } else if was_split {
             self.set_status("Editor joined back into one file.", false);
         } else if self.editor.active_tab().is_some_and(|t| !t.can_split()) {
-            self.set_status("Only code files can be split side by side.", true);
+            self.set_status("Only code files can be shown twice.", true);
         } else {
             self.set_status("Open a code file to split the editor.", true);
         }

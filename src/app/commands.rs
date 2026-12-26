@@ -1172,7 +1172,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         // The file tree, the designer and tables rename with the same key.
         "lsp.rename" | "lsp.hover" => ctx.editor_focused,
         // The fields for text use these keys to move by words.
-        "places.back" | "places.forward" | "editor.split" => {
+        "places.back" | "places.forward" | "editor.split" | "editor.split_down" => {
             !ctx.find_bar_focused && !ctx.text_focused
         }
         // Someone who types into a box or walks through the tree does not mean the text of the file.

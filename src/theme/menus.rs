@@ -1801,6 +1801,14 @@ impl MainMenuController {
         );
         self.add(
             "View/editor",
+            "Split Editor Down",
+            "Ctrl+K Ctrl+\\",
+            "split-vertical",
+            run("editor.split_down"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "View/editor",
             "Tab Moves Focus",
             "Ctrl+M",
             "arrow-right",

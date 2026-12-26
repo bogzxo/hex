@@ -256,8 +256,8 @@ impl Parts<'_> {
     ) -> Vec<Outcome> {
         let ui = &mut *self.ui;
         let st = &mut *self.state;
-        // Reserve CRUMB_H at the top when breadcrumbs are visible so the Designer toolbar never
-        // clips under the breadcrumb strip.
+        // Leaves the room of the breadcrumbs and the other rows above the text, so the Designer toolbar never
+        // clips under them.
         let body = Rect::new(
             0.0,
             crumb_top,
@@ -564,11 +564,7 @@ impl super::HexApp {
         let view = self.designer_view();
         let slot = self.editor_slot;
         let split_editor = self.editor.is_split();
-        let crumb_top = if self.outline_crumbs_visible() {
-            super::outline::CRUMB_H
-        } else {
-            0.0
-        };
+        let crumb_top = self.outline_text_top();
         let clean = match &view {
             View::Designer { id, .. } => self.editor.tab_by_id(*id).map(|(_, tab)| !self.documents_is_unsaved(tab)),
             View::None => None,

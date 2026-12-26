@@ -62,6 +62,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
+| Ctrl+K Ctrl+\ | Two files, one above the other |
 
 `Snippets: Surround with Snippet...` puts something around the lines that are selected, such as an `if` or a loop. Snippets have the form of VS Code, and `Snippets: Configure Snippets for This Language` opens the file for your own. One with `$TM_SELECTED_TEXT` in it can be put around something too. With several cursors a snippet or a suggestion is written at each of them.
 

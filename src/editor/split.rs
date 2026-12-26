@@ -15,7 +15,7 @@ pub const SPLIT_GAP: f32 = 5.0;
 /// pointer is while dragging, the host takes it once per frame and turns it into a split ratio.
 #[derive(Clone, Default)]
 pub struct SplitDrag {
-    pointer_x: Rc<Cell<Option<f32>>>,
+    pointer: Rc<Cell<Option<Vec2>>>,
     reset: Rc<Cell<bool>>,
 }
 
@@ -24,9 +24,9 @@ impl SplitDrag {
         Self::default()
     }
 
-    /// Latest pointer x (in the divider's coordinate space) requested since the last call.
-    pub fn take_pointer_x(&self) -> Option<f32> {
-        self.pointer_x.take()
+    /// Latest place of the pointer (in the divider's coordinate space) requested since the last call.
+    pub fn take_pointer(&self) -> Option<Vec2> {
+        self.pointer.take()
     }
 
     /// Whether the divider was double-clicked (back to an even split) since the last call.
@@ -34,8 +34,8 @@ impl SplitDrag {
         self.reset.replace(false)
     }
 
-    fn request(&self, x: f32) {
-        self.pointer_x.set(Some(x));
+    fn request(&self, to: Vec2) {
+        self.pointer.set(Some(to));
     }
 
     fn request_reset(&self) {
@@ -43,9 +43,11 @@ impl SplitDrag {
     }
 }
 
-/// Thin vertical divider widget with a resize cursor and pointer capture while dragged.
+/// Thin divider widget with a resize cursor and pointer capture while dragged.
 pub struct SplitHandle {
     drag: SplitDrag,
+    /// The panes are above each other, so the divider lies between them.
+    is_stacked: bool,
     dragging: bool,
     last_down_time: Option<f64>,
 }
@@ -54,6 +56,7 @@ impl SplitHandle {
     pub fn new(drag: SplitDrag) -> Self {
         Self {
             drag,
+            is_stacked: false,
             dragging: false,
             last_down_time: None,
         }
@@ -62,15 +65,23 @@ impl SplitHandle {
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
+
+    pub fn set_stacked(&mut self, is_stacked: bool) {
+        self.is_stacked = is_stacked;
+    }
 }
 
 impl Widget for SplitHandle {
     fn measure(&self, _font: &horizon_graphics::Font, available: Vec2) -> Vec2 {
-        Vec2::new(SPLIT_GAP, available.y.max(1.0))
+        if self.is_stacked {
+            Vec2::new(available.x.max(1.0), SPLIT_GAP)
+        } else {
+            Vec2::new(SPLIT_GAP, available.y.max(1.0))
+        }
     }
 
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
-        Some(Cursor::ResizeHorizontal)
+        Some(if self.is_stacked { Cursor::ResizeVertical } else { Cursor::ResizeHorizontal })
     }
 
     /// Pressing the divider must not take the keyboard from the editor beside it.
@@ -85,7 +96,11 @@ impl Widget for SplitHandle {
             ctx.canvas.fill_rect(b, ctx.theme.accent.with_alpha(0.35));
         }
         let line_w = if active { 2.0 } else { 1.0 };
-        let line = Rect::new(b.x + (b.width - line_w) * 0.5, b.y, line_w, b.height);
+        let line = if self.is_stacked {
+            Rect::new(b.x, b.y + (b.height - line_w) * 0.5, b.width, line_w)
+        } else {
+            Rect::new(b.x + (b.width - line_w) * 0.5, b.y, line_w, b.height)
+        };
         ctx.canvas.fill_rect(
             line,
             if active {
@@ -114,12 +129,12 @@ impl Widget for SplitHandle {
                     ctx.redraw();
                 }
                 Phase::Move if self.dragging => {
-                    self.drag.request(ptr.position.x);
+                    self.drag.request(ptr.position);
                     ctx.consume();
                     ctx.redraw();
                 }
                 Phase::Up | Phase::Cancel if self.dragging => {
-                    self.drag.request(ptr.position.x);
+                    self.drag.request(ptr.position);
                     self.dragging = false;
                     ctx.release();
                     ctx.consume();
@@ -128,7 +143,7 @@ impl Widget for SplitHandle {
                 _ => {}
             },
             InputEvent::MouseMotion(point) if self.dragging => {
-                self.drag.request(point.x);
+                self.drag.request(*point);
                 ctx.redraw();
             }
             InputEvent::Focus(false) if self.dragging => {

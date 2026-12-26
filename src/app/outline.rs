@@ -777,6 +777,11 @@ impl HexApp {
         crumbs + self.tools_ribbon_height() + self.guidance_bar_height()
     }
 
+    /// The room above the text as it is laid out now.
+    pub(super) fn outline_text_top(&self) -> f32 {
+        self.outline_state.crumbs.slot_margin
+    }
+
     /// The height of the breadcrumbs row, nothing while it is away.
     pub(super) fn outline_crumbs_height(&self) -> f32 {
         if self.outline_state.crumbs.shown {
@@ -791,7 +796,7 @@ impl HexApp {
         let current = self
             .editor_slot
             .and_then(|slot| {
-                self.read_center_ui(|ui| ui.style(slot).map(|s| s.margin.top))
+                self.read_center_ui(|ui| ui.style(slot).filter(|s| s.fill != Fill::None).map(|s| s.margin.top))
                     .flatten()
             })
             .unwrap_or(self.outline_state.crumbs.slot_margin);
@@ -813,7 +818,8 @@ impl HexApp {
         }
         self.with_center_ui(|ui| {
             for slot in slots.into_iter().flatten() {
-                if let Some(style) = ui.style_mut(slot) {
+                // A pane with a place of its own is put below the rows by whoever gives it that place.
+                if let Some(style) = ui.style_mut(slot).filter(|style| style.fill != Fill::None) {
                     style.margin = Insets::new(
                         style.margin.left,
                         top,

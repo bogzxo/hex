@@ -1,11 +1,17 @@
-//! One file shown twice, side by side.
+//! One file shown twice, side by side or one above the other.
 
+use horizon::GameEngine;
+use horizon_core::{Rect, Vec2};
+use horizon_input::{MouseButton, Phase};
 use horizon_text::TextPosition;
 
 use crate::HexApp;
+use crate::app::args::LaunchOptions;
+use crate::app::pointer_tests::{move_to, pointer};
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::editor::SPLIT_GAP;
 
 fn run(window: &mut Window, command: &str) {
     app(window)
@@ -26,6 +32,18 @@ fn caret(window: &mut Window) -> TextPosition {
     app(window)
         .with_mounted_editor(|code| code.caret_position())
         .expect("an editor")
+}
+
+/// Where the pane is that is written in, and where the other one is.
+fn panes(window: &mut Window) -> (Rect, Rect) {
+    let app = app(window);
+    let slots = [app.editor_slot, app.documents_secondary_slot()];
+    let [active, other] = slots.map(|slot| app.read_center_ui(|ui| ui.bounds(slot?)).flatten().unwrap_or(Rect::ZERO));
+    (active, other)
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1.0
 }
 
 /// Clicks before the first letter of a line in the second pane.
@@ -125,4 +143,77 @@ fn another_file_or_closing_ends_the_second_view() {
     let app_: &mut HexApp = app(&mut window);
     assert!(!app_.editor.is_split());
     assert_eq!(window.text().len(), before.len() + 1);
+}
+
+#[test]
+fn split_editor_down_puts_the_second_pane_below() {
+    let (mut window, _folder) = with_a_file("above");
+    let before = window.text();
+    let whole = panes(&mut window).0;
+    run(&mut window, "editor.split_down");
+    assert!(app(&mut window).editor.is_twin());
+
+    // The lower one is new and has the keyboard. Both together are as large as the editor was.
+    let (lower, upper) = panes(&mut window);
+    assert!(near(upper.y, whole.y) && near(lower.bottom(), whole.bottom()), "{whole:?} {upper:?} {lower:?}");
+    assert!(near(lower.y, upper.bottom() + SPLIT_GAP), "{upper:?} {lower:?}");
+    assert!([upper, lower].iter().all(|pane| near(pane.x, whole.x) && near(pane.width, whole.width)));
+    window.types("a");
+    assert_eq!(beside(&mut window).0, window.text());
+
+    // The divider between them goes up and down.
+    let divider = Vec2::new(upper.center().x, upper.bottom() + SPLIT_GAP * 0.5);
+    let to = divider - Vec2::new(0.0, 60.0);
+    pointer(&mut window, Phase::Down, divider, MouseButton::Left);
+    move_to(&mut window, divider, to);
+    pointer(&mut window, Phase::Up, to, MouseButton::Left);
+    window.frame();
+    let (moved, shorter) = panes(&mut window);
+    assert!(near(shorter.height, upper.height - 60.0), "{upper:?} {shorter:?}");
+    assert!(near(moved.bottom(), whole.bottom()), "{whole:?} {moved:?}");
+
+    run(&mut window, "view.focus_upper_editor");
+    assert!(app(&mut window).editor.active_pane_is_left());
+    assert!(panes(&mut window).0.y < panes(&mut window).1.y);
+
+    // The other command turns the panes, and the same one again joins them.
+    run(&mut window, "editor.split");
+    assert!(app(&mut window).editor.is_twin());
+    let (left, right) = panes(&mut window);
+    assert!(near(left.y, right.y) && near(left.height, whole.height), "{left:?} {right:?}");
+    assert!(near(right.x, left.right() + SPLIT_GAP), "{left:?} {right:?}");
+    run(&mut window, "editor.split");
+    assert!(!app(&mut window).editor.is_split());
+    let joined = panes(&mut window).0;
+    assert!(near(joined.y, whole.y) && near(joined.height, whole.height), "{whole:?} {joined:?}");
+    assert_eq!(window.text().len(), before.len() + 1);
+}
+
+/// Which side a pane was on was read from the session but never written into it.
+#[test]
+fn a_split_is_the_same_after_a_restart() {
+    let (mut window, folder) = with_a_file("split-again");
+    let other = folder.join("project/other.rs");
+    std::fs::write(&other, "fn other() {}\n").expect("a second file");
+    run(&mut window, "editor.split_down");
+    app(&mut window).open_file_at(other, None, None);
+    window.frame();
+    window.frame();
+    let was = panes(&mut window);
+    assert!(was.0.y > was.1.y, "the new file is in the lower pane, {was:?}");
+    app(&mut window).session_shutdown();
+    drop(window);
+
+    let mut again = HexApp::new(LaunchOptions::default());
+    again.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(again);
+    for _ in 0..4 {
+        window.frame();
+    }
+    let editor = &app(&mut window).editor;
+    assert!(editor.is_split() && editor.is_split_stacked() && !editor.active_pane_is_left());
+    assert_eq!(window.text(), "fn other() {}\n");
+    let now = panes(&mut window);
+    assert!(now.0.y > now.1.y, "{now:?}");
 }

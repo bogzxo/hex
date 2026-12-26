@@ -524,8 +524,8 @@ impl Parts<'_> {
         let ui = &mut *self.ui;
         let theme = self.theme;
         let st = &mut *self.state;
-        // Reserve CRUMB_H at the top when breadcrumbs are visible so preview toolbars never clip
-        // under the breadcrumb strip.
+        // Leaves the room of the breadcrumbs and the other rows above the text, so preview toolbars never clip
+        // under them.
         let body = Rect::new(
             0.0,
             crumb_top,
@@ -537,7 +537,7 @@ impl Parts<'_> {
 
         // The divider's hand-off is taken every frame so a stale drag never lands later.
         let reset = st.drag.take_reset();
-        let pointer_x = st.drag.take_pointer_x();
+        let pointer_x = st.drag.take_pointer().map(|pointer| pointer.x);
 
         let layout = match view {
             View::Markdown { id, .. } => {
@@ -1107,11 +1107,7 @@ impl super::HexApp {
         let slot = self.editor_slot;
         let split = self.editor.is_split();
         let zoom = self.editor.zoom();
-        let crumb_top = if self.outline_crumbs_visible() {
-            super::outline::CRUMB_H
-        } else {
-            0.0
-        };
+        let crumb_top = self.outline_text_top();
         // The authorised roots are only needed when the page switches to another document.
         let roots = match &view {
             View::Markdown { id, .. }
