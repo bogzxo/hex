@@ -1144,7 +1144,58 @@ fn read_lines(source: impl std::io::Read, tx: &Sender<String>) {
 
 #[cfg(test)]
 mod evidence_tests {
-    use super::failure_summary;
+    use super::*;
+
+    /// The real `hidl` runs them, and the engine plays those that have a scene.
+    #[test]
+    fn the_tests_of_a_game_run_from_the_list() {
+        crate::app::session_tests::built("horizon-player");
+        let root = std::env::temp_dir().join(format!("hex-game-tests-{}", std::process::id()));
+        for (file, text) in [
+            ("project.hor", "project { name: \"Doors\", namespace: Doors, version: 1.0.0, entry_scene: \"scenes/Level.scene.hor\" }\n"),
+            ("scenes/Level.scene.hor", "scene 2d\nentity Gate { Door door {} }\n"),
+            ("scripts/Door.hor", "namespace Doors;\nbehaviour Door {\n    var is_open: bool = false;\n    on tick(dt) { this.is_open = true; }\n}\n"),
+            ("scripts/Tests.hor", "namespace Doors;\nfunc test_sum(): bool => 1 + 1 == 2;\n\n@scene(scenes.Level)\nfunc test_gate_opens(): bool {\n    await 1s;\n    return scene.Gate.door.is_open;\n}\n\n@scene(scenes.Level)\nfunc test_gate_stays_shut(): bool {\n    await 1s;\n    if scene.Gate.door.is_open { throw \"the gate is open\"; }\n    return true;\n}\n"),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut tests = TestController::new();
+        tests.set_roots(vec![root.clone()]);
+        tests.discover();
+        let until_done = |tests: &mut TestController| {
+            let end = Instant::now() + Duration::from_secs(50);
+            loop {
+                tests.poll();
+                if tests.is_discovered() && !tests.is_running() {
+                    return tests.take_output().join("\n");
+                }
+                assert!(Instant::now() < end, "{}", tests.take_output().join("\n"));
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until_done(&mut tests);
+        tests.run_all();
+        let said = until_done(&mut tests);
+        let how = |tests: &TestController, name: &str| {
+            let key = test_key(&tests.projects[0].id, &format!("scripts/Tests.hor::{name}"));
+            tests.results.get(&key).map(|cases| cases[0].result.clone())
+        };
+        let outcome = |name: &str| how(&tests, name).map(|result| result.outcome);
+        assert_eq!(outcome("test_sum"), Some(TestOutcome::Passed), "{said}");
+        assert_eq!(outcome("test_gate_opens"), Some(TestOutcome::Passed), "{said}");
+        let shut = how(&tests, "test_gate_stays_shut").expect("a result");
+        assert_eq!((shut.outcome, shut.message.as_str()), (TestOutcome::Failed, "the gate is open"), "{said}");
+        assert_eq!((shut.frames[0].file.as_deref(), shut.frames[0].line), (Some(root.join("scripts/Tests.hor").as_path()), 13));
+
+        let project = tests.projects[0].id.clone();
+        let names = Some(vec!["scripts/Tests.hor::test_gate_opens".to_owned()]);
+        tests.run(RunRequest { project, names, what: "one".to_owned(), debug: false });
+        let said = until_done(&mut tests);
+        assert!(said.contains("ok scripts/Tests.hor test_gate_opens in ") && said.contains("1 passed, 0 failed, 0 skipped"), "{said}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn failures_are_said_as_expected_and_got() {
