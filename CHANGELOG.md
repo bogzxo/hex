@@ -30,7 +30,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A tab that is dragged along its row and brought back to where it was taken is in its old place again. It stayed one place further on.
 - An editor that is split keeps the caret in both halves. The one that was left used to go to the first line.
 - The gear at the lower left stays in its corner when the panel at the bottom opens.
-- Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there.
+- Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there, and a dark one is easier to see now.
 - Nothing stays highlighted, and no card stays open over the code, when the pointer leaves the window.
 
 ## Release 15, 26 December 2026
