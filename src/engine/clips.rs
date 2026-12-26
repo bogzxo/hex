@@ -2,8 +2,8 @@
 //! somebody takes it. Then the file goes beside the project's other animations, and the list beside the model says that the
 //! model has one clip more. The model itself stays as it was made.
 //!
-//! Bones whose names say nothing are asked for, one after the other. The answers go into the same list, for every file with
-//! the same skeleton.
+//! Bones whose names say nothing are asked for, one after the other. The answers go into a rig file beside the model or the
+//! file with the clips, whichever it is about, and a file with the same bones isn't asked about again.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,10 +12,11 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::Vec2;
 
-use horizon::assets3d::clips::{ClipList, Matched, TakenClip, list_of, skeleton_id};
-use horizon::motion::{self, Carry, Motion, MotionError, MotionFormat, Role, Way, carry_over};
+use horizon::assets3d::clips::{ClipList, TakenClip, bones_of, list_of};
+use horizon::motion::{self, Body, Carry, Mapping, Motion, MotionError, MotionFormat, Role, Way, carry_over};
 use horizon::render3d::nanite::mesh3d::import::FolderFiles;
 use horizon::render3d::nanite::mesh3d::rig::Clip;
+use horizon::rig3d::{RigFile, file_of};
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
@@ -56,6 +57,8 @@ pub(super) enum Press {
 
 /// What somebody said the joints of the file and those of the figure are.
 type Hand = [BTreeMap<Role, String>; 2];
+/// The rig files of both, in the same order.
+type Rigs = [RigFile; 2];
 
 /// A question for a bone that has to be known, and whose name says nothing.
 struct Ask {
@@ -72,6 +75,8 @@ struct Ask {
 pub(super) struct Pair {
     from: Motion,
     to: Motion,
+    /// What was mapped by hand before, for the file and for the figure.
+    rigs: Rigs,
     list: ClipList,
     /// Where the file lies in the project, if it is in there already.
     place: Option<String>,
@@ -83,28 +88,29 @@ impl Pair {
         self.to.rig.clips.iter().map(|clip| clip.name.clone()).collect()
     }
 
-    /// The list with what was said by hand.
-    fn list_with(&self, hand: &Hand) -> ClipList {
-        let mut list = self.list.clone();
-        note(&mut list, &self.said(hand));
-        list
+    /// The rig files with what was said by hand. What was known of their other bones stays.
+    fn rigs_with(&self, hand: &Hand) -> Rigs {
+        let mut rigs = self.rigs.clone();
+        for (rig, said) in rigs.iter_mut().zip(hand) {
+            rig.bones.retain(|role, name| !said.contains_key(role) && !said.values().any(|said| said == name));
+            rig.bones.extend(said.clone());
+        }
+        rigs
     }
 
-    /// What was said, by skeleton.
-    fn said(&self, hand: &Hand) -> Vec<Matched> {
-        let said = [&self.from, &self.to].into_iter().zip(hand).filter(|(_, bones)| !bones.is_empty());
-        said.map(|(motion, bones)| Matched { skeleton: skeleton_id(&motion.rig), bones: bones.clone() }).collect()
+    /// Which bones the file and the figure have, as the engine will see it when it cooks the model.
+    fn bodies(&self, [from, to]: &Rigs) -> [Body; 2] {
+        [bones_of(&self.from, from, to), Mapping::of(&self.to.rig, &to.bones).body]
     }
 
     /// The next bone that has to be asked for.
     fn ask(&self, hand: &Hand) -> Option<Ask> {
-        let list = self.list_with(hand);
+        let rigs = self.rigs_with(hand);
+        let bodies = self.bodies(&rigs);
         [&self.from, &self.to].into_iter().enumerate().find_map(|(whose, motion)| {
-            let (body, joints) = (list.body_of(&motion.rig), &motion.rig.joints);
+            let (body, joints) = (&bodies[whose], &motion.rig.joints);
             let role = *body.missing().first()?;
-            let skeleton = skeleton_id(&motion.rig);
-            let said = list.matched.iter().filter(|matched| matched.skeleton == skeleton);
-            let said: Vec<&str> = said.flat_map(|matched| matched.bones.values()).map(|name| &**name).collect();
+            let said: Vec<&str> = rigs[whose].bones.values().map(|name| &**name).collect();
             let hips = body.get(Role::Hips);
             let hangs = |joint: usize| {
                 let above = |at: &usize| joints[*at].parent.map(|parent| parent as usize);
@@ -137,28 +143,18 @@ impl Pair {
     }
 }
 
-/// Writes down what the joints of some skeletons are. What was known of the others of their bones stays.
-fn note(list: &mut ClipList, said: &[Matched]) {
-    for said in said {
-        match list.matched.iter_mut().find(|matched| matched.skeleton == said.skeleton) {
-            Some(matched) => matched.bones.extend(said.bones.clone()),
-            None => list.matched.push(said.clone()),
-        }
-    }
-}
-
 fn name_of(file: &Path) -> String {
     file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// Reads the clips of a file, wherever it lies.
-fn read_motion(file: &Path) -> Result<Motion, String> {
+/// Reads the clips of a file, wherever it lies. Bones of `rig` that hang beside the body are hung on it.
+fn read_motion(file: &Path, rig: &RigFile) -> Result<Motion, String> {
     let name = name_of(file);
     let cannot = |error: std::io::Error| format!("{name} can't be read: {error}");
     let folder = file.parent().unwrap_or(Path::new(""));
     let bytes = std::fs::read(file).map_err(cannot)?;
     let files = FolderFiles::new(folder).map_err(cannot)?;
-    motion::read(&name, &bytes, &files).map_err(|error| error.to_string())
+    motion::read(&name, &bytes, &files, &rig.bones).map_err(|error| error.to_string())
 }
 
 /// Whether a dropped file is there for its clips and shows nothing by itself. A `.glb` may be either, so it is looked into.
@@ -166,7 +162,7 @@ pub(super) fn is_for_its_clips(file: &Path) -> bool {
     match MotionFormat::of(&name_of(file)) {
         Some(MotionFormat::Fbx | MotionFormat::Bvh) => true,
         Some(MotionFormat::Gltf) => {
-            read_motion(file).is_ok_and(|motion| !motion.has_mesh && !motion.rig.clips.is_empty())
+            read_motion(file, &RigFile::default()).is_ok_and(|motion| !motion.has_mesh && !motion.rig.clips.is_empty())
         }
         None => false,
     }
@@ -182,19 +178,50 @@ fn read_list(root: &Path, model: &str) -> Result<ClipList, String> {
     }
 }
 
+/// The rig file beside a model or a file with clips. An empty one if there is none yet.
+pub(super) fn read_rig(file: &Path) -> Result<RigFile, String> {
+    let beside = PathBuf::from(file_of(&file.to_string_lossy().replace('\\', "/")));
+    match std::fs::read_to_string(&beside) {
+        Ok(text) => RigFile::read(&text).map_err(|error| format!("{} can't be read: {error}", name_of(&beside))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RigFile::default()),
+        Err(error) => Err(format!("{} can't be read: {error}", name_of(&beside))),
+    }
+}
+
+/// What somebody mapped by hand for another file with the same bones, so that a whole pack is asked about only once.
+fn mapped_alike(root: &Path, motion: &Motion) -> Option<RigFile> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(home(root)).ok()?.filter_map(|entry| Some(entry.ok()?.path())).collect();
+    files.retain(|file| file.to_string_lossy().ends_with(".rig.hor"));
+    files.sort();
+    let has = |name: &String| name.is_empty() || motion.rig.joints.iter().any(|joint| joint.name == *name);
+    let fits = |rig: &RigFile| {
+        !rig.bones.is_empty() && rig.bones.values().all(has) && Mapping::of(&motion.rig, &rig.bones).body.missing().is_empty()
+    };
+    files.iter().find_map(|file| RigFile::read(&std::fs::read_to_string(file).ok()?).ok().filter(fits))
+}
+
 fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
-    let from = read_motion(file)?;
+    let mut theirs = read_rig(file)?;
+    let mut from = read_motion(file, &theirs)?;
     if from.rig.clips.is_empty() {
         return Err(format!("{} has no clip in it", name_of(file)));
+    }
+    let own = read_rig(&root.join(model))?;
+    if theirs.bones.is_empty()
+        && !bones_of(&from, &theirs, &own).missing().is_empty()
+        && let Some(alike) = mapped_alike(root, &from)
+    {
+        theirs.bones = alike.bones;
+        from = read_motion(file, &theirs)?;
     }
     let cannot = |error: std::io::Error| format!("{model} can't be read: {error}");
     let bytes = std::fs::read(root.join(model)).map_err(cannot)?;
     let files = FolderFiles::in_project(root, model).map_err(cannot)?;
-    let to = motion::read(model, &bytes, &files).map_err(|error| error.to_string())?;
+    let to = motion::read(model, &bytes, &files, &own.bones).map_err(|error| error.to_string())?;
     if to.rig.joints.is_empty() {
         return Err(format!("{model} has no bones that a clip could move"));
     }
-    Ok(Pair { from, to, list: read_list(root, model)?, place: place_of(root, file) })
+    Ok(Pair { from, to, rigs: [theirs, own], list: read_list(root, model)?, place: place_of(root, file) })
 }
 
 /// Where a file lies in the project, itself or as a copy that was taken before.
@@ -207,8 +234,7 @@ fn place_of(root: &Path, file: &Path) -> Option<String> {
 /// One clip of the file, as the figure would move by it.
 fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<Clip, String> {
     let clip = pair.from.rig.clips.get(which).ok_or("there is no such clip")?;
-    let list = pair.list_with(hand);
-    let (body, own) = (list.body_of(&pair.from.rig), list.body_of(&pair.to.rig));
+    let [body, own] = pair.bodies(&pair.rigs_with(hand));
     carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
         MotionError::Unknown { missing } => {
             let whose = if own.missing().is_empty() { "the file" } else { "the figure" };
@@ -274,26 +300,40 @@ fn remove(root: &Path, model: &str, name: &str) -> Result<Taken, String> {
 }
 
 fn write_list(root: &Path, model: &str, list: &ClipList) -> Result<PathBuf, String> {
-    let path = root.join(list_of(model));
-    // A list that is half written would take all clips from the model.
+    write_beside(root, &list_of(model), &list.write()?)
+}
+
+/// Writes a file of the project as a whole or not at all. A list that is half written would take all clips from the model.
+pub(super) fn write_beside(root: &Path, inside: &str, text: &str) -> Result<PathBuf, String> {
+    let path = root.join(inside);
     let part = path.with_added_extension("part");
-    let written = std::fs::write(&part, list.write()?).and_then(|()| std::fs::rename(&part, &path));
+    let written = std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, &path));
     if written.is_err() {
         let _ = std::fs::remove_file(&part);
     }
-    written.map_err(|error| format!("{} can't be written: {error}", list_of(model)))?;
+    written.map_err(|error| format!("{inside} can't be written: {error}"))?;
     Ok(path)
 }
 
-/// Brings the file into the project and writes the clip into the list of the model, with what was said of the bones. `own` are
-/// the clips that the model has by itself, and `which` is the number of the clip that the file calls `from`.
+/// Writes down what was mapped by hand. A file with clips has its own rig file, since another model may have clips from it.
+/// Gives back the file if it is new or another one now.
+fn write_rig(root: &Path, of: &str, rig: &RigFile) -> Result<Option<PathBuf>, String> {
+    let before = read_rig(&root.join(of))?;
+    if rig.is_empty() || *rig == before {
+        return Ok(None);
+    }
+    write_beside(root, &file_of(of), &rig.write()?).map(Some)
+}
+
+/// Brings the file into the project and writes the clip into the list of the model, and what was said of the bones beside both.
+/// `own` are the clips that the model has by itself, and `which` is the number of the clip that the file calls `from`.
 fn take(
     root: &Path,
     file: &Path,
     (model, own): (&str, &[String]),
     (which, from): (usize, &str),
     how: Carry,
-    said: &[Matched],
+    [theirs, own_rig]: &Rigs,
 ) -> Result<Taken, String> {
     // It is read before anything is copied, so that a list with a mistake in it leaves everything as it was.
     let mut list = read_list(root, model)?;
@@ -304,19 +344,21 @@ fn take(
     let there_from = if there.file_stem() == file.file_stem() {
         from.to_owned()
     } else {
-        let copy = read_motion(&there)?;
+        let copy = read_motion(&there, theirs)?;
         copy.rig.clips.get(which).ok_or_else(|| format!("{} has no clip {from}", name_of(&there)))?.name.clone()
     };
     let name = free_name(&list, own, &called(from, file), &inside, &there_from);
-    let clip = TakenClip { name: name.clone(), file: inside, from: there_from, how };
+    let clip = TakenClip { name: name.clone(), file: inside.clone(), from: there_from, how };
     match list.clips.iter_mut().find(|other| other.name == name) {
         Some(other) => *other = clip,
         None => list.clips.push(clip),
     }
-    note(&mut list, said);
+    // The bones come first, so that whoever cooks the model in between doesn't make the clip without them.
+    let rigs = [write_rig(root, &inside, theirs)?, write_rig(root, model, own_rig)?];
     let path = write_list(root, model, &list)?;
     // The model comes too: it is made anew, although its own file is the same.
-    Ok(Taken { name, files: vec![there, path, root.join(model)], is_gone: false })
+    let files = [there, path, root.join(model)].into_iter().chain(rigs.into_iter().flatten()).collect();
+    Ok(Taken { name, files, is_gone: false })
 }
 
 /// Work on a thread of its own, and what comes of it.
@@ -570,8 +612,8 @@ impl Trial {
         let (which, clips) = self.clips();
         let Some(from) = clips.get(which).map(|clip| clip.name.clone()).filter(|_| self.can_be_taken()) else { return };
         let (root, file, model, how) = (self.root.clone(), self.file.clone(), self.model.clone(), self.how);
-        let (said, own) = self.pair.as_ref().map_or((vec![], vec![]), |pair| (pair.said(&self.hand), pair.own()));
-        self.takes = Some(work(move || take(&root, &file, (&model, &own), (which, &from), how, &said)));
+        let (rigs, own) = self.pair.as_ref().map(|pair| (pair.rigs_with(&self.hand), pair.own())).unwrap_or_default();
+        self.takes = Some(work(move || take(&root, &file, (&model, &own), (which, &from), how, &rigs)));
     }
 
     fn remove(&mut self) {
@@ -797,7 +839,7 @@ mod tests {
     fn a_clip_that_is_taken_twice_is_there_once_and_another_one_gets_its_own_name() {
         let (outside, project) = project("twice");
         let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
-        let names = |how| take(&project.0, &file, (model, &[]), (0, "wave"), how, &[]).unwrap().name;
+        let names = |how| take(&project.0, &file, (model, &[]), (0, "wave"), how, &Rigs::default()).unwrap().name;
         assert_eq!([names(Carry::default()), names(Carry { feet: false, ..Carry::default() })], ["wave", "wave"]);
         let list = read_list(&project.0, model).unwrap();
         assert_eq!((list.clips.len(), list.clips[0].how.feet), (1, false));
@@ -808,14 +850,16 @@ mod tests {
         assert_eq!(list.clips.len(), 2);
         // Whoever cooks the model finds each of them in its file.
         for clip in &list.clips {
-            let motion = read_motion(&project.0.join(&clip.file)).unwrap();
+            let motion = read_motion(&project.0.join(&clip.file), &RigFile::default()).unwrap();
             assert!(motion.rig.clips.iter().any(|there| there.name == clip.from), "{} has no clip {}", clip.file, clip.from);
         }
         // The clips that the model was made with stay.
         let file = outside.0.join("idle.bvh");
         std::fs::write(&file, wave()).unwrap();
         let own = ["idle".to_owned()];
-        assert_eq!(take(&project.0, &file, (model, &own), (0, "idle"), Carry::default(), &[]).unwrap().name, "idle_2");
+        let taken = take(&project.0, &file, (model, &own), (0, "idle"), Carry::default(), &Rigs::default()).unwrap();
+        assert_eq!(taken.name, "idle_2");
+        assert!(!taken.files.iter().any(|file| file.to_string_lossy().ends_with(".rig.hor")), "nobody said anything about bones");
     }
 
     #[test]
@@ -883,11 +927,22 @@ mod tests {
         assert!(trial.can_be_taken(), "{:?}", trial.wrong);
         trial.take();
         assert_eq!(wait(&mut trial).unwrap().name, "wave");
-        assert_eq!(read_list(&project.0, model).unwrap().matched.len(), 1);
-        // Whoever comes with the same skeleton again isn't asked.
-        let mut trial = Trial::new(&project.0, file, model.into(), 0, "Player".into());
-        wait(&mut trial);
-        assert!(trial.ask.is_none() && trial.can_be_taken(), "{:?}", trial.wrong);
+        let rig = read_rig(&project.0.join("assets/animations/wave.bvh")).unwrap();
+        assert!(rig.bones.values().any(|name| name.starts_with("Thing_")), "{rig:?}");
+        assert!(read_rig(&project.0.join(model)).unwrap().is_empty(), "the figure's own bones were known");
+        // Whoever comes with the same bones again isn't asked, whatever the file is called.
+        let other = outside.0.join("salute.bvh");
+        std::fs::copy(&file, &other).unwrap();
+        for file in [file, other] {
+            let mut trial = Trial::new(&project.0, file, model.into(), 0, "Player".into());
+            wait(&mut trial);
+            assert!(trial.ask.is_none() && trial.can_be_taken(), "{:?}", trial.wrong);
+            trial.take();
+            let taken = wait(&mut trial).unwrap();
+            let motion = read_motion(&taken.files[0], &RigFile::default()).unwrap();
+            let own = read_rig(&taken.files[0]).unwrap();
+            assert!(bones_of(&motion, &own, &RigFile::default()).missing().is_empty(), "the engine finds them as well");
+        }
     }
 
     #[test]
@@ -932,7 +987,8 @@ mod tests {
         // Whoever made a mistake in the list doesn't lose it.
         let list = project.0.join("assets/models/figure.clips.hor");
         std::fs::write(&list, "let clips = { clips: [ };").unwrap();
-        let error = take(&project.0, &outside.0.join("wave.bvh"), (model, &[]), (0, "wave"), Carry::default(), &[]).unwrap_err();
+        let wave = outside.0.join("wave.bvh");
+        let error = take(&project.0, &wave, (model, &[]), (0, "wave"), Carry::default(), &Rigs::default()).unwrap_err();
         assert!(error.contains("figure.clips.hor"), "{error}");
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "let clips = { clips: [ };");
         assert!(!project.0.join("assets/animations").exists());
