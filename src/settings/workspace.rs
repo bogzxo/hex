@@ -24,6 +24,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "line_numbers",
     "indent_guides",
     "linked_editing",
+    "continue_lines",
     "editorconfig",
     "rulers",
     "render_whitespace",

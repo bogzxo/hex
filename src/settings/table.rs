@@ -604,6 +604,7 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("line_numbers", line_numbers),
         flag_row!("indent_guides", indent_guides),
         flag_row!("linked_editing", linked_editing),
+        flag_row!("continue_lines", continue_lines),
         flag_row!("unicode_highlight", unicode_highlight),
         flag_row!("editorconfig", use_editorconfig),
         SettingRow {

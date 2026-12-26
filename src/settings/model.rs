@@ -790,6 +790,8 @@ pub struct HexSettings {
     pub indent_guides: bool,
     /// The names of an opening and a closing tag change together.
     pub linked_editing: bool,
+    /// Enter begins the next item of a list in Markdown and goes on with a comment.
+    pub continue_lines: bool,
     /// Characters that nobody sees or that look like another one are marked.
     pub unicode_highlight: bool,
     pub use_editorconfig: bool,
@@ -1092,6 +1094,7 @@ impl Default for HexSettings {
             line_numbers: true,
             indent_guides: true,
             linked_editing: true,
+            continue_lines: true,
             unicode_highlight: true,
             use_editorconfig: true,
             rulers: Vec::new(),

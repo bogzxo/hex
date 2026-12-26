@@ -124,6 +124,7 @@ pub fn legacy_keywords(key: &str) -> &'static str {
         }
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
+        "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
         "preview_tabs" => "single click editor italic replace",
         "unicode_highlight" => "invisible ambiguous characters zero width homoglyph bidirectional",
         "fix_all_on_save" | "organize_imports_on_save" | "format_on_save" | "trim_whitespace" | "final_newline" | "auto_save"
@@ -526,6 +527,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Linked Editing",
             SettingKind::Flag,
             "Rename the closing tag together with the opening one in HTML, XML and JSX.",
+        )
+        .group(CODE),
+        UiSetting::new(
+            "continue_lines",
+            "Continue Lists and Comments",
+            SettingKind::Flag,
+            "Begin the next list item in Markdown and continue a comment when you press Enter. Shift+Enter starts a plain line.",
         )
         .group(CODE),
         UiSetting::new(

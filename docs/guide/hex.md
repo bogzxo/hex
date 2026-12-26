@@ -72,6 +72,8 @@ All of them show the same project, so a script you save in Code is in the game y
 
 In HTML, XML and JSX the closing tag gets its new name while you write in the opening one, and the other way round. **Linked Editing** in the settings turns that off.
 
+In Markdown Enter begins the next item of a list, and in an empty item it ends the list. A web address that you paste over selected words becomes their link. In code Enter goes on with a documentation comment such as `///` or `/**`. **Shift+Enter** starts a plain line. **Continue Lists and Comments** in the settings turns it off.
+
 Code that was copied from a page or a chat often has characters in it that can't be seen, or quotes and letters that only look right. Hex marks them. Rest the pointer on one to read what it is and to replace it. **Replace Ambiguous and Invisible Characters** in the command palette does that for the selection, or for the whole file when nothing is selected. **Unicode Highlight** in the settings turns the marks off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
