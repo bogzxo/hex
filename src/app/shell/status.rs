@@ -26,6 +26,8 @@ const LANGUAGE_TIP: &str = "Select Language Mode";
 const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
 const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
 const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
+const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
+const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
 const BELL_TIP: &str = "Notifications, click for all of them";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
@@ -41,6 +43,9 @@ pub(super) struct StatusState {
     /// The items the shell adds after the host's own: how the file is indented and the bell.
     indent: Option<usize>,
     bell: Option<usize>,
+    /// Column selection and Tab that leaves the text, which are named only while they are on.
+    modes: Option<[usize; 2]>,
+    modes_shown: [bool; 2],
     /// The Hex Link and edit prediction items, and what they were last written with.
     link: Option<usize>,
     link_shown: Option<String>,
@@ -77,6 +82,8 @@ enum Pressed {
     Encoding,
     Problems,
     Indent,
+    Columns,
+    TabMoves,
     Bell,
     Link,
     Predictions,
@@ -172,12 +179,15 @@ impl HexApp {
         if self.shell_state.status.indent.is_none()
             && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
         {
+            let mode = |tip| bar.add_item("", true, true, tip);
+            self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
             self.shell_state.status.indent = Some(bar.add_item("", true, true, INDENT_TIP));
             self.shell_state.status.bell = Some(bar.add_item("$(bell)", true, true, BELL_TIP));
             self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
         }
         self.shell_sync_module_status_items(bar_id);
+        self.shell_sync_modes(bar_id);
         let Some(index) = self.shell_state.status.indent else {
             return;
         };
@@ -205,6 +215,22 @@ impl HexApp {
                 bar.set_text(index, &text);
             }
             self.shell_state.status.indent_shown = Some(now);
+        }
+    }
+
+    fn shell_sync_modes(&mut self, bar_id: WidgetId) {
+        let config = self.editor.config();
+        let on = [config.column_selection, config.tab_moves_focus];
+        let on = on.map(|on| on && self.status_shows_document_fields());
+        let status = &mut self.shell_state.status;
+        if on != status.modes_shown
+            && let Some(items) = status.modes
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            for ((index, on), name) in items.into_iter().zip(on).zip(["Column Selection", "Tab Moves Focus"]) {
+                bar.set_text(index, if on { name } else { "" });
+            }
+            status.modes_shown = on;
         }
     }
 
@@ -258,6 +284,8 @@ impl HexApp {
         let status = &self.shell_state.status;
         let pressed = [
             (status.indent.unwrap_or(usize::MAX), Pressed::Indent),
+            (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
+            (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
             (status.link.unwrap_or(usize::MAX), Pressed::Link),
             (
@@ -293,6 +321,8 @@ impl HexApp {
                 }
             }
             Pressed::Indent => self.queue.push(AppAction::OpenSettings),
+            Pressed::Columns => self.queue.push(AppAction::RunCommand("view.toggle_column_selection".to_owned())),
+            Pressed::TabMoves => self.queue.push(AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned())),
             Pressed::Bell => self.shell_open_notification_history(),
             Pressed::Language => {
                 if self

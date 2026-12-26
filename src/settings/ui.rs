@@ -293,6 +293,20 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(TEXT),
         UiSetting::new(
+            "breadcrumbs",
+            "Breadcrumbs",
+            SettingKind::Flag,
+            "Show above the text where the file is and what the cursor is in.",
+        )
+        .group(TEXT),
+        UiSetting::new(
+            "column_selection",
+            "Column Selection",
+            SettingKind::Flag,
+            "Select the same columns of every line when you drag, and with Shift and the arrow keys. With Shift+Alt a drag does it also when this is off.",
+        )
+        .group(TEXT),
+        UiSetting::new(
             "problems_in_lines",
             "Inline Diagnostics",
             SettingKind::Flag,

@@ -27,6 +27,7 @@ All of them show the same project, so a script you save in Code is in the game y
 | Ctrl+Shift+. | A symbol in this file |
 | F12 | Where the name under the cursor comes from |
 | Shift+F12 | Everywhere it is used |
+| F7 and Shift+F7 | The next and the previous place in this file where it is used. In HIDL F7 is the execution heatmap, in Markdown the preview |
 | Ctrl+Tab | The tab you used last |
 | Ctrl+Shift+E | The tree of files |
 | F6 | The next part of the window, which are the text, the panel and the side bar |
@@ -56,8 +57,12 @@ All of them show the same project, so a script you save in Code is in the game y
 | Shift+Alt+F | Formats the file |
 | Alt+Up, Alt+Down | Moves the line |
 | Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a cursor above or below |
+| Shift+Alt and a drag | Selects the same columns of every line |
+| Ctrl+Shift+Alt and the arrow keys | The same without the mouse |
 | Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
 | Ctrl+\ | Two files side by side |
+
+`Edit: Toggle Column Selection Mode` makes every drag select columns. While it is on, the status bar says so, and a click there switches it off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back.
 

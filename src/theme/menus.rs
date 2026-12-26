@@ -74,6 +74,8 @@ pub struct EditorShows {
     pub minimap: bool,
     pub whitespace: bool,
     pub sticky_scroll: bool,
+    pub breadcrumbs: bool,
+    pub column_selection: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +84,8 @@ enum EditorPart {
     Minimap,
     Whitespace,
     StickyScroll,
+    Breadcrumbs,
+    ColumnSelection,
 }
 
 impl EditorShows {
@@ -91,6 +95,8 @@ impl EditorShows {
             EditorPart::Minimap => self.minimap,
             EditorPart::Whitespace => self.whitespace,
             EditorPart::StickyScroll => self.sticky_scroll,
+            EditorPart::Breadcrumbs => self.breadcrumbs,
+            EditorPart::ColumnSelection => self.column_selection,
         }
     }
 }
@@ -1376,6 +1382,11 @@ impl MainMenuController {
                 );
             }
         }
+        let columns = ["Edit/selection/selection:carets", "Selection/carets"];
+        for path in columns.into_iter().take(if code_menu { 2 } else { 1 }) {
+            let toggle = run("view.toggle_column_selection");
+            self.add(path, "Column Selection Mode", "", "", toggle, Rule::Shows(EditorPart::ColumnSelection));
+        }
     }
 
     /// Layout (C# `HexDesigner.Selection.cs`, `HexDesigner.cs`): the `.hor` designer's own menu.
@@ -1780,6 +1791,7 @@ impl MainMenuController {
             ("Minimap", "", "view.toggle_minimap", EditorPart::Minimap),
             ("Render Whitespace", "", "view.toggle_whitespace", EditorPart::Whitespace),
             ("Sticky Scroll", "", "view.toggle_sticky_scroll", EditorPart::StickyScroll),
+            ("Breadcrumbs", "", "view.toggle_breadcrumbs", EditorPart::Breadcrumbs),
         ] {
             self.add("View/shows", label, shortcut, "", run(id), Rule::Shows(part));
         }
@@ -1915,6 +1927,7 @@ impl MainMenuController {
             run("lsp.go_to_implementation"),
             Rule::ActiveFile,
         );
+        self.add("Go/symbols", "Go to Declaration", "", "", run("lsp.go_to_declaration"), Rule::ActiveFile);
         self.add(
             "Go/symbols",
             "Go to Type Definition",

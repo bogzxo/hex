@@ -299,8 +299,16 @@ impl super::HexApp {
                 self.tools_go_to_definition();
                 true
             }
-            "lsp.go_to_implementation" | "lsp.go_to_type_definition" => {
-                self.tools_go_to_kin(norm == "lsp.go_to_implementation");
+            "lsp.go_to_implementation" => {
+                self.tools_go_to_kin(LspRequestKind::Implementation);
+                true
+            }
+            "lsp.go_to_declaration" => {
+                self.tools_go_to_kin(LspRequestKind::Declaration);
+                true
+            }
+            "lsp.go_to_type_definition" => {
+                self.tools_go_to_kin(LspRequestKind::TypeDefinition);
                 true
             }
             "lsp.find_references" => {
@@ -531,17 +539,21 @@ impl super::HexApp {
         comes
     }
 
-    /// Goes to what implements the symbol at the caret, or to where its type is declared.
-    fn tools_go_to_kin(&mut self, implementation: bool) {
+    /// Goes to what implements the symbol at the caret, to where it is declared, or to where its type is.
+    fn tools_go_to_kin(&mut self, kind: LspRequestKind) {
         self.rooms_forget_peek();
         let Some(mark) = self.tools_request_origin(None) else {
             return;
         };
         let (path, line, character) = (&mark.path, mark.lsp.line, mark.lsp.character);
-        let (asked, what) = if implementation {
-            (self.tools.request_implementation(path, line, character), "Go to Implementation")
-        } else {
-            (self.tools.request_type_definition(path, line, character), "Go to Type Definition")
+        let (asked, what) = match kind {
+            LspRequestKind::Implementation => {
+                (self.tools.request_implementation(path, line, character), "Go to Implementation")
+            }
+            LspRequestKind::Declaration => {
+                (self.tools.request_declaration(path, line, character), "Go to Declaration")
+            }
+            _ => (self.tools.request_type_definition(path, line, character), "Go to Type Definition"),
         };
         if asked.is_none() {
             self.tools_notify_no_server(&mark.path, what);
@@ -1103,6 +1115,7 @@ impl super::HexApp {
             }
             (
                 kind @ (LspRequestKind::Definition
+                | LspRequestKind::Declaration
                 | LspRequestKind::TypeDefinition
                 | LspRequestKind::Implementation),
                 Answer::Places(places),
@@ -1119,6 +1132,7 @@ impl super::HexApp {
                     }
                 } else {
                     let what = match kind {
+                        LspRequestKind::Declaration => "No declaration found",
                         LspRequestKind::TypeDefinition => "No type definition found",
                         LspRequestKind::Implementation => "No implementation found",
                         _ => "No definition found",
@@ -1130,6 +1144,7 @@ impl super::HexApp {
             (
                 LspRequestKind::References
                 | LspRequestKind::Definition
+                | LspRequestKind::Declaration
                 | LspRequestKind::TypeDefinition
                 | LspRequestKind::Implementation,
                 Answer::Places(places),

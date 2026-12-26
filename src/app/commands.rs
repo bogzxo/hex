@@ -203,6 +203,8 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ("view.toggle_whitespace", "View: Toggle Render Whitespace", "View", ""),
         ("view.toggle_sticky_scroll", "View: Toggle Sticky Scroll", "View", ""),
         ("view.toggle_inlay_hints", "View: Toggle Inlay Hints", "View", ""),
+        ("view.toggle_breadcrumbs", "View: Toggle Breadcrumbs", "View", ""),
+        ("view.toggle_column_selection", "Edit: Toggle Column Selection Mode", "Edit", ""),
         ("file.encoding", "File: Change Line Endings or Encoding...", "File", ""),
         ("file.open_recent", "File: Open Recent...", "File", ""),
         ("file.clear_recent", "File: Clear Recently Opened", "File", ""),
@@ -1152,6 +1154,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "go.symbol"
         | "lsp.go_to_definition"
         | "lsp.go_to_implementation"
+        | "lsp.go_to_declaration"
         | "lsp.go_to_type_definition"
         | "lsp.find_references"
         | "go.recent_tab"
@@ -1441,6 +1444,7 @@ fn is_conditional_command(command_id: &str) -> bool {
             | "lsp.trigger_completion"
             | "lsp.go_to_definition"
             | "lsp.go_to_implementation"
+            | "lsp.go_to_declaration"
             | "lsp.go_to_type_definition"
             | "lsp.code_actions"
             | "lsp.find_references"

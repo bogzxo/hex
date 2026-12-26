@@ -241,6 +241,8 @@ impl HexApp {
             minimap: settings.minimap,
             whitespace: settings.render_whitespace == "all",
             sticky_scroll: settings.sticky_scroll,
+            breadcrumbs: settings.breadcrumbs,
+            column_selection: settings.column_selection,
         }
     }
 
@@ -420,11 +422,10 @@ impl HexApp {
             self.shell_state.held = fired_by
                 .filter(|_| goes_on_while_held(&action))
                 .map(|key| (key, action.clone()));
-            // F7 is the Markdown preview in Markdown files and the execution heatmap in code
             if matches!(&action, AppAction::RunCommand(id) if id == "preview.toggle")
-                && self.tools_f7_is_heatmap()
+                && let Some(command) = self.tools_f7_command()
             {
-                action = AppAction::RunCommand("hidl.toggle_heatmap".to_owned());
+                action = AppAction::RunCommand(command.to_owned());
             }
             #[cfg(test)]
             if let Some(heard) = &mut self.shell_state.heard {

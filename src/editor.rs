@@ -212,6 +212,8 @@ pub struct EditorViewConfig {
     pub problems_in_lines: bool,
     /// Tab leaves the text and goes to the next control, for people who work without a mouse.
     pub tab_moves_focus: bool,
+    /// A drag selects the same columns of every line.
+    pub column_selection: bool,
 }
 
 impl Default for EditorViewConfig {
@@ -232,6 +234,7 @@ impl Default for EditorViewConfig {
             sticky_scroll: true,
             problems_in_lines: true,
             tab_moves_focus: false,
+            column_selection: false,
         }
     }
 }
@@ -2423,6 +2426,13 @@ impl Editor {
         }
     }
 
+    /// The next place, or the one before, where the symbol at the caret is written.
+    pub fn go_to_symbol_highlight(&mut self, forward: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.go_to_symbol_mark(forward);
+        }
+    }
+
     pub fn toggle_fold_at(&mut self, line: usize) {
         if let Some(w) = self.active_widget_mut() {
             w.toggle_fold_at(line);
@@ -3253,4 +3263,5 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.sticky_scroll = cfg.sticky_scroll;
     widget.problem_text = cfg.problems_in_lines;
     widget.set_tab_moves_focus(cfg.tab_moves_focus);
+    widget.set_column_selection(cfg.column_selection);
 }
