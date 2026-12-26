@@ -517,10 +517,10 @@ mod tests {
     #[test]
     fn a_layout_has_the_room_that_a_game_gives_it() {
         let made = |fit: &str| {
-            let text = format!("layout\n@design {{ size: (1600, 900){fit} }}\npanel hud {{ anchor: fill }}\n");
+            let text = format!("layout\n@design {{ size: (1600, 900){fit} }}\npanel hud {{ fill: both }}\n");
             made_for(&text).unwrap()
         };
-        assert_eq!(made_for("layout\npanel hud { anchor: fill }\n").unwrap(), None);
+        assert_eq!(made_for("layout\npanel hud { fill: both }\n").unwrap(), None);
         assert_eq!(room_on(None, (800.0, 600.0)), (800.0, 600.0));
         // It keeps its proportions and stands in the middle, or it takes the whole screen.
         assert_eq!(room_on(made(""), (3200.0, 900.0)), (1600.0, 900.0));
