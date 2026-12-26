@@ -11,6 +11,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Each half of a split editor has its own tabs and its own breadcrumbs**, so it's always clear which file is where. A tab can be dragged into the other half, or to an edge of the text to split the editor there. Ctrl+K Shift+Right and Ctrl+K Shift+Left do the same with the keyboard. A file can be open in both halves, and closing it in one leaves it open in the other. Both rows are there again after a restart.
 - **Open to the Side:** Ctrl+Enter opens a file beside the one in use, in the file tree, in Go to File and on a search result. Ctrl+K F12, or a click with Ctrl and Alt, does it with the definition of a name.
 - **The terminal knows your commands.** PowerShell, Git Bash and the Command Prompt tell Hex where a command begins, how it ended and in which folder it ran. The line that you type is coloured and completed, and the palette can go to the previous command, copy the output of the last one or run it again. The files of your shell stay as they are, and the setting Shell integration switches it off.
+- **Edit: Fold All Except Here** with Ctrl+K Ctrl+-, **Edit: Unfold All Except Here** with Ctrl+K Ctrl+= and **Go: Parent Fold**.
 - **F4 and Shift+F4** go to the next and the previous result of the search in all files, wherever the keyboard is.
 - **Notifications: Accept Primary Action** (Ctrl+Shift+A) presses the first button of the newest notification, and **Notifications: Close All** closes them.
 

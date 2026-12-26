@@ -1701,6 +1701,9 @@ impl super::HexApp {
             command("edit.toggle_fold", "Edit: Toggle Fold", "Edit", "Ctrl+K Ctrl+L"),
             command("edit.fold_inside", "Edit: Fold Recursively", "Edit", "Ctrl+K Ctrl+["),
             command("edit.unfold_inside", "Edit: Unfold Recursively", "Edit", "Ctrl+K Ctrl+]"),
+            command("edit.fold_all_except", "Edit: Fold All Except Here", "Edit", "Ctrl+K Ctrl+-"),
+            command("edit.unfold_all_except", "Edit: Unfold All Except Here", "Edit", "Ctrl+K Ctrl+="),
+            command("edit.go_to_parent_fold", "Go: Parent Fold", "Go", ""),
             command("edit.fold_level_1", "Edit: Fold Level 1", "Edit", "Ctrl+K Ctrl+1"),
             command("edit.fold_level_2", "Edit: Fold Level 2", "Edit", "Ctrl+K Ctrl+2"),
             command("edit.fold_level_3", "Edit: Fold Level 3", "Edit", "Ctrl+K Ctrl+3"),
@@ -2027,11 +2030,16 @@ impl super::HexApp {
                     ed.unfold_at_caret();
                 }
                 "toggle_fold" | "fold_inside" | "unfold_inside" | "fold_regions" | "unfold_regions" | "fold_comments"
-                | "fold_selection" => {
+                | "fold_selection" | "fold_all_except" | "unfold_all_except" | "go_to_parent_fold" => {
                     if let Some(widget) = ed.active_widget_mut() {
                         match name {
                             "fold_inside" => widget.fold_at_caret_and_inside(),
                             "unfold_inside" => widget.unfold_at_caret_and_inside(),
+                            "fold_all_except" => widget.fold_all_but_here(),
+                            "unfold_all_except" => widget.unfold_all_but_here(),
+                            "go_to_parent_fold" => {
+                                let _ = widget.go_to_parent_fold();
+                            }
                             "fold_regions" => widget.fold_kind(FoldKind::Region),
                             "unfold_regions" => widget.unfold_kind(FoldKind::Region),
                             "fold_comments" => widget.fold_kind(FoldKind::Comment),
