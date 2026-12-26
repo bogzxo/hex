@@ -302,12 +302,21 @@ pub enum VcsRequest {
         subject: String,
         generation: u64,
     },
-    /// Writes `text` into the index as the staged version of `path` (single-change staging).
+    /// Writes `text` into the index as the staged version of `path`, for a single change. Nothing is written when
+    /// another version than `was` is staged by now.
     StageText {
         repo: PathBuf,
         path: PathBuf,
+        was: String,
         text: String,
+        summary: &'static str,
         generation: u64,
+    },
+    /// Reads the two versions of `path` that a comparison shows once more.
+    LoadVersions {
+        repo: PathBuf,
+        path: PathBuf,
+        staged: bool,
     },
     /// Measures the editor's `text` against Git's copy of `path` for the gutter. `staged` is the
     /// copy the host already holds; with `read_staged` the worker reads it from the index first.
@@ -346,6 +355,7 @@ impl VcsRequest {
             | Self::LoadHistory { repo, .. }
             | Self::LoadFileHistory { repo, .. }
             | Self::LoadDiff { repo, .. }
+            | Self::LoadVersions { repo, .. }
             | Self::Stage { repo, .. }
             | Self::Unstage { repo, .. }
             | Self::Discard { repo, .. }
@@ -436,6 +446,7 @@ impl VcsRequest {
             | Self::LoadHistory { .. }
             | Self::LoadFileHistory { .. }
             | Self::LoadDiff { .. }
+            | Self::LoadVersions { .. }
             | Self::LoadBlame { .. }
             | Self::LoadGraph { .. }
             | Self::ShowCommit { .. }
@@ -485,6 +496,16 @@ impl VcsRequest {
             | Self::StageText { .. } => true,
         }
     }
+}
+
+/// Two versions of a file as Git has them, or as Git and the folder have them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileVersions {
+    pub path: PathBuf,
+    /// The last commit and what is staged. Otherwise what is staged and the file in the folder.
+    pub staged: bool,
+    pub before: String,
+    pub after: String,
 }
 
 /// Event delivered back to the UI thread when a background request completes.
@@ -548,6 +569,7 @@ pub enum VcsEvent {
         inline: DiffText,
         generation: u64,
     },
+    VersionsLoaded(FileVersions),
     BlameLoaded {
         repo: PathBuf,
         path: PathBuf,
@@ -1008,6 +1030,10 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                     },
                 ),
             }
+        }
+        VcsRequest::LoadVersions { repo, path, staged } => {
+            let (before, after) = GitRepository::new(&repo).diff_texts(&path, staged);
+            emit(tx, wake, VcsEvent::VersionsLoaded(FileVersions { path, staged, before, after }));
         }
         VcsRequest::LoadDiff {
             repo,
@@ -1927,17 +1953,23 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::StageText {
             repo,
             path,
+            was,
             text,
+            summary,
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let result = git.stage_text(&path, &text);
+            let result = if git.staged_content(&path).unwrap_or_default() == was {
+                git.stage_text(&path, &text)
+            } else {
+                Err("Another version of this file was staged in the meantime. Nothing was changed, try again.".to_owned())
+            };
             finish_action(
                 tx,
                 wake,
                 repo,
                 "git update-index",
-                "Staged the change.",
+                summary,
                 None,
                 generation,
                 result,

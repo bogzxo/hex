@@ -40,9 +40,10 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{
-    ChangeStep, DiffViewAction, Editor, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome,
+    ChangeStep, DiffKind, DiffViewAction, Editor, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome,
     SideBySideDiff, SplitDrag, SplitHandle, TabId,
 };
+use crate::theme::ComparisonMenu;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 
 /// Smallest width either split pane may be dragged to.
@@ -534,6 +535,7 @@ impl super::HexApp {
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
             return;
         };
+        let theme = &self.theme;
         let center = wb.ensure_center_ui();
         let state = &mut self.documents_state;
         let editor = &mut self.editor;
@@ -550,6 +552,7 @@ impl super::HexApp {
                 && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
                 && editor.swap_tab_diff(id, slot)
             {
+                slot.take_colors(theme);
                 state.mounted_diff = Some(id);
             }
         }
@@ -918,9 +921,62 @@ impl super::HexApp {
             .flatten()
             .unwrap_or_default();
         for action in actions {
-            if action == DiffViewAction::SaveWorkingCopy {
-                self.queue.push(AppAction::SaveActive);
+            match action {
+                DiffViewAction::SaveWorkingCopy => self.queue.push(AppAction::SaveActive),
+                DiffViewAction::Look(look) => {
+                    {
+                        let mut settings = self.settings.borrow_mut();
+                        settings.diff_unified = look.unified;
+                        settings.diff_ignore_whitespace = look.ignore_space;
+                        settings.diff_hide_unchanged = look.hide_unchanged;
+                    }
+                    self.session_state.controller.mark_dirty();
+                    self.preferences_refresh();
+                }
+                DiffViewAction::Stage { was, text, whole } => {
+                    let Some((path, staged)) = self.documents_shown_diff_of_git() else { continue };
+                    self.vcs.borrow_mut().stage_version(&path, staged, was, text, whole);
+                }
             }
+        }
+    }
+
+    /// The file whose comparison with one of Git's versions is in the window, and whether that is the staged one with the last commit.
+    pub(super) fn documents_shown_diff_of_git(&mut self) -> Option<(PathBuf, bool)> {
+        self.documents_with_shown_diff(|diff| {
+            let is_gits = matches!(diff.kind, DiffKind::Changes | DiffKind::Staged);
+            is_gits.then(|| (diff.path().to_path_buf(), diff.kind == DiffKind::Staged))
+        })?
+    }
+
+    /// A right click in the comparison that is in the window, and what its menu has to know.
+    pub(super) fn documents_right_click_in_diff(&mut self, at: Vec2) -> Option<ComparisonMenu> {
+        self.documents_state.mounted_diff?;
+        let slot = self.documents_state.diff_slot?;
+        let bounds = self.with_center_ui(|center| center.bounds(slot)).flatten()?;
+        self.documents_with_shown_diff(|diff| {
+            diff.right_click(bounds, at)?;
+            let code = diff.focused_editor();
+            Some(ComparisonMenu {
+                actions: diff.change_actions().collect(),
+                on_change: diff.change_at_caret().is_some(),
+                has_selection: code.document().has_selection(),
+                can_type: !code.read_only,
+                look: diff.look(),
+                has_file: diff.path().is_file(),
+            })
+        })?
+    }
+
+    /// Leaves the comparison for the file itself, at the same line.
+    fn documents_open_compared_file(&mut self) {
+        let place = self.documents_with_shown_diff(|diff| (diff.path().to_path_buf(), diff.line_in_file()));
+        match place {
+            Some((path, line)) if path.is_file() => {
+                self.queue.push(AppAction::OpenFileAt { path, line, column: 0 });
+            }
+            Some(_) => self.set_status("The file isn't there any more.", true),
+            None => self.set_status("The active tab is not a diff.", true),
         }
     }
 
@@ -1164,6 +1220,9 @@ impl super::HexApp {
                 "Source Control",
                 "",
             ),
+            command("diff.toggle_whitespace", "Git: Toggle Ignore Whitespace in Diffs", "Source Control", ""),
+            command("diff.toggle_unchanged", "Git: Toggle Collapse Unchanged Lines in Diffs", "Source Control", ""),
+            command("diff.open_file", "Git: Open File from Diff", "Source Control", ""),
             command("diff.next_change", "Go: Next Change", "Go", "Alt+F5"),
             command(
                 "diff.prev_change",
@@ -1394,6 +1453,13 @@ impl super::HexApp {
                     self.set_status("The active tab is not a diff.", true);
                 }
             }
+            "diff.toggle_whitespace" => {
+                self.dawn_switch("Ignoring whitespace in diffs", |settings| &mut settings.diff_ignore_whitespace);
+            }
+            "diff.toggle_unchanged" => {
+                self.dawn_switch("Collapsing unchanged lines in diffs", |settings| &mut settings.diff_hide_unchanged);
+            }
+            "diff.open_file" => self.documents_open_compared_file(),
             "diff.next_change" | "diff.prev_change" => {
                 let next = cmd == "diff.next_change";
                 let step = self.with_editor(|ed| ed.step_diff_change(next));

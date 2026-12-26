@@ -58,7 +58,7 @@ use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::editor::{DiffKind, EditorViewConfig, write_atomic};
+use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
 use crate::vcs::{
     DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
@@ -128,6 +128,7 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
     ("vcs.stash_push", "Git: Stash Changes", "Git"),
     ("vcs.stash_pop", "Git: Pop Latest Stash", "Git"),
     ("vcs.stage_change", "Git: Stage Change at Cursor", "Git"),
+    ("vcs.unstage_change", "Git: Unstage Change at Cursor", "Git"),
     ("vcs.revert_change", "Git: Revert Change at Cursor", "Git"),
     ("vcs.file_history", "Git: Show File History", "Git"),
     (
@@ -185,6 +186,8 @@ pub(super) struct VcsState {
     /// The file and document version blame was last asked for, so a version git cannot answer is
     /// asked for once and not on every poll.
     blame_asked: Option<(PathBuf, u64)>,
+    /// The comparison whose versions were read last, whether it is one of staged changes, and the status they belong to.
+    versions_of: Option<(PathBuf, bool, u64)>,
     /// The file and document version the gutter last saw, and how long until it is measured.
     gutter_seen: Option<(PathBuf, u64)>,
     gutter_quiet: f32,
@@ -301,6 +304,7 @@ impl super::HexApp {
         self.vcs_open_list_when_ready();
         self.vcs_offer_when_refused();
         self.vcs_apply_diff_when_ready();
+        self.vcs_follow_versions();
         self.vcs_show_question();
 
         let mut sessions = std::mem::take(&mut self.vcs_state.deferred_sessions);
@@ -691,11 +695,21 @@ impl super::HexApp {
                 true
             }
             "vcs.stage_change" => {
-                self.vcs_stage_change();
+                if !self.vcs_act_in_diff(ChangeAction::Stage) {
+                    self.vcs_stage_change();
+                }
+                true
+            }
+            "vcs.unstage_change" => {
+                if !self.vcs_act_in_diff(ChangeAction::Unstage) {
+                    self.set_status("Open the staged changes of a file to unstage one of them.", true);
+                }
                 true
             }
             "vcs.revert_change" => {
-                self.vcs_revert_change();
+                if !self.vcs_act_in_diff(ChangeAction::Revert) {
+                    self.vcs_revert_change();
+                }
                 true
             }
             "vcs.file_history" => {
@@ -1108,6 +1122,41 @@ impl super::HexApp {
         });
         self.tabs_dirty = true;
         self.mount_active_editor();
+    }
+
+    /// The comparison in the window goes along with what is staged and committed, in Hex or by another program.
+    fn vcs_follow_versions(&mut self) {
+        let loaded = self.vcs.borrow_mut().take_versions();
+        let Some((path, staged)) = self.documents_shown_diff_of_git() else {
+            self.vcs_state.versions_of = None;
+            return;
+        };
+        for versions in loaded.iter().filter(|versions| versions.staged == staged && versions.path == path) {
+            let after = staged.then_some(versions.after.as_str());
+            self.documents_with_shown_diff(|diff| diff.take_versions(&versions.before, after));
+        }
+        let Some(serial) = self.vcs.borrow().status_serial(&path) else { return };
+        let now = (path, staged, serial);
+        if self.vcs_state.versions_of.as_ref() != Some(&now) {
+            self.vcs.borrow_mut().request_versions(&now.0, staged);
+            self.vcs_state.versions_of = Some(now);
+        }
+    }
+
+    /// Does something with one change of the comparison in the window, the one that the caret is in. `false` when there is none.
+    fn vcs_act_in_diff(&mut self, action: ChangeAction) -> bool {
+        let refused = self.documents_with_shown_diff(|diff| {
+            let Some(at) = diff.change_at_caret() else { return Some("There is no change on this line.") };
+            (!diff.act(action, at)).then_some(match action {
+                ChangeAction::Stage => "Only changes that aren't staged yet can be staged.",
+                ChangeAction::Unstage => "Only changes that are staged can be unstaged.",
+                ChangeAction::Revert => "This side can't be edited, so nothing can be reverted.",
+            })
+        });
+        if let Some(Some(why)) = refused {
+            self.set_status(why, true);
+        }
+        refused.is_some()
     }
 
     fn vcs_open_preview_tab(&mut self, preview: DetailPreview) {

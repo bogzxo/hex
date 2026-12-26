@@ -1,59 +1,33 @@
-//! Unified and side-by-side diff viewer built on real Horizon `CodeEditor` widgets.
+//! Two versions of a file, beside each other or as one text.
 //!
-//! Direct Rust port of `Hex.Dawn/Git/DawnScene.Diff.cs` (reusing
-//! `crate::vcs::diff` for line diffing and hunk computation).
+//! What stands on the screen are ordinary editors. The lines that only one side has are blank rows in the other, so that whatever
+//! is the same in both is level, and long stretches of it can be folded away.
+
+mod compared;
+mod meaning;
+mod view;
+
+#[cfg(test)]
+mod tests;
 
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_core::Color;
 use horizon_text::TextPosition;
-use horizon_ui::editor::CodeEditor;
-use horizon_ui::widget::{Cursor, EventCtx, Paint, Widget};
-use horizon_ui::{Elevation, paint_elevation};
+use horizon_ui::Theme;
+use horizon_ui::editor::{BlankRows, CodeEditor, LineHighlight, RangeHighlight};
 
-use crate::vcs::diff::{DiffHunk, DiffText, diff_lines, split_diff_lines};
-use crate::vcs::hidl_structural::{SemanticChange, color_of, is_meaning_path, semantic_changes};
+use self::compared::{Compared, Same, WordMark, lines_of, new_of, old_of, with_lines};
+use self::meaning::Meaning;
+use super::{EditorViewConfig, apply_view_config};
+use crate::vcs::diff::{DiffHunk, DiffText};
+use crate::vcs::hidl_structural::SemanticChange;
 
-const DIFF_STRIP_HEIGHT: f32 = 38.0;
-const DIFF_PANE_HEADER_HEIGHT: f32 = 22.0;
-/// The strength of the band behind a changed line. A light page needs about twice as much of the
-/// colour as a dark one before the band stands out from the white.
-const DIFF_LINE_WASH_ALPHA_DARK: f32 = 0.16;
-const DIFF_LINE_WASH_ALPHA_LIGHT: f32 = 0.30;
-/// The solid bar down the left edge of a changed line, which doesn't depend on the band's tint.
-const DIFF_EDGE_BAR_WIDTH: f32 = 3.0;
-const DIFF_LABEL_PX: f32 = 12.0;
-/// The height of a row of the meaning view.
-const MEANING_ROW_H: f32 = 22.0;
-const MEANING_PAD: f32 = 12.0;
-const SWATCH: f32 = 12.0;
-
-/// The height of a text row of `editor`, by the rule `CodeEditor` lays its rows out with. The test
-/// `bands_sit_on_the_rows_they_mark` compares the two.
-fn row_height(editor: &CodeEditor, font: &Font) -> f32 {
-    let px = editor.font_size();
-    (px * 1.5).round().max(font.line_height(px).ceil()).max(1.0)
-}
-
-fn wash_alpha(dark: bool) -> f32 {
-    if dark {
-        DIFF_LINE_WASH_ALPHA_DARK
-    } else {
-        DIFF_LINE_WASH_ALPHA_LIGHT
-    }
-}
-
-/// Paints the band of a run of changed lines: a tint over the text and a solid bar at the left.
-fn paint_change_band(canvas: &mut horizon_graphics::Canvas, band: Rect, color: Color, dark: bool) {
-    canvas.fill_rect(band, color.with_alpha(wash_alpha(dark)));
-    canvas.fill_rect(
-        Rect::new(band.x, band.y, DIFF_EDGE_BAR_WIDTH, band.height),
-        color,
-    );
-}
+const LABEL_PX: f32 = 12.0;
+/// Whose the blank rows of an editor are: those that keep the sides level, and the one that stands for lines that are folded away.
+const LEVEL: &str = "level";
+const HIDDEN: &str = "unchanged";
 
 /// Display mode for a diff tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -63,7 +37,17 @@ pub enum DiffMode {
     SideBySide,
 }
 
-/// Kind of comparison shown by a diff tab (matches C# `HexDocument.DiffKind`).
+/// How comparisons are shown. The user's choice, and the same for all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiffLook {
+    pub unified: bool,
+    /// Lines with other whitespace at their start or end are the same.
+    pub ignore_space: bool,
+    /// Long stretches without a change are folded.
+    pub hide_unchanged: bool,
+}
+
+/// What two texts a diff tab compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DiffKind {
     /// Working copy vs staged index (editable right pane).
@@ -75,6 +59,14 @@ pub enum DiffKind {
     Saved,
     /// Arbitrary comparison between two texts (read-only).
     Compare,
+}
+
+/// What can be done with a single change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeAction {
+    Stage,
+    Unstage,
+    Revert,
 }
 
 impl DiffKind {
@@ -108,25 +100,15 @@ impl DiffKind {
             Self::Compare => "Modified",
         }
     }
-}
 
-/// Visual classification of a side-by-side row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffRowKind {
-    Context,
-    Added,
-    Removed,
-    Modified,
-}
-
-/// One aligned row for side-by-side diff rendering.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SideBySideRow {
-    pub old_line: Option<usize>,
-    pub new_line: Option<usize>,
-    pub old_text: String,
-    pub new_text: String,
-    pub kind: DiffRowKind,
+    const fn actions(self) -> &'static [ChangeAction] {
+        match self {
+            Self::Changes => &[ChangeAction::Stage, ChangeAction::Revert],
+            Self::Staged => &[ChangeAction::Unstage],
+            Self::Saved => &[ChangeAction::Revert],
+            Self::Compare => &[],
+        }
+    }
 }
 
 /// Where [`SideBySideDiff::step_change`] went.
@@ -138,98 +120,81 @@ pub enum ChangeStep {
     AtEnd,
 }
 
-/// A row of the meaning view, with its texts made once.
-enum MeaningRow {
-    Entity(String),
-    Property {
-        /// Which of the changes this is.
-        change: usize,
-        name: String,
-        before: String,
-        after: String,
-        before_color: Option<Color>,
-        after_color: Option<Color>,
-    },
-}
-
-fn meaning_rows(changes: &[SemanticChange]) -> Vec<MeaningRow> {
-    let mut rows = Vec::new();
-    // Removed properties come after the rest, so group by entity in the order first met
-    let mut entities: Vec<&str> = Vec::new();
-    for change in changes {
-        if !entities.contains(&change.entity.as_str()) {
-            entities.push(&change.entity);
-        }
-    }
-    for entity in entities {
-        rows.push(MeaningRow::Entity(if entity.is_empty() {
-            "File".to_owned()
-        } else {
-            entity.to_owned()
-        }));
-        for (at, change) in changes.iter().enumerate() {
-            if change.entity != entity {
-                continue;
-            }
-            let property = change.property.trim_end_matches('.');
-            let swatch = |value: Option<&String>| {
-                value
-                    .and_then(|value| color_of(property, value))
-                    .map(|[r, g, b, a]| Color::rgba8(r, g, b, a))
-            };
-            rows.push(MeaningRow::Property {
-                change: at,
-                name: if property.is_empty() {
-                    "line".to_owned()
-                } else {
-                    property.to_owned()
-                },
-                before: change.before.clone().unwrap_or_else(|| "added".to_owned()),
-                after: change.after.clone().unwrap_or_else(|| "removed".to_owned()),
-                before_color: swatch(change.before.as_ref()),
-                after_color: swatch(change.after.as_ref()),
-            });
-        }
-    }
-    rows
-}
-
-/// Actions emitted by [`SideBySideDiff`] toolbar controls for the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a comparison wants from its host.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffViewAction {
-    ToggleMode(DiffMode),
-    NavigateHunk(usize),
+    /// The user wants to see it, and every other one, like this.
+    Look(DiffLook),
+    /// A change was staged or unstaged: `text` is what the staged version is to be instead of `was`. `whole` when nothing is left of
+    /// the file's changes on this side, so that a new file or a deleted one can be staged as such.
+    Stage { was: String, text: String, whole: bool },
     SaveWorkingCopy,
 }
 
-/// Side-by-side & unified diff model owning real Horizon [`CodeEditor`] widgets.
+/// The colours behind changed lines, and behind the words in them that changed.
+#[derive(Clone, Copy, PartialEq)]
+struct Colors {
+    added: Color,
+    removed: Color,
+    added_words: Color,
+    removed_words: Color,
+}
+
+impl Colors {
+    /// A light page needs about twice as much of a colour as a dark one before a line stands out from the white.
+    fn of(theme: &Theme) -> Self {
+        let (line, words) = if theme.is_dark() { (0.16, 0.30) } else { (0.24, 0.34) };
+        Self {
+            added: theme.success.with_alpha(line),
+            removed: theme.danger.with_alpha(line),
+            added_words: theme.success.with_alpha(words),
+            removed_words: theme.danger.with_alpha(words),
+        }
+    }
+}
+
+/// The two versions with what is different between them.
 pub struct SideBySideDiff {
     pub path: PathBuf,
     pub title: String,
     pub kind: DiffKind,
-    mode: DiffMode,
+    look: DiffLook,
     before_text: String,
+    /// The right side as it was saved last.
     after_text: String,
-    diff_text: DiffText,
-    hunks: Vec<DiffHunk>,
-    rows: Vec<SideBySideRow>,
-    added_lines: usize,
-    removed_lines: usize,
-    current_hunk: usize,
+    compared: Compared,
+    /// Both versions as one text, made when it is on screen.
+    unified: Option<DiffText>,
+    /// Nothing is different but the whitespace that isn't looked at.
+    only_space: bool,
+    /// The stretches that are folded away now.
+    hidden: Vec<Same>,
+    /// The change that the caret is at, or that was gone to last.
+    current: usize,
     focus_right: bool,
     drag_pane: Option<bool>,
     live_version: u64,
+    /// How far each side was scrolled, and the line of the caret, when they were looked at last.
+    scrolled: [Vec2; 2],
+    caret_line: usize,
     left_editor: CodeEditor,
     right_editor: CodeEditor,
     unified_editor: CodeEditor,
-    /// The meaning view is on screen in place of the lines.
-    meaning: bool,
-    changes: Vec<SemanticChange>,
-    meaning_rows: Vec<MeaningRow>,
-    meaning_scroll: f32,
+    meaning: Meaning,
     actions: Vec<DiffViewAction>,
     /// What the right side shows can't be written back.
     not_text: bool,
+    colors: Colors,
+    pointer: Vec2,
+}
+
+fn show_change_lines(editor: &mut CodeEditor, lines: Vec<LineHighlight>, words: Vec<RangeHighlight>) {
+    editor.set_line_highlights(lines);
+    editor.set_range_highlights(words);
+}
+
+fn word(mark: &WordMark, line: usize, color: Color) -> RangeHighlight {
+    RangeHighlight { line, column: mark.column, length: mark.length, color }
 }
 
 impl SideBySideDiff {
@@ -242,64 +207,50 @@ impl SideBySideDiff {
         after: impl Into<String>,
     ) -> Self {
         let path = path.into();
-        let title = title.into();
-        let before_text = before.into();
-        let after_text = after.into();
+        let (before_text, after_text) = (before.into(), after.into());
         let path_str = path.to_string_lossy().into_owned();
-
-        let (diff_text, hunks, rows, added_lines, removed_lines) =
-            compute_diff_data(&before_text, &after_text);
-
-        let mut left_editor = CodeEditor::new(&before_text);
-        left_editor.read_only = true;
-        left_editor.check_syntax = false;
-        left_editor.set_minimap(false);
-        left_editor.set_file_path(&path_str);
-
-        let mut right_editor = CodeEditor::new(&after_text);
-        right_editor.read_only = !kind.is_editable();
-        right_editor.check_syntax = false;
-        right_editor.set_minimap(false);
-        right_editor.set_file_path(&path_str);
-
-        let mut unified_editor = CodeEditor::new(&diff_text.text);
-        unified_editor.read_only = true;
-        unified_editor.check_syntax = false;
-        unified_editor.set_minimap(false);
-        unified_editor.set_file_path(&path_str);
-
-        let live_version = right_editor.document().version();
-        let changes = if is_meaning_path(&path) {
-            semantic_changes(&before_text, &after_text)
-        } else {
-            Vec::new()
+        let editor = |text: &str, read_only: bool| {
+            let mut editor = CodeEditor::new(text);
+            editor.read_only = read_only;
+            editor.check_syntax = false;
+            // A fold on one side would have to be one on the other, where the lines may be others.
+            editor.set_folding(false);
+            editor.set_file_path(&path_str);
+            editor
         };
-        Self {
-            meaning: !changes.is_empty(),
-            meaning_rows: meaning_rows(&changes),
-            meaning_scroll: 0.0,
-            changes,
-            path,
-            title,
+        let right_editor = editor(&after_text, !kind.is_editable());
+        let mut diff = Self {
+            title: title.into(),
             kind,
-            mode: DiffMode::SideBySide,
-            before_text,
-            after_text,
-            diff_text,
-            hunks,
-            rows,
-            added_lines,
-            removed_lines,
-            current_hunk: 0,
+            look: DiffLook::default(),
+            compared: Compared::default(),
+            unified: None,
+            only_space: false,
+            hidden: Vec::new(),
+            current: 0,
             focus_right: true,
             drag_pane: None,
-            live_version,
-            left_editor,
+            live_version: right_editor.document().version(),
+            scrolled: [Vec2::ZERO; 2],
+            caret_line: 0,
+            left_editor: editor(&before_text, true),
             right_editor,
-            unified_editor,
+            unified_editor: editor("", true),
+            meaning: Meaning { on: true, ..Meaning::default() },
             actions: Vec::new(),
             not_text: false,
-        }
+            colors: Colors::of(&Theme::default()),
+            pointer: Vec2::new(-1.0, -1.0),
+            path,
+            before_text,
+            after_text,
+        };
+        diff.set_view(&EditorViewConfig::default(), 1.0);
+        let after = diff.after_text.clone();
+        diff.compare(&after);
+        // What changes later on may be the first thing that has a meaning. It stays with the lines then.
+        diff.meaning.on = !diff.meaning.changes.is_empty();
+        diff
     }
 
     /// The file isn't text that Hex can write back, so the right side is only shown.
@@ -308,55 +259,100 @@ impl SideBySideDiff {
         self.right_editor.read_only = true;
     }
 
-    pub fn mode(&self) -> DiffMode {
-        self.mode
-    }
-
-    /// The properties that differ, for `.prefab.hor`, `.scene.hor` and `.layout.hor` files.
-    pub fn semantic_changes(&self) -> &[SemanticChange] {
-        &self.changes
-    }
-
-    pub fn showing_meaning(&self) -> bool {
-        self.meaning && !self.changes.is_empty()
-    }
-
-    /// Goes between the meaning view and the lines. `false` when the file has no meaning view.
-    pub fn toggle_meaning(&mut self) -> bool {
-        if self.changes.is_empty() {
-            return false;
+    /// The look of the editors, with what only suits a text by itself left out.
+    pub(super) fn set_view(&mut self, config: &EditorViewConfig, zoom: f32) {
+        for editor in [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor] {
+            apply_view_config(editor, config, zoom);
+            editor.set_minimap(false);
+            editor.line_numbers = true;
+            editor.sticky_scroll = false;
+            editor.problem_text = false;
         }
-        self.meaning = !self.meaning;
-        true
+        for editor in [&mut self.left_editor, &mut self.right_editor] {
+            // A line that takes more rows on one side than on the other would put the rest out of step.
+            editor.set_word_wrap(false);
+        }
+        self.set_look(config.diff);
     }
 
-    fn refresh_meaning(&mut self, after: &str) {
-        if !is_meaning_path(&self.path) {
+    pub fn look(&self) -> DiffLook {
+        self.look
+    }
+
+    pub fn set_look(&mut self, look: DiffLook) {
+        let was = std::mem::replace(&mut self.look, look);
+        if was == look {
             return;
         }
-        self.changes = semantic_changes(&self.before_text, after);
-        self.meaning_rows = meaning_rows(&self.changes);
+        if was.ignore_space != look.ignore_space {
+            let live = self.right_editor.document().text();
+            self.compare(&live);
+        }
+        if (was.ignore_space, was.hide_unchanged) != (look.ignore_space, look.hide_unchanged) {
+            self.hidden = if look.hide_unchanged { self.compared.same() } else { Vec::new() };
+        }
+        if was.unified != look.unified {
+            self.unified = None;
+        }
+        self.show_unified();
+        self.mark();
+        self.fold();
+    }
+
+    /// Asks the host for another look, which it remembers and gives to every comparison.
+    fn want_look(&mut self, look: DiffLook) {
+        self.meaning.on = false;
+        if look != self.look {
+            self.set_look(look);
+            self.actions.push(DiffViewAction::Look(look));
+        }
+    }
+
+    pub fn mode(&self) -> DiffMode {
+        if self.look.unified { DiffMode::Unified } else { DiffMode::SideBySide }
     }
 
     pub fn set_mode(&mut self, mode: DiffMode) {
-        self.meaning = false;
-        if self.mode == mode {
-            return;
-        }
-        if mode == DiffMode::Unified {
-            self.sync_from_right_editor();
-        }
-        self.mode = mode;
-        self.actions.push(DiffViewAction::ToggleMode(mode));
+        self.want_look(DiffLook { unified: mode == DiffMode::Unified, ..self.look });
     }
 
     pub fn toggle_mode(&mut self) -> DiffMode {
-        let next = match self.mode {
+        let next = match self.mode() {
             DiffMode::Unified => DiffMode::SideBySide,
             DiffMode::SideBySide => DiffMode::Unified,
         };
         self.set_mode(next);
         next
+    }
+
+    /// Whether lines with other whitespace at their ends count as the same from now on.
+    pub fn toggle_ignore_space(&mut self) -> bool {
+        self.want_look(DiffLook { ignore_space: !self.look.ignore_space, ..self.look });
+        self.look.ignore_space
+    }
+
+    /// Whether long stretches without a change are folded from now on.
+    pub fn toggle_hide_unchanged(&mut self) -> bool {
+        self.want_look(DiffLook { hide_unchanged: !self.look.hide_unchanged, ..self.look });
+        self.look.hide_unchanged
+    }
+
+    /// The properties that differ, for `.prefab.hor`, `.scene.hor` and `.layout.hor` files.
+    pub fn semantic_changes(&self) -> &[SemanticChange] {
+        &self.meaning.changes
+    }
+
+    pub fn showing_meaning(&self) -> bool {
+        self.meaning.shows()
+    }
+
+    /// Goes between the meaning view and the lines. `false` when the file has no meaning view.
+    pub fn toggle_meaning(&mut self) -> bool {
+        if self.meaning.changes.is_empty() {
+            return false;
+        }
+        self.meaning.on = !self.meaning.on;
+        true
     }
 
     pub fn before_text(&self) -> &str {
@@ -375,43 +371,18 @@ impl SideBySideDiff {
         self.is_editable() && !self.right_editor.document().text_equals(&self.after_text)
     }
 
-    pub fn diff_text(&self) -> &DiffText {
-        &self.diff_text
-    }
-
     pub fn hunks(&self) -> &[DiffHunk] {
-        &self.hunks
-    }
-
-    pub fn rows(&self) -> &[SideBySideRow] {
-        &self.rows
-    }
-
-    pub fn added_lines(&self) -> usize {
-        self.added_lines
-    }
-
-    pub fn removed_lines(&self) -> usize {
-        self.removed_lines
-    }
-
-    pub fn current_hunk_index(&self) -> usize {
-        self.current_hunk
+        &self.compared.hunks
     }
 
     pub fn summary(&self) -> String {
-        let count = self.hunks.len();
+        let count = self.compared.hunks.len();
         if count == 0 {
-            return "No changes".to_owned();
+            return if self.only_space { "Only whitespace changed" } else { "No changes" }.to_owned();
         }
         let noun = if count == 1 { "change" } else { "changes" };
-        format!(
-            "{}/{} {noun}   +{} -{}",
-            self.current_hunk.min(count - 1) + 1,
-            count,
-            self.added_lines,
-            self.removed_lines
-        )
+        let (added, removed) = (self.compared.added(), self.compared.removed());
+        format!("{}/{count} {noun}   +{added} -{removed}", self.current.min(count - 1) + 1)
     }
 
     pub fn left_editor(&self) -> &CodeEditor {
@@ -426,53 +397,60 @@ impl SideBySideDiff {
         &mut self.right_editor
     }
 
-    pub fn unified_editor(&self) -> &CodeEditor {
-        &self.unified_editor
-    }
-
     pub fn take_actions(&mut self) -> Vec<DiffViewAction> {
         std::mem::take(&mut self.actions)
     }
 
-    /// Recomputes unified and side-by-side diffs from the live right-hand editor text.
-    ///
-    /// Keeps the saved baseline (`after_text`), so unsaved edits stay dirty.
+    /// Compares again with the right side as it is now. What was saved last stays the same, so unsaved edits do too.
     pub fn sync_from_right_editor(&mut self) {
-        self.rebuild_from_live();
-    }
-
-    /// Updates the right-side contents and rebuilds hunks, rows, and unified text.
-    pub fn refresh_after(&mut self, after: &str) {
-        self.after_text = after.to_owned();
-        let (diff_text, hunks, rows, added, removed) =
-            compute_diff_data(&self.before_text, &self.after_text);
-        self.diff_text = diff_text;
-        self.hunks = hunks;
-        self.rows = rows;
-        self.added_lines = added;
-        self.removed_lines = removed;
-        if self.current_hunk >= self.hunks.len() {
-            self.current_hunk = self.hunks.len().saturating_sub(1);
-        }
-        self.unified_editor.set_text(&self.diff_text.text);
-        if !self.right_editor.document().text_equals(&self.after_text) {
-            self.right_editor.set_text(&self.after_text);
-        }
         self.live_version = self.right_editor.document().version();
-        let after = std::mem::take(&mut self.after_text);
-        self.refresh_meaning(&after);
-        self.after_text = after;
+        let live = self.right_editor.document().text();
+        self.compare(&live);
+        // The lines of the left side are where they were. A stretch that the caret came into opens.
+        let caret = self.right_editor.caret_position().line;
+        self.keep_hidden(false);
+        self.hidden.retain(|same| !(same.new + 1..=same.new + same.lines).contains(&caret));
+        self.fold();
     }
 
     /// The file was read again. What was typed on the right goes, and one step of undo brings it back.
     pub(super) fn take_file(&mut self, text: &str) {
         if self.kind == DiffKind::Saved {
             self.before_text = text.to_owned();
-            self.left_editor.set_text(text);
+            self.left_editor.document_mut().replace(text);
         }
         self.right_editor.document_mut().replace(text);
         self.sync_from_right_editor();
         self.mark_saved();
+    }
+
+    /// The versions that Git has were read again, after something was staged or committed. The right one comes with it when it
+    /// is one of Git's too. Whether anything is different from before.
+    pub fn take_versions(&mut self, before: &str, after: Option<&str>) -> bool {
+        let after = after.filter(|after| **after != self.after_text);
+        if before == self.before_text && after.is_none() {
+            return false;
+        }
+        if before != self.before_text {
+            self.before_text = before.to_owned();
+            self.left_editor.document_mut().replace(before);
+        }
+        if let Some(after) = after {
+            self.right_editor.document_mut().replace(after);
+            self.after_text = after.to_owned();
+        }
+        self.live_version = self.right_editor.document().version();
+        let live = self.right_editor.document().text();
+        self.compare(&live);
+        if after.is_none() {
+            self.keep_hidden(true);
+        } else if self.look.hide_unchanged {
+            self.hidden = self.compared.same();
+        } else {
+            self.hidden.clear();
+        }
+        self.fold();
+        true
     }
 
     /// Marks the current right-side text as the saved baseline (`after_text`).
@@ -480,43 +458,212 @@ impl SideBySideDiff {
         self.after_text = self.right_editor.document().text();
     }
 
-    /// Navigates to the hunk containing or nearest after 0-based `line`.
-    pub fn jump_to_line(&mut self, line: usize) {
-        if self.hunks.is_empty() {
-            return;
-        }
-        let idx = self
-            .hunks
-            .iter()
-            .position(|h| h.new_start + h.new_count >= line)
-            .unwrap_or(0);
-        self.go_to_hunk(idx);
+    fn compare(&mut self, after: &str) {
+        self.compared = Compared::new(&self.before_text, after, self.look.ignore_space);
+        self.only_space =
+            self.look.ignore_space && self.compared.hunks.is_empty() && lines_of(&self.before_text) != lines_of(after);
+        self.current = self.current.min(self.compared.hunks.len().saturating_sub(1));
+        let [old, new] = self.compared.blanks();
+        self.left_editor.set_blank_rows(LEVEL, &old);
+        self.right_editor.set_blank_rows(LEVEL, &new);
+        self.unified = None;
+        self.show_unified();
+        self.mark();
+        self.meaning.read(&self.path, &self.before_text, after);
     }
 
-    /// Alt+F5 / Shift+Alt+F5 (`GoToChange` in C# `DawnScene.Diff.cs`): on to the next change after
-    /// the caret, or back to the one before it, in the pane on screen. Unlike
-    /// [`Self::next_hunk`] it does not wrap round: past the last (or first) change it stays put and
-    /// says [`ChangeStep::AtEnd`].
+    /// Wears the colours of a theme that may be another one than when it was seen last.
+    pub(crate) fn take_colors(&mut self, theme: &Theme) {
+        let colors = Colors::of(theme);
+        if self.colors != colors {
+            self.colors = colors;
+            self.mark();
+        }
+    }
+
+    fn show_unified(&mut self) {
+        if !self.look.unified || self.unified.is_some() {
+            return;
+        }
+        let live = self.right_editor.document().text();
+        let text = DiffText::with_hunks(&self.before_text, &live, &self.compared.hunks);
+        let editor = &mut self.unified_editor;
+        if !editor.document().text_equals(&text.text) {
+            let scroll = editor.scroll_offset();
+            editor.document_mut().replace(&text.text);
+            editor.set_scroll_offset(scroll);
+        }
+        editor.set_diff_line_numbers(Some(text.numbers()));
+        self.unified = Some(text);
+    }
+
+    /// Colours what changed.
+    fn mark(&mut self) {
+        let Colors { added, removed, added_words, removed_words } = self.colors;
+        let Compared { hunks, old_words, new_words, .. } = &self.compared;
+        let run = |lines: std::ops::Range<usize>, color| {
+            (!lines.is_empty()).then(|| LineHighlight { line: lines.start, count: lines.len(), color })
+        };
+        show_change_lines(
+            &mut self.left_editor,
+            hunks.iter().filter_map(|hunk| run(old_of(hunk), removed)).collect(),
+            old_words.iter().map(|mark| word(mark, mark.line, removed_words)).collect(),
+        );
+        show_change_lines(
+            &mut self.right_editor,
+            hunks.iter().filter_map(|hunk| run(new_of(hunk), added)).collect(),
+            new_words.iter().map(|mark| word(mark, mark.line, added_words)).collect(),
+        );
+        let Some(text) = &self.unified else { return };
+        let runs = text.runs.iter().map(|run| LineHighlight {
+            line: run.line,
+            count: run.count,
+            color: if run.added { added } else { removed },
+        });
+        // Where in the one text a line of a change is: first come the old lines, and then the new ones.
+        let place = |mark: &WordMark, right: bool| {
+            let of = if right { new_of } else { old_of };
+            let at = hunks.partition_point(|hunk| of(hunk).end <= mark.line);
+            let before = if right { hunks[at].old_count } else { 0 };
+            text.changes[at] + before + mark.line - of(&hunks[at]).start
+        };
+        let mut words: Vec<RangeHighlight> =
+            old_words.iter().map(|mark| word(mark, place(mark, false), removed_words)).collect();
+        words.extend(new_words.iter().map(|mark| word(mark, place(mark, true), added_words)));
+        show_change_lines(&mut self.unified_editor, runs.collect(), words);
+    }
+
+    /// Drops the folded stretches that something changed in, and finds the others in the side that has new lines. `by_right` when
+    /// the right side is as it was.
+    fn keep_hidden(&mut self, by_right: bool) {
+        let compared = &self.compared;
+        self.hidden.retain_mut(|same| {
+            let from = if by_right { same.new } else { same.old };
+            let beside = compared.beside(from, by_right).filter(|_| compared.is_same(from, from + same.lines, by_right));
+            let Some(beside) = beside else { return false };
+            *(if by_right { &mut same.old } else { &mut same.new }) = beside;
+            true
+        });
+    }
+
+    /// The line that a folded stretch begins after, in each of the editors.
+    fn header(&self, same: &Same) -> [usize; 3] {
+        let unified = self.unified.as_ref().and_then(|text| text.new_lines.get(same.new)).copied();
+        [same.old, same.new, unified.unwrap_or(0)]
+    }
+
+    fn fold(&mut self) {
+        let headers: Vec<[usize; 3]> = self.hidden.iter().map(|same| self.header(same)).collect();
+        let unified = self.unified.is_some();
+        let editors = [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor];
+        for (pane, editor) in editors.into_iter().enumerate().take(if unified { 3 } else { 2 }) {
+            let want: Vec<(usize, usize)> =
+                headers.iter().zip(&self.hidden).map(|(at, same)| (at[pane], at[pane] + same.lines)).collect();
+            let has = |line: &usize| want.binary_search_by_key(line, |fold| fold.0).is_ok();
+            let folded = editor.folded_lines();
+            let open: Vec<usize> = folded.iter().copied().filter(|line| !has(line)).collect();
+            if !open.is_empty() {
+                editor.unfold_lines(&open);
+            }
+            let missing: Vec<_> = want.iter().copied().filter(|fold| !folded.contains(&fold.0)).collect();
+            editor.fold_lines(&missing);
+            let rows: Vec<BlankRows> = want.iter().map(|fold| BlankRows { line: fold.0, above: false, rows: 1 }).collect();
+            editor.set_blank_rows(HIDDEN, &rows);
+        }
+    }
+
+    /// What was opened on one side, by the pointer or because the caret went there, is opened on the other.
+    fn follow_folds(&mut self) {
+        if self.hidden.is_empty() {
+            return;
+        }
+        let folded = [&self.left_editor, &self.right_editor, &self.unified_editor].map(CodeEditor::folded_lines);
+        let panes = if self.look.unified { 2..3 } else { 0..2 };
+        let headers: Vec<[usize; 3]> = self.hidden.iter().map(|same| self.header(same)).collect();
+        let mut stays = headers.iter().map(|at| panes.clone().all(|pane| folded[pane].contains(&at[pane])));
+        let before = self.hidden.len();
+        self.hidden.retain(|_| stays.next().unwrap_or(false));
+        if self.hidden.len() != before {
+            self.fold();
+        }
+    }
+
+    fn open_hidden(&mut self, at: usize) {
+        if at < self.hidden.len() {
+            self.hidden.remove(at);
+            self.fold();
+        }
+    }
+
+    /// Both sides show the same place, whichever was scrolled.
+    fn follow_scroll(&mut self) {
+        if self.look.unified {
+            return;
+        }
+        let now = [self.left_editor.scroll_offset(), self.right_editor.scroll_offset()];
+        if now == self.scrolled {
+            return;
+        }
+        let moved = [now[0] != self.scrolled[0], now[1] != self.scrolled[1]];
+        let leads = usize::from(moved[1] && (self.focus_right || !moved[0]));
+        // The other side may have shorter lines and not go as far to the right. That doesn't bring this one back.
+        let mut to = now[1 - leads];
+        if now[leads].x != self.scrolled[leads].x {
+            to.x = now[leads].x;
+        }
+        if now[leads].y != self.scrolled[leads].y {
+            to.y = now[leads].y;
+        }
+        let other = if leads == 1 { &mut self.left_editor } else { &mut self.right_editor };
+        other.set_scroll_offset(to);
+        self.scrolled = [self.left_editor.scroll_offset(), self.right_editor.scroll_offset()];
+    }
+
+    /// The change that the caret is in, or the last one before it, is the one that is counted.
+    fn follow_caret(&mut self) {
+        let line = self.focused_caret().line;
+        if line == self.caret_line {
+            return;
+        }
+        self.caret_line = line;
+        self.current = self.starts().partition_point(|&start| start <= line).saturating_sub(1);
+    }
+
+    /// After anything that may have changed or moved one of the editors.
+    fn settle(&mut self) {
+        if self.right_editor.document().version() != self.live_version {
+            self.sync_from_right_editor();
+        } else {
+            self.follow_folds();
+        }
+        self.follow_scroll();
+        self.follow_caret();
+    }
+
+    /// The first line of every change in the editor that has the keyboard.
+    fn starts(&self) -> Vec<usize> {
+        match &self.unified {
+            Some(text) if self.look.unified => text.changes.clone(),
+            _ if self.focus_right => self.compared.hunks.iter().map(|hunk| hunk.new_start).collect(),
+            _ => self.compared.hunks.iter().map(|hunk| hunk.old_start).collect(),
+        }
+    }
+
+    /// Navigates to the hunk containing or nearest after 0-based `line`.
+    pub fn jump_to_line(&mut self, line: usize) {
+        let at = self.compared.hunks.iter().position(|hunk| new_of(hunk).end >= line);
+        self.go_to_hunk(at.unwrap_or(0));
+    }
+
+    /// On to the next change after the caret, or back to the one before it, in the editor that has the keyboard. Unlike
+    /// [`Self::next_hunk`] it does not wrap round: past the last (or first) change it stays put and says [`ChangeStep::AtEnd`].
     pub fn step_change(&mut self, forward: bool) -> ChangeStep {
-        let target = match self.mode {
-            DiffMode::SideBySide => {
-                let caret = self.right_editor.caret_position().line;
-                if forward {
-                    self.hunks.iter().position(|h| h.new_start > caret)
-                } else {
-                    self.hunks.iter().rposition(|h| h.new_start < caret)
-                }
-            }
-            DiffMode::Unified => {
-                let caret = self.unified_editor.caret_position().line;
-                let count = self.hunks.len().min(self.diff_text.changes.len());
-                let starts = &self.diff_text.changes[..count];
-                if forward {
-                    starts.iter().position(|&start| start > caret)
-                } else {
-                    starts.iter().rposition(|&start| start < caret)
-                }
-            }
+        let caret = self.focused_caret().line;
+        let starts = self.starts();
+        let target = if forward {
+            starts.iter().position(|&start| start > caret)
+        } else {
+            starts.iter().rposition(|&start| start < caret)
         };
         match target {
             Some(index) => {
@@ -528,71 +675,120 @@ impl SideBySideDiff {
     }
 
     pub fn next_hunk(&mut self) -> Option<usize> {
-        if self.hunks.is_empty() {
-            return None;
+        match self.step_change(true) {
+            ChangeStep::Moved(index) => Some(index),
+            ChangeStep::AtEnd => self.go_to_hunk(0),
         }
-        let next = (self.current_hunk + 1) % self.hunks.len();
-        self.go_to_hunk(next)
     }
 
     pub fn prev_hunk(&mut self) -> Option<usize> {
-        if self.hunks.is_empty() {
-            return None;
+        match self.step_change(false) {
+            ChangeStep::Moved(index) => Some(index),
+            ChangeStep::AtEnd => self.go_to_hunk(self.compared.hunks.len().checked_sub(1)?),
         }
-        let prev = if self.current_hunk == 0 {
-            self.hunks.len() - 1
-        } else {
-            self.current_hunk - 1
-        };
-        self.go_to_hunk(prev)
     }
 
     pub fn go_to_hunk(&mut self, index: usize) -> Option<usize> {
-        let hunk = *self.hunks.get(index)?;
-        self.current_hunk = index;
-
-        let left_pos = self
-            .left_editor
-            .document()
-            .clamp(TextPosition::new(hunk.old_start, 0));
-        self.left_editor.document_mut().move_to(left_pos, false);
-
-        let right_pos = self
-            .right_editor
-            .document()
-            .clamp(TextPosition::new(hunk.new_start, 0));
-        self.right_editor.document_mut().move_to(right_pos, false);
-
-        if let Some(&unified_line) = self.diff_text.changes.get(index) {
-            let uni_pos = self
-                .unified_editor
-                .document()
-                .clamp(TextPosition::new(unified_line, 0));
-            self.unified_editor.document_mut().move_to(uni_pos, false);
+        let hunk = *self.compared.hunks.get(index)?;
+        // Stepping through changes is a matter of lines
+        self.meaning.on = false;
+        let place = |editor: &mut CodeEditor, line| {
+            let at = editor.document().clamp(TextPosition::new(line, 0));
+            editor.document_mut().move_to(at, false);
+        };
+        place(&mut self.left_editor, hunk.old_start);
+        place(&mut self.right_editor, hunk.new_start);
+        if let Some(text) = &self.unified {
+            place(&mut self.unified_editor, text.changes[index]);
         }
-
-        let line_h = row_height(&self.right_editor, &Font::mono());
-        let target_y = hunk.new_start.saturating_sub(3) as f32 * line_h;
-        self.left_editor.set_scroll_pixels(target_y);
-        self.right_editor.set_scroll_pixels(target_y);
-        if let Some(&unified_line) = self.diff_text.changes.get(index) {
-            let uni_y = unified_line.saturating_sub(3) as f32 * line_h;
-            self.unified_editor.set_scroll_pixels(uni_y);
-        }
-        self.actions.push(DiffViewAction::NavigateHunk(index));
-        Some(hunk.new_start)
+        let shown = match self.mode() {
+            DiffMode::Unified => &mut self.unified_editor,
+            DiffMode::SideBySide if self.focus_right => &mut self.right_editor,
+            DiffMode::SideBySide => &mut self.left_editor,
+        };
+        shown.reveal_caret_in_the_middle();
+        self.current = index;
+        self.caret_line = self.focused_caret().line;
+        Some(index)
     }
 
-    pub fn set_font_size(&mut self, px: f32) {
-        self.left_editor.set_font_size(px);
-        self.right_editor.set_font_size(px);
-        self.unified_editor.set_font_size(px);
+    /// What can be done with a change here.
+    pub fn change_actions(&self) -> impl Iterator<Item = ChangeAction> + use<> {
+        let editable = self.is_editable();
+        self.kind.actions().iter().copied().filter(move |action| editable || *action != ChangeAction::Revert)
     }
 
-    pub fn set_tab_size(&mut self, size: usize) {
-        self.left_editor.set_tab_size(size);
-        self.right_editor.set_tab_size(size);
-        self.unified_editor.set_tab_size(size);
+    /// Makes a change the one that commands mean, unless the caret is in it already. What is in view stays.
+    fn choose(&mut self, index: usize) {
+        self.current = index;
+        if self.change_at_caret() == Some(index) {
+            return;
+        }
+        let hunk = self.compared.hunks[index];
+        let line = match (&self.unified, self.focus_right) {
+            (Some(text), _) if self.look.unified => text.changes[index],
+            (_, true) => hunk.new_start,
+            (_, false) => hunk.old_start,
+        };
+        let editor = self.focused_editor_mut();
+        let at = editor.document().clamp(TextPosition::new(line, 0));
+        editor.document_mut().move_to(at, false);
+        self.caret_line = self.focused_caret().line;
+    }
+
+    /// The line of the file on the right that belongs to where the caret is.
+    pub fn line_in_file(&self) -> usize {
+        let line = self.focused_caret().line;
+        match &self.unified {
+            Some(text) if self.look.unified => text.new_lines.partition_point(|&at| at < line),
+            _ if self.focus_right => line,
+            _ => self.compared.beside(line, false).unwrap_or_else(|| {
+                let at = self.compared.hunks.partition_point(|hunk| old_of(hunk).end <= line);
+                self.compared.hunks.get(at).map_or(0, |hunk| hunk.new_start)
+            }),
+        }
+    }
+
+    /// The change that the caret is in.
+    pub fn change_at_caret(&self) -> Option<usize> {
+        let line = self.focused_caret().line;
+        let start = *self.starts().get(self.current)?;
+        let hunk = self.compared.hunks[self.current];
+        let count = match self.mode() {
+            DiffMode::Unified => hunk.old_count + hunk.new_count,
+            DiffMode::SideBySide if self.focus_right => hunk.new_count,
+            DiffMode::SideBySide => hunk.old_count,
+        };
+        // Where lines were only taken out, the caret is on the line after them.
+        (start..start + count.max(1)).contains(&line).then_some(self.current)
+    }
+
+    /// Stages, unstages or reverts one change. `false` if there is no such change or it can't be done with it here.
+    pub fn act(&mut self, action: ChangeAction, index: usize) -> bool {
+        let Some(&hunk) = self.compared.hunks.get(index) else { return false };
+        if !self.change_actions().any(|can| can == action) {
+            return false;
+        }
+        let live = self.right_editor.document().text();
+        let (old, new) = (old_of(&hunk), new_of(&hunk));
+        match action {
+            ChangeAction::Stage => {
+                let text = with_lines(&self.before_text, old, &live, new);
+                let whole = lines_of(&text) == lines_of(&live) && !self.is_right_dirty();
+                self.actions.push(DiffViewAction::Stage { was: self.before_text.clone(), text, whole });
+            }
+            ChangeAction::Unstage => {
+                let text = with_lines(&self.after_text, new, &self.before_text, old);
+                let whole = lines_of(&text) == lines_of(&self.before_text);
+                self.actions.push(DiffViewAction::Stage { was: self.after_text.clone(), text, whole });
+            }
+            ChangeAction::Revert => {
+                let lines: Vec<&str> = lines_of(&self.before_text)[old].to_vec();
+                put_lines(&mut self.right_editor, new, &lines);
+                self.settle();
+            }
+        }
+        true
     }
 
     pub fn path(&self) -> &Path {
@@ -609,22 +805,37 @@ impl SideBySideDiff {
         self.focus_right
     }
 
-    pub fn set_focus_right(&mut self, right: bool) {
-        self.focus_right = right;
-    }
-
     /// The editor that currently has the caret (unified view always uses the unified pane).
     pub fn focused_editor(&self) -> &CodeEditor {
-        match self.mode {
+        match self.mode() {
             DiffMode::Unified => &self.unified_editor,
             DiffMode::SideBySide if self.focus_right => &self.right_editor,
             DiffMode::SideBySide => &self.left_editor,
         }
     }
 
+    pub fn focused_editor_mut(&mut self) -> &mut CodeEditor {
+        match self.mode() {
+            DiffMode::Unified => &mut self.unified_editor,
+            DiffMode::SideBySide if self.focus_right => &mut self.right_editor,
+            DiffMode::SideBySide => &mut self.left_editor,
+        }
+    }
+
+    /// The left side, the right one and the one text.
+    pub(crate) fn editors_mut(&mut self) -> [&mut CodeEditor; 3] {
+        [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor]
+    }
+
     /// Caret of the pane that has the keyboard, for the status bar.
     pub fn focused_caret(&self) -> TextPosition {
         self.focused_editor().caret_position()
+    }
+
+    /// The size that Ctrl with the wheel gave the text of one of the editors, once.
+    pub fn take_zoomed_font_size(&mut self) -> Option<f32> {
+        let editors = [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor];
+        editors.into_iter().filter_map(CodeEditor::take_zoomed_font_size).next()
     }
 
     /// Points the diff (and its three panes' language detection) at a renamed file. No I/O.
@@ -636,946 +847,34 @@ impl SideBySideDiff {
         self.unified_editor.set_file_path(&key);
     }
 
-    fn strip_layout(bounds: Rect) -> StripButtons {
-        let track = Rect::new(bounds.x + 10.0, bounds.y + 4.0, 174.0, 30.0);
-        let side = Rect::new(track.x + 3.0, track.y + 3.0, 96.0, 24.0);
-        let unified = Rect::new(side.right() + 2.0, track.y + 3.0, 70.0, 24.0);
-        let save_w = 58.0;
-        let btn_w = 28.0;
-        let by = bounds.y + (DIFF_STRIP_HEIGHT - btn_w) * 0.5;
-        let next = Rect::new(bounds.right() - 10.0 - btn_w, by, btn_w, btn_w);
-        let prev = Rect::new(next.x - 4.0 - btn_w, by, btn_w, btn_w);
-        let save = Rect::new(prev.x - 8.0 - save_w, by, save_w, btn_w);
-        let meaning = Rect::new(track.right() + 8.0, track.y + 3.0, 74.0, 24.0);
-        StripButtons {
-            track,
-            meaning,
-            unified,
-            side_by_side: side,
-            prev,
-            next,
-            save,
-        }
-    }
-
-    fn pane_layout(bounds: Rect) -> (Rect, Rect, Rect, Rect) {
-        let body_y = bounds.y + DIFF_STRIP_HEIGHT;
-        let body_h = (bounds.height - DIFF_STRIP_HEIGHT).max(0.0);
-        let half = ((bounds.width - 1.0) * 0.5).max(0.0);
-        let left_header = Rect::new(bounds.x, body_y, half, DIFF_PANE_HEADER_HEIGHT);
-        let right_header = Rect::new(bounds.x + half + 1.0, body_y, half, DIFF_PANE_HEADER_HEIGHT);
-        let editor_y = body_y + DIFF_PANE_HEADER_HEIGHT;
-        let editor_h = (body_h - DIFF_PANE_HEADER_HEIGHT).max(0.0);
-        let left_editor = Rect::new(bounds.x, editor_y, half, editor_h);
-        let right_editor = Rect::new(bounds.x + half + 1.0, editor_y, half, editor_h);
-        (left_header, right_header, left_editor, right_editor)
-    }
-
-    fn sync_scroll_from(&mut self, from_right: bool) {
-        if from_right {
-            let y = self.right_editor.scroll_pixels();
-            if (self.left_editor.scroll_pixels() - y).abs() > 0.5 {
-                self.left_editor.set_scroll_pixels(y);
-            }
-        } else {
-            let y = self.left_editor.scroll_pixels();
-            if (self.right_editor.scroll_pixels() - y).abs() > 0.5 {
-                self.right_editor.set_scroll_pixels(y);
-            }
-        }
-    }
-
-    fn paint_diff_washes(&self, ctx: &mut Paint<'_>, left_rect: Rect, right_rect: Rect) {
-        let line_h = row_height(&self.right_editor, ctx.font);
-        let left_scroll = self.left_editor.scroll_pixels();
-        let right_scroll = self.right_editor.scroll_pixels();
-        let dark = ctx.theme.is_dark();
-        let (added, removed) = (ctx.theme.success, ctx.theme.danger);
-        let filler_wash = ctx
-            .theme
-            .text
-            .with_alpha(if ctx.theme.is_dark() { 0.05 } else { 0.04 });
-        let filler_rule = ctx.theme.border.with_alpha(0.55);
-
-        ctx.canvas.clipped(left_rect, |canvas| {
-            for hunk in &self.hunks {
-                let y = left_rect.y + hunk.old_start as f32 * line_h - left_scroll;
-                if hunk.old_count > 0 {
-                    let h = hunk.old_count as f32 * line_h;
-                    if y + h >= left_rect.y && y <= left_rect.bottom() {
-                        paint_change_band(
-                            canvas,
-                            Rect::new(left_rect.x, y, left_rect.width, h),
-                            removed,
-                            dark,
-                        );
-                    }
-                } else if y >= left_rect.y - 2.0 && y <= left_rect.bottom() + 2.0 {
-                    // Aligned marker & subtle filler band opposite a pure insertion.
-                    let fh = (line_h * 0.25).max(3.0);
-                    canvas.fill_rect(
-                        Rect::new(left_rect.x, y - 1.0, left_rect.width, fh),
-                        filler_wash,
-                    );
-                    canvas.fill_rect(
-                        Rect::new(left_rect.x, y - 1.0, left_rect.width, 1.5),
-                        ctx.theme.success.with_alpha(0.55),
-                    );
-                }
-                if hunk.old_count > 0 && hunk.old_count < hunk.new_count {
-                    let fy = y + hunk.old_count as f32 * line_h;
-                    let fh = (hunk.new_count - hunk.old_count) as f32 * line_h;
-                    if fy + fh >= left_rect.y && fy <= left_rect.bottom() {
-                        canvas.fill_rect(
-                            Rect::new(left_rect.x, fy, left_rect.width, 1.0),
-                            filler_rule,
-                        );
-                    }
-                }
-            }
-        });
-        ctx.canvas.clipped(right_rect, |canvas| {
-            for hunk in &self.hunks {
-                let y = right_rect.y + hunk.new_start as f32 * line_h - right_scroll;
-                if hunk.new_count > 0 {
-                    let h = hunk.new_count as f32 * line_h;
-                    if y + h >= right_rect.y && y <= right_rect.bottom() {
-                        paint_change_band(
-                            canvas,
-                            Rect::new(right_rect.x, y, right_rect.width, h),
-                            added,
-                            dark,
-                        );
-                    }
-                } else if y >= right_rect.y - 2.0 && y <= right_rect.bottom() + 2.0 {
-                    // Aligned marker & subtle filler band opposite a pure deletion.
-                    let fh = (line_h * 0.25).max(3.0);
-                    canvas.fill_rect(
-                        Rect::new(right_rect.x, y - 1.0, right_rect.width, fh),
-                        filler_wash,
-                    );
-                    canvas.fill_rect(
-                        Rect::new(right_rect.x, y - 1.0, right_rect.width, 1.5),
-                        ctx.theme.danger.with_alpha(0.55),
-                    );
-                }
-                if hunk.new_count > 0 && hunk.new_count < hunk.old_count {
-                    let fy = y + hunk.new_count as f32 * line_h;
-                    let fh = (hunk.old_count - hunk.new_count) as f32 * line_h;
-                    if fy + fh >= right_rect.y && fy <= right_rect.bottom() {
-                        canvas.fill_rect(
-                            Rect::new(right_rect.x, fy, right_rect.width, 1.0),
-                            filler_rule,
-                        );
-                    }
-                }
-            }
-        });
-    }
-
-    fn paint_unified_washes(&self, ctx: &mut Paint<'_>, body: Rect) {
-        let line_h = row_height(&self.unified_editor, ctx.font);
-        let scroll = self.unified_editor.scroll_pixels();
-        let dark = ctx.theme.is_dark();
-        let (added, removed) = (ctx.theme.success, ctx.theme.danger);
-        ctx.canvas.clipped(body, |canvas| {
-            for run in &self.diff_text.runs {
-                let y = body.y + run.line as f32 * line_h - scroll;
-                let h = run.count as f32 * line_h;
-                if y + h >= body.y && y <= body.bottom() {
-                    let color = if run.added { added } else { removed };
-                    paint_change_band(canvas, Rect::new(body.x, y, body.width, h), color, dark);
-                }
-            }
-        });
-    }
-}
-
-struct StripButtons {
-    track: Rect,
-    meaning: Rect,
-    unified: Rect,
-    side_by_side: Rect,
-    prev: Rect,
-    next: Rect,
-    save: Rect,
-}
-
-impl Widget for SideBySideDiff {
-    fn measure(&self, _font: &horizon_graphics::Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x.max(320.0), available.y.max(160.0))
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_text(&self) -> bool {
-        !self.showing_meaning()
-            && self.mode == DiffMode::SideBySide
-            && self.focus_right
-            && self.is_editable()
-    }
-
-    fn wants_tab(&self) -> bool {
-        if self.showing_meaning() {
-            return false;
-        }
-        match self.mode {
-            DiffMode::Unified => false,
-            DiffMode::SideBySide => self.focus_right && self.right_editor.wants_tab(),
-        }
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn prepare_measure(&mut self, font: &horizon_graphics::Font) -> bool {
-        let mut repaint = false;
-        match self.mode {
-            DiffMode::Unified => repaint |= self.unified_editor.prepare_measure(font),
-            DiffMode::SideBySide => {
-                repaint |= self.left_editor.prepare_measure(font);
-                repaint |= self.right_editor.prepare_measure(font);
-            }
-        }
-        repaint
-    }
-
-    fn interpolating(&self) -> bool {
-        match self.mode {
-            DiffMode::Unified => self.unified_editor.interpolating(),
-            DiffMode::SideBySide => {
-                self.left_editor.interpolating() || self.right_editor.interpolating()
-            }
-        }
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let btns = Self::strip_layout(bounds);
-        if btns.unified.contains(point)
-            || btns.side_by_side.contains(point)
-            || btns.prev.contains(point)
-            || btns.next.contains(point)
-            || (self.is_right_dirty() && btns.save.contains(point))
-            || (!self.changes.is_empty() && btns.meaning.contains(point))
-        {
-            return Some(Cursor::Pointer);
-        }
-        if self.showing_meaning() {
-            return None;
-        }
-        if point.y >= bounds.y + DIFF_STRIP_HEIGHT + DIFF_PANE_HEADER_HEIGHT {
-            return Some(Cursor::Text);
-        }
-        None
-    }
-
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        if !self.showing_meaning() || point.y < bounds.y + DIFF_STRIP_HEIGHT {
-            return None;
-        }
-        let row = (point.y - bounds.y - DIFF_STRIP_HEIGHT + self.meaning_scroll) / MEANING_ROW_H;
-        match self.meaning_rows.get(row as usize)? {
-            MeaningRow::Property { change, .. } => {
-                let path = self.changes.get(*change)?.sprite_path()?;
-                Some(format!("Sprite: {path}"))
-            }
-            MeaningRow::Entity(_) => None,
-        }
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        self.paint_between(ctx, 1.0);
-    }
-
-    fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
-        let b = ctx.bounds;
-        let ui_font = Font::ui();
-        let ui_semi = ui_font.semibold();
-        let strip = Rect::new(b.x, b.y, b.width, DIFF_STRIP_HEIGHT);
-        ctx.canvas.fill_rect(strip, ctx.theme.elevated);
-        ctx.canvas.fill_rect(
-            Rect::new(b.x, strip.bottom() - 1.0, b.width, 1.0),
-            ctx.theme.border,
-        );
-
-        let btns = Self::strip_layout(b);
-        let icons = Font::icons();
-        // 30px sunken segmented track with elevated raised active pill.
-        ctx.canvas.rounded_rect(btns.track, 7.0, ctx.theme.sunken());
-        ctx.canvas
-            .stroke_rect(btns.track, 7.0, 1.0, ctx.theme.hairline());
-        let draw_seg =
-            |canvas: &mut horizon_graphics::Canvas, rect: Rect, label: &str, active: bool| {
-                if active {
-                    paint_elevation(
-                        canvas,
-                        rect,
-                        5.0,
-                        ctx.theme.raised(),
-                        Elevation::E1,
-                        ctx.theme,
-                    );
-                }
-                let f = if active { &ui_semi } else { &ui_font };
-                let fg = if active {
-                    ctx.theme.text
-                } else {
-                    ctx.theme.muted
-                };
-                let measured = f.measure(label, DIFF_LABEL_PX);
-                let tx = (rect.x + (rect.width - measured.x) * 0.5).round();
-                let ty = (rect.y + (rect.height - f.line_height(DIFF_LABEL_PX)) * 0.5).round();
-                canvas.text(f, label, Vec2::new(tx, ty), DIFF_LABEL_PX, fg);
-            };
-        let draw_icon_btn =
-            |canvas: &mut horizon_graphics::Canvas, rect: Rect, icon: &str, fallback: &str| {
-                canvas.rounded_rect(rect, 6.0, ctx.theme.sunken());
-                canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline_strong());
-                if let Some(ch) = crate::theme::Theme::codicon(icon) {
-                    let mut buf = [0u8; 4];
-                    let s = ch.encode_utf8(&mut buf);
-                    let px = 14.0;
-                    let m = icons.measure(s, px);
-                    canvas.text(
-                        &icons,
-                        s,
-                        Vec2::new(
-                            (rect.x + (rect.width - m.x) * 0.5).round(),
-                            (rect.y + (rect.height - icons.line_height(px)) * 0.5).round(),
-                        ),
-                        px,
-                        ctx.theme.text,
-                    );
-                } else {
-                    let m = ui_font.measure(fallback, DIFF_LABEL_PX);
-                    canvas.text(
-                        &ui_font,
-                        fallback,
-                        Vec2::new(
-                            (rect.x + (rect.width - m.x) * 0.5).round(),
-                            (rect.y + (rect.height - ui_font.line_height(DIFF_LABEL_PX)) * 0.5)
-                                .round(),
-                        ),
-                        DIFF_LABEL_PX,
-                        ctx.theme.text,
-                    );
-                }
-            };
-
-        draw_seg(
-            ctx.canvas,
-            btns.side_by_side,
-            "Side-by-Side",
-            self.mode == DiffMode::SideBySide && !self.showing_meaning(),
-        );
-        draw_seg(
-            ctx.canvas,
-            btns.unified,
-            "Unified",
-            self.mode == DiffMode::Unified && !self.showing_meaning(),
-        );
-        if !self.changes.is_empty() {
-            draw_seg(ctx.canvas, btns.meaning, "Meaning", self.showing_meaning());
-        }
-        draw_icon_btn(ctx.canvas, btns.prev, "arrow_up", "\u{2191}");
-        draw_icon_btn(ctx.canvas, btns.next, "arrow_down", "\u{2193}");
-        if self.is_right_dirty() {
-            ctx.canvas
-                .rounded_rect(btns.save, 6.0, ctx.theme.accent_tint());
-            ctx.canvas
-                .stroke_rect(btns.save, 6.0, 1.0, ctx.theme.accent.with_alpha(0.45));
-            let measured = ui_semi.measure("Save", DIFF_LABEL_PX);
-            ctx.canvas.text(
-                &ui_semi,
-                "Save",
-                Vec2::new(
-                    (btns.save.x + (btns.save.width - measured.x) * 0.5).round(),
-                    (btns.save.y + (btns.save.height - ui_semi.line_height(DIFF_LABEL_PX)) * 0.5)
-                        .round(),
-                ),
-                DIFF_LABEL_PX,
-                ctx.theme.accent_text(),
-            );
-        }
-
-        let summary = self.summary();
-        let sum_size = ui_font.measure(&summary, DIFF_LABEL_PX);
-        let sx = if self.changes.is_empty() {
-            btns.track.right() + 12.0
-        } else {
-            btns.meaning.right() + 12.0
-        };
-        let sy = (strip.y + (strip.height - ui_font.line_height(DIFF_LABEL_PX)) * 0.5).round();
-        if sx + sum_size.x < btns.save.x - 8.0 {
-            ctx.canvas.text(
-                &ui_font,
-                &summary,
-                Vec2::new(sx, sy),
-                DIFF_LABEL_PX,
-                ctx.theme.muted,
-            );
-        }
-
-        if self.showing_meaning() {
-            self.paint_meaning(ctx, Self::unified_body(b));
-            return;
-        }
-
-        if self.mode == DiffMode::Unified {
-            let body = Rect::new(
-                b.x,
-                strip.bottom(),
-                b.width,
-                (b.height - DIFF_STRIP_HEIGHT).max(0.0),
-            );
-            ctx.canvas.clipped(body, |canvas| {
-                let mut child = Paint {
-                    canvas,
-                    font: ctx.font,
-                    theme: ctx.theme,
-                    bounds: body,
-                    viewport: ctx.viewport,
-                    scale: ctx.scale,
-                    focused: ctx.focused,
-                    hovered: ctx.hovered,
-                    pressed: ctx.pressed,
-                    enabled: ctx.enabled,
-                };
-                self.unified_editor.paint_between(&mut child, fraction);
-            });
-            self.paint_unified_washes(ctx, body);
-            return;
-        }
-
-        let (left_hdr, right_hdr, left_rect, right_rect) = Self::pane_layout(b);
-        for (hdr, label, active) in [
-            (left_hdr, self.kind.left_label(), !self.focus_right),
-            (right_hdr, self.kind.right_label(), self.focus_right),
-        ] {
-            ctx.canvas.fill_rect(hdr, ctx.theme.surface);
-            ctx.canvas.fill_rect(
-                Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.width, 1.0),
-                if active && ctx.focused {
-                    ctx.theme.accent
-                } else {
-                    ctx.theme.border
-                },
-            );
-            let ty = (hdr.y + (hdr.height - ui_font.line_height(DIFF_LABEL_PX)) * 0.5).round();
-            ctx.canvas.text(
-                if active && ctx.focused {
-                    &ui_semi
-                } else {
-                    &ui_font
-                },
-                label,
-                Vec2::new(hdr.x + 10.0, ty),
-                DIFF_LABEL_PX,
-                if active && ctx.focused {
-                    ctx.theme.text
-                } else {
-                    ctx.theme.muted
-                },
-            );
-        }
-
-        ctx.canvas.fill_rect(
-            Rect::new(
-                left_rect.right(),
-                strip.bottom(),
-                1.0,
-                b.height - DIFF_STRIP_HEIGHT,
-            ),
-            ctx.theme.border,
-        );
-
-        ctx.canvas.clipped(left_rect, |canvas| {
-            let mut child = Paint {
-                canvas,
-                font: ctx.font,
-                theme: ctx.theme,
-                bounds: left_rect,
-                viewport: ctx.viewport,
-                scale: ctx.scale,
-                focused: ctx.focused && !self.focus_right,
-                hovered: ctx.hovered,
-                pressed: ctx.pressed,
-                enabled: ctx.enabled,
-            };
-            self.left_editor.paint_between(&mut child, fraction);
-        });
-        ctx.canvas.clipped(right_rect, |canvas| {
-            let mut child = Paint {
-                canvas,
-                font: ctx.font,
-                theme: ctx.theme,
-                bounds: right_rect,
-                viewport: ctx.viewport,
-                scale: ctx.scale,
-                focused: ctx.focused && self.focus_right,
-                hovered: ctx.hovered,
-                pressed: ctx.pressed,
-                enabled: ctx.enabled,
-            };
-            self.right_editor.paint_between(&mut child, fraction);
-        });
-        self.paint_diff_washes(ctx, left_rect, right_rect);
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if self.showing_meaning() {
-            return;
-        }
-        let focused = ctx.focused;
-        match self.mode {
-            DiffMode::Unified => {
-                let body = Self::unified_body(ctx.bounds);
-                ctx.forward(body, |c| {
-                    c.focused = focused;
-                    self.unified_editor.tick(c, dt);
-                });
-            }
-            DiffMode::SideBySide => {
-                let (_, _, left_rect, right_rect) = Self::pane_layout(ctx.bounds);
-                let focus_right = self.focus_right;
-                ctx.forward(left_rect, |c| {
-                    c.focused = focused && !focus_right;
-                    self.left_editor.tick(c, dt);
-                });
-                ctx.forward(right_rect, |c| {
-                    c.focused = focused && focus_right;
-                    self.right_editor.tick(c, dt);
-                });
-                self.sync_scroll_from(focus_right);
-            }
-        }
-        self.recompute_if_edited();
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let btns = Self::strip_layout(ctx.bounds);
-        if let InputEvent::Pointer(ptr) = &event.event
-            && ptr.button == MouseButton::Left
-            && ptr.phase == Phase::Down
-        {
-            let position = ptr.position;
-            if btns.meaning.contains(position) && self.toggle_meaning() {
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-            if (btns.prev.contains(position) || btns.next.contains(position)) && self.meaning {
-                // Stepping through changes is a matter of lines
-                self.meaning = false;
-            }
-            if btns.unified.contains(position) {
-                self.set_mode(DiffMode::Unified);
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-            if btns.side_by_side.contains(position) {
-                self.set_mode(DiffMode::SideBySide);
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-            if btns.prev.contains(position) {
-                self.prev_hunk();
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-            if btns.next.contains(position) {
-                self.next_hunk();
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-            if self.is_right_dirty() && btns.save.contains(position) {
-                self.actions.push(DiffViewAction::SaveWorkingCopy);
-                ctx.consume();
-                ctx.redraw();
-                return;
-            }
-        }
-
-        if let InputEvent::Key {
-            key: Key::F5,
-            down: true,
-            ..
-        } = &event.event
-            && event.modifiers.alt
-        {
-            if event.modifiers.shift {
-                self.prev_hunk();
-            } else {
-                self.next_hunk();
-            }
-            ctx.consume();
-            ctx.redraw();
-            return;
-        }
-
-        if let InputEvent::Key {
-            key: Key::F4,
-            down: true,
-            ..
-        } = &event.event
-            && self.toggle_meaning()
-        {
-            ctx.consume();
-            ctx.redraw();
-            return;
-        }
-        if self.showing_meaning() {
-            if let InputEvent::Scroll(scroll) = &event.event {
-                let body = Self::unified_body(ctx.bounds);
-                let most = (self.meaning_rows.len() as f32 * MEANING_ROW_H - body.height).max(0.0);
-                self.meaning_scroll = (self.meaning_scroll
-                    - scroll.pixels(Vec2::new(body.width, body.height)).y)
-                    .clamp(0.0, most);
-                ctx.consume();
-                ctx.redraw();
-            }
-            return;
-        }
-
-        let focused = ctx.focused;
-
-        // Focus changes reach every pane so each editor can drop its caret, popups and drags.
-        if matches!(event.event, InputEvent::Focus(_)) {
-            let (_, _, left_rect, right_rect) = Self::pane_layout(ctx.bounds);
-            let body = Self::unified_body(ctx.bounds);
-            for (rect, editor) in [
-                (left_rect, &mut self.left_editor),
-                (right_rect, &mut self.right_editor),
-                (body, &mut self.unified_editor),
-            ] {
-                ctx.forward(rect, |c| {
-                    c.focused = focused;
-                    editor.event(c, event);
-                });
-            }
-            self.drag_pane = None;
-            ctx.redraw();
-            return;
-        }
-
-        if self.mode == DiffMode::Unified {
-            let body = Self::unified_body(ctx.bounds);
-            ctx.forward(body, |c| {
-                c.focused = focused;
-                self.unified_editor.event(c, event);
-            });
-            ctx.redraw();
-            return;
-        }
-
-        let (_, _, left_rect, right_rect) = Self::pane_layout(ctx.bounds);
-        if let InputEvent::Pointer(ptr) = &event.event {
-            // A middle press starts autoscroll, not a drag: the pane never sees its release.
-            if ptr.phase == Phase::Down && ptr.button != MouseButton::Middle {
-                if left_rect.contains(ptr.position) {
-                    self.focus_right = false;
-                    self.drag_pane = Some(false);
-                } else if right_rect.contains(ptr.position) {
-                    self.focus_right = true;
-                    self.drag_pane = Some(true);
-                }
-            }
-        }
-
-        // A drag that started in one pane keeps going to it, even once the pointer leaves it.
-        let route_right = match &event.event {
-            InputEvent::Pointer(ptr) => self
-                .drag_pane
-                .unwrap_or_else(|| right_rect.contains(ptr.position)),
-            InputEvent::MouseMotion(point) => self
-                .drag_pane
-                .unwrap_or_else(|| right_rect.contains(*point)),
-            InputEvent::Scroll(_) => right_rect.contains(event.mouse),
-            _ => self.focus_right,
-        };
-
-        if let InputEvent::Pointer(ptr) = &event.event
-            && matches!(ptr.phase, Phase::Up | Phase::Cancel)
-        {
-            // The release still goes to the pane that owned the drag (decided above).
-            let pane = route_right;
-            self.route_to_pane(ctx, event, pane, left_rect, right_rect, focused);
-            self.drag_pane = None;
-            return;
-        }
-
-        self.route_to_pane(ctx, event, route_right, left_rect, right_rect, focused);
-    }
-}
-
-impl SideBySideDiff {
     /// Ends a drag in one of its texts. What it has reached stays.
     pub(crate) fn end_drag(&mut self) {
         for code in [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor] {
             code.end_drag();
         }
     }
-
-    /// `Entity`, then `property  before → after` for each of its changes. Only the rows in view
-    /// are drawn.
-    fn paint_meaning(&self, ctx: &mut Paint<'_>, body: Rect) {
-        ctx.canvas.fill_rect(body, ctx.theme.surface);
-        let font = Font::ui();
-        let semi = font.semibold();
-        let first = (self.meaning_scroll / MEANING_ROW_H) as usize;
-        let shown = (body.height / MEANING_ROW_H) as usize + 2;
-        let text_h = font.line_height(DIFF_LABEL_PX);
-        let name_w = (body.width * 0.28).clamp(120.0, 280.0);
-        let value_w = ((body.width - name_w - MEANING_PAD * 4.0 - 20.0) * 0.5).max(80.0);
-        ctx.canvas.clipped(body, |canvas| {
-            for (at, row) in self.meaning_rows.iter().enumerate().skip(first).take(shown) {
-                let y = body.y + at as f32 * MEANING_ROW_H - self.meaning_scroll;
-                let ty = (y + (MEANING_ROW_H - text_h) * 0.5).round();
-                match row {
-                    MeaningRow::Entity(name) => {
-                        canvas.text(
-                            &semi,
-                            name,
-                            Vec2::new(body.x + MEANING_PAD, ty),
-                            DIFF_LABEL_PX,
-                            ctx.theme.text,
-                        );
-                    }
-                    MeaningRow::Property {
-                        name,
-                        before,
-                        after,
-                        before_color,
-                        after_color,
-                        ..
-                    } => {
-                        let name_x = body.x + MEANING_PAD * 2.0;
-                        canvas.clipped(Rect::new(name_x, y, name_w, MEANING_ROW_H), |canvas| {
-                            canvas.text(
-                                &font,
-                                name,
-                                Vec2::new(name_x, ty),
-                                DIFF_LABEL_PX,
-                                ctx.theme.muted,
-                            );
-                        });
-                        let before_x = name_x + name_w + MEANING_PAD;
-                        let after_x = before_x + value_w + 20.0;
-                        for (mut x, value, color, ink) in [
-                            (before_x, before, before_color, ctx.theme.muted),
-                            (after_x, after, after_color, ctx.theme.text),
-                        ] {
-                            let cell = Rect::new(x, y, value_w, MEANING_ROW_H);
-                            if let Some(color) = color {
-                                let swatch = Rect::new(x, y + 5.0, SWATCH, SWATCH);
-                                canvas.rounded_rect(swatch, 3.0, *color);
-                                canvas.stroke_rect(swatch, 3.0, 1.0, ctx.theme.hairline_strong());
-                                x += SWATCH + 5.0;
-                            }
-                            canvas.clipped(cell, |canvas| {
-                                canvas.text(&font, value, Vec2::new(x, ty), DIFF_LABEL_PX, ink);
-                            });
-                        }
-                        canvas.text(
-                            &font,
-                            "\u{2192}",
-                            Vec2::new(after_x - 16.0, ty),
-                            DIFF_LABEL_PX,
-                            ctx.theme.muted,
-                        );
-                    }
-                }
-            }
-        });
-    }
-
-    fn unified_body(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x,
-            bounds.y + DIFF_STRIP_HEIGHT,
-            bounds.width,
-            (bounds.height - DIFF_STRIP_HEIGHT).max(0.0),
-        )
-    }
-
-    fn route_to_pane(
-        &mut self,
-        ctx: &mut EventCtx,
-        event: &Event,
-        right: bool,
-        left_rect: Rect,
-        right_rect: Rect,
-        focused: bool,
-    ) {
-        if right {
-            let pane_focused = focused && self.focus_right;
-            ctx.forward(right_rect, |c| {
-                c.focused = pane_focused;
-                self.right_editor.event(c, event);
-            });
-            self.sync_scroll_from(true);
-            self.recompute_if_edited();
-        } else {
-            let pane_focused = focused && !self.focus_right;
-            ctx.forward(left_rect, |c| {
-                c.focused = pane_focused;
-                self.left_editor.event(c, event);
-            });
-            self.sync_scroll_from(false);
-        }
-        ctx.redraw();
-    }
-
-    /// Re-diffs against the live working copy whenever the right-hand document changed.
-    fn recompute_if_edited(&mut self) {
-        if self.right_editor.document().version() != self.live_version {
-            self.rebuild_from_live();
-        }
-    }
-
-    fn rebuild_from_live(&mut self) {
-        self.live_version = self.right_editor.document().version();
-        let live = self.right_editor.document().text();
-        let (dt, hunks, rows, added, removed) = compute_diff_data(&self.before_text, &live);
-        self.diff_text = dt;
-        self.hunks = hunks;
-        self.rows = rows;
-        self.added_lines = added;
-        self.removed_lines = removed;
-        if self.current_hunk >= self.hunks.len() {
-            self.current_hunk = self.hunks.len().saturating_sub(1);
-        }
-        self.unified_editor.set_text(&self.diff_text.text);
-        self.refresh_meaning(&live);
-    }
 }
 
-fn compute_diff_data(
-    before: &str,
-    after: &str,
-) -> (DiffText, Vec<DiffHunk>, Vec<SideBySideRow>, usize, usize) {
-    let diff_text = DiffText::of(before, after);
-    let old_lines = if before.is_empty() {
-        Vec::new()
+/// Puts `lines` in place of the lines `at` of the text, as one step that can be undone.
+fn put_lines(editor: &mut CodeEditor, at: std::ops::Range<usize>, lines: &[&str]) -> bool {
+    let document = editor.document();
+    let count = document.line_count();
+    let end_of = |line: usize| TextPosition::new(line, document.line_at(line).len());
+    // An empty text has a line all the same, and it goes with the first ones that come in.
+    let empty = count == 1 && document.line_at(0).is_empty();
+    let mut text = lines.join("\n");
+    let (from, to) = if at.end < count && !empty {
+        if !lines.is_empty() {
+            text.push('\n');
+        }
+        (TextPosition::new(at.start, 0), TextPosition::new(at.end, 0))
+    } else if at.start > 0 {
+        if !lines.is_empty() {
+            text.insert(0, '\n');
+        }
+        (end_of(at.start - 1), end_of(count - 1))
     } else {
-        split_diff_lines(before)
+        (TextPosition::new(0, 0), end_of(count - 1))
     };
-    let new_lines = if after.is_empty() {
-        Vec::new()
-    } else {
-        split_diff_lines(after)
-    };
-    let hunks = diff_lines(&old_lines, &new_lines);
-
-    let mut rows = Vec::with_capacity(old_lines.len().max(new_lines.len()) + hunks.len());
-    let mut old_at = 0usize;
-    let mut new_at = 0usize;
-    let mut added_lines = 0usize;
-    let mut removed_lines = 0usize;
-
-    for hunk in &hunks {
-        while old_at < hunk.old_start && new_at < hunk.new_start {
-            rows.push(SideBySideRow {
-                old_line: Some(old_at + 1),
-                new_line: Some(new_at + 1),
-                old_text: old_lines[old_at].to_owned(),
-                new_text: new_lines[new_at].to_owned(),
-                kind: DiffRowKind::Context,
-            });
-            old_at += 1;
-            new_at += 1;
-        }
-        let paired = hunk.old_count.max(hunk.new_count);
-        added_lines += hunk.new_count;
-        removed_lines += hunk.old_count;
-        for i in 0..paired {
-            let has_old = i < hunk.old_count;
-            let has_new = i < hunk.new_count;
-            let kind = match (has_old, has_new) {
-                (true, true) => DiffRowKind::Modified,
-                (false, true) => DiffRowKind::Added,
-                (true, false) => DiffRowKind::Removed,
-                (false, false) => DiffRowKind::Context,
-            };
-            rows.push(SideBySideRow {
-                old_line: has_old.then_some(old_at + 1),
-                new_line: has_new.then_some(new_at + 1),
-                old_text: if has_old {
-                    old_at += 1;
-                    old_lines[old_at - 1].to_owned()
-                } else {
-                    String::new()
-                },
-                new_text: if has_new {
-                    new_at += 1;
-                    new_lines[new_at - 1].to_owned()
-                } else {
-                    String::new()
-                },
-                kind,
-            });
-        }
-    }
-    while old_at < old_lines.len() || new_at < new_lines.len() {
-        let has_old = old_at < old_lines.len();
-        let has_new = new_at < new_lines.len();
-        rows.push(SideBySideRow {
-            old_line: has_old.then_some(old_at + 1),
-            new_line: has_new.then_some(new_at + 1),
-            old_text: if has_old {
-                old_at += 1;
-                old_lines[old_at - 1].to_owned()
-            } else {
-                String::new()
-            },
-            new_text: if has_new {
-                new_at += 1;
-                new_lines[new_at - 1].to_owned()
-            } else {
-                String::new()
-            },
-            kind: DiffRowKind::Context,
-        });
-    }
-
-    (diff_text, hunks, rows, added_lines, removed_lines)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bands_sit_on_the_rows_they_mark() {
-        let line = 1000;
-        let bounds = Rect::new(0.0, 0.0, 900.0, 600.0);
-        let font = Font::mono();
-        for px in [11.0, 13.0, 15.0, 22.0] {
-            let mut editor = CodeEditor::new("x\n".repeat(line + 10));
-            editor.set_font_size(px);
-            // The editor answers with the bottom of the row, where the caret ends
-            let bottom = editor
-                .position_screen_pos(bounds, &font, TextPosition::new(line, 0))
-                .expect("the line is in the text")
-                .y;
-            let height = row_height(&editor, &font);
-            let band_top = line as f32 * height;
-            assert!(
-                (band_top + height - bottom).abs() < 0.5,
-                "{px} px: the band starts at {band_top}, the row ends at {bottom}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_light_page_gets_a_stronger_band() {
-        assert!(wash_alpha(false) > wash_alpha(true) * 1.5);
-    }
+    editor.replace_range(from, to, &text)
 }

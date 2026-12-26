@@ -97,7 +97,7 @@ pub use view::{
     branch_choices, commit_menu, commit_row_menu, context_menu_for_row, remote_menu, sync_text,
 };
 pub use widget::{GitGraphWidget, SharedSourceControl, SourceControlView};
-pub use worker::{VcsEvent, VcsRequest, VcsWorker, WakeCallback};
+pub use worker::{FileVersions, VcsEvent, VcsRequest, VcsWorker, WakeCallback};
 
 /// How long after the first look at a repository its first fetch in the background comes.
 const FIRST_FETCH: Duration = Duration::from_secs(5);
@@ -148,6 +148,8 @@ pub struct SourceControl {
     last_switch: Option<(PathBuf, String, RefKind)>,
     /// Per-file gutter state (git's copy of an open file and the lines that differ from it).
     gutter: HashMap<String, GutterEntry>,
+    /// What was read again for a comparison and not fetched yet.
+    versions: Vec<FileVersions>,
     structural: Option<Arc<dyn StructuralDiff>>,
     history_cursor: HashMap<String, MessageHistory>,
     pull_mode: String,
@@ -272,6 +274,7 @@ impl Default for SourceControl {
             failures: 0,
             last_delete: None,
             gutter: HashMap::new(),
+            versions: Vec::new(),
             structural: Some(Arc::new(HidlStructuralDiff)),
             history_cursor: HashMap::new(),
             pull_mode: String::new(),
@@ -1687,10 +1690,52 @@ impl SourceControl {
         self.worker.send(VcsRequest::StageText {
             repo,
             path: path.to_path_buf(),
+            was: staged,
             text: written,
+            summary: "Staged the change.",
             generation,
         });
         true
+    }
+
+    /// Stages one change of a comparison, or takes it out again: `text` is what is staged from now on instead of `was`. When it
+    /// was the last one, the whole file is staged or unstaged, because it may be a new one or one that was deleted.
+    pub fn stage_version(&mut self, path: &Path, unstages: bool, was: String, text: String, whole: bool) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(repo) = self.repo_for_path(path).map(|repo| repo.root.clone()) else {
+            return false;
+        };
+        let path = path.to_path_buf();
+        match (whole, unstages) {
+            (true, true) => self.unstage(repo, vec![path]),
+            (true, false) => self.stage(repo, vec![path]),
+            (false, _) => {
+                let summary = if unstages { "Unstaged the change." } else { "Staged the change." };
+                let generation = self.bump_generation();
+                self.worker.send(VcsRequest::StageText { repo, path, was, text, summary, generation });
+            }
+        }
+        true
+    }
+
+    /// How often the status of the repository that `path` is in was read. What is staged can only be another version when that
+    /// is another number.
+    #[must_use]
+    pub fn status_serial(&self, path: &Path) -> Option<u64> {
+        self.repo_for_path(path).filter(|repo| repo.status.is_some()).map(|repo| repo.status_serial)
+    }
+
+    /// Reads the two versions of `path` in a comparison again. They come out of [`Self::take_versions`].
+    pub fn request_versions(&mut self, path: &Path, staged: bool) {
+        if let Some(repo) = self.repo_for_path(path).filter(|_| self.enabled).map(|repo| repo.root.clone()) {
+            self.worker.send(VcsRequest::LoadVersions { repo, path: path.to_path_buf(), staged });
+        }
+    }
+
+    pub fn take_versions(&mut self) -> Vec<FileVersions> {
+        std::mem::take(&mut self.versions)
     }
 
     /// The text as it would be without the change at `line`, for showing what was there. Unlike
@@ -2212,6 +2257,10 @@ impl SourceControl {
                 self.history.file_path = Some(path);
                 self.history.file_commits = commits;
                 self.history.loading = false;
+                true
+            }
+            VcsEvent::VersionsLoaded(versions) => {
+                self.versions.push(versions);
                 true
             }
             VcsEvent::DiffLoaded {

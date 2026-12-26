@@ -58,6 +58,14 @@ impl DiffText {
             split_diff_lines(after)
         };
         let hunks = diff_lines(&old, &now);
+        Self::with_hunks(before, after, &hunks)
+    }
+
+    /// The same from changes that are known already. What isn't in one of them is shown as it is in `after`.
+    #[must_use]
+    pub fn with_hunks(before: &str, after: &str, hunks: &[DiffHunk]) -> Self {
+        let lines_of = |text| if str::is_empty(text) { Vec::new() } else { split_diff_lines(text) };
+        let (old, now) = (lines_of(before), lines_of(after));
         let ending = if after.contains("\r\n") || (after.is_empty() && before.contains("\r\n")) {
             "\r\n"
         } else {
@@ -72,7 +80,7 @@ impl DiffText {
         let mut new_at = 0usize;
 
         for hunk in hunks {
-            push_same(&old, hunk.new_start, &mut old_at, &mut new_at, &mut lines, &mut new_lines);
+            push_same(&now, hunk.new_start, &mut old_at, &mut new_at, &mut lines, &mut new_lines);
             changes.push(lines.len());
             if hunk.old_count > 0 {
                 runs.push(DiffRun {
@@ -98,7 +106,7 @@ impl DiffText {
                 }
             }
         }
-        push_same(&old, now.len(), &mut old_at, &mut new_at, &mut lines, &mut new_lines);
+        push_same(&now, now.len(), &mut old_at, &mut new_at, &mut lines, &mut new_lines);
 
         Self {
             text: lines.join(ending),
@@ -295,7 +303,7 @@ pub fn diff_lines(before: &[&str], after: &[&str]) -> Vec<DiffHunk> {
 }
 
 fn push_same<'a>(
-    old: &[&'a str],
+    now: &[&'a str],
     up_to_new: usize,
     old_at: &mut usize,
     new_at: &mut usize,
@@ -304,7 +312,7 @@ fn push_same<'a>(
 ) {
     while *new_at < up_to_new {
         new_lines[*new_at] = lines.len();
-        lines.push(old[*old_at]);
+        lines.push(now[*new_at]);
         *old_at += 1;
         *new_at += 1;
     }

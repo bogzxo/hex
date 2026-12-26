@@ -16,6 +16,7 @@ use horizon_ui::menus::MenuBar;
 use horizon_ui::{Action, Ui, WidgetId};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::editor::{ChangeAction, DiffLook};
 use crate::palette::{CommandSource, PaletteCommand};
 use crate::settings::{RecentFiles, SHOWN_RECENT};
 
@@ -2879,6 +2880,59 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
     }
     model.add_item(MenuItemModel::submenu("AI", ai_menu));
 
+    (model, actions)
+}
+
+/// What the right-click menu of a comparison has to know.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComparisonMenu {
+    /// What can be done with one change here, and whether the click was on one.
+    pub actions: Vec<ChangeAction>,
+    pub on_change: bool,
+    pub has_selection: bool,
+    /// The side that was clicked can be edited.
+    pub can_type: bool,
+    pub look: DiffLook,
+    pub has_file: bool,
+}
+
+/// The right-click menu of a comparison.
+#[must_use]
+pub fn build_comparison_menu(facts: &ComparisonMenu) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut model = MenuModel::new("Comparison");
+    let mut actions = HashMap::new();
+    let mut push = |model: &mut MenuModel, (label, shortcut, id): (&str, &str, &str), enabled: bool, checked: bool| {
+        let number = actions.len() as u64 + 1;
+        let mut item = MenuItemModel::action(number, label);
+        shortcut.clone_into(&mut item.shortcut);
+        (item.enabled, item.checked) = (enabled, checked);
+        model.add_item(item);
+        actions.insert(number, run(id));
+    };
+    for action in &facts.actions {
+        let row = match action {
+            ChangeAction::Stage => ("Stage Change", "", "vcs.stage_change"),
+            ChangeAction::Unstage => ("Unstage Change", "", "vcs.unstage_change"),
+            ChangeAction::Revert => ("Revert Change", "", "vcs.revert_change"),
+        };
+        push(&mut model, row, facts.on_change, false);
+    }
+    if !facts.actions.is_empty() {
+        model.add_separator();
+    }
+    push(&mut model, ("Previous Change", "Shift+Alt+F5", "diff.prev_change"), true, false);
+    push(&mut model, ("Next Change", "Alt+F5", "diff.next_change"), true, false);
+    model.add_separator();
+    push(&mut model, ("Cut", "Ctrl+X", "edit.cut"), facts.has_selection && facts.can_type, false);
+    push(&mut model, ("Copy", "Ctrl+C", "edit.copy"), facts.has_selection, false);
+    push(&mut model, ("Paste", "Ctrl+V", "edit.paste"), facts.can_type, false);
+    push(&mut model, ("Select All", "Ctrl+A", "edit.select_all"), true, false);
+    model.add_separator();
+    push(&mut model, ("Unified View", "", "diff.toggle_mode"), true, facts.look.unified);
+    push(&mut model, ("Ignore Whitespace at Line Ends", "", "diff.toggle_whitespace"), true, facts.look.ignore_space);
+    push(&mut model, ("Collapse Unchanged Lines", "", "diff.toggle_unchanged"), true, facts.look.hide_unchanged);
+    model.add_separator();
+    push(&mut model, ("Open File", "", "diff.open_file"), facts.has_file, false);
     (model, actions)
 }
 

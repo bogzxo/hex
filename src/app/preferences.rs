@@ -27,7 +27,7 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::commands::canonical_command_id;
 use crate::bridge::{AppAction, SidebarView};
-use crate::editor::{EditorViewConfig, SaveOutcome, SaveTransforms, TabId};
+use crate::editor::{DiffLook, EditorViewConfig, SaveOutcome, SaveTransforms, SideBySideDiff, TabId};
 use crate::palette::PaletteSignal;
 use crate::search::{Excludes, SearchPanel};
 use crate::settings::appearance;
@@ -182,6 +182,11 @@ impl Applied {
             sticky_scroll: s.sticky_scroll,
             column_selection: s.column_selection,
             problems_in_lines: s.problems_in_lines,
+            diff: DiffLook {
+                unified: s.diff_unified,
+                ignore_space: s.diff_ignore_whitespace,
+                hide_unchanged: s.diff_hide_unchanged,
+            },
             ..base.clone()
         };
         Self {
@@ -515,6 +520,7 @@ impl super::HexApp {
             })
             .flatten()
         });
+        let px = px.or_else(|| self.documents_with_shown_diff(SideBySideDiff::take_zoomed_font_size).flatten());
         let Some(px) = px.or_else(|| self.vcs_take_merge_zoom()) else {
             return;
         };
@@ -1280,7 +1286,7 @@ impl super::HexApp {
         self.unmount_active_editor();
         let mut plan: Vec<(u64, usize, bool)> = Vec::with_capacity(pending.len());
         for tab in self.editor.tabs() {
-            if !pending.contains(&tab.id().0) || tab.is_diff() {
+            if !pending.contains(&tab.id().0) {
                 continue;
             }
             let mut size = default_size;
@@ -1322,6 +1328,11 @@ impl super::HexApp {
 
         for (id, size, spaces) in plan {
             if let Some(tab) = self.editor.tab_by_id_mut(TabId(id)) {
+                let compared = tab.diff_mut().into_iter().flat_map(SideBySideDiff::editors_mut);
+                for code in compared {
+                    style_caret(code, &caret_style, caret_glide);
+                    code.set_tab_size(size);
+                }
                 style_caret(tab.editor_mut(), &caret_style, caret_glide);
                 tab.editor_mut().set_tab_size(size);
                 let indent = if spaces {

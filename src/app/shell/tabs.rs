@@ -22,7 +22,7 @@ use crate::bridge::{AppAction, SidebarView};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{SideBySideDiff, TabId, TabSummary};
 use crate::theme::{
-    TabMenuAction, TabMenuFacts, build_editor_context_menu, build_tab_context_menu,
+    TabMenuAction, TabMenuFacts, build_comparison_menu, build_editor_context_menu, build_tab_context_menu,
 };
 
 /// In front of everything the main `Ui` holds, like a popup.
@@ -292,14 +292,17 @@ impl HexApp {
         if ctx.modal_open || ctx.palette_open {
             return;
         }
-        let (model, actions) = match self.stop_menu_at(at) {
-            Some(menu) => menu,
-            None => {
-                self.shell_place_caret_for_right_click(at);
-                let state = self.shell_menu_state();
-                self.mount_active_editor();
-                build_editor_context_menu(&state)
-            }
+        let is_diff = self.documents_with_shown_diff(|_| ()).is_some();
+        let (model, actions) = if is_diff {
+            let Some(facts) = self.documents_right_click_in_diff(at) else { return };
+            build_comparison_menu(&facts)
+        } else if let Some(menu) = self.stop_menu_at(at) {
+            menu
+        } else {
+            self.shell_place_caret_for_right_click(at);
+            let state = self.shell_menu_state();
+            self.mount_active_editor();
+            build_editor_context_menu(&state)
         };
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
         let id = self.shell_tab_menu_widget(&model, true);

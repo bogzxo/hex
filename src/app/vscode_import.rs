@@ -183,6 +183,9 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
         ),
         "editor.stickyScroll.enabled" => set!(s.sticky_scroll, flag(value)),
         "editor.columnSelection" => set!(s.column_selection, flag(value)),
+        "diffEditor.renderSideBySide" => set!(s.diff_unified, flag(value).map(|beside| !beside)),
+        "diffEditor.ignoreTrimWhitespace" => set!(s.diff_ignore_whitespace, flag(value)),
+        "diffEditor.hideUnchangedRegions.enabled" => set!(s.diff_hide_unchanged, flag(value)),
         "breadcrumbs.enabled" => set!(s.breadcrumbs, flag(value)),
         "editor.rulers" => set!(
             s.rulers,
