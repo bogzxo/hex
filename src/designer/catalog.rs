@@ -89,7 +89,7 @@ pub fn describe_kind(kind: &str) -> &'static str {
         "slider" => "A number between two ends, slid along",
         "color_picker" => "A colour, picked by hue, shade and how solid it is",
         "progress_bar" => "How full something is, a health bar say",
-        "image" => "A picture, a sprite of the skin or a file",
+        "image" => "An image, a sprite of the skin or a file",
         "tabs" => "Pages with a strip of tabs along the top",
         "window" => "A floating window with a title bar, close button and resize grip",
         "dock_workspace" => "Dockable panes with tabs and splitters",
