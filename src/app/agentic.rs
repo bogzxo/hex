@@ -412,7 +412,7 @@ impl super::HexApp {
             (None, Err(_)) => "MCP server: off".to_owned(),
         });
         lines.push(
-            "Local AI: Set Up llama.cpp… (ai.setup_llamacpp) picks the llama-server and model."
+            "Local AI: Set Up llama.cpp... (ai.setup_llamacpp) picks the llama-server and model."
                 .to_owned(),
         );
         self.agentic_state.diagnostics = Some(("Agent Systems".to_owned(), lines));

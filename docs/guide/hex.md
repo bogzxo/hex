@@ -35,7 +35,7 @@ All of them show the same project, so a script you save in Code is in the game y
 
 `File: Open Recent...` lists the folders and files you had open lately. **Ctrl+K F** closes the folder with its files, and files that aren't saved stay open.
 
-`Git: Clone Repository…` copies a Git repository into a new folder. It asks for the address, or only for `owner/name` if the repository is on GitHub, and then for the folder that the new one goes into. You can go on working meanwhile. The status bar says how far it is, and a card offers to open the copy when it is there.
+`Git: Clone Repository...` copies a Git repository into a new folder. It asks for the address, or only for `owner/name` if the repository is on GitHub, and then for the folder that the new one goes into. You can go on working meanwhile. The status bar says how far it is, and a card offers to open the copy when it is there.
 
 ## Several windows
 

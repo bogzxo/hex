@@ -333,6 +333,15 @@ fn the_panes_of_a_split_are_reached_with_the_keys_of_vs_code() {
 }
 
 #[test]
+fn commands_that_ask_for_more_end_with_three_dots() {
+    let (mut window, folder) = with_a_file("dots");
+    let others: Vec<_> = app(&mut window).commands.iter().filter(|command| command.label.contains('…')).map(|command| command.label).collect();
+    assert!(others.is_empty(), "{others:?} have one character for the three");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn saved_tabs_are_closed_and_unsaved_ones_stay() {
     let (mut window, folder) = with_a_file("close-saved");
     for name in ["one.rs", "two.rs", "three.rs"] {

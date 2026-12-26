@@ -2847,13 +2847,13 @@ impl Widget for AgenticView {
             );
             py += 6.0;
             let harness = if self.snap.harness_calls == 0 {
-                "Harness & MCP…"
+                "Harness & MCP..."
             } else {
-                "Harness calls & MCP…"
+                "Harness calls & MCP..."
             };
             for (hit, label) in [
                 (Hit::Harness, harness),
-                (Hit::AgentData, "Open Agent Data…"),
+                (Hit::AgentData, "Open Agent Data..."),
             ] {
                 let row = Rect::new(pop.x + 4.0, py, pop.width - 8.0, 24.0);
                 if self.hover == Some(hit) {

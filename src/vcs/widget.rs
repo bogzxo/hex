@@ -2139,6 +2139,7 @@ impl Widget for SourceControlView {
         // Notice bar
         if let (Some(n), Some(nrect)) = (notice, rects.notice_bar) {
             let tint = match n.kind {
+                NoticeKind::UnderWay => theme.muted,
                 NoticeKind::Info => theme.success,
                 NoticeKind::Warning => theme.warning(),
                 NoticeKind::Error => theme.danger,

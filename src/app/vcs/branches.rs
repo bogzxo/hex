@@ -154,7 +154,7 @@ impl HexApp {
         };
         let mut rows = Vec::new();
         if list == List::Branches(BranchPick::Switch) {
-            let mut new = Choice::new("b", "New Branch…");
+            let mut new = Choice::new("b", "New Branch...");
             new.detail = format!("starts at {on}");
             new.icon = "add".to_owned();
             let name = NameFor::Branch { at: None };

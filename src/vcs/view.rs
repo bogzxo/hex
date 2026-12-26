@@ -338,6 +338,8 @@ impl Notice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeKind {
+    /// Git is still at it.
+    UnderWay,
     Info,
     /// Git did what it could, and the rest is left to the user.
     Warning,
@@ -874,7 +876,7 @@ pub fn build_rows(
             items.push(button("git:init", "Initialize Repository", "add", tooltip, SourceControlAction::InitRepository { folder: first.clone() }));
         }
         let tooltip = "Copy a repository from a server into a new folder".to_owned();
-        items.push(button("git:clone", "Clone Repository…", "repo_clone", tooltip, SourceControlAction::Clone));
+        items.push(button("git:clone", "Clone Repository...", "repo_clone", tooltip, SourceControlAction::Clone));
         return items;
     }
 
@@ -1493,8 +1495,8 @@ pub fn commit_row_menu(repo: &Path, commit: &GitGraphCommit) -> Vec<ContextMenuI
     let at = || Some(hash());
     let mut items = vec![
         item("Show Commit", "git-commit", false, SourceControlAction::ShowCommit { repo: repo(), hash: hash() }),
-        item("New Branch Here…", "git-branch", true, SourceControlAction::AskForName { repo: repo(), name: NameFor::Branch { at: at() } }),
-        item("New Tag Here…", "tag", false, SourceControlAction::AskForName { repo: repo(), name: NameFor::Tag { at: at() } }),
+        item("New Branch Here...", "git-branch", true, SourceControlAction::AskForName { repo: repo(), name: NameFor::Branch { at: at() } }),
+        item("New Tag Here...", "tag", false, SourceControlAction::AskForName { repo: repo(), name: NameFor::Tag { at: at() } }),
     ];
     // Git would have to be told which side of a merge is meant.
     if commit.parents.len() < 2 {

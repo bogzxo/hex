@@ -16,7 +16,7 @@ use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::editor::DiffLook;
 use crate::vcs::{
-    GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
+    GitGraphCommit, GitOperation, MergeConflictView, NameFor, Notice, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
 };
 
 fn git(folder: &Path, arguments: &[&str]) -> String {
@@ -197,7 +197,8 @@ fn a_branch_is_picked_made_and_renamed() {
     // Git may need a while, and until then it is said.
     let vcs = Rc::clone(&app(&mut window).vcs);
     vcs.borrow_mut().switch_branch(project.clone(), "main".to_owned(), RefKind::Branch);
-    assert_eq!(vcs.borrow().last_notice().unwrap().text, "Switching to main…");
+    let said = vcs.borrow().last_notice().cloned().expect("a notice");
+    assert_eq!(said, Notice { text: "Switching to main…".to_owned(), kind: NoticeKind::UnderWay }, "it hasn't worked yet");
     is_on(&mut window, "main");
     drop(window);
     let _ = fs::remove_dir_all(folder);
@@ -373,7 +374,7 @@ fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
     assert!(app(&mut window).vcs_run_command("vcs.switch_branch"));
     until(&mut window, |app| app.dawn_picker_open());
     let rows = app(&mut window).dawn_picker_rows();
-    assert_eq!(rows, ["New Branch…", "Branches", "main", "other", "Tags", "v1"]);
+    assert_eq!(rows, ["New Branch...", "Branches", "main", "other", "Tags", "v1"]);
     window.key(Key::Escape, None);
 
     picks(&mut window, "vcs.delete_tag", "v1");

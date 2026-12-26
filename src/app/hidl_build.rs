@@ -227,7 +227,7 @@ impl super::HexApp {
         }
     }
 
-    /// The Build Center's `Browse…`: a native picker for the `.hor` file or `project.hor` to build,
+    /// The Build Center's `Browse...`: a native picker for the `.hor` file or `project.hor` to build,
     /// starting in the workspace; the output path follows the pick.
     fn hidl_build_browse_target(&mut self) {
         use horizon::ui::dialogs::FileFilter;
@@ -303,7 +303,7 @@ impl super::HexApp {
         };
         if self.hidl_build_state.input_path.is_empty() {
             self.set_status(
-                "Pick a .hor file or project.hor with Browse… in the Build Center first",
+                "Pick a .hor file or project.hor with Browse... in the Build Center first",
                 true,
             );
             return;
