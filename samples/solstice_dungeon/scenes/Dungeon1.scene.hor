@@ -74,7 +74,7 @@ entity WallNorthRight {
 entity BossDoor {
     position: (0, 144),
     size: (32, 32),
-    tag: door,
+    tags: [door],
     layer: walls,
     Sprite2D sprite {
         asset: "assets/sprites/locked_door.png",
@@ -218,7 +218,7 @@ entity EliteStalker: prefabs.stalker {
 entity TreasureChest {
     position: (-176, 80),
     size: (24, 24),
-    tag: chest,
+    tags: [chest],
     layer: triggers,
     Sprite2D sprite {
         asset: "assets/sprites/chest_closed.png",

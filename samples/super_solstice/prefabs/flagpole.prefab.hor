@@ -2,7 +2,7 @@ prefab 2d
 entity Flagpole {
     position: (0, 0),
     size: (24, 96),
-    tag: flagpole,
+    tags: [flagpole],
     layer: blocks,
     Sprite2D sprite {
         asset: "assets/sprites/flagpole.png",

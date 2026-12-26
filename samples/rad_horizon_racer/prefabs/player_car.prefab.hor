@@ -2,7 +2,7 @@ prefab 2d
 entity PlayerCar {
     position: (0, -108),
     size: (48, 28),
-    tag: player,
+    tags: [player],
     layer: 8,
     Sprite2D sprite {
         asset: "assets/sprites/ferrari_straight.png",

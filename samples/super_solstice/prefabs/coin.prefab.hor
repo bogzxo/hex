@@ -2,7 +2,7 @@ prefab 2d
 entity Coin {
     position: (0, 0),
     size: (16, 16),
-    tag: coin,
+    tags: [coin],
     layer: pickups,
     Sprite2D sprite {
         asset: "assets/sprites/coin.png",

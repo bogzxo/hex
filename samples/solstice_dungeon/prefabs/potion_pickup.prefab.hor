@@ -2,7 +2,7 @@ prefab 2d
 entity PotionPickup {
     position: (0, 0),
     size: (16, 16),
-    tag: pickup,
+    tags: [pickup],
     layer: triggers,
     Sprite2D sprite {
         asset: "assets/sprites/heart_potion.png",
