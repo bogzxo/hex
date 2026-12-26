@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use glam::Vec2;
 use horizon::Frame;
 use horizon::graphics::Card;
 use horizon_core::Rect;
@@ -32,6 +33,10 @@ pub(super) trait FileEditor {
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) -> Vec<String>;
     /// Gets every event that isn't for the toolbar or the assets. No key goes to the scene behind it.
     fn event(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect);
+    /// The help for what is at this point of the window, such as a button.
+    fn tooltip_at(&self, _area: Rect, _point: Vec2) -> Option<String> {
+        None
+    }
     fn paint(&mut self, ctx: &mut Paint<'_>, area: Rect);
     /// Puts its world into the frame, after it was painted. `area` is the one it was painted in.
     fn draw(&mut self, area: Rect, card: Option<&Card>, frame: &mut Frame);
@@ -187,6 +192,14 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// What the editor in front says to a point of its room. A list lies over it, and has it for itself.
+    pub(super) fn tooltip_in_front(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        let front = self.editors.front.borrow();
+        let front = front.as_ref().filter(|_| self.popup.is_none() && self.edit.is_none())?;
+        let area = Self::room_in_front(&self.layout(bounds));
+        area.contains(point).then(|| front.tooltip_at(area, point)).flatten()
+    }
+
     /// Gives an event to the editor in front. `false` when it is for the toolbar or the assets, or when the scene is in front.
     pub(super) fn event_in_front(&mut self, ctx: &mut EventCtx, event: &Event, layout: &Regions) -> bool {
         // A list, a search or an asset under the pointer has it first.
@@ -216,7 +229,6 @@ impl EngineWorkspaceView {
 mod tests {
     use super::*;
     use crate::engine::document::Document;
-    use glam::Vec2;
     use horizon_graphics::Font;
     use horizon_input::{Key, Modifiers, MouseButton};
     use horizon_ui::Widget;
@@ -272,6 +284,9 @@ mod tests {
                 _ => {}
             }
         }
+        fn tooltip_at(&self, area: Rect, point: Vec2) -> Option<String> {
+            (point.x < area.center().x).then(|| "Fits the skeleton".into())
+        }
         fn paint(&mut self, _: &mut Paint<'_>, _: Rect) {}
         fn draw(&mut self, area: Rect, _: Option<&Card>, _: &mut Frame) {
             self.say(format!("draw {}", area.width));
@@ -315,6 +330,21 @@ mod tests {
         let below = layout.dock.center();
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, below), below);
         assert_eq!(said.borrow().len(), 4, "the assets are for all");
+    }
+
+    #[test]
+    fn the_editor_in_front_has_tooltips_in_its_room() {
+        let (mut view, _) = workspace();
+        let layout = view.layout(BOUNDS);
+        let room = EngineWorkspaceView::room_in_front(&layout);
+        let left = Vec2::new(room.x + 9.0, room.center().y);
+        let below = Vec2::new(left.x, layout.dock.center().y);
+        let help = |view: &EngineWorkspaceView, at| Widget::tooltip_at(view, BOUNDS, at);
+        assert_eq!(help(&view, left).as_deref(), Some("Fits the skeleton"));
+        assert_eq!(help(&view, Vec2::new(room.right() - 9.0, left.y)), None);
+        assert_eq!(help(&view, below), None, "the assets aren't its own");
+        view.editors.go_behind();
+        assert_eq!(help(&view, left), None);
     }
 
     #[test]
