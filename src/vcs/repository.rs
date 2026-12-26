@@ -1386,7 +1386,8 @@ mod tests {
         // A setting for a remote that nobody has added is none.
         git(&root, &["config", "remote.origin.prune", "true"]);
         assert!(!hex.standing().has_remote);
-        git(&root, &["remote", "add", "origin", "https://example.com/a.git"]);
+        // `remote add` takes the section for a remote that is there already.
+        git(&root, &["config", "remote.origin.url", "https://example.com/a.git"]);
         assert!(hex.standing().has_remote);
         fs::remove_dir_all(folder).expect("removed");
     }
@@ -1396,7 +1397,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hex-refs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("a folder");
-        make(&root, &[("old", "first", &[]), ("main", "second", &[]), ("new", "third", &[])]);
+        make(&root, &[("main", "first", &[]), ("main", "second", &[]), ("new", "third", &[])]);
+        git(&root, &["branch", "old", "main~1"]);
         git(&root, &["tag", "light", "old"]);
         git(&root, &["tag", "-a", "-m", "The words of the tag", "heavy", "main"]);
         // A tag and a branch may have the same name.

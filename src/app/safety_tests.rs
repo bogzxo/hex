@@ -211,6 +211,11 @@ fn commands_on_the_text(part: Part) {
             set(&mut window, given);
         }
         app(&mut window).dispatch(command.action.clone());
+        if id == "edit.paste" {
+            // The clipboard of Windows holds what somebody copied last, or nothing. The text comes from here instead.
+            assert_eq!(app(&mut window).shell_take_clipboard_requests(), 1);
+            app(&mut window).shell_clipboard_text("pasted");
+        }
         window.frame();
         window.frame();
         let main = |window: &mut Window| {

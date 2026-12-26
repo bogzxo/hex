@@ -178,7 +178,7 @@ impl Machine {
     ) -> Result<(Self, Option<String>), String> {
         // The time counts and not the steps, which say little about how long something takes.
         let limits = Limits { steps: u64::MAX, ..Limits::default() };
-        let mut vm = Vm::from_shared_arc(built.program, limits).map_err(|error| error.to_string())?;
+        let mut vm = Vm::from_shared(built.program, limits).map_err(|error| error.to_string())?;
         let told = |error: Error| format!("its library isn't there: {error:?}");
         hidl_std::install(&mut vm, hidl_std::Capabilities::sandboxed()).map_err(told)?;
         vm.bindings_mut().install_math().map_err(told)?;
