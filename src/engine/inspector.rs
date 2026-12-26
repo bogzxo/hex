@@ -863,7 +863,7 @@ impl Inspector {
                 self.of_script(Some(i), &field.name, &field.value, field)
             }));
             self.arrange(&component.kind, &mut items, start);
-            if component.kind == "NaniteMesh3D"
+            if component.kind == "Mesh3D"
                 && ["Animator3D", "Ragdoll3D"].iter().any(|kind| node.component(kind).is_some())
                 && let Some(model) = field_value(&component.fields, &doc.source, &["asset"]).map(unquote)
                 && !model.is_empty()

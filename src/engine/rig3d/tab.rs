@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::{Affine3A, Vec2, Vec3};
 use horizon::Frame;
 use horizon::assets3d::AssetPath;
-use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D, WorldEnvironment3D};
+use horizon::components3d::{Anatomy, Animator3D, Collider3D, DirectionalLight3D, Environment3D, Mesh3D, PrototypeBlock3D, Quality3D, Ragdoll3D, RagdollState3D};
 use horizon::graphics::{Card, GpuLayer};
 use horizon::scene::{EntityId, Spatial, Transform3D, World};
 use horizon_core::Rect;
@@ -72,10 +72,10 @@ impl RigTab {
         world.add(sun, DirectionalLight3D::default());
         let sky = world.spawn("Sky");
         world.set_spatial(sky, Spatial::D3(Transform3D::default()));
-        world.add(sky, WorldEnvironment3D::default());
+        world.add(sky, Environment3D::default());
         let figure = world.spawn("Model");
         world.set_spatial(figure, Spatial::D3(Transform3D::default()));
-        world.add(figure, NaniteMesh3D { asset: asset.clone(), ..NaniteMesh3D::default() });
+        world.add(figure, Mesh3D { asset: asset.clone(), ..Mesh3D::default() });
         library.models.borrow_mut().need(LAYER, vec![model.clone()]);
         let mut stage = Stage3D::new(&library.meshes, LAYER);
         // It goes to where the front of the model is seen, which only the bones say.
@@ -131,7 +131,7 @@ impl RigTab {
             let at = Vec3::new((low.x + high.x) * 0.5, low.y - thick * 0.5, (low.z + high.z) * 0.5) + aside;
             self.world.set_spatial(floor, Spatial::D3(Transform3D::at(at)));
             let size = Vec3::new(wide, thick, wide);
-            self.world.add(floor, PrototypeBlock3D { size, material: "slate".into(), collide: false, ..PrototypeBlock3D::default() });
+            self.world.add(floor, PrototypeBlock3D { size, material: "slate".into(), collision: false, ..PrototypeBlock3D::default() });
             self.world.add(floor, Collider3D { size, ..Collider3D::default() });
         }
     }
@@ -154,11 +154,11 @@ impl RigTab {
                 let doll = self.world.spawn("Ragdoll");
                 let up = Vec3::Y * (high.y - low.y) * DROP;
                 self.world.set_spatial(doll, Spatial::D3(Transform3D::at(up)));
-                self.world.add(doll, NaniteMesh3D { asset: self.asset.clone(), ..NaniteMesh3D::default() });
+                self.world.add(doll, Mesh3D { asset: self.asset.clone(), ..Mesh3D::default() });
                 self.world.add(doll, Animator3D::default());
                 let mut ragdoll = Ragdoll3D::default();
-                ragdoll.limp = true;
-                ragdoll.push(self.front() * ragdoll.mass * SHOVE, None);
+                ragdoll.active = true;
+                ragdoll.apply_impulse(self.front() * ragdoll.mass * SHOVE, None);
                 self.world.add(doll, ragdoll);
                 self.world.set_entity_enabled(self.figure, false);
                 self.falls = Some((doll, 0.0));
@@ -184,7 +184,7 @@ impl RigTab {
         let walker = *self.walker.get_or_insert_with(|| {
             let walker = self.world.spawn("Walker");
             self.world.set_spatial(walker, Spatial::D3(Transform3D::at(ASIDE)));
-            self.world.add(walker, NaniteMesh3D { asset: self.asset.clone(), ..NaniteMesh3D::default() });
+            self.world.add(walker, Mesh3D { asset: self.asset.clone(), ..Mesh3D::default() });
             self.world.add(walker, Animator3D::default());
             walker
         });
