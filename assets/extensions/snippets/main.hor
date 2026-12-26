@@ -92,7 +92,7 @@ func expand(): bool {
 /// Writes a snippet over a part of a line, selects its first place and keeps the others for Tab.
 func write_out(snippet: Snippet, from: hex.Position, to_column: int) {
     let line = (hex.lines(from.line, from.line) ?? [""])[0];
-    let margin: text = regex.find("^[ \\t]*", line).text;
+    let margin: text = regex.find("^[ \\t]*", line)?.text ?? "";
     let body = read_body(snippet.body, hex.indent());
     hex.replace(from, { line: from.line, column: to_column }, core.text.replace(body.written, "\n", "\n" + margin));
 

@@ -55,7 +55,7 @@ func expand(from_tab: bool): bool {
         is_jsx: ending in [".jsx", ".tsx"],
         closes: ending in [".jsx", ".tsx", ".xhtml", ".xml"],
     };
-    let margin: text = regex.find("^[ \\t]*", line).text;
+    let margin: text = regex.find("^[ \\t]*", line)?.text ?? "";
     let parts = core.text.split(core.text.replace(html(elements, "\n", style), "\n", "\n" + margin), CARET);
     let written = core.text.join(parts, "");
     let caret = parts.length == 1 ? written.length : parts[0].length;
