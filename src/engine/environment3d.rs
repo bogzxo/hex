@@ -1245,10 +1245,13 @@ mod tests {
         assert_eq!(tried(&shown), None);
         shown.send(InputEvent::moved(Vec2::new(600.0, 300.0)));
         shown.send(InputEvent::moved(chip));
+        // The rest begins in the frame after the one that brings the pointer.
+        shown.frame();
         std::thread::sleep(REST);
         shown.frame();
         assert_eq!(tried(&shown), Some((1, "storm".into())));
         shown.send(InputEvent::moved(Vec2::new(600.0, 300.0)));
+        shown.frame();
         assert_eq!(tried(&shown), None);
     }
 
