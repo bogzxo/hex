@@ -120,6 +120,12 @@ While the program stands still, the values are beside the lines of the code.
 
 **Ctrl+`** opens a terminal in the project's folder. **Run Selected Text** in the Terminal menu runs the lines that are selected in the code there, or the line with the caret when nothing is selected. A right click opens a menu to copy, paste, search and split.
 
+## Try the rules of a game
+
+**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
+
+**Debug Failed Test** in the command palette runs a test without a scene again and stops where it went wrong.
+
 ## Several things in a scene
 
 A click with Ctrl adds something to what is chosen, or takes it out again. A frame drawn from an empty spot of a 2D scene chooses all that it touches, and in 3D you hold Shift for that. In the tree Shift takes everything up to the one you click, and Ctrl+A everything beside it.

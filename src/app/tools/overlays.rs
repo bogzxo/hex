@@ -380,7 +380,7 @@ impl super::super::HexApp {
     }
 
     /// `f` on the editor of the file on screen, without touching the layout.
-    fn tools_read_code<R>(&self, f: impl FnOnce(&Ui, &CodeEditor) -> R) -> Option<R> {
+    pub(in crate::app) fn tools_read_code<R>(&self, f: impl FnOnce(&Ui, &CodeEditor) -> R) -> Option<R> {
         let tab = self.editor.active_tab()?.id();
         if self.mounted_tab != Some(tab) {
             return None;
