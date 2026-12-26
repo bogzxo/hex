@@ -65,6 +65,14 @@ pub struct FileGroup {
     pub collapsed: bool,
 }
 
+impl FileGroup {
+    /// The number of matches that the list shows under the file, none while it is folded up.
+    #[must_use]
+    pub fn shown(&self) -> usize {
+        if self.collapsed { 0 } else { self.matches.len() }
+    }
+}
+
 /// Groups flat search results by file while preserving encounter order.
 pub fn group_results(results: &[SearchResult]) -> Vec<FileGroup> {
     let mut groups: Vec<FileGroup> = Vec::new();

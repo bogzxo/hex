@@ -1245,24 +1245,13 @@ enum CaretMove {
     End,
 }
 
-#[derive(Clone, Debug)]
+/// What a row of the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TreeRow {
-    FileHeader {
-        path: PathBuf,
-        relative: String,
-        count: usize,
-        collapsed: bool,
-    },
-    MatchRow {
-        flat_idx: usize,
-        path: PathBuf,
-        line: usize,
-        column: usize,
-        length: usize,
-        line_text: String,
-        match_start: usize,
-        selected: bool,
-    },
+    /// The file with this place among the files.
+    File(usize),
+    /// A match: its file, its place in it, and its place among all matches.
+    Match { group: usize, item: usize, flat: usize },
 }
 
 /// The box a field is typed into.
@@ -1407,19 +1396,7 @@ impl Default for SearchPanel {
 
 impl SearchPanel {
     fn max_scroll(&self, view_height: f32) -> f32 {
-        let rows: usize = self
-            .state
-            .groups
-            .iter()
-            .map(|group| {
-                1 + if group.collapsed {
-                    0
-                } else {
-                    group.matches.len()
-                }
-            })
-            .sum();
-        (rows as f32 * Self::ROW_H - view_height).max(0.0)
+        (self.row_count() as f32 * Self::ROW_H - view_height).max(0.0)
     }
 
     const PAD: f32 = 8.0;
@@ -1649,10 +1626,7 @@ impl SearchPanel {
         let Some(selected) = self.state.selected_index else {
             return;
         };
-        let rows = self.visible_rows();
-        let Some(row) = rows.iter().position(
-            |row| matches!(row, TreeRow::MatchRow { flat_idx, .. } if *flat_idx == selected),
-        ) else {
+        let Some(row) = self.row_of(selected) else {
             return;
         };
         let top = row as f32 * Self::ROW_H;
@@ -1662,37 +1636,43 @@ impl SearchPanel {
         } else if bottom > self.scroll_y + tree.height {
             self.scroll_y = bottom - tree.height;
         }
-        let most = (rows.len() as f32 * Self::ROW_H - tree.height).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, most);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll(tree.height));
     }
 
-    fn visible_rows(&self) -> Vec<TreeRow> {
-        let mut rows = Vec::new();
-        let mut flat_idx = 0usize;
+    /// The number of rows: the files, and the matches of those that are open.
+    fn row_count(&self) -> usize {
+        self.state.groups.iter().map(|group| 1 + group.shown()).sum()
+    }
+
+    /// The row of the match with this place among all matches. `None` where its file is folded up.
+    fn row_of(&self, flat: usize) -> Option<usize> {
+        let (mut row, mut left) = (0, flat);
         for group in &self.state.groups {
-            rows.push(TreeRow::FileHeader {
-                path: group.path.clone(),
-                relative: group.relative.clone(),
-                count: group.matches.len(),
-                collapsed: group.collapsed,
-            });
-            for item in &group.matches {
-                if !group.collapsed {
-                    rows.push(TreeRow::MatchRow {
-                        flat_idx,
-                        path: item.path.clone(),
-                        line: item.line,
-                        column: item.column,
-                        length: item.length,
-                        line_text: item.line_text.clone(),
-                        match_start: item.match_start,
-                        selected: self.state.selected_index == Some(flat_idx),
-                    });
-                }
-                flat_idx += 1;
+            row += 1;
+            if left < group.matches.len() {
+                return (!group.collapsed).then_some(row + left);
             }
+            left -= group.matches.len();
+            row += group.shown();
         }
-        rows
+        None
+    }
+
+    /// What the row with this place in the list shows.
+    fn row_at(&self, row: usize) -> Option<TreeRow> {
+        let (mut left, mut flat) = (row, 0);
+        for (at, group) in self.state.groups.iter().enumerate() {
+            if left == 0 {
+                return Some(TreeRow::File(at));
+            }
+            left -= 1;
+            if left < group.shown() {
+                return Some(TreeRow::Match { group: at, item: left, flat: flat + left });
+            }
+            left -= group.shown();
+            flat += group.matches.len();
+        }
+        None
     }
 
     /// How many characters of the small text fit a line of the width.
@@ -2305,11 +2285,7 @@ impl Widget for SearchPanel {
             let mut idx = 0usize;
             let mut flat_idx = 0usize;
             'groups: for group in &self.state.groups {
-                let group_rows = 1 + if group.collapsed {
-                    0
-                } else {
-                    group.matches.len()
-                };
+                let group_rows = 1 + group.shown();
                 if idx + group_rows <= first_visible {
                     idx += group_rows;
                     flat_idx += group.matches.len();
@@ -2535,8 +2511,7 @@ impl Widget for SearchPanel {
                 if layout.tree_rect.contains(*pos) {
                     let rel_y = pos.y - layout.tree_rect.y + self.scroll_y;
                     let idx = (rel_y / Self::ROW_H).floor() as isize;
-                    let rows_len = self.visible_rows().len() as isize;
-                    self.hover_row = (idx >= 0 && idx < rows_len).then_some(idx as usize);
+                    self.hover_row = usize::try_from(idx).ok().filter(|idx| *idx < self.row_count());
                 } else {
                     self.hover_row = None;
                 }
@@ -2647,33 +2622,28 @@ impl Widget for SearchPanel {
                     if idx < 0 {
                         return;
                     }
-                    let rows = self.visible_rows();
-                    let Some(row) = rows.get(idx as usize) else {
+                    let Some(row) = self.row_at(idx as usize) else {
                         return;
                     };
                     let dismiss_hit = pos.x >= layout.tree_rect.right() - 24.0;
                     match row {
-                        TreeRow::FileHeader { path, .. } => {
+                        TreeRow::File(at) => {
+                            let path = self.state.groups[at].path.clone();
                             if dismiss_hit {
-                                self.state.dismiss_file(path);
+                                self.state.dismiss_file(&path);
                             } else {
-                                self.state.toggle_group_collapsed(path);
+                                self.state.toggle_group_collapsed(&path);
                             }
                         }
-                        TreeRow::MatchRow {
-                            flat_idx,
-                            path,
-                            line,
-                            column,
-                            ..
-                        } => {
-                            if dismiss_hit {
-                                self.state.dismiss_result(path, *line, *column);
-                            } else {
-                                self.state.select_index(*flat_idx);
-                                if self.state.activate_selected().is_some() {
-                                    ctx.emit(Action::Selected(*flat_idx));
-                                }
+                        TreeRow::Match { group, item, .. } if dismiss_hit => {
+                            let item = &self.state.groups[group].matches[item];
+                            let (path, line, column) = (item.path.clone(), item.line, item.column);
+                            self.state.dismiss_result(&path, line, column);
+                        }
+                        TreeRow::Match { flat, .. } => {
+                            self.state.select_index(flat);
+                            if self.state.activate_selected().is_some() {
+                                ctx.emit(Action::Selected(flat));
                             }
                         }
                     }
@@ -2950,5 +2920,18 @@ mod arriving_tests {
         state.remember_search(&[]);
         state.show(vec![hit("a.rs", 1)]);
         assert_eq!(state.results().len(), 1);
+    }
+
+    #[test]
+    fn a_row_of_the_list_is_found_with_files_folded_up() {
+        let mut panel = SearchPanel::new();
+        panel.state.show(vec![hit("a.rs", 1), hit("a.rs", 2), hit("b.rs", 1), hit("b.rs", 4), hit("c.rs", 5)]);
+        panel.state.toggle_group_collapsed(Path::new("b.rs"));
+        let a = |item, flat| TreeRow::Match { group: 0, item, flat };
+        let rows = [TreeRow::File(0), a(0, 0), a(1, 1), TreeRow::File(1), TreeRow::File(2), TreeRow::Match { group: 2, item: 0, flat: 4 }];
+        assert_eq!(panel.row_count(), rows.len());
+        assert_eq!((0..=rows.len()).map_while(|row| panel.row_at(row)).collect::<Vec<_>>(), rows);
+        let places: Vec<_> = (0..6).map(|flat| panel.row_of(flat)).collect();
+        assert_eq!(places, [Some(1), Some(2), None, None, Some(5), None]);
     }
 }
