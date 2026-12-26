@@ -60,23 +60,25 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Hex takes the newest version of a module by its number, so 1.10 comes after 1.9.
 - When `hidl` is missing, Hex says that it comes with Hex and what to do.
 
-## Release 14.1, not out yet
+## Release 14.1, 26 December 2026
 
-- A paste into the terminal no longer carries control characters. Only the text, its tabs and the ends of its lines reach the shell. Please take this version if you paste commands from pages or chats.
+- A paste into the terminal no longer carries control characters. Only the text, its tabs and the ends of its lines reach the shell.
 
-## Release 14, not out yet
+## Release 14, 26 December 2026
 
 ### What to know first
 
 - **Dawn is called Code and Dusk is called Terminal**, in the switch at the top, the menus, the guide and on the command line. The command palette finds the commands by the earlier names too. Shortcuts, settings and open tabs stay as they are.
 - **`keys.hor` is changed once at the first start.** It names a command by its id now, such as `file.save`, and no longer by its label. The file as it was stays beside it as `dawn_keys.before-14.hor`.
 - Fetching in the background and the blame in the line are off until you turn them on in the settings.
+- **Components and fields of games have new names,** those that other engines use. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has the table, and the Problems panel names the new word for each old one.
 - About fifty settings never had an effect and are gone from the Settings window. A file that holds them keeps them.
 - What Hex remembers about its panels no longer gets into your settings file.
 
 ### New
 
 - **Merge editor:** both versions and the result are real code editors, with colours, line numbers, Undo and Find. Conflicts in the text have their colours and a button for each answer.
+- **Rig Editor:** a double click on a model shows its bones, the colliders of its ragdoll and the limits of its joints. Colours say which bones were found and which are missing, and a click maps a bone by hand. What you change goes into a file beside the model, such as `giant.rig.hor`, and counts for clips, IK and ragdolls.
 - **Several windows:** New Window, Open Folder in New Window, Open Recent, Close Folder and Full Screen are in the File and View menus. The windows no longer overwrite each other's session.
 - **Git:** a repository can be cloned. Commit, Stage, Unstage, Discard and Open Changes are commands. The commit message is a real text field with several lines and the messages you wrote before. When Git refuses something, Hex says why and lists the files that are in the way.
 - **Column selection:** Ctrl+Shift+Alt and the arrow keys select the same columns of several lines, and a mode in the Edit menu makes every drag do it.
@@ -104,6 +106,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - Format on Type works. Format Document takes the indentation of the file and not that of the settings.
 - Sliders and colours of the layout designer change the layout while they are dragged, and one Undo takes the drag back.
 - A new game opens with its scene in the Engine workspace.
+- A script that is added to an entity brings the components it expects, in one step of Undo.
+- The player character's jacket closes at the armpits.
 - The debugger's words fit Rust, C++, C# and Python and no longer speak of a game there.
 - The status bar and Go to Line count letters and not bytes.
 - The list of breakpoints names the line that the debugger took.
