@@ -1948,6 +1948,15 @@ pub struct TestDot {
     pub passed: bool,
 }
 
+impl TestDot {
+    const PX: f32 = 12.0;
+
+    /// The same as in the Test Explorer, a shape as well as a color for those who don't tell green from red.
+    fn icon(self) -> Option<char> {
+        crate::theme::Theme::codicon(if self.passed { "pass" } else { "error" })
+    }
+}
+
 /// What the [`CausalLayer`] asks of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CausalAction {
@@ -2367,21 +2376,15 @@ impl Widget for CausalLayer {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        // A shape as well as a color, for those who do not tell green from red
-        for dot in &self.dots {
-            let (glyph, color) = if dot.passed {
-                ("\u{2713}", ctx.theme.success)
-            } else {
-                ("\u{2717}", ctx.theme.danger)
-            };
-            let size = ctx.font.measure(glyph, SMALL_PX);
-            ctx.canvas.text(
-                ctx.font,
-                glyph,
-                Vec2::new(dot.at.x - size.x * 0.5, dot.at.y - size.y * 0.5),
-                SMALL_PX,
-                color,
-            );
+        // The font of the code has no check mark, so these are icons.
+        let icons = (!self.dots.is_empty()).then(Font::icons);
+        for (dot, icons) in self.dots.iter().zip(icons.iter().cycle()) {
+            let Some(icon) = dot.icon() else { continue };
+            let mut buffer = [0; 4];
+            let icon: &str = icon.encode_utf8(&mut buffer);
+            let size = Vec2::new(icons.measure(icon, TestDot::PX).x, icons.line_height(TestDot::PX));
+            let color = if dot.passed { ctx.theme.success } else { ctx.theme.danger };
+            ctx.canvas.text(icons, icon, (dot.at - size * 0.5).round(), TestDot::PX, color);
         }
         if let Some(panel) = self.pin_rect(ctx.bounds) {
             self.paint_pins(ctx, panel);
@@ -2513,6 +2516,12 @@ mod ribbon_tests {
         bar.show_engine(None);
         bar.sync_from_tools(&tools);
         assert_eq!(bar.view, TimelineView::default(), "a game without a history");
+    }
+
+    #[test]
+    fn the_marks_of_tests_are_icons_of_two_shapes() {
+        let [passed, failed] = [true, false].map(|passed| TestDot { at: Vec2::ZERO, passed }.icon());
+        assert!(passed.is_some() && failed.is_some() && passed != failed);
     }
 
     #[test]
