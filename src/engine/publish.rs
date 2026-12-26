@@ -493,11 +493,8 @@ struct Checked {
 
 fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
     let folder = stage.to_string_lossy();
-    let run = run_hidl(
-        exe,
-        &["check", "--message-format=json", "--perf-report", &folder],
-        &[],
-    )?;
+    // The copy has none of the images, sounds and models, which are looked for when the pack is made.
+    let run = run_hidl(exe, &["check", "--message-format=json", "--perf-report", "--sources-only", &folder], &[])?;
     let output = format!("{}\n{}", run.out, run.err);
     let diagnostics = readiness::diagnostics(&output, stage);
     let mut readiness = Readiness::of(&diagnostics, &run.out, stage);

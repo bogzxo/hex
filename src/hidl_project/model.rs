@@ -507,7 +507,6 @@ pub fn scaffold_project(
                 r#"namespace {ns};
 
 func main(args: list<text>): int {{
-    let app_state = core.ui.state(new {{ count: 0 }});
     let root = core.ui.stack(new {{
         id: "root",
         direction: "vertical",
