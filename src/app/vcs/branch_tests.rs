@@ -11,6 +11,7 @@ use horizon_input::Key;
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
+use crate::bridge::AppAction;
 use crate::vcs::{
     GitGraphCommit, GitOperation, MergeConflictView, NameFor, NoticeKind, RefKind, RepositoryState, SourceControlAction, commit_row_menu,
 };
@@ -126,6 +127,16 @@ fn a_branch_is_picked_made_and_renamed() {
     window.key(Key::Enter, None);
     is_on(&mut window, "my-new-oneer");
     assert_eq!(git(&project, &["branch", "--format=%(refname:short)"]), "main\nmy-new-oneer\nother");
+
+    // The command in the palette asks for the name too, though the palette has the keyboard while it runs.
+    app(&mut window).dispatch(AppAction::ToggleCommandPalette);
+    window.frame();
+    window.types("Git: New Branch");
+    window.key(Key::Enter, None);
+    until(&mut window, |app| app.terminal_prompt_open());
+    window.types("one more");
+    window.key(Key::Enter, None);
+    is_on(&mut window, "one-more");
 
     // Git may need a while, and until then it is said.
     let vcs = Rc::clone(&app(&mut window).vcs);
