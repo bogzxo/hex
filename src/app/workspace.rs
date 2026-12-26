@@ -508,9 +508,11 @@ impl super::HexApp {
         .flatten()
     }
 
-    /// "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
+    /// "Close Folder" and "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
+    /// The files of the folders go with them, and those that aren't saved stay.
     pub(super) fn workspace_close(&mut self) -> bool {
-        if !self.confirm_merge_choices_loss(false) {
+        let before = self.workspace_folders();
+        if before.is_empty() || !self.confirm_merge_choices_loss(false) {
             return false;
         }
         let exp_id = self.explorer_panel;
@@ -526,7 +528,11 @@ impl super::HexApp {
         };
         self.workspace_after_switch(None);
         self.workspace_handle_events(rest);
-        self.set_status("The workspace is closed.", false);
+        self.leave_files_of(&before);
+        match before.as_slice() {
+            [folder] => self.set_status(format!("Closed {}", folder.display()), false),
+            folders => self.set_status(format!("Closed {} folders", folders.len()), false),
+        }
         true
     }
 
@@ -711,9 +717,10 @@ impl super::HexApp {
         let (roots, solution_path) = self.workspace_roots_and_solution();
 
         self.workspace_sync_panes(&roots, solution_path.clone(), opened_path);
-        if let Some(root) = roots.first() {
+        match roots.first() {
             // Records the folder in the session history; recents are rebuilt from it below.
-            self.session_on_workspace_opened(root);
+            Some(root) => self.session_on_workspace_opened(root),
+            None => self.session_on_folders_changed(None),
         }
         // The merge editor belongs to the old workspace (its choices stay as a draft, and the
         // switch was confirmed by the caller); the file index must be walked again.
@@ -809,6 +816,7 @@ impl super::HexApp {
                 WorkspaceEvent::WorkspaceSwitched { roots } => {
                     let (_, solution) = self.workspace_roots_and_solution();
                     self.workspace_sync_panes(&roots, solution, None);
+                    self.session_on_folders_changed(roots.first().map(PathBuf::as_path));
                 }
                 WorkspaceEvent::FileCreated { path, is_dir } => {
                     if !is_dir {

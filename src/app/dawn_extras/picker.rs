@@ -14,6 +14,7 @@ use super::super::HexApp;
 pub(in crate::app) enum DawnPick {
     /// Open a file (a scratchpad of the list).
     OpenFile(std::path::PathBuf),
+    OpenFolder(std::path::PathBuf),
     /// Make a scratchpad with this extension (`.rs`).
     NewScratch(String),
     /// A bookmark of the list, by index.
@@ -173,6 +174,7 @@ impl HexApp {
     fn dawn_picked(&mut self, target: DawnPick) {
         match target {
             DawnPick::OpenFile(path) => self.queue.push(crate::bridge::AppAction::OpenFile(path)),
+            DawnPick::OpenFolder(path) => self.queue.push(crate::bridge::AppAction::OpenFolder(path)),
             DawnPick::NewScratch(extension) => self.dawn_new_scratchpad(&extension),
             DawnPick::Bookmark(i) => self.dawn_bookmark_go(i),
             DawnPick::ClipPaste(i) => self.dawn_clipboard_paste(i),

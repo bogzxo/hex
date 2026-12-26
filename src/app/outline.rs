@@ -27,7 +27,6 @@ mod symbol_list;
 use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator, Glyph};
 use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
 use super::HexApp;
-use crate::dock::DockWorkbenchHost;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, OutlineCrumb, TabId};
 use crate::search::{SymbolKind, first_document_symbols};
 
@@ -263,16 +262,20 @@ impl HexApp {
             .set_tool_panel_visible(crate::dock::SIDEBAR_ID, self.sidebar_visible);
         self.sync_sidebar_visibility();
         if self.outline_state.shown {
-            // A name can be typed at once.
-            let filter = self.outline_state.widgets.map(|widgets| widgets.filter);
-            self.sidebar_take_keyboard(filter);
-            self.with_sidebar_ui(|ui| {
-                if let Some(filter) = filter.and_then(|id| ui.get_mut::<TextBox>(id)) {
-                    filter.select_all();
-                }
-            });
+            self.outline_take_keyboard();
         }
         self.layout_dirty = true;
+    }
+
+    /// A name can be typed at once.
+    pub(super) fn outline_take_keyboard(&mut self) {
+        let filter = self.outline_state.widgets.map(|widgets| widgets.filter);
+        self.sidebar_take_keyboard(filter);
+        self.with_sidebar_ui(|ui| {
+            if let Some(filter) = filter.and_then(|id| ui.get_mut::<TextBox>(id)) {
+                filter.select_all();
+            }
+        });
     }
 
     /// A rail view or another way of showing the side bar was chosen: the outline gives way.

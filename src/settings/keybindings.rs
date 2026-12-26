@@ -321,6 +321,8 @@ pub const VISUAL_STUDIO_EXTRAS: &[(&str, &str)] = &[
 /// Secondary shortcuts active regardless of keymap layer.
 pub const DEFAULT_EXTRAS: &[(&str, &str)] = &[
     ("code_server.format_document", "Ctrl+K Ctrl+D"),
+    // While a program is debugged the key is that of Step Into.
+    ("view.full_screen", "F11"),
     #[cfg(target_os = "macos")]
     ("edit.redo", "Ctrl+Y"),
 ];

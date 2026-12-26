@@ -510,6 +510,7 @@ impl HexApp {
             text_focused: focus.text,
             // The merge editor lies over the file, which its keys for saving and searching don't mean.
             has_active_document: !self.editor.is_empty() && !self.vcs_merge_visible(),
+            has_folder: self.read_workspace_folders(|folders| !folders.is_empty()).unwrap_or(false),
             is_debugging: self.tools.debug.is_debugging(),
             game_running: self.engine_has_child(),
             engine_active: self.engine_active(),

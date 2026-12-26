@@ -1143,6 +1143,8 @@ impl super::HexApp {
         match name {
             "hex_panel" => routed.push(AppAction::ToggleBottomPanel),
             "hex_terminal" => routed.push(AppAction::ToggleOrFocusTerminal),
+            "hex_next_part" => routed.push(AppAction::RunCommand("view.focus_next_part".to_owned())),
+            "hex_previous_part" => routed.push(AppAction::RunCommand("view.focus_previous_part".to_owned())),
             "hex_terminal_focus" => self.terminal_toggle_focus(),
             "hex_new_terminal" => routed.push(AppAction::NewTerminal),
             "hex_run" => routed.push(AppAction::RunCommand("debug.continue".to_owned())),

@@ -56,6 +56,9 @@ pub(super) struct ChromeState {
     title_sent: String,
     title_next: String,
     maximized: bool,
+    full_screen: bool,
+    /// What the window is to be told.
+    full_screen_wanted: Option<bool>,
     bounds_seen: Option<(WindowBounds, bool)>,
     bounds_wait: f32,
     bounds_dirty: bool,
@@ -1014,8 +1017,12 @@ impl HexApp {
     /// system's title and the bounds file.
     pub(super) fn chrome_sync_window(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         self.shell_share_title_bar(c);
+        if let Some(on) = self.chrome.full_screen_wanted.take() {
+            c.commands.set_fullscreen(on);
+        }
         let snapshot = c.resources.get::<DesktopSnapshot>();
         if let Some(snap) = snapshot {
+            self.chrome.full_screen = snap.fullscreen;
             if snap.maximized != self.chrome.maximized {
                 self.chrome.maximized = snap.maximized;
                 if let Some(bar) = self
@@ -1088,6 +1095,18 @@ impl HexApp {
         }
 
         self.chrome_sync_window_title(c);
+    }
+
+    pub(super) fn chrome_toggle_full_screen(&mut self) {
+        let on = !self.chrome.full_screen_wanted.unwrap_or(self.chrome.full_screen);
+        self.chrome.full_screen_wanted = Some(on);
+        if on {
+            let keys = self.keybindings.borrow().shortcut_of("view.full_screen").unwrap_or_default().to_owned();
+            if !keys.is_empty() {
+                self.set_status(format!("{keys} leaves full screen"), false);
+            }
+        }
+        self.ui.request_redraw();
     }
 
     /// What the taskbar and Alt+Tab call this window: the document in front with a dot while it isn't saved, the folder,

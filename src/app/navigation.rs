@@ -1419,7 +1419,7 @@ impl super::HexApp {
     fn nav_recent_paths(&self) -> Vec<PathBuf> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        let recent = self.recent_files.entries().iter().take(MRU_MOST);
+        let recent = self.session_state.controller.recent_files().entries().iter().take(MRU_MOST);
         // Files open in an editor are boosted too, after the ones visited this session.
         let open = self.editor.open_paths();
         for path in self

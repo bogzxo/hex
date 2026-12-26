@@ -29,6 +29,16 @@ All of them show the same project, so a script you save in Code is in the game y
 | Shift+F12 | Everywhere it is used |
 | Ctrl+Tab | The tab you used last |
 | Ctrl+Shift+E | The tree of files |
+| F6 | The next part of the window, which are the text, the panel and the side bar |
+| Ctrl+1 | Back to the text |
+
+`File: Open Recent...` lists the folders and files you had open lately. **Ctrl+K F** closes the folder with its files, and files that aren't saved stay open.
+
+## Several windows
+
+**Ctrl+Shift+N** opens another window, which starts empty, and `File: Open Folder in New Window...` one with a folder. The next time you start Hex, it opens what the first window had. If you close that one before the other, it is what the other had.
+
+**F11** fills the whole screen with the window and leaves it again. While something is debugged F11 is Step Into, and **Shift+Alt+Enter** does it.
 
 ## Find and replace
 

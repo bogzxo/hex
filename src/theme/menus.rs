@@ -17,7 +17,7 @@ use horizon_ui::{Action, Ui, WidgetId};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::palette::{CommandSource, PaletteCommand};
-use crate::settings::{MAX_RECENT, RecentFiles};
+use crate::settings::{RecentFiles, SHOWN_RECENT};
 
 use super::Theme;
 use super::catalog::AVAILABLE_THEMES;
@@ -130,9 +130,9 @@ impl Default for MenuState {
 }
 
 impl MenuState {
-    /// Replace recent files from [`crate::settings::RecentFiles`] (capped at [`MAX_RECENT`]).
+    /// Replace recent files from [`crate::settings::RecentFiles`] (at most [`SHOWN_RECENT`]).
     pub fn set_recent_files(&mut self, recent: &RecentFiles) {
-        self.recent_files = recent.entries().iter().take(MAX_RECENT).cloned().collect();
+        self.recent_files = recent.entries().iter().take(SHOWN_RECENT).cloned().collect();
     }
 }
 
@@ -824,6 +824,14 @@ impl MainMenuController {
         );
         self.add(
             "File/new",
+            "New Window",
+            "Ctrl+Shift+N",
+            "empty-window",
+            run("file.new_window"),
+            Rule::Always,
+        );
+        self.add(
+            "File/new",
             "New Project...",
             "",
             "new-folder",
@@ -873,9 +881,9 @@ impl MainMenuController {
             }
         }
         if !recent_files.is_empty()
-            && self.declare_sub("File/open", "recent", "Open Recent", "history", &["items"])
+            && self.declare_sub("File/open", "recent", "Open Recent", "history", &["items", "more"])
         {
-            for (idx, path) in recent_files.iter().take(MAX_RECENT).enumerate() {
+            for (idx, path) in recent_files.iter().take(SHOWN_RECENT).enumerate() {
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -896,6 +904,8 @@ impl MainMenuController {
                     Rule::Always,
                 );
             }
+            self.add("File/open/recent:more", "More...", "", "", run("file.open_recent"), Rule::Always);
+            self.add("File/open/recent:more", "Clear Recently Opened", "", "", run("file.clear_recent"), Rule::Always);
         }
         self.add(
             "File/save",
@@ -960,6 +970,14 @@ impl MainMenuController {
             "close-all",
             run("documents.close_all"),
             Rule::ActiveFile,
+        );
+        self.add(
+            "File/close",
+            "Close Folder",
+            "Ctrl+K F",
+            "",
+            run("file.close_folder"),
+            Rule::Workspace,
         );
         self.add(
             "File/close",
@@ -1705,6 +1723,14 @@ impl MainMenuController {
             "layout-panel",
             AppAction::ToggleBottomPanel,
             Rule::BottomOpen,
+        );
+        self.add(
+            "View/appearance",
+            "Toggle Full Screen",
+            "Shift+Alt+Enter",
+            "screen-full",
+            run("view.full_screen"),
+            Rule::Always,
         );
         self.add(
             "View/appearance",

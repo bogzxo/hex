@@ -8,10 +8,11 @@
 use super::backups::{
     BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, UnsavedBackups,
 };
+use super::beside::{Claim, Recents};
 use super::keybindings::{Keybindings, KeybindingsError};
 use super::model::{
     CredentialError, CredentialStore, HexSettings, KEYS_FILE, LEGACY_FILE, LEGACY_KEYS_FILE,
-    LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, SESSION_FILE, SETTINGS_FILE,
+    LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE, RECENT_FILE, RECENT_FOLDERS_FILE, SESSION_FILE, SETTINGS_FILE,
     UnavailableCredentialStore, portable_path_str,
 };
 use super::panel::SettingsPanel;
@@ -36,9 +37,13 @@ use std::{
 use thiserror::Error;
 
 pub const DOCK_LAYOUT_FILE: &str = "dawn_panels.json";
+const SESSION_LOCK: &str = "hex_session.lock";
 pub const SESSION_SAVE_EVERY: Duration = Duration::from_secs(3);
 
-pub const MAX_RECENT: usize = 8;
+/// How many files are kept, and as many folders.
+pub const MAX_RECENT: usize = 40;
+/// How many of them the welcome page and the File menu have. The list of the command has them all.
+pub const SHOWN_RECENT: usize = 8;
 /// Hex's texts, in the `localisation` folder of the settings folder.
 pub const TEXT_FILE: &str = "en-gb.hor";
 pub const SESSION_VERSION: i32 = 1;
@@ -81,51 +86,21 @@ impl RecentFiles {
         self.entries.is_empty()
     }
 
-    /// Loads `hex_recent.txt` (one path per line), keeping up to [`MAX_RECENT`] unique existing entries.
-    pub fn load_from(
-        &mut self,
-        storage: &dyn SettingsStorage,
-        path: &Path,
-        filter_existing: bool,
-    ) -> Result<usize, SessionError> {
-        if !storage.exists(path) {
-            self.entries.clear();
-            return Ok(0);
-        }
-        let text = storage.read(path)?;
-        self.entries.clear();
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let candidate = PathBuf::from(trimmed);
-            if filter_existing && !storage.exists(&candidate) {
-                continue;
-            }
-            if !self
-                .entries
-                .iter()
-                .any(|existing| same_path(existing, &candidate))
-            {
-                self.entries.push(candidate);
-                if self.entries.len() >= MAX_RECENT {
-                    break;
-                }
+    /// One path per line, the newest first. Nothing is asked of the disk, since a share that doesn't answer would hold
+    /// up the start, and a stick that isn't plugged in now may be there again tomorrow.
+    pub fn from_text(text: &str) -> Self {
+        let mut entries: Vec<PathBuf> = Vec::new();
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            let path = PathBuf::from(line);
+            if entries.len() < MAX_RECENT && !entries.iter().any(|existing| same_path(existing, &path)) {
+                entries.push(path);
             }
         }
-        Ok(self.entries.len())
+        Self { entries }
     }
 
-    /// Writes `hex_recent.txt` with one path per line.
-    pub fn save_to(&self, storage: &dyn SettingsStorage, path: &Path) -> Result<(), SessionError> {
-        let mut text = String::new();
-        for entry in &self.entries {
-            text.push_str(&entry.to_string_lossy());
-            text.push('\n');
-        }
-        storage.write(path, &text)?;
-        Ok(())
+    pub fn to_text(&self) -> String {
+        self.entries.iter().map(|path| format!("{}\n", path.display())).collect()
     }
 
     /// Records `path` as the most recently used file (ignoring `skip_path`, e.g. the editor's own layout).
@@ -141,8 +116,8 @@ impl RecentFiles {
         self.entries.truncate(MAX_RECENT);
     }
 
-    pub fn forget_all(&mut self) {
-        self.entries.clear();
+    pub fn forget(&mut self, path: &Path) {
+        self.entries.retain(|existing| !same_path(existing, path));
     }
 }
 
@@ -487,6 +462,7 @@ pub struct SessionState {
     pub version: i32,
     pub last_workspace: Option<PathBuf>,
     pub last_solution: Option<PathBuf>,
+    /// The recent folders, which a session had before they got a file of their own. Only read.
     pub recent_folders: Vec<PathBuf>,
     pub open_documents: Vec<OpenDocumentRef>,
     pub active_document_index: Option<usize>,
@@ -677,13 +653,6 @@ impl SessionState {
             .add("bottom_height", self.dock.bottom_height)
             .add("active_side", self.dock.active_side.key());
 
-        let recent_folder_values: Vec<Value> = self
-            .recent_folders
-            .iter()
-            .take(MAX_RECENT)
-            .map(|p| Value::String(portable_path_str(&p.to_string_lossy())))
-            .collect();
-
         let mut root = HidlObject::new()
             .add("version", self.version)
             .add(
@@ -700,7 +669,6 @@ impl SessionState {
                     .map(|p| portable_path_str(&p.to_string_lossy()))
                     .unwrap_or_default(),
             )
-            .add("recent_folders", Value::Array(recent_folder_values))
             .add("open_documents", docs)
             .add(
                 "active_document_index",
@@ -1018,6 +986,18 @@ impl SessionState {
         })
     }
 
+    /// What a window beside the one with the session takes from it: how its panels are, and nothing that is open there.
+    fn for_a_window_beside(self) -> Self {
+        Self {
+            version: self.version,
+            recent_folders: self.recent_folders,
+            ui_scale: self.ui_scale,
+            dock: self.dock,
+            dock_layout_json: self.dock_layout_json,
+            ..Self::default()
+        }
+    }
+
     /// Loads `hex_session.hor` from caller-supplied storage and path.
     pub fn load_from(
         storage: &dyn SettingsStorage,
@@ -1121,7 +1101,10 @@ pub struct SessionPaths {
     pub keys_file: PathBuf,
     pub legacy_keys_file: Option<PathBuf>,
     pub recent_file: PathBuf,
+    pub recent_folders_file: PathBuf,
     pub session_file: PathBuf,
+    /// Locked by the window that writes the session.
+    pub session_lock: PathBuf,
     pub dock_layout_file: PathBuf,
     pub backups_folder: PathBuf,
     /// Hex's texts, `localisation/en-gb.hor` (what a user changes to say things their way).
@@ -1138,7 +1121,9 @@ impl SessionPaths {
             keys_file: dir.join(KEYS_FILE),
             legacy_keys_file: Some(dir.join(LEGACY_KEYS_FILE)),
             recent_file: dir.join(RECENT_FILE),
+            recent_folders_file: dir.join(RECENT_FOLDERS_FILE),
             session_file: dir.join(SESSION_FILE),
+            session_lock: dir.join(SESSION_LOCK),
             dock_layout_file: dir.join(DOCK_LAYOUT_FILE),
             backups_folder: dir.join("backups"),
             text_file: dir.join("localisation").join(TEXT_FILE),
@@ -1195,6 +1180,13 @@ pub struct SessionSaveReport {
     pub errors: Vec<String>,
 }
 
+/// Whether a window of Hex has the session in the data folder `root` now.
+pub fn has_a_window(root: &Path) -> bool {
+    let mut claim = Claim::default();
+    claim.ask(&root.join(SESSION_LOCK));
+    claim.is_beside()
+}
+
 /// Coordinates startup restore, incremental auto-save/backup ticks, and clean shutdown save
 /// using caller-supplied storage, paths, and [`CredentialStore`].
 ///
@@ -1203,8 +1195,9 @@ pub struct SessionController {
     paths: Option<SessionPaths>,
     storage: Option<Rc<dyn SettingsStorage>>,
     credential_store: Rc<dyn CredentialStore>,
-    recent_files: RecentFiles,
-    recent_folders: RecentFiles,
+    recent_files: Recents,
+    recent_folders: Recents,
+    claim: Claim,
     backups: UnsavedBackups,
     /// What [`Self::watch`] saw last.
     watched: Option<u64>,
@@ -1236,8 +1229,9 @@ impl SessionController {
             paths: None,
             storage: None,
             credential_store: Rc::new(UnavailableCredentialStore),
-            recent_files: RecentFiles::new(),
-            recent_folders: RecentFiles::new(),
+            recent_files: Recents::default(),
+            recent_folders: Recents::default(),
+            claim: Claim::default(),
             backups: UnsavedBackups::new(None),
             watched: None,
             copies_due: None,
@@ -1280,12 +1274,24 @@ impl SessionController {
         }
     }
 
+    /// Asks for the session, before [`Self::startup`]. Another window may have it.
+    pub fn claim_session(&mut self) {
+        if let Some(paths) = &self.paths {
+            self.claim.ask(&paths.session_lock);
+        }
+    }
+
+    /// Whether the session belongs to another window.
+    pub fn is_beside(&self) -> bool {
+        self.claim.is_beside()
+    }
+
     pub fn recent_files(&self) -> &RecentFiles {
-        &self.recent_files
+        self.recent_files.list()
     }
 
     pub fn recent_folders(&self) -> &RecentFiles {
-        &self.recent_folders
+        self.recent_folders.list()
     }
 
     pub fn backups_mut(&mut self) -> &mut UnsavedBackups {
@@ -1307,13 +1313,26 @@ impl SessionController {
         self.auxiliary_windows = windows;
     }
 
-    pub fn remember_file(&mut self, path: impl Into<PathBuf>, skip_path: Option<&Path>) {
-        self.recent_files.remember(path, skip_path);
+    pub fn remember_file(&mut self, path: impl Into<PathBuf>) {
+        self.recent_files.remember(path.into());
         self.dirty = true;
     }
 
     pub fn remember_folder(&mut self, folder: impl Into<PathBuf>) {
-        self.recent_folders.remember(folder, None);
+        self.recent_folders.remember(folder.into());
+        self.dirty = true;
+    }
+
+    /// Takes a file or folder that isn't there any more out of the recent ones.
+    pub fn forget_recent(&mut self, path: &Path) {
+        self.recent_files.forget(path);
+        self.recent_folders.forget(path);
+        self.dirty = true;
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.recent_files.clear();
+        self.recent_folders.clear();
         self.dirty = true;
     }
 
@@ -1407,7 +1426,7 @@ impl SessionController {
             version: SESSION_VERSION,
             last_workspace: snapshot.workspace_root.clone(),
             last_solution: solution_path.map(Path::to_path_buf),
-            recent_folders: self.recent_folders.entries().to_vec(),
+            recent_folders: Vec::new(),
             open_documents,
             active_document_index,
             window_bounds,
@@ -1480,13 +1499,14 @@ impl SessionController {
             }
         }
 
-        // 3. Recent files (hex_recent.txt).
-        if let Err(err) = self
-            .recent_files
-            .load_from(storage.as_ref(), &paths.recent_file, true)
-        {
+        // 3. Recent files and folders.
+        if let Err(err) = self.recent_files.read(storage.as_ref(), &paths.recent_file) {
             report.warnings.push(err.to_string());
         }
+        let has_folders = self.recent_folders.read(storage.as_ref(), &paths.recent_folders_file).unwrap_or_else(|err| {
+            report.warnings.push(err.to_string());
+            true
+        });
 
         // 4. Dock layout fallback file (dawn_panels.json).
         if storage.exists(&paths.dock_layout_file)
@@ -1501,9 +1521,17 @@ impl SessionController {
 
         // 5. Session restore (only when settings.reopen_last is enabled).
         let mut session_loaded: Option<SessionState> = None;
-        if settings.reopen_last {
+        if settings.reopen_last || !has_folders {
             match SessionState::load_from(storage.as_ref(), &paths.session_file) {
-                Ok(Some(session)) => session_loaded = Some(session),
+                Ok(Some(session)) => {
+                    if !has_folders {
+                        for folder in session.recent_folders.iter().rev() {
+                            self.recent_folders.remember(folder.clone());
+                        }
+                    }
+                    let session = if self.is_beside() { session.for_a_window_beside() } else { session };
+                    session_loaded = settings.reopen_last.then_some(session);
+                }
                 Ok(None) => {}
                 Err(err) => report.warnings.push(err.to_string()),
             }
@@ -1512,9 +1540,6 @@ impl SessionController {
         if let Some(session) = session_loaded {
             self.panels = Some(session.dock.clone());
             report.panels = Some(session.dock.clone());
-            for folder in &session.recent_folders {
-                self.recent_folders.remember(folder.clone(), None);
-            }
             if let Some(layout_json) = &session.dock_layout_json
                 && let Err(err) = dock.load_layout_json(layout_json)
             {
@@ -1630,7 +1655,7 @@ impl SessionController {
         // CLI arguments always take precedence over restored session state.
         if let Some(folder) = cli_folder {
             report.resolved_workspace = Some(folder.to_path_buf());
-            self.recent_folders.remember(folder.to_path_buf(), None);
+            self.recent_folders.remember(folder.to_path_buf());
         }
         if let Some(scale) = cli_scale {
             report.ui_scale = scale.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE);
@@ -1686,7 +1711,7 @@ impl SessionController {
                 let col = col_1based.unwrap_or(1).saturating_sub(1);
                 editor.go_to_position(line.saturating_sub(1), col);
             }
-            self.recent_files.remember(path.clone(), None);
+            self.recent_files.remember(path.clone());
         }
 
         report
@@ -1786,7 +1811,8 @@ impl SessionController {
         }
     }
 
-    /// Saves `hex_session.hor`, `dawn_panels.json`, and `hex_recent.txt` only when changed.
+    /// Saves `hex_session.hor`, `dawn_panels.json` and the recent files and folders only when changed. While the session
+    /// belongs to another window only the last two.
     #[allow(clippy::too_many_arguments)]
     pub fn save_session_if_changed(
         &mut self,
@@ -1802,6 +1828,15 @@ impl SessionController {
         let (Some(paths), Some(storage)) = (self.paths.clone(), self.storage.clone()) else {
             return report;
         };
+        if self.is_beside() {
+            self.claim_session();
+        }
+        if self.is_beside() {
+            if std::mem::take(&mut self.dirty) {
+                self.save_recent(storage.as_ref(), &paths, &mut report);
+            }
+            return report;
+        }
 
         let captured = self.capture_session(
             settings,
@@ -1833,14 +1868,21 @@ impl SessionController {
                 }
                 Err(err) => report.errors.push(err.to_string()),
             }
-            match self.recent_files.save_to(storage.as_ref(), &paths.recent_file) {
-                Ok(()) => report.recent_saved = true,
-                Err(err) => report.errors.push(err.to_string()),
-            }
+            self.save_recent(storage.as_ref(), &paths, &mut report);
             self.dirty = false;
         }
 
         report
+    }
+
+    fn save_recent(&mut self, storage: &dyn SettingsStorage, paths: &SessionPaths, report: &mut SessionSaveReport) {
+        report.recent_saved = true;
+        for (list, file) in [(&mut self.recent_files, &paths.recent_file), (&mut self.recent_folders, &paths.recent_folders_file)] {
+            if let Err(err) = list.save(storage, file) {
+                report.recent_saved = false;
+                report.errors.push(err.to_string());
+            }
+        }
     }
 
     /// Minimal close/shutdown hook: persists session, dock layout, recents, user settings
@@ -1904,6 +1946,8 @@ impl SessionController {
             Err(err) => report.errors.push(err.to_string()),
         }
 
+        // Another window may go on with the session now.
+        self.claim.give_back();
         report
     }
 }

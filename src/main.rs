@@ -12,6 +12,9 @@ use horizon::desktop::{BoundsStore, WindowBounds};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
 
+/// How far another window is from the first, in pixels of the screen.
+const BESIDE: i32 = 32;
+
 fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
         eprintln!(
@@ -107,7 +110,7 @@ fn main() -> Result<(), horizon::RunError> {
     }
 
     // A Hex already running takes the files and the folder and comes to the front; this process leaves.
-    if !single_instance::bypassed(&raw_args, &options) && single_instance::hand_over(&options) {
+    if !single_instance::bypassed(&options) && single_instance::hand_over(&options) {
         return Ok(());
     }
 
@@ -140,6 +143,13 @@ fn main() -> Result<(), horizon::RunError> {
             if kept.is_none() {
                 engine.desktop.initial_bounds =
                     Some(WindowBounds::new(None, [width, height], true));
+            }
+            // One more window doesn't come up exactly over the first.
+            if let Some(kept) = kept.filter(|kept| options.own_window && !kept.maximized)
+                && single_instance::another_runs()
+            {
+                let position = kept.position.map(|[x, y]| [x + BESIDE, y + BESIDE]);
+                engine.desktop.initial_bounds = Some(WindowBounds { position, ..kept });
             }
         }
     }
