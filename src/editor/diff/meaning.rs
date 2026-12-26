@@ -104,7 +104,9 @@ impl Meaning {
                         canvas.stroke_rect(swatch, 3.0, 1.0, ctx.theme.hairline_strong());
                         x += SWATCH + 5.0;
                     }
-                    canvas.clipped(cell, |canvas| canvas.text(&font, value, Vec2::new(x, ty), LABEL_PX, ink));
+                    canvas.clipped(cell, |canvas| {
+                        canvas.text(&font, value, Vec2::new(x, ty), LABEL_PX, ink);
+                    });
                 }
                 canvas.text(&font, "\u{2192}", Vec2::new(after_x - 16.0, ty), LABEL_PX, ctx.theme.muted);
             }

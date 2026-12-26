@@ -532,10 +532,10 @@ impl super::HexApp {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
+        let theme = self.ui.theme;
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
             return;
         };
-        let theme = &self.theme;
         let center = wb.ensure_center_ui();
         let state = &mut self.documents_state;
         let editor = &mut self.editor;
@@ -552,7 +552,7 @@ impl super::HexApp {
                 && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
                 && editor.swap_tab_diff(id, slot)
             {
-                slot.take_colors(theme);
+                slot.take_colors(&theme);
                 state.mounted_diff = Some(id);
             }
         }
