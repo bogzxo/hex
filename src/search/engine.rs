@@ -2078,7 +2078,7 @@ mod tests {
         fs::create_dir_all(&folder).expect("a folder");
         fs::write(folder.join("old.txt"), b"// eine lange Zeile\n// die Gr\xf6\xdfe der T\xfcr\n").expect("written");
         for (query, column) in [("Gr\u{f6}\u{df}e", 7), ("der", 15), ("DER", 15)] {
-            let options = FindOptions { case_sensitive: query != "DER", ..FindOptions::default() };
+            let options = FindOptions { match_case: query != "DER", ..FindOptions::default() };
             let roots = [folder.clone()];
             let found = search_workspace(&roots, query, options, "", "", &Excludes::default(), &HashMap::new(), None);
             let places: Vec<_> = found.results.iter().map(|hit| (hit.line, hit.column, hit.length)).collect();
