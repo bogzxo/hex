@@ -320,7 +320,7 @@ fn rows_that_go(part: Part) {
     }
 }
 
-/// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
+// The menu of fixes hangs at a word, and the word stays where it is until the menu is gone.
 in_parts!(a_row_waits_while_a_menu_hangs_at_the_caret, rows_beside_a_menu, one two);
 
 fn rows_beside_a_menu(part: Part) {

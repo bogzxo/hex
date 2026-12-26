@@ -829,7 +829,7 @@ mod tests {
         assert!(scratch.ran());
     }
 
-    /// Git gives names out of the config on to commands of its own.
+    // Git gives names out of the config on to commands of its own.
     in_parts!(a_name_that_is_an_option_or_an_alias_stops_the_fetch_in_the_background, names_that_do_something, one two three);
 
     fn names_that_do_something(part: Part) {
