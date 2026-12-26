@@ -962,7 +962,7 @@ impl super::HexApp {
         *due = None;
         if let Some(view) = widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
             // One at a time, and the text of the scene names those that are there.
-            if view.copy_masks() {
+            if view.copy_strokes() {
                 *due = Some(now + BACKUP_AFTER);
             }
             self.session_state.controller.backups_mut().sync_scenes(view.unsaved_texts());

@@ -1,0 +1,23 @@
+// The last hour before sunset. The light is warm and the shadows are long.
+environment GoldenHour {
+    time_of_day: 17.9,
+    weather: {
+        clouds: 0.3,
+        rain: 0,
+        snow: 0,
+        thunder: 0,
+        temperature: 18,
+    },
+    wind: { strength: 0.12 },
+    fog: {
+        density: 0.003,
+        height: 4,
+        falloff: 0.12,
+    },
+    exposure: { bias: 0.1 },
+    grading: {
+        white_temperature: 7300,
+        saturation: 1.08,
+        contrast: 1.05,
+    },
+}

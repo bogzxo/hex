@@ -1,0 +1,23 @@
+// Clouds cover the sky, and nothing casts a clear shadow.
+environment Overcast {
+    time_of_day: 13,
+    weather: {
+        clouds: 0.95,
+        rain: 0,
+        snow: 0,
+        thunder: 0,
+        temperature: 14,
+    },
+    wind: { strength: 0.25 },
+    fog: {
+        density: 0.002,
+        height: 0,
+        falloff: 0.02,
+    },
+    exposure: { bias: 0.1 },
+    grading: {
+        white_temperature: 6350,
+        saturation: 0.95,
+        contrast: 0.96,
+    },
+}

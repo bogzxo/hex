@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
-use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Terrain3D, GroundPart3D, attach_to_bone};
+use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::Frame;
@@ -25,7 +25,7 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{blockout, clips, particles3d};
+use super::{blockout, clips, environment3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
@@ -35,7 +35,9 @@ use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
 use super::path3d::Bend;
+use super::presets3d::Presets;
 use super::publish::dialog::wrap;
+use super::sculpt3d;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
 use super::stage3d::{self, CLICK, CameraInput, LOADING, Stage3D, join};
@@ -45,6 +47,8 @@ pub(super) use arrange::{Arrange, shifted};
 
 /// Seconds from one frame to the next while the chosen figure plays its clip.
 const ACTING: f32 = 1.0 / 60.0;
+/// How long a light that has just changed is new to the view. What bounces of it needs some frames to be there.
+const GETS_USED: Duration = Duration::from_millis(500);
 /// The panel with the sliders, and each of its rows.
 const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
@@ -368,11 +372,15 @@ pub(super) struct Viewport3D {
     pub(super) brush: Brush,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
+    /// Land is another one since then. What stands on it follows when the brush is let go.
+    sculpted: bool,
     path: PathBuf,
     pub(super) scene: DocumentWorld3D,
     pub(super) stage: Stage3D,
     /// The last documents, so that going back to one shows it at once.
     kept: HashMap<PathBuf, Kept>,
+    /// The presets that the shown scene knows.
+    presets: Option<Presets>,
     /// Whatever is held here, the stage knows that something is.
     hold: Option<(Hold, Vec2)>,
     pick: Option<PickTicket>,
@@ -398,8 +406,10 @@ pub(super) struct Viewport3D {
     pub(super) grid: Option<f32>,
     /// Whether handles follow the axes of the entity and not the world's.
     own_axes: bool,
-    /// The selection that has its line, and the text it was found in.
-    marked: Option<(Vec<usize>, u64)>,
+    /// The selection that has its line, the text it was found in, and whether it has none while somebody sculpts it.
+    marked: Option<(Vec<usize>, (u64, bool))>,
+    /// The environments of the last frame, and until when their light is new to the view.
+    lit: (Vec<Environment3D>, Option<Instant>),
     /// What the picture is drawn with, and whether that was chosen here. Otherwise it is what the scene asks for, and the
     /// game shows the same.
     detail: Detail,
@@ -430,7 +440,9 @@ impl Viewport3D {
             library,
             brush: Brush::default(),
             ground_known: false,
+            sculpted: false,
             kept: HashMap::new(),
+            presets: None,
             hold: None,
             pick: None,
             picks_also: false,
@@ -447,6 +459,7 @@ impl Viewport3D {
             grid: Some(0.25),
             own_axes: false,
             marked: None,
+            lit: (vec![], None),
             detail: Detail::default(),
             own_detail: false,
             sliders: false,
@@ -542,11 +555,24 @@ impl Viewport3D {
         }
     }
 
+    /// Lets the scene know the presets of the project, which its volumes name.
+    fn give_presets(&mut self, presets: &Presets, place: impl Fn(&Path) -> String) {
+        if self.presets.as_ref().is_some_and(|known| known.is(presets)) {
+            return;
+        }
+        let own = presets.iter().filter(|preset| preset.wrong.is_none());
+        let own = own.filter_map(|preset| Some((AssetPath::new(&place(preset.path.as_deref()?)), preset.values.clone())));
+        self.scene.world.resources.insert(EnvironmentPresets3D::new(own));
+        self.scene.world.note_given();
+        self.presets = Some(presets.clone());
+    }
+
     /// Goes to another document of the same project, and keeps what there is of the one before.
     fn turn_to(&mut self, path: &Path) {
         if self.path == path {
             return;
         }
+        self.presets = None;
         // The game may be over by the time somebody comes back.
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
@@ -584,12 +610,14 @@ impl Viewport3D {
         game: Option<&LivePoses>,
         chosen: Vec<usize>,
         painting: bool,
+        tried: Option<(usize, &EnvironmentPreset3D)>,
         area: Rect,
         card: Option<&Card>,
         frame: &mut Frame,
     ) {
         let read = self.scene.read(document);
         document.masks.show(&mut self.scene.world);
+        self.sculpted |= document.lands.show(&mut self.scene.world);
         let held = self.dragged.as_ref().map(|dragged| dragged.index);
         let followed = game.map(|game| (game.solid_version, held));
         if self.followed != followed || read && followed.is_some() {
@@ -598,22 +626,38 @@ impl Viewport3D {
             self.ground_known = false;
         }
         self.ground_known &= !read;
+        if self.sculpted && !self.brush.is_painting() {
+            (self.sculpted, self.ground_known) = (false, false);
+        }
         self.library.models.borrow_mut().read(stage3d::SCENE, document);
-        if self.marked.as_ref().is_none_or(|(old, revision)| *old != chosen || *revision != document.revision()) {
-            self.stage.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
-            self.marked = Some((chosen, document.revision()));
+        // A line around the whole terrain, and around all that stands before it, says nothing to somebody who sculpts it.
+        let is_plain = painting && self.brush.canvas.land.is_some();
+        let known = (document.revision(), is_plain);
+        if self.marked.as_ref().is_none_or(|(old, was)| *old != chosen || *was != known) {
+            self.stage.extractor.mark(chosen.iter().filter(|_| !is_plain).flat_map(|index| self.scene.family(*index)));
+            self.marked = Some((chosen, known));
         }
         let chosen = self.marked.as_ref().map_or(vec![], |(chosen, _)| chosen.clone());
         self.act(&chosen);
         self.try_on(&chosen);
         self.stage.detail = self.own_detail.then(|| self.detail.chosen());
+        let own = tried.and_then(|(index, preset)| self.scene.put_on(index, preset));
+        self.get_used_to_the_light(Instant::now());
         self.stage.draw(&self.scene.world, area, &[], card, frame);
+        if let Some(own) = own {
+            self.scene.take_off(own);
+        }
         let shown = frame.world3d.as_ref().and_then(|world| world.views.first());
         if let (false, Some(shown)) = (self.own_detail, shown) {
             self.detail = Detail::of(&shown.settings);
         }
         let library = &self.library;
         let provide = |world: &mut World| library.provide(world);
+        // The heights of land come from files, which may be others at any time.
+        let has_land = self.scene.world.resources.get::<TerrainHeights3D>().is_some_and(|heights| !heights.is_empty());
+        if self.stage.extractor.waits_for_heights() || has_land {
+            provide(&mut self.scene.world);
+        }
         let grows = !self.stage.extractor.grass().is_empty()
             || self.stage.extractor.needs_ground()
             || self.scene.world.resources.contains::<Plants3D>();
@@ -635,6 +679,16 @@ impl Viewport3D {
         if let Some(next) = self.next_picture() {
             stage3d::wake(frame, next);
         }
+    }
+
+    /// The exposure follows a new light over some seconds, as it should in a game. Whoever tries presets would look into the
+    /// dark after a bright one, and at a white screen after the night. So it is right at once when the environment changes.
+    fn get_used_to_the_light(&mut self, now: Instant) {
+        let there = || self.scene.world.query::<Environment3D>().map(|(_, environment)| environment);
+        if !there().eq(&self.lit.0) {
+            self.lit = (there().cloned().collect(), Some(now + GETS_USED));
+        }
+        self.stage.extractor.cover(self.lit.1.is_some_and(|until| now < until));
     }
 
     /// In how many seconds another picture is due although nobody does anything.
@@ -1205,7 +1259,16 @@ impl EngineWorkspaceView {
                 for (number, tab) in tabs.iter().enumerate() {
                     let x = panel.x + 8.0 + number as f32 * width;
                     let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    pill(ctx, rect, &crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0), active == tab.paints);
+                    let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0);
+                    if active == tab.paints {
+                        // Whoever paints has to see at a glance with what.
+                        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+                        ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
+                        let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+                        label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
+                    } else {
+                        pill(ctx, rect, &name, false);
+                    }
                     hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
                 }
             }
@@ -1217,14 +1280,14 @@ impl EngineWorkspaceView {
             && !is_covered(hits, point)
         {
             let eye = &view.stage.eye;
-            let (mut on_ground, layer) = (false, matches!(paints, Paints::Layer(_)));
+            let (mut on_ground, layer) = (false, paints.is_ground());
             ctx.canvas.clipped(area, |canvas| {
-                on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, layer, point);
+                on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, paints, point);
             });
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
-                    layer.then(|| Terrain3D::fault(entity)).flatten()
+                    matches!(paints, Paints::Layer(_)).then(|| Terrain3D::fault(entity)).flatten()
                 });
                 let layers = rows.iter().flatten().filter(|tab| matches!(tab.paints, Paints::Layer(_)));
                 let only_base = layers.count() == 1;
@@ -1392,8 +1455,10 @@ impl EngineWorkspaceView {
         view.turn_to(&document.path);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
+        view.give_presets(&self.names.index.presets, |path| self.reference(path));
         let painting = self.chosen_to_paint().is_some();
-        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, card, frame);
+        let tried = self.preset_to_try().map(|(index, preset)| (index, &preset.values));
+        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, tried, area, card, frame);
     }
 
     /// Chooses what was clicked, and opens the menu for it after a right click.
@@ -1437,6 +1502,11 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
+        if self.sculpt(self.view_area.get(), dt) {
+            ctx.redraw();
+            ctx.request_smooth();
+        }
+        let Some(view) = self.view3d.get_mut() else { return };
         let (picked, also) = (view.picked(), view.picks_also);
         if view.pick.is_some() {
             // The answer comes a few frames after the question.
@@ -1657,12 +1727,16 @@ impl EngineWorkspaceView {
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
         let waters = particles3d::WATERS.iter().map(|(name, _)| makes("Water", name));
-        let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
+        let weathers = environment3d::WEATHERS.iter().map(|(name, _)| makes(environment3d::WEATHER_MENU, name));
+        let lands = sculpt3d::LANDS.iter().map(|(name, _)| makes("Terrain", name));
+        let volumes = environment3d::VOLUMES.iter().map(|ready| makes(environment3d::VOLUME_MENU, ready.name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
-        let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
+        let blocks = [player, super::heading("Terrain")].into_iter().chain(lands);
+        let blocks = blocks.chain([super::heading("One block")]).chain(shapes);
         let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
         let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
-        effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters).collect()
+        let everywhere = effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters);
+        everywhere.chain([super::heading("Fog and colors of one place")]).chain(volumes).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -1673,6 +1747,10 @@ impl EngineWorkspaceView {
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
         let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
+        if what == environment3d::VOLUME_MENU {
+            return self.add_volume(name, place);
+        }
+        let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
         // In a prefab it is below the root.
@@ -1707,14 +1785,24 @@ impl EngineWorkspaceView {
         } else if what == "Water" {
             let Some((_, parts)) = particles3d::WATERS.iter().find(|(known, _)| *known == name) else { return false };
             document.create_group(name, place + Vec3::Y * ABOVE_GROUND, particles3d::components(parts))
-        } else if what == particles3d::WEATHER {
-            let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
-            // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
-            if let Some(there) = document.entities.iter().position(|node| node.component(what).is_some()) {
-                self.select(Some(there));
+        } else if what == "Terrain" {
+            let Some((_, side)) = sculpt3d::LANDS.iter().find(|(known, _)| *known == name) else { return false };
+            let name = document.free_name(top, "Terrain");
+            let parts = sculpt3d::components(document, &root, &name, *side);
+            // The brush is what one wants next.
+            self.viewport.tool = super::Tool::Rect;
+            document.create_group(&name, Vec3::ZERO, parts)
+        } else if what == environment3d::WEATHER_MENU {
+            // A scene has one environment, so the one that is there gets this weather.
+            let there = environment3d::entity(document);
+            let Some(result) = environment3d::add_weather(document, name) else { return false };
+            self.environment.is_in_front = true;
+            if there.is_some() {
+                self.result(result);
+                self.select(there);
                 return true;
             }
-            document.create_3d(None, what, Some((what, fields)), Vec3::ZERO, None)
+            result
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -2169,8 +2257,8 @@ impl EngineWorkspaceView {
                     && p.button == MouseButton::Left
                     && !self.space
                     && !event.modifiers.alt
-                    && !event.modifiers.shift
-                    && self.begin_stroke(p.position, area, event.modifiers.primary());
+                    && (!event.modifiers.shift || self.sculpts())
+                    && self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift);
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
                 let paints = slides.then(|| self.paints()).flatten();
                 let hand = self.space || tool == super::Tool::Hand;
@@ -2533,6 +2621,23 @@ mod tests {
         assert!(place.distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{place}");
         document.undo();
         assert_eq!(document.source, before);
+    }
+
+    #[test]
+    fn a_marker_turns_by_a_pull_that_was_quicker_than_the_answer() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.marks.get_mut().placing = Some("SpawnPoint".into());
+        let eye = &view.view3d.get_mut().as_ref().unwrap().stage.eye;
+        let on = |at: Vec3| area.min() + eye.on_screen(at, area.size()).unwrap();
+        let (spot, away) = (Vec3::new(-1.5, 0.0, -5.0), Vec3::new(1.5, 0.0, -5.0));
+        let (from, to) = (on(spot), on(away));
+        let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+        for (phase, at) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
+            send(&mut view, left(phase, at), at);
+        }
+        let turn = view.turn_at(spot).expect("it was pulled");
+        assert!((turn * Vec3::NEG_Z).distance(Vec3::X) < 1e-2, "{}", turn * Vec3::NEG_Z);
     }
 
     /// Two blocks of one metre on odd places. V takes the left one by its upper right corner and puts that on the
@@ -3011,11 +3116,8 @@ mod tests {
         let index = document.entities.iter().position(|node| node.component("Animator3D").is_some()).unwrap();
         let property = |id: usize, kind: &str, key: &str| super::super::inspector::Property {
             component: document.entities[id].components.iter().position(|part| part.kind == kind),
-            key: key.into(),
             kind: super::super::inspector::Kind::Text,
-            range: None,
-            plain: None,
-            words: None,
+            ..super::super::inspector::Property::new(None, key, "")
         };
         let (clip, bone) = (property(index, "Animator3D", "clip"), property(hat, "BoneAttachment3D", "bone"));
         *view.view3d.borrow_mut() = Some(Box::new(seen));
@@ -3103,7 +3205,7 @@ mod tests {
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
         // Of the weathers only the first is made, a scene has one. The last that came was the brook.
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 27);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 30);
     }
 
     /// The entity stands on the surface, and one pulls at what lies below it.
@@ -3292,12 +3394,30 @@ mod tests {
     }
 
     #[test]
+    fn a_new_light_is_right_at_once_and_then_the_exposure_takes_its_time_again() {
+        let source = |hours: f32| format!("scene 3d\nentity Sky {{\n  Environment3D environment {{\n    time_of_day: {hours},\n  }},\n}}\n");
+        let mut view = Viewport3D::new(Library3D::new(Path::new(".")), Path::new("Test.scene.hor"));
+        let look = ViewRequest3D { camera: Some(view.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let mut is_covered = |hours: f32, now: Instant| {
+            view.scene.read(&Document::parse("Test.scene.hor".into(), source(hours)).unwrap());
+            assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
+            view.get_used_to_the_light(now);
+            view.stage.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look)).views[0].covered
+        };
+        let start = Instant::now();
+        let later = |seconds: f32| start + Duration::from_secs_f32(seconds);
+        assert!(is_covered(12.0, start) && is_covered(12.0, later(0.4)));
+        assert!(!is_covered(12.0, later(0.6)) && !is_covered(12.0, later(9.0)));
+        assert!(is_covered(1.0, later(9.1)) && is_covered(1.0, later(9.5)) && !is_covered(1.0, later(9.7)));
+    }
+
+    #[test]
     fn the_view_goes_on_as_long_as_something_sways() {
         let root = std::env::temp_dir().join(format!("hex-wind-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("tree.obj"), "v 0 0 0\nv 1 0 0\nv 0 2 0\nv 1 2 0\nf 1 2 3\nf 2 4 3\n").unwrap();
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
-            let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  Mesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
+            let source = format!("scene 3d\nentity Sky {{\n  Environment3D environment {{\n    wind: {{ strength: {strength} }},\n  }},\n}}\nentity Tree {{\n  Mesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
             let mut view = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
             view.scene.read(&document);
@@ -3458,7 +3578,7 @@ mod tests {
         let dab = |view: &mut EngineWorkspaceView| {
             view.view3d.get_mut().as_mut().unwrap().brush.paints = Paints::Density;
             assert_eq!(view.paints(), Some(Paints::Density));
-            assert!(view.begin_stroke(area.center(), area, true));
+            assert!(view.begin_stroke(area.center(), area, true, false));
             view.end_stroke(true);
             view.document.as_ref().unwrap().source.contains("painted")
         };
@@ -3564,7 +3684,7 @@ mod tests {
         view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Density, 1, 1.0);
         let area = view.layout(BOUNDS).view;
         let stroke = |view: &mut EngineWorkspaceView| {
-            assert!(view.begin_stroke(area.center(), area, false));
+            assert!(view.begin_stroke(area.center(), area, false, false));
             view.stroke(area.center() + Vec2::new(60.0, 0.0), area);
             assert!(view.end_stroke(true));
             look(view);
@@ -3593,12 +3713,12 @@ mod tests {
         assert!(red(&view) > 0.9);
         // Letting go with Escape leaves nothing.
         let source = view.document.as_ref().unwrap().source.clone();
-        assert!(view.begin_stroke(area.center() + Vec2::new(0.0, 60.0), area, true));
+        assert!(view.begin_stroke(area.center() + Vec2::new(0.0, 60.0), area, true, false));
         assert!(view.end_stroke(false));
         assert!(red(&view) > 0.9 && view.document.as_ref().unwrap().source == source);
 
         // Hex ends without a word, and the next one has the text and the paint.
-        while view.copy_masks() {
+        while view.copy_strokes() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let (_, state, text) = view.unsaved_texts().next().map(|(path, state, text)| (path.to_owned(), state, text.into_owned())).unwrap();
@@ -3611,7 +3731,7 @@ mod tests {
         assert!(!view.document.as_ref().unwrap().dirty() && root.join(mask).is_file());
         look(&mut view);
         assert_eq!(shown(&mut view), None, "the file has it");
-        assert!(!view.copy_masks());
+        assert!(!view.copy_strokes());
         assert_eq!(std::fs::read_dir(root.join(".hex/paint")).unwrap().count(), 0, "a copy is left");
 
         // Only the picture changes from now on, and that is unsaved work too.
@@ -3625,6 +3745,117 @@ mod tests {
         assert!(view.save());
         let on_disk = horizon::components3d::GroundPaint::read(&std::fs::read(root.join(mask)).unwrap(), Vec2::new(20.0, 10.0)).unwrap();
         assert!(on_disk.at(Vec2::ZERO)[1] > 0.9);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Land from the menu is sculpted while the button is held, one stroke is one step back, and its files have it once it is saved.
+    #[test]
+    fn land_is_sculpted_undone_saved_and_comes_back_after_a_crash() {
+        let root = std::env::temp_dir().join(format!("hex-land-of-a-scene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Island.scene.hor");
+        std::fs::write(&path, "scene 3d\n").unwrap();
+        let open = || {
+            let mut view = view();
+            *view.view3d.get_mut() = None;
+            view.set_workspace_data(Some(root.clone()), None);
+            view.load(path.clone());
+            view
+        };
+        let look = |view: &mut EngineWorkspaceView| {
+            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
+            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+            seen.scene.read(document);
+            assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+            document.lands.show(&mut seen.scene.world);
+            seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
+            let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let started = Instant::now();
+            loop {
+                seen.library.provide(&mut seen.scene.world);
+                seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
+                if !seen.stage.extractor.waits_for_heights() {
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 20, "the heights never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let library = seen.library.clone();
+            seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
+        };
+        let mut view = open();
+        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        let fresh = view.document.as_ref().unwrap().source.clone();
+        assert!(fresh.contains("heights: \"terrain/Island_Terrain\"") && fresh.contains("size: (128, 128)"), "{fresh}");
+        assert!(fresh.contains("TerrainLayer3D earth") && !fresh.contains("Mesh3D"), "{fresh}");
+        assert_eq!((view.selected, view.viewport.tool), (Some(0), Tool::Rect), "the brush is in the hand");
+        look(&mut view);
+        assert_eq!(view.paints(), Some(Paints::Land(horizon::terrain::Tool::Raise)));
+
+        let height = |view: &EngineWorkspaceView| {
+            view.document.as_ref().unwrap().lands.get("terrain/Island_Terrain").map_or(0.0, |land| land.heights.height_at(Vec2::ZERO))
+        };
+        let area = view.layout(BOUNDS).view;
+        let stroke = |view: &mut EngineWorkspaceView, erase: bool, smooth: bool, keep: bool| {
+            assert!(view.begin_stroke(area.center(), area, erase, smooth));
+            // The pointer rests, and it goes on.
+            (0..30).for_each(|_| assert!(view.sculpt(area, 1.0 / 60.0)));
+            assert!(view.end_stroke(keep));
+            look(view);
+        };
+        stroke(&mut view, false, false, true);
+        let hill = height(&view);
+        assert!(hill > 0.5, "{hill}");
+        let shown = |view: &mut EngineWorkspaceView| {
+            let world = &view.view3d.get_mut().as_ref().unwrap().scene.world;
+            let heights = world.resources.get::<TerrainHeights3D>().unwrap();
+            heights.get(&AssetPath::new("terrain/Island_Terrain")).unwrap().height_at(Vec2::ZERO)
+        };
+        assert_eq!(shown(&mut view), hill);
+        let document = view.document.as_mut().unwrap();
+        assert!(document.source == fresh && document.dirty(), "only the land is another one");
+        document.undo();
+        assert_eq!(height(&view), 0.0);
+        look(&mut view);
+        assert_eq!(shown(&mut view), 0.0);
+        view.document.as_mut().unwrap().redo();
+        assert_eq!(height(&view), hill);
+        look(&mut view);
+        // Shift takes some of it away, Ctrl digs, and Escape leaves nothing of a stroke.
+        stroke(&mut view, false, true, true);
+        assert!(height(&view) < hill);
+        view.document.as_mut().unwrap().undo();
+        stroke(&mut view, true, false, true);
+        assert!(height(&view) < hill * 0.5, "{}", height(&view));
+        view.document.as_mut().unwrap().undo();
+        stroke(&mut view, false, false, false);
+        assert_eq!(height(&view), hill);
+
+        // Hex ends without a word, and the next one has the land.
+        while view.copy_strokes() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (_, state, text) = view.unsaved_texts().next().map(|(path, state, text)| (path.to_owned(), state, text.into_owned())).unwrap();
+        assert!(state > 0 && text.starts_with(&fresh) && text.contains("terrain/Island_Terrain | "), "{text}");
+        let mut next = open();
+        assert_eq!(next.take_back(&path, &text), Ok(true));
+        assert!(height(&next) == hill && next.document.as_ref().unwrap().dirty());
+
+        assert!(view.save());
+        assert!(!view.document.as_ref().unwrap().dirty());
+        let mut on_disk = horizon::terrain::Heights::default();
+        super::super::lands::read_over(&mut on_disk, &root.join("terrain/Island_Terrain")).unwrap();
+        assert_eq!(on_disk.height_at(Vec2::ZERO), hill);
+        look(&mut view);
+        assert_eq!(shown(&mut view), hill);
+        assert!(!view.copy_strokes());
+        assert_eq!(std::fs::read_dir(root.join(".hex/terrain")).unwrap().count(), 0, "a copy is left");
+        // Back to what it was before it was saved, and that is unsaved work again.
+        view.document.as_mut().unwrap().undo();
+        assert!(height(&view) == 0.0 && view.document.as_ref().unwrap().dirty());
+        assert!(view.save());
+        assert_eq!(std::fs::read_dir(root.join("terrain/Island_Terrain")).unwrap().count(), 0, "flat ground has no file");
         let _ = std::fs::remove_dir_all(&root);
     }
 

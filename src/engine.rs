@@ -4,11 +4,13 @@
 mod add_tests;
 mod anim_editor;
 mod assets_dock;
+mod beside;
 mod camera3d;
 mod clips;
 mod color_popover;
 mod conditions;
 mod document;
+mod environment3d;
 mod file_editor;
 mod blockout;
 pub(crate) mod character;
@@ -27,6 +29,7 @@ mod marker_checks;
 mod marker_kinds;
 mod marker_list;
 mod markers3d;
+mod lands;
 mod masks;
 pub(crate) mod morph;
 pub(crate) mod moved;
@@ -36,6 +39,7 @@ mod play;
 pub(crate) use play::movement_override;
 pub(crate) use saves::SaveNews;
 mod prefabs;
+mod presets3d;
 mod project_names;
 pub(crate) mod publish;
 mod path3d;
@@ -44,6 +48,7 @@ pub(crate) mod runtime;
 mod saves;
 mod schema3d;
 mod scene_tree;
+mod sculpt3d;
 mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
@@ -186,6 +191,7 @@ enum Hit {
     NewKind,
     Listed(marker_list::Press),
     KindDialog(marker_kinds::Press),
+    Environment(environment3d::Press),
 }
 
 /// A line of a menu that only says what the ones below it are.
@@ -452,6 +458,8 @@ enum Edit {
     /// Another name in every file of the project.
     Rename(project_names::What, String),
     DeclareTag,
+    /// What a new preset of the environment is called.
+    Preset,
 }
 
 struct Pictures {
@@ -571,6 +579,12 @@ enum Drag {
         others: Vec<(usize, Property, String)>,
         before: String,
     },
+    /// A large control of the tab Environment, the time or the weather.
+    Environment {
+        control: environment3d::Press,
+        bar: Rect,
+        before: String,
+    },
     /// The slider of a bounded field, where `bar` was painted.
     Range {
         id: usize,
@@ -625,6 +639,8 @@ pub(crate) struct EngineWorkspaceView {
     edit: Option<Editor>,
     drag: Option<Drag>,
     hover: Option<Vec2>,
+    /// Where the open list is, as it was painted last.
+    popup_area: Cell<Option<Rect>>,
     click: Option<(Hit, f64)>,
     space: bool,
     eject: bool,
@@ -681,6 +697,7 @@ pub(crate) struct EngineWorkspaceView {
     list: marker_list::MarkerList,
     checks: marker_checks::Checks,
     kind_dialog: Option<marker_kinds::KindDialog>,
+    environment: environment3d::EnvironmentTab,
     /// An entity the view moves to once it has the scene.
     goes_to: Option<usize>,
     /// The entity the game is to begin at, for the app to start it.
@@ -722,6 +739,7 @@ impl EngineWorkspaceView {
             edit: None,
             drag: None,
             hover: None,
+            popup_area: Cell::default(),
             click: None,
             space: false,
             eject: false,
@@ -760,6 +778,7 @@ impl EngineWorkspaceView {
             list: Default::default(),
             checks: Default::default(),
             kind_dialog: None,
+            environment: Default::default(),
             goes_to: None,
             play_from: None,
             unsaved_tabs: Vec::new(),
@@ -911,7 +930,7 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs]);
+        let mut assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs, Category::Environments]);
         assets.extend(beside);
         let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
         FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
@@ -930,7 +949,7 @@ impl EngineWorkspaceView {
                 document.path = new;
             }
             for (old, new) in names.paths() {
-                document.masks.rename(old, new, &root);
+                document.rename_kept(old, new, &root);
             }
         }
         let mut taken = Vec::new();
@@ -997,6 +1016,9 @@ impl EngineWorkspaceView {
     /// A script of this project was written. What it declares is read again, so the inspector
     /// and the jump arc go by the new defaults.
     pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
+        if Category::path(path) == Some(Category::Environments) {
+            self.names.forget();
+        }
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
             return;
         }
@@ -1596,7 +1618,8 @@ impl EngineWorkspaceView {
         } else if SceneTree::list(layout.tree).contains(point) {
             (self.tree.max_scroll(self.document.as_ref(), layout.tree) > 0.0).then_some(Pane::Tree)
         } else if layout.inspect.contains(point) {
-            (self.inspector.overflow.get() > 0.0).then_some(Pane::Inspector)
+            let side = if self.shows_environment() { &self.environment.overflow } else { &self.inspector.overflow };
+            (side.get() > 0.0).then_some(Pane::Inspector)
         } else if AssetsDock::body(layout.dock).contains(point) {
             (self.dock.max_scroll(layout.dock) > 0.0).then_some(Pane::Dock)
         } else {
@@ -2048,6 +2071,10 @@ impl EngineWorkspaceView {
                 let plus = find(&Hit::Listed(marker_list::Press::DeclareTag))?;
                 Some(Rect::new(plus.right() - 200.0, plus.y, 200.0, plus.height))
             }
+            Edit::Preset => {
+                let save = find(&Hit::Environment(environment3d::Press::SavePreset))?;
+                Some(Rect::new(save.right() - 200.0, save.y, 200.0, save.height))
+            }
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -2076,6 +2103,7 @@ impl EngineWorkspaceView {
 
     fn paint_popup(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         const TITLED: f32 = 64.0;
+        self.popup_area.set(None);
         if let Some(editor) = &self.edit
             && let Some(input) = self.edit_spot(editor, hits)
         {
@@ -2111,6 +2139,7 @@ impl EngineWorkspaceView {
         let height = head + if options.is_empty() { 0.0 } else { 8.0 + options.len().min(max_rows) as f32 * 25.0 };
         let left = anchor.x.min(area.right() - 8.0 - width * columns as f32).max(area.x + 8.0);
         let top = if up { anchor.y - 4.0 - height } else { anchor.bottom() + 4.0 };
+        self.popup_area.set(self.popup.as_ref().map(|_| Rect::new(left, top, width * columns as f32, height)));
         if let Some(editor) = &self.edit {
             let title = match &editor.kind {
                 Edit::Name(_) => "Entity name",
@@ -2124,6 +2153,7 @@ impl EngineWorkspaceView {
                 Edit::Find => "Search places",
                 Edit::Rename(..) => "New name in every file",
                 Edit::DeclareTag => "New tag",
+                Edit::Preset => "New preset",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -2254,6 +2284,16 @@ impl EngineWorkspaceView {
         self.value_of(id, property, &mut Bases::default())
     }
 
+    /// Closes the open list when something else is pressed than one of its lines or what opened it, which closes it itself.
+    fn leave_popup(&mut self, hit: &Hit, at: Vec2) {
+        let is_of_it = |popup: &Popup| {
+            self.popup_area.get().is_some_and(|area| area.contains(at)) || popup.opened_by().as_ref() == Some(hit)
+        };
+        if self.popup.as_ref().is_some_and(|popup| !is_of_it(popup)) {
+            (self.popup, self.edit) = (None, None);
+        }
+    }
+
     /// Something else was pressed. What was typed counts, as after Enter.
     fn leave_edit(&mut self) {
         let Some(editor) = &self.edit else { return };
@@ -2263,7 +2303,7 @@ impl EngineWorkspaceView {
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
         let searched = |editor: &Editor| {
             use Edit::*;
-            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag)
+            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
         };
         let done = |editor: &Editor| editor.fault.is_some() || editor.all || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
@@ -2338,7 +2378,8 @@ impl EngineWorkspaceView {
                     }
                     Edit::File => {
                         let filter = editor.text.to_lowercase();
-                        if let (Some(id), Some(Popup::Options(property, files))) = (self.selected(), self.popup.take())
+                        if let Some(Popup::Options(property, files)) = self.popup.take()
+                            && let Some(id) = self.owner(&property)
                             && !filter.is_empty()
                             && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
                         {
@@ -2367,6 +2408,13 @@ impl EngineWorkspaceView {
                     }
                     Edit::DeclareTag => {
                         if let Err(why) = self.declare_tag(editor.text.trim()) {
+                            editor.fault = Some(why);
+                            self.edit = Some(editor);
+                            return true;
+                        }
+                    }
+                    Edit::Preset => {
+                        if let Err(why) = self.save_preset(&editor.text) {
                             editor.fault = Some(why);
                             self.edit = Some(editor);
                             return true;
@@ -2750,6 +2798,7 @@ impl EngineWorkspaceView {
                 self.popup = None;
                 self.edit = None;
             }
+            Hit::FoldComponent(i) if i >= environment3d::FOLDS => self.environment.fold(i - environment3d::FOLDS),
             Hit::FoldComponent(i) => {
                 let source = self
                     .selected()
@@ -2764,8 +2813,13 @@ impl EngineWorkspaceView {
             }
             Hit::RemoveComponent(i) => self.remove_everywhere(i),
             Hit::Property(property) => self.edit_property(property, point, bounds, double),
+            Hit::Environment(press) => {
+                if let Some(text) = self.press_environment(press, point.x) {
+                    ctx.copy_text(text);
+                }
+            }
             Hit::Choice(property, value) => {
-                if let Some(id) = self.selected() {
+                if let Some(id) = self.owner(&property) {
                     self.write_property(id, &property, &value);
                 }
                 (self.popup, self.edit) = (None, None);
@@ -2789,7 +2843,7 @@ impl EngineWorkspaceView {
                     if let Some(path) = self.dock.files.get(index).cloned() {
                         match Category::path(&path) {
                             Some(Category::Scenes | Category::Prefabs) => self.load(path),
-                            Some(Category::Scripts) => self.files_to_open.push((path, None)),
+                            Some(Category::Scripts | Category::Environments) => self.files_to_open.push((path, None)),
                             Some(Category::Sprites) => self.dock.tab = Tab::Animation,
                             _ if self.dock.is_animation(&path) => self.try_clips(path),
                             _ if incoming::is_model(&path) => self.open_rig(&path),
@@ -2884,7 +2938,8 @@ impl EngineWorkspaceView {
     }
 
     fn edit_property(&mut self, property: Property, point: Vec2, bounds: Rect, double: bool) {
-        let Some(id) = self.selected() else { return };
+        let Some(id) = self.owner(&property) else { return };
+        self.environment_changes(&property);
         if property.kind == Kind::Tags {
             let is_open = matches!(self.popup, Some(Popup::Tags(..)));
             if is_open { (self.popup, self.edit) = (None, None) } else { self.open_tags() }
@@ -3053,6 +3108,9 @@ impl EngineWorkspaceView {
         {
             return Some((Category::Models, "a model"));
         }
+        if &*property.key == "preset" && self.is_field_of(id, property, environment3d::VOLUME) {
+            return Some((Category::Environments, "a preset of the environment"));
+        }
         match property.key.rsplit('.').next()? {
             "clip" | "audio" => Some((Category::Audio, "a sound")),
             "prefab" => Some((Category::Prefabs, "a prefab")),
@@ -3206,7 +3264,11 @@ impl EngineWorkspaceView {
                 self.files_to_open.push((path.clone(), None));
                 return true;
             }
-            if let Some(index) = self.selected()
+            if id == "property-reset" {
+                self.reset_field(&property);
+                return true;
+            }
+            if let Some(index) = self.owner(&property)
                 && matches!(id, "property-revert" | "property-apply")
             {
                 let result = match id {
@@ -3318,6 +3380,7 @@ impl EngineWorkspaceView {
         let layout = self.layout(bounds);
         match &self.drag {
             Some(Drag::Range { .. }) => return self.slide(at.x),
+            Some(Drag::Environment { .. }) => return self.slide_environment(at.x),
             Some(Drag::Popover { part, .. }) => {
                 let part = *part;
                 if self
@@ -3450,6 +3513,7 @@ impl EngineWorkspaceView {
                 Drag::Gizmo { before, .. }
                 | Drag::Scrub { before, .. }
                 | Drag::Range { before, .. }
+                | Drag::Environment { before, .. }
                 | Drag::Popover { before, .. },
             ) => {
                 if let Some(doc) = &mut self.document {
@@ -3607,16 +3671,21 @@ impl EngineWorkspaceView {
         self.paint_refused(ctx, layout.view, hits);
         let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
         self.inspector.plain_size.set(plain_size);
-        self.inspector.paint(
-            ctx,
-            layout.inspect,
-            doc,
-            selected,
-            &self.also(),
-            self.project.as_deref(),
-            &self.thumbs,
-            hits,
-        );
+        if self.shows_environment() {
+            self.paint_environment(ctx, layout.inspect, hits);
+        } else {
+            self.inspector.paint(
+                ctx,
+                layout.inspect,
+                doc,
+                selected,
+                &self.also(),
+                self.project.as_deref(),
+                &self.thumbs,
+                hits,
+            );
+        }
+        self.paint_side_tabs(ctx, layout.inspect, hits);
     }
 }
 
@@ -3711,7 +3780,7 @@ impl Widget for EngineWorkspaceView {
         }
         self.paint_popup(ctx, area, &mut hits);
         if let Some(popover) = &self.popover
-            && selected == Some(popover.id)
+            && (selected == Some(popover.id) || popover.property.entity.is_some())
         {
             popover.paint(ctx, area, &mut hits);
         }
@@ -3743,6 +3812,10 @@ impl Widget for EngineWorkspaceView {
             self.tick_3d(ctx, dt);
         }
         if let Some(delay) = self.tick_names() {
+            ctx.redraw_after(delay);
+        }
+        let over = self.hover.and_then(|point| self.hit(point));
+        if let Some(delay) = self.rest_on_preset(over) {
             ctx.redraw_after(delay);
         }
         let layout = self.layout(ctx.bounds);
@@ -3826,8 +3899,8 @@ impl Widget for EngineWorkspaceView {
                 (&mut self.tree.offset, max, delta.y)
             }
             Pane::Inspector => {
-                let max = self.inspector.overflow.get();
-                (&mut self.inspector.scroll, max, delta.y)
+                let (scroll, max) = self.side_scroll();
+                (scroll, max, delta.y)
             }
             Pane::Dock => {
                 let max = self.dock.max_scroll(layout.dock);
@@ -3855,7 +3928,7 @@ impl Widget for EngineWorkspaceView {
         if let Some(Hit::Property(property)) = self.hit(point) {
             let mut entries = Vec::new();
             if self
-                .selected()
+                .owner(&property)
                 .and_then(|i| {
                     self.document
                         .as_ref()
@@ -3868,7 +3941,17 @@ impl Widget for EngineWorkspaceView {
                     ContextMenuEntry::new("property-apply", "Apply to Prefab"),
                 ]);
             }
-            if property.component.is_some() {
+            let has_line = self.line_of(&property, true).is_some();
+            if has_line {
+                entries.extend([
+                    ContextMenuEntry::new("property-script-line", "Copy Line for a Script").with_icon("copy"),
+                    ContextMenuEntry::new("property-scene-line", "Copy Line for a Scene"),
+                ]);
+            }
+            if self.is_3d() && self.is_written(&property) {
+                entries.push(ContextMenuEntry::new("property-reset", "Reset to Default").with_separator_before(has_line));
+            }
+            if property.component.is_some() && !has_line {
                 entries.push(ContextMenuEntry::new("script", "Open Component Source"));
             }
             if property.kind == Kind::Curve {
@@ -3956,6 +4039,12 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if matches!(id, "property-script-line" | "property-scene-line") {
+            let property = self.context_property.borrow_mut().take();
+            let line = property.and_then(|property| self.line_of(&property, id == "property-script-line"));
+            line.into_iter().for_each(|line| ctx.copy_text(line));
+            return true;
+        }
         if self.context_action(id) {
             if let Some(place) = self.play_from.take() {
                 ctx.emit(Action::Custom(format!("engine:run_from:{place}")));
@@ -4010,6 +4099,7 @@ impl Widget for EngineWorkspaceView {
                                 | Drag::Split(_)
                                 | Drag::Scrub { .. }
                                 | Drag::Range { .. }
+                                | Drag::Environment { .. }
                                 | Drag::Popover { .. }
                                 | Drag::Timeline { .. }
                         )
@@ -4095,6 +4185,7 @@ impl Widget for EngineWorkspaceView {
                 ctx.focus();
                 self.leave_edit();
                 if let Some(hit) = self.hit(p.position) {
+                    self.leave_popup(&hit, p.position);
                     self.activate(hit, p.position, area, ctx, event.time);
                     ctx.consume();
                     return;
@@ -4188,8 +4279,8 @@ impl Widget for EngineWorkspaceView {
                     let zooms = event.modifiers.control || event.modifiers.primary();
                     self.viewport.scroll(layout.view, event.mouse, scroll, zooms);
                 } else if layout.inspect.contains(event.mouse) {
-                    let max = self.inspector.overflow.get();
-                    self.inspector.scroll = (self.inspector.scroll - delta).clamp(0.0, max);
+                    let (scroll, max) = self.side_scroll();
+                    *scroll = (*scroll - delta).clamp(0.0, max);
                 } else if layout.dock.contains(event.mouse) && self.scroll_kinds(layout.dock, event.mouse, delta) {
                 } else if layout.dock.contains(event.mouse) {
                     let max = self.dock.max_scroll(layout.dock);

@@ -6,6 +6,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### New
 
+- **The Environment tab** stands beside the Inspector and has everything that makes the look of a 3D scene in one place: time of day, weather, sun, sky, fog, wind, light, exposure, bloom, colors and the lens of the camera. Three large controls set the time, the weather from clear to storm, and the look with one pull each. It works on a running game too, and a right click on a value copies its line for a script.
+- **Presets of the environment:** eight are there from the start, from a clear morning to a storm. The viewport shows one while the pointer rests on it, a click gives it to the scene, and Save preset makes a file of what the scene has. A script goes over to one with `environment.blend_to(environments.storm, 20s)`.
+- **Fog and colors of one place:** a cellar, a cave or a hollow has fog, exposure, bloom and color grading of its own. Four volumes to begin with are in the menu for new entities, and the viewport shows them when its camera is inside.
+- **Time of day:** a scene can have a time, with a sun, a moon and stars that follow it. Pull at the time in the Environment tab, or let a day pass by itself with `day_length`.
+- **Terrain sculpting:** the menu for new entities has a yard, a valley and a region, flat at first. The brush raises, lowers, smooths, flattens and roughens them, with a ring that lies on the slope. Ctrl does the opposite, Shift smooths, and a stroke is one step of undo. The terrain is saved with the scene, and after a crash Hex brings back what wasn't saved.
 - **The Debug Console is a tab of the panel** beside Terminal, Problems and Output. Ctrl+Shift+Y opens it with the cursor in its line, so an expression can be typed at once. Until now the keyboard stayed in the code, and what was typed went into the file.
 - **Animations in Assets:** a file that has only animations gets a card of its own, which says how long the animation is or how many there are, and a filter Animations beside Models. It used to say "Can't be shown". Dragged into the viewport or double-clicked, it plays on the character that is chosen. A file that really can't be read says why in its tooltip.
 - **Each half of a split editor has its own tabs and its own breadcrumbs**, so it's always clear which file is where. A tab can be dragged into the other half, or to an edge of the text to split the editor there. Ctrl+K Shift+Right and Ctrl+K Shift+Left do the same with the keyboard. A file can be open in both halves, and closing it in one leaves it open in the other. Both rows are there again after a restart.
@@ -16,8 +21,16 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **F4 and Shift+F4** go to the next and the previous result of the search in all files, wherever the keyboard is.
 - **Notifications: Accept Primary Action** (Ctrl+Shift+A) presses the first button of the newest notification, and **Notifications: Close All** closes them.
 
+### Changed
+
+- The fields of `Environment3D` stand in groups, such as `fog: { density: 0.02 }`, in scenes, in prefabs and in the Inspector, and the component `Weather` has become part of it.
+
 ### Better
 
+- The code knows a script that the Engine workspace has written, such as that of a new kind of marker, also when the project was opened there.
+- An open list closes when something else is pressed.
+- A marker that is put down right after its kind was made has its volume and its behaviour. A quick pull turns a marker too.
+- A long name on a card in Assets is cut in the middle and keeps its ending. The tooltip has all of it.
 - **A notification that asks something stays until somebody answers or closes it**, such as Trust & Run, and so does an error with buttons. They used to go after some seconds, and what waited for the answer never ran. A new start takes away what the one before had to say.
 - The other notifications stay as long as they should. The faster the screen was, the earlier they went, after three seconds in place of eight at 144 Hz. The time doesn't count while the pointer is on them or another program is in front.
 - A notification from the list of the bell has its buttons again.

@@ -1,0 +1,18 @@
+// Cold and clear with blue light, for a volume in a cave of ice.
+environment IceCave {
+    fog: {
+        density: 0.015,
+        falloff: 0,
+        color: (0.55, 0.75, 1),
+    },
+    exposure: { bias: 0.1 },
+    bloom: {
+        intensity: 0.4,
+        threshold: 0.95,
+    },
+    grading: {
+        white_temperature: 5200,
+        saturation: 0.95,
+        contrast: 1.08,
+    },
+}

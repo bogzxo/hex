@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
-use horizon::components3d::Collider3D;
+use horizon::components3d::{Collider3D, EnvironmentVolume3D};
 use horizon::render3d::{PickAnswer, PickTicket};
 use horizon::scene::EntityId;
 use horizon::scene3d::Extractor3D;
@@ -18,6 +18,7 @@ use hidl_compiler::markers::{self, Shape};
 
 use super::camera3d::Eye;
 use super::document::{Document, Place3, instance_name};
+use super::environment3d::VOLUME;
 use super::project_names::{Index, ProjectNames, Rule};
 use super::world3d::DocumentWorld3D;
 use super::{Button, EngineWorkspaceView, Hit, Popup, Region, gizmos3d, icon, label};
@@ -51,7 +52,11 @@ const OF_ENGINE: &[(&str, &str, u32)] = &[
     ("SpotLight3D", "light", 0xE9D35B),
     ("AudioSource3D", "sound", 0x5CCFCB),
     ("AudioListener3D", "radio", 0x5CCFCB),
+    (VOLUME, CLOUD, 0x5CCFCB),
 ];
+
+/// The icon of a place with fog and colors of its own. No kind of marker can have it.
+const CLOUD: &str = "cloud";
 
 /// How tall the figure is that stands at a place, in metres.
 const TALL: f32 = 1.8;
@@ -70,7 +75,8 @@ const MOST_CHOSEN: usize = 200;
 const NAMED: f32 = 14.0;
 
 pub(super) fn icon_of(name: &str) -> &'static str {
-    markers::ICONS.iter().position(|one| *one == name).map_or("question", |at| IN_THE_FONT[at])
+    let of_the_engine = if name == CLOUD { CLOUD } else { "question" };
+    markers::ICONS.iter().position(|one| *one == name).map_or(of_the_engine, |at| IN_THE_FONT[at])
 }
 
 pub(super) fn color_of(rgb: u32) -> Color {
@@ -107,7 +113,8 @@ struct Placing {
     asked: super::viewport3d::Dropped,
     from: Vec2,
     spot: Option<Vec3>,
-    toward: Option<Vec3>,
+    /// Where the pointer looks since it was pulled away. The answer about the place can come later than that.
+    pulled: Option<(Vec3, Vec3)>,
     let_go: bool,
 }
 
@@ -127,6 +134,8 @@ pub(super) struct Marks {
     /// The kind that the next click puts down.
     pub placing: Option<String>,
     held: Option<Placing>,
+    /// The kind and the place of one that was put down before the project's names have its kind.
+    waiting: Option<(String, Vec3, Option<Quat>)>,
     pub keeps: Keeps,
 }
 
@@ -167,8 +176,8 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
         let (kind, icon, color, shape) = if let Some(kind) = kinds {
             let marker = &kind.kind.marker;
             (Some(kind.kind.name.clone()), Some(marker.icon), marker.color, marker.shape)
-        } else if let Some((_, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
-            (None, Some(*icon), *color, Shape::Point)
+        } else if let Some((kind, icon, color)) = OF_ENGINE.iter().find(|(kind, ..)| node.kinds().any(|one| one == *kind)) {
+            (None, Some(*icon), *color, if *kind == VOLUME { Shape::Volume } else { Shape::Point })
         } else if is_own && node.kinds().next().is_none() && node.is_leaf() && document.entities[at].base.is_none() {
             (None, None, 0xC9C4DA, Shape::Point)
         } else {
@@ -177,6 +186,13 @@ fn collect(scene: &DocumentWorld3D, document: &Document, index: &Index) -> Vec<M
         out.push(Mark { id: node.id, index: at, name: node.name.to_owned(), kind, icon, color: color_of(color), shape });
     });
     out
+}
+
+impl Placing {
+    /// The place on the level of its foot that it looks toward.
+    fn toward(&self) -> Option<Vec3> {
+        gizmos3d::meets(self.pulled?, self.spot?, Vec3::Y)
+    }
 }
 
 impl Marks {
@@ -435,6 +451,16 @@ fn paint_volume(
         for (a, b) in gizmos3d::edges(eye, area.size(), block) {
             canvas.line(area.min() + a, area.min() + b, if is_marked { 1.8 } else { 1.0 }, color);
         }
+        // So far around it its fog and its colors fade in.
+        let blend = world.get::<EnvironmentVolume3D>(mark.id).map_or(0.0, |volume| volume.blend);
+        if is_marked && blend > 0.0 {
+            // In metres, however large the entity is.
+            let (scale, ..) = block.0.to_scale_rotation_translation();
+            let around = block.1 + Vec3::splat(blend) / scale.abs().max(Vec3::splat(1e-3));
+            for (a, b) in gizmos3d::edges(eye, area.size(), (block.0, around)) {
+                canvas.line(area.min() + a, area.min() + b, 1.0, color.with_alpha(color.a * 0.4));
+            }
+        }
     }
 }
 
@@ -461,7 +487,7 @@ impl EngineWorkspaceView {
         if let Some(held) = &marks.held
             && let Some(spot) = held.spot
         {
-            let place = Affine3A::from_rotation_translation(facing(spot, held.toward).unwrap_or(Quat::IDENTITY), spot);
+            let place = Affine3A::from_rotation_translation(facing(spot, held.toward()).unwrap_or(Quat::IDENTITY), spot);
             ctx.canvas.clipped(area, |canvas| {
                 if marker.shape == Shape::Figure {
                     paint_figure(canvas, sight.eye, area, place, color_of(marker.color));
@@ -553,7 +579,7 @@ impl EngineWorkspaceView {
 
     /// Begins to put one down where the pointer is. `asked` is what the view was asked about that place.
     pub(super) fn begin_mark(&mut self, asked: super::viewport3d::Dropped, at: Vec2) {
-        self.marks.get_mut().held = Some(Placing { asked, from: at, spot: None, toward: None, let_go: false });
+        self.marks.get_mut().held = Some(Placing { asked, from: at, spot: None, pulled: None, let_go: false });
     }
 
     /// The pointer moved with the button held. `ray` is where it looks now.
@@ -563,8 +589,15 @@ impl EngineWorkspaceView {
         if held.let_go {
             return;
         }
-        let ground = held.spot.and_then(|spot| gizmos3d::meets(ray, spot, Vec3::Y));
-        held.toward = ground.filter(|_| at.distance(held.from) > PULLED);
+        held.pulled = (at.distance(held.from) > PULLED).then_some(ray);
+    }
+
+    /// How the held one is turned if the renderer says that it stands here.
+    #[cfg(test)]
+    pub(super) fn turn_at(&mut self, spot: Vec3) -> Option<Quat> {
+        let held = self.marks.get_mut().held.as_mut().unwrap();
+        held.spot = Some(spot);
+        facing(spot, held.toward())
     }
 
     pub(super) fn let_mark_go(&mut self, keep: bool) {
@@ -590,7 +623,7 @@ impl EngineWorkspaceView {
                 placing.spot = view.answer(&placing.asked).map(|(at, _)| at);
             }
             match placing.spot {
-                Some(spot) if placing.let_go => done = Some((spot, facing(spot, placing.toward))),
+                Some(spot) if placing.let_go => done = Some((spot, facing(spot, placing.toward()))),
                 _ => {}
             }
             ctx.redraw();
@@ -605,9 +638,23 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Puts down what waited for the names of the project, once they are read.
+    pub(super) fn put_waiting(&mut self) {
+        if self.names.is_reading() {
+            return;
+        }
+        if let Some((kind, at, turn)) = self.marks.get_mut().waiting.take() {
+            self.put_mark(&kind, at, turn);
+        }
+    }
+
     /// A new entity with a component of a kind, with a box for a volume, and with the behaviours that belong to such a
-    /// marker.
+    /// marker. A kind that was made a moment ago isn't known yet, and neither is what belongs to it, so that one waits.
     pub(super) fn put_mark(&mut self, kind: &str, at: Vec3, turn: Option<Quat>) {
+        if self.names.index.kind(kind).is_none() && self.names.is_reading() {
+            self.marks.get_mut().waiting = Some((kind.to_owned(), at, turn));
+            return;
+        }
         let shape = self.names.index.kind(kind).map(|kind| kind.kind.marker.shape);
         let Some(document) = &mut self.document else { return };
         // In a prefab it is below the root.
@@ -674,7 +721,7 @@ mod tests {
 
     #[test]
     fn every_icon_is_in_the_font() {
-        for icon in IN_THE_FONT {
+        for icon in IN_THE_FONT.into_iter().chain([CLOUD]) {
             assert!(crate::theme::Theme::codicon(icon).is_some(), "{icon}");
         }
     }

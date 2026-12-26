@@ -88,7 +88,7 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
-- `Environment3D` is the sky and the post-processing of the whole frame: exposure and fog.
+- `Environment3D` is the sky, the weather and the post-processing of the whole frame.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
@@ -111,14 +111,55 @@ The menu for new entities has fire, smoke, sparks and dust under **Fire and smok
 - `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
 - `follows_camera` keeps them around whoever looks, for dust or leaves in the air of the whole scene. Their height is counted from the camera then.
 
-## Wind, rain and snow
+## Weather, light and the look of the camera
 
-A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain** and **Snow** under **Weather** in the menu for new entities make one to begin with. If the scene has one already, they choose it.
+The tab **Environment** beside the Inspector has all that is around a scene in one place, whatever is chosen: weather, wind, fog, sun, sky, exposure, color grading and the lens of the camera. The viewport shows each change at once, and so does a running game.
 
-- `wind` goes from 0 to 1, a gale of 17 metres a second. It comes in gusts, so 0.3 is already a windy day. `wind_direction` is where it blows to, in degrees. Plants sway in it, smoke drifts, and light things that lie in the open are pushed.
-- `rain` and `snow` go from 0 to 1. They fall around the camera, wherever the player goes.
-- The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `dry_time` is how many seconds that takes. A wet floor is slippery.
-- Snow melts when the `temperature` is above 0.
+- **Presets** at the top are whole environments, from a clear morning to a storm. The viewport shows one while the pointer rests on it, and a click gives it to the scene.
+- **Weather** goes from a clear day to a storm. It moves wind, clouds, rain and thunder together. Below 0 °C it snows.
+- **Look** has some ways to grade the colors to begin with. For one of your own, choose a `.cube` file as the **LUT** under **Color grading**.
+- The line at the bottom is what a script writes for what you changed last, such as `environment.fog.density = 0.02;`. A click copies it. A right click on a field also has the line for a scene, and **Reset to Default**.
+
+**Save preset** makes a file of the environment that the scene has, such as `environments/after_the_rain.environment.hor`. A script goes over to it in a time of its choice:
+
+```hidl
+environment.blend_to(environments.after_the_rain, 20s);
+```
+
+- The line at the bottom of the tab is this one after a click on a preset. Copying it for a preset that comes with Hex puts the file into the project.
+- A preset changes only what its file says, and it can build on another one: `environment Dusk: environments.after_the_rain { time_of_day: 19 }`.
+- A value that a script sets on the way stays as the script has set it.
+
+All of it but the sun and the lens is one component, `Environment3D`, with a block for each group:
+
+```hidl
+Environment3D environment {
+    wind: { strength: 0.3 },
+    weather: { clouds: 0.9, rain: 0.6 },
+    fog: { density: 0.01 },
+},
+```
+
+- `wind.strength` goes from 0 to 1, a gale of 17 metres a second. It comes in gusts, so 0.3 is already a windy day. `wind.direction` is where it blows to, in degrees. Plants sway in it, smoke drifts, and light things that lie in the open are pushed.
+- `weather.rain` and `weather.snow` go from 0 to 1. They fall around the camera, wherever the player goes.
+- The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `weather.dry_time` is how many seconds that takes. A wet floor is slippery.
+- Snow melts when `weather.temperature` is above 0.
+- Clouds and rain also make the colors duller and cooler. `grading.storm_response` is how much, and 0 leaves the colors alone.
+
+A cellar, a cave or a hollow with mist can have fog and colors of its own. **Fog and colors of one place** in the menu for new entities has some to begin with. Each is an `EnvironmentVolume3D` with a `Collider3D` beside it that has its shape, and with a preset in a file:
+
+```hidl
+entity Cellar {
+    position: (0, -4, 0),
+    EnvironmentVolume3D volume { preset: "environments/dark_cellar.environment.hor", blend: 1.5 },
+    Collider3D shape { shape: box, size: (10, 4, 10), offset: (0, 2, 0), sensor: true },
+}
+```
+
+- Of the preset, fog, exposure, bloom and color grading count in there. Wind, weather and time are the same everywhere.
+- `blend` is how many metres around the shape it fades in. The viewport shows that as a second box while the volume is chosen.
+- What counts is where the camera is. Fly into the volume in the viewport to see it.
+- Where two volumes overlap, the one with the higher `priority` lies over the other.
 
 ## What falls and what can be pushed
 
@@ -133,7 +174,7 @@ Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. H
 
 **Lake** and **Pool** in the menu for new entities make a `Water3D`. The entity stands on the middle of the surface, and the water reaches down from there. Pull at its sides and at its bottom to make it larger, until the shore hides its edge.
 
-- Its waves come from the wind of the `Weather` and from its size, so a large lake has higher ones than a pond. `waves` makes them higher or lower, and 0 leaves it still.
+- Its waves come from the wind of the environment and from its size, so a large lake has higher ones than a pond. `waves` makes them higher or lower, and 0 leaves it still.
 - `visibility` is how many metres one can see into it, and `color` that of deep water.
 - Whoever has the camera or the `AudioListener3D` below the surface hears everything dull, except what is on the bus `interface`. A sound on the other side of the surface is quiet.
 
@@ -155,7 +196,7 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.
 
-Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's `Weather`.
+Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's environment.
 
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `Mesh3D`.
 
@@ -166,6 +207,17 @@ A model that isn't a plant from a library stands still at first. Choose grass, b
 3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
 
 A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
+
+## Sculpt terrain
+
+1. Create a terrain in the menu for new entities, under **Terrain**. A yard is 128 metres wide, a valley 256 and a region 512. It begins flat, with grass on it, and things stand on it from the start.
+2. The brush is in your hand already, and **T** takes it again later. Its panel at the top left of the view has the tools **Raise**, **Lower**, **Smooth**, **Flatten** and **Roughen**.
+3. Hold the left button. The terrain rises for as long as you hold it, also while the pointer stands still. **Ctrl** does the opposite and **Shift** smooths. **[** and **]** change the size of the brush, also in the middle of a stroke.
+4. **Strength** is how fast it goes and **Edge** how the brush ends, soft, round or hard. **Flatten** brings the terrain to the height where the stroke begins, for a road or the floor of a house.
+
+A stroke is one step of undo, and the scene and the terrain are saved together. The heights lie in a folder of their own, such as `terrain/Main_Terrain`, which stands in the `heights` of the `Terrain3D`. Each file in there is a square of 256 heights that image programs can open, and only what isn't flat has a file. A copy of the entity shows the same terrain.
+
+**size** in the Inspector is how large the terrain is, and what lies outside is kept for when you make it larger again. **cell** is how far apart the heights are, half a metre at first. The earth and the grass on it are layers, which the next part paints.
 
 ## Paint the ground
 

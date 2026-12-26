@@ -7,8 +7,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use horizon::terrain::tile_of_name;
+
 use super::assets_dock::Category;
 use super::listing::{Listing, Stamp};
+
+/// Folders in folders that are looked into, as the dock does.
+const DEEPEST: usize = 24;
 
 /// A file with the path it had and the one it has.
 pub(crate) type Moved = (PathBuf, PathBuf);
@@ -44,8 +49,20 @@ pub(crate) fn along(from: &Path, to: &Path) -> Vec<Moved> {
     if !to.is_dir() {
         return vec![(from.to_owned(), to.to_owned())];
     }
-    let below = Listing::of(to).files.into_iter();
-    below.filter_map(|(new, _)| Some((from.join(new.strip_prefix(to).ok()?), new))).collect()
+    // Also those that the dock doesn't show, as the heights of a terrain and a LUT.
+    fn below(folder: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && depth < DEEPEST => below(&entry.path(), depth + 1, found),
+                Ok(kind) if kind.is_file() => found.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    below(to, 0, &mut found);
+    found.sort();
+    found.into_iter().filter_map(|new| Some((from.join(new.strip_prefix(to).ok()?), new))).collect()
 }
 
 /// What stands in a text for a file, and what has to stand there now.
@@ -74,13 +91,33 @@ fn is_word(letter: char) -> bool {
     letter.is_alphanumeric() || letter == '_'
 }
 
+/// The folders of terrains that all of their files among `paths` have left for the same other one. A scene names the folder.
+fn terrains(paths: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut folders: HashMap<&str, Option<&str>> = HashMap::new();
+    for (old, new) in paths {
+        let (Some((old, tile)), Some((new, name))) = (old.rsplit_once('/'), new.rsplit_once('/')) else { continue };
+        if old != new && tile == name && tile_of_name(tile).is_some() {
+            folders.entry(old).and_modify(|to| *to = to.filter(|to| *to == new)).or_insert(Some(new));
+        }
+    }
+    folders.into_iter().filter_map(|(old, new)| Some((old.to_owned(), new?.to_owned()))).collect()
+}
+
+fn has_tiles(folder: &Path) -> bool {
+    let mut files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    files.any(|file| file.file_name().to_str().and_then(tile_of_name).is_some())
+}
+
 impl Names {
     /// Without any when the files aren't in the game at `root`, or when it is none.
     pub fn new(root: &Path, moved: &[Moved]) -> Option<Self> {
         if !root.join("project.hor").is_file() {
             return None;
         }
-        let paths: HashMap<_, _> = moved.iter().filter_map(|(old, new)| inside(root, old).zip(inside(root, new))).collect();
+        let mut paths: HashMap<_, _> = moved.iter().filter_map(|(old, new)| inside(root, old).zip(inside(root, new))).collect();
+        let terrains = terrains(&paths);
+        // One that still has a part of its files goes on under its name.
+        paths.extend(terrains.into_iter().filter(|(old, _)| !has_tiles(&root.join(old))));
         let dotted = paths.iter().filter_map(|(old, new)| dotted(old).zip(dotted(new))).collect();
         (!paths.is_empty()).then_some(Self { paths, dotted })
     }
@@ -197,6 +234,31 @@ mod tests {
         let (gone, came) = ([("old/a.png", one), ("old/b.png", one)], [("new/a.png", one), ("new/b.png", one)]);
         assert_eq!(moved(&gone, &came), ["old/a.png new/a.png", "old/b.png new/b.png"].map(|pair| pair.replace('/', "/")));
         assert!(moved(&[("a.png", one)], &[("x/b.png", one), ("x/c.png", one)]).is_empty());
+    }
+
+    /// A scene names the folder of a terrain and none of its files.
+    #[test]
+    fn a_terrain_that_moves_is_named_by_its_folder() {
+        let paths = |pairs: &[(&str, &str)]| pairs.iter().map(|(old, new)| (old.to_string(), new.to_string())).collect::<HashMap<_, _>>();
+        let found = |pairs: &[(&str, &str)]| {
+            let mut found: Vec<_> = terrains(&paths(pairs)).into_iter().collect();
+            found.sort();
+            found
+        };
+        let isle = ("terrain/Main_Isle".to_owned(), "terrain/Isle".to_owned());
+        let whole = [("terrain/Main_Isle/0_0.exr", "terrain/Isle/0_0.exr"), ("terrain/Main_Isle/-1_0.exr", "terrain/Isle/-1_0.exr")];
+        assert_eq!(found(&whole), [isle]);
+        assert!(found(&[whole[0], ("terrain/Main_Isle/-1_0.exr", "terrain/Other/-1_0.exr")]).is_empty(), "it went two ways");
+        assert!(found(&[("terrain/Main_Isle/0_0.exr", "terrain/Main_Isle/0_1.exr"), ("paint/a.png", "ink/a.png")]).is_empty());
+
+        let root = std::env::temp_dir().join(format!("hex-moved-terrain-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("terrain/Isle")).unwrap();
+        std::fs::write(root.join("project.hor"), "").unwrap();
+        std::fs::write(root.join("terrain/Isle/0_0.exr"), "").unwrap();
+        let names = Names::new(&root, &along(&root.join("terrain/Main_Isle"), &root.join("terrain/Isle"))).unwrap();
+        let (text, count) = names.apply("Terrain3D ground { heights: \"terrain/Main_Isle\" }").unwrap();
+        assert_eq!((&*text, count), ("Terrain3D ground { heights: \"terrain/Isle\" }", 1));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -217,10 +217,7 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
     }
     let (value, unit) = measure(raw)?;
     let next = match property.range {
-        Some((minimum, maximum)) => {
-            let steps = if inspector::whole(&property.key) { 1.0 } else { 1000.0 };
-            round(value + by, steps).clamp(minimum, maximum)
-        }
+        Some(range) => inspector::even(value + by, range, inspector::whole(&property.key)).clamp(range.0, range.1),
         None if solid => round(value + by, 1000.0),
         None => value + by,
     };
@@ -245,7 +242,8 @@ impl EngineWorkspaceView {
     /// the one the inspector shows.
     pub(super) fn others_with(&self, id: usize, property: &Property) -> Vec<(usize, Property)> {
         let also = self.also();
-        let Some(doc) = self.document.as_ref().filter(|_| !also.is_empty() && self.selected() == Some(id)) else {
+        let is_of_chosen = !also.is_empty() && property.entity.is_none() && self.selected() == Some(id);
+        let Some(doc) = self.document.as_ref().filter(|_| is_of_chosen) else {
             return vec![];
         };
         let others = others(doc, id, &also);

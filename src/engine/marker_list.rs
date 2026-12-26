@@ -813,6 +813,7 @@ impl EngineWorkspaceView {
     pub(super) fn tick_names(&mut self) -> Option<f32> {
         let root = self.project.clone().or_else(|| self.root.clone());
         let is_new = self.names.poll(root.as_deref(), &self.dock.files);
+        self.put_waiting();
         if let Some(found) = self.names.found() {
             self.list.is_looking = false;
             match found {
@@ -848,7 +849,7 @@ impl EngineWorkspaceView {
 
     /// Whether a file belongs to what the names are read from.
     pub(super) fn has_names(path: &std::path::Path) -> bool {
-        matches!(Category::path(path), Some(Category::Scenes | Category::Prefabs | Category::Scripts))
+        matches!(Category::path(path), Some(Category::Scenes | Category::Prefabs | Category::Scripts | Category::Environments))
     }
 }
 
@@ -1122,6 +1123,23 @@ mod tests {
         project.settle();
         assert_eq!(project.on_disk(), files, "each step goes back");
         assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
+    fn a_marker_right_after_its_kind_was_made_has_all_that_belongs_to_it() {
+        use super::super::marker_kinds::Press as Kinds;
+        let mut project = Project::new("at-once");
+        project.view().new_kind();
+        project.view().press_kind(Kinds::Ready(1));
+        project.view().press_kind(Kinds::Write);
+        project.view().put_mark("KillZone", glam::Vec3::new(4.0, 0.0, 9.0), None);
+        project.settle();
+        let placed = project.shown.source().split("entity ").last().unwrap().to_owned();
+        for part in ["KillZone killZone", "Collider3D collider3D", "KillZoneRule killZoneRule"] {
+            assert!(placed.contains(part), "{placed}");
+        }
+        project.settle();
+        assert_eq!(project.shown.source().matches("KillZone killZone").count(), 1, "it is put down once");
     }
 
     #[test]

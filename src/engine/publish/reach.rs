@@ -321,6 +321,9 @@ impl<'a> Index<'a> {
                     index.name(dotted(&folder, stem), file);
                     index.name(format!("layouts.{}", normal(stem)), file);
                 }
+                Kind::Asset if file.path.to_ascii_lowercase().ends_with(".environment.hor") => {
+                    index.name(format!("environments.{}", normal(stem)), file);
+                }
                 _ => {}
             }
         }
@@ -1052,6 +1055,23 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, Mesh3D mesh { asset: "m/swap
         assert_eq!(plan.manifest.scenes, 4);
         assert_eq!(plan.manifest.stripped_paths, ["models/draft.glb", "scenes/draft.scene.hor"]);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn presets_of_the_environment_ship_with_what_they_build_on() {
+        let plan = planned("presets", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            ("Main.scene.hor", "scene 3d\nentity Sky { Environment3D environment { } }\n"),
+            ("Night.hor", "func fall() { environment.blend_to(environments.storm_night, 20s); }"),
+            ("environments/storm_night.environment.hor", "environment Storm: environments.rain { grading: { lut: \"looks/cold.cube\" } }"),
+            ("environments/rain.environment.hor", "environment Rain { weather: { rain: 0.4 } }"),
+            ("environments/noon.environment.hor", "environment Noon { time_of_day: 12 }"),
+            ("looks/cold.cube", ""),
+        ]);
+        for path in ["environments/storm_night.environment.hor", "environments/rain.environment.hor", "looks/cold.cube"] {
+            assert!(plan.kept.contains(path), "{path}");
+        }
+        assert!(!plan.kept.contains("environments/noon.environment.hor"));
     }
 
     #[test]

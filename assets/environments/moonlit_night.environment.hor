@@ -1,0 +1,23 @@
+// A clear night with a full moon and stars.
+environment MoonlitNight {
+    time_of_day: 23.5,
+    weather: {
+        clouds: 0.1,
+        rain: 0,
+        snow: 0,
+        thunder: 0,
+        temperature: 9,
+    },
+    wind: { strength: 0.1 },
+    fog: {
+        density: 0.003,
+        height: 3,
+        falloff: 0.2,
+    },
+    exposure: { bias: 0.3 },
+    grading: {
+        white_temperature: 5600,
+        saturation: 0.8,
+        contrast: 1.05,
+    },
+}

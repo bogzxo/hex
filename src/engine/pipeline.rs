@@ -8,8 +8,8 @@ use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D
 use horizon_core::Color;
 
 use super::document::{Component, Document, Entity, field_value, origin_near, triple, tuple, unquote};
-use super::inspector;
 use super::tags::TAGS;
+use super::{inspector, schema3d};
 
 pub(super) const COMPONENT: &str = "RenderPipeline2D";
 
@@ -352,17 +352,25 @@ fn changes_of(
         out.push(set(names, "Entity", &own));
     }
     component_changes((old, was), (entity, now), names, default, out);
-    // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
-    // `Child.sprite.tint: ...` one of an entity in it.
+    // `sprite.tint: ...` on an instance is a field of a component its prefab has, `Child.sprite.tint: ...` one of an
+    // entity in it, and `environment.fog.density: ...` one that is in a group. Entities begin with a large letter.
     for field in entity.fields.iter().filter(|field| field.name.contains('.')) {
         let value = field_value(&entity.fields, &now.source, &[&field.name]);
         let before = field_value(&old.fields, &was.source, &[&field.name]);
         let parts: Vec<_> = field.name.split('.').collect();
-        if let (Some(value), [children @ .., component, key]) = (value, parts.as_slice())
+        let is_component = |name: &str| name.starts_with(|letter: char| !letter.is_uppercase());
+        let parts = match parts.as_slice() {
+            [children @ .., component, group, key] if schema3d::is_group(group) && is_component(component) => {
+                Some((children, component, format!("{group}.{key}")))
+            }
+            [children @ .., component, key] => Some((children, component, (*key).to_owned())),
+            _ => None,
+        };
+        if let (Some(value), Some((children, component, key))) = (value, parts)
             && before != Some(value)
         {
             let names: Vec<_> = names.iter().cloned().chain(children.iter().map(|name| (*name).to_owned())).collect();
-            out.push(set(&names, component, &[((*key).to_owned(), value.to_owned())]));
+            out.push(set(&names, component, &[(key, value.to_owned())]));
         }
     }
 }
@@ -533,6 +541,22 @@ entity Hero: prefabs.Hero { position: (4, 0, 0) }
             edits("entity Hero", "entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
             ["add to '' scene 3d entity Cup { position: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]
         );
+    }
+
+    #[test]
+    fn a_running_3d_game_is_told_of_the_fields_in_the_groups_of_its_environment() {
+        let scene = "scene 3d\nentity Sky {\n    Environment3D environment {\n        quality: high,\n        fog: { density: 0.4 },\n    },\n}\nentity Far: prefabs.sky {\n    environment.fog.density: 0.1,\n    Lamp.fog.density: 1,\n    Room.sky.wind.strength: 2,\n}\n";
+        let edits = |from: &str, to: &str| {
+            assert!(scene.contains(from));
+            told(&news(&doc(scene), &doc(&scene.replace(from, to))))
+        };
+        assert_eq!(edits("{ density: 0.4 }", "{ density: 0.2, height: 3 }"), ["Sky Environment3D fog.density: 0.2, fog.height: 3"]);
+        assert_eq!(edits("density: 0.1", "density: 0.3"), ["Far environment fog.density: 0.3"]);
+        assert_eq!(edits("density: 1", "density: 2"), ["Far/Lamp fog density: 2"]);
+        assert_eq!(edits("strength: 2", "strength: 3"), ["Far/Room sky wind.strength: 3"]);
+        // What is taken out is as it is by itself.
+        let plain = edits("        fog: { density: 0.4 },\n", "");
+        assert!(plain.len() == 1 && plain[0].starts_with("Sky Environment3D fog.density: "), "{plain:?}");
     }
 
     #[test]

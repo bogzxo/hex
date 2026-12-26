@@ -11,7 +11,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 
+use super::ground3d::Kept;
+use super::lands::{Land, Lands, Sculpted};
 use super::masks::{Mask, Masks, Painted};
+use super::schema3d;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
@@ -50,6 +53,7 @@ struct Block {
 
 #[derive(Clone, Debug)]
 pub(super) struct Field {
+    /// One in a group of its component has the name of that before its own, `fog.density`.
     pub name: String,
     /// Where its name begins.
     start: usize,
@@ -59,6 +63,41 @@ pub(super) struct Field {
 impl Field {
     pub fn name_place(&self) -> Range<usize> {
         self.start..self.start + self.name.len()
+    }
+}
+
+/// Fields that a component has in a block of their own, `fog: { density: 0.4, },`.
+#[derive(Clone, Debug)]
+struct Group {
+    name: String,
+    /// Where its name begins.
+    start: usize,
+    /// The block with its braces.
+    value: Range<usize>,
+    block: Block,
+}
+
+/// Where fields are written: those that are there, the groups among them, and the block they are in.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    fields: &'a [Field],
+    /// `None` for an entity, which has the values of its prefab's groups as `environment.fog.density: 0.4`.
+    groups: Option<&'a [Group]>,
+    block: &'a Block,
+}
+
+impl Written<'_> {
+    fn field(&self, key: &str) -> Option<&Field> {
+        self.fields.iter().find(|field| field.name.eq_ignore_ascii_case(key))
+    }
+
+    fn group(&self, name: &str) -> Option<&Group> {
+        self.groups.into_iter().flatten().find(|group| group.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The group that `field` is in.
+    fn group_with(&self, field: &Field) -> Option<&Group> {
+        self.groups.into_iter().flatten().find(|group| group.value.contains(&field.start))
     }
 }
 
@@ -232,6 +271,7 @@ pub(super) struct Component {
     /// The instance name of `Kind name { ... }`.
     pub name: String,
     pub fields: Vec<Field>,
+    groups: Vec<Group>,
     range: Range<usize>,
     block: Block,
 }
@@ -260,6 +300,10 @@ impl Component {
 }
 
 impl Entity {
+    fn written(&self) -> Written<'_> {
+        Written { fields: &self.fields, groups: None, block: &self.block }
+    }
+
     pub fn component(&self, name: &str) -> Option<&Component> {
         self.components
             .iter()
@@ -570,6 +614,35 @@ pub(super) fn block_text(head: &str, entries: &[String]) -> String {
     text + "}"
 }
 
+/// Who goes through the fields of a file gives a value twice if a field is there twice. It is the same one, which is the first.
+fn in_order(mut edits: Vec<Change>) -> Vec<Change> {
+    edits.sort_by_key(|(range, _)| range.start);
+    edits.dedup_by(|next, last| next.0 == last.0);
+    edits
+}
+
+/// Fields as a block has them. Those of a component that are in a group, `fog.density`, stand together in the block of that.
+pub(super) fn entries_of(fields: Vec<(&str, String)>, has_groups: bool) -> Vec<String> {
+    let mut entries: Vec<(&str, Vec<String>)> = Vec::new();
+    for (key, value) in fields {
+        match key.split_once('.').filter(|_| has_groups) {
+            None => entries.push(("", vec![format!("{key}: {value}")])),
+            Some((group, name)) => {
+                let entry = format!("{name}: {value}");
+                match entries.iter_mut().find(|(known, _)| *known == group) {
+                    Some((_, inside)) => inside.push(entry),
+                    None => entries.push((group, vec![entry])),
+                }
+            }
+        }
+    }
+    let text = |(group, inside): (&str, Vec<String>)| match group {
+        "" => inside.concat(),
+        _ => block_text(&format!("{group}:"), &inside),
+    };
+    entries.into_iter().map(text).collect()
+}
+
 /// The things between commas in the inside of a block.
 fn split_entries(inside: &str) -> Vec<&str> {
     let Ok(parser) = Parser::new(inside) else {
@@ -758,6 +831,26 @@ impl<'a> Parser<'a> {
         fields
     }
 
+    /// The fields of a component, with those that it has in groups under their whole names.
+    fn fields_in_groups(&self, kind: &str, open: usize) -> (Vec<Field>, Vec<Group>) {
+        let fields = self.fields(open);
+        if !fields.iter().any(|field| self.source[field.value.clone()].starts_with('{')) || !schema3d::has_groups(kind) {
+            return (fields, Vec::new());
+        }
+        let (mut flat, mut groups) = (Vec::new(), Vec::new());
+        for field in fields {
+            let open = self.tokens.partition_point(|token| token.range.start < field.value.start);
+            if self.text(open) != "{" {
+                flat.push(field);
+                continue;
+            }
+            let inside = self.fields(open).into_iter();
+            flat.extend(inside.map(|inner| Field { name: format!("{}.{}", field.name, inner.name), ..inner }));
+            groups.push(Group { name: field.name, start: field.start, value: field.value, block: self.block(open) });
+        }
+        (flat, groups)
+    }
+
     /// Whether a component begins here, on the same line as the field before it: `Kind {` or `Kind name {`.
     fn begins_a_component(&self, members: &[usize]) -> bool {
         let word = |at: usize| self.text(at).starts_with(|c: char| c.is_alphabetic() || c == '_');
@@ -807,10 +900,12 @@ impl<'a> Parser<'a> {
                     removed.push((self.tokens[member].range.start..self.tokens[member + 1].range.end, name.to_owned()));
                 }
                 if component_word(kind) && component_name(name) && self.text(block) == "{" {
+                    let (fields, groups) = self.fields_in_groups(kind, block);
                     components.push(Component {
                         kind: kind.to_owned(),
                         name: unquote(name),
-                        fields: self.fields(block),
+                        fields,
+                        groups,
                         range: self.tokens[member].range.start
                             ..self.tokens[self.close(block)].range.end,
                         block: self.block(block),
@@ -962,6 +1057,8 @@ pub(super) struct Document {
     root: Option<PathBuf>,
     /// The pictures of its grounds that were painted.
     pub masks: Masks,
+    /// The heights of its terrains that were sculpted.
+    pub lands: Lands,
     /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
     /// numbers mean something else in another text.
     pub(super) chosen: Vec<usize>,
@@ -975,10 +1072,34 @@ struct Step {
     source: String,
     /// What was chosen in `source`.
     chosen: Vec<usize>,
-    /// The stroke on a mask that lies between here and there.
-    painted: Option<Arc<Painted>>,
+    /// The stroke that lies between here and there.
+    stroke: Option<Stroke>,
     /// What was written into other files together with this step.
     files: Option<Arc<[FileChange]>>,
+}
+
+/// What a stroke has changed beside the text.
+#[derive(Clone)]
+pub(super) enum Stroke {
+    Painted(Arc<Painted>),
+    Sculpted(Arc<Sculpted>),
+}
+
+impl Stroke {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Painted(painted) => painted.bytes(),
+            Self::Sculpted(sculpted) => sculpted.patch.bytes(),
+        }
+    }
+
+    /// The file or folder it is about.
+    fn path_mut(&mut self) -> &mut String {
+        match self {
+            Self::Painted(painted) => &mut Arc::make_mut(painted).path,
+            Self::Sculpted(sculpted) => &mut Arc::make_mut(sculpted).path,
+        }
+    }
 }
 
 /// The text of another file before and after a step, as when something is applied to a prefab.
@@ -989,8 +1110,8 @@ pub(super) struct FileChange {
     pub after: String,
 }
 
-/// How much of what was painted the steps of undo keep, in bytes.
-const PAINTED_LIMIT: usize = 256 << 20;
+/// How much of what was painted and sculpted the steps of undo keep, in bytes.
+const STROKES_LIMIT: usize = 256 << 20;
 
 impl Document {
     /// The line `entity` starts on, counted from 0.
@@ -1057,6 +1178,7 @@ impl Document {
             solid,
             root: None,
             masks: Masks::default(),
+            lands: Lands::default(),
             chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -1166,12 +1288,17 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.source != self.saved || self.unsaved_masks().next().is_some()
+        self.source != self.saved || self.unsaved_masks().next().is_some() || self.unsaved_lands().next().is_some()
     }
 
     /// The masks whose files don't have what was painted.
     pub(super) fn unsaved_masks(&self) -> impl Iterator<Item = (&str, &Mask)> {
         self.masks.unsaved(&self.source)
+    }
+
+    /// The terrains whose files don't have what was sculpted.
+    pub(super) fn unsaved_lands(&self) -> impl Iterator<Item = (&str, &Land)> {
+        self.lands.unsaved(&self.source)
     }
 
     /// The text its file has, as far as Hex knows.
@@ -1187,7 +1314,7 @@ impl Document {
 
     /// Another number after each change and after each save.
     pub(super) fn state(&self) -> u64 {
-        self.revision.max(self.kept).max(self.masks.newest())
+        self.revision.max(self.kept).max(self.masks.newest()).max(self.lands.newest())
     }
 
     /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
@@ -1264,8 +1391,8 @@ impl Document {
     }
 
     /// The way back to a text in which was chosen what the view said last.
-    fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
-        Step { source, chosen: self.chosen.clone(), painted, files: None }
+    fn step(&self, source: String, stroke: Option<Stroke>) -> Step {
+        Step { source, chosen: self.chosen.clone(), stroke, files: None }
     }
 
     fn add_step(&mut self, step: Step) {
@@ -1274,10 +1401,10 @@ impl Document {
         }
         self.undo.push(step);
         self.redo.clear();
-        let painted = |step: &Step| step.painted.as_ref().map_or(0, |painted| painted.bytes());
-        let mut bytes: usize = self.undo.iter().map(painted).sum();
-        while bytes > PAINTED_LIMIT && self.undo.len() > 1 {
-            bytes -= painted(&self.undo.remove(0));
+        let kept = |step: &Step| step.stroke.as_ref().map_or(0, Stroke::bytes);
+        let mut bytes: usize = self.undo.iter().map(kept).sum();
+        while bytes > STROKES_LIMIT && self.undo.len() > 1 {
+            bytes -= kept(&self.undo.remove(0));
         }
     }
 
@@ -1297,9 +1424,9 @@ impl Document {
         if redo { &self.redo } else { &self.undo }.last()?.files.clone()
     }
 
-    /// A stroke on a mask is one step, together with what it changed in the text.
-    pub(super) fn finish_painting(&mut self, before: String, painted: Painted) {
-        let step = self.step(before, Some(Arc::new(painted)));
+    /// A stroke on a mask or a terrain is one step, together with what it changed in the text.
+    pub(super) fn finish_stroke(&mut self, before: String, stroke: Stroke) {
+        let step = self.step(before, Some(stroke));
         self.add_step(step);
     }
 
@@ -1334,29 +1461,45 @@ impl Document {
         Ok(())
     }
 
-    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, since the
-    /// one it has belongs to the document of the old name.
+    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, and a terrain that is
+    /// sculpted and not saved a folder, since the ones they have belong to the document of the old name.
     pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
-        let painted: Vec<String> = self.unsaved_masks().map(|(mask, _)| mask.to_owned()).collect();
+        let painted = self.unsaved_masks().map(|(mask, _)| (mask.to_owned(), Kept::Mask));
+        let changed: Vec<_> = painted.chain(self.unsaved_lands().map(|(land, _)| (land.to_owned(), Kept::Land))).collect();
         self.path = path;
         self.root = None;
-        for old in painted {
+        for (old, kept) in changed {
             let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
             let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
-            let new = super::ground3d::free_path(self, ground, root);
+            let new = super::ground3d::free_path(self, kept, ground, root);
             let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
             self.source = named(&self.source);
             for step in self.undo.iter_mut().chain(&mut self.redo) {
                 step.source = named(&step.source);
-                if let Some(painted) = step.painted.as_mut().filter(|painted| painted.path == old) {
-                    Arc::make_mut(painted).path.clone_from(&new);
-                }
             }
-            self.masks.rename(&old, &new, root);
+            self.rename_strokes(&old, &new);
+            match kept {
+                Kept::Mask => self.masks.rename(&old, &new, root),
+                Kept::Land => self.lands.move_to(&old, &new, root),
+            }
         }
         // The entities know their places in the text.
         let source = self.source.clone();
         _ = self.replace_source(source);
+    }
+
+    fn rename_strokes(&mut self, old: &str, new: &str) {
+        let steps = self.undo.iter_mut().chain(&mut self.redo);
+        for path in steps.filter_map(|step| step.stroke.as_mut()).map(Stroke::path_mut).filter(|path| **path == *old) {
+            new.clone_into(path);
+        }
+    }
+
+    /// A picture or a terrain of it has another name now, together with its files.
+    pub(super) fn rename_kept(&mut self, old: &str, new: &str, root: &Path) {
+        self.rename_strokes(old, new);
+        self.masks.rename(old, new, root);
+        self.lands.rename(old, new, root);
     }
 
     pub fn undo(&mut self) {
@@ -1374,15 +1517,17 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, chosen, painted, files }: Step, back: bool) -> Step {
-        if let Some(painted) = &painted {
-            self.masks.step(painted, back, next_revision());
+    fn go_to(&mut self, Step { source, chosen, mut stroke, files }: Step, back: bool) -> Step {
+        match &mut stroke {
+            Some(Stroke::Painted(painted)) => self.masks.step(painted, back, next_revision()),
+            Some(Stroke::Sculpted(sculpted)) => self.lands.step(Arc::make_mut(sculpted), next_revision()),
+            None => {}
         }
         let here = self.source.clone();
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted, files }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), stroke, files }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1436,7 +1581,7 @@ impl Document {
         }
         let values = values.map(|(key, old, new, places)| (key, triple_to(old, places), triple_to(new, places)));
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
-        Ok(self.field_edits(&node.fields, &node.block, changed))
+        Ok(self.field_edits(node.written(), changed))
     }
 
     pub fn depth(&self, index: usize) -> usize {
@@ -1532,12 +1677,13 @@ impl Document {
     }
 
     /// Adds fields to a block behind those it has, so that they are before the components and children.
-    fn add_fields(&self, fields: &[Field], block: &Block, entries: &[String]) -> Vec<Change> {
-        let source = &self.source;
+    fn add_fields(&self, written: Written<'_>, entries: &[String]) -> Vec<Change> {
+        let (source, block) = (&self.source, written.block);
         if entries.is_empty() || !source[block.start..block.close].contains('\n') {
             return self.append(block, entries);
         }
-        let last = fields.iter().map(|field| &field.value).max_by_key(|value| value.end);
+        let groups = written.groups.into_iter().flatten().map(|group| &group.value);
+        let last = written.fields.iter().map(|field| &field.value).chain(groups).max_by_key(|value| value.end);
         let behind = last.map_or(block.start, |value| value.end);
         let (line_end, inner) = match last {
             Some(value) => (self.line_end(behind), self.indentation(value.start).to_owned()),
@@ -1560,43 +1706,76 @@ impl Document {
     }
 
     /// Gives fields of a block a value, those it has where they are.
-    fn field_edits<'a>(
-        &self,
-        fields: &[Field],
-        block: &Block,
-        values: impl IntoIterator<Item = (&'a str, String)>,
-    ) -> Vec<Change> {
+    fn field_edits<'a>(&self, written: Written<'_>, values: impl IntoIterator<Item = (&'a str, String)>) -> Vec<Change> {
+        let block = written.block;
+        let one_line = !self.source[block.start..block.close].contains('\n');
         let (mut edits, mut added) = (Vec::new(), Vec::new());
         for (key, value) in values {
-            match fields.iter().find(|field| field.name.eq_ignore_ascii_case(key)) {
+            match written.field(key) {
                 Some(field) => edits.push((field.value.clone(), value)),
-                None => added.push(format!("{key}: {value}")),
+                None => added.push((key, value)),
             }
         }
-        // Who goes through the fields of a file gives a value twice if a field is there twice. It is the same one, which is the first.
-        edits.sort_by_key(|(range, _)| range.start);
-        edits.dedup_by(|next, last| next.0 == last.0);
-        if !edits.is_empty() && !added.is_empty() && !self.source[block.start..block.close].contains('\n') {
+        // What is new in a group that is there goes into the block of that one.
+        let mut is_anew = false;
+        if written.groups.is_some() {
+            let mut groups: Vec<(&Group, Vec<String>)> = Vec::new();
+            added.retain(|(key, value)| {
+                let Some((group, name)) = key.split_once('.').and_then(|(of, name)| Some((written.group(of)?, name))) else {
+                    return true;
+                };
+                let entry = format!("{name}: {value}");
+                match groups.iter_mut().find(|(known, _)| known.start == group.start) {
+                    Some((_, entries)) => entries.push(entry),
+                    None => groups.push((group, vec![entry])),
+                }
+                false
+            });
+            for (group, entries) in groups {
+                let of_group = |range: &Range<usize>| range.start >= group.block.start && range.end <= group.block.close;
+                if self.source[group.block.start..group.block.close].contains('\n') {
+                    let fields: Vec<_> = written.fields.iter().filter(|field| of_group(&field.value)).cloned().collect();
+                    edits.extend(self.add_fields(Written { fields: &fields, groups: None, block: &group.block }, &entries));
+                    continue;
+                }
+                // On one line it is written anew, with the values that it gets.
+                let (inside, rest): (Vec<_>, Vec<_>) = edits.into_iter().partition(|(range, _)| of_group(range));
+                edits = rest;
+                let inner = self.with_edits(group.block.start..group.block.close, inside);
+                let all: Vec<_> = split_entries(&inner).into_iter().map(str::to_owned).chain(entries).collect();
+                let text = block_text("", &all);
+                let text = if one_line { text } else { indented(&text, self.indentation(group.start)) };
+                edits.push((group.value.clone(), text.trim_start().to_owned()));
+                is_anew = true;
+            }
+        }
+        let added = entries_of(added, written.groups.is_some());
+        let mut edits = in_order(edits);
+        if one_line && !edits.is_empty() && (!added.is_empty() || is_anew) {
             // More fields give each entry of such a block a new line, so all of it is written anew, with the values in it.
-            let (mut inner, mut kept) = (String::new(), block.start);
-            for (range, value) in &edits {
-                inner.push_str(&self.source[kept..range.start]);
-                inner.push_str(value);
-                kept = range.end;
-            }
-            inner.push_str(&self.source[kept..block.close]);
-            return vec![self.spread(block, &inner, &added)];
+            return vec![self.spread(block, &self.with_edits(block.start..block.close, edits), &added)];
         }
-        edits.extend(self.add_fields(fields, block, &added));
+        edits.extend(self.add_fields(written, &added));
         edits
     }
 
+    /// A part of the text as it is after these edits in it.
+    fn with_edits(&self, part: Range<usize>, edits: Vec<Change>) -> String {
+        let (mut text, mut kept) = (String::new(), part.start);
+        for (range, value) in in_order(edits) {
+            text.push_str(&self.source[kept..range.start]);
+            text.push_str(&value);
+            kept = range.end;
+        }
+        text + &self.source[kept..part.end]
+    }
+
     /// The fields of an entity or of one of its components, and the block they are in.
-    fn fields_of(&self, index: usize, component: Option<usize>) -> (&[Field], &Block) {
+    fn fields_of(&self, index: usize, component: Option<usize>) -> Written<'_> {
         let node = &self.entities[index];
-        match component {
-            Some(component) => (&node.components[component].fields, &node.components[component].block),
-            None => (&node.fields, &node.block),
+        match component.map(|at| &node.components[at]) {
+            Some(Component { fields, groups, block, .. }) => Written { fields, groups: Some(groups), block },
+            None => node.written(),
         }
     }
 
@@ -1607,8 +1786,7 @@ impl Document {
         key: &str,
         value: String,
     ) -> Result<(), String> {
-        let (fields, block) = self.fields_of(index, component);
-        self.patch(self.field_edits(fields, block, [(key, value)]), true)
+        self.patch(self.field_edits(self.fields_of(index, component), [(key, value)]), true)
     }
 
     /// Writes several fields as one step back.
@@ -1618,9 +1796,8 @@ impl Document {
         component: Option<usize>,
         values: Vec<(String, String)>,
     ) -> Result<(), String> {
-        let (fields, block) = self.fields_of(index, component);
         let values = values.iter().map(|(key, value)| (key.as_str(), value.clone()));
-        self.patch(self.field_edits(fields, block, values), true)
+        self.patch(self.field_edits(self.fields_of(index, component), values), true)
     }
 
     pub fn transform(
@@ -1647,14 +1824,14 @@ impl Document {
             ("origin", origin(old.pivot), origin(value.pivot)),
         ];
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
-        Ok(self.field_edits(&node.fields, &node.block, changed))
+        Ok(self.field_edits(node.written(), changed))
     }
 
     fn edits_for(&self, index: usize, write: &Write) -> Result<Vec<Change>, String> {
         Ok(match write {
             Write::Fields(component, values) => {
-                let (fields, block) = self.fields_of(index, *component);
-                self.field_edits(fields, block, values.iter().map(|(key, value)| (key.as_str(), value.clone())))
+                let values = values.iter().map(|(key, value)| (key.as_str(), value.clone()));
+                self.field_edits(self.fields_of(index, *component), values)
             }
             Write::Place(place) => self.place_edits(index, *place)?,
             Write::Transform(transform) => self.transform_edits(index, *transform)?,
@@ -1666,7 +1843,7 @@ impl Document {
                 vec![(self.removal(&self.entities[index].components[*component].range), String::new())]
             }
             Write::NoField(key) => {
-                let (fields, block) = self.fields_of(index, None);
+                let Written { fields, block, .. } = self.fields_of(index, None);
                 let gone = fields.iter().filter(|field| field.name.eq_ignore_ascii_case(key));
                 let gone: Vec<_> = gone.map(|field| field.start..field.value.end).collect();
                 if gone.is_empty() {
@@ -2183,7 +2360,7 @@ impl Document {
         if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
             return Vec::new();
         }
-        let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
+        let entries = entries_of(fields.iter().map(|(key, value)| (*key, (*value).to_owned())).collect(), true);
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
         self.append(&node.block, &[text])
     }
@@ -2219,8 +2396,7 @@ impl Document {
         key: &str,
         value: String,
     ) -> Result<(), String> {
-        let (fields, block) = self.fields_of(index, component);
-        self.patch(self.field_edits(fields, block, [(key, value)]), false)
+        self.patch(self.field_edits(self.fields_of(index, component), [(key, value)]), false)
     }
 
     /// Whose field an override such as `sprite.tint` or `Arm.sprite.tint` of `index` sets, and its name. What isn't in
@@ -2232,7 +2408,8 @@ impl Document {
                 return self.overridden(child, rest);
             }
             let component = self.entities[index].components.iter().position(|component| component.name == name);
-            if component.is_some() && !rest.contains('.') {
+            // It may be in a group, `environment.fog.density`.
+            if component.is_some() && rest.matches('.').count() <= 1 {
                 return (index, component, rest);
             }
         }
@@ -2294,7 +2471,7 @@ impl Document {
         let is_hidden = |field: &&Field| {
             let is_added = field.name.split_once('.').is_some_and(|(of, _)| added.contains(&of));
             let (entity, component, key) = self.overridden(id, &field.name);
-            let is_said = || self.fields_of(entity, component).0.iter().any(|own| own.name.eq_ignore_ascii_case(key));
+            let is_said = || self.fields_of(entity, component).field(key).is_some();
             is_added && (entity, component) != (id, None) && is_said()
         };
         let hidden: Vec<_> = node.fields.iter().filter(is_hidden).map(|field| field.start..field.value.end).collect();
@@ -2480,19 +2657,33 @@ impl Document {
 
     /// Takes a field out of each of these, as one step. A component of a copy that says nothing more goes with it.
     pub fn take_fields_out(&mut self, fields: &[(usize, Option<usize>, &str)]) -> Result<(), String> {
-        let mut ranges = vec![];
-        for (id, component, key) in fields {
-            let (written, block) = self.fields_of(*id, *component);
-            let Some(field) = written.iter().find(|field| field.name.eq_ignore_ascii_case(key)) else { continue };
-            let node = &self.entities[*id];
-            ranges.extend(match component.map(|at| &node.components[at]) {
-                Some(component) if written.len() == 1 && !self.has_comment(block) => {
-                    self.removals(&node.block, vec![component.range.clone()])
-                }
-                _ => self.removals(block, vec![field.start..field.value.end]),
-            });
+        self.take_out(fields.iter().flat_map(|field| self.field_removal(*field, true)).collect())
+    }
+
+    /// Takes a field out, so that it is what the component is by itself. That stays, also with nothing in it.
+    pub fn reset_field(&mut self, id: usize, component: Option<usize>, key: &str) -> Result<(), String> {
+        self.take_out(self.field_removal((id, component, key), false))
+    }
+
+    /// What goes with a field. `whole` says that a component goes with its last one.
+    fn field_removal(&self, (id, component, key): (usize, Option<usize>, &str), whole: bool) -> Vec<Range<usize>> {
+        let written = self.fields_of(id, component);
+        let Some(field) = written.field(key) else { return vec![] };
+        let node = &self.entities[id];
+        let is_only = |group: &Group| written.fields.iter().filter(|field| group.value.contains(&field.start)).count() == 1;
+        match (component.map(|at| &node.components[at]), written.group_with(field)) {
+            (Some(component), _) if whole && written.fields.len() == 1 && !self.has_comment(written.block) => {
+                self.removals(&node.block, vec![component.range.clone()])
+            }
+            // A group that says nothing more goes with its last field.
+            (_, Some(group)) if is_only(group) && !self.has_comment(&group.block) => {
+                self.removals(written.block, vec![group.start..group.value.end])
+            }
+            (_, group) => {
+                let block = group.map_or(written.block, |group| &group.block);
+                self.removals(block, vec![field.start..field.value.end])
+            }
         }
-        self.take_out(ranges)
     }
 
     fn has_comment(&self, block: &Block) -> bool {
@@ -3547,6 +3738,57 @@ entity Yard {
         let material = document.entities[0].component("Material3D").unwrap();
         assert_eq!(field_value(&material.fields, &document.source, &["model_maps"]), Some("false"));
         assert!(field_value(&material.fields, &document.source, &["normal_map"]).is_some());
+    }
+
+    /// The fields of the environment are in blocks inside its component, and here they have names such as `fog.density`.
+    #[test]
+    fn a_field_of_a_group_is_written_into_the_block_of_that() {
+        let with = |inside: &str| {
+            let source = format!("scene 3d\n\nentity Sky {{\n    position: (0, 0, 0),\n    Environment3D environment {inside},\n}}\n");
+            Document::parse("Main.scene.hor".into(), source).unwrap()
+        };
+        let written = |inside: &str, values: &[(&str, &str)]| {
+            let mut document = with(inside);
+            let values = values.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+            document.write_fields(0, Some(0), values).unwrap();
+            let again = Document::parse("Main.scene.hor".into(), document.source.clone()).unwrap();
+            let names = |document: &Document| document.entities[0].components[0].fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&document), names(&again));
+            let from = document.source.find("environment {").unwrap() + "environment ".len();
+            document.source[from..].strip_suffix(",\n}\n").unwrap().replace("\n    ", "\n")
+        };
+        // A new group, one that is there on lines of its own, and a field that is in none.
+        assert_eq!(written("{}", &[("fog.density", "0.4"), ("fog.height", "3")]), "{\n    fog: {\n        density: 0.4,\n        height: 3,\n    },\n}");
+        let lines = "{\n        fog: {\n            density: 0.4, // thick\n        },\n        quality: balanced,\n    }";
+        assert_eq!(
+            written(lines, &[("fog.density", "0.1"), ("fog.height", "3"), ("wind.strength", "1"), ("lod_error", "2")]),
+            "{\n    fog: {\n        density: 0.1, // thick\n        height: 3,\n    },\n    quality: balanced,\n    wind: {\n        strength: 1,\n    },\n    lod_error: 2,\n}"
+        );
+        // One on a line keeps that for a new value, and gets lines for a new field.
+        let line = "{\n        fog: { density: 0.4 },\n    }";
+        assert_eq!(written(line, &[("fog.density", "0.1")]), "{\n    fog: { density: 0.1 },\n}");
+        let more = [("fog.density", "0.1"), ("fog.height", "3")];
+        assert_eq!(written(line, &more), "{\n    fog: {\n        density: 0.1,\n        height: 3,\n    },\n}");
+        assert_eq!(written("{ fog: { density: 0.4 }, quality: balanced }", &more), "{\n    fog: {\n        density: 0.1,\n        height: 3,\n    },\n    quality: balanced,\n}");
+
+        // A group goes with its last field, and the component stays.
+        let mut document = with("{\n        fog: { density: 0.4 },\n        sky: {\n            mode: color,\n            intensity: 2,\n        },\n    }");
+        document.reset_field(0, Some(0), "fog.density").unwrap();
+        document.reset_field(0, Some(0), "sky.mode").unwrap();
+        assert!(document.source.contains("environment {\n        sky: {\n            intensity: 2,\n        },\n    },"), "{}", document.source);
+        document.reset_field(0, Some(0), "sky.intensity").unwrap();
+        assert_eq!(document.source, with("{}").source);
+    }
+
+    #[test]
+    fn a_copy_names_the_group_of_what_it_changes_and_gives_it_to_the_prefab() {
+        let prefab = "prefab 3d\n\nentity Sky {\n    position: (0, 0, 0),\n    Environment3D environment {\n        fog: { density: 0.4 },\n    },\n}\n";
+        let mut prefab = Document::parse("sky.prefab.hor".into(), prefab.into()).unwrap();
+        let scene = "scene 3d\n\nentity Sky: prefabs.sky {\n    position: (0, 0, 0),\n    environment.fog.density: 0.1,\n    environment.wind.strength: 0.5,\n}\n";
+        let scene = Document::parse("Main.scene.hor".into(), scene.into()).unwrap();
+        scene.apply_to_prefab(0, &mut prefab).unwrap();
+        assert!(prefab.source.contains("fog: { density: 0.1 },"), "{}", prefab.source);
+        assert!(prefab.source.contains("wind: {\n            strength: 0.5,\n        },"), "{}", prefab.source);
     }
 
     #[test]

@@ -188,7 +188,7 @@ impl EngineWorkspaceView {
         use super::Drag;
         let changing = matches!(
             self.drag,
-            Some(Drag::Gizmo { .. } | Drag::Scrub { .. } | Drag::Range { .. } | Drag::Popover { .. })
+            Some(Drag::Gizmo { .. } | Drag::Scrub { .. } | Drag::Range { .. } | Drag::Environment { .. } | Drag::Popover { .. })
         );
         if changing || self.drags_3d() {
             return;

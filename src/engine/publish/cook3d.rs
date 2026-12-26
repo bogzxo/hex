@@ -12,6 +12,7 @@ use horizon::scene3d::{cook_game, finish_light};
 
 use super::package::{Entries, Files, is_3d_document};
 use super::reach::{self, Plan};
+use super::super::presets3d;
 use super::Event;
 
 /// What a pack doesn't need once the game is cooked.
@@ -36,11 +37,13 @@ pub(super) fn cook(
     cancel: Option<&AtomicBool>,
     emit: &mut dyn FnMut(Event),
 ) -> Result<Cooked, String> {
-    let documents: Vec<String> =
+    let mut documents: Vec<String> =
         entries.iter().filter(|(path, bytes)| path.ends_with(".hor") && is_3d_document(bytes)).map(|(path, _)| path.clone()).collect();
     if documents.is_empty() {
         return Ok(Cooked::default());
     }
+    // Their tables of colors come along.
+    documents.extend(entries.keys().filter(|path| path.ends_with(presets3d::ENDING)).cloned());
     let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
     let mut service = CookService::new(root, WorkScheduler::new(workers));
     let mut said = Instant::now();

@@ -1,0 +1,14 @@
+// Damp air and little color, for a volume in a cellar or a tunnel.
+environment DarkCellar {
+    fog: {
+        density: 0.02,
+        falloff: 0,
+        color: (0.6, 0.66, 0.62),
+    },
+    exposure: { bias: -0.8 },
+    grading: {
+        white_temperature: 6100,
+        saturation: 0.75,
+        contrast: 1.1,
+    },
+}

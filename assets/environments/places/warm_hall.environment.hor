@@ -1,0 +1,18 @@
+// Candles and dust in the light, for a volume in a hall or a tavern.
+environment WarmHall {
+    fog: {
+        density: 0.008,
+        falloff: 0,
+        color: (1, 0.83, 0.62),
+    },
+    exposure: { bias: 0.2 },
+    bloom: {
+        intensity: 0.45,
+        threshold: 0.9,
+    },
+    grading: {
+        white_temperature: 7600,
+        saturation: 1.1,
+        contrast: 1.05,
+    },
+}

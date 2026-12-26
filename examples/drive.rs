@@ -19,6 +19,7 @@
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
 //! film out/frames 2        from here on write every second frame into a folder, with the pointer's place in pointer.txt.
 //!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
+//! time                     from here on render every frame and take its time until the GPU is done; again: print them
 //! say done                 print a word and how long the script has run
 //! ```
 //!
@@ -56,6 +57,8 @@ struct Hex {
     at: Vec2,
     held: Modifiers,
     longest: Duration,
+    /// What each frame has taken, in milliseconds, while they are timed.
+    times: Option<Vec<f64>>,
     film: Option<Film>,
 }
 
@@ -81,6 +84,7 @@ impl Hex {
             at: Vec2::ZERO,
             held: Modifiers::default(),
             longest: Duration::ZERO,
+            times: None,
             film: None,
         }
     }
@@ -104,6 +108,13 @@ impl Hex {
         let began = Instant::now();
         self.engine.tick(FRAME.as_secs_f32());
         self.longest = self.longest.max(began.elapsed());
+        if let Some(mut times) = self.times.take() {
+            self.render();
+            // The pixel is there once the GPU is done with the frame.
+            _ = pollster::block_on(self.target.read_rgba_region(&self.gpu, 0, 0, 1, 1)).expect("a pixel");
+            times.push(began.elapsed().as_secs_f64() * 1000.0);
+            self.times = Some(times);
+        }
         std::thread::sleep(FRAME.saturating_sub(began.elapsed()));
     }
 
@@ -308,6 +319,15 @@ impl Hex {
                     Film { folder: folder.into(), every, seen: 0, pointer }
                 });
             }
+            "time" => match self.times.take() {
+                None => self.times = Some(vec![]),
+                Some(mut times) => {
+                    times.sort_by(f64::total_cmp);
+                    let at = |share: f64| times.get((times.len() as f64 * share) as usize).or(times.last()).copied().unwrap_or(0.0);
+                    let (middle, most, longest) = (at(0.5), at(0.95), at(1.0));
+                    println!("{} frames: median {middle:.1} ms, 95 % within {most:.1} ms, longest {longest:.1} ms", times.len());
+                }
+            },
             "shot" => {
                 let part = (words.len() == 5).then(|| [number(1), number(2), number(3), number(4)]);
                 self.shot(Path::new(words[0]), part);

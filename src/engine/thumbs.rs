@@ -276,6 +276,7 @@ pub(super) fn type_icon(path: &Path) -> (&'static str, &'static str) {
         (".prefab.hor", "package", "\u{25c7}"),
         (".scene.hor", "layers", "\u{25b1}"),
         (".layout.hor", "layout", "\u{25a4}"),
+        (super::presets3d::ENDING, "cloud", "\u{2601}"),
         (".sheet.hor", "file-media", "\u{25a3}"),
         (".hor", "file-code", "\u{2039}\u{203a}"),
         (".png", "file-media", "\u{25a3}"),

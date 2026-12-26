@@ -22,7 +22,7 @@ use super::document::{
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
-use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
+use super::{Hit, Region, environment3d, label, pill, pipeline, prefabs, schema3d};
 
 /// How long what the disk said about the prefab of the selection is taken as it was.
 const RECHECK: Duration = Duration::from_millis(250);
@@ -90,6 +90,16 @@ fn is_curve(key: &str, value: &str) -> bool {
     points || easing
 }
 
+/// `value` as a slider from one end of `range` to the other gives it: with no more digits than a pixel of it makes a difference.
+pub(super) fn even(value: f32, range: (f32, f32), whole: bool) -> f32 {
+    /// About how long a slider is.
+    const PIXELS: f32 = 200.0;
+    let grain = if whole { 0 } else { ((range.1 - range.0).abs().max(1e-6) / PIXELS).log10().floor() as i32 };
+    // Through a whole power of ten, so that 0.3 stays 0.3.
+    let steps = 10_f32.powi(grain.abs());
+    if grain < 0 { (value * steps).round() / steps } else { (value / steps).round() * steps }
+}
+
 /// The slider of a bounded field inside its box.
 pub(super) fn slider(field: Rect) -> Rect {
     Rect::new(
@@ -102,10 +112,14 @@ pub(super) fn slider(field: Rect) -> Rect {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Property {
+    /// Whose it is, when that isn't the chosen entity, as in the tab Environment.
+    pub entity: Option<usize>,
     pub component: Option<usize>,
     pub key: Rc<str>,
     pub kind: Kind,
     pub range: Option<(f32, f32)>,
+    /// What its number counts, where the value doesn't say it.
+    pub unit: &'static str,
     /// What the script has for it while no document has a value.
     pub plain: Option<Rc<str>>,
     /// The cases of the enum it is one of.
@@ -117,10 +131,12 @@ impl Property {
         // Only an entity has tags. A script can have a field of that name.
         let kind = if component.is_none() && key == TAGS { Kind::Tags } else { classify(key, value) };
         Self {
+            entity: None,
             component,
             key: key.into(),
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
+            unit: "",
             plain: None,
             words: None,
         }
@@ -168,6 +184,15 @@ fn range(key: &str) -> (f32, f32) {
 /// Whether a field counts something, so that a slider stops at whole numbers.
 pub(super) fn whole(key: &str) -> bool {
     matches!(last(key), "gi_rays" | "gi_bounces")
+}
+
+/// What a component calls a field. One of a copy's prefab has the name of the component before that, and one in a group of
+/// its component keeps the name of the group, `fog.density`.
+fn own_name(property: &Property) -> &str {
+    match (property.component, property.key.split_once('.')) {
+        (None, Some((_, name))) => name,
+        _ => &property.key,
+    }
 }
 
 /// The field an override such as `sprite.roughness` sets.
@@ -306,7 +331,7 @@ pub(super) fn is_name(property: &Property, raw: &str) -> bool {
 }
 
 /// A line of the inspector, made when the selection or a document changes.
-enum Item {
+pub(super) enum Item {
     /// The composed picture of the prefab the selection is or instances.
     Preview {
         path: Rc<Path>,
@@ -336,6 +361,8 @@ enum Item {
     Group(Rc<str>),
     /// Opens the rig of this model, below the mesh of an entity that moves its bones.
     Rig(Rc<str>),
+    /// One of the large controls of the tab Environment.
+    Control(environment3d::Control),
     Field {
         property: Property,
         label: Rc<str>,
@@ -364,13 +391,14 @@ impl Item {
             Self::Section { .. } => 29.0,
             Self::Heading { .. } => 28.0,
             Self::Note { .. } | Self::Group(_) => 24.0,
+            Self::Control(control) => control.height(),
         }
     }
 }
 
 /// A parameter without a value. Where that is a mistake it is in the colour of one.
 #[derive(Clone, Copy)]
-struct Missing {
+pub(super) struct Missing {
     text: &'static str,
     more: &'static str,
     is_wrong: bool,
@@ -443,10 +471,13 @@ fn title_of(key: &str) -> String {
     match name {
         "rotation" => return "Rotation (\u{b0})".into(),
         "cast_shadows" => return "Casts shadow".into(),
-        "orm_map" => return "ORM map".into(),
         _ => {}
     }
-    let spaced = name.replace('_', " ");
+    let word = |word: &str| match word {
+        "orm" | "lut" | "lod" | "ev100" => word.to_ascii_uppercase(),
+        _ => word.to_owned(),
+    };
+    let spaced = name.split('_').map(word).collect::<Vec<_>>().join(" ");
     let mut chars = spaced.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -512,7 +543,7 @@ impl Inspector {
     }
 
     /// The line of a field of a component of `kind`, which the entity or its prefab has.
-    fn field(
+    pub(super) fn field(
         &self,
         (doc, id, root): (&Document, usize, Option<&Path>),
         kind: &str,
@@ -545,11 +576,12 @@ impl Inspector {
                 let path = root?.join(file);
                 (thumbs::drawable(&path) && path.is_file()).then(|| Rc::from(path))
             });
-        let declared = self.script_field(kind, last(&property.key));
+        let name = own_name(&property);
+        let declared = self.script_field(kind, name);
         // A field of a script is explained by the `///` above it.
         let help = match declared {
             Some(field) => &*field.note,
-            None => field_help(kind, last(&property.key)).unwrap_or_default(),
+            None => field_help(kind, name).unwrap_or_default(),
         };
         let gap = if help.is_empty() { "" } else { "\n" };
         Item::Field {
@@ -653,7 +685,7 @@ impl Inspector {
         let mut is_shared = true;
         for mut item in items {
             match &mut item {
-                Item::Heading { .. } | Item::Preview { .. } | Item::Rig(_) => continue,
+                Item::Heading { .. } | Item::Preview { .. } | Item::Rig(_) | Item::Control(_) => continue,
                 Item::Buttons { several, .. } => {
                     if others.iter().any(|other| doc.entities[other.id].base.is_none()) {
                         continue;
@@ -818,12 +850,19 @@ impl Inspector {
             }
             // A field keeps its place when it gets a value: those of a known component stand as the component has them.
             let known = schema3d::fields(&component.kind);
-            let known: Vec<_> = known.iter().flat_map(|fields| fields.iter()).collect();
+            let mut known: Vec<_> = known.iter().flat_map(|fields| fields.iter()).collect();
+            // What is in no group stands above the first of them.
+            known.sort_by_key(|field| field.name.contains('.'));
+            let mut group = None;
             for field in &known {
+                let now = field.name.split_once('.').map(|(group, _)| group);
+                if now != group {
+                    items.extend(now.map(|name| Item::Group(environment3d::title(name).into())));
+                    group = now;
+                }
                 let written = field_value(&component.fields, &doc.source, &[&field.name]);
-                let mut property = Property::new(Some(i), &field.name, written.unwrap_or(&field.value));
-                (property.kind, property.range) = (schema3d::editor(field.kind), None);
-                items.push(self.field((doc, id, root), &component.kind, property, written.unwrap_or(&field.value)));
+                let raw = written.unwrap_or(&field.value);
+                items.push(self.field((doc, id, root), &component.kind, known_property(i, &component.kind, field, raw), raw));
             }
             for field in &component.fields {
                 if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
@@ -1073,11 +1112,21 @@ fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The property of a field of a 3D component, which has `raw` or would have it.
+pub(super) fn known_property(component: usize, kind: &str, field: &schema3d::Field, raw: &str) -> Property {
+    let mut property = Property::new(Some(component), &field.name, raw);
+    (property.kind, property.range) = (schema3d::editor(field.kind), None);
+    if let Some((range, unit)) = environment3d::shown(kind, &field.name).filter(|_| measure(raw).is_some()) {
+        (property.kind, property.range, property.unit) = (Kind::Bounded, Some(range), unit);
+    }
+    property
+}
+
 /// The property of a field that a document leaves out.
 fn of_engine(component: Option<usize>, kind: &str, key: &str, raw: &str) -> Property {
     let mut property = Property::new(component, key, raw);
     // A word looks like a text where only the engine knows the others.
-    if schema3d::choices(kind, last(key)).is_some() {
+    if schema3d::choices(kind, own_name(&property)).is_some() {
         property.kind = Kind::Choice;
     }
     property
@@ -1179,199 +1228,7 @@ impl Inspector {
             (bounds.height - 74.0).max(0.0),
         );
         self.room.set(clip.height);
-        let mut end = clip.y - self.scroll;
-        let font = ctx.font;
-        ctx.canvas.clipped(clip, |canvas| {
-            for item in items.iter() {
-                let y = end;
-                end += item.height();
-                match item {
-                    Item::Preview { path, name } => {
-                        let picture = Rect::new(clip.x + 9.0, y, 40.0, 40.0);
-                        if !picture.intersects(clip) {
-                            continue;
-                        }
-                        let thumb = thumbs.get(path);
-                        thumbs::paint(canvas, t, font, picture, &thumb, path, true, 1.0);
-                        let x = picture.right() + 10.0;
-                        label(canvas, font, name, x, picture.y + 4.0, t.text);
-                        label(
-                            canvas,
-                            font,
-                            "Prefab",
-                            x,
-                            picture.y + 22.0,
-                            t.readable_muted(),
-                        );
-                    }
-                    Item::Heading { text, names } => {
-                        let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 24.0);
-                        let after = row.x + 12.0 + font.measure(text, 13.0).x;
-                        canvas.clipped(row, |canvas| {
-                            label(canvas, font, text, row.x + 4.0, row.y + 3.0, t.text);
-                            label(canvas, font, names, after, row.y + 3.0, t.readable_muted());
-                        });
-                        if let Some(rect) = row.intersection(clip) {
-                            hits.push(Region::new(rect, Hit::Note, Rc::clone(names)));
-                        }
-                    }
-                    Item::Buttons { base, several } => {
-                        let width = (clip.width - 16.0) / 3.0;
-                        // Several can't all be opened or be what their prefab becomes.
-                        let skipped = if *several { 2 } else { 0 };
-                        for (i, (hit, text)) in [
-                            (Hit::OpenPrefab, "Open"),
-                            (Hit::ApplyPrefab, "Apply"),
-                            (Hit::RevertPrefab, "Revert"),
-                        ]
-                        .into_iter()
-                        .skip(skipped)
-                        .enumerate()
-                        {
-                            let rect =
-                                Rect::new(clip.x + 8.0 + i as f32 * width, y, width - 3.0, 25.0);
-                            canvas.rounded_rect(rect, 4.0, t.raised());
-                            label(canvas, font, text, rect.x + 5.0, rect.y + 4.0, t.text);
-                            if let Some(rect) = rect.intersection(clip) {
-                                hits.push(Region::new(rect, hit, Rc::clone(base)));
-                            }
-                        }
-                    }
-                    Item::Rig(model) => {
-                        let rect = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 25.0);
-                        canvas.rounded_rect(rect, 4.0, t.raised());
-                        label(canvas, font, "Edit Rig", rect.x + 8.0, rect.y + 4.0, t.text);
-                        if let Some(rect) = rect.intersection(clip) {
-                            let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
-                            hits.push(Region::new(rect, Hit::EditRig(model.to_string()), hint));
-                        }
-                    }
-                    Item::Section {
-                        fold,
-                        title,
-                        remove,
-                    } => {
-                        let card = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 26.0);
-                        canvas.rounded_rect(card, 4.0, t.raised());
-                        canvas.clipped(card, |canvas| {
-                            label(canvas, font, title, card.x + 6.0, card.y + 5.0, t.text)
-                        });
-                        if let Some(r) = card.intersection(clip) {
-                            hits.push(Region::new(
-                                r,
-                                Hit::FoldComponent(*fold),
-                                "Collapse or expand component",
-                            ));
-                        }
-                        if let Some(index) = *remove {
-                            let remove = Rect::new(card.right() - 23.0, card.y, 22.0, card.height);
-                            label(
-                                canvas,
-                                font,
-                                "\u{d7}",
-                                remove.x + 5.0,
-                                remove.y + 5.0,
-                                t.readable_muted(),
-                            );
-                            if let Some(r) = remove.intersection(clip) {
-                                hits.push(Region::new(
-                                    r,
-                                    Hit::RemoveComponent(index),
-                                    "Remove component",
-                                ));
-                            }
-                        }
-                    }
-                    Item::Note { text, more } => {
-                        let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 22.0);
-                        label(canvas, font, text, row.x + 6.0, row.y + 3.0, t.readable_muted());
-                        if let Some(rect) = row.intersection(clip) {
-                            hits.push(Region::new(rect, Hit::Note, *more));
-                        }
-                    }
-                    Item::Group(name) => {
-                        let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 22.0);
-                        let ink = t.readable_muted();
-                        canvas.clipped(row, |canvas| label(canvas, font, name, row.x + 3.0, row.y + 4.0, ink));
-                        let x = row.x + 13.0 + font.measure(name, 13.0).x;
-                        if x < row.right() {
-                            canvas.fill_rect(Rect::new(x, row.y + 12.0, row.right() - x, 1.0), t.raised());
-                        }
-                    }
-                    Item::Field {
-                        property,
-                        label: name,
-                        raw,
-                        hint,
-                        overridden,
-                        picture,
-                        missing,
-                        mixed,
-                        when: _,
-                    } => {
-                        let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 27.0);
-                        if !row.intersects(clip) {
-                            continue;
-                        }
-                        let label_width = (row.width * 0.4).min(116.0);
-                        let label_area = Rect::new(row.x, row.y, label_width - 4.0, row.height);
-                        canvas.clipped(label_area, |canvas| {
-                            label(canvas, font, name, row.x + 3.0, row.y + 5.0, t.text)
-                        });
-                        let field = Rect::new(
-                            row.x + label_width,
-                            row.y + 1.0,
-                            row.width - label_width,
-                            24.0,
-                        );
-                        canvas.rounded_rect(field, 4.0, t.sunken());
-                        if *overridden {
-                            canvas.fill_rect(
-                                Rect::new(row.x - 4.0, row.y + 1.0, 3.0, 23.0),
-                                t.accent,
-                            );
-                        }
-                        let mut chips = vec![];
-                        if property.kind == Kind::Tags {
-                            chips = tags::paint(canvas, font, t, field, raw);
-                        } else if let Some(missing) = missing {
-                            let ink = if missing.is_wrong { t.warning() } else { t.readable_muted() };
-                            canvas.clipped(field, |canvas| {
-                                label(canvas, font, missing.text, field.x + 6.0, field.y + 4.0, ink)
-                            });
-                        } else {
-                            paint_value(
-                                canvas,
-                                font,
-                                t,
-                                field,
-                                property,
-                                raw,
-                                *mixed,
-                                picture.as_deref(),
-                                thumbs,
-                            );
-                        }
-                        if let Some(rect) = label_area.intersection(clip) {
-                            hits.push(Region::new(rect, Hit::Note, Rc::clone(hint)));
-                        }
-                        if let Some(rect) = field.intersection(clip) {
-                            hits.push(Region::new(
-                                rect,
-                                Hit::Property(property.clone()),
-                                Rc::clone(hint),
-                            ));
-                        }
-                        // Each chip has a cross of its own over the field.
-                        for (cross, tag) in chips {
-                            if let Some(rect) = cross.intersection(clip) {
-                                hits.push(Region::new(rect, Hit::TakeTag(tag.clone()), format!("Take {tag} away")));
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        let end = paint_items(ctx, clip, self.scroll, &items, thumbs, hits);
         self.overflow
             .set((end + self.scroll - clip.bottom()).max(0.0));
         let add = Rect::new(
@@ -1387,6 +1244,218 @@ impl Inspector {
             "Search components and workspace scripts",
         ));
     }
+}
+
+/// Paints lines below each other in `clip`, `scroll` further up. Answers with where the last one ends.
+pub(super) fn paint_items(
+    ctx: &mut Paint<'_>,
+    clip: Rect,
+    scroll: f32,
+    items: &[Item],
+    thumbs: &ThumbCache,
+    hits: &mut Vec<Region>,
+) -> f32 {
+    let t = ctx.theme;
+    let mut end = clip.y - scroll;
+    let font = ctx.font;
+    ctx.canvas.clipped(clip, |canvas| {
+        for item in items.iter() {
+            let y = end;
+            end += item.height();
+            match item {
+                Item::Preview { path, name } => {
+                    let picture = Rect::new(clip.x + 9.0, y, 40.0, 40.0);
+                    if !picture.intersects(clip) {
+                        continue;
+                    }
+                    let thumb = thumbs.get(path);
+                    thumbs::paint(canvas, t, font, picture, &thumb, path, true, 1.0);
+                    let x = picture.right() + 10.0;
+                    label(canvas, font, name, x, picture.y + 4.0, t.text);
+                    label(
+                        canvas,
+                        font,
+                        "Prefab",
+                        x,
+                        picture.y + 22.0,
+                        t.readable_muted(),
+                    );
+                }
+                Item::Heading { text, names } => {
+                    let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 24.0);
+                    let after = row.x + 12.0 + font.measure(text, 13.0).x;
+                    canvas.clipped(row, |canvas| {
+                        label(canvas, font, text, row.x + 4.0, row.y + 3.0, t.text);
+                        label(canvas, font, names, after, row.y + 3.0, t.readable_muted());
+                    });
+                    if let Some(rect) = row.intersection(clip) {
+                        hits.push(Region::new(rect, Hit::Note, Rc::clone(names)));
+                    }
+                }
+                Item::Buttons { base, several } => {
+                    let width = (clip.width - 16.0) / 3.0;
+                    // Several can't all be opened or be what their prefab becomes.
+                    let skipped = if *several { 2 } else { 0 };
+                    for (i, (hit, text)) in [
+                        (Hit::OpenPrefab, "Open"),
+                        (Hit::ApplyPrefab, "Apply"),
+                        (Hit::RevertPrefab, "Revert"),
+                    ]
+                    .into_iter()
+                    .skip(skipped)
+                    .enumerate()
+                    {
+                        let rect =
+                            Rect::new(clip.x + 8.0 + i as f32 * width, y, width - 3.0, 25.0);
+                        canvas.rounded_rect(rect, 4.0, t.raised());
+                        label(canvas, font, text, rect.x + 5.0, rect.y + 4.0, t.text);
+                        if let Some(rect) = rect.intersection(clip) {
+                            hits.push(Region::new(rect, hit, Rc::clone(base)));
+                        }
+                    }
+                }
+                Item::Rig(model) => {
+                    let rect = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 25.0);
+                    canvas.rounded_rect(rect, 4.0, t.raised());
+                    label(canvas, font, "Edit Rig", rect.x + 8.0, rect.y + 4.0, t.text);
+                    if let Some(rect) = rect.intersection(clip) {
+                        let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
+                        hits.push(Region::new(rect, Hit::EditRig(model.to_string()), hint));
+                    }
+                }
+                Item::Control(control) => {
+                    let area = Rect::new(clip.x + 9.0, y, clip.width - 18.0, control.height() - 6.0);
+                    if area.intersects(clip) {
+                        control.paint(canvas, font, t, area, clip, hits);
+                    }
+                }
+                Item::Section {
+                    fold,
+                    title,
+                    remove,
+                } => {
+                    let card = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 26.0);
+                    canvas.rounded_rect(card, 4.0, t.raised());
+                    canvas.clipped(card, |canvas| {
+                        label(canvas, font, title, card.x + 6.0, card.y + 5.0, t.text)
+                    });
+                    if let Some(r) = card.intersection(clip) {
+                        hits.push(Region::new(
+                            r,
+                            Hit::FoldComponent(*fold),
+                            "Collapse or expand component",
+                        ));
+                    }
+                    if let Some(index) = *remove {
+                        let remove = Rect::new(card.right() - 23.0, card.y, 22.0, card.height);
+                        label(
+                            canvas,
+                            font,
+                            "\u{d7}",
+                            remove.x + 5.0,
+                            remove.y + 5.0,
+                            t.readable_muted(),
+                        );
+                        if let Some(r) = remove.intersection(clip) {
+                            hits.push(Region::new(
+                                r,
+                                Hit::RemoveComponent(index),
+                                "Remove component",
+                            ));
+                        }
+                    }
+                }
+                Item::Note { text, more } => {
+                    let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 22.0);
+                    label(canvas, font, text, row.x + 6.0, row.y + 3.0, t.readable_muted());
+                    if let Some(rect) = row.intersection(clip) {
+                        hits.push(Region::new(rect, Hit::Note, *more));
+                    }
+                }
+                Item::Group(name) => {
+                    let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 22.0);
+                    let ink = t.readable_muted();
+                    canvas.clipped(row, |canvas| label(canvas, font, name, row.x + 3.0, row.y + 4.0, ink));
+                    let x = row.x + 13.0 + font.measure(name, 13.0).x;
+                    if x < row.right() {
+                        canvas.fill_rect(Rect::new(x, row.y + 12.0, row.right() - x, 1.0), t.raised());
+                    }
+                }
+                Item::Field {
+                    property,
+                    label: name,
+                    raw,
+                    hint,
+                    overridden,
+                    picture,
+                    missing,
+                    mixed,
+                    when: _,
+                } => {
+                    let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 27.0);
+                    if !row.intersects(clip) {
+                        continue;
+                    }
+                    let label_width = (row.width * 0.4).min(116.0);
+                    let label_area = Rect::new(row.x, row.y, label_width - 4.0, row.height);
+                    canvas.clipped(label_area, |canvas| {
+                        label(canvas, font, name, row.x + 3.0, row.y + 5.0, t.text)
+                    });
+                    let field = Rect::new(
+                        row.x + label_width,
+                        row.y + 1.0,
+                        row.width - label_width,
+                        24.0,
+                    );
+                    canvas.rounded_rect(field, 4.0, t.sunken());
+                    if *overridden {
+                        canvas.fill_rect(
+                            Rect::new(row.x - 4.0, row.y + 1.0, 3.0, 23.0),
+                            t.accent,
+                        );
+                    }
+                    let mut chips = vec![];
+                    if property.kind == Kind::Tags {
+                        chips = tags::paint(canvas, font, t, field, raw);
+                    } else if let Some(missing) = missing {
+                        let ink = if missing.is_wrong { t.warning() } else { t.readable_muted() };
+                        canvas.clipped(field, |canvas| {
+                            label(canvas, font, missing.text, field.x + 6.0, field.y + 4.0, ink)
+                        });
+                    } else {
+                        paint_value(
+                            canvas,
+                            font,
+                            t,
+                            field,
+                            property,
+                            raw,
+                            *mixed,
+                            picture.as_deref(),
+                            thumbs,
+                        );
+                    }
+                    if let Some(rect) = label_area.intersection(clip) {
+                        hits.push(Region::new(rect, Hit::Note, Rc::clone(hint)));
+                    }
+                    if let Some(rect) = field.intersection(clip) {
+                        hits.push(Region::new(
+                            rect,
+                            Hit::Property(property.clone()),
+                            Rc::clone(hint),
+                        ));
+                    }
+                    // Each chip has a cross of its own over the field.
+                    for (cross, tag) in chips {
+                        if let Some(rect) = cross.intersection(clip) {
+                            hits.push(Region::new(rect, Hit::TakeTag(tag.clone()), format!("Take {tag} away")));
+                        }
+                    }
+                }
+            }
+        }
+    });
+    end
 }
 
 /// What is wrong with the layers of a ground, as the engine's `Terrain3D::fault` has it.
@@ -1495,8 +1564,8 @@ fn paint_value(
         }
         Kind::Bounded if property.range.is_some() => {
             let (minimum, maximum) = property.range.unwrap_or((0.0, 1.0));
-            let value = ((raw.parse::<f32>().unwrap_or(minimum) - minimum) / (maximum - minimum))
-                .clamp(0.0, 1.0);
+            let value = measure(raw).map_or(minimum, |(value, _)| value);
+            let value = ((value - minimum) / (maximum - minimum)).clamp(0.0, 1.0);
             let bar = slider(field);
             canvas.rounded_rect(bar, 2.0, t.raised());
             canvas.rounded_rect(
@@ -1510,7 +1579,13 @@ fn paint_value(
                 t.accent,
             );
             canvas.clipped(field, |canvas| {
-                label(canvas, font, raw, bar.right() + 10.0, field.y + 4.0, t.text)
+                let x = bar.right() + 10.0;
+                label(canvas, font, raw, x, field.y + 4.0, t.text);
+                // Where there is no room for both the number stands alone.
+                let behind = x + font.measure(raw, 13.0).x + 3.0;
+                if !property.unit.is_empty() && behind + font.measure(property.unit, 11.0).x <= field.right() - 2.0 {
+                    canvas.text(font, property.unit, Vec2::new(behind, field.y + 6.0), 11.0, t.readable_muted());
+                }
             });
         }
         _ => {

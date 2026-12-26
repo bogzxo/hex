@@ -1,0 +1,23 @@
+// It snows out of low clouds, with hardly any wind.
+environment Snowfall {
+    time_of_day: 10.5,
+    weather: {
+        clouds: 0.9,
+        rain: 0,
+        snow: 0.65,
+        thunder: 0,
+        temperature: -5,
+    },
+    wind: { strength: 0.12 },
+    fog: {
+        density: 0.008,
+        height: 0,
+        falloff: 0.02,
+    },
+    exposure: { bias: 0.2 },
+    grading: {
+        white_temperature: 6000,
+        saturation: 0.85,
+        contrast: 0.98,
+    },
+}

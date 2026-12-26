@@ -1,10 +1,13 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use horizon_core::Rect;
+use horizon_graphics::Font;
 use horizon_ui::Paint;
+use horizon_ui::lists::middle_cut;
 
 use self::clip_files::{ClipFiles, Clips};
 use super::anim_editor::AnimEditor;
@@ -33,6 +36,8 @@ pub(super) enum Category {
     Scenes,
     Prefabs,
     Scripts,
+    /// Presets of the environment.
+    Environments,
     Sprites,
     Audio,
     Tilemaps,
@@ -44,11 +49,12 @@ pub(super) enum Category {
 }
 
 impl Category {
-    const ALL: [(Self, &str); 10] = [
+    const ALL: [(Self, &str); 11] = [
         (Self::All, "All"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
         (Self::Scripts, "Scripts"),
+        (Self::Environments, "Environments"),
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
@@ -71,6 +77,9 @@ impl Category {
         }
         if file.ends_with(".prefab.hor") {
             return Some(Self::Prefabs);
+        }
+        if file.ends_with(super::presets3d::ENDING) {
+            return Some(Self::Environments);
         }
         match file.rsplit_once('.')?.1 {
             "hor" => Some(Self::Scripts),
@@ -241,6 +250,12 @@ fn cells(list: bool, width: f32) -> (usize, f32, f32) {
     } else {
         ((width / 189.0).floor().max(1.0) as usize, 60.0, 56.0)
     }
+}
+
+/// What of a text there is room for on a card. Its beginning and its ending stay, since the ending says what a file is. The
+/// tooltip of the card has all of it.
+fn on_card<'a>(font: &Font, text: &'a str, room: f32) -> Cow<'a, str> {
+    middle_cut(font, text, 13.0, room.max(0.0))
 }
 
 /// The files the category and the search leave, and what they were picked for.
@@ -659,26 +674,8 @@ impl AssetsDock {
                             ),
                         }
                         canvas.clipped(card, |canvas| {
-                            let x = picture.right() + 8.0;
-                            if self.list {
-                                label(canvas, ctx.font, &row.relative, x, card.y + 5.0, t.text);
-                            } else {
-                                label(canvas, ctx.font, &row.name, x, card.y + 10.0, t.text);
-                                let clips = self.clips.of(path).map(Clips::says);
-                                label(
-                                    canvas,
-                                    ctx.font,
-                                    match (&clips, self.notes.get(path)) {
-                                        (Some(clips), _) => clips,
-                                        (None, Some(note)) => note,
-                                        (None, None) => row.category.map_or("Asset", Category::label),
-                                    },
-                                    x,
-                                    card.y + 31.0,
-                                    t.readable_muted(),
-                                );
-                            }
                             let mut right = card.right() - 6.0;
+                            let end = right;
                             for (bit, (_, badge)) in MAP_ENDINGS.iter().enumerate().rev() {
                                 if row.maps & (1 << bit) == 0 {
                                     continue;
@@ -695,6 +692,23 @@ impl AssetsDock {
                                     t.readable_muted(),
                                 );
                                 right -= 3.0;
+                            }
+                            let x = picture.right() + 8.0;
+                            let mut write = |text: &str, down: f32, until: f32, ink| {
+                                let text = on_card(ctx.font, text, until - x);
+                                label(canvas, ctx.font, &text, x, card.y + down, ink);
+                            };
+                            if self.list {
+                                write(&row.relative, 5.0, right, t.text);
+                            } else {
+                                write(&row.name, 10.0, end, t.text);
+                                let clips = self.clips.of(path).map(Clips::says);
+                                let below: &str = match (&clips, self.notes.get(path)) {
+                                    (Some(clips), _) => clips,
+                                    (None, Some(note)) => note,
+                                    (None, None) => row.category.map_or("Asset", Category::label),
+                                };
+                                write(below, 31.0, right, t.readable_muted());
                             }
                         });
                         let hint: Hint = match thumb {
@@ -1070,6 +1084,18 @@ mod tests {
         }
         dock.grow("er", false, true);
         assert_eq!((dock.console.len(), dock.console[499].text.as_str()), (500, "er"));
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_ending_and_stays_on_the_card() {
+        let font = Font::default();
+        let wide = |text: &str| font.measure(text, 13.0).x;
+        let (long, room) = ("misty_hollow.environment.hor", 122.0);
+        assert!(wide(long) > room);
+        let shown = on_card(&font, long, room);
+        assert!(wide(&shown) <= room && shown.starts_with("misty") && shown.ends_with(".hor"), "{shown}");
+        assert_eq!(on_card(&font, "yard.scene.hor", room), "yard.scene.hor");
+        assert!(wide(&on_card(&font, long, -4.0)) < 20.0);
     }
 
     #[test]
