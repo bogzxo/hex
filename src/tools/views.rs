@@ -2988,6 +2988,7 @@ mod tests {
             column: 0,
             message: message.to_owned(),
             severity,
+            source: String::new(),
         };
         let mut panel = ProblemsPanel::new();
         panel.set_diagnostics(vec![

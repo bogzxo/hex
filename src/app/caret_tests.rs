@@ -15,7 +15,7 @@ use crate::app::tools::sessions::RenameSession;
 use crate::app::typing_tests::Window;
 use crate::tools::LspCodeAction;
 
-fn action(title: &str, kind: &str, file: &Path, new_text: &str) -> LspCodeAction {
+pub(super) fn action(title: &str, kind: &str, file: &Path, new_text: &str) -> LspCodeAction {
     let start = LspPosition::new(1, 4);
     let edit = TextEdit {
         range: LspRange::new(start, LspPosition::new(1, 7)),

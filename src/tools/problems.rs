@@ -219,6 +219,7 @@ fn cmake_problems(
             column: 0,
             message: body,
             severity: Severity::of(!warning),
+            source: String::new(),
         });
     }
     out
@@ -265,6 +266,7 @@ fn linker_problems(
                 column: 0,
                 message: message.clone(),
                 severity: Severity::Error,
+                source: String::new(),
             };
             if !out.contains(&item) {
                 out.push(item);
@@ -278,6 +280,7 @@ fn linker_problems(
                 column: 0,
                 message: line.trim().to_owned(),
                 severity: Severity::Error,
+                source: String::new(),
             };
             if !out.contains(&item) {
                 out.push(item);
@@ -319,6 +322,7 @@ fn dotnet_sdk_problem(text: &str, built_file: Option<&Path>) -> Option<Diagnosti
         column: 0,
         message: details.join("\n"),
         severity: Severity::Error,
+        source: String::new(),
     })
 }
 
@@ -395,6 +399,7 @@ pub fn refused_scripts(why: &str, scripts: &[String], settled: &[String], root: 
         length: 0,
         message,
         severity: Severity::Error,
+        source: String::new(),
     };
     let why = why.strip_prefix("scripts did not compile:").unwrap_or(why);
     for line in why.lines().filter(|line| !line.trim().is_empty()) {
@@ -454,6 +459,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
             column: d.column,
             message: format!("{} ({})", d.message, d.code),
             severity: d.severity,
+            source: String::new(),
         })
         .collect();
     for raw in text.split('\n') {
@@ -476,6 +482,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
                     .get(4)
                     .and_then(|m| Severity::from_label(m.as_str()))
                     .unwrap_or(Severity::Error),
+                source: String::new(),
             });
         } else if let Some(caps) = note.captures(line) {
             out.push(DiagnosticItem {
@@ -485,6 +492,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
                 column: 0,
                 message: format!("{} ({})", caps[4].trim(), &caps[2]),
                 severity: Severity::from_label(&caps[1]).unwrap_or(Severity::Info),
+                source: String::new(),
             });
         }
     }

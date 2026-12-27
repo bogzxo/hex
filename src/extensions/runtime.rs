@@ -722,6 +722,7 @@ impl HostValue for HexHostValue {
                         column,
                         message: format!("{ext_name}: {msg}"),
                         severity: Severity::of(!warning),
+                        source: String::new(),
                     });
                 }
                 eff.diagnostics.push((file_path, diags));

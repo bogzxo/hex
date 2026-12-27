@@ -136,6 +136,7 @@ mod tests {
             column: 22,
             message: "Expected an expression".to_owned(),
             severity: Severity::Error,
+            source: String::new(),
         };
         let tab_path = Path::new("d:/foo/bar.hor");
         let applied = apply_bridge_diagnostics(&mut editor, Some(tab_path), &[item]);
@@ -155,6 +156,7 @@ mod tests {
             column: 0,
             message: "boxed access (P001)".to_owned(),
             severity: Severity::Info,
+            source: String::new(),
         };
         let diagnostic = to_lsp_diagnostic(&item);
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::Information));
@@ -173,6 +175,7 @@ mod tests {
                 length,
                 message: "No such member".to_owned(),
                 severity: Severity::Error,
+                source: String::new(),
             };
             apply_bridge_diagnostics(&mut editor, Some(Path::new("a.hor")), &[item]);
             editor.services().diagnostics()[0].range.end.column

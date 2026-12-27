@@ -86,6 +86,7 @@ use horizon_tooling::{
 };
 
 use super::commands::shortcut_for_command_id;
+use super::hover_card::CardFix;
 use super::rename::RenamePrompt;
 use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
@@ -184,7 +185,8 @@ pub(super) struct IntelligenceState {
     hover_pending: Option<(RequestId, String, u64)>,
     hover_shown: Option<(TabId, u64, TextPosition)>,
     /// The problem the button on the hover that is up would fix.
-    hover_fix: Option<DiagnosticItem>,
+    pub(super) hover_fix: Option<DiagnosticItem>,
+    pub(super) card_fix: CardFix,
     /// The marked characters that the hover's button replaces, before it would fix a problem.
     hover_unusual: Option<TextRange>,
     signature_due: Option<Due>,
@@ -203,7 +205,7 @@ pub(super) struct IntelligenceState {
     completion_fed_at: Option<(u64, TextPosition)>,
     /// The pointer, as the frame saw it, in the editor's coordinates.
     pointer: Vec2,
-    dwell: Dwell,
+    pub(super) dwell: Dwell,
     symbol: SymbolTrack,
     extras: ExtrasTrack,
     standard_semantic_pending: Option<(PathBuf, TabId, u64)>,
@@ -218,7 +220,7 @@ struct Resolving {
 
 /// The pointer resting on the editor.
 #[derive(Default)]
-struct Dwell {
+pub(super) struct Dwell {
     at: Vec2,
     since: u64,
     asked: bool,
@@ -243,6 +245,16 @@ struct DwellTarget {
     word: String,
     declaration: String,
     shown: bool,
+    /// Where the caret was when the card came up.
+    caret: Option<TextPosition>,
+}
+
+impl Dwell {
+    /// The place the card on show is about, and where the caret was when it came up.
+    pub(super) fn shown_at(&self) -> Option<(TextPosition, TextPosition)> {
+        let target = self.target.as_ref().filter(|target| target.shown)?;
+        Some((target.range.start, target.caret?))
+    }
 }
 
 /// What of the extended answers is on the editor, and what was asked for the text that is there.
@@ -791,9 +803,8 @@ impl super::HexApp {
         let span = (session.mark.at.line, start, start + word.len());
         let declaration = printable(&session.text);
         let unusual = self.intelligence_unusual(span);
-        let contents = self.intelligence_hover_contents(&snap.path, span, &unusual, &word, &declaration);
-        let action = self.intelligence_hover_action(&snap.path, span, &unusual);
-        if contents.is_empty() {
+        let card = self.intelligence_hover_card(&snap.path, span, &unusual, &word, &declaration);
+        if says_nothing(&card) {
             if self.intelligence_state.hover_shown.take().is_some() {
                 self.with_mounted_editor(|ed| ed.clear_hover());
             }
@@ -801,16 +812,8 @@ impl super::HexApp {
             return;
         }
         let shown = self.with_mounted_editor(|ed| {
-            if ed
-                .services()
-                .hover()
-                .is_none_or(|hover| hover.contents != contents || hover.action != action)
-            {
-                ed.services_mut().set_hover(Some(HoverInfo {
-                    range: None,
-                    contents,
-                    action,
-                }));
+            if ed.services().hover() != Some(&card) {
+                ed.services_mut().set_hover(Some(card));
             }
         });
         if shown.is_some() {
@@ -824,9 +827,8 @@ impl super::HexApp {
         self.with_mounted_editor(|ed| ed.unusual_in(range)).unwrap_or_default()
     }
 
-    /// The label of the button the hover over `span` offers (empty for none), and remembers the
-    /// characters it replaces or the problem it fixes.
-    fn intelligence_hover_action(&mut self, path: &Path, span: (usize, usize, usize), unusual: &[UnusualCharacter]) -> String {
+    /// The label of the button for characters that aren't what they seem (empty for none), and remembers which it replaces.
+    fn intelligence_replaces(&mut self, span: (usize, usize, usize), unusual: &[UnusualCharacter]) -> String {
         let (line, start, end) = span;
         self.intelligence_state.hover_unusual = None;
         let label = match unusual {
@@ -838,16 +840,12 @@ impl super::HexApp {
             }),
             several => Some(format!("Fix {} Characters", several.len())),
         };
-        if let Some(label) = label {
+        self.intelligence_state.hover_fix = None;
+        if label.is_some() {
             let range = TextRange::new(TextPosition::new(line, start), TextPosition::new(line, end));
             self.intelligence_state.hover_unusual = Some(range);
-            self.intelligence_state.hover_fix = None;
-            return label;
         }
-        let fix = self.guidance_hover_fix(path, line, start, end);
-        let (label, item) = fix.map_or_else(Default::default, |(label, item)| (label, Some(item)));
-        self.intelligence_state.hover_fix = item;
-        label
+        label.unwrap_or_default()
     }
 
     /// Applies the fix when the hover's button was pressed.
@@ -862,34 +860,25 @@ impl super::HexApp {
             });
             return true;
         }
-        let Some(item) = pressed
-            .then(|| self.intelligence_state.hover_fix.take())
-            .flatten()
-        else {
+        if !pressed {
             return false;
+        }
+        let Some(item) = self.intelligence_state.hover_fix.take() else {
+            return self.card_run_fix();
         };
         self.guidance_fix(&item);
         true
     }
 
-    /// The text of the hover over `word`, which covers the byte columns `start` to `end` of
-    /// `line`: which characters aren't what they seem, what is known about a problem there, then the value or
-    /// declaration of the word.
-    fn intelligence_hover_contents(
-        &self,
-        path: &Path,
-        (line, start, end): (usize, usize, usize),
-        unusual: &[UnusualCharacter],
-        word: &str,
-        declaration: &str,
-    ) -> String {
-        let mut parts = vec![
-            about_unusual(unusual),
-            self.guidance_hover_text(path, line, start, end),
-            self.intelligence_word_contents(path, word, declaration),
-        ];
+    /// The card over `word`, which covers the byte columns `start` to `end` of a line: which characters aren't what they seem, what is
+    /// wrong there, then the value or declaration of the word.
+    fn intelligence_hover_card(&mut self, path: &Path, span: (usize, usize, usize), unusual: &[UnusualCharacter], word: &str, declaration: &str) -> HoverInfo {
+        let known = self.intelligence_word_contents(path, word, declaration);
+        let is_name = !known.is_empty() && word.starts_with(|c: char| c.is_alphabetic() || c == '_');
+        let mut parts = vec![about_unusual(unusual), known];
         parts.retain(|part| !part.is_empty());
-        parts.join("\n\n")
+        let action = self.intelligence_replaces(span, unusual);
+        self.card_of(path, span, parts.join("\n\n"), action, is_name)
     }
 
     fn intelligence_word_contents(&self, path: &Path, word: &str, declaration: &str) -> String {
@@ -1585,6 +1574,8 @@ impl super::HexApp {
         } else if let Some((_, tab, version)) = st.symbol.pending.filter(|pending| pending.0 == id) {
             self.intelligence_state.symbol.pending = None;
             self.intelligence_take_symbol(done, tab, version);
+        } else if st.card_fix.waits_for(id) {
+            self.card_take_fixes(done);
         } else if st.dwell.pending == Some(id) {
             self.intelligence_state.dwell.pending = None;
             if let Answer::Hover(Some(text)) = &done.answer
@@ -1847,6 +1838,10 @@ impl super::HexApp {
         if self.whole_file_command(id) {
             return true;
         }
+        let of_a_name = ["lsp.go_to_definition", "lsp.find_references", "lsp.rename", "lsp.code_actions"];
+        if of_a_name.contains(&id) || id.contains("peek_") || id == "editor.definition_to_side" {
+            self.card_place_caret();
+        }
         match id {
             "lsp.hover" => {
                 self.intelligence_request_hover();
@@ -2107,16 +2102,18 @@ impl super::HexApp {
                 let line = ed.document().line_at(pos.line);
                 let word = line.get(range.start.column..range.end.column)?;
                 let is_name = !word.is_empty() && word.chars().all(is_identifier);
-                if !is_name && ed.unusual_in(range).is_empty() {
-                    return None;
-                }
+                let is_unusual = !ed.unusual_in(range).is_empty();
                 let before = line.get(..pos.column)?;
-                Some((pos, range, word.to_owned(), is_name, before.to_owned(), line.to_owned()))
+                Some((pos, range, word.to_owned(), (is_name, is_unusual), before.to_owned(), line.to_owned()))
             })
             .flatten();
-        let Some((pos, range, word, is_name, prefix, line)) = over else {
+        let Some((pos, range, word, (is_name, is_unusual), prefix, line)) = over else {
             return;
         };
+        let span = (range.start.line, range.start.column, range.end.column);
+        if !is_name && !is_unusual && !self.card_is_wrong_at(&snap.path, span) {
+            return;
+        }
         self.intelligence_state.dwell.target = Some(DwellTarget {
             tab: snap.tab,
             version: snap.version,
@@ -2124,6 +2121,7 @@ impl super::HexApp {
             word,
             declaration: String::new(),
             shown: false,
+            caret: None,
         });
         if !is_name {
             self.intelligence_render_dwell(snap);
@@ -2169,14 +2167,14 @@ impl super::HexApp {
         let (word, declaration) = (target.word.clone(), target.declaration.clone());
         let (range, shown) = (target.range, target.shown);
         let unusual = self.intelligence_unusual(span);
-        let contents = self.intelligence_hover_contents(&snap.path, span, &unusual, &word, &declaration);
-        let action = self.intelligence_hover_action(&snap.path, span, &unusual);
+        let mut card = self.intelligence_hover_card(&snap.path, span, &unusual, &word, &declaration);
+        card.range = Some(range);
         let visible = self
             .with_mounted_editor(|ed| {
                 if shown && ed.services().hover().is_none() {
                     return None; // The user dismissed the hover.
                 }
-                if contents.is_empty() {
+                if says_nothing(&card) {
                     if shown && ed.hover_anchor().is_some() {
                         ed.clear_hover();
                     }
@@ -2185,19 +2183,8 @@ impl super::HexApp {
                 if ed.services().hover().is_some() && (!shown || ed.hover_anchor().is_none()) {
                     return Some(false);
                 }
-                if ed
-                    .services()
-                    .hover()
-                    .is_none_or(|hover| hover.contents != contents || hover.action != action)
-                {
-                    ed.set_hover_at(
-                        HoverInfo {
-                            range: Some(range),
-                            contents,
-                            action,
-                        },
-                        range.start,
-                    );
+                if ed.services().hover() != Some(&card) {
+                    ed.set_hover_at(card, range.start);
                 }
                 Some(true)
             })
@@ -2205,6 +2192,7 @@ impl super::HexApp {
         if let Some(visible) = visible {
             if let Some(target) = self.intelligence_state.dwell.target.as_mut() {
                 target.shown = visible;
+                target.caret = Some(target.caret.unwrap_or(snap.caret)).filter(|_| visible);
             }
         } else {
             self.intelligence_state.dwell.target = None;
@@ -2927,11 +2915,19 @@ fn is_identifier(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// What the pointer is over: the word, or a marked character that is in none.
+fn says_nothing(card: &HoverInfo) -> bool {
+    card.contents.is_empty() && card.problem.is_none()
+}
+
+/// What the pointer is over: the word, a marked character that is in none, or else the one character there.
 fn hovered_range(ed: &CodeEditor, pos: TextPosition) -> Option<TextRange> {
     let word = ed.word_range_at(pos);
     let marked = ed.unusual_at(pos).filter(|marked| word.is_none_or(|word| marked.start < word.start || marked.end > word.end));
-    marked.or(word)
+    let one = || {
+        let character = ed.document().line_at(pos.line).get(pos.column..)?.chars().next()?;
+        Some(TextRange::new(pos, TextPosition::new(pos.line, pos.column + character.len_utf8())))
+    };
+    marked.or(word).or_else(one)
 }
 
 /// What the hover says about characters that aren't what they seem, each of them once.
@@ -3405,6 +3401,7 @@ mod tests {
             length,
             message: String::new(),
             severity: crate::bridge::Severity::Error,
+            source: String::new(),
         };
         let problems = [wrong(3, 2, 4), wrong(3, 10, 5), wrong(4, 0, 200)];
         let place = |line, character| {

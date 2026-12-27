@@ -247,6 +247,8 @@ pub struct DiagnosticItem {
     /// What is wrong, with the code after it in brackets when it has one.
     pub message: String,
     pub severity: Severity,
+    /// Who says so, such as `rustc`. Empty when that is not known.
+    pub source: String,
 }
 
 impl DiagnosticItem {

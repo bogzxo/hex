@@ -843,6 +843,7 @@ impl LspManager {
                     column: d.column as usize,
                     message: d.message.clone(),
                     severity,
+                    source: d.source.clone(),
                 });
             }
         }
@@ -1946,6 +1947,7 @@ mod tests {
             length: 1,
             message: message.to_owned(),
             severity: Severity::Error,
+            source: String::new(),
         };
         let shown = [item(4, "unknown"), item(9, "unused")];
         let mut found = vec![item(5, "unknown"), item(6, "unknown"), item(7, "expected")];
@@ -1971,6 +1973,7 @@ mod tests {
             deprecated: false,
             related: Vec::new(),
             documentation_url: None,
+            source: String::new(),
         };
         mgr.diagnostics
             .insert(doc_key(&lower_slash), (lower_slash.clone(), vec![diag]));
@@ -1998,6 +2001,7 @@ mod tests {
             deprecated: false,
             related: Vec::new(),
             documentation_url: None,
+            source: String::new(),
         };
         let mut mgr = LspManager::new();
         let path = PathBuf::from("scripts/go.hor");

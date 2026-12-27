@@ -2811,6 +2811,7 @@ impl Editor {
                     Some(horizon_tooling::DiagnosticSeverity::Information) => Severity::Info,
                     Some(horizon_tooling::DiagnosticSeverity::Hint) => Severity::Hint,
                 },
+                source: d.source.clone().unwrap_or_default(),
             })
             .collect();
         true

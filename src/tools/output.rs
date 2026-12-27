@@ -326,6 +326,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                     column: col,
                     message: msg,
                     severity: Severity::of(is_error),
+                    source: String::new(),
                 });
                 continue;
             }
@@ -373,6 +374,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                         column: 0,
                         message: text.to_owned(),
                         severity: Severity::Error,
+                        source: String::new(),
                     });
                     continue;
                 }
@@ -404,6 +406,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                 column: col,
                 message: msg,
                 severity: Severity::of(is_error),
+                source: String::new(),
             });
             continue;
         }
@@ -435,6 +438,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                 column: col,
                 message: caps[5].trim().to_owned(),
                 severity: Severity::of(is_error),
+                source: String::new(),
             });
         }
     }
@@ -447,6 +451,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
             column: 0,
             message: snippet,
             severity: Severity::Error,
+            source: String::new(),
         });
     }
 
@@ -589,6 +594,7 @@ mod merge_tests {
             column,
             message: message.to_owned(),
             severity: Severity::Error,
+            source: String::new(),
         }
     }
 

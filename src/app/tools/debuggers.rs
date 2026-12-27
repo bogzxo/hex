@@ -458,6 +458,7 @@ mod tests {
             length: 0,
             message: path.to_owned(),
             severity,
+            source: String::new(),
         };
         let problems = vec![
             problem("game/scripts/walk.hor", Severity::Warning),

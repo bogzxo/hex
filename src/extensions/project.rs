@@ -247,7 +247,7 @@ fn in_package(path: &str) -> &str {
 }
 
 fn item(folder: &Path, file: &str, line: usize, column: usize, message: String) -> DiagnosticItem {
-    DiagnosticItem { path: folder.join(file), line, column, length: 0, message, severity: Severity::Error }
+    DiagnosticItem { path: folder.join(file), line, column, length: 0, message, severity: Severity::Error, source: String::new() }
 }
 
 /// The line and the column of a place in a text, both from 0 and in letters.

@@ -862,6 +862,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
                     "info" => Severity::Info,
                     _ => Severity::Error,
                 },
+                source: String::new(),
             })
         });
         let found = found.collect::<Given<_>>()?;
@@ -888,7 +889,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
         let wrong = read.as_ref().err().map_or(&[][..], Vec::as_slice).iter().map(|wrong| {
             let (line, column) = place(&source, wrong.span.start);
             let (path, message) = (file.clone(), wrong.message.clone());
-            DiagnosticItem { path, line, column, length: 0, message, severity: Severity::Error }
+            DiagnosticItem { path, line, column, length: 0, message, severity: Severity::Error, source: String::new() }
         });
         let found = wrong.collect();
         host.ask(Ask::Problems { file: file.clone(), found })?;

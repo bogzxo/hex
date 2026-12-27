@@ -22,6 +22,7 @@ pub fn route_terminal_event(
                 column: p.column,
                 message: p.message,
                 severity: Severity::of(!p.warning),
+                source: String::new(),
             });
             *problems_dirty = true;
         }

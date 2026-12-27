@@ -323,7 +323,7 @@ impl DocumentWorld3D {
                 Some((_, line, column, message)) => (path.to_owned(), line - 1, column - 1, message),
                 None => (path.to_owned(), 0, 0, &**why),
             };
-            DiagnosticItem { path: file, line, column, length: 0, message: message.to_owned(), severity: Severity::Error }
+            DiagnosticItem { path: file, line, column, length: 0, message: message.to_owned(), severity: Severity::Error, source: String::new() }
         })
         .collect()
     }

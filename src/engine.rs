@@ -4183,6 +4183,7 @@ mod script_saved_tests {
                 length: 0,
                 message: "Unknown name 'x' (E001)".into(),
                 severity: crate::bridge::Severity::Error,
+                source: String::new(),
             };
             view.refused = Some(("Still runs the old scripts", why));
             let is_sign = |region: &Region| region.hit == Hit::Toolbar("refused");

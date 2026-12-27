@@ -32,6 +32,7 @@ mod formatting;
 mod guidance;
 mod hex_link;
 mod hidl_build;
+mod hover_card;
 pub(crate) mod hidl_project;
 mod script_runs;
 mod intelligence;
@@ -2631,9 +2632,11 @@ impl HexApp {
             AppAction::FormatActive => self.tools_format_active(),
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
             AppAction::GoToDefinition => {
+                self.card_place_caret();
                 self.tools_go_to_definition();
             }
             AppAction::FindReferences => {
+                self.card_place_caret();
                 self.tools_find_references();
             }
             AppAction::NewTerminal => self.terminal_new_tab(None),
