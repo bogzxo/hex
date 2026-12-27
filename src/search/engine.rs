@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Maximum matches listed by a workspace search (`HexSearch.MOST_FOUND`).
 pub const MOST_FOUND: usize = 20_000;
@@ -154,6 +154,7 @@ pub struct SearchOutcome {
     pub cancelled: bool,
     pub files_scanned: usize,
     pub files_matched: usize,
+    pub took: Duration,
 }
 
 /// Outcome of Replace in Files for one file.
@@ -1234,6 +1235,7 @@ fn search_and_tell(
     cancel: Option<&AtomicBool>,
     tell: &(dyn Fn(usize, &[SearchResult]) + Sync),
 ) -> SearchOutcome {
+    let began = Instant::now();
     let mut outcome = SearchOutcome::default();
     if query.is_empty() {
         return outcome;
@@ -1461,6 +1463,7 @@ fn search_and_tell(
         outcome.results.extend(results);
     }
     outcome.files_matched = matched_files;
+    outcome.took = began.elapsed();
     outcome
 }
 

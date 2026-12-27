@@ -54,7 +54,7 @@
 3 preview/pair.rs
 16 preview/picture.rs
 1 script_runs.rs
-9 search.rs
+3 search/panel.rs
 9 settings/panel.rs
 6 terminal.rs
 1 tools/data_tip.rs
