@@ -199,6 +199,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
         ),
         ("dawn.word_wrap", "View: Toggle Word Wrap", "View", "Alt+Z"),
         ("view.toggle_minimap", "View: Toggle Minimap", "View", ""),
+        ("view.toggle_hidden_files", "View: Toggle Hidden Files", "View", ""),
         ("view.toggle_line_numbers", "View: Toggle Line Numbers", "View", ""),
         ("view.toggle_whitespace", "View: Toggle Render Whitespace", "View", ""),
         ("view.toggle_sticky_scroll", "View: Toggle Sticky Scroll", "View", ""),

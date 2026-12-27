@@ -6,7 +6,7 @@ use regex::{Regex, RegexBuilder};
 use std::fs;
 use std::path::Path;
 
-/// Default `files.exclude` globs matching C# `HexSettings.UsualFilesExclude`.
+/// What the Explorer, quick open and the search leave out: what other programs keep in a project for themselves, and what Hex does.
 pub const USUAL_FILES_EXCLUDE: &[&str] = &[
     "**/.git",
     "**/.svn",
@@ -15,6 +15,7 @@ pub const USUAL_FILES_EXCLUDE: &[&str] = &[
     "**/.DS_Store",
     "**/Thumbs.db",
     "**/.vs",
+    "**/.hex",
 ];
 
 /// Default `search.exclude` globs matching C# `HexSettings.UsualSearchExclude`.

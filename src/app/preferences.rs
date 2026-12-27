@@ -144,6 +144,7 @@ struct Applied {
     associations: Vec<(String, String)>,
     /// `(files_exclude, search_exclude, search_use_ignore_files)`.
     excludes: (Vec<String>, Vec<String>, bool),
+    shows_hidden: bool,
     git: GitKey,
     git_blame: bool,
     /// Bits of `ui_animation`, `scroll_speed` and `middle_scroll_speed`.
@@ -213,6 +214,7 @@ impl Applied {
                 s.search_exclude.clone(),
                 s.search_use_ignore_files,
             ),
+            shows_hidden: s.show_hidden_files,
             git: GitKey::of(s),
             git_blame: s.git_blame,
             speeds: [s.ui_animation(), s.scroll_speed, s.middle_scroll_speed].map(f32::to_bits),
@@ -694,13 +696,11 @@ impl super::HexApp {
             self.preferences_apply_look();
         }
 
-        let mut next = {
+        let next = {
             let s = self.settings.borrow();
             let base_px = self.theme.typography().code_height_px;
             Applied::of(&s, self.editor.config(), base_px)
         };
-        // A new user's window stays calm until a long file makes the minimap worth having.
-        next.editor.minimap &= self.guidance_is_visible(super::reveal::Feature::Minimap);
 
         // 2. Interface size: the command line wins at startup, a later edit wins over it.
         if previous
@@ -812,7 +812,7 @@ impl super::HexApp {
         // 6. What the file walks leave out.
         if previous
             .as_ref()
-            .is_none_or(|p| p.excludes != next.excludes)
+            .is_none_or(|p| p.excludes != next.excludes || p.shows_hidden != next.shows_hidden)
         {
             let (files, search, ignore) = &next.excludes;
             let excludes = Excludes::new(files.iter(), search.iter(), *ignore);
@@ -827,6 +827,7 @@ impl super::HexApp {
                 // are kept; unchanged globs do nothing).
                 if let Some(panel) = explorer_id.and_then(|id| ui.get_mut::<ExplorerPanel>(id)) {
                     panel.set_files_exclude(hidden.iter());
+                    panel.set_show_hidden(next.shows_hidden);
                 }
             });
         }

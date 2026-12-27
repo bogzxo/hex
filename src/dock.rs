@@ -43,14 +43,14 @@ pub use host::{
 };
 pub use layout::{
     BOTTOM_ID, COLLAPSED_BOTTOM_STRIP_HEIGHT, DEFAULT_BOTTOM_RATIO, DEFAULT_PROPERTIES_RATIO,
-    DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, DEFAULT_SIDEBAR_RATIO, DockSnapshot, FocusRegion,
+    DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH, DockSnapshot, FocusRegion,
     GRIP_HOLD, HexSide, MAX_PANEL_HEIGHT, MAX_SIDE_WIDTH, MAXIMIZED_EDITOR_RATIO, MIN_CENTER_WIDTH,
     MIN_KEPT_PANEL_HEIGHT, MIN_PANEL_HEIGHT, MIN_SIDE_WIDTH, PROPERTIES_ID, PanelAsker,
     SIDE_DRAG_LEAST, SIDEBAR_DRAG_THRESHOLD, SIDEBAR_ID, SideDragOutcome, SidebarDragState,
     build_layout_state, kept_panel_height, load_layout_state_from_path, load_snapshot_json,
     maximize_bottom_in_layout, panel_open_at_start, panel_reveals, placed_bottom_height,
     placed_pane_width, preferred_side, read_layout_state, save_layout_state_to_path,
-    save_snapshot_json, side_drag_outcome,
+    save_snapshot_json, side_drag_outcome, usual_sidebar_ratio,
 };
 pub use overview::{
     TAB_OVERVIEW_BAR_HEIGHT, TAB_OVERVIEW_BAR_MIN_TOP, TAB_OVERVIEW_BAR_WIDTH,
@@ -1082,7 +1082,7 @@ impl Dock {
         [
             ToolPanelSpec::new(SIDEBAR_ID, self.snapshot.active_side.label(), sidebar_side)
                 .with_icon("files")
-                .with_ratio(DEFAULT_SIDEBAR_RATIO)
+                .with_ratio(usual_sidebar_ratio(self.ref_width))
                 // Draggable down to half the least, past which the side is put away on release
                 .with_min_size(Vec2::new(SIDE_DRAG_LEAST, 160.0))
                 .with_default_visible(self.snapshot.sidebar_visible),
@@ -1359,14 +1359,22 @@ impl Dock {
         self.pending_actions.push_back(DockAction::LayoutChanged);
     }
 
-    /// Sets reference viewport size used when converting ratios <-> pixels during save/load.
-    pub fn set_reference_size(&mut self, width: f32, height: f32) {
+    /// The room that the panels and the editor share. They keep their size while it gets another one, for which the host
+    /// has to be shown the layout again when this answers `true`.
+    #[must_use]
+    pub fn set_reference_size(&mut self, width: f32, height: f32) -> bool {
+        let before = (self.ref_width, self.ref_height);
         if width.is_finite() && width >= 640.0 {
             self.ref_width = width;
         }
         if height.is_finite() && height >= 400.0 {
             self.ref_height = height;
         }
+        let is_new = before != (self.ref_width, self.ref_height);
+        if is_new {
+            self.layout_revision = self.layout_revision.wrapping_add(1);
+        }
+        is_new
     }
 
     #[must_use]

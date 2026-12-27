@@ -25,7 +25,8 @@ pub const BOTTOM_ID: &str = "bottom";
 pub const DEFAULT_REF_WIDTH: f32 = 1280.0;
 pub const DEFAULT_REF_HEIGHT: f32 = 800.0;
 
-pub const DEFAULT_SIDEBAR_RATIO: f32 = 0.21;
+/// The side panel is this wide until somebody drags its edge, however wide the window is.
+pub const USUAL_SIDEBAR_WIDTH: f32 = 284.0;
 pub const DEFAULT_PROPERTIES_RATIO: f32 = 0.22;
 pub const DEFAULT_BOTTOM_RATIO: f32 = 0.225;
 
@@ -195,6 +196,12 @@ pub const fn panel_reveals(asker: PanelAsker, is_console: bool, agents_reveal_te
     matches!(asker, PanelAsker::Person) || (is_console && agents_reveal_terminal)
 }
 
+/// The share of a window that [`USUAL_SIDEBAR_WIDTH`] is.
+#[must_use]
+pub fn usual_sidebar_ratio(ref_width: f32) -> f32 {
+    (USUAL_SIDEBAR_WIDTH / ref_width.max(640.0)).clamp(0.12, 0.48)
+}
+
 /// The width a side is laid out at: what was saved (else `usual`) between the least and the most
 /// (C# `DawnScene.PreferredSide`).
 #[must_use]
@@ -287,7 +294,7 @@ pub fn build_layout_state(
     let sidebar_ratio = if snapshot.left_width > 0.0 {
         (snapshot.left_width / safe_ref_w).clamp(0.12, 0.48)
     } else {
-        DEFAULT_SIDEBAR_RATIO
+        usual_sidebar_ratio(ref_width)
     };
     let props_ratio = if snapshot.right_width > 0.0 {
         (snapshot.right_width / safe_ref_w).clamp(0.12, 0.48)
@@ -470,7 +477,7 @@ pub fn read_layout_state(
         .unwrap_or(HexSide::Explorer);
 
     let left_width = sidebar_place
-        .filter(|p| p.ratio > 0.0 && p.ratio < 0.95 && (p.ratio - DEFAULT_SIDEBAR_RATIO).abs() > 0.002)
+        .filter(|p| p.ratio > 0.0 && p.ratio < 0.95 && (p.ratio - usual_sidebar_ratio(ref_width)).abs() > 0.002)
         .map_or(0.0, |p| (p.ratio * safe_ref_w).clamp(MIN_SIDE_WIDTH, MAX_SIDE_WIDTH));
     let right_width = state
         .remembered_placements
@@ -501,7 +508,7 @@ pub fn read_layout_state(
 #[must_use]
 pub fn placed_pane_width(state: &DockLayoutState, pane_id: &str, ref_width: f32) -> Option<f32> {
     let default = match pane_id {
-        SIDEBAR_ID => DEFAULT_SIDEBAR_RATIO,
+        SIDEBAR_ID => usual_sidebar_ratio(ref_width),
         PROPERTIES_ID => DEFAULT_PROPERTIES_RATIO,
         _ => return None,
     };

@@ -22,7 +22,6 @@ use horizon_layout::{Fill, Style};
 use horizon_ui::panels::{StatusBar, TitleBar};
 use horizon_ui::{Action, Ui, WidgetId};
 
-use super::reveal::Feature;
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
@@ -496,18 +495,8 @@ impl HexApp {
             !self.bottom_visible && !self.dawn_chrome_hidden() && !self.mode_covers_workbench();
         let y = size.y - STATUS_BAR_H - bottom - STRIP_H + ((STRIP_H - height::BUTTON) * 0.5).round();
         let mut x = left + space::EDGE - space::GAP;
-        for &(word, id) in &self.chrome.strip.clone() {
-            let used = match word {
-                StripWord::Panel(BottomTab::Problems) => self.guidance_is_visible(Feature::Problems),
-                StripWord::Panel(BottomTab::Terminal) => self.guidance_is_visible(Feature::Terminal),
-                StripWord::Panel(BottomTab::DebugConsole) => self.guidance_is_visible(Feature::DebugPanel),
-                StripWord::Panel(BottomTab::Output) => true,
-                StripWord::Tests => self.guidance_is_visible(Feature::Testing),
-            };
-            self.ui.set_visible(id, shown && used);
-            if !used {
-                continue;
-            }
+        for &(_, id) in &self.chrome.strip.clone() {
+            self.ui.set_visible(id, shown);
             let wide = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
             place(&mut self.ui, id, vec2(x, y), vec2(wide, height::BUTTON));
             x += wide;
@@ -825,7 +814,6 @@ impl HexApp {
         for &(entry_id, id) in &self.activity_extra {
             let selected = match entry_id {
                 "testing" => testing_on,
-                "agents" => agents_on,
                 _ => false,
             };
             choose(&mut self.ui, id, selected);

@@ -461,7 +461,6 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("visual_studio_keys_chosen", visual_studio_keys_chosen),
         text_row!("welcome_done", welcome_done),
         flag_row!("welcome_checklist_hidden", welcome_checklist_hidden),
-        flag_row!("show_all_tools", show_all_tools),
         text_row!("agents_list_folds", agents_list_folds),
         choice_row!(
             "csharp_colors",
@@ -901,6 +900,7 @@ fn build_rows() -> Vec<SettingRow> {
         patterns_row!("search_exclude", search_exclude),
         flag_row!("search_use_ignore_files", search_use_ignore_files),
         flag_row!("explorer_auto_reveal", explorer_auto_reveal),
+        flag_row!("show_hidden_files", show_hidden_files),
         SettingRow {
             key: LANGUAGE_OVERRIDES,
             least: None,

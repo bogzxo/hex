@@ -885,7 +885,7 @@ impl Workspace {
         self.refresh_tree();
     }
 
-    /// Whether dot-names show in the tree (`true` by default, as in C#; `files.exclude` still applies).
+    /// Whether the tree has what `files.exclude` leaves out too.
     pub fn show_hidden(&self) -> bool {
         self.entry_filter.show_hidden()
     }

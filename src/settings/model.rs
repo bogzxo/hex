@@ -113,31 +113,7 @@ pub const DISCORD_FOLDER_KEYS: &[&str] = &[
 ];
 pub const LANGUAGE_OVERRIDES: &str = "language_overrides";
 
-pub const USUAL_FILES_EXCLUDE: &[&str] = &[
-    "**/.git",
-    "**/.svn",
-    "**/.hg",
-    "**/CVS",
-    "**/.DS_Store",
-    "**/Thumbs.db",
-    "**/.vs",
-];
-
-pub const USUAL_SEARCH_EXCLUDE: &[&str] = &[
-    "**/node_modules",
-    "**/bin",
-    "**/obj",
-    "**/venv",
-    "**/.venv",
-    "**/__pycache__",
-    "**/target",
-    "**/dist",
-    "**/.terraform",
-    "**/.gradle",
-    "**/.tox",
-    "**/.pytest_cache",
-    "**/Build History",
-];
+pub use crate::search::{USUAL_FILES_EXCLUDE, USUAL_SEARCH_EXCLUDE};
 
 pub const USUAL_DISCORD_HIDE_GLOBS: &[&str] = &[
     "**/.env*",
@@ -837,8 +813,6 @@ pub struct HexSettings {
     pub visual_studio_keys_chosen: bool,
     pub welcome_done: String,
     pub welcome_checklist_hidden: bool,
-    /// Shows every tool at once, instead of each on its first use.
-    pub show_all_tools: bool,
     pub agents_list_folds: String,
 
     // ---- Agents, MCP & Link ----
@@ -894,6 +868,8 @@ pub struct HexSettings {
     pub search_exclude: Vec<String>,
     pub search_use_ignore_files: bool,
     pub explorer_auto_reveal: bool,
+    /// The Explorer shows what `files_exclude` leaves out too.
+    pub show_hidden_files: bool,
     pub added_servers: Vec<AddedServer>,
     pub server_updates: bool,
     pub servers_checked: String,
@@ -1138,7 +1114,6 @@ impl Default for HexSettings {
             visual_studio_keys_chosen: false,
             welcome_done: String::new(),
             welcome_checklist_hidden: true,
-            show_all_tools: false,
             agents_list_folds: String::new(),
 
             mcp_server: true,
@@ -1193,6 +1168,7 @@ impl Default for HexSettings {
                 .collect(),
             search_use_ignore_files: true,
             explorer_auto_reveal: true,
+            show_hidden_files: false,
             added_servers: Vec::new(),
             server_updates: true,
             servers_checked: String::new(),

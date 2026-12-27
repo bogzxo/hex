@@ -1114,12 +1114,6 @@ impl DebugManager {
         self.file_breakpoints(path).iter().find(|b| b.is_at(line))
     }
 
-    pub fn has_breakpoint_in_hidl(&self) -> bool {
-        self.breakpoints.iter().any(|(path, list)| {
-            !list.is_empty() && path.extension().is_some_and(|end| end.eq_ignore_ascii_case("hor"))
-        })
-    }
-
     pub fn all_breakpoints(&self) -> Vec<&BreakpointSpec> {
         self.breakpoints.values().flat_map(|v| v.iter()).collect()
     }

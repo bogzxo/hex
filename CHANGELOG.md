@@ -23,11 +23,19 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **The list of completions has one plate with its card,** and a line at its foot that says which key takes an entry, which one shows more and how many there are. The letters that were typed stand out in each name, and the rows no longer move when a longer text comes beside them.
 - **The card over a problem says what is wrong in a line of its own,** then what the compiler adds with its code, and who says so. When there is one sure fix, from HexRS or from the language server, it is a button on the card. The card over a name says at its foot which keys go to its definition, its references and its new name, and they work for that name while the card is up. A problem at a bracket or a sign has its card too.
 - The row above the text says at its end how many errors or warnings the file has, or how often the function the caret is in is used.
+- **Find and Replace stand in one card over the text,** both lines at once, with how many places there are. Enter goes to the next one, Shift+Enter to the one before, Ctrl+Enter replaces all, and Alt+Enter selects every place.
+- **The search lists its results by file with the lines they stand in,** and replacing in all files says first how many places in how many files it changes. That question has no button that stands out.
+- **F8 opens the card over the next problem** at its line, with its fix, and no longer says it in a notification at the corner.
+- **The tests are listed by how they came out.** What failed stands first with what it said, a link to the line, and the buttons **Debug** and **Run Again**. A bar and the counts say how the whole run went, how long it took and how long ago that was. Projects and files have a row only where there are several.
 - **Notifications say first what it is about, then the reason, then what can be done.** Of several questions one is there at a time. What only tells something goes after five seconds, and not while the pointer is on it.
 - **A question whether code may run says the whole path of its folder,** and none of its answers stands out. Ctrl+Shift+A brings the keyboard to it, where Enter is **Not Now** and the arrow keys go to the other answer. It used to say yes right away.
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
+- **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. HexRS used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
+- **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
+- **The Explorer leaves out `.hex`,** where HexRS keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
+- The panels at the sides keep their width when the window gets another size, and also at the next start.
 
 ## Release 17
 

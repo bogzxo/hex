@@ -8,7 +8,6 @@ use horizon_input::{InputEvent, Key, Modifiers, MouseButton, Phase, Pointer, Scr
 use horizon_text::TextPosition;
 
 use super::HexApp;
-use super::reveal::Feature;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 use crate::test_parts::{Part, in_parts};
@@ -197,9 +196,9 @@ static ROWS: [Row; 4] = [
     },
     Row {
         name: "breadcrumbs",
-        open: |hex| hex.guidance_reveal(Feature::Breadcrumbs),
+        open: toggle_breadcrumbs,
         is_open: |hex| hex.outline_crumbs_height() > 0.0,
-        close: None,
+        close: Some(toggle_breadcrumbs),
         between: false,
     },
     Row {
@@ -222,11 +221,16 @@ static ROWS: [Row; 4] = [
     },
 ];
 
-/// A window with numbered lines, too few for the tools that a long file brings, and with none of the rows open.
+fn toggle_breadcrumbs(hex: &mut HexApp) {
+    assert!(hex.dawn_run_command("view.toggle_breadcrumbs"));
+}
+
+/// A window with numbered lines and with none of the rows open.
 fn before_a_row(name: &str) -> (Window, std::path::PathBuf) {
     let text: String = (0..190).map(|line| format!("    let a{line:03} = one(1);\n")).collect();
     let (mut window, folder) = code(&format!("row-{name}"), &text, 1.0, 100);
     app(&mut window).guidance_found(Path::new("main.rs"), true);
+    toggle_breadcrumbs(app(&mut window));
     window.frame();
     at_rest(&mut window, 100);
     for row in &ROWS {

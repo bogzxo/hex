@@ -619,6 +619,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Reveal the active file in the explorer tree.",
         )
         .group(FILES),
+        UiSetting::new(
+            "show_hidden_files",
+            "Show Hidden Files",
+            SettingKind::Flag,
+            "Show what the setting above leaves out in the Explorer too, such as .git and .hex.",
+        )
+        .group(FILES),
         // ---- Editor · Git ----
         UiSetting::new(
             GIT_ENABLED,
@@ -793,13 +800,6 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "Show Release Notes after an Update",
             SettingKind::Flag,
             "Open release notes after an update.",
-        )
-        .group(STARTUP),
-        UiSetting::new(
-            "show_all_tools",
-            "Show All Tools",
-            SettingKind::Flag,
-            "Show every tool at once. Otherwise each one appears the first time it is used.",
         )
         .group(STARTUP),
         UiSetting::new(

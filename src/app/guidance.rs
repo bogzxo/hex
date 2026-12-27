@@ -1,7 +1,7 @@
 //! What Hex shows to help, hosted on the workbench: the readiness line above the code (`N1`), the
-//! tools that appear on first use (`N4`), the "Performance Overview" card (`N30`) and plain-English
-//! errors (`N2`). The models live in `readiness`, `reveal`, `lightness` and `tools::explain`; this
-//! module places their widgets and carries out what they ask for.
+//! "Performance Overview" card (`N30`) and plain-English errors (`N2`). The models live in
+//! `readiness`, `lightness` and `tools::explain`; this module places their widgets and carries out
+//! what they ask for.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +15,6 @@ use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget, WidgetId};
 use super::HexApp;
 use super::lightness::{ACTION_CLOSE, CARD_W, Helper, Lightness, LightnessCard};
 use super::readiness::{BAR_H, Need, Readiness, ReadinessBar, ReadinessEvent};
-use super::reveal::{Feature, Reveal};
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem, SidebarView};
 use crate::tools::explain::{ExplainPrefs, Explanation, Lang, Problem, explain};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
@@ -26,21 +25,13 @@ pub(super) const INSTALL_TAB: &str = "readiness\ninstall";
 const ACTION_OPEN_CARD: &str = "lightness.open";
 /// Where the card stands among the widgets of the window: above every floating window.
 const CARD_Z: i32 = 900;
-/// How often the slower signs of first use are looked for (seconds).
-const REVEAL_POLL_SECS: f32 = 0.5;
-/// A file this long reveals the outline.
-const LONG_FILE_LINES: usize = 200;
 
-/// The state of this module. [`Default`] does no work and shows every tool.
+/// The state of this module. [`Default`] does no work.
 pub(super) struct GuidanceState {
     readiness: Readiness,
     bar: Option<WidgetId>,
     bar_shown: bool,
     bar_y: f32,
-    pub(super) reveal: Reveal,
-    /// The rail buttons that wait for first use.
-    pub(super) rail: Vec<(WidgetId, Feature)>,
-    poll: f32,
     lightness: Lightness,
     card: Option<WidgetId>,
     mark: Option<WidgetId>,
@@ -59,9 +50,6 @@ impl Default for GuidanceState {
             bar: None,
             bar_shown: false,
             bar_y: -1.0,
-            reveal: Reveal::everything(),
-            rail: Vec::new(),
-            poll: 0.0,
             lightness: Lightness::default(),
             card: None,
             mark: None,
@@ -100,32 +88,13 @@ impl Widget for MarkButton {
     }
 }
 
-/// The feature behind a rail button, by `ActivityEntry::id`.
-pub(super) fn rail_feature(id: &str) -> Option<Feature> {
-    match id {
-        "explorer" => Some(Feature::Explorer),
-        "search" => Some(Feature::SearchView),
-        "source_control" => Some(Feature::SourceControl),
-        "agents" => Some(Feature::Assistant),
-        "run" => Some(Feature::DebugPanel),
-        "testing" => Some(Feature::Testing),
-        "extensions" => Some(Feature::Extensions),
-        _ => None,
-    }
-}
-
 impl HexApp {
     // ------------------------------------------------------------------------------------------
     // Startup
     // ------------------------------------------------------------------------------------------
 
-    /// Reads what is kept in the data folder. `existing_user` is true when an earlier run of Hex
-    /// left settings or a session there.
-    pub(super) fn guidance_load(&mut self, data_dir: &Path, existing_user: bool) {
-        self.guidance.reveal = Reveal::load(Some(data_dir), existing_user);
-        if self.guidance.reveal.shows_all() {
-            self.settings.borrow_mut().show_all_tools = true;
-        }
+    /// Reads what is kept in the data folder.
+    pub(super) fn guidance_load(&mut self, data_dir: &Path) {
         self.guidance.prefs = ExplainPrefs::load(data_dir);
         self.guidance.data_dir = Some(data_dir.to_path_buf());
     }
@@ -135,7 +104,6 @@ impl HexApp {
     // ------------------------------------------------------------------------------------------
 
     pub(super) fn guidance_tick(&mut self, input: &InputState, dt: f32) {
-        self.guidance_tick_reveal(dt);
         self.guidance_tick_readiness(dt);
         self.guidance_tick_card(input, dt);
     }
@@ -148,127 +116,6 @@ impl HexApp {
             self.guidance.lightness.window_opened(ms);
         }
         self.guidance.lightness.frame(build_ms);
-    }
-
-    // ------------------------------------------------------------------------------------------
-    // Tools that appear on first use
-    // ------------------------------------------------------------------------------------------
-
-    pub(super) fn guidance_is_visible(&self, feature: Feature) -> bool {
-        self.guidance.reveal.is_visible(feature)
-    }
-
-    /// The first natural use of a tool: it shows from now on.
-    pub(super) fn guidance_reveal(&mut self, feature: Feature) {
-        let Some(hint) = self.guidance.reveal.reveal(feature) else {
-            return;
-        };
-        if !self.status.message_is_error {
-            self.set_status(hint, false);
-        }
-        self.layout_dirty = true;
-        self.ui.request_redraw();
-    }
-
-    fn guidance_tick_reveal(&mut self, dt: f32) {
-        let show_all = self.settings.borrow().show_all_tools;
-        if show_all != self.guidance.reveal.shows_all() {
-            self.guidance.reveal.set_show_all(show_all);
-            self.layout_dirty = true;
-            self.ui.request_redraw();
-        }
-        if show_all {
-            return;
-        }
-        // Whatever is on show has been used.
-        if self.sidebar_visible {
-            match self.sidebar_view {
-                SidebarView::Explorer => self.guidance_reveal(Feature::Explorer),
-                SidebarView::Search => self.guidance_reveal(Feature::SearchView),
-                SidebarView::SourceControl => self.guidance_reveal(Feature::SourceControl),
-                SidebarView::Tools => self.guidance_reveal(Feature::DebugPanel),
-                _ => {}
-            }
-        }
-        if self.bottom_visible {
-            match self.bottom_tab {
-                BottomTab::Terminal => self.guidance_reveal(Feature::Terminal),
-                BottomTab::Problems => self.guidance_reveal(Feature::Problems),
-                BottomTab::DebugConsole => self.guidance_reveal(Feature::DebugPanel),
-                BottomTab::Output => {}
-            }
-        }
-        if self.status.errors > 0 {
-            self.guidance_reveal(Feature::Problems);
-        }
-        if self.tools.debug.is_debugging() {
-            self.guidance_reveal(Feature::DebugPanel);
-        }
-        if self.testing_sidebar_active() {
-            self.guidance_reveal(Feature::Testing);
-        }
-        if self.agentic_is_active() {
-            self.guidance_reveal(Feature::Assistant);
-        }
-        if self.editor.tabs().len() >= 2 {
-            self.guidance_reveal(Feature::Explorer);
-        }
-
-        self.guidance.poll -= dt;
-        if self.guidance.poll > 0.0 {
-            return;
-        }
-        self.guidance.poll = REVEAL_POLL_SECS;
-        if !self.guidance_is_visible(Feature::Explorer) && self.primary_root().is_some() {
-            self.guidance_reveal(Feature::Explorer);
-        }
-        if !self.guidance_is_visible(Feature::SourceControl)
-            && self.vcs.borrow().active_repository().is_some()
-        {
-            self.guidance_reveal(Feature::SourceControl);
-        }
-        if !self.guidance_is_visible(Feature::Testing) && self.testing_found_tests() {
-            self.guidance_reveal(Feature::Testing);
-        }
-        if !self.guidance_is_visible(Feature::TimeRibbon)
-            // Only the debugger of HIDL can go back in time.
-            && self.tools.debug.has_breakpoint_in_hidl()
-        {
-            self.guidance_reveal(Feature::TimeRibbon);
-        }
-        // Someone who switched the minimap off has met it.
-        if !self.settings.borrow().minimap {
-            self.guidance_reveal(Feature::Minimap);
-        }
-        const OF_A_LONG_FILE: [Feature; 2] = [Feature::Minimap, Feature::Breadcrumbs];
-        if OF_A_LONG_FILE
-            .iter()
-            .any(|&feature| !self.guidance_is_visible(feature))
-        {
-            let long = self
-                .read_active_editor(|_, widget| widget.document().lines().len())
-                .is_some_and(|lines| lines > LONG_FILE_LINES);
-            self.mount_active_editor();
-            if long {
-                for feature in OF_A_LONG_FILE {
-                    self.guidance_reveal(feature);
-                }
-            }
-        }
-    }
-
-    /// Palette command: turns the setting that shows every tool on or off.
-    pub(super) fn guidance_toggle_show_all(&mut self) {
-        let on = !self.settings.borrow().show_all_tools;
-        self.settings.borrow_mut().show_all_tools = on;
-        self.set_status(
-            if on {
-                "Every tool is shown"
-            } else {
-                "Tools appear as you use them"
-            },
-            false,
-        );
     }
 
     // ------------------------------------------------------------------------------------------

@@ -183,6 +183,8 @@ enum MenuCommand {
     Request(ExplorerFolderRequest),
     Refresh,
     CollapseAll,
+    /// Shows what `files.exclude` leaves out, or hides it again.
+    ShowHidden,
     ToggleView,
     OpenFolderDialog,
     Undo,
@@ -458,6 +460,7 @@ impl ExplorerPanel {
         if let Some(globs) = self.workspace.files_exclude() {
             workspace.set_files_exclude(globs);
         }
+        workspace.set_show_hidden(self.workspace.show_hidden());
         let roots = workspace.folders().to_vec();
         self.workspace = workspace;
         self.reset_ui_state();
@@ -546,6 +549,12 @@ impl ExplorerPanel {
             self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
         }
         changed
+    }
+
+    /// Shows what `files.exclude` leaves out too, or hides it again.
+    pub fn set_show_hidden(&mut self, show: bool) {
+        self.workspace.set_show_hidden(show);
+        self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
     }
 
     /// Refresh project/solution metadata and visible tree rows, preserving expansion and selection.
@@ -1682,6 +1691,9 @@ impl ExplorerPanel {
                 true,
                 MenuCommand::CollapseAll,
             ));
+            let (label, icon) =
+                if self.workspace.show_hidden() { ("Hide Hidden Files", "eye-closed") } else { ("Show Hidden Files", "eye") };
+            entries.push(menu_item(label, "", icon, true, MenuCommand::ShowHidden));
             if self.workspace.solution_tree().is_some() {
                 let (label, icon) = match self.workspace.view_mode() {
                     ExplorerViewMode::Solution => ("Show Folders", "files"),
@@ -1806,6 +1818,7 @@ impl ExplorerPanel {
                 self.workspace.collapse_all();
                 self.scroll_y = 0.0;
             }
+            MenuCommand::ShowHidden => self.actions.push(AppAction::RunCommand("view.toggle_hidden_files".to_owned())),
             MenuCommand::ToggleView => self.set_view_mode(match self.workspace.view_mode() {
                 ExplorerViewMode::Folders => ExplorerViewMode::Solution,
                 ExplorerViewMode::Solution => ExplorerViewMode::Folders,
@@ -3009,6 +3022,37 @@ mod compare_tests {
         // A file that is gone isn't offered.
         fs::remove_file(&first).expect("a file");
         assert_eq!(offered(&panel, "b.txt", &[]), ["Select for Compare"]);
+        let _ = fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn what_hex_and_git_keep_for_themselves_shows_on_demand() {
+        let folder = std::env::temp_dir().join(format!("hex-tree-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        for name in [".git", ".hex", "scripts"] {
+            fs::create_dir_all(folder.join(name)).expect("a folder");
+        }
+        fs::write(folder.join(".gitignore"), "target").expect("a file");
+        let mut panel = ExplorerPanel::empty();
+        assert!(panel.add_folder(&folder));
+        let names = |panel: &ExplorerPanel| {
+            let rows = panel.workspace.visible_rows().iter().filter_map(|row| row.path.as_deref());
+            let inside = rows.filter(|path| path.parent().is_some_and(|parent| paths_same(parent, &folder)));
+            inside.filter_map(|path| path.file_name()?.to_str().map(str::to_owned)).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&panel), ["scripts", ".gitignore"]);
+        panel.set_show_hidden(true);
+        assert_eq!(names(&panel), [".git", ".hex", "scripts", ".gitignore"]);
+        // Another folder in the same window is shown the same way.
+        panel.set_workspace(Workspace::default());
+        assert!(panel.workspace.show_hidden());
         let _ = fs::remove_dir_all(&folder);
     }
 }

@@ -18,7 +18,7 @@ pub struct ActivityEntry {
 }
 
 /// The views in the order of the activity bar, from top to bottom.
-pub const ACTIVITY_ENTRIES: [ActivityEntry; 7] = [
+pub const ACTIVITY_ENTRIES: [ActivityEntry; 5] = [
     ActivityEntry {
         id: "explorer",
         icon: Icon::Files,
@@ -38,12 +38,6 @@ pub const ACTIVITY_ENTRIES: [ActivityEntry; 7] = [
         view: Some(SidebarView::SourceControl),
     },
     ActivityEntry {
-        id: "agents",
-        icon: Icon::Agent,
-        tooltip: "Agents (Ctrl+Alt+A)",
-        view: None,
-    },
-    ActivityEntry {
         id: "run",
         icon: Icon::Debug,
         tooltip: "Run & Debug (Ctrl+Shift+D)",
@@ -53,12 +47,6 @@ pub const ACTIVITY_ENTRIES: [ActivityEntry; 7] = [
         id: "testing",
         icon: Icon::Tests,
         tooltip: "Testing",
-        view: None,
-    },
-    ActivityEntry {
-        id: "extensions",
-        icon: Icon::Extensions,
-        tooltip: "Extensions (Ctrl+Shift+X)",
         view: None,
     },
 ];

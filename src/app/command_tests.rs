@@ -14,7 +14,6 @@ use horizon_ui::recalled::Recalled;
 
 use super::HexApp;
 use super::args::LaunchOptions;
-use super::reveal::Feature;
 use super::shortcut_tests::{TEXT, app, press, with_a_file};
 use super::typing_tests::Window;
 use crate::bridge::AppAction;
@@ -341,8 +340,6 @@ fn a_mode_of_the_editor_is_named_in_the_status_bar_and_switched_off_there() {
 #[test]
 fn the_breadcrumbs_can_be_switched_off() {
     let (mut window, folder) = with_a_file("no-breadcrumbs");
-    app(&mut window).guidance_reveal(Feature::Breadcrumbs);
-    window.frame();
     let height = |window: &mut Window| app(window).outline_crumbs_height();
     let before = height(&mut window);
     assert!(before > 0.0);

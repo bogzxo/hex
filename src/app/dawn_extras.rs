@@ -253,6 +253,7 @@ impl HexApp {
             "dawn.zen" => self.dawn_zen_toggle(),
             "dawn.focus" => self.dawn_stage_toggle(),
             "dawn.word_wrap" => self.dawn_switch("Word wrap", |settings| &mut settings.wrap_code),
+            "view.toggle_hidden_files" => self.dawn_switch("Hidden files", |settings| &mut settings.show_hidden_files),
             "view.toggle_minimap" => self.dawn_switch("Minimap", |settings| &mut settings.minimap),
             "view.toggle_line_numbers" => self.dawn_switch("Line numbers", |settings| &mut settings.line_numbers),
             "view.toggle_sticky_scroll" => self.dawn_switch("Sticky scroll", |settings| &mut settings.sticky_scroll),

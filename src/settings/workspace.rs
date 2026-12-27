@@ -58,6 +58,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "search_exclude",
     "search_use_ignore_files",
     "explorer_auto_reveal",
+    "show_hidden_files",
     "git_blame",
     "git_pull_mode",
     "git_account",

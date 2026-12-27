@@ -630,8 +630,6 @@ impl HexApp {
             && !self.designer_covers_editor()
             && !self.dawn_chrome_hidden()
             && !self.mode_covers_workbench()
-            // Somebody new to Hex sees them later, but which of two editors has which file isn't left for later.
-            && (self.editor.is_split() || self.guidance_is_visible(super::reveal::Feature::Breadcrumbs))
     }
 
     /// Builds the pieces for the active document's crumbs when they changed, and shows or hides

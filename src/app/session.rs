@@ -200,19 +200,6 @@ impl super::HexApp {
         // `--fresh`: no backups, tabs, workspace or last file of before (C# `HexLaunch.Fresh`).
         let fresh = self.options.fresh;
 
-        // Asked before anything is written: did an earlier run of Hex leave something here?
-        let existing_user = [
-            Some(&paths.settings_file),
-            Some(&paths.session_file),
-            Some(&paths.keys_file),
-            Some(&paths.recent_file),
-            Some(&paths.recent_folders_file),
-            paths.legacy_settings_file.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|file| file.exists());
-
         let mut controller = SessionController::new()
             .with_paths(paths.clone())
             .with_storage(Rc::clone(&storage));
@@ -258,7 +245,7 @@ impl super::HexApp {
         };
         let actions = self.editor.take_actions();
         self.queue.extend(actions);
-        self.guidance_load(&root, existing_user);
+        self.guidance_load(&root);
 
         self.session_state.storage = Some(Rc::clone(&storage));
         self.session_state.terminal_file = Some(root.join(TERMINAL_SESSIONS_FILE));

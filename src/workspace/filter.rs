@@ -15,14 +15,14 @@ use crate::workspace::paths::file_name_str;
 /// The Explorer's entry filter: `files.exclude` globs plus two optional extras.
 ///
 /// The default reads no settings and touches no disk: it is Hex's usual `files.exclude`
-/// (`.git`, `.svn`, `.hg`, `CVS`, `.DS_Store`, `Thumbs.db`, `.vs`). The host replaces the globs
+/// (`.git`, `.svn`, `.hg`, `CVS`, `.DS_Store`, `Thumbs.db`, `.vs`, `.hex`). The host replaces the globs
 /// with the user's through `Workspace::set_files_exclude`.
 #[derive(Debug, Clone)]
 pub struct EntryFilter {
     excludes: Excludes,
     /// Extra lower-case names hidden at any depth (empty by default).
     ignored_names: BTreeSet<String>,
-    /// Whether dot-names show (`true` by default, as in C#).
+    /// Whether what `files.exclude` leaves out is shown all the same.
     show_hidden: bool,
 }
 
@@ -31,7 +31,7 @@ impl Default for EntryFilter {
         Self {
             excludes: Excludes::usual(),
             ignored_names: BTreeSet::new(),
-            show_hidden: true,
+            show_hidden: false,
         }
     }
 }
@@ -77,9 +77,6 @@ impl Visibility<'_> {
         if name.starts_with("~syncthing~") || (!is_dir && name.contains(".sync-conflict")) {
             return true;
         }
-        if !self.filter.show_hidden && name.starts_with('.') {
-            return true;
-        }
         if !self.filter.ignored_names.is_empty()
             && self
                 .filter
@@ -87,6 +84,9 @@ impl Visibility<'_> {
                 .contains(&name.to_ascii_lowercase())
         {
             return true;
+        }
+        if self.filter.show_hidden {
+            return false;
         }
         match self.root_of(path) {
             Some(root) => {

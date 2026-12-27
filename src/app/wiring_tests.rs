@@ -9,7 +9,6 @@ use horizon_input::InputState;
 
 use crate::HexApp;
 use crate::app::args::{FileArg, LaunchOptions};
-use crate::app::reveal::Feature;
 use crate::bridge::AppAction;
 
 /// A folder under the system's temporary one, removed again when the test ends.
@@ -67,37 +66,24 @@ fn less_motion_and_transparency_are_as_the_system_asks() {
     assert!(app.ui.appearance().reduce_motion);
 }
 
+/// Every tool stands there from the first start. Before HexRS 5.0 a new user saw one only when it was first of use.
 #[test]
-fn a_new_user_gets_the_minimap_with_the_first_long_file() {
-    let folder = Folder::new("reveal-new");
-    let data = folder.path().join("data");
-    let long = folder.path().join("long.txt");
-    fs::write(&long, "line\n".repeat(400)).expect("a long file");
-
-    let mut app = started(&data);
-    for feature in [Feature::Minimap, Feature::Breadcrumbs, Feature::Terminal] {
-        assert!(!app.guidance_is_visible(feature), "{}", feature.key());
-    }
-
-    app.open_file_at(long, None, None);
-    app.guidance_tick(&InputState::default(), 2.0);
-    for feature in [Feature::Minimap, Feature::Breadcrumbs] {
-        assert!(app.guidance_is_visible(feature), "{}", feature.key());
-    }
-    assert!(!app.guidance_is_visible(Feature::Remote));
-}
-
-#[test]
-fn someone_who_used_hex_before_keeps_every_tool() {
-    let folder = Folder::new("reveal-old");
-    // What an earlier run leaves behind, before there was anything to reveal.
-    drop(started(folder.path()).session_shutdown());
-    fs::remove_file(folder.path().join("reveal.txt")).expect("the first run's reveal file");
-
-    let app = started(folder.path());
-    for &feature in Feature::ALL {
-        assert!(app.guidance_is_visible(feature), "{}", feature.key());
-    }
+fn a_new_user_sees_what_the_sheet_shows() {
+    let folder = Folder::new("first-start");
+    let short = folder.path().join("short.txt");
+    fs::write(&short, "line\n").expect("a file");
+    let mut window = super::typing_tests::Window(horizon::GameEngine::new(Default::default()));
+    window.0.set_scene(started(&folder.path().join("data")));
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_file_at(short, None, None);
+    window.frame();
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    assert_eq!(app.activity_rows.len(), 5);
+    let shown: Vec<bool> = app.activity_rows.iter().map(|&id| app.ui.is_visible(id)).collect();
+    assert_eq!(shown, [true; 5], "files, search, Git, debugging and tests");
+    assert!(app.outline_crumbs_height() > 0.0 && app.editor.config().minimap);
 }
 
 #[test]

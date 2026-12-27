@@ -179,7 +179,7 @@ impl super::HexApp {
         self.bottom_tab = page_tab;
         self.dock.show_bottom_tab(page_tab);
         self.dock.set_bottom_maximized(true);
-        self.dock.set_reference_size(target.width, target.height);
+        changed |= self.dock.set_reference_size(target.width, target.height);
         // Route `DockWorkbenchHost` into fullscreen pane mode on `BOTTOM_ID` so the Dusk terminal
         // (and F6 Output page) genuinely fill 100% of `body_rect` (~44 rows at 1440×900) instead
         // of being split under an empty center slot.

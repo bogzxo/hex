@@ -590,20 +590,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hint_about_going_back_in_time_is_only_for_hidl() {
-        let (mut window, folder) = with_a_file("time-hint");
-        let debug = &mut app(&mut window).tools.debug;
-        debug.toggle_breakpoint(&folder.join("project/main.rs"), 0);
-        assert!(!debug.has_breakpoint_in_hidl());
-        debug.toggle_breakpoint(&folder.join("project/walk.hor"), 0);
-        assert!(debug.has_breakpoint_in_hidl());
-        debug.toggle_breakpoint(&folder.join("project/walk.hor"), 0);
-        assert!(!debug.has_breakpoint_in_hidl());
-        drop(window);
-        let _ = std::fs::remove_dir_all(folder);
-    }
-
-    #[test]
     fn a_wrong_path_in_the_settings_offers_no_download() {
         let (mut window, folder) = with_a_file("wrong-path");
         let app_ = app(&mut window);

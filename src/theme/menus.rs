@@ -1076,6 +1076,14 @@ impl MainMenuController {
             );
             self.add(
                 "File/workspace/prefs:main",
+                "Extensions...",
+                "Ctrl+Shift+X",
+                "extensions",
+                run("extensions.manager"),
+                Rule::Always,
+            );
+            self.add(
+                "File/workspace/prefs:main",
                 "Snippets...",
                 "",
                 "symbol-snippet",

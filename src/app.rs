@@ -51,7 +51,6 @@ mod readiness;
 mod snippets;
 mod words;
 mod rename;
-mod reveal;
 mod rooms;
 pub(crate) mod session;
 mod settings_files;
@@ -1499,7 +1498,6 @@ impl HexApp {
         self.activity_buttons.clear();
         self.activity_rows.clear();
         self.activity_extra.clear();
-        self.guidance.rail.clear();
         // The views from top to bottom, then the gear.
         let rail = crate::theme::ACTIVITY_ENTRIES
             .iter()
@@ -1528,9 +1526,6 @@ impl HexApp {
             }
             if view != Some(SidebarView::Settings) {
                 self.activity_rows.push(btn);
-            }
-            if let Some(feature) = guidance::rail_feature(id) {
-                self.guidance.rail.push((btn, feature));
             }
         }
 
@@ -2819,10 +2814,6 @@ impl HexApp {
                 self.terminal_choose_shell();
                 return true;
             }
-            "view.show_all_tools" => {
-                self.guidance_toggle_show_all();
-                return true;
-            }
             "hex.lightness" => {
                 self.guidance_open_card();
                 return true;
@@ -3235,7 +3226,6 @@ impl HexApp {
         if changed {
             self.last_viewport = size;
             self.layout_dirty = false;
-            self.dock.set_reference_size(size.x, size.y);
 
             // The Aero frame insets the content on every side; plain frames are one top bar
             // (mark, menus, title, mode pills and window buttons share its row).
@@ -3254,30 +3244,14 @@ impl HexApp {
             } else {
                 self.dusk_rail_width()
             };
-            let agents_enabled = self.module_enabled(crate::modules::ModuleId::Agentic);
-            let agents_btn = self
-                .activity_extra
-                .iter()
-                .find(|&&(id, _)| id == "agents")
-                .map(|&(_, w)| w);
             let rail_ids: Vec<WidgetId> = self
                 .activity_panel
                 .into_iter()
                 .chain(self.activity_rows.iter().copied())
                 .chain(self.activity_buttons.iter().map(|&(_, id)| id))
                 .collect();
-            // Buttons whose tool has not been used yet take no room on the rail.
-            let unused: Vec<WidgetId> = self
-                .guidance
-                .rail
-                .iter()
-                .filter(|&&(_, feature)| !self.guidance_is_visible(feature))
-                .map(|&(id, _)| id)
-                .collect();
             for id in rail_ids {
-                let hide_agents = !agents_enabled && agents_btn == Some(id);
-                self.ui
-                    .set_visible(id, !rail_hidden && !hide_agents && !unused.contains(&id));
+                self.ui.set_visible(id, !rail_hidden);
             }
 
             // The rail ends at the status bar, whether the strip of the closed panel is beside it or not.
@@ -3296,8 +3270,6 @@ impl HexApp {
                 .activity_rows
                 .iter()
                 .copied()
-                .filter(|&id| agents_enabled || agents_btn != Some(id))
-                .filter(|id| !unused.contains(id))
                 .enumerate()
                 .map(|(row, id)| {
                     (id, top_y + RAIL_ROOM + row as f32 * (height::RAIL + space::TIGHT))
@@ -3320,6 +3292,9 @@ impl HexApp {
                 (size.x - frame.left - frame.right - rail_w).max(160.0),
                 body_h,
             );
+            if self.dock.set_reference_size(body_rect.width, size.y) {
+                self.shell_sync_dock_panels();
+            }
             if let Some(wb) = self.workbench_host {
                 self.ui.set_visible(wb, !mode_on);
                 if let Some(style) = self.ui.style_mut(wb) {
@@ -3499,15 +3474,6 @@ impl HexApp {
                 if matches!(action, Action::Pressed) {
                     if id == "testing" {
                         self.testing_show_explorer();
-                        continue;
-                    }
-                    let command = match id {
-                        "extensions" => Some("extensions.manager"),
-                        "agents" => Some("agentic.toggle"),
-                        _ => None,
-                    };
-                    if let Some(command) = command {
-                        self.queue.push(AppAction::RunCommand(command.to_owned()));
                     }
                     continue;
                 }
@@ -4152,7 +4118,6 @@ fn host_commands() -> Vec<CommandDescriptor> {
         make("help.release_notes", "Help: New in HexRS", "Help"),
         make("help.about", "Help: About HexRS", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
-        make("view.show_all_tools", "View: Show All Tools", "View"),
         make("hex.lightness", "Help: Performance Overview", "Help"),
         make("errors.fix_it", "Errors: Quick Fix", "Errors"),
         make(
