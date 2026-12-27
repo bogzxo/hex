@@ -2509,6 +2509,9 @@ impl super::HexApp {
             return;
         }
         self.intelligence_state.extras.lenses_dirty = false;
+        for group in [0, 1] {
+            self.outline_say_at_end(group);
+        }
         let answer = self.tools_state.extras.lenses.as_ref();
         let answer = answer.filter(|answer| answer.path.as_deref() == Some(snap.path.as_path()));
         let encoding = self.tools.lsp.position_encoding_of(&snap.path);

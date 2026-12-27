@@ -669,19 +669,20 @@ impl HexApp {
             self.outline_set_crumbs(1 - here, &crumbs.unwrap_or_default());
         }
         for group in [0, 1] {
-            self.outline_say_problems(group);
+            self.outline_say_at_end(group);
         }
         self.outline_show_crumbs(true);
     }
 
-    /// Says at the end of the row how much is wrong in the file of the group.
-    fn outline_say_problems(&mut self, group: usize) {
+    /// Says at the end of the row how much is wrong in the file of the group, and where nothing is, how often the declaration the
+    /// caret is in is used.
+    pub(super) fn outline_say_at_end(&mut self, group: usize) {
         let Some(ground) = self.outline_state.crumbs[group].background else { return };
         let tab = self.editor.shown_in_group(group).and_then(|id| self.editor.tab_by_id(id));
         let path = tab.and_then(|(_, tab)| tab.path());
         let here = self.editor.shared_diagnostics().iter().filter(|item| path == Some(&*item.path)).cloned();
         let says = match count_diagnostics(&here.collect::<Vec<_>>()) {
-            (0, 0) => Default::default(),
+            (0, 0) => (self.outline_uses(group, path).unwrap_or_default().to_owned(), Tone::Quiet),
             (0, warnings) => (counted(warnings, "warning"), Tone::Held),
             (errors, _) => (counted(errors, "error"), Tone::Wrong),
         };
@@ -691,6 +692,17 @@ impl HexApp {
         {
             ground.says = says;
         }
+    }
+
+    /// "2 references" for the last name of the row, once the language server has said that above its line.
+    fn outline_uses(&self, group: usize, path: Option<&Path>) -> Option<&str> {
+        let last = self.outline_state.crumbs[group].pieces.iter().rev().find_map(|piece| piece.target.as_ref());
+        let Some(CrumbTarget::Symbol { line, .. }) = last else {
+            return None;
+        };
+        let known = self.tools_state.extras.lenses.as_ref().filter(|known| !known.stale && known.path.as_deref() == path)?;
+        let uses = |lens: &&horizon_tooling::CodeLens| lens.line as usize == *line && lens.title.contains("reference");
+        known.items.iter().find(uses).map(|lens| lens.title.as_str())
     }
 
     /// Puts the crumbs of a group there, unless they are the ones that are there.
@@ -872,8 +884,13 @@ impl HexApp {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{CrumbGround, Tone};
     use crate::app::panel_tests::with_an_edge;
-    use crate::app::shortcut_tests::app;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
+    use crate::bridge::{AppAction, DiagnosticItem, Severity};
 
     /// The last name in a long file is at the lower edge and not below it.
     #[test]
@@ -891,5 +908,41 @@ mod tests {
             drop(window);
             let _ = std::fs::remove_dir_all(folder);
         }
+    }
+
+    /// Two editors, as somebody new sees the row only then.
+    #[test]
+    fn the_row_says_how_often_the_declaration_is_used_and_what_is_wrong_before_that() {
+        let (mut window, folder) = with_a_file("outline-uses");
+        let file = folder.join("project/main.rs");
+        app(&mut window).dispatch(AppAction::RunCommand("editor.split_right".to_owned()));
+        app(&mut window).open_file_at(file.clone(), Some(2), Some(5));
+        window.frame();
+        app(&mut window).intelligence_answer_lenses(&[0]);
+        let said = |window: &mut Window| {
+            let hex = app(window);
+            let ground = hex.outline_state.crumbs[hex.editor.group_in_use()].background?;
+            Some(hex.ui.get::<CrumbGround>(ground)?.says.clone())
+        };
+        let end = Instant::now() + Duration::from_secs(20);
+        while said(&mut window) != Some(("2 references".to_owned(), Tone::Quiet)) {
+            assert!(Instant::now() < end, "{:?}, {:?}", said(&mut window), app(&mut window).outline_crumbs_of(0));
+            window.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let wrong = DiagnosticItem {
+            path: file,
+            line: 1,
+            column: 4,
+            length: 3,
+            message: "nothing is called one".to_owned(),
+            severity: Severity::Error,
+            source: String::new(),
+        };
+        let hex = app(&mut window);
+        hex.with_editor(|ed| ed.set_shared_diagnostics(vec![wrong].into()));
+        hex.outline_say_at_end(hex.editor.group_in_use());
+        assert_eq!(said(&mut window), Some(("1 error".to_owned(), Tone::Wrong)));
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
