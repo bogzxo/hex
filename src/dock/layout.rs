@@ -19,8 +19,9 @@ pub const BOTTOM_ID: &str = "bottom";
 pub(super) const DEFAULT_REF_WIDTH: f32 = 1280.0;
 pub(super) const DEFAULT_REF_HEIGHT: f32 = 800.0;
 
-/// The side panel is this wide until somebody drags its edge, however wide the window is.
-const USUAL_SIDEBAR_WIDTH: f32 = 284.0;
+/// The side panel is this wide until somebody drags its edge, but leaves the text most of a narrow window.
+const USUAL_SIDEBAR_WIDTH: f32 = 340.0;
+const MOST_OF_A_WINDOW: f32 = 0.26;
 pub(super) const DEFAULT_PROPERTIES_RATIO: f32 = 0.22;
 pub(super) const DEFAULT_BOTTOM_RATIO: f32 = 0.225;
 
@@ -124,7 +125,7 @@ impl From<SidebarView> for HexSide {
 
 /// The share of a window that [`USUAL_SIDEBAR_WIDTH`] is.
 pub(super) fn usual_sidebar_ratio(ref_width: f32) -> f32 {
-    (USUAL_SIDEBAR_WIDTH / ref_width.max(640.0)).clamp(0.12, 0.48)
+    (USUAL_SIDEBAR_WIDTH / ref_width.max(640.0)).clamp(0.12, MOST_OF_A_WINDOW)
 }
 
 /// Which panels are shown, where, and how large. A size of 0 is the usual one.
@@ -462,5 +463,17 @@ fn contains_center_slot(node: &DockLayoutNode) -> bool {
         DockLayoutNode::Split(s) => {
             contains_center_slot(&s.first) || contains_center_slot(&s.second)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_side_bar_is_as_wide_as_drawn_and_leaves_a_narrow_window_its_text() {
+        let wide = |window: f32| (usual_sidebar_ratio(window) * window).round();
+        assert_eq!([3840.0, 1920.0, 1400.0].map(wide), [461.0, 340.0, 340.0]);
+        assert_eq!([1280.0, 1000.0].map(wide), [333.0, 260.0]);
     }
 }

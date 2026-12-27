@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use glam::vec2;
 use horizon::ui::{Action, Ui, WidgetId};
-use horizon_core::Insets;
+use horizon_core::{Insets, Origin};
 use horizon_graphics::Font;
 use horizon_layout::{Fill, Style};
 use horizon_syntax::Language;
@@ -161,6 +161,8 @@ pub(in crate::app) fn mount_output(ui: &mut Ui, code: Font) -> (WidgetId, Widget
             fill: Fill::Horizontal,
             size: vec2(0.0, height::BUTTON),
             margin: Insets::new(space::NEAR, TAB_STRIP_H + CHANNELS_TOP, space::NEAR, 0.0),
+            anchor: Origin::TopLeft,
+            pivot: Some(Origin::TopLeft),
             ..Style::default()
         },
     );

@@ -2,9 +2,13 @@
 //! somebody types into a full terminal.
 
 use horizon_core::Rect;
+use horizon_ui::Ui;
+use horizon_ui::lists::TabStripView;
+use horizon_ui::theme::Tone;
 
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
+use crate::bridge::{AppAction, BottomTab};
 
 /// A window with this scale of the screen, and the place where its status bar begins. Panels at the side and at the bottom end there.
 pub(super) fn with_an_edge(name: &str, scale: f32) -> (Window, std::path::PathBuf, f32) {
@@ -90,6 +94,57 @@ fn the_gear_stays_in_its_corner_when_the_panel_opens() {
         places.push(gear);
     }
     assert_eq!(places[0], places[1]);
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_tabs_of_the_panel_say_how_things_are() {
+    let (mut window, folder, _) = with_an_edge("tab-words", 1.0);
+    app(&mut window).dispatch(AppAction::ShowBottomTab(BottomTab::Output));
+    window.frame();
+    let strip = app(&mut window).bottom_tabs.expect("the tabs");
+    let says = |window: &mut Window| {
+        let read = |ui: &mut Ui| {
+            let tabs = ui.get::<TabStripView>(strip).expect("the tabs").strip.tabs();
+            tabs.iter().map(|tab| format!("{} {}", tab.label, tab.note).trim_end().to_owned()).collect::<Vec<_>>()
+        };
+        app(window).with_bottom_ui(read).expect("the panel")
+    };
+    assert_eq!(says(&mut window), ["Terminal", "Problems none", "Output", "Debug Console", "Tests"]);
+    let hex = app(&mut window);
+    hex.terminal_state.last_task = Some(("done in 0.4 s".to_owned(), Tone::Neutral));
+    hex.terminal_state.tasks_ended += 1;
+    window.frame();
+    assert_eq!(says(&mut window)[2], "Output done in 0.4 s");
+
+    // Tests are in the side bar, so the panel stays at its page.
+    let tests = app(&mut window).with_bottom_ui(|ui| {
+        let bounds = ui.bounds(strip).expect("a place");
+        ui.get::<TabStripView>(strip).expect("the tabs").strip.tab_bounds(&ui.font, bounds, 4)
+    });
+    let at = tests.expect("the panel").center();
+    window.click(at.x, at.y);
+    window.frame();
+    let hex = app(&mut window);
+    assert!(hex.testing_sidebar_active());
+    assert_eq!(hex.bottom_tab, BottomTab::Output);
+    let marked = hex.with_bottom_ui(|ui| ui.get::<TabStripView>(strip).and_then(|view| view.strip.active()));
+    assert_eq!(marked.flatten(), Some(2));
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_channels_of_the_output_begin_at_its_left() {
+    let (mut window, folder, _) = with_an_edge("channels", 1.0);
+    app(&mut window).dispatch(AppAction::ShowBottomTab(BottomTab::Output));
+    window.frame();
+    let hex = app(&mut window);
+    let [log, channels] = [hex.output_panel, hex.tools_state.panel_ids.channels].map(|id| id.expect("the output"));
+    let [log, channels] = hex.with_bottom_ui(|ui| [log, channels].map(|id| ui.bounds(id).expect("a place"))).expect("the panel");
+    assert!(channels.x >= log.x && channels.x - log.x < 20.0, "{channels:?} in {log:?}");
+    assert!(channels.bottom() <= log.y + 0.5, "{channels:?} is above {log:?}");
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
 }

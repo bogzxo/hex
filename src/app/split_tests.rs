@@ -188,7 +188,8 @@ fn split_editor_down_puts_the_second_pane_below() {
     run(&mut window, "editor.split");
     assert!(app(&mut window).editor.is_twin());
     let (left, right) = panes(&mut window);
-    assert!(near(left.y, right.y) && near(left.height + crumbs, whole.height), "{left:?} {right:?}");
+    // Each has its breadcrumbs above it, as the one editor had, so they are as high as that was.
+    assert!(near(left.y, right.y) && near(left.y, whole.y) && near(left.height, whole.height), "{whole:?} {left:?} {right:?}");
     assert!(near(right.x, left.right() + Splitter::GAP), "{left:?} {right:?}");
     run(&mut window, "editor.split");
     assert!(!app(&mut window).editor.is_split());

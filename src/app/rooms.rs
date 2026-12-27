@@ -28,6 +28,8 @@ const LINES: usize = 18;
 /// One line of a room, and the space around them, in logical pixels.
 const LINE_HEIGHT: f32 = 20.0;
 const PADDING: f32 = 12.0;
+/// How every hint about the keys of a room ends.
+const CLOSES: &str = "Escape closes";
 /// About how many letters fit a room's row, to size a room for wrapped words.
 const WRAP_GUESS: usize = 90;
 
@@ -379,7 +381,7 @@ impl HexApp {
         });
         let peek = PeekView::new(what, room).with_place(format!("line {}", line + 1));
         if self.rooms_open(height, peek, None) {
-            self.set_status("Escape closes", false);
+            self.set_status(CLOSES, false);
         }
     }
 
@@ -425,6 +427,14 @@ impl HexApp {
         self.rooms_state.uses = None;
         if let Some(open) = self.rooms_state.open.take() {
             self.rooms_on_tab(open.host, CodeEditor::close_room);
+            self.rooms_forget_keys();
+        }
+    }
+
+    /// The status bar says the keys of a room only while there is one.
+    fn rooms_forget_keys(&mut self) {
+        if self.status.message.ends_with(CLOSES) {
+            self.set_status("", false);
         }
     }
 
@@ -499,6 +509,7 @@ impl HexApp {
         if self.mounted_tab != Some(host) {
             if self.editor.tab_by_id(host).is_none() {
                 self.rooms_state.open = None;
+                self.rooms_forget_keys();
             }
             return;
         }
@@ -513,6 +524,7 @@ impl HexApp {
         });
         let Some(Some(room_version)) = seen else {
             self.rooms_state.open = None;
+            self.rooms_forget_keys();
             return;
         };
         let (Some(room_version), Some(source)) = (
@@ -653,7 +665,7 @@ mod tests {
 
     use horizon_tooling::PositionEncodingKind;
 
-    use super::{Reference, change_text, reference_lines};
+    use super::{CLOSES, Reference, change_text, reference_lines};
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
     use crate::bridge::AppAction;
@@ -774,11 +786,13 @@ mod tests {
         app.unmount_active_editor();
         app.rooms_list_places("reference", vec![place(0), place(2)], PositionEncodingKind::Utf16);
         assert!(app.rooms_state.open.is_some(), "the list is open");
+        assert!(app.status.message.ends_with(CLOSES), "{}", app.status.message);
 
         app.queue.drain().for_each(drop);
         app.unmount_active_editor();
         press(&mut app, horizon_input::Key::Enter);
         assert!(app.rooms_state.open.is_none(), "Enter closes the list");
+        assert_eq!(app.status.message, "", "nothing is there for the keys any more");
         assert!(
             app.queue
                 .drain()
