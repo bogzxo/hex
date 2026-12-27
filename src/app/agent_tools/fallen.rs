@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
-use horizon::bridge::drive::{MOST_TICKS, Run};
+use horizon::bridge::drive::{Film, MOST_TICKS, Run};
 use horizon_agent::Cancel;
 use horizon_agent::answer::short;
 use serde_json::Value;
@@ -176,7 +176,7 @@ impl Desk {
                 break Ok(());
             }
             let (ticks, film) = match (to - drawn).saturating_sub(gone) {
-                0 => (to - gone, Some((wide(640), Some(BETWEEN), None, None))),
+                0 => (to - gone, Some(Film { size: wide(640), every: Some(BETWEEN), ..Film::default() })),
                 before => (before.min(u64::from(MOST_TICKS)), None),
             };
             let before = game.known.tick;

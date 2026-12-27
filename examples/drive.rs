@@ -40,10 +40,13 @@
 //!
 //! ```text
 //! trust                    the folder is trusted, as if the button in the question was pressed
-//! agent codex ask model=x effort=high   begin a chat with `claude_code`, `codex`, `antigravity` or `local`. `ask`, `edit` or `plan` says what it
-//!                          may do without asking, and what stands behind it can be left out. `agent 1` puts the first chat back in front
+//! agent codex ask model=x effort=high   begin a chat with `claude_code`, `codex`, `antigravity` or `local`. `ask`, `edit`, `plan` or `auto` says
+//!                          what it may do without asking, and what stands behind it can be left out. With `auto` a second model of the
+//!                          maker looks at its commands, which claude_code and codex have. `agent 1` puts the first chat back in front
 //! allow tools files looks plan choice commands=cargo,npm   from here on questions are answered by this rule, with no to whatever it doesn't name.
-//!                          `looks` are commands that only read in the project. `allow nothing` always says no, and `allow` alone leaves them open
+//!                          `looks` are commands that only read in the project. `commands=inside` are all commands that stay in the project
+//!                          by their words, which is meant for copies. With `keeps` a yes holds for the rest of the chat where a button for
+//!                          that is there. `allow nothing` always says no, and `allow` alone leaves them open
 //! without_tools            programs that are started from here on get no tools of Hex
 //! tell Do it               say something to the agent in front, also while it works. `tell @task.txt` says what is in a file
 //! until done 900           wait until no agent is at work. After so many seconds they are stopped. Also `until asks 60`, `until words 60` and

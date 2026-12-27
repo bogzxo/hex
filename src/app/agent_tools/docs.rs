@@ -37,20 +37,43 @@ static DOCS: LazyLock<Docs> = LazyLock::new(|| {
     })
 });
 
+/// The most characters of an answer to several questions. What has no room in it is named.
+const MOST_SAID: usize = 22_000;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Asked {
-    name: String,
-    search: String,
+    #[serde(alias = "name", deserialize_with = "code::one_or_more")]
+    names: Vec<String>,
+    #[serde(alias = "search", deserialize_with = "code::one_or_more")]
+    searches: Vec<String>,
 }
 
 /// Answers `docs`.
 pub(super) fn docs(asked: Value) -> Result<String, String> {
     let asked: Asked = code::arguments(asked)?;
-    match asked.search.trim() {
-        "" => DOCS.find(asked.name.trim()),
-        words => Ok(DOCS.search(words, MOST_FOUND)),
+    let is_asked = |words: &&str| !words.is_empty();
+    let names = asked.names.iter().map(|name| name.trim()).filter(is_asked).map(|name| (name, DOCS.find(name)));
+    let searches = asked.searches.iter().map(|words| words.trim()).filter(is_asked).map(|words| (words, Ok(DOCS.search(words, MOST_FOUND))));
+    let mut found: Vec<(&str, Result<String, String>)> = names.chain(searches).collect();
+    if found.len() < 2 {
+        return found.pop().map_or_else(|| Ok(DOCS.contents()), |(_, said)| said);
     }
+    let is_nothing = found.iter().all(|(_, said)| said.is_err());
+    let (mut out, mut left) = (String::new(), Vec::new());
+    for (asked, said) in found {
+        let said = said.unwrap_or_else(|why| why);
+        if !out.is_empty() && out.len() + said.len() > MOST_SAID {
+            left.push(asked);
+        } else {
+            out.push_str(&format!("== {asked}\n{}\n\n", said.trim_end()));
+        }
+    }
+    if !left.is_empty() {
+        out.push_str(&format!("No room for {}. Ask for them in another call.", left.join(", ")));
+    }
+    let out = out.trim_end().to_owned();
+    if is_nothing { Err(out) } else { Ok(out) }
 }
 
 #[cfg(test)]
@@ -68,5 +91,17 @@ mod tests {
         assert!(docs(json!({ "name": "OmniLigth3D" })).expect_err("a slip").contains("OmniLight3D"));
         assert!(docs(json!({ "search": "wind plants" })).expect("something").lines().count() > 1);
         assert!(docs(json!({ "nam": "x" })).is_err());
+    }
+
+    #[test]
+    fn several_things_are_looked_up_at_once() {
+        let said = docs(json!({ "names": ["OmniLight3D", "Nothing3D"], "searches": ["wind plants", "save a game"] })).expect("something");
+        for part in ["== OmniLight3D\n", "intensity", "== Nothing3D\nThere is nothing about Nothing3D.", "== wind plants\n", "== save a game\n"] {
+            assert!(said.contains(part), "{part} in {said}");
+        }
+        assert!(docs(json!({ "names": ["Nothing3D", "Never3D"] })).is_err());
+        let chapters = ["Library", "Syntax", "Games in 3D", "Games in 2D", "Reference", "Rules of games"];
+        let much = docs(json!({ "names": chapters })).expect("chapters");
+        assert!(much.len() < 24_000 && (much.contains("\nNo room for ") || much.contains("== Rules of games")), "{} characters", much.len());
     }
 }

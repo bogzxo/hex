@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use horizon::bridge::drive::Run;
+use horizon::bridge::drive::{Film, Run};
 use horizon_agent::answer::{Lines, short};
 use horizon_agent::{Answer, Cancel, Change, NewText, Part, Project as _, code};
 use serde::Deserialize;
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::desk::Desk;
 use super::game::Game;
-use super::play::{Which, held, moment, new_lines, wide};
+use super::play::{NO_GAME, Which, held, moment, new_lines, wide};
 use crate::app::engine_mode::script_name;
 
 /// Ticks that a game goes on for after a crash that didn't come again.
@@ -37,6 +37,7 @@ pub(super) const NO_FAULT: &str = "No script has failed in it.";
 pub(super) const GOES_ON: &str = "The game goes on since then with other scripts.";
 pub(super) const PASSED: &str = " PASSED. ";
 pub(super) const NOT_REPAIRED: &str = " NOT REPAIRED. ";
+pub(super) const AFTER_A_REPAIR: &str = "Repair the script, then call crash with try_again. It plays the same inputs with your repair.";
 const NO_MORE_TRIES: &str = "That was the last of three tries. Say what you know about the reason, and end your turn.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -307,6 +308,9 @@ impl Desk {
                 // The game stops a moment before the debugger of Hex hears of it.
                 match answer {
                     Err(why) if is_of_the_person && why.contains(IN_A_TICK) && !is_late() => std::thread::sleep(Duration::from_millis(50)),
+                    Err(why) if why == NO_GAME => {
+                        return Err("No game runs, neither yours nor the person's, so there is no crash to look at. Bring it about: send_input starts a game of your own and presses what the person says they pressed. If a script fails then, its answer has the place, the values and the inputs.".to_owned());
+                    }
                     answer => return answer,
                 }
             }
@@ -330,17 +334,17 @@ impl Desk {
             game.known.new = 0;
             // The game stands where it failed, so this is the last that was to be seen of it.
             let frame = match told["stands"] == true {
-                true => game.run(Run::default(), Some((wide(768), None, None, None)), cancel).ok().and_then(|(_, frames)| frames.into_iter().next()),
+                true => game.run(Run::default(), Some(Film { size: wide(768), ..Film::default() }), cancel).ok().and_then(|(_, frames)| frames.into_iter().next()),
                 false => None,
             };
-            said.push_str("\nRepair the script, then call crash with try_again. It plays the same inputs with your repair.");
+            let _ = write!(said, "\n{AFTER_A_REPAIR}");
             Ok((said, frame))
         })?;
         let answer = Answer::text(format!("{game}: {said}"));
         Ok(frame.iter().fold(answer, |answer, frame| answer.with_image("image/png", frame)))
     }
 
-    fn crash_of(&self, game: &Game, told: &Value) -> String {
+    pub(super) fn crash_of(&self, game: &Game, told: &Value) -> String {
         let fault = &told["fault"];
         let rate = game.known.rate.max(1.0);
         let whose = told["entity"].as_str().map(|entity| format!(" on {entity}")).unwrap_or_default();

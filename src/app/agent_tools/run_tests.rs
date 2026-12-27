@@ -160,7 +160,7 @@ fn told(project: &TestProject, done: &RunDone, folders: &Folders) -> String {
         }
         if !case.result.printed.trim().is_empty() {
             lines.note("  It printed:");
-            part_of(&case.result.printed, 20, true, &mut lines);
+            part_of(&case.result.printed, 40, true, &mut lines);
         }
     }
     // Whoever waits for a test wants to know which one it was.

@@ -21,6 +21,8 @@ struct Ended {
     ticks: Option<u64>,
     reason: Option<String>,
     at: Option<Place>,
+    /// The last of what it printed.
+    printed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +109,7 @@ pub fn result_in(line: &str, root: &Path) -> Option<ParsedResult> {
     result.duration = ended.ms.map(Duration::from_millis);
     result.ticks = ended.ticks;
     result.message = ended.reason.unwrap_or_default();
+    result.printed = ended.printed.unwrap_or_default();
     result.frames.extend(ended.at.map(|at| StackFrame {
         text: format!("{}:{}", at.file, at.line),
         file: Some(root.join(PathBuf::from(at.file))),
@@ -199,7 +202,9 @@ mod tests {
     fn a_line_of_json_says_how_a_test_went() {
         let failed = r#"{"at":{"file":"scripts/Door.hor","line":9},"file":"scripts/Doors.hor","kept":null,"line":6,"ms":38,"reason":"coins is 0, not 1","result":"failed","scene":"scenes/Level.scene.hor","test":"test_door","ticks":120}"#;
         let read = result_in(failed, Path::new("game")).expect("a result");
-        assert_eq!((read.name.as_str(), read.result.outcome), ("scripts/Doors.hor::test_door", TestOutcome::Failed));
+        assert_eq!((read.name.as_str(), read.result.outcome, read.result.printed.as_str()), ("scripts/Doors.hor::test_door", TestOutcome::Failed, ""));
+        let prints = result_in(&failed.replace("\"kept\":null", r#""printed":"coins 0\ncoins 0\n""#), Path::new("game")).expect("a result");
+        assert_eq!(prints.result.printed, "coins 0\ncoins 0\n");
         assert_eq!((read.result.message.as_str(), read.result.duration), ("coins is 0, not 1", Some(Duration::from_millis(38))));
         assert_eq!(read.result.ticks, Some(120));
         assert_eq!((read.result.frames[0].file.as_deref(), read.result.frames[0].line), (Some(Path::new("game/scripts/Door.hor")), 9));

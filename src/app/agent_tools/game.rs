@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use horizon::bridge::drive::{Drive, Film, Look, Run};
+use horizon::bridge::drive::{Drive, Film, Run};
 use horizon::bridge::debug;
 use horizon::bridge::{BridgeConnection, BridgeMessage, HelloAck, MemoryLink, PROTOCOL_VERSION, PumpHandle, spawn_pump};
 use horizon_agent::{Cancel, Project as _};
@@ -558,7 +558,7 @@ impl Game {
     }
 
     /// Lets ticks go by, or none, and gives the frames that were drawn meanwhile as PNGs with the answer.
-    pub(super) fn run(&mut self, mut run: Run, film: Option<([u32; 2], Option<u32>, Option<Look>, Option<String>)>, cancel: &Cancel) -> Result<(Value, Vec<Vec<u8>>), String> {
+    pub(super) fn run(&mut self, mut run: Run, film: Option<Film>, cancel: &Cancel) -> Result<(Value, Vec<Vec<u8>>), String> {
         // The frames of the person's game are written by it, so they need a folder outside of the project too.
         let aside;
         let folder = match (&self.way, &film) {
@@ -569,9 +569,9 @@ impl Game {
                 Some(aside.path().to_path_buf())
             }
         };
-        if let (Some((size, every, look, view)), Some(folder)) = (film, &folder) {
+        if let (Some(film), Some(folder)) = (film, &folder) {
             std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
-            run.film = Some(Film { folder: folder.to_string_lossy().into_owned(), size, every, look, view });
+            run.film = Some(Film { folder: folder.to_string_lossy().into_owned(), ..film });
         }
         let told = self.drive(Drive::Run(run), cancel)?;
         let mut frames = Vec::new();

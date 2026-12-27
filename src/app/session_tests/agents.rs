@@ -149,7 +149,8 @@ fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
         says(&agent.call(window, "evaluate", json!({ "code": "scene.Hero.walker.steps" })), &["20"]);
         says(&agent.call(window, "time_travel", json!({ "do": "to", "tick": 30 })), &["tick 30"]);
 
-        says(&agent.call(window, "send_input", walks(20)), &["A fault stopped it", "scripts/Walker.hor:12"]);
+        // Nobody has to ask for what is known of it.
+        says(&agent.call(window, "send_input", walks(20)), &["A fault stopped it", "scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "call crash with try_again"]);
         says(&agent.call(window, "crash", json!({})), &["scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "move_x"]);
         says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["NOT REPAIRED", "in the same tick"]);
         says(&agent.call(window, "crash", json!({ "do": "make_test", "name": "the fourth door" })), &["test_the_fourth_door", "CrashTests.hor", "input.press(move_x)"]);
@@ -162,6 +163,49 @@ fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
         says(&agent.call(window, "send_input", walks(20)), &["door 20"]);
         says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
         assert!(fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script").contains(REPAIRED));
+    });
+}
+
+/// A row of clicks in one call, on parts by their name, their text or what stands in an empty field, although the layout only comes
+/// with the first tick.
+#[test]
+fn an_agent_goes_through_a_menu_in_one_call() {
+    alone("agents::an_agent_goes_through_a_menu_in_one_call", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        put(&project, "scenes/Menu.scene.hor", "scene 2d\n\nentity Menu {\n    Camera2D view { active: true, viewport: (960, 600) },\n    CanvasLayer page { layout: \"layouts/menu.layout.hor\" },\n    Menu menu {},\n}\n");
+        put(
+            &project,
+            "layouts/menu.layout.hor",
+            "layout\n\nstack page {\n    anchor: top,\n    spacing: 10,\n    textbox search { text: scene.Menu.menu.words, placeholder: \"Look for\", on_changed: \"search\" },\n    \
+             for row in scene.Menu.menu.rows {\n        button remove { label: \"Remove\", on_pressed: $\"remove {row}\" },\n    },\n    button undo { label: \"Undo\", on_pressed: \"undo\" },\n}\n",
+        );
+        put(
+            &project,
+            "scripts/Menu.hor",
+            "namespace Runner.Menu;\n\nbehaviour Menu() {\n    var words: text = \"\";\n    var rows: list<int> = [0, 1, 2];\n    var pressed: text = \"\";\n\n    \
+             func on_changed(name, value) {\n        this.words = value;\n    }\n\n    func on_pressed(name) {\n        this.pressed = $\"{this.pressed}, {name}\";\n    }\n}\n",
+        );
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        says(&agent.asks(window, "crash", json!({}), |_| {}).said(), &["No game runs, neither yours nor the person's", "send_input"]);
+        agent.call(window, "play", json!({ "do": "start", "scene": "scenes/Menu.scene.hor" }));
+        let row = json!([{ "click_on": "look for" }, { "text": "tea" }, { "click_on": "remove#2" }, { "click_on": "Remove#3" }, { "click_on": "undo" }, { "key": "Space", "for": 4 }]);
+        let read = json!(["scene.Menu.menu.words", "scene.Menu.menu.pressed"]);
+        let said = agent.call(window, "send_input", json!({ "events": row, "one_by_one": true, "read": read }));
+        says(&said, &["tick | scene.Menu.menu.words | scene.Menu.menu.pressed", ", remove 1, remove 2, undo", "Held and let go again: Space for 4 ticks."]);
+        let rows: Vec<&str> = said.lines().filter(|line| line.contains(" | ") && !line.starts_with("tick")).collect();
+        assert!(rows.len() == 6 && !rows[0].contains("tea") && rows[1].contains("tea") && !rows[1].contains("remove") && !rows[2].contains("remove 2"), "{rows:?}");
+
+        // What isn't there is said at once if it should be clicked at once, and otherwise when its time has come.
+        let missing = |at: u32| json!({ "events": [{ "at": at, "click_on": "Redo" }] });
+        let parts = ["there is no entity `Redo`", "search \"tea\"", "remove \"Remove\" (3 of them)", "undo \"Undo\""];
+        let refused = agent.asks(window, "send_input", missing(0), |_| {});
+        assert!(refused.failed);
+        says(&refused.said(), &parts);
+        let late = agent.call(window, "send_input", missing(3));
+        says(&late, &parts);
+        says(&late, &["It stopped there, because"]);
+        says(&agent.call(window, "send_input", json!({ "events": [], "ticks": 5 })), &["tick "]);
     });
 }
 

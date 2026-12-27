@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use horizon::bridge::drive::{Drive, Look, Measure, Press, Run};
+use horizon::bridge::drive::{Drive, Film as Frames, Look, Measure, Press, Run};
 use horizon::desktop::{decode_png, encode_png_rgba};
 use horizon_agent::answer::{Lines, short};
 use horizon_agent::{Answer, Cancel, Project as _, Sheet, code};
@@ -21,6 +21,7 @@ use super::debug::{Debugged, Stops};
 use super::desk::Desk;
 use super::fallen::Fallen;
 use super::game::{Game, Known, Line};
+use super::past::AFTER_A_REPAIR;
 
 /// A game that nobody asked anything for so long is ended.
 const IDLE: Duration = Duration::from_secs(300);
@@ -32,6 +33,10 @@ const TICKS: u32 = 60;
 const PATIENT: u32 = 1800;
 /// Ticks after the last input, in which something comes of it.
 const AFTERWARDS: u32 = 30;
+/// Ticks between inputs that come one after the other, and before each look at what came of them.
+const PAUSE: u32 = 10;
+/// Inputs that an answer names with how long they were held.
+const MOST_HELD: usize = 8;
 /// New lines of the log that an answer repeats.
 const NEW_LINES: usize = 20;
 const MOST_ROWS: usize = 200;
@@ -39,6 +44,7 @@ const MOST_ROWS: usize = 200;
 const SHEET: u32 = 1568;
 const MOST_FRAMES: u32 = 36;
 const LONGEST_VALUE: usize = 400;
+pub(super) const NO_GAME: &str = "No game runs. play with start begins one of your own.";
 
 /// The games of one chat, and what it debugs.
 #[derive(Default)]
@@ -161,6 +167,10 @@ struct Input {
     read: Vec<String>,
     #[serde(default)]
     screenshot: bool,
+    /// Each of them begins when the one before is over and `pause` ticks have gone by, and there is a look after each.
+    #[serde(default)]
+    one_by_one: bool,
+    pause: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +207,7 @@ struct Shot {
     view: Option<String>,
     running: bool,
     width: Option<u32>,
+    height: Option<u32>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -242,6 +253,57 @@ pub(super) enum Which {
 pub(super) fn wide(width: u32) -> [u32; 2] {
     let width = width.clamp(64, 3840) / 2 * 2;
     [width, (width * 9 / 16).max(2) / 2 * 2]
+}
+
+/// Puts inputs one behind the other, each with `pause` ticks after it. Its own `at` is what it waits beside that. Says after which
+/// ticks there is something to see of each.
+fn one_by_one(events: &mut [Press], pause: u32) -> Vec<u32> {
+    let mut over = 0_u32;
+    let after = events.iter_mut().map(|event| {
+        event.at = event.at.saturating_add(over);
+        over = event.at.saturating_add(event.lasts.unwrap_or(1).max(1)).saturating_add(pause);
+        over
+    });
+    after.collect()
+}
+
+/// How long each key and action was held, because whoever sees a game go on asks whether one still is.
+fn held_for(events: &[Press], ticks: u32) -> String {
+    let named = events.iter().filter_map(|event| Some((event.action.as_ref().or(event.key.as_ref())?, event)));
+    let all: Vec<String> = named
+        .map(|(name, event)| {
+            let whole = event.lasts.unwrap_or(1).max(1);
+            match ticks.saturating_sub(event.at) {
+                0 => format!("{name} not at all, the game stopped before it"),
+                went if went < whole => format!("{name} for {went} of {whole} ticks"),
+                _ if whole == 1 => format!("{name} for 1 tick"),
+                _ => format!("{name} for {whole} ticks"),
+            }
+        })
+        .collect();
+    let more = if all.len() > MOST_HELD { format!(" and {} more", all.len() - MOST_HELD) } else { String::new() };
+    if all.is_empty() { String::new() } else { format!("\nHeld and let go again: {}{more}.", all[..all.len().min(MOST_HELD)].join(", ")) }
+}
+
+/// Frames side by side on one image, each with its tick, for a model that sees one image better than twelve.
+fn sheet_of(told: &Value, pngs: &[Vec<u8>], part: horizon_agent::sheet::Part) -> Result<Sheet, String> {
+    let numbers = told["frames"].as_array().into_iter().flatten().map(|frame| frame["tick"].as_u64().unwrap_or(0));
+    let mut sheet = Sheet::new([part[2], part[3]], pngs.len(), SHEET);
+    for (png, number) in pngs.iter().zip(numbers) {
+        let image = decode_png(png).map_err(|why| why.to_string())?;
+        sheet.add(&image.rgba, [image.width, image.height], part, number);
+    }
+    Ok(sheet)
+}
+
+/// The size of each frame on a sheet. Large ones when there are few of them.
+fn on_a_sheet(frames: usize) -> [u32; 2] {
+    wide(match frames {
+        ..=1 => 960,
+        ..=4 => 768,
+        ..=6 => 512,
+        _ => 384,
+    })
 }
 
 /// `tick 120, 2 s`.
@@ -333,7 +395,7 @@ impl Desk {
                 Some(_) => *persons = Some(Game::of_the_person(self, &self.game(None))?),
                 None if slot.fell.is_some() => return Err("The program of your game has ended by itself. crash says what is known of it, and play with start begins it again.".to_owned()),
                 None if is_gone => return Err("Your game has ended. play with start begins it again.".to_owned()),
-                None => return Err("No game runs. play with start begins one of your own.".to_owned()),
+                None => return Err(NO_GAME.to_owned()),
             }
             let game = persons.as_mut().ok_or("No game runs.")?;
             return Ok((work(game)?, "The person's game".to_owned()));
@@ -366,8 +428,10 @@ impl Desk {
             Some("stuck") => ". It makes no tick any more, something in it hangs",
             Some("held") => ". It was held",
             Some("test") => ". The test is over",
+            Some("nothing_to_click") => ". It stopped there",
             _ => "",
         });
+        said.push_str(&told["why"].as_str().map(|why| format!(", because {why}")).unwrap_or_default());
         said.push('.');
         if let Some(fault) = &known.fault {
             said.push_str(&format!("\n{}", self.fault(game, fault)));
@@ -376,6 +440,18 @@ impl Desk {
             said.push_str(&format!("\n{}", end_of_test(test)));
         }
         said
+    }
+
+    /// As [`told`](Self::told), and of a script that has failed all that is known, so that nobody has to ask for it.
+    fn told_all(&self, game: &mut Game, told: &Value, cancel: &Cancel) -> String {
+        let said = self.told(game, told);
+        if game.known.fault.is_none() || !game.is_own() {
+            return said;
+        }
+        match game.travel("crash", json!({ "ticks": 2 * TICKS }), cancel) {
+            Ok(crash) if crash["fault"]["tick"].is_u64() => format!("{said}\n{}\n{AFTER_A_REPAIR}", self.crash_of(game, &crash)),
+            _ => said,
+        }
     }
 
     fn fault(&self, game: &Game, fault: &Value) -> String {
@@ -413,7 +489,7 @@ impl Desk {
                 Do::Pause => game.drive(Drive::Hold, cancel)?,
                 _ => game.run(Run { ticks, read: asked.read.clone(), every: asked.every, until: asked.until.clone(), ..Run::default() }, None, cancel)?.0,
             };
-            Ok((self.told(game, &told) + &table(&asked.read, &told["rows"]), new_lines(&mut game.known)))
+            Ok((self.told_all(game, &told, cancel) + &table(&asked.read, &told["rows"]), new_lines(&mut game.known)))
         })?;
         Ok(format!("{game}: {said}{new}"))
     }
@@ -421,19 +497,37 @@ impl Desk {
     /// Answers `send_input`.
     pub(super) fn send_input(&self, asked: Value, cancel: &Cancel) -> Answer {
         let answer = || -> Result<Answer, String> {
-            let asked: Input = code::arguments(asked)?;
-            if asked.events.is_empty() {
-                return Err("There are no events, so nothing was pressed.".to_owned());
+            let mut asked: Input = code::arguments(asked)?;
+            let mut looks = if asked.one_by_one { one_by_one(&mut asked.events, asked.pause.unwrap_or(PAUSE)) } else { Vec::new() };
+            // There is one at the end anyway.
+            let last = looks.pop().unwrap_or_else(|| {
+                asked.events.iter().map(|event| event.at.saturating_add(event.lasts.unwrap_or(1))).max().unwrap_or(0).saturating_add(AFTERWARDS)
+            });
+            let ticks = if asked.one_by_one { asked.ticks.unwrap_or(0).max(last) } else { asked.ticks.unwrap_or(last) };
+            if asked.screenshot && looks.len() >= MOST_FRAMES as usize {
+                return Err(format!("{MOST_FRAMES} screenshots are possible at once, and one after each input would be more. Nothing was pressed."));
             }
-            let last = asked.events.iter().map(|event| event.at.saturating_add(event.lasts.unwrap_or(1))).max().unwrap_or(0);
-            let run = Run { ticks: asked.ticks.unwrap_or(last.saturating_add(AFTERWARDS)), events: asked.events, read: asked.read.clone(), ..Run::default() };
-            let film = asked.screenshot.then(|| (wide(960), None, None, None));
-            let ((said, frames), game) = self.with_game(Which::Own, cancel, |game| {
+            let size = on_a_sheet(looks.len() + 1);
+            let film = asked.screenshot.then(|| Frames { size, ..Frames::default() });
+            let run = Run { ticks, events: asked.events.clone(), read: asked.read.clone(), looks, ..Run::default() };
+            let ((said, sheet), game) = self.with_game(Which::Own, cancel, |game| {
                 let (told, frames) = game.run(run, film, cancel)?;
-                Ok((self.told(game, &told) + &table(&asked.read, &told["rows"]) + &new_lines(&mut game.known), frames))
+                let went = told["ticks"].as_u64().unwrap_or(0) as u32;
+                let mut said = self.told_all(game, &told, cancel) + &held_for(&asked.events, went) + &table(&asked.read, &told["rows"]) + &new_lines(&mut game.known);
+                let sheet = match frames.as_slice() {
+                    [] => None,
+                    [one] => Some(one.clone()),
+                    several => {
+                        let sheet = sheet_of(&told, several, [0, 0, size[0], size[1]])?;
+                        let _ = write!(said, "\n{} frames, {} beside each other, each with its tick. The places in click are pixels of one of them, which has {} by {}.", several.len(), sheet.columns(), size[0], size[1]);
+                        let ([width, height], pixels) = sheet.finish();
+                        Some(encode_png_rgba(width, height, &pixels).map_err(|why| why.to_string())?)
+                    }
+                };
+                Ok((said, sheet))
             })?;
             let answer = Answer::text(format!("{game}: {said}"));
-            Ok(frames.iter().fold(answer, |answer, frame| answer.with_image("image/png", frame)))
+            Ok(sheet.iter().fold(answer, |answer, sheet| answer.with_image("image/png", sheet)))
         };
         answer().unwrap_or_else(Answer::error)
     }
@@ -507,9 +601,13 @@ impl Desk {
             }
             let look = Some(look).filter(|look| *look != Look::default());
             let view = asked.view.clone().filter(|view| view != "lit");
-            let size = wide(asked.width.unwrap_or(960));
+            // With a height it is a window of that size, whose interface has no more room than that.
+            let (size, as_window) = match (asked.width, asked.height) {
+                (width, None) => (wide(width.unwrap_or(960)), false),
+                (width, Some(height)) => ([width.unwrap_or(height * 16 / 9), height].map(|side| side.clamp(64, 3840) / 2 * 2), true),
+            };
             let shoot = |game: &mut Game| {
-                let (_, frames) = game.run(Run::default(), Some((size, None, look, view)), cancel)?;
+                let (_, frames) = game.run(Run::default(), Some(Frames { size, look, view, as_window, ..Frames::default() }), cancel)?;
                 let frame = frames.into_iter().next().ok_or("No frame came.")?;
                 Ok((frame, moment(&game.known), complaints(&game.known)))
             };
@@ -534,13 +632,8 @@ impl Desk {
             let frames = asked.frames.unwrap_or(12).clamp(2, MOST_FRAMES);
             let ticks = asked.ticks.unwrap_or(120).max(1);
             let every = ticks.div_ceil(frames - 1);
-            // Large ones when there are few of them. With a crop the frame is large and only its part is shown.
-            let size = match (&asked.crop, frames) {
-                (Some(_), _) => wide(960),
-                (None, ..=4) => wide(768),
-                (None, ..=6) => wide(512),
-                (None, _) => wide(384),
-            };
+            // With a crop the frame is large and only its part is shown.
+            let size = if asked.crop.is_some() { wide(960) } else { on_a_sheet(frames as usize) };
             let part = match asked.crop {
                 Some([x, y, width, height]) => {
                     let [x, y] = [(x, size[0]), (y, size[1])].map(|(at, most)| (at.max(0.0) as u32).min(most - 1));
@@ -561,14 +654,9 @@ impl Desk {
                         game.travel("rewind_to_tick", json!({ "tick": back }), cancel)?;
                         Ok(made)
                     })?,
-                    None => game.run(Run { ticks, ..Run::default() }, Some((size, Some(every), look, None)), cancel)?,
+                    None => game.run(Run { ticks, ..Run::default() }, Some(Frames { size, every: Some(every), look, ..Frames::default() }), cancel)?,
                 };
-                let numbers = told["frames"].as_array().into_iter().flatten().map(|frame| frame["tick"].as_u64().unwrap_or(0));
-                let mut sheet = Sheet::new([part[2], part[3]], pngs.len(), SHEET);
-                for (png, number) in pngs.iter().zip(numbers) {
-                    let image = decode_png(png).map_err(|why| why.to_string())?;
-                    sheet.add(&image.rgba, [image.width, image.height], part, number);
-                }
+                let sheet = sheet_of(&told, &pngs, part)?;
                 Ok((self.told(game, &told) + &new_lines(&mut game.known), (sheet, pngs.len())))
             })?;
             let ((sheet, count), rate) = (sheet, every);
@@ -588,7 +676,7 @@ impl Desk {
         let (mut frames, mut pngs, mut last) = (Vec::new(), Vec::new(), None);
         for tick in (from..=from + u64::from(ticks)).step_by(every as usize) {
             game.travel("rewind_to_tick", json!({ "tick": tick }), cancel)?;
-            let (told, drawn) = game.run(Run::default(), Some((size, None, look.cloned(), None)), cancel)?;
+            let (told, drawn) = game.run(Run::default(), Some(Frames { size, look: look.cloned(), ..Frames::default() }), cancel)?;
             let now = told["tick"].as_u64();
             // Behind the newest tick it stays where it is.
             if last == now {
@@ -830,6 +918,17 @@ mod tests {
         assert_eq!(said(None, Some("bul"), 1).expect("found"), "1 of 4 entities:\nYard/Lamp/Bulb");
         assert!(said(Some("Door"), None, 1).expect_err("none").contains("find looks"));
         assert!(tree(&all, None, None, 5, 2).expect("cut").ends_with("... 2 more. Give entity, find or a larger limit."));
+    }
+
+    #[test]
+    fn inputs_come_one_by_one_and_say_how_long_they_were_held() {
+        let press = |key: &str, at: u32, lasts: Option<u32>| Press { at, lasts, key: Some(key.to_owned()), ..Press::default() };
+        let mut events = vec![press("Right", 0, Some(20)), press("Space", 5, None), Press { click_on: Some("Undo".to_owned()), ..Press::default() }];
+        assert_eq!(one_by_one(&mut events, 10), [30, 46, 57]);
+        assert_eq!(events.iter().map(|event| event.at).collect::<Vec<_>>(), [0, 35, 46]);
+        assert_eq!(held_for(&events, 57), "\nHeld and let go again: Right for 20 ticks, Space for 1 tick.");
+        assert_eq!(held_for(&events, 12), "\nHeld and let go again: Right for 12 of 20 ticks, Space not at all, the game stopped before it.");
+        assert_eq!(held_for(&events[2..], 57), "");
     }
 
     #[test]

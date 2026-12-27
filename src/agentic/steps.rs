@@ -281,7 +281,12 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         "outline" => format!("{} the outline of {}", verb("Reads", "Read"), file("path", "the project")),
         "read_file" => {
             let from = number("from").filter(|from| *from > 1).map(|from| format!(" from line {from}")).unwrap_or_default();
-            format!("{} {}{from}", verb("Reads", "Read"), file("path", "a file"))
+            let more = arguments.get("paths").and_then(Value::as_array).map_or(0, Vec::len);
+            let what = match (word("path").is_some(), more) {
+                (false, 0) | (true, _) if more == 0 => file("path", "a file"),
+                (one, more) => format!("{} files", more + usize::from(one)),
+            };
+            format!("{} {what}{from}", verb("Reads", "Read"))
         }
         "search" => format!("{} for {}", verb("Searches", "Searched"), or("pattern", "a text")),
         "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("{} {}", verb("Deletes", "Deleted"), file("path", "a file")),
@@ -297,7 +302,17 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
         "build" => format!("{} {}", verb("Checks", "Checked"), file("path", "the project")),
         "debug" => format!("{} the debugger{}", verb("Uses", "Used"), word("do").map(|what| format!(" to {}", what.trim_matches('`').replace('_', " "))).unwrap_or_default()),
         "history" => format!("{} the history{}", verb("Reads", "Read"), of("path", " of ")),
-        "docs" => format!("{} up {} in the documentation", verb("Looks", "Looked"), word("name").unwrap_or_else(|| or("search", "something"))),
+        "docs" => {
+            let asked = ["names", "searches"].iter().filter_map(|key| arguments.get(*key)?.as_array()).flatten().filter_map(Value::as_str);
+            let asked: Vec<String> = asked.map(|name| format!("`{}`", name.replace('`', ""))).collect();
+            let what = match asked.as_slice() {
+                [] => "something".to_owned(),
+                [one] => one.clone(),
+                [one, other] => format!("{one} and {other}"),
+                [one, more @ ..] => format!("{one} and {} more", more.len()),
+            };
+            format!("{} up {what} in the documentation", verb("Looks", "Looked"))
+        }
         "show" => format!("{} you {}{}", verb("Shows", "Showed"), word("entity").unwrap_or_else(|| file("path", "a place")), number("line").map(|line| format!(", line {line}")).unwrap_or_default()),
         "scene_read" => format!("{} {}{}", verb("Reads", "Read"), word("entity").unwrap_or_else(|| "the scene".to_owned()), of("scene", if word("entity").is_some() { " in " } else { " " })),
         "scene_measure" => format!("{} in the scene{}", verb("Measures", "Measured"), of("scene", " ")),
@@ -468,6 +483,8 @@ mod tests {
         let tests = done("run_tests", json!({}), "a (HIDL): 2 passed, 1 failed, after 2 s.\nb (Rust): 4 passed, 0 failed, after 1 s.", false);
         assert_eq!(tests.line(), "Ran the tests, 1 of 7 failed");
         assert_eq!(done("run_tests", json!({ "name": "coin" }), "a (HIDL): 1 passed, 0 failed, after 2 s.", false).line(), "Ran the test coin, it passed");
+        assert_eq!(done("read_file", json!({ "paths": ["a.rs", "b.rs"] }), "== a.rs, 1 line", false).line(), "Read 2 files");
+        assert_eq!(done("docs", json!({ "names": ["Sprite2D"], "searches": ["wind", "save a game"] }), "== Sprite2D", false).line(), "Looked up Sprite2D and 2 more in the documentation");
         assert_eq!(done("read_file", json!({ "path": "gone.rs" }), "There is no file gone.rs.\nLook with outline.", true).line(), "Read gone.rs, There is no file gone.rs");
     }
 
