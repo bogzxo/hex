@@ -1,6 +1,8 @@
 //! Uses Hex as a person does, without a window, and takes screenshots and films of it.
 //!
-//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1]`
+//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1] [--blind]`
+//!
+//! With `--blind` nothing is drawn and no GPU is needed. What `say` then tells of the longest frame is what Hex itself takes.
 //!
 //! The script is a file with one step on a line. A step sees frames at 60 a second until it is over, so servers
 //! and threads answer as they do in the window.
@@ -48,11 +50,8 @@ struct Film {
 
 struct Hex {
     engine: GameEngine,
-    gpu: GraphicsDevice,
-    target: RenderTarget,
-    pipeline: Pipeline2D,
-    /// Made with the first 3D scene that is on show, like the window does it.
-    scenes: Option<Box<SceneRenderer3D>>,
+    /// `None` with `--blind`.
+    screen: Option<Screen>,
     scale: f32,
     at: Vec2,
     held: Modifiers,
@@ -62,24 +61,45 @@ struct Hex {
     film: Option<Film>,
 }
 
-impl Hex {
-    fn new(options: LaunchOptions, size: [u32; 2], scale: f32) -> Self {
-        let pixels = size.map(|side| (side as f32 * scale) as u32);
+/// What the frames are drawn on.
+struct Screen {
+    gpu: GraphicsDevice,
+    target: RenderTarget,
+    pipeline: Pipeline2D,
+    /// Made with the first 3D scene that is on show, like the window does it.
+    scenes: Option<Box<SceneRenderer3D>>,
+}
+
+impl Screen {
+    fn new([width, height]: [u32; 2]) -> Self {
         // The same device as Hex's window has, or its 3D scenes are drawn in another way here.
         let instance = GraphicsDevice::instance_3d();
         let (gpu, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).expect("a GPU");
-        let target = gpu.target(pixels[0], pixels[1]).expect("a target");
+        let target = gpu.target(width, height).expect("a target");
         let pipeline = Pipeline2D::new(&gpu, RenderTarget::FORMAT);
+        Self { gpu, target, pipeline, scenes: None }
+    }
+
+    fn save(&self, path: &Path, [x, y, width, height]: [u32; 4]) {
+        let read = self.target.read_rgba_region(&self.gpu, x, y, width, height);
+        let mut rgba = pollster::block_on(read).expect("the picture");
+        rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+        let picture = Capture { width, height, rgba };
+        picture.save_png(path).expect("the picture is written");
+    }
+}
+
+impl Hex {
+    fn new(options: LaunchOptions, size: [u32; 2], scale: f32, blind: bool) -> Self {
+        let pixels = size.map(|side| (side as f32 * scale) as u32);
+        let screen = (!blind).then(|| Screen::new(pixels));
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
         engine.resize(pixels, scale);
         engine.set_scene(HexApp::new(options));
         engine.push_input(InputEvent::Focus(true));
         Self {
             engine,
-            gpu,
-            target,
-            pipeline,
-            scenes: None,
+            screen,
             scale,
             at: Vec2::ZERO,
             held: Modifiers::default(),
@@ -95,8 +115,10 @@ impl Hex {
         if film.seen % film.every == 0 {
             self.render();
             let number = film.seen / film.every;
-            let [width, height] = self.target.size();
-            self.save(&film.folder.join(format!("{number:05}.png")), [0, 0, width, height]);
+            if let Some(screen) = &self.screen {
+                let [width, height] = screen.target.size();
+                screen.save(&film.folder.join(format!("{number:05}.png")), [0, 0, width, height]);
+            }
             let at = self.at * self.scale;
             writeln!(film.pointer, "{number} {} {}", at.x, at.y).expect("the pointer's place is written");
         }
@@ -111,7 +133,9 @@ impl Hex {
         if let Some(mut times) = self.times.take() {
             self.render();
             // The pixel is there once the GPU is done with the frame.
-            _ = pollster::block_on(self.target.read_rgba_region(&self.gpu, 0, 0, 1, 1)).expect("a pixel");
+            if let Some(screen) = &self.screen {
+                _ = pollster::block_on(screen.target.read_rgba_region(&screen.gpu, 0, 0, 1, 1)).expect("a pixel");
+            }
             times.push(began.elapsed().as_secs_f64() * 1000.0);
             self.times = Some(times);
         }
@@ -135,6 +159,7 @@ impl Hex {
     }
 
     fn render(&mut self) {
+        let Some(screen) = &mut self.screen else { return };
         let frame = self.engine.frame();
         let mut input = FrameInput2D::new(&frame.canvas)
             .with_clear(Some(frame.clear_color))
@@ -143,18 +168,14 @@ impl Hex {
             input = input.with_ui(&frame.ui_canvas);
         }
         if let Some(world) = &frame.world3d {
-            let scenes = self
-                .scenes
-                .get_or_insert_with(|| Box::new(SceneRenderer3D::on(&self.gpu)));
-            let mut encoder = self.gpu.encoder("3D scene");
+            let scenes = screen.scenes.get_or_insert_with(|| Box::new(SceneRenderer3D::on(&screen.gpu)));
+            let mut encoder = screen.gpu.encoder("3D scene");
             scenes.draw(&mut encoder, world);
-            self.gpu.submit(encoder);
+            screen.gpu.submit(encoder);
             input = input.with_layers(scenes.layers());
         }
-        self.pipeline.apply_presentation(&frame.presentation);
-        self.pipeline
-            .render_target(&self.target, frame.scale_factor, input)
-            .expect("a frame");
+        screen.pipeline.apply_presentation(&frame.presentation);
+        screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
     }
 
     fn shot(&mut self, path: &Path, part: Option<[f32; 4]>) {
@@ -162,25 +183,14 @@ impl Hex {
         for _ in 0..2 {
             self.draw();
         }
-        let [full_width, full_height] = self.target.size();
+        let Some(screen) = &self.screen else { return };
+        let [full_width, full_height] = screen.target.size();
         let [x, y, width, height] = part.map_or([0, 0, full_width, full_height], |part| {
             let [x, y, width, height] = part.map(|n| (n * self.scale) as u32);
             let (x, y) = (x.min(full_width - 1), y.min(full_height - 1));
             [x, y, width.min(full_width - x), height.min(full_height - y)]
         });
-        self.save(path, [x, y, width, height]);
-    }
-
-    fn save(&self, path: &Path, [x, y, width, height]: [u32; 4]) {
-        let read = self.target.read_rgba_region(&self.gpu, x, y, width, height);
-        let mut rgba = pollster::block_on(read).expect("the picture");
-        rgba.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
-        let picture = Capture {
-            width,
-            height,
-            rgba,
-        };
-        picture.save_png(path).expect("the picture is written");
+        screen.save(path, [x, y, width, height]);
     }
 
     fn hold(&mut self, held: Modifiers) {
@@ -354,7 +364,7 @@ fn main() {
         std::env::var_os("HEX_RUST_DATA_DIR").is_some(),
         "HEX_RUST_DATA_DIR has to say where the settings of this run go"
     );
-    let (mut size, mut scale, mut given) = ([1440, 900], 1.0, Vec::new());
+    let (mut size, mut scale, mut blind, mut given) = ([1440, 900], 1.0, false, Vec::new());
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().expect("a value");
@@ -365,6 +375,7 @@ fn main() {
                 size = [width, height].map(|side| side.parse().expect("a number"));
             }
             "--scale" => scale = value().parse().expect("a number"),
+            "--blind" => blind = true,
             _ => given.push(arg),
         }
     }
@@ -379,7 +390,7 @@ fn main() {
         ..LaunchOptions::default()
     };
     let began = Instant::now();
-    let mut hex = Hex::new(options, size, scale);
+    let mut hex = Hex::new(options, size, scale, blind);
     let folder = folder.unwrap_or_default();
     hex.wait(Duration::from_millis(500));
     for line in script

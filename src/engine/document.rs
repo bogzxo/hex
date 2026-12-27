@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
+use horizon::core::diagnostics::SlowRender;
 
 use super::ground3d::Kept;
 use super::lands::{Land, Lands, Sculpted};
@@ -1343,6 +1344,7 @@ impl Document {
     }
 
     fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
+        let _slow = SlowRender::scope("the text of a scene", "change");
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
             return Err("Two changes of the text are in the same place".into());
