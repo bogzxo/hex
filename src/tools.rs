@@ -595,10 +595,8 @@ impl Tools {
                     && self.workspace_roots.iter().all(|open| !lifecycle::lies_in(path, open))
                     && let Some((root, solution)) = self.lsp.place_of_running(&spec.name)
                 {
-                    return match self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines()) {
-                        Ok(server_key) => DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution },
-                        Err(_) => DocumentLifecycleOutcome::SkippedDeferred,
-                    };
+                    let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
+                    return DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution };
                 }
                 let mut command = command;
                 if !needs_satisfied {
@@ -654,34 +652,8 @@ impl Tools {
                 if !allow_start {
                     return DocumentLifecycleOutcome::SkippedDeferred;
                 }
-                match self.lsp.start_with_spec(
-                    &spec,
-                    &command,
-                    &root,
-                    solution.as_deref(),
-                    path,
-                    lines(),
-                ) {
-                    Ok(server_key) => DocumentLifecycleOutcome::Started {
-                        server_key,
-                        server_name: spec.name,
-                        root,
-                        solution,
-                    },
-                    Err(LspEvent::ServerMissing { .. }) => {
-                        self.record_missing_server(path, &spec, &command, None)
-                    }
-                    Err(LspEvent::ServerFailed { server_key, reason }) => {
-                        self.output.append_line(
-                            OutputChannelId::LanguageServers,
-                            format!("[{server_key}] failed to start: {reason}"),
-                            OutputStream::Stderr,
-                            true,
-                        );
-                        DocumentLifecycleOutcome::Failed { server_key, reason }
-                    }
-                    Err(_) => DocumentLifecycleOutcome::SkippedDeferred,
-                }
+                let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
+                DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution }
             }
         }
     }
@@ -1188,22 +1160,6 @@ impl Tools {
                         format!("[{server_key}] failed: {reason}"),
                         OutputStream::Stderr,
                         true,
-                    );
-                }
-                LspEvent::ServerMissing {
-                    spec_name,
-                    install_hint,
-                    ..
-                } => {
-                    let msg = match install_hint {
-                        Some(hint) => format!("language server '{spec_name}' not found ({hint})"),
-                        None => format!("language server '{spec_name}' not found"),
-                    };
-                    self.output.append_line(
-                        OutputChannelId::LanguageServers,
-                        msg,
-                        OutputStream::System,
-                        false,
                     );
                 }
                 _ => {}

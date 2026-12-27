@@ -978,17 +978,6 @@ impl super::HexApp {
                     false,
                 );
             }
-            LspEvent::ServerMissing {
-                spec_name,
-                install_hint,
-                ..
-            } => {
-                let msg = match install_hint {
-                    Some(h) => format!("Language server '{spec_name}' is not installed ({h})"),
-                    None => format!("Language server '{spec_name}' is not installed"),
-                };
-                self.set_status(msg, false);
-            }
             LspEvent::ServerFailed { server_key, reason } => {
                 let failed = self.tools.lsp.failed_server(&server_key).map(|(spec, path)| {
                     let command = self.tools.catalog.command_for(spec).to_owned();
@@ -1311,9 +1300,6 @@ impl super::HexApp {
                 DocumentLifecycleOutcome::NeedsTrust { notice }
                 | DocumentLifecycleOutcome::Missing(notice) => {
                     self.tools_note_missing_server(notice);
-                }
-                DocumentLifecycleOutcome::Failed { server_key, reason } => {
-                    self.set_status(format!("'{server_key}' failed: {reason}"), true);
                 }
                 _ => {}
             }

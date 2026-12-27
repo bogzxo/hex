@@ -760,7 +760,7 @@ impl super::super::HexApp {
             DocumentLifecycleOutcome::Started { server_name, .. } => {
                 self.set_status(format!("Started the {}.", self.tools_server_title(&server_name)), false);
             }
-            DocumentLifecycleOutcome::Missing(_) | DocumentLifecycleOutcome::Failed { .. } => {}
+            DocumentLifecycleOutcome::Missing(_) => {}
             DocumentLifecycleOutcome::Asking { server_name } => {
                 self.set_status(format!("Looking for the {}\u{2026}", self.tools_server_title(&server_name)), false);
             }

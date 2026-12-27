@@ -42,15 +42,14 @@ pub(super) fn write_scripts(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// What `profile` is started with in `cwd`. `folder` is where the terminal keeps its files. A shell that can't be helped
-/// is started as its profile says.
+/// What `profile` is started with in `cwd`. `folder` is where the terminal keeps its files, and none without the help. A
+/// shell that can't be helped is started as its profile says.
 pub(super) fn start(
     profile: &TerminalProfile,
     cwd: Option<&str>,
-    options: &TerminalOptions,
     folder: Option<&Path>,
 ) -> std::io::Result<TerminalProcessConfig> {
-    let folder = folder.filter(|_| options.shell_integration && is_helped(profile));
+    let folder = folder.filter(|_| is_helped(profile));
     let Some(folder) = folder else { return profile.process_config(cwd) };
     let scripts = folder.join("shell");
     let shown = scripts.to_string_lossy();

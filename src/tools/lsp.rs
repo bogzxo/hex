@@ -7,7 +7,7 @@
 //!
 //! Nothing starts a language server until the host explicitly calls `start_for_document`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -235,11 +235,7 @@ pub enum LspEvent {
         server_name: String,
         root: PathBuf,
     },
-    ServerMissing {
-        path: PathBuf,
-        spec_name: String,
-        install_hint: Option<String>,
-    },
+    /// It ended by itself, or its process couldn't be started.
     ServerFailed {
         server_key: String,
         reason: String,
@@ -354,7 +350,6 @@ pub struct LspManager {
     in_flight: Vec<InFlightRequest>,
     extensions: Vec<InFlightExtension>,
     pending_reloads: HashMap<String, u64>,
-    missing_reported: HashSet<String>,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
     edited_ms: Option<u64>,
     /// Documents whose server refused an edit of single lines and needs all of the text.
@@ -387,7 +382,6 @@ impl LspManager {
             in_flight: Vec::new(),
             extensions: Vec::new(),
             pending_reloads: HashMap::new(),
-            missing_reported: HashSet::new(),
             woken: None,
             edited_ms: None,
             behind: Vec::new(),
@@ -406,7 +400,8 @@ impl LspManager {
 
     /// Starts (or reuses) a language server for `path` using a pre-resolved spec, command,
     /// root, and optional solution (used by `Tools` lifecycle policy & custom servers).
-    /// Never called automatically; returns `Err` when missing or spawn fails.
+    /// Its process starts on a thread of its own and nothing waits for it here. When that fails,
+    /// [`LspEvent::ServerFailed`] says so. Gives the key of the server.
     pub fn start_with_spec(
         &mut self,
         spec: &LanguageServerSpec,
@@ -415,30 +410,12 @@ impl LspManager {
         solution: Option<&Path>,
         path: &Path,
         lines: Vec<String>,
-    ) -> Result<String, LspEvent> {
+    ) -> String {
         let key = make_server_key(&spec.name, root, solution);
         if !self.servers.contains_key(&key) {
             let args = spec.resolve_args(solution);
             let options = spec.client_options(root, Some(command));
-            let server = match LanguageServer::start(options, command, &args) {
-                Ok(started) => Arc::new(started),
-                Err(err) => {
-                    let hint = spec.install.clone().or_else(|| spec.releases_page());
-                    self.missing_reported.insert(spec.name.clone());
-                    return Err(if err.kind() == std::io::ErrorKind::NotFound {
-                        LspEvent::ServerMissing {
-                            path: path.to_path_buf(),
-                            spec_name: spec.name.clone(),
-                            install_hint: hint,
-                        }
-                    } else {
-                        LspEvent::ServerFailed {
-                            server_key: key,
-                            reason: err.to_string(),
-                        }
-                    });
-                }
-            };
+            let server = Arc::new(LanguageServer::start(options, command, &args));
             if let Some(ref cb) = self.woken {
                 let inner = Arc::clone(cb);
                 server.set_woken(move || inner());
@@ -464,7 +441,7 @@ impl LspManager {
                 if let Some(managed) = self.servers.get(&key) {
                     managed.server.change_lines(&doc.path.to_string_lossy(), lines);
                 }
-                return Ok(key);
+                return key;
             }
             Some(_) => self.close_document(path),
             None => {}
@@ -486,7 +463,7 @@ impl LspManager {
                 pulls_diagnostics: spec.pull_diagnostics,
             },
         );
-        Ok(key)
+        key
     }
 
     pub fn document_server_key(&self, path: &Path) -> Option<&str> {
@@ -512,27 +489,17 @@ impl LspManager {
     }
 
     /// Starts (or reuses) a language server for `path` under `root`.
-    /// Never called automatically by `Default`; returns `Err` when missing or spawn fails.
+    /// Never called by itself. `None` when no server knows this kind of file, or the folder lacks what the server needs.
     pub fn start_for_document(
         &mut self,
         catalog: &ServerCatalog,
         path: &Path,
         root: &Path,
         lines: Vec<String>,
-    ) -> Result<String, LspEvent> {
-        let Some(mut spec) = catalog.for_path(path).cloned() else {
-            return Err(LspEvent::ServerMissing {
-                path: path.to_path_buf(),
-                spec_name: String::new(),
-                install_hint: None,
-            });
-        };
+    ) -> Option<String> {
+        let mut spec = catalog.for_path(path).cloned()?;
         if !root_satisfies_needs(root, &spec) {
-            return Err(LspEvent::ServerMissing {
-                path: path.to_path_buf(),
-                spec_name: spec.name.clone(),
-                install_hint: spec.install.clone().or_else(|| spec.releases_page()),
-            });
+            return None;
         }
         let solution = select_solution_for_spec(root, &spec);
         let mut cmd = catalog.command_for(&spec).to_owned();
@@ -542,7 +509,7 @@ impl LspManager {
             spec.args = crate::tools::hidl::with_embedded_prefix(&found, spec.args);
             cmd = found.to_string_lossy().into_owned();
         }
-        self.start_with_spec(&spec, &cmd, root, solution.as_deref(), path, lines)
+        Some(self.start_with_spec(&spec, &cmd, root, solution.as_deref(), path, lines))
     }
 
     /// Marks an open document as edited. The server gets it once typing rests for as long as its last check
@@ -1675,7 +1642,7 @@ impl ServerOverPipes {
         let mut reader = horizon_tooling::ContentLengthReader::new(input);
         let mut writer = horizon_tooling::ContentLengthWriter::new(output);
         let mut text = String::new();
-        let mut open = HashSet::new();
+        let mut open = std::collections::HashSet::new();
         while let Ok(Some(body)) = reader.read_message(false) {
             let message: Value = serde_json::from_slice(&body).expect("a message");
             let params = &message["params"];
@@ -1816,7 +1783,7 @@ impl LspManager {
         let server = Arc::new(server);
         let managed = ManagedServer { spec: spec.clone(), root: root.clone(), solution: None, server, failed_reported: false, work: None };
         self.servers.insert(key, managed);
-        self.start_with_spec(&spec, "", &root, None, path, lines).expect("it is open");
+        self.start_with_spec(&spec, "", &root, None, path, lines);
         ServerOverPipes(heard, may_answer)
     }
 }
@@ -1914,8 +1881,8 @@ mod tests {
         let key = lsp.server_key_of_document(&path).expect("a server");
         let (spec, root) = (lsp.servers[&key].spec.clone(), lsp.servers[&key].root.clone());
         let mut again = |text: &str| lsp.start_with_spec(&spec, "", &root, None, &path, vec![text.to_owned()]);
-        assert_eq!(again("one").expect("it is open"), key);
-        assert_eq!(again("another").expect("it is open"), key);
+        assert_eq!(again("one"), key);
+        assert_eq!(again("another"), key);
         assert_eq!(server.text(), "another", "neither the file again nor a text that is the same");
     }
 

@@ -69,7 +69,6 @@ use crate::terminal::{
 };
 use crate::theme::{TerminalMenu, build_terminal_menu};
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use crate::vcs::NameFor;
@@ -1563,7 +1562,7 @@ fn launch_task(
     let result = match runner {
         Runner::Program(ProgramRun { call, environment }) => {
             let config = horizon_terminal::host::TerminalProcessConfig {
-                command: locate_on_path(&call.program).map_or(call.program, |at| at.to_string_lossy().into_owned()),
+                command: call.program,
                 args: call.arguments,
                 cwd: Some(PathBuf::from(folder)),
                 env: environment,
