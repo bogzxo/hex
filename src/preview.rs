@@ -34,10 +34,8 @@ pub use links::{BlockedReason, ImageSource, LinkTarget, PreviewScope, percent_de
 pub use markdown::MarkdownPreview;
 pub use pair::{PairMode, PairView, PicturePair, Version};
 pub use picture::{
-    LEAST_ZOOM, LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE, MAX_PICTURE_BYTES, MOST_ZOOM, PAN_STEP,
-    PICTURE_CLOSE, PICTURE_EXTENSIONS, PictureError, PicturePreview, PictureSummary,
-    PictureTransform, PictureView, SMOOTH_FROM, VIEW_PADDING, ZOOM_STEP, checker_colors, file_size_text,
-    format_name, info_line, is_picture_path,
+    LoadedPicture, MARKDOWN_IMAGE_MAX_EDGE, MAX_PICTURE_BYTES, PICTURE_CLOSE, PICTURE_EXTENSIONS, PictureError,
+    PicturePreview, PictureSummary, PictureView, SMOOTH_FROM, file_size_text, format_name, info_line, is_picture_path,
 };
 pub use split::{
     DIVIDER, MAX_RATIO, MIN_RATIO, MIN_SIDE_BY_SIDE_WIDTH, PreviewLayout, PreviewMode, PreviewRects,

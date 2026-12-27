@@ -7,12 +7,13 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::SystemTime;
 
 use horizon::prelude::*;
+use horizon::ui::image_view::STEP;
 use horizon::ui::{Ui, WidgetId};
 
 use super::{PICTURE_WATCH_SECONDS, PreviewsState, Tool, View, file_label, modified, pane_style, set_shown};
 use crate::app::HexApp;
 use crate::editor::TabId;
-use crate::preview::{PairMode, PairView, PicturePair, Version, ZOOM_STEP, checker_colors};
+use crate::preview::{PairMode, PairView, PicturePair, Version};
 use crate::theme::Theme;
 use crate::vcs::BinaryVersions;
 
@@ -255,8 +256,8 @@ impl HexApp {
             Tool::Difference => view.set_mode(PairMode::Difference),
             Tool::Fit => view.fit(),
             Tool::Actual => view.actual(),
-            Tool::ZoomIn => view.zoom_by(bounds, ZOOM_STEP),
-            Tool::ZoomOut => view.zoom_by(bounds, 1.0 / ZOOM_STEP),
+            Tool::ZoomIn => view.zoom_by(bounds, STEP),
+            Tool::ZoomOut => view.zoom_by(bounds, 1.0 / STEP),
             Tool::Checker => view.checkerboard = !view.checkerboard,
             Tool::Grid => view.pixel_grid = !view.pixel_grid,
             _ => {}
@@ -281,7 +282,6 @@ fn style(ui: &mut Ui, view: WidgetId, theme: &Theme) {
     let info_px = theme.typography().caption_px(&ui.font);
     if let Some(view) = ui.get_mut::<PairView>(view) {
         view.info_px = info_px;
-        view.checker_colors = checker_colors(theme);
     }
 }
 

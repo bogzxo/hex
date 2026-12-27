@@ -1,27 +1,15 @@
-//! Local picture viewing: the pan / zoom / fit viewer and the picture-tab controller.
+//! An image in a tab of its own, and reading the file it's in.
 //!
-//! Port of the picture tab of C# Hex (`Hex.Dawn/Documents/DawnScene.Images.cs`) and its viewer
-//! `Hex.Shell/Pictures/HexPictureView*.cs`:
+//! How it is looked at is Horizon's [`ImageView`]: fitted at first, zoomed with the wheel, moved by dragging, turned with `R`.
+//! Added here are the facts in the corner, that is the format, the size of the file, the size of the image, the zoom and
+//! the color under the pointer, and how an HDR image is shown.
 //!
-//! * the whole picture is fitted at first, a small one at its own size, never enlarged;
-//! * the wheel zooms round the pointer (a trackpad's fractions of a notch by that fraction of a
-//!   step), `+` / `-` zoom round the middle of what is in sight, `0` goes back to fitted and `1` to
-//!   one picture pixel per screen pixel, the arrow keys look round (40 px), a drag looks round, a
-//!   double click or the trackpad's smart zoom goes between fitted and 1:1;
-//! * zoom is 5 % to 3200 % in steps of 1.25;
-//! * a picture of 512 px or less each way is drawn with nearest sampling so pixel art stays sharp,
-//!   a bigger one smoothed;
-//! * its size and zoom are said in the corner as `{width} × {height}   {zoom}%`;
-//! * `R` turns the picture a quarter (C# `Turn`) and `C` zooms to cover the room (C# `Cover`).
+//! Those (`.hdr`, `.exr`, `.pfm`) keep their floating point pixels (see [`super::hdr`]). `[` and `]` step the exposure a
+//! quarter stop, with Shift a whole stop, and `\` puts it back to 0. `T` goes through the tone maps, `F` shows false colors,
+//! `Z` marks what is out of gamut, and `S` compares with a clipped screen.
 //!
-//! Beyond C#: a checkerboard behind transparent pictures (`B`), a grid between picture pixels from
-//! 800 % zoom up (`G`), and the picture's format and file size in the corner.
-//!
-//! HDR pictures (`.hdr`, `.exr`, `.pfm`) keep their floating point pixels (see [`super::hdr`]):
-//! `[` and `]` step the exposure a quarter stop (with Shift a whole stop), `\` puts it back to 0,
-//! `T` cycles the tone map (Reinhard, ACES, Linear), and the colour, luminance and nits of the
-//! pixel under the pointer are said in the corner. Not ported: false colour, the out-of-gamut
-//! zebras and the split comparison with SDR.
+//! An image of 512 px or less each way is drawn with hard edges, so that pixel art stays sharp, a larger one smoothly until
+//! it is seen from close by.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,26 +17,17 @@ use std::sync::Arc;
 use glam::Vec2;
 use horizon_core::{Color, Origin, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
-use horizon_input::{Event, InputEvent, Key, MouseButton, NOTCH_POINTS, Phase, Scroll, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_layout::Style;
+use horizon_ui::image_view::{ImageView, STEP, Zoom};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
 use super::PreviewEvent;
 use super::hdr::{EV_STEP, EV_STOP, HdrBuffer, HdrProbe, Look, MAX_EV, MIN_EV, Tonemap};
 use super::links::PreviewScope;
 
-/// Most and least a picture is zoomed (C# `HexPictureView.MOST` / `LEAST`).
-pub const MOST_ZOOM: f32 = 32.0;
-/// See [`MOST_ZOOM`].
-pub const LEAST_ZOOM: f32 = 0.05;
-/// How much one step of `+`, `-` or a wheel notch zooms by.
-pub const ZOOM_STEP: f32 = 1.25;
-/// How far an arrow key moves the view.
-pub const PAN_STEP: f32 = 40.0;
 /// Bigger than this either way and a picture is drawn smoothed (`DawnScene.SMOOTH_FROM`).
 pub const SMOOTH_FROM: u32 = 512;
-/// The room kept round a picture in the viewer (`Padding = new UIEdges(24)`).
-pub const VIEW_PADDING: f32 = 24.0;
 /// The longest side a picture shown inside a Markdown page keeps (`MARKDOWN_IMAGE_MAX_EDGE`).
 pub const MARKDOWN_IMAGE_MAX_EDGE: u32 = 2048;
 /// Largest file that is read for a picture.
@@ -56,15 +35,8 @@ pub const MAX_PICTURE_BYTES: u64 = 256 * 1024 * 1024;
 /// The action a [`PictureView`] sends when Escape is pressed and [`PictureView::close_on_escape`] is on.
 pub const PICTURE_CLOSE: &str = "hex.preview.picture.close";
 
-/// From this zoom up (800 %) the pixel grid is drawn between picture pixels.
-pub const GRID_FROM_ZOOM: f32 = 8.0;
-/// The side of a checkerboard square in screen pixels.
-const CHECKER_CELL: f32 = 16.0;
 /// Space between a HUD card or pill and the corner of the viewport.
 pub(super) const HUD_MARGIN: f32 = 12.0;
-
-pub(super) const DOUBLE_CLICK_SECONDS: f64 = 0.4;
-pub(super) const DOUBLE_CLICK_SLOP: f32 = 6.0;
 
 /// The kinds of picture that open as a picture rather than as text (`DawnScene.PictureKinds` and
 /// the HDR formats).
@@ -181,7 +153,7 @@ impl LoadedPicture {
         let smooth = width > SMOOTH_FROM || height > SMOOTH_FROM;
         let image = match max_edge {
             Some(edge) if width.max(height) > edge => downscale(&decoded, edge, smooth),
-            _ if !smooth => nearest_copy(&decoded),
+            _ if !smooth => Ok(decoded.with_filter(Filter::Nearest)),
             _ => Ok(decoded.clone()),
         }
         .map_err(|e| PictureError::Unreadable {
@@ -249,22 +221,6 @@ pub fn file_size_text(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// A quarter turn clockwise of `image` (a copy, the same filter).
-fn turned(image: &Image) -> Result<Image, horizon_graphics::ImageError> {
-    let (w, h) = (image.width() as usize, image.height() as usize);
-    let src = image.rgba();
-    let mut out = vec![0u8; src.len()];
-    // Source (x, y) lands at (h - 1 - y, x) in an image h wide and w tall
-    for y in 0..h {
-        for x in 0..w {
-            let from = (y * w + x) * 4;
-            let to = (x * h + (h - 1 - y)) * 4;
-            out[to..to + 4].copy_from_slice(&src[from..from + 4]);
-        }
-    }
-    Image::from_rgba(h as u32, w as u32, out, image.filter())
-}
-
 /// `{width} × {height}   {zoom}%`.
 #[must_use]
 pub fn info_line(width: u32, height: u32, zoom_percent: u32) -> String {
@@ -276,10 +232,6 @@ fn file_name(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
-}
-
-fn nearest_copy(image: &Image) -> Result<Image, horizon_graphics::ImageError> {
-    Image::from_rgba(image.width(), image.height(), image.rgba(), Filter::Nearest)
 }
 
 /// Area-averaged shrink so the longest side is `max_edge`.
@@ -333,212 +285,21 @@ fn downscale(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pure zoom / pan model
-// ---------------------------------------------------------------------------------------------
-
-/// How a picture sits in its room: fitted or zoomed, and moved by dragging. All the maths of the
-/// viewer, with no widget in it.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct PictureTransform {
-    /// A picture pixel to so many screen pixels, `0` for fitted to the room.
-    zoom: f32,
-    /// Where the picture's middle is from the room's.
-    offset: Vec2,
-}
-
-impl PictureTransform {
-    /// Fitted, in the middle.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            zoom: 0.0,
-            offset: Vec2::ZERO,
-        }
-    }
-
-    /// Whether the picture is fitted to the room rather than zoomed by the user.
-    #[must_use]
-    pub fn is_fitted(&self) -> bool {
-        self.zoom <= 0.0
-    }
-
-    /// How far the picture was moved from the middle.
-    #[must_use]
-    pub const fn offset(&self) -> Vec2 {
-        self.offset
-    }
-
-    /// The scale that fits `image` in `room`, never above 1 (C# `FitScale`).
-    #[must_use]
-    pub fn fit_scale(image: Vec2, room: Vec2) -> f32 {
-        if !(image.x > 0.0 && image.y > 0.0 && room.x > 0.0 && room.y > 0.0)
-            || !(image.is_finite() && room.is_finite())
-        {
-            return 1.0;
-        }
-        (room.x / image.x).min(room.y / image.y).min(1.0)
-    }
-
-    /// How big the picture is drawn now (C# `Shown`).
-    #[must_use]
-    pub fn shown(&self, image: Vec2, room: Vec2) -> f32 {
-        if self.zoom > 0.0 {
-            self.zoom
-        } else {
-            Self::fit_scale(image, room)
-        }
-    }
-
-    /// The zoom as a whole percentage, for the corner text.
-    #[must_use]
-    pub fn percent(&self, image: Vec2, room: Vec2) -> u32 {
-        (self.shown(image, room) * 100.0).round().max(0.0) as u32
-    }
-
-    /// Back to fitted, in the middle (`0`).
-    pub fn fit(&mut self) {
-        *self = Self::new();
-    }
-
-    /// One picture pixel to one screen pixel, in the middle (`1`).
-    pub fn actual(&mut self) {
-        self.zoom = 1.0;
-        self.offset = Vec2::ZERO;
-    }
-
-    /// Zoomed so the picture covers the whole room (C# `Cover`).
-    pub fn cover(&mut self, image: Vec2, room: Vec2) {
-        if !(image.x > 0.0 && image.y > 0.0 && room.x > 0.0 && room.y > 0.0) {
-            return;
-        }
-        self.zoom = (room.x / image.x)
-            .max(room.y / image.y)
-            .clamp(LEAST_ZOOM, MOST_ZOOM);
-        self.offset = Vec2::ZERO;
-    }
-
-    /// Zoomed by `factor` from how it is drawn now, round `around` (a point from the room's middle,
-    /// the middle when `None`), what is under that point staying under it (C# `ZoomBy`).
-    pub fn zoom_by(&mut self, factor: f32, around: Option<Vec2>, image: Vec2, room: Vec2) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        let mut was = self.shown(image, room);
-        if !was.is_finite() || was <= 0.0 {
-            was = 1.0;
-        }
-        self.zoom = (was * factor).clamp(LEAST_ZOOM, MOST_ZOOM);
-        let from = around.unwrap_or(Vec2::ZERO);
-        self.offset = from - (from - self.offset) * (self.zoom / was);
-    }
-
-    /// Moves what is in sight by `delta` screen pixels.
-    pub fn pan_by(&mut self, delta: Vec2) {
-        self.offset += delta;
-    }
-
-    /// The trackpad's smart zoom and a double click: between 1:1 and fitted.
-    pub fn smart_zoom(&mut self) {
-        if self.zoom > 0.0 && (self.zoom - 1.0).abs() < 0.01 {
-            self.fit();
-        } else {
-            self.actual();
-        }
-    }
-
-    /// Where the picture is drawn in `room` (a rectangle, already inset by any padding). At 1:1 the
-    /// corner lands on a whole pixel so the picture is not smeared.
-    #[must_use]
-    pub fn image_rect(&self, image: Vec2, room: Rect) -> Rect {
-        let shown = self.shown(image, room.size());
-        let size = image * shown;
-        let mut min = room.center() + self.offset - size * 0.5;
-        if (shown - 1.0).abs() < f32::EPSILON {
-            min = min.round();
-        }
-        Rect::from_min_size(min, size)
-    }
-}
-
-/// How much a turn of the wheel zooms by, `None` for one that says nothing. A trackpad's fractions of
-/// a notch zoom by that fraction of a step.
-pub(super) fn wheel_zoom(scroll: &Scroll, room: Vec2) -> Option<f32> {
-    let notches = scroll.pixels(room).y / NOTCH_POINTS;
-    if notches.abs() <= f32::EPSILON || scroll.glides() {
-        return None;
-    }
-    Some(if scroll.unit == ScrollUnit::Pixels {
-        ZOOM_STEP.powf(notches)
-    } else if notches > 0.0 {
-        ZOOM_STEP
-    } else {
-        1.0 / ZOOM_STEP
-    })
-}
-
-/// The keys that zoom and move an image. `false` when `key` is none of them.
-pub(super) fn look_round(transform: &mut PictureTransform, key: &Key, image: Vec2, room: Vec2) -> bool {
-    match key {
-        Key::Equal | Key::KeypadAdd => transform.zoom_by(ZOOM_STEP, None, image, room),
-        Key::Minus | Key::KeypadSubtract => transform.zoom_by(1.0 / ZOOM_STEP, None, image, room),
-        Key::Number0 | Key::Keypad0 => transform.fit(),
-        Key::Number1 | Key::Keypad1 => transform.actual(),
-        Key::Left => transform.pan_by(Vec2::new(PAN_STEP, 0.0)),
-        Key::Right => transform.pan_by(Vec2::new(-PAN_STEP, 0.0)),
-        Key::Up => transform.pan_by(Vec2::new(0.0, -PAN_STEP)),
-        Key::Down => transform.pan_by(Vec2::new(0.0, PAN_STEP)),
-        _ => return false,
-    }
-    true
-}
-
-/// `bounds` without the room that is kept round an image.
-pub(super) fn room_in(bounds: Rect, padding: f32) -> Rect {
-    let pad = padding.max(0.0);
-    let inset = Rect::new(
-        bounds.x + pad,
-        bounds.y + pad,
-        (bounds.width - pad * 2.0).max(0.0),
-        (bounds.height - pad * 2.0).max(0.0),
-    );
-    if inset.is_empty() { bounds } else { inset }
-}
-
-// ---------------------------------------------------------------------------------------------
 // The viewer widget
 // ---------------------------------------------------------------------------------------------
 
-/// A picture to look at closely: see the module documentation for the controls.
+/// An image to look at closely: see the module documentation for the controls.
 pub struct PictureView {
-    image: Option<Image>,
-    transform: PictureTransform,
-    /// The colour behind the picture (`vec(0.04, 0.045, 0.06)` in C# `editor.hor`'s `image_view`).
-    pub background: Color,
-    /// The colour of the size and zoom line in the corner.
-    pub info_color: Color,
+    view: ImageView,
     /// The size of the corner text in pixels.
     pub info_px: f32,
     /// Whether the corner text is shown.
     pub show_info: bool,
-    /// Room kept round the picture.
-    pub padding: f32,
     /// Whether Escape sends [`PICTURE_CLOSE`].
     pub close_on_escape: bool,
-    /// Whether a checkerboard is drawn behind the picture, to see what is transparent in it.
-    pub checkerboard: bool,
-    /// Whether a grid is drawn between picture pixels from [`GRID_FROM_ZOOM`] up.
-    pub pixel_grid: bool,
-    /// The two squares of the checkerboard.
-    pub checker_colors: (Color, Color),
-    /// The format and size of the file, said before the picture's size in the corner.
+    /// The format and size of the file, said before the image's size in the corner.
     format: String,
     bytes: u64,
-    /// The picture as it was loaded, `image` being this turned `turns` quarters.
-    original: Option<Image>,
-    turns: u8,
-    size: Option<(u32, u32)>,
-    drag_last: Option<Vec2>,
-    last_down: Option<(f64, Vec2)>,
     /// The floating point pixels of an HDR picture, with how they are shown.
     hdr: Option<Arc<HdrBuffer>>,
     exposure: f32,
@@ -549,8 +310,6 @@ pub struct PictureView {
     split_ratio: f32,
     dragging_split: bool,
     zebra_phase: f32,
-    /// Where the pointer last was over the picture.
-    hover: Option<Vec2>,
 }
 
 impl Default for PictureView {
@@ -563,24 +322,12 @@ impl PictureView {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            image: None,
-            transform: PictureTransform::new(),
-            background: Color::rgb(0.04, 0.045, 0.06),
-            info_color: Color::rgb(0.46, 0.52, 0.64),
+            view: ImageView::new(None).with_zoom(),
             info_px: 12.0,
             show_info: true,
-            padding: VIEW_PADDING,
             close_on_escape: false,
-            checkerboard: false,
-            pixel_grid: true,
-            checker_colors: (Color::rgb(0.80, 0.80, 0.82), Color::rgb(0.62, 0.62, 0.66)),
             format: String::new(),
             bytes: 0,
-            original: None,
-            turns: 0,
-            size: None,
-            drag_last: None,
-            last_down: None,
             hdr: None,
             exposure: 0.0,
             tonemap: Tonemap::default(),
@@ -590,31 +337,24 @@ impl PictureView {
             split_ratio: 0.5,
             dragging_split: false,
             zebra_phase: 0.0,
-            hover: None,
         }
     }
 
     /// Shows `picture` fitted and unturned (another picture starts fresh, nothing of how the last
-    /// was looked at is kept). `None` shows nothing. The checkerboard and grid stay as set.
+    /// was looked at is kept). `None` shows nothing. The squares behind it and the grid stay as set.
     pub fn set_picture(&mut self, picture: Option<&LoadedPicture>) {
-        self.image = picture.map(|p| p.image.clone());
-        self.original = None;
-        self.turns = 0;
-        self.size = picture.map(|p| (p.width, p.height));
-        self.format = picture.map(LoadedPicture::format).unwrap_or_default();
-        self.bytes = picture.map_or(0, |p| p.bytes);
-        self.transform.fit();
-        self.drag_last = None;
-        self.hdr = picture.and_then(|p| p.hdr.clone());
-        self.exposure = 0.0;
-        self.tonemap = Tonemap::default();
-        self.false_color = false;
-        self.zebras = false;
-        self.split = false;
-        self.split_ratio = 0.5;
-        self.dragging_split = false;
-        self.zebra_phase = 0.0;
-        self.hover = None;
+        self.view.set_image(picture.map(|p| p.image.clone()));
+        self.view.reset();
+        *self = Self {
+            format: picture.map(LoadedPicture::format).unwrap_or_default(),
+            bytes: picture.map_or(0, |p| p.bytes),
+            hdr: picture.and_then(|p| p.hdr.clone()),
+            info_px: self.info_px,
+            show_info: self.show_info,
+            close_on_escape: self.close_on_escape,
+            view: std::mem::take(&mut self.view),
+            ..Self::new()
+        };
     }
 
     /// Whether the picture is an HDR one, with an exposure and a tone map.
@@ -716,65 +456,27 @@ impl PictureView {
         let Some(buffer) = self.hdr.clone() else {
             return;
         };
-        let smooth = buffer.width() > SMOOTH_FROM || buffer.height() > SMOOTH_FROM;
-        let filter = if smooth {
-            Filter::Linear
-        } else {
-            Filter::Nearest
-        };
-        let Ok(mut image) = buffer.image_look(&self.look(), filter) else {
-            return;
-        };
-        for _ in 0..self.turns {
-            match turned(&image) {
-                Ok(next) => image = next,
-                Err(_) => return,
-            }
-        }
-        self.image = Some(image);
-        // A turned picture's unturned copy is of the old exposure
-        self.original = None;
-        if self.turns != 0 {
-            let mut base = buffer.image_look(&self.look(), filter).ok();
-            std::mem::swap(&mut self.original, &mut base);
+        let is_large = buffer.width().max(buffer.height()) > SMOOTH_FROM;
+        let filter = if is_large { Filter::Linear } else { Filter::Nearest };
+        if let Ok(image) = buffer.image_look(&self.look(), filter) {
+            self.view.set_image(Some(image));
         }
     }
 
-    /// The picture pixel (in the picture as loaded, before any turn) under a screen point.
-    fn hdr_pixel(&self, bounds: Rect, point: Vec2) -> Option<(u32, u32)> {
-        let buffer = self.hdr.as_ref()?;
-        let image = self.image.as_ref()?;
-        let rect = self.transform.image_rect(image.size(), self.room(bounds));
-        if rect.is_empty() || !rect.contains(point) {
-            return None;
-        }
-        let (iw, ih) = (image.width(), image.height());
-        let mut x = (((point.x - rect.x) / rect.width) * iw as f32)
-            .floor()
-            .max(0.0) as u32;
-        let mut y = (((point.y - rect.y) / rect.height) * ih as f32)
-            .floor()
-            .max(0.0) as u32;
-        x = x.min(iw.saturating_sub(1));
-        y = y.min(ih.saturating_sub(1));
-        // Undo the quarter turns, newest first. A turn clockwise lands (x, y) of a w × h picture
-        // at (h - 1 - y, x), so (x', y') came from (y', h - 1 - x') where h was the old height.
-        let (mut w, mut h) = (iw, ih);
-        for _ in 0..self.turns {
-            // The picture before this turn was `h` wide and `w` tall
-            let (px, py) = (y, w.saturating_sub(1).saturating_sub(x));
-            std::mem::swap(&mut w, &mut h);
-            x = px;
-            y = py;
-        }
-        Some((x.min(buffer.width() - 1), y.min(buffer.height() - 1)))
-    }
-
-    /// The pixel under the pointer, with the exposure and tone map as shown.
+    /// The pixel under the pointer of an HDR image, with the exposure and tone map as shown.
     #[must_use]
-    pub fn probe(&self, bounds: Rect) -> Option<HdrProbe> {
-        let (x, y) = self.hdr_pixel(bounds, self.hover?)?;
+    pub fn probe(&self) -> Option<HdrProbe> {
+        let (x, y) = self.view.pixel()?;
         self.hdr.as_ref()?.probe(x, y, self.exposure, self.tonemap)
+    }
+
+    /// Where the pointer is on the image and what color is there: `x 12, y 30   #1E90FF`, with the alpha in percent when one
+    /// can see through.
+    #[must_use]
+    pub fn color_line(&self) -> Option<String> {
+        let ((x, y), [red, green, blue, alpha]) = (self.view.pixel()?, self.view.color()?);
+        let line = format!("x {x}, y {y}   #{red:02X}{green:02X}{blue:02X}");
+        Some(if alpha == u8::MAX { line } else { format!("{line}   {:.0} %", f32::from(alpha) / 2.55) })
     }
 
     /// The HDR line of the corner: format, storage, peak, exposure and tone map.
@@ -789,87 +491,23 @@ impl PictureView {
         ))
     }
 
-    /// Turns the picture a quarter clockwise (C# `Turn`), back to fitted. A picture that cannot be
-    /// copied stays as it is.
-    pub fn turn(&mut self) {
-        let Some(shown) = self.image.as_ref() else {
-            return;
-        };
-        let Ok(next) = turned(shown) else {
-            return;
-        };
-        if self.original.is_none() {
-            self.original = self.image.clone();
-        }
-        self.turns = (self.turns + 1) % 4;
-        self.size = self.size.map(|(w, h)| (h, w));
-        self.image = Some(if self.turns == 0 {
-            self.original.take().unwrap_or(next)
-        } else {
-            next
-        });
-        self.transform.fit();
-    }
-
-    /// How many quarters the picture is turned clockwise, `0` to `3`.
+    /// The image and how it is looked at.
     #[must_use]
-    pub const fn turns(&self) -> u8 {
-        self.turns
+    pub const fn view(&self) -> &ImageView {
+        &self.view
     }
 
-    /// Zoomed so the picture covers the whole room (C# `Cover`).
-    pub fn cover(&mut self, bounds: Rect) {
-        let (size, room) = (self.image_size(), self.room(bounds).size());
-        self.transform.cover(size, room);
+    /// See [`Self::view`].
+    pub const fn view_mut(&mut self) -> &mut ImageView {
+        &mut self.view
     }
 
-    /// Shows or hides the checkerboard, `true` when it is shown now.
-    pub fn toggle_checkerboard(&mut self) -> bool {
-        self.checkerboard = !self.checkerboard;
-        self.checkerboard
-    }
-
-    /// Shows or hides the pixel grid, `true` when it is shown now.
-    pub fn toggle_pixel_grid(&mut self) -> bool {
-        self.pixel_grid = !self.pixel_grid;
-        self.pixel_grid
-    }
-
-    /// The picture shown.
-    #[must_use]
-    pub fn image(&self) -> Option<&Image> {
-        self.image.as_ref()
-    }
-
-    /// The picture's own size in pixels.
-    #[must_use]
-    pub const fn picture_size(&self) -> Option<(u32, u32)> {
-        self.size
-    }
-
-    /// The zoom and pan.
-    #[must_use]
-    pub const fn transform(&self) -> &PictureTransform {
-        &self.transform
-    }
-
-    /// The size the picture is drawn at, in the units of the image it holds.
-    fn image_size(&self) -> Vec2 {
-        self.image.as_ref().map_or(Vec2::ZERO, Image::size)
-    }
-
-    fn room(&self, bounds: Rect) -> Rect {
-        room_in(bounds, self.padding)
-    }
-
-    /// The picture's size and zoom, C#'s `images.info`, `None` without a picture.
+    /// The picture's size and zoom, `None` without a picture.
     #[must_use]
     pub fn info(&self, bounds: Rect) -> Option<String> {
-        let (w, h) = self.size?;
-        let shown = self
-            .transform
-            .percent(self.image_size(), self.room(bounds).size());
-        Some(info_line(w, h, shown))
+        self.view.image()?;
+        let size = self.view.content_size().as_uvec2();
+        Some(info_line(size.x, size.y, self.view.percent(bounds)))
     }
 
     /// The corner text: format, file size, then [`info`](Self::info) (`PNG · 3.4 KB · 64 × 64   400%`).
@@ -887,84 +525,51 @@ impl PictureView {
         Some(parts.join(" · "))
     }
 
-    /// Whether the pixel grid is on screen now: switched on and zoomed in far enough.
-    #[must_use]
-    pub fn grid_shown(&self, bounds: Rect) -> bool {
-        self.pixel_grid
-            && self.image.is_some()
-            && self
-                .transform
-                .shown(self.image_size(), self.room(bounds).size())
-                >= GRID_FROM_ZOOM
-    }
-
-    /// Back to fitted (`0`).
-    pub fn fit(&mut self) {
-        self.transform.fit();
-    }
-
-    /// One picture pixel to a screen pixel (`1`).
-    pub fn actual(&mut self) {
-        self.transform.actual();
-    }
-
-    /// Zoomed in or out by whole steps round the middle of what is in sight (`+` / `-`).
-    pub fn zoom_steps(&mut self, bounds: Rect, steps: i32) {
-        let factor = ZOOM_STEP.powi(steps);
-        let (size, room) = (self.image_size(), self.room(bounds).size());
-        self.transform.zoom_by(factor, None, size, room);
-    }
-
-    fn zoom_at(&mut self, bounds: Rect, factor: f32, pointer: Vec2) {
-        let (size, room) = (self.image_size(), self.room(bounds).size());
-        let around = bounds.contains(pointer).then(|| pointer - bounds.center());
-        self.transform.zoom_by(factor, around, size, room);
-    }
-
-    fn changed(ctx: &mut EventCtx) {
-        ctx.emit(Action::Changed);
+    /// What an HDR image does with an event of its own: the line of the comparison and the keys for its light.
+    fn event_hdr(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let image = self.view.target_rect(ctx.bounds);
+        match &event.event {
+            InputEvent::Pointer(p) => match p.phase {
+                Phase::Down if self.split && matches!(p.button, MouseButton::Left | MouseButton::Middle) => {
+                    let split_x = image.x + image.width * self.split_ratio;
+                    let is_near = (p.position.x - split_x).abs() <= 14.0;
+                    if !is_near || !image.contains(p.position) || !ctx.bounds.contains(p.position) {
+                        return false;
+                    }
+                    self.dragging_split = true;
+                    ctx.focus();
+                    ctx.capture();
+                }
+                Phase::Move if self.dragging_split => {
+                    self.split_ratio = ((p.position.x - image.x) / image.width.max(1.0)).clamp(0.05, 0.95);
+                    self.reshade();
+                }
+                Phase::Up | Phase::Cancel if self.dragging_split => {
+                    self.dragging_split = false;
+                    ctx.release();
+                }
+                _ => return false,
+            },
+            InputEvent::Key { key, down: true, .. }
+                if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt =>
+            {
+                match key {
+                    Key::LeftBracket => self.step_exposure(-1, event.modifiers.shift),
+                    Key::RightBracket => self.step_exposure(1, event.modifiers.shift),
+                    Key::BackSlash => self.set_exposure(0.0),
+                    Key::T => self.cycle_tonemap(),
+                    Key::F => _ = self.toggle_overlay(0),
+                    Key::Z => _ = self.toggle_overlay(1),
+                    Key::S => _ = self.toggle_overlay(2),
+                    _ => return false,
+                }
+                ctx.emit(Action::Changed);
+            }
+            _ => return false,
+        }
         ctx.redraw();
         ctx.consume();
-    }
-}
-
-/// The two squares of the checkerboard behind transparent images.
-#[must_use]
-pub fn checker_colors(theme: &crate::theme::Theme) -> (Color, Color) {
-    if theme.is_dark() {
-        (Color::rgb(0.16, 0.17, 0.20), Color::rgb(0.12, 0.13, 0.16))
-    } else {
-        (Color::rgb(0.88, 0.89, 0.91), Color::rgb(0.78, 0.79, 0.82))
-    }
-}
-
-/// The checkerboard behind `picture`, only as far as `view` shows.
-pub(super) fn paint_checkerboard(canvas: &mut Canvas, picture: Rect, view: Rect, colors: (Color, Color)) {
-    let Some(visible) = picture.intersection(view) else {
-        return;
-    };
-    canvas.fill_rect(visible, colors.0);
-    // Squares are counted from the picture's corner so they stay put while it is dragged
-    let first_col = ((visible.x - picture.x) / CHECKER_CELL).floor() as i32;
-    let first_row = ((visible.y - picture.y) / CHECKER_CELL).floor() as i32;
-    let mut row = first_row;
-    while picture.y + row as f32 * CHECKER_CELL < visible.bottom() {
-        let mut col = first_col;
-        while picture.x + col as f32 * CHECKER_CELL < visible.right() {
-            if (row + col).rem_euclid(2) == 1 {
-                let cell = Rect::new(
-                    picture.x + col as f32 * CHECKER_CELL,
-                    picture.y + row as f32 * CHECKER_CELL,
-                    CHECKER_CELL,
-                    CHECKER_CELL,
-                );
-                if let Some(cell) = cell.intersection(visible) {
-                    canvas.fill_rect(cell, colors.1);
-                }
-            }
-            col += 1;
-        }
-        row += 1;
+        true
     }
 }
 
@@ -981,81 +586,47 @@ pub(super) fn paint_wipe(canvas: &mut Canvas, theme: &Theme, picture: Rect, x: f
     canvas.stroke_rect(handle, 6.0, 1.0, theme.border);
 }
 
-/// Lines between picture pixels, only as far as `view` shows.
-pub(super) fn paint_pixel_grid(canvas: &mut Canvas, picture: Rect, view: Rect, shown: f32, pixels: Vec2) {
-    let Some(visible) = picture.intersection(view) else {
-        return;
-    };
-    let line = Color::BLACK.with_alpha(0.35);
-    let first_x = ((visible.x - picture.x) / shown).ceil().max(0.0) as u32;
-    let last_x = (((visible.right() - picture.x) / shown).floor() as u32).min(pixels.x as u32);
-    for i in first_x..=last_x {
-        let x = (picture.x + i as f32 * shown).round();
-        canvas.fill_rect(Rect::new(x, visible.y, 1.0, visible.height), line);
-    }
-    let first_y = ((visible.y - picture.y) / shown).ceil().max(0.0) as u32;
-    let last_y = (((visible.bottom() - picture.y) / shown).floor() as u32).min(pixels.y as u32);
-    for i in first_y..=last_y {
-        let y = (picture.y + i as f32 * shown).round();
-        canvas.fill_rect(Rect::new(visible.x, y, visible.width, 1.0), line);
-    }
-}
-
 impl Widget for PictureView {
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        self.image_size()
+    fn measure(&self, font: &Font, available: Vec2) -> Vec2 {
+        self.view.measure(font, available)
     }
 
     fn focusable(&self) -> bool {
-        self.image.is_some()
+        self.view.focusable()
     }
 
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
-        self.image.as_ref()?;
-        Some(if self.drag_last.is_some() {
-            Cursor::Grabbing
-        } else {
-            Cursor::Grab
-        })
+    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
+        self.view.cursor(bounds, point)
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        self.view.tick(ctx, dt);
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        if ctx.bounds.is_empty() {
+        let (theme, bounds) = (ctx.theme, ctx.bounds);
+        if bounds.is_empty() {
             return;
         }
-        let theme = ctx.theme;
         let ui_font = Font::ui();
         let mono_font = Font::mono();
-        ctx.canvas.fill_rect(ctx.bounds, theme.background);
-        let Some(image) = &self.image else {
+        ctx.canvas.fill_rect(bounds, theme.background);
+        if self.view.image().is_none() {
             return;
-        };
-        let rect = self
-            .transform
-            .image_rect(image.size(), self.room(ctx.bounds));
-        let bounds = ctx.bounds;
-        let shown = rect.width / image.size().x.max(1.0);
-        let grid = self.pixel_grid && shown >= GRID_FROM_ZOOM;
-        ctx.canvas.clipped(bounds, |canvas| {
-            if self.checkerboard {
-                paint_checkerboard(canvas, rect, bounds, self.checker_colors);
-            }
-            canvas.image(image, rect, Color::WHITE);
-            // Subtle 1px hairline frame around the displayed picture.
-            canvas.stroke_rect(rect, 0.0, 1.0, theme.border.with_alpha(0.7));
-            if grid {
-                paint_pixel_grid(canvas, rect, bounds, shown, image.size());
-            }
-            // Draggable vertical SDR | HDR split-wipe divider line and handle pill.
-            if self.hdr.is_some() && self.split {
-                let split_x = rect.x + rect.width * self.split_ratio.clamp(0.05, 0.95);
+        }
+        self.view.paint(ctx);
+        // The line between a clipped screen and the HDR image.
+        if self.hdr.is_some() && self.split {
+            let rect = self.view.target_rect(bounds);
+            ctx.canvas.clipped(bounds, |canvas| {
+                let split_x = rect.x + rect.width * self.split_ratio;
                 paint_wipe(canvas, theme, rect, split_x);
                 let sdr_pos = Vec2::new(rect.x + 8.0, rect.y + 8.0);
                 let hdr_pos = Vec2::new((split_x + 8.0).min(rect.right() - 40.0), rect.y + 8.0);
                 let _ = canvas.text(&ui_font, "SDR", sdr_pos, self.info_px, theme.text);
                 let _ = canvas.text(&ui_font, "HDR", hdr_pos, self.info_px, theme.text);
-            }
-        });
+            });
+        }
         // Floating HDR HUD pills along the top-right corner when viewing an HDR picture: 12px off
         // the corner, 10px of padding either side of the label, 6px between pills.
         if self.hdr.is_some() {
@@ -1120,11 +691,8 @@ impl Widget for PictureView {
         {
             // One glass card in the bottom-left corner, 12px off it, 10px of padding inside:
             // the pixel under the pointer, then the storage and exposure, then the size.
-            let mut lines: Vec<String> =
-                [self.probe(ctx.bounds).map(|p| p.line()), self.hdr_status()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
+            let pixel = self.probe().map(|p| p.line()).or_else(|| self.color_line());
+            let mut lines: Vec<String> = [pixel, self.hdr_status()].into_iter().flatten().collect();
             lines.push(text);
             let line = mono_font.line_height(self.info_px);
             let widest = lines
@@ -1157,135 +725,18 @@ impl Widget for PictureView {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if self.image.is_none() || !ctx.enabled {
+        if self.view.image().is_none() || !ctx.enabled || self.hdr.is_some() && self.event_hdr(ctx, event) {
             return;
         }
-        let bounds = ctx.bounds;
-        match &event.event {
-            InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                let Some(factor) = wheel_zoom(scroll, bounds.size()) else {
-                    return;
-                };
-                self.zoom_at(bounds, factor, event.mouse);
-                Self::changed(ctx);
-            }
-            InputEvent::Magnify(amount) if bounds.contains(event.mouse) => {
-                let factor = (1.0 + *amount).clamp(0.25, 4.0);
-                self.zoom_at(bounds, factor, event.mouse);
-                Self::changed(ctx);
-            }
-            InputEvent::SmartMagnify if bounds.contains(event.mouse) => {
-                self.transform.smart_zoom();
-                Self::changed(ctx);
-            }
-            InputEvent::Pointer(p) => match p.phase {
-                Phase::Down
-                    if matches!(p.button, MouseButton::Left | MouseButton::Middle)
-                        && bounds.contains(p.position) =>
-                {
-                    ctx.focus();
-                    ctx.capture();
-                    // A double click goes between fitted and a pixel a pixel, like the smart zoom
-                    if let Some((time, at)) = self.last_down
-                        && event.time - time < DOUBLE_CLICK_SECONDS
-                        && at.distance(p.position) < DOUBLE_CLICK_SLOP
-                    {
-                        self.last_down = None;
-                        self.transform.smart_zoom();
-                        Self::changed(ctx);
-                        return;
-                    }
-                    self.last_down = Some((event.time, p.position));
-                    if self.hdr.is_some() && self.split {
-                        let image_size = self.image_size();
-                        let img_rect = self.transform.image_rect(image_size, self.room(bounds));
-                        let split_x =
-                            img_rect.x + img_rect.width * self.split_ratio.clamp(0.05, 0.95);
-                        if (p.position.x - split_x).abs() <= 14.0 && img_rect.contains(p.position) {
-                            self.dragging_split = true;
-                            ctx.consume();
-                            return;
-                        }
-                    }
-                    self.drag_last = Some(p.position);
-                    ctx.consume();
-                }
-                Phase::Move => {
-                    if self.dragging_split {
-                        let image_size = self.image_size();
-                        let img_rect = self.transform.image_rect(image_size, self.room(bounds));
-                        if img_rect.width > 1.0 {
-                            self.split_ratio =
-                                ((p.position.x - img_rect.x) / img_rect.width).clamp(0.05, 0.95);
-                            self.reshade();
-                            ctx.redraw();
-                        }
-                        return;
-                    }
-                    if self.hdr.is_some() && self.drag_last.is_none() {
-                        let over = bounds.contains(p.position).then_some(p.position);
-                        if over != self.hover {
-                            self.hover = over;
-                            ctx.redraw();
-                        }
-                    }
-                    if let Some(last) = self.drag_last {
-                        self.transform.pan_by(p.position - last);
-                        self.drag_last = Some(p.position);
-                        Self::changed(ctx);
-                    }
-                }
-                Phase::Up | Phase::Cancel if self.dragging_split || self.drag_last.is_some() => {
-                    self.dragging_split = false;
-                    self.drag_last = None;
-                    ctx.release();
-                    ctx.redraw();
-                }
-                _ => {}
-            },
-            InputEvent::Key {
-                key, down: true, ..
-            } if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt => {
-                let size = self.image_size();
-                let room = self.room(bounds).size();
-                match key {
-                    _ if look_round(&mut self.transform, key, size, room) => {}
-                    Key::LeftBracket if self.hdr.is_some() => {
-                        self.step_exposure(-1, event.modifiers.shift);
-                    }
-                    Key::RightBracket if self.hdr.is_some() => {
-                        self.step_exposure(1, event.modifiers.shift);
-                    }
-                    Key::BackSlash if self.hdr.is_some() => self.set_exposure(0.0),
-                    Key::T if self.hdr.is_some() => self.cycle_tonemap(),
-                    Key::F if self.hdr.is_some() => {
-                        self.toggle_overlay(0);
-                    }
-                    Key::Z if self.hdr.is_some() => {
-                        self.toggle_overlay(1);
-                    }
-                    Key::S if self.hdr.is_some() => {
-                        self.toggle_overlay(2);
-                    }
-                    Key::C => self.cover(bounds),
-                    Key::R => self.turn(),
-                    Key::B => {
-                        self.toggle_checkerboard();
-                    }
-                    Key::G => {
-                        self.toggle_pixel_grid();
-                    }
-                    Key::Escape if self.close_on_escape => {
-                        ctx.emit(Action::Custom(PICTURE_CLOSE.to_owned()));
-                        ctx.consume();
-                        return;
-                    }
-                    _ => return,
-                }
-                Self::changed(ctx);
-            }
-            _ => {}
+        if self.close_on_escape
+            && ctx.focused
+            && matches!(event.event, InputEvent::Key { key: Key::Escape, down: true, .. })
+        {
+            ctx.emit(Action::Custom(PICTURE_CLOSE.to_owned()));
+            ctx.consume();
+            return;
         }
+        self.view.event(ctx, event);
     }
 }
 
@@ -1372,18 +823,14 @@ impl PicturePreview {
         }
     }
 
-    /// Colours the corner text from the workbench theme.
+    /// Gives the corner text its size from the workbench theme.
     pub fn apply_theme(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
         let Some(id) = self.view else {
             return;
         };
-        let colors = theme.colors();
         let px = theme.typography().caption_px(&ui.font);
         if let Some(view) = ui.get_mut::<PictureView>(id) {
-            view.background = colors.editor_bg;
-            view.info_color = colors.dim_text;
             view.info_px = px;
-            view.checker_colors = checker_colors(theme);
         }
     }
 
@@ -1458,55 +905,56 @@ impl PicturePreview {
         view.info(self.bounds)
     }
 
+    fn with_view<T>(&self, ui: &mut Ui, change: impl FnOnce(&mut ImageView) -> T) -> Option<T> {
+        ui.get_mut::<PictureView>(self.view?).map(|view| change(view.view_mut()))
+    }
+
+    /// Changes the zoom, which gets the size of the image and that of its room as well.
+    fn zoom(&self, ui: &mut Ui, change: impl FnOnce(&mut Zoom, Vec2, Vec2)) {
+        self.with_view(ui, |view| view.with_view(self.bounds, change));
+    }
+
     /// Back to fitted.
     pub fn fit(&mut self, ui: &mut Ui) {
-        if let Some(view) = self.view.and_then(|id| ui.get_mut::<PictureView>(id)) {
-            view.fit();
-        }
+        self.zoom(ui, |zoom, _, _| zoom.fit());
     }
 
     /// One picture pixel to a screen pixel.
     pub fn actual_size(&mut self, ui: &mut Ui) {
-        if let Some(view) = self.view.and_then(|id| ui.get_mut::<PictureView>(id)) {
-            view.actual();
-        }
+        self.zoom(ui, |zoom, _, _| zoom.real_size());
     }
 
     /// Zooms by whole steps (`1` in, `-1` out) round the middle.
     pub fn zoom_steps(&mut self, ui: &mut Ui, steps: i32) {
-        let bounds = self.bounds;
-        if let Some(view) = self.view.and_then(|id| ui.get_mut::<PictureView>(id)) {
-            view.zoom_steps(bounds, steps);
-        }
+        self.zoom(ui, |zoom, content, room| zoom.zoom_by(STEP.powi(steps), Vec2::ZERO, content, room));
     }
 
-    /// Zooms to cover the whole room (C# `Cover`).
+    /// Zooms to cover the whole room.
     pub fn cover(&mut self, ui: &mut Ui) {
-        let bounds = self.bounds;
-        if let Some(view) = self.view.and_then(|id| ui.get_mut::<PictureView>(id)) {
-            view.cover(bounds);
-        }
+        self.zoom(ui, Zoom::cover);
     }
 
-    /// Turns the picture a quarter clockwise (C# `Turn`).
+    /// Turns the picture a quarter clockwise.
     pub fn turn(&mut self, ui: &mut Ui) {
-        if let Some(view) = self.view.and_then(|id| ui.get_mut::<PictureView>(id)) {
-            view.turn();
-        }
+        self.with_view(ui, ImageView::turn);
     }
 
     /// Shows or hides the checkerboard behind the picture. Gives whether it is shown now.
     pub fn toggle_checkerboard(&mut self, ui: &mut Ui) -> bool {
-        self.view
-            .and_then(|id| ui.get_mut::<PictureView>(id))
-            .is_some_and(PictureView::toggle_checkerboard)
+        let toggle = |view: &mut ImageView| {
+            view.has_checks = !view.has_checks;
+            view.has_checks
+        };
+        self.with_view(ui, toggle).unwrap_or(false)
     }
 
     /// Shows or hides the pixel grid. Gives whether it is on now.
     pub fn toggle_pixel_grid(&mut self, ui: &mut Ui) -> bool {
-        self.view
-            .and_then(|id| ui.get_mut::<PictureView>(id))
-            .is_some_and(PictureView::toggle_pixel_grid)
+        let toggle = |view: &mut ImageView| {
+            view.has_grid = !view.has_grid;
+            view.has_grid
+        };
+        self.with_view(ui, toggle).unwrap_or(false)
     }
 
     /// Whether the shown picture is an HDR one (`.hdr`, `.exr`, `.pfm`).
@@ -1557,7 +1005,7 @@ impl PicturePreview {
     pub fn checkerboard(&self, ui: &Ui) -> bool {
         self.view
             .and_then(|id| ui.get::<PictureView>(id))
-            .is_some_and(|v| v.checkerboard)
+            .is_some_and(|v| v.view().has_checks)
     }
 
     /// Whether the pixel grid is on (it shows only when zoomed in far enough).
@@ -1565,7 +1013,7 @@ impl PicturePreview {
     pub fn pixel_grid(&self, ui: &Ui) -> bool {
         self.view
             .and_then(|id| ui.get::<PictureView>(id))
-            .is_some_and(|v| v.pixel_grid)
+            .is_some_and(|v| v.view().has_grid)
     }
 
     /// The corner text with format and file size, `None` without a picture.
