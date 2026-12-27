@@ -56,8 +56,12 @@ pub(super) struct Slot {
 }
 
 impl Slot {
-    /// Ends the chat's game, and the debugger with it if that looked into the game.
-    pub(super) fn end_game(&mut self) -> Option<Game> {
+    /// Ends the chat's game if it has one, and the debugger with it if that looked into the game.
+    pub(super) fn end_game(&mut self) -> bool {
+        self.take_game().map(Game::end).is_some()
+    }
+
+    fn take_game(&mut self) -> Option<Game> {
         self.debugged.take_if(|debugged| debugged.is_in_own_game());
         self.played.take()
     }
@@ -66,7 +70,7 @@ impl Slot {
     pub(super) fn forget_gone(&mut self) -> bool {
         let is_gone = self.played.as_mut().is_some_and(|game| !game.is_there());
         if is_gone {
-            self.fell = self.end_game().and_then(Game::fell);
+            self.fell = self.take_game().and_then(Game::fell);
         }
         is_gone
     }
@@ -389,7 +393,7 @@ impl Desk {
             let slot = self.slot();
             let mut slot = held(&slot);
             slot.still = None;
-            return Ok(if slot.end_game().is_some() { "Your game is over." } else { "You have no game that runs. The person ends theirs with Stop." }.to_owned());
+            return Ok(if slot.end_game() { "Your game is over." } else { "You have no game that runs. The person ends theirs with Stop." }.to_owned());
         }
         if asked.what == Do::Start {
             let slot = self.slot();

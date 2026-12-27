@@ -466,6 +466,14 @@ impl Game {
         }
     }
 
+    /// Ends it. Windows may take seconds to give back what a program had on a busy GPU, and nobody waits for that.
+    pub(super) fn end(mut self) {
+        if let Way::Own(own) = &mut self.way {
+            own.process.end();
+            let _ = std::thread::Builder::new().name("game-end".to_owned()).spawn(move || drop(self));
+        }
+    }
+
     /// What is left of a game of the agent's own whose program ended by itself. Nothing if it ended as a game does.
     pub(super) fn fell(self) -> Option<Fallen> {
         let Way::Own(own) = self.way else { return None };
