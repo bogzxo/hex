@@ -2404,6 +2404,13 @@ impl Document {
         self.patch(self.field_edits(self.fields_of(index, component), [(key, value)]), false)
     }
 
+    /// The same field of several components at once, which reads the document again only once.
+    pub(super) fn preview_fields(&mut self, index: usize, key: &str, values: Vec<(usize, String)>) -> Result<(), String> {
+        let edits = |(component, value)| self.field_edits(self.fields_of(index, Some(component)), [(key, value)]);
+        let edits = values.into_iter().flat_map(edits).collect();
+        self.patch(edits, false)
+    }
+
     /// Whose field an override such as `sprite.tint` or `Arm.sprite.tint` of `index` sets, and its name. What isn't in
     /// this document stays an override of the entity.
     fn overridden<'a>(&self, index: usize, key: &'a str) -> (usize, Option<usize>, &'a str) {

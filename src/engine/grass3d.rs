@@ -610,14 +610,15 @@ impl EngineWorkspaceView {
     pub(super) fn end_stroke(&mut self, keep: bool) -> bool {
         let Some(view) = self.view3d.get_mut() else { return false };
         let (Some(stroke), Some(document)) = (view.brush.stroke.take(), &mut self.document) else { return false };
+        let mut result = Ok(());
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
-            On::Biome(place) => place.end(document, stroke.before, keep),
+            On::Biome(place) => result = place.end(document, stroke.before, keep),
             On::Plants { .. } if keep => document.finish_edit(stroke.before),
             On::Plants { .. } => document.cancel_edit(stroke.before),
         }
-        self.result(Ok(()));
+        self.result(result);
         true
     }
 

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use glam::{IVec2, Vec2, Vec3};
 use horizon::components3d::{GroundPart3D, PlantPaint, River3D, Terrain3D, Water3D};
@@ -24,31 +25,60 @@ pub(super) struct Biome {
     ground: Option<usize>,
     /// How many blades there are and how tall they get, from 0 to 1.
     blades: [f32; 2],
-    /// How much there is of each of [`PLANTS`], from 0 to 1.
-    plants: [f32; PLANTS.len()],
+    /// The names of its [`PLANTS`], and how much there is of each, from 0 to 1.
+    plants: &'static [(&'static str, f32)],
 }
 
 pub(super) const BIOMES: [Biome; 3] = [
     Biome {
         name: "Meadow",
-        says: "Tall grass with a bush here and there. Paths, bridges and water stay free",
+        says: "Tall grass with flowers, and a bush or a tree here and there. Paths, bridges and water stay free",
         ground: None,
         blades: [1.0, 1.0],
-        plants: [0.0, 0.0, 0.1],
+        plants: &[
+            ("shrubs", 0.1),
+            ("hedges", 1.0),
+            ("undergrowth", 0.33),
+            ("dandelions", 1.0),
+            ("periwinkles", 1.0),
+            ("tall_grass", 1.0),
+            ("weeds", 1.0),
+            ("broadleaves", 1.0),
+            ("boulders", 0.1),
+        ],
     },
     Biome {
         name: "Fir wood",
-        says: "Firs on needles, with ferns below them. Paths, bridges and water stay free",
+        says: "Firs of all ages on needles, with ferns and dead wood below them. Paths, bridges and water stay free",
         ground: Some(0),
         blades: [0.2, 0.5],
-        plants: [1.0, 0.75, 0.3],
+        plants: &[
+            ("firs", 1.0),
+            ("young_firs", 1.0),
+            ("saplings", 1.0),
+            ("ferns", 0.75),
+            ("shrubs", 0.3),
+            ("undergrowth", 1.0),
+            ("boulders", 0.4),
+            ("dead_wood", 1.0),
+            ("branches", 1.0),
+        ],
     },
     Biome {
         name: "Shore",
-        says: "Pebbles with ferns and bushes between them. Paths, bridges and water stay free",
+        says: "Pebbles and stones down into the water, with reeds along it. Paths and bridges stay free",
         ground: Some(1),
         blades: [0.35, 0.7],
-        plants: [0.0, 0.35, 0.7],
+        plants: &[
+            ("ferns", 0.35),
+            ("shrubs", 0.7),
+            ("tall_grass", 0.5),
+            ("boulders", 1.0),
+            ("branches", 0.3),
+            ("reeds", 1.0),
+            ("pebbles", 1.0),
+            ("stones", 1.0),
+        ],
     },
 ];
 
@@ -56,6 +86,9 @@ pub(super) const BIOMES: [Biome; 3] = [
 struct Ground {
     /// The name of its layer in a scene, by which it is known again.
     name: &'static str,
+    /// What the names of its maps in the nature set begin with, and how it lies there.
+    set: &'static str,
+    lies: &'static [(&'static str, &'static str)],
     /// One of them is in the name of a picture of it.
     words: &'static [&'static str],
     /// As long as the project has no picture of it.
@@ -63,24 +96,64 @@ struct Ground {
 }
 
 const GROUNDS: [Ground; 2] = [
-    Ground { name: "needles", words: &["needles", "forest", "forrest"], color: "0x6f5d43" },
-    Ground { name: "pebbles", words: &["pebbles", "gravel", "rocks", "shore"], color: "0x958c7d" },
+    Ground {
+        name: "needles",
+        set: "forest_floor",
+        lies: &[("tile_size", "3"), ("variation", "0.5"), ("height", "1.5")],
+        words: &["needles", "forest", "forrest"],
+        color: "0x6f5d43",
+    },
+    Ground {
+        name: "pebbles",
+        set: "river_pebbles",
+        lies: &[("tile_size", "2.2"), ("variation", "0.4"), ("height", "1.6")],
+        words: &["pebbles", "gravel", "rocks", "shore"],
+        color: "0x958c7d",
+    },
 ];
+/// The maps of a ground in the nature set, and the fields of a layer that they are for.
+const MAPS: [(&str, &str); 4] =
+    [("base_color_map", "_color.jpg"), ("normal_map", "_normal.png"), ("orm_map", "_orm.jpg"), ("height_map", "_height.jpg")];
 
-/// A plant that biomes have.
+/// Where a plant stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Keeps {
+    /// Metres that it keeps off water, and off paths and what stands on the ground.
+    off: [f32; 2],
+    /// Metres of water that it stands in at most.
+    wades: f32,
+    /// Metres from water up to which it grows. `None` for one that needs none.
+    beside: Option<f32>,
+    /// Whether it grows in patches with free ground between them.
+    is_patchy: bool,
+}
+
+impl Keeps {
+    const fn off(water: f32, path: f32) -> Self {
+        Self { off: [water, path], wades: 0.0, beside: None, is_patchy: false }
+    }
+}
+
+/// A plant that biomes have, or several of a kind that grow together.
 struct Plant {
-    /// The name of its component in a scene.
+    /// The name of its component in a scene, if the project has a model of its own for it.
     name: &'static str,
-    /// One of them is in the name of its model.
+    /// One of them is in the name of that model. Without any only the nature set has it.
     words: &'static [&'static str],
     fields: &'static [(&'static str, &'static str)],
     /// How much larger a sapling is made, to stand for a tree.
     sapling: Option<&'static str>,
-    /// Metres that it keeps off water, and off paths and what stands on the ground.
-    off: [f32; 2],
+    /// What stands for it in a project with the nature set: the name of each component, its model, and what it alone has.
+    set: &'static [(&'static str, &'static str, &'static [(&'static str, &'static str)])],
+    /// What all of those have.
+    all: &'static [(&'static str, &'static str)],
+    keeps: Keeps,
 }
 
-const PLANTS: [Plant; 3] = [
+const NONE: Plant = Plant { name: "", words: &[], fields: &[], sapling: None, set: &[], all: &[], keeps: Keeps::off(0.0, 0.0) };
+
+/// The numbers of the nature set are those that its scenes were made with.
+const PLANTS: [Plant; 18] = [
     Plant {
         name: "firs",
         words: &["fir", "spruce", "pine"],
@@ -93,21 +166,279 @@ const PLANTS: [Plant; 3] = [
             ("wind", "tree"),
         ],
         sapling: Some("6.5"),
-        off: [2.0, 1.5],
+        set: &[("fir_a", "fir_a.gltf", &[]), ("fir_b", "fir_b.gltf", &[]), ("fir_c", "fir_c.gltf", &[])],
+        all: &[
+            ("spacing", "6.4"),
+            ("weight", "0.33"),
+            ("scale_spread", "0.16"),
+            ("draw_distance", "900"),
+            ("wind", "tree"),
+            ("slope_limit", "33deg"),
+            ("random_tilt", "2deg"),
+            ("ground_offset", "-0.32"),
+        ],
+        keeps: Keeps::off(2.0, 1.5),
+    },
+    Plant {
+        name: "young_firs",
+        set: &[
+            ("fir_young1", "fir_young.gltf#Young1", &[]),
+            ("fir_young2", "fir_young.gltf#Young2", &[]),
+            ("fir_young3", "fir_young.gltf#Young3", &[]),
+        ],
+        all: &[
+            ("spacing", "6.5"),
+            ("weight", "0.2"),
+            ("scale_spread", "0.2"),
+            ("draw_distance", "600"),
+            ("wind", "tree"),
+            ("slope_limit", "34deg"),
+            ("random_tilt", "3deg"),
+        ],
+        keeps: Keeps::off(1.5, 1.5),
+        ..NONE
+    },
+    Plant {
+        name: "saplings",
+        set: &[
+            ("fir_sapling1", "fir_sapling.gltf#Sapling1", &[]),
+            ("fir_sapling2", "fir_sapling.gltf#Sapling2", &[]),
+            ("fir_sapling3", "fir_sapling.gltf#Sapling3", &[]),
+        ],
+        all: &[
+            ("spacing", "3.1"),
+            ("weight", "0.13"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "110"),
+            ("wind", "tree"),
+            ("random_tilt", "5deg"),
+        ],
+        keeps: Keeps::off(1.0, 1.0),
+        ..NONE
     },
     Plant {
         name: "ferns",
         words: &["fern"],
         fields: &[("spacing", "1.1"), ("weight", "0.6"), ("scale", "1.3"), ("draw_distance", "70"), ("wind", "grass")],
-        sapling: None,
-        off: [0.5, 0.5],
+        set: &[("fern1", "fern.gltf#Fern1", &[]), ("fern2", "fern.gltf#Fern2", &[]), ("fern_patch", "fern.gltf#FernPatch", &[])],
+        all: &[
+            ("spacing", "1.5"),
+            ("weight", "0.29"),
+            ("scale", "1.1"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "70"),
+            ("wind", "bush"),
+        ],
+        keeps: Keeps::off(0.5, 0.5),
+        ..NONE
     },
     Plant {
         name: "shrubs",
         words: &["shrub", "bush"],
         fields: &[("spacing", "3"), ("weight", "0.5"), ("scale", "1.1"), ("draw_distance", "120"), ("wind", "bush")],
-        sapling: None,
-        off: [0.5, 1.0],
+        set: &[("shrub1", "hedge.gltf#Hedge3", &[]), ("shrub2", "hedge.gltf#Hedge5", &[])],
+        all: &[
+            ("spacing", "8"),
+            ("weight", "0.2"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "200"),
+            ("wind", "bush"),
+            ("ground_offset", "-0.12"),
+        ],
+        keeps: Keeps::off(0.5, 1.0),
+        ..NONE
+    },
+    Plant {
+        name: "hedges",
+        set: &[("hedge1", "hedge.gltf#Hedge1", &[]), ("hedge2", "hedge.gltf#Hedge2", &[]), ("hedge4", "hedge.gltf#Hedge4", &[])],
+        all: &[
+            ("spacing", "17"),
+            ("weight", "0.2"),
+            ("scale", "1.1"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "400"),
+            ("wind", "bush"),
+            ("ground_offset", "-0.12"),
+        ],
+        keeps: Keeps::off(1.0, 1.5),
+        ..NONE
+    },
+    Plant {
+        name: "undergrowth",
+        set: &[
+            ("undergrowth1", "undergrowth.gltf#Undergrowth1", &[]),
+            ("undergrowth2", "undergrowth.gltf#Undergrowth2", &[]),
+            ("undergrowth3", "undergrowth.gltf#Undergrowth3", &[]),
+        ],
+        all: &[("spacing", "1.3"), ("weight", "0.12"), ("scale_spread", "0.3"), ("draw_distance", "50"), ("wind", "bush")],
+        keeps: Keeps::off(0.5, 0.3),
+        ..NONE
+    },
+    Plant {
+        name: "dandelions",
+        set: &[
+            ("dandelion1", "dandelion.gltf#Dandelion1", &[]),
+            ("dandelion2", "dandelion.gltf#Dandelion2", &[]),
+            ("dandelion3", "dandelion.gltf#Dandelion3", &[]),
+        ],
+        all: &[
+            ("spacing", "1.3"),
+            ("weight", "0.24"),
+            ("scale", "1.3"),
+            ("scale_spread", "0.25"),
+            ("draw_distance", "70"),
+            ("wind", "bush"),
+        ],
+        keeps: Keeps::off(0.5, 0.0),
+        ..NONE
+    },
+    Plant {
+        name: "periwinkles",
+        set: &[("periwinkle1", "periwinkle.gltf#Periwinkle1", &[]), ("periwinkle3", "periwinkle.gltf#Periwinkle3", &[])],
+        all: &[
+            ("spacing", "2"),
+            ("weight", "0.2"),
+            ("scale", "1.3"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "80"),
+            ("wind", "bush"),
+        ],
+        keeps: Keeps::off(0.5, 0.3),
+        ..NONE
+    },
+    Plant {
+        name: "tall_grass",
+        set: &[("tall_grass1", "tall_grass.gltf#TallGrass1", &[]), ("tall_grass2", "tall_grass.gltf#TallGrass2", &[])],
+        all: &[
+            ("spacing", "1.6"),
+            ("weight", "0.2"),
+            ("scale", "1.5"),
+            ("scale_spread", "0.35"),
+            ("draw_distance", "80"),
+            ("wind", "grass"),
+        ],
+        keeps: Keeps::off(0.0, 0.3),
+        ..NONE
+    },
+    Plant {
+        name: "weeds",
+        set: &[("weed1", "weed.gltf#Weed1", &[])],
+        all: &[("spacing", "2.4"), ("weight", "0.1"), ("scale_spread", "0.3"), ("draw_distance", "50"), ("wind", "bush")],
+        keeps: Keeps::off(0.5, 0.0),
+        ..NONE
+    },
+    Plant {
+        name: "broadleaves",
+        set: &[
+            ("broadleaf", "broadleaf.gltf", &[("spacing", "34"), ("weight", "0.4"), ("scale", "2.3"), ("draw_distance", "900")]),
+            ("broadleaf_young", "broadleaf.gltf", &[("spacing", "40"), ("weight", "0.3"), ("scale", "1.15"), ("draw_distance", "700")]),
+        ],
+        all: &[("scale_spread", "0.2"), ("wind", "tree"), ("random_tilt", "2deg"), ("slope_limit", "25deg")],
+        keeps: Keeps::off(3.0, 2.0),
+        ..NONE
+    },
+    Plant {
+        name: "boulders",
+        set: &[
+            ("mossy_stone2", "mossy_stone.gltf#MossyStone2", &[]),
+            ("mossy_stone4", "mossy_stone.gltf#MossyStone4", &[]),
+            ("mossy_stone6", "mossy_stone.gltf#MossyStone6", &[]),
+        ],
+        all: &[
+            ("spacing", "12"),
+            ("weight", "0.3"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "200"),
+            ("wind", "none"),
+            ("ground_offset", "-0.18"),
+            ("random_tilt", "5deg"),
+        ],
+        keeps: Keeps { wades: 0.4, ..Keeps::off(0.0, 1.5) },
+        ..NONE
+    },
+    Plant {
+        name: "dead_wood",
+        set: &[("stump1", "stump1.gltf", &[]), ("trunk", "trunk.gltf", &[("ground_offset", "0.1")])],
+        all: &[
+            ("spacing", "14"),
+            ("weight", "0.2"),
+            ("scale_spread", "0.15"),
+            ("draw_distance", "160"),
+            ("wind", "none"),
+            ("random_tilt", "4deg"),
+        ],
+        keeps: Keeps::off(1.0, 2.0),
+        ..NONE
+    },
+    Plant {
+        name: "branches",
+        set: &[
+            ("branch1", "branches.gltf#Branch1", &[]),
+            ("branch2", "branches.gltf#Branch2", &[]),
+            ("branch_pile", "branches.gltf#BranchPile", &[]),
+        ],
+        all: &[
+            ("spacing", "4.5"),
+            ("weight", "0.25"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "50"),
+            ("wind", "none"),
+            ("ground_offset", "0.02"),
+        ],
+        keeps: Keeps::off(0.3, 0.8),
+        ..NONE
+    },
+    Plant {
+        name: "reeds",
+        set: &[
+            ("reed1", "reed.gltf#Reed1", &[("spacing", "1.15"), ("weight", "0.5")]),
+            ("reed2", "reed.gltf#Reed2", &[("spacing", "1.15"), ("weight", "0.5")]),
+            ("reed3", "reed.gltf#Reed3", &[("spacing", "1.15"), ("weight", "0.5")]),
+            ("cattail1", "reed.gltf#Cattail1", &[("spacing", "1.3"), ("weight", "0.22")]),
+            ("cattail2", "reed.gltf#Cattail2", &[("spacing", "1.3"), ("weight", "0.22")]),
+        ],
+        all: &[("scale_spread", "0.2"), ("draw_distance", "200"), ("wind", "grass"), ("random_tilt", "3deg")],
+        keeps: Keeps { off: [0.0, 1.0], wades: 0.57, beside: Some(1.2), is_patchy: true },
+        ..NONE
+    },
+    Plant {
+        name: "pebbles",
+        set: &[
+            ("pebbles1", "pebble.gltf#Pebbles1", &[]),
+            ("pebbles2", "pebble.gltf#Pebbles2", &[]),
+            ("pebbles3", "pebble.gltf#Pebbles3", &[]),
+        ],
+        all: &[
+            ("spacing", "1.5"),
+            ("weight", "0.62"),
+            ("scale", "1.1"),
+            ("scale_spread", "0.4"),
+            ("draw_distance", "90"),
+            ("wind", "none"),
+            ("random_tilt", "3deg"),
+        ],
+        keeps: Keeps { wades: 0.55, ..Keeps::off(0.0, 0.0) },
+        ..NONE
+    },
+    Plant {
+        name: "stones",
+        set: &[
+            ("stone1", "pebble.gltf#Stone1", &[]),
+            ("stone2", "pebble.gltf#Stone2", &[]),
+            ("stone3", "pebble.gltf#Stone3", &[]),
+            ("shore_stones1", "shore_stones.gltf#ShoreStones1", &[]),
+            ("shore_stones2", "shore_stones.gltf#ShoreStones2", &[]),
+        ],
+        all: &[
+            ("spacing", "5"),
+            ("weight", "0.3"),
+            ("scale_spread", "0.3"),
+            ("draw_distance", "120"),
+            ("wind", "none"),
+            ("random_tilt", "4deg"),
+        ],
+        keeps: Keeps { wades: 0.55, ..Keeps::off(0.0, 0.5) },
+        ..NONE
     },
 ];
 
@@ -124,9 +455,19 @@ const MOST: usize = 20_000;
 /// The file of a project that lies least deep and has one of `words` in its name, as a scene names it.
 fn find(root: &Path, words: &[&str], endings: &[&str]) -> Option<String> {
     // Masks and heights are no pictures of a ground, and those of a model belong to it.
-    const NOT_THERE: [&str; 5] = ["target", "paint", "terrain", "textures", "node_modules"];
+    const NOT_THERE: [&str; 4] = ["paint", "terrain", "textures", "nature"];
     // One that goes along with a picture, and is none by itself.
     const BESIDE: [&str; 9] = ["nor", "normal", "arm", "orm", "ao", "rough", "roughness", "disp", "height"];
+    first(root, &NOT_THERE, |name| {
+        let Some((stem, ending)) = name.rsplit_once('.') else { return false };
+        let said: Vec<_> = stem.split(['_', '-', ' ']).collect();
+        let is_called = |among: &[&str]| said.iter().any(|word| among.contains(word));
+        endings.contains(&ending) && is_called(words) && !is_called(&BESIDE)
+    })
+}
+
+/// The file of a project that lies least deep and `fits`, which gets its name in small letters. Folders in `not_there` are left out.
+fn first(root: &Path, not_there: &[&str], fits: impl Fn(&str) -> bool) -> Option<String> {
     let mut folders = VecDeque::from([(PathBuf::new(), 0)]);
     let mut looked = 0;
     while let Some((folder, deep)) = folders.pop_front() {
@@ -139,7 +480,7 @@ fn find(root: &Path, words: &[&str], endings: &[&str]) -> Option<String> {
             }
             let own = entry.file_name();
             let name = own.to_string_lossy().to_ascii_lowercase();
-            if name.starts_with('.') || NOT_THERE.contains(&&*name) {
+            if name.starts_with('.') || ["target", "node_modules"].contains(&&*name) || not_there.contains(&&*name) {
                 continue;
             }
             let path = folder.join(&own);
@@ -147,17 +488,20 @@ fn find(root: &Path, words: &[&str], endings: &[&str]) -> Option<String> {
                 if deep < DEEP {
                     folders.push_back((path, deep + 1));
                 }
-                continue;
-            }
-            let Some((stem, ending)) = name.rsplit_once('.') else { continue };
-            let said: Vec<_> = stem.split(['_', '-', ' ']).collect();
-            let is_called = |among: &[&str]| said.iter().any(|word| among.contains(word));
-            if endings.contains(&ending) && is_called(words) && !is_called(&BESIDE) {
+            } else if fits(&name) {
                 return Some(path.to_string_lossy().replace('\\', "/"));
             }
         }
     }
     None
+}
+
+/// The folder of a project with the plants of the nature set, with a `/` at its end. Two of its files have to be there, so that
+/// nobody's own fir is taken for it.
+fn nature_set(root: &Path) -> Option<String> {
+    let fir = first(root, &[], |name| name == "fir_a.gltf")?;
+    let folder = fir.strip_suffix("fir_a.gltf")?;
+    root.join(folder).join("undergrowth.gltf").is_file().then(|| folder.to_owned())
 }
 
 /// The text of a field of a component, without quotes.
@@ -189,26 +533,51 @@ fn lies_on(document: &Document, index: usize, ground: &Ground) -> Option<GroundP
     Some(part_of(document, index, own)).filter(|part| *part != GroundPart3D::Base)
 }
 
-/// The component with a plant of the biomes: the one with its name, or one with a model of it that somebody has added.
-fn stands_in(document: &Document, index: usize, plant: &Plant) -> Option<usize> {
-    let named = all_of(document, index, KIND).find(|kind| document.entities[index].components[*kind].name == plant.name);
-    named.or_else(|| {
-        all_of(document, index, KIND).find(|kind| {
-            let asset = text(document, (index, *kind), "asset").unwrap_or_default().to_ascii_lowercase();
-            let stem = asset.rsplit(['/', '#']).next().unwrap_or_default();
-            stem.split(['_', '-', ' ', '.']).any(|word| plant.words.contains(&word))
-        })
-    })
+/// The components with a plant of the biomes: those with its names, or one with a model of it that somebody has added.
+fn stands_in(document: &Document, index: usize, plant: &Plant) -> Vec<usize> {
+    let kinds = &document.entities[index].components;
+    let is_own = |name: &str| name == plant.name || plant.set.iter().any(|(own, ..)| *own == name);
+    let named: Vec<_> = all_of(document, index, KIND).filter(|kind| is_own(&kinds[*kind].name)).collect();
+    if !named.is_empty() || plant.words.is_empty() {
+        return named;
+    }
+    // One of the set is another plant and stands for itself.
+    let is_of_set = |name: &str| PLANTS.iter().flat_map(|plant| plant.set).any(|(own, ..)| *own == name);
+    let mut others = all_of(document, index, KIND).filter(|kind| !is_of_set(&kinds[*kind].name));
+    let added = others.find(|kind| {
+        let asset = text(document, (index, *kind), "asset").unwrap_or_default().to_ascii_lowercase();
+        let file = asset.split('#').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+        file.split(['_', '-', ' ', '.']).any(|word| plant.words.contains(&word))
+    });
+    added.into_iter().collect()
+}
+
+/// How a ground looks: with the maps of the nature set, with a picture that the project has, or in a color.
+fn looks_of(root: &Path, ground: &Ground) -> Vec<(&'static str, String)> {
+    let [(field, color), others @ ..] = MAPS;
+    if let Some(path) = first(root, &[], |name| name.strip_suffix(color) == Some(ground.set)) {
+        let start = &path[..path.len() - color.len()];
+        let maps = others.iter().map(|(field, ending)| (*field, format!("{start}{ending}"))).filter(|(_, path)| root.join(path).is_file());
+        let maps = maps.map(|(field, path)| (field, quoted(&path)));
+        let lies = ground.lies.iter().map(|(field, value)| (*field, (*value).to_owned()));
+        return lies.chain([(field, quoted(&path))]).chain(maps).collect();
+    }
+    match find(root, ground.words, &["png", "jpg", "jpeg"]) {
+        Some(picture) => vec![("base_color_map", quoted(&picture)), ("tile_size", "3".into())],
+        None => vec![("base_color", ground.color.into())],
+    }
 }
 
 /// The components that an entity lacks for a biome, as a scene has them, and what the project can't give.
 fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: Vec3) -> (Vec<String>, Vec<String>) {
     let (mut parts, mut lacks) = (vec![], vec![]);
-    let fields = |fields: &[(&str, &str)]| fields.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>();
+    let written = |fields: &[(&str, &str)]| fields.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>();
+    let set = nature_set(root);
     if document.entities[index].component(GRASS).is_none() {
         let size = document::triple(size);
-        // Nothing grows until somebody paints, and the brush knows better than the field where nothing may.
-        parts.push(block_text(&format!("{GRASS} plants"), &fields(&[("size", &size), ("density", "0"), ("blades", "500")])));
+        // Nothing grows until somebody paints, and the brush knows better than the field where nothing may. Flowers are seen in low grass.
+        let blades = if set.is_some() { &[("blades", "620"), ("blade_height", "0.23")][..] } else { &[("blades", "500")] };
+        parts.push(block_text(&format!("{GRASS} plants"), &written(&[&[("size", &*size), ("density", "0")], blades].concat())));
     }
     let ground = biome.ground.map(|ground| &GROUNDS[ground]);
     if let Some(ground) = ground.filter(|ground| lies_on(document, index, ground).is_none()) {
@@ -216,19 +585,30 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
         let free = [("green", GroundPart3D::Green), ("blue", GroundPart3D::Blue), ("red", GroundPart3D::Red)];
         match free.into_iter().find(|(_, part)| !taken.contains(part)) {
             Some((part, _)) => {
-                let picture = find(root, ground.words, &["png", "jpg", "jpeg"]).map(|path| quoted(&path));
-                let looks = match &picture {
-                    Some(picture) => [("base_color_map", &**picture), ("tile_size", "3")].to_vec(),
-                    None => vec![("base_color", ground.color)],
-                };
-                let all: Vec<_> = std::iter::once(("paint", part)).chain(looks).collect();
-                parts.push(block_text(&format!("TerrainLayer3D {}", ground.name), &fields(&all)));
+                let looks = looks_of(root, ground);
+                let all: Vec<_> = std::iter::once(("paint", part)).chain(looks.iter().map(|(name, value)| (*name, &**value))).collect();
+                parts.push(block_text(&format!("TerrainLayer3D {}", ground.name), &written(&all)));
             }
             None => lacks.push(format!("This terrain has no layer left for {}, so the ground stays as it is.", ground.name)),
         }
     }
-    for (plant, share) in PLANTS.iter().zip(biome.plants) {
-        if share <= 0.0 || stands_in(document, index, plant).is_some() {
+    let mut kind = |name: &str, asset: &str, fields: &[&[(&str, &str)]]| {
+        let own = quoted(asset);
+        parts.push(block_text(&format!("{KIND} {name}"), &written(&[&[("asset", &*own), ("density", "0")], &*fields.concat()].concat())));
+    };
+    for (name, _) in biome.plants {
+        let plant = PLANTS.iter().find(|plant| plant.name == *name).expect("a biome has plants that there are");
+        if !stands_in(document, index, plant).is_empty() {
+            continue;
+        }
+        let is_there = |file: &str| set.as_ref().is_some_and(|set| root.join(set).join(file.split('#').next().unwrap_or(file)).is_file());
+        let of_set: Vec<_> = plant.set.iter().filter(|(_, file, _)| is_there(file)).collect();
+        for (name, file, own) in &of_set {
+            // What one says about itself counts for it, and the rest is that of all.
+            let shared: Vec<_> = plant.all.iter().filter(|(field, _)| own.iter().all(|(name, _)| name != field)).copied().collect();
+            kind(name, &format!("{}{file}", set.as_deref().unwrap_or_default()), &[own, &shared]);
+        }
+        if !of_set.is_empty() || plant.words.is_empty() {
             continue;
         }
         let Some(asset) = find(root, plant.words, &["gltf", "glb"]) else {
@@ -238,11 +618,8 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
             ));
             continue;
         };
-        let scale = plant.sapling.filter(|_| asset.to_ascii_lowercase().contains("sapling"));
-        let own = quoted(&asset);
-        let all = [("asset", &*own), ("density", "0")].into_iter().chain(plant.fields.iter().copied());
-        let all: Vec<_> = all.chain(scale.map(|scale| ("scale", scale))).collect();
-        parts.push(block_text(&format!("{KIND} {}", plant.name), &fields(&all)));
+        let scale = plant.sapling.filter(|_| asset.to_ascii_lowercase().contains("sapling")).map(|scale| [("scale", scale)]);
+        kind(plant.name, &asset, &[plant.fields, scale.as_ref().map_or(&[], |scale| &scale[..])]);
     }
     (parts, lacks)
 }
@@ -291,11 +668,15 @@ const PATH: f32 = 0.4;
 /// How much of its own ground a biome lays where plants grow on the base alone. With more of it they would get fewer.
 const THIN: f32 = 0.3;
 
+/// Metres from one patch of reeds to the next.
+const PATCHES: f32 = 16.0;
+
 /// What is at a cell of the field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Finds {
     Free,
-    Water,
+    /// So many metres deep.
+    Water(f32),
     /// A path, or something that stands on the ground or over it.
     Taken,
 }
@@ -338,28 +719,49 @@ impl Rules {
             }
         };
         for (cell, on) in new.into_iter().zip(on) {
-            let is_wet = self.waters.surface(on).is_some_and(|level| level > on.y);
+            let deep = self.waters.surface(on).map(|level| level - on.y).filter(|deep| *deep > 0.0);
             let above = || physics?.raycast(on + Vec3::Y * OVER.1, Vec3::NEG_Y, OVER.1 - OVER.0, Filter::default());
-            let lies = if is_wet {
-                Finds::Water
-            } else if path(on) >= PATH || above().is_some() {
-                Finds::Taken
-            } else {
-                Finds::Free
+            let lies = match deep {
+                Some(deep) => Finds::Water(deep),
+                None if path(on) >= PATH || above().is_some() => Finds::Taken,
+                None => Finds::Free,
             };
             self.cells.insert(cell, lies);
         }
     }
 
-    /// Whether something may stand in a cell that keeps so many metres off water, and off paths and what stands there.
-    fn allow(&self, cell: IVec2, off: [f32; 2]) -> bool {
+    /// Whether something may stand in a cell.
+    fn allow(&self, cell: IVec2, keeps: &Keeps) -> bool {
         let lies = |cell: IVec2| self.cells.get(&cell).copied().unwrap_or(Finds::Free);
-        let around = |metres: f32, what: Finds| {
+        let around = |metres: f32, what: fn(Finds) -> bool| {
             let ring = |metres: f32| (0..8).map(move |step| Vec2::from_angle(step as f32 * std::f32::consts::FRAC_PI_4) * (metres / CELL));
-            metres > 0.0 && ring(metres).chain(ring(metres * 0.5)).any(|way| lies(cell + way.round().as_ivec2()) == what)
+            metres > 0.0 && ring(metres).chain(ring(metres * 0.5)).any(|way| what(lies(cell + way.round().as_ivec2())))
         };
-        lies(cell) == Finds::Free && !around(off[0], Finds::Water) && !around(off[1], Finds::Taken)
+        let is_water = |finds: Finds| matches!(finds, Finds::Water(_));
+        let stands = match lies(cell) {
+            Finds::Free => keeps.beside.is_none_or(|metres| around(metres, is_water)),
+            Finds::Water(deep) => deep <= keeps.wades,
+            Finds::Taken => false,
+        };
+        stands
+            && (!keeps.is_patchy || is_in_patch(cell))
+            && !around(keeps.off[0], is_water)
+            && !around(keeps.off[1], |finds| finds == Finds::Taken)
     }
+}
+
+/// Whether a cell lies in one of the patches that some plants grow in. About half of all do, and the same ones in each stroke.
+fn is_in_patch(cell: IVec2) -> bool {
+    let place = cell.as_vec2() * (CELL / PATCHES);
+    let (from, part) = (place.floor(), place - place.floor());
+    let part = part * part * (3.0 - 2.0 * part);
+    let corner = |x: i32, z: i32| {
+        let at = from.as_ivec2() + IVec2::new(x, z);
+        let mixed = (at.x as u32).wrapping_mul(0x9E37_79B1) ^ (at.y as u32).wrapping_mul(0x85EB_CA77);
+        ((mixed ^ (mixed >> 15)).wrapping_mul(0x2C1B_3C6D) >> 16) as f32 / 65_535.0
+    };
+    let row = |z: i32| corner(0, z) + (corner(1, z) - corner(0, z)) * part.x;
+    row(0) + (row(1) - row(0)) * part.y > 0.5
 }
 
 /// One stroke with a biome.
@@ -376,18 +778,25 @@ pub(super) struct Stroke {
     is_base: bool,
     /// How much of its ground there is in the end.
     amount: f32,
+    /// When the scene last got what was painted, and what it hasn't got yet.
+    shown: Option<Instant>,
 }
 
-/// What a stroke changes in the blades, or in one kind of plant.
+/// Seconds between two looks at a stroke. A biome has dozens of plants, and each look is as much work for all of them.
+const LOOKS: f32 = 0.12;
+
+/// What a stroke changes in the blades, or in the kinds of a plant that were painted alike so far.
 struct Sown {
-    component: usize,
+    components: Vec<usize>,
     paint: PlantPaint,
     /// How dense it is where nobody has painted.
     usual: f32,
     /// How dense it gets, and how tall if they are blades.
     density: f32,
     tall: Option<f32>,
-    off: [f32; 2],
+    keeps: Keeps,
+    /// Whether the scene doesn't have all of it yet.
+    is_new: bool,
 }
 
 /// Gets everything ready that a biome paints. `density` thins out all of its plants.
@@ -400,17 +809,24 @@ pub(super) fn begin(
 ) -> Result<Stroke, String> {
     let biome = &BIOMES[which];
     let field = all_of(document, index, GRASS).next().ok_or("There is no field of plants to paint in")?;
-    let read = |component: usize, own: f32, tall, off| {
-        let painted = text(document, (index, component), "painted").unwrap_or_default();
-        let paint = PlantPaint::read(&painted).ok_or("What was painted in this field can't be read, so it isn't painted over")?;
+    let painted = |component: usize| {
         let usual = text(document, (index, component), "density").and_then(|text| document::number(&text)).unwrap_or(1.0);
-        Ok::<_, String>(Sown { component, paint, usual, density: own * density, tall, off })
+        (text(document, (index, component), "painted").unwrap_or_default(), usual)
     };
-    let mut sown = vec![read(field, biome.blades[0], Some(biome.blades[1]), [0.0; 2])?];
-    for (plant, share) in PLANTS.iter().zip(biome.plants) {
+    let read = |components: Vec<usize>, own: f32, tall, keeps| {
+        let (painted, usual) = painted(components[0]);
+        let paint = PlantPaint::read(&painted).ok_or("What was painted in this field can't be read, so it isn't painted over")?;
+        Ok::<_, String>(Sown { components, paint, usual, density: own * density, tall, keeps, is_new: false })
+    };
+    let mut sown = vec![read(vec![field], biome.blades[0], Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
+    for plant in &PLANTS {
         // One that the biome doesn't have goes away, as this place was another one before.
-        if let Some(kind) = stands_in(document, index, plant) {
-            sown.push(read(kind, share, None, plant.off)?);
+        let share = biome.plants.iter().find(|(name, _)| *name == plant.name).map_or(0.0, |(_, share)| *share);
+        let mut kinds = stands_in(document, index, plant);
+        while let Some(first) = kinds.first().map(|kind| painted(*kind)) {
+            let (alike, others) = kinds.into_iter().partition(|kind| painted(*kind) == first);
+            sown.push(read(alike, share, None, plant.keeps)?);
+            kinds = others;
         }
     }
     let size = text(document, (index, field), "size").and_then(|text| document::vector3(&text)).unwrap_or(Vec3::new(20.0, 10.0, 20.0));
@@ -435,7 +851,7 @@ pub(super) fn begin(
     };
     let kept = [GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue].map(|part| !own.contains(&part));
     let is_base = part == Some(GroundPart3D::Base);
-    Ok(Stroke { index, size, middle: place.translation.into(), sown, ground, kept, rules: Rules::of(world), is_base, amount })
+    Ok(Stroke { index, size, middle: place.translation.into(), sown, ground, kept, rules: Rules::of(world), is_base, amount, shown: None })
 }
 
 impl Stroke {
@@ -463,18 +879,21 @@ impl Stroke {
             }
             cells
         };
-        let mut bare = vec![];
+        let mut under = vec![];
         if !erase {
-            let furthest = PLANTS.iter().flat_map(|plant| plant.off).fold(0.0, f32::max);
+            let furthest = PLANTS.iter().flat_map(|plant| [plant.keeps.off[0], plant.keeps.off[1], plant.keeps.beside.unwrap_or(0.0)]);
+            let furthest = furthest.fold(0.0, f32::max);
             let ground = self.ground.as_ref();
             let path = |place: Vec3| {
                 let lies = ground.map_or([1.0, 0.0, 0.0, 0.0], |ground| ground.lay(place));
                 (0..3).filter(|at| kept[*at]).map(|at| lies[at + 1]).sum::<f32>()
             };
             self.rules.look(&around(radius + furthest + CELL), middle, world, canvas.land.as_ref(), path);
-            bare = around(radius).into_iter().collect();
+            under = around(radius).into_iter().collect();
         }
-        for Sown { component, paint, usual, density, tall, off } in &mut self.sown {
+        // Where nothing may stand, for each way of keeping off.
+        let mut bare: Vec<(Keeps, Vec<IVec2>)> = vec![];
+        for Sown { paint, usual, density, tall, keeps, is_new, .. } in &mut self.sown {
             let density = if erase { 0.0 } else { *density };
             let mut changed = false;
             for place in &own {
@@ -483,29 +902,99 @@ impl Stroke {
                     changed |= paint.trim(self.size, *place, radius, tall, strength);
                 }
             }
-            for cell in bare.iter().filter(|cell| density > 0.0 && !self.rules.allow(**cell, *off)) {
-                changed |= paint.dab(self.size, *usual, (cell.as_vec2() + 0.5) * CELL, SPOT, 0.0, 1.0);
+            if density > 0.0 {
+                let known = bare.iter().position(|(own, _)| own == keeps).unwrap_or_else(|| {
+                    bare.push((*keeps, under.iter().copied().filter(|cell| !self.rules.allow(*cell, keeps)).collect()));
+                    bare.len() - 1
+                });
+                for cell in &bare[known].1 {
+                    changed |= paint.dab(self.size, *usual, (cell.as_vec2() + 0.5) * CELL, SPOT, 0.0, 1.0);
+                }
             }
-            if changed {
-                document.preview_field(self.index, Some(*component), "painted", format!("\"{}\"", paint.text()))?;
-            }
+            *is_new |= changed;
         }
-        Ok(())
+        if self.shown.is_none_or(|shown| shown.elapsed().as_secs_f32() >= LOOKS) { self.show(document) } else { Ok(()) }
+    }
+
+    /// Gives the scene what was painted since the last time.
+    fn show(&mut self, document: &mut Document) -> Result<(), String> {
+        self.shown = Some(Instant::now());
+        let new: Vec<_> = self.sown.iter().filter(|sown| sown.is_new).collect();
+        // Making the text takes milliseconds for each, and there are more than a dozen.
+        let texts: Vec<_> = std::thread::scope(|scope| {
+            let all: Vec<_> = new.iter().map(|sown| scope.spawn(|| format!("\"{}\"", sown.paint.text()))).collect();
+            all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
+        });
+        let values = new.iter().zip(texts).flat_map(|(sown, text)| sown.components.iter().map(move |component| (*component, text.clone())));
+        let values = values.collect();
+        self.sown.iter_mut().for_each(|sown| sown.is_new = false);
+        document.preview_fields(self.index, "painted", values)
     }
 
     /// All of it is one step of undo, the text and the mask.
-    pub fn end(self, document: &mut Document, before: String, keep: bool) {
+    pub fn end(mut self, document: &mut Document, before: String, keep: bool) -> Result<(), String> {
+        let shown = if keep { self.show(document) } else { Ok(()) };
         match self.ground.filter(ground3d::Stroke::has_changed) {
             Some(ground) => ground.end(document, before, keep),
             None if keep => document.finish_edit(before),
             None => document.cancel_edit(before),
         }
+        shown
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(name: &str) -> &'static Plant {
+        const ALL: &[Plant] = &PLANTS;
+        ALL.iter().find(|plant| plant.name == name).unwrap()
+    }
+
+    #[test]
+    fn the_plants_of_a_biome_are_there_and_no_name_is_taken_twice() {
+        let known: Vec<_> = PLANTS.iter().map(|plant| plant.name).collect();
+        assert!(BIOMES.iter().flat_map(|biome| biome.plants).all(|(name, share)| known.contains(name) && *share > 0.0));
+        let mut names: Vec<_> = PLANTS.iter().flat_map(|plant| plant.set).map(|(name, ..)| *name).chain(known).collect();
+        let many = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), many);
+    }
+
+    /// With the nature set in a project a biome takes all of its models from there, and leaves out what somebody has deleted.
+    #[test]
+    fn a_project_with_the_nature_set_gets_its_plants_and_grounds() {
+        let root = std::env::temp_dir().join(format!("hex-biome-set-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let set = "assets/models/nature";
+        let models = PLANTS.iter().flat_map(|plant| plant.set).map(|(_, file, _)| file.split('#').next().unwrap());
+        let models = models.filter(|file| *file != "branches.gltf").map(|file| format!("{set}/{file}"));
+        let maps = MAPS.iter().map(|(_, ending)| format!("assets/textures/grounds/forest_floor{ending}"));
+        for file in models.chain(maps).chain(["assets/models/fir.glb".to_owned()]) {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let path = root.join("Wood.scene.hor");
+        let scene = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64) },\n    TerrainLayer3D grass {},\n}\n";
+        std::fs::write(&path, scene).unwrap();
+        let mut document = Document::load(&path).unwrap();
+        let (parts, lacks) = missing(&document, 0, &root, &BIOMES[1], Vec3::splat(100.0));
+        assert!(lacks.is_empty(), "{lacks:?}");
+        document.add_parts(0, &parts).unwrap();
+        let has = |text: &str| assert!(document.source.contains(text), "no {text} in {}", document.source);
+        has("blade_height: 0.23");
+        has("height_map: \"assets/textures/grounds/forest_floor_height.jpg\"");
+        has("asset: \"assets/models/nature/fir_young.gltf#Young2\"");
+        assert!(!document.source.contains("fir.glb") && !document.source.contains("Branch"));
+        let trunk = &document.source[document.source.find("PlantKind3D trunk").unwrap()..];
+        assert!(trunk[..trunk.find('}').unwrap()].contains("ground_offset: 0.1") && trunk.contains("spacing: 14"), "{trunk}");
+        assert_eq!(stands_in(&document, 0, named("firs")).len(), 3);
+        assert!(missing(&document, 0, &root, &BIOMES[1], Vec3::ONE).0.is_empty(), "all of it is there");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_model_is_found_by_a_word_of_its_name() {
@@ -528,22 +1017,37 @@ mod tests {
         }
         let models = |words: &[&str]| find(&root, words, &["gltf", "glb"]);
         assert_eq!(models(PLANTS[0].words).as_deref(), Some("models/fir_sapling/fir_sapling_1k.gltf"), "the one that lies least deep");
-        assert_eq!(models(PLANTS[1].words), None);
+        assert_eq!(models(named("ferns").words), None);
         assert_eq!(find(&root, GROUNDS[0].words, &["png"]).as_deref(), Some("ground/earth_forest.png"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Reeds leave free beach between them, and stand in the same places whoever paints.
+    #[test]
+    fn about_half_of_a_shore_has_reeds() {
+        let cells = (-300..300).flat_map(|x| (-300..300).map(move |z| IVec2::new(x, z)));
+        let inside = cells.filter(|cell| is_in_patch(*cell)).count();
+        assert!((0.35..0.65).contains(&(inside as f32 / 360_000.0)), "{inside}");
+        let changes = (-300..300).filter(|x| is_in_patch(IVec2::new(*x, 7)) != is_in_patch(IVec2::new(x + 1, 7))).count();
+        assert!((6..40).contains(&changes), "{changes} edges in 300 m");
     }
 
     /// Nothing stands in the water or on a path, a fir keeps off both, and blades go up to the edge.
     #[test]
     fn plants_keep_off_water_and_paths() {
         let cells = (-20..20).map(|x| {
-            let lies = if x < -10 { Finds::Water } else if x > 10 { Finds::Taken } else { Finds::Free };
+            let lies = if x < -10 { Finds::Water((-10 - x) as f32 * 0.1) } else if x > 10 { Finds::Taken } else { Finds::Free };
             (IVec2::new(x, 0), lies)
         });
         let rules = Rules { cells: cells.collect(), waters: Waters::default() };
-        let first = |off: [f32; 2]| (-20..20).find(|x| rules.allow(IVec2::new(*x, 0), off)).unwrap();
-        let last = |off: [f32; 2]| (-20..20).rev().find(|x| rules.allow(IVec2::new(*x, 0), off)).unwrap();
-        assert_eq!((first([0.0; 2]), last([0.0; 2])), (-10, 10));
-        assert_eq!((first(PLANTS[0].off), last(PLANTS[0].off)), (-6, 7), "2 m from the water and 1.5 m from the path");
+        let first = |keeps: Keeps| (-20..20).find(|x| rules.allow(IVec2::new(*x, 0), &keeps)).unwrap();
+        let last = |keeps: Keeps| (-20..20).rev().find(|x| rules.allow(IVec2::new(*x, 0), &keeps)).unwrap();
+        let blades = Keeps::off(0.0, 0.0);
+        assert_eq!((first(blades), last(blades)), (-10, 10));
+        let firs = PLANTS[0].keeps;
+        assert_eq!((first(firs), last(firs)), (-6, 7), "2 m from the water and 1.5 m from the path");
+        // Reeds stand in the water where it is shallow, and near it on the land.
+        let reeds = Keeps { is_patchy: false, ..named("reeds").keeps };
+        assert_eq!((first(reeds), last(reeds)), (-15, -9));
     }
 }
