@@ -736,6 +736,18 @@ impl super::super::HexApp {
         }
     }
 
+    /// Opens the debug console with the beginning of one of its commands typed, so that only the expression is left.
+    fn tools_begin_in_console(&mut self, command: &str) {
+        self.dispatch(AppAction::ShowBottomTab(BottomTab::DebugConsole));
+        let console = self.tools_state.panel_ids.console;
+        self.with_bottom_ui(|ui| {
+            if let Some(panel) = console.and_then(|id| ui.get_mut::<DebugConsolePanel>(id)) {
+                panel.begin_with(command);
+                ui.request_redraw();
+            }
+        });
+    }
+
     // -----------------------------------------------------------------------
     // Fix and resume
 
@@ -831,21 +843,11 @@ impl super::super::HexApp {
                 true
             }
             "debug.patch_fault" => {
-                self.set_status(
-                    "Patch with a value from the debug console: :patch <expression>",
-                    false,
-                );
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::DebugConsole));
+                self.tools_begin_in_console(":patch ");
                 true
             }
             "debug.add_watch" => {
-                self.set_status(
-                    "Add a watch with + in the debug sidebar, or in the console: :watch <expression>",
-                    false,
-                );
-                self.queue.push(AppAction::RevealSidebarView(
-                    crate::bridge::SidebarView::Tools,
-                ));
+                self.tools_begin_in_console(":watch ");
                 true
             }
             "debug.show_console" | "hidl.console" => {

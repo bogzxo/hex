@@ -292,6 +292,26 @@ fn marked(window: &mut Window) -> String {
     BottomTab::ALL[at.expect("a tab")].label().to_owned()
 }
 
+/// Both used to say in the status bar how one does it.
+#[test]
+fn a_watch_and_a_patch_are_begun_in_the_debug_console() {
+    let (mut window, _folder) = with_a_file("begun");
+    begin_again(&mut window);
+    for (command, begun) in [("debug.add_watch", ":watch a.b"), ("debug.patch_fault", ":patch a.b")] {
+        app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
+        window.frame();
+        if command == "debug.add_watch" {
+            window.0.push_input(InputEvent::Text("a.b".to_owned()));
+            window.frame();
+        }
+        let hex = app(&mut window);
+        assert_eq!(hex.bottom_tab, BottomTab::DebugConsole);
+        let console = hex.tools_state.panel_ids.console.expect("the console");
+        let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+        assert_eq!(typed.flatten().as_deref(), Some(begun));
+    }
+}
+
 #[test]
 fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
     let (mut window, folder) = with_a_file("console");

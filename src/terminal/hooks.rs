@@ -282,9 +282,6 @@ pub enum TerminalEvent {
     HistorySearchRequested { lines: Vec<String> },
     /// `open_keys`: the user wants to edit the terminal's `keys.hor`.
     OpenKeysRequested,
-    /// A command of the terminal that Hex does not host yet (`history_toggle`, `run_in_split`,
-    /// `broadcast`), by name, for a status message.
-    Unavailable { command: String },
 }
 
 /// Lightweight status summary for Hex's status bar and MCP/bridge queries.

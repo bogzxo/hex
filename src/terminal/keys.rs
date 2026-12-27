@@ -52,14 +52,11 @@ let keys = {
     find_next: "F3",
     find_previous: "Shift+F3",
     history_search: "Ctrl+R",
-    run_in_split: "Ctrl+Shift+Enter",
-    broadcast: "Ctrl+Shift+B",
 
     palette: "",
     copy: "Ctrl+Shift+C",
     clear: "",
     clear_history: "",
-    history_toggle: "",
     zoom_in: "Ctrl+Shift+=",
     zoom_out: "Ctrl+Shift+-",
     zoom_reset: "Ctrl+Shift+0",
@@ -121,15 +118,12 @@ pub(super) const COMMANDS: &[(&str, &str)] = &[
     ("copy", "Copy"),
     ("clear", "Clear the screen"),
     ("clear_history", "Clear command history"),
-    ("history_toggle", "Toggle history on the arrows"),
     ("zoom_in", "Increase font size"),
     ("zoom_out", "Decrease font size"),
     ("zoom_reset", "Reset font size"),
     ("keys", "Keys"),
     ("open_settings", "Settings"),
     ("open_keys", "Edit keys"),
-    ("run_in_split", "Run the line in a split"),
-    ("broadcast", "Broadcast input to all panes"),
 ];
 
 /// Puts every command of the terminal's own in `commands` (on no key until a keys layer says so).

@@ -1146,12 +1146,6 @@ impl super::HexApp {
                         self.set_status("No folder is available for the terminal's keys.hor", true);
                     }
                 }
-                TerminalEvent::Unavailable { command } => {
-                    self.set_status(
-                        format!("Terminal command '{command}' is not available in Hex yet"),
-                        false,
-                    );
-                }
                 TerminalEvent::BlockAction { tab, action } => {
                     self.terminal_block_action(tab, &action);
                 }

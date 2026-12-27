@@ -1970,11 +1970,6 @@ impl Terminal {
             "open_keys" => self.say(TerminalEvent::OpenKeysRequested),
             "hex_palette" | "palette" => self.say(TerminalEvent::PaletteRequested),
             "open_settings" => self.say(TerminalEvent::SettingsRequested),
-            "history_toggle" | "run_in_split" | "broadcast" => {
-                self.say(TerminalEvent::Unavailable {
-                    command: name.to_owned(),
-                })
-            }
             other if self.commands.contains(other) => self.say(TerminalEvent::CommandTriggered {
                 name: other.to_owned(),
             }),

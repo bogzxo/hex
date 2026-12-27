@@ -1318,6 +1318,14 @@ impl DebugConsolePanel {
         }
     }
 
+    /// Puts the beginning of a command at the prompt. The expression that was typed there stays behind it.
+    pub fn begin_with(&mut self, command: &str) {
+        let typed = self.input.take();
+        let expression = if typed.starts_with(':') { typed.split_once(' ').map_or("", |(_, rest)| rest) } else { &typed };
+        self.input.set(format!("{command}{expression}"));
+        self.hist_cursor = None;
+    }
+
     /// What stands in the line at the prompt.
     #[cfg(test)]
     pub fn typed(&self) -> &str {
