@@ -46,6 +46,8 @@ use horizon::{Capture, Typed};
 use horizon_input::{Modifiers, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
 
 const FRAME: Duration = Duration::from_micros(16_667);
+/// More than that a tick never says has passed, as in a window.
+const LONGEST: Duration = Duration::from_millis(100);
 
 /// Where the frames go, which of them are kept, and how many there were.
 struct Film {
@@ -93,6 +95,8 @@ struct Hex {
     /// What each frame has taken, in milliseconds, while they are timed.
     times: Option<Vec<f64>>,
     film: Option<Film>,
+    /// When the last tick was.
+    ticked: Option<Instant>,
 }
 
 impl Window {
@@ -167,6 +171,7 @@ impl Hex {
             longest: Duration::ZERO,
             times: None,
             film: None,
+            ticked: None,
         }
     }
 
@@ -241,8 +246,12 @@ impl Hex {
 
     fn tick(&mut self) {
         let began = Instant::now();
+        // On a film by the clock a second of Hex is a second, however few frames it has. A game beside it runs by the clock too.
+        let is_live = self.film.as_ref().is_some_and(|film| film.live.is_some());
+        let last = self.ticked.replace(began).filter(|_| is_live);
+        let passed = last.map_or(FRAME, |last| (began - last).clamp(FRAME, LONGEST));
         for window in &mut self.windows {
-            window.engine.tick(FRAME.as_secs_f32());
+            window.engine.tick(passed.as_secs_f32());
         }
         self.longest = self.longest.max(began.elapsed());
         if let Some((_, scene)) = self.code().take_wanted() {
