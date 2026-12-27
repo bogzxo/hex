@@ -87,6 +87,6 @@ mod tests {
             let close = (face.close)(area);
             assert!(close.is_empty() || area.contains(close.min()) && area.contains(close.max()), "{close:?}");
         }
-        assert!(bold().measure("Gate.hor", text::NAME).x <= (WORDS.width)(&font, &shown(true)));
+        assert!(parts::bold().measure("Gate.hor", text::NAME).x <= (WORDS.width)(&font, &shown(true)));
     }
 }

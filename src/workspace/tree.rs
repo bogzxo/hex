@@ -537,6 +537,7 @@ fn build_solution_rows(
     });
 
     out.push(TreeRow {
+        count: None,
         key: root_key.clone(),
         path: Some(sln.path.clone()),
         label: format!("Solution '{}'", sln.name),
@@ -802,6 +803,7 @@ fn collect_solution_project_rows(
     };
 
     out.push(TreeRow {
+        count: None,
         key: key.clone(),
         path: Some(project.path.clone()),
         label: project.name.clone(),

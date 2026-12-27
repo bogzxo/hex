@@ -17,7 +17,7 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **The viewport says what a scene is waiting for:** meshes, textures or shaders, how many are left and about how long it takes.
 - **The handles of a river, a road or a path stand on it,** and no longer at the origin of the entity, which can lie far away.
 - **The status bar says things in words:** "2 errors", "Line 64, column 33", "main, 3 changes", what is selected and how many entities the scene has. The bell is there once a notification went away without being read.
-- **The Explorer says more and shows less.** A changed file has the number of lines that came and went, a new one says so, and one with errors says how many. A folded folder says how much is in it. With only one folder open its files begin at the top. The search, and a plus for a file or a folder, are in the head. What else there is for the whole tree, such as Collapse All Folders, Refresh and Show Solution, is behind the three dots that come up under the pointer, and in the menu of a right click below the files.
+- **The Explorer says more and shows less.** A changed file has the number of lines that came and went, a new one says so, and one with errors says how many. A folded folder says how much is in it. With only one folder open its files begin at the top. The search, and a plus for a file or a folder, are in the head. What else there is for the whole tree, such as Collapse All, Refresh and Show Solution, is behind the three dots that come up under the pointer, and in the menu of a right click below the files.
 - The name of a new file is typed where the file will be, and no longer at the end of the tree.
 - The Engine workspace reaches the edges of the window.
 
