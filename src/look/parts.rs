@@ -49,6 +49,7 @@ pub fn word_in_middle(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, 
 
 /// A number at the right with its unit behind it in quiet ink. Without room for both the number stands alone.
 pub fn number(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, value: &str, unit: &str, ink: Color) {
+    let value = &shortened(font, value, area.width);
     let mut room = area;
     let apart = if matches!(unit, "" | "\u{b0}") { 0.0 } else { space::HAIR * 1.5 };
     let wide = font.measure(unit, text::NAME).x + apart;
@@ -57,6 +58,26 @@ pub fn number(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, value: &s
         room.width -= wide;
     }
     word_at_end(canvas, font, room, value, text::NAME, ink);
+}
+
+/// A number with as many digits behind its point as there is room for, and with a minus as wide as a plus.
+fn shortened(font: &Font, value: &str, room: f32) -> String {
+    let said = |value: &str| value.strip_prefix('-').map_or_else(|| value.to_owned(), |rest| format!("\u{2212}{rest}"));
+    let digits = value.split_once('.').map_or(0, |(_, behind)| behind.len());
+    let whole = said(value);
+    if digits == 0 || font.measure(&whole, text::NAME).x <= room {
+        return whole;
+    }
+    let Ok(number) = value.parse::<f64>() else { return whole };
+    let shorter = (0..digits).rev().map(|digits| said(&format!("{number:.digits$}")));
+    let mut last = whole;
+    for one in shorter {
+        last = one;
+        if font.measure(&last, text::NAME).x <= room {
+            break;
+        }
+    }
+    last
 }
 
 /// An icon in the middle of an area, at a size of [`icon`].
@@ -300,6 +321,24 @@ pub fn tab(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, name: &str, 
     if is_chosen {
         let ink = if is_in_use { t.accent.with_alpha(1.0) } else { t.quiet() };
         canvas.fill_rect(Rect::new(area.x, area.bottom() - line::MARK, area.width, line::MARK), ink);
+    }
+}
+
+/// Names beside each other of which one is chosen. `at` is where the filled one is, between two of them for what is in between.
+pub fn segments(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, names: &[&str], at: Option<f32>, pointer: Option<Vec2>) {
+    canvas.rounded_rect(area, corner::BUTTON, t.field());
+    let wide = area.width / names.len().max(1) as f32;
+    let one = |at: f32| Rect::new(area.x + at * wide, area.y, wide, area.height);
+    if let Some(at) = at {
+        canvas.rounded_rect(one(at).expand(-line::MARK), corner::FIELD, t.filled());
+    }
+    for (index, name) in names.iter().enumerate() {
+        let place = one(index as f32);
+        let is_chosen = at.is_some_and(|at| at.round() as usize == index);
+        let ink = if is_chosen || pointer.is_some_and(|point| place.contains(point)) { t.ink() } else { t.quiet() };
+        // As large as there is room for all of them.
+        let px = if names.iter().all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide) { text::NAME } else { text::SIDE };
+        word_in_middle(canvas, font, place, name, px, ink);
     }
 }
 

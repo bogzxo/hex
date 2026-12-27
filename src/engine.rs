@@ -776,7 +776,7 @@ impl EngineWorkspaceView {
             library3d: Default::default(),
             inspector: Inspector::default(),
             dock: AssetsDock::default(),
-            widths: [244.0, 306.0, 202.0],
+            widths: [252.0, 352.0, 216.0],
             hits: RefCell::new(Vec::new()),
             context: Cell::new(None),
             context_property: RefCell::new(None),
@@ -1674,6 +1674,11 @@ impl EngineWorkspaceView {
         } else {
             None
         }
+    }
+
+    /// Where the pointer is, for what lights up below it. Nothing does below an open list, or while something is pulled.
+    fn pointer(&self) -> Option<Vec2> {
+        self.hover.filter(|_| self.popup.is_none() && self.kind_dialog.is_none() && self.drag.is_none())
     }
 
     fn hit(&self, point: Vec2) -> Option<Hit> {
@@ -3246,6 +3251,7 @@ impl EngineWorkspaceView {
                 &self.also(),
                 self.project.as_deref(),
                 &self.thumbs,
+                self.pointer(),
                 hits,
             );
         }
@@ -3762,6 +3768,11 @@ impl Widget for EngineWorkspaceView {
                     return;
                 }
                 ctx.focus();
+                // The ground of an open list does nothing, and what is typed in it stays.
+                if self.hit(p.position) == Some(Hit::Note) && self.popup_area.get().is_some_and(|area| area.contains(p.position)) {
+                    ctx.consume();
+                    return;
+                }
                 self.leave_edit();
                 if let Some(hit) = self.hit(p.position) {
                     self.leave_popup(&hit, p.position);

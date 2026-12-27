@@ -98,6 +98,16 @@ impl Editor {
         }
     }
 
+    /// What was pressed for it, and what it stands at when it has no list.
+    pub fn opened_by(&self) -> Option<Hit> {
+        match &self.kind {
+            Edit::State(_) => Some(Hit::PlayMenu),
+            Edit::DeclareTag => Some(Hit::Listed(marker_list::Press::DeclareTag)),
+            Edit::Preset => Some(Hit::Environment(environment3d::Press::SavePreset)),
+            _ => None,
+        }
+    }
+
     /// Whether something is looked for, and not written.
     pub fn searches(&self) -> bool {
         matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
@@ -137,17 +147,9 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag => None,
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::DeclareTag | Edit::Preset => None,
             Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
             Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
-            Edit::DeclareTag => {
-                let plus = find(&Hit::Listed(marker_list::Press::DeclareTag))?;
-                Some(Rect::new(plus.right() - 200.0, plus.y, 200.0, plus.height))
-            }
-            Edit::Preset => {
-                let save = find(&Hit::Environment(environment3d::Press::SavePreset))?;
-                Some(Rect::new(save.right() - 200.0, save.y, 200.0, save.height))
-            }
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {

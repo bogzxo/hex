@@ -108,6 +108,12 @@ pub(super) fn sign_of_kind(kind: &str) -> Option<Icon> {
     SIGNS.iter().find(|(own, _)| *own == kind).map(|(_, icon)| *icon)
 }
 
+/// The component that says what an entity is.
+pub(super) fn main_kind(node: &Entity) -> Option<&str> {
+    let own = |wanted: &str| node.components.iter().map(|part| &*part.kind).find(|kind| kind.rsplit('.').next() == Some(wanted));
+    SIGNS.iter().find_map(|(kind, _)| own(kind)).or_else(|| node.components.first().map(|part| &*part.kind))
+}
+
 /// The icon of an entity, in the tree and at the head of the Inspector.
 pub(super) fn sign(node: &Entity, is_parent: bool) -> Icon {
     if node.base.is_some() {

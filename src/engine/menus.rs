@@ -133,7 +133,7 @@ impl EngineWorkspaceView {
         });
 
         // It opens at what was pressed, below it, or above when there is more room.
-        let button = self.popup.as_ref().and_then(Popup::opened_by);
+        let button = self.popup.as_ref().and_then(Popup::opened_by).or_else(|| self.edit.as_ref()?.opened_by());
         let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
         let anchor = button.unwrap_or(Rect::new(area.x + edge, area.y, 0.0, height::BAR));
         let around = head + space::TIGHT * 2.0;
@@ -166,8 +166,10 @@ impl EngineWorkspaceView {
         let x = anchor.x.min(area.right() - edge - full).max(area.x + edge);
         let y = if up { anchor.y - space::TIGHT - high } else { anchor.bottom() + space::TIGHT };
         let plate = Rect::new(x, y, full, high);
-        self.popup_area.set(self.popup.as_ref().map(|_| plate));
+        self.popup_area.set(Some(plate));
         parts::plate(ctx.canvas, t, plate);
+        // What is below it isn't pressed through it.
+        hits.push(Region::new(plate, Hit::Note, ""));
 
         if let Some(editor) = &self.edit {
             let mut top = plate.y + space::INNER;

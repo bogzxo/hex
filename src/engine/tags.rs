@@ -12,6 +12,7 @@ use super::inspector::{self, Property};
 use super::project_names::{why_no_name, with_tag};
 use super::together::{self, Bases, Other};
 use super::{Edit, EngineWorkspaceView, Hit, Popup, label};
+use crate::look::{Icon, Look, icon, line, parts, space, text};
 
 /// The field of an entity that lists them.
 pub(super) const TAGS: &str = "tags";
@@ -76,42 +77,58 @@ pub(super) fn of_all(
     written(&all)
 }
 
-/// Draws the chips into the field, and gives where each is taken away. One that has no room is counted.
-pub(super) fn paint(canvas: &mut Canvas, font: &Font, t: &Theme, field: Rect, raw: &str) -> Vec<(Rect, String)> {
+/// Draws the chips into the field, and gives where another is added and where each is taken away. One without room is counted.
+pub(super) fn paint(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    field: Rect,
+    raw: &str,
+    pointer: Option<Vec2>,
+) -> (Rect, Vec<(Rect, String)>) {
     let all: Vec<_> = words(raw).collect();
-    if all.is_empty() {
-        label(canvas, font, "Add a tag", field.x + 6.0, field.y + 4.0, t.readable_muted());
-        return vec![];
-    }
+    let width_of = |name: &str| font.measure(name, text::SIDE).x + space::GAP * 2.0;
+    let round = field.height * 0.5;
+    let add = "+ Tag";
+    let end = field.right() - width_of(add) - space::TIGHT;
     let mut out = vec![];
-    let mut x = field.x + 2.0;
+    let mut x = field.x;
     for (at, tag) in all.iter().enumerate() {
         let name = tag.trim_start_matches(SOME);
-        let wide = font.measure(name, 13.0).x + 25.0;
+        let wide = width_of(name);
         let left = all.len() - at;
         let count = format!("+{left}");
         // Behind all but the last one stays room for the count of the rest.
-        let rest = if left > 1 { font.measure(&count, 13.0).x + 10.0 } else { 2.0 };
-        if x + wide + rest > field.right() && at > 0 {
-            label(canvas, font, &count, x + 4.0, field.y + 4.0, t.readable_muted());
+        let rest = if left > 1 { font.measure(&count, text::SIDE).x + space::NEAR } else { 0.0 };
+        if x + wide + rest > end && at > 0 {
+            let room = Rect::new(x, field.y, (end - x).max(0.0), field.height);
+            x = parts::word(canvas, font, room, &count, text::SIDE, t.quiet()) + space::NEAR;
             break;
         }
-        let chip = Rect::new(x, field.y + 2.0, wide.min(field.right() - 2.0 - x), CHIP);
+        let chip = Rect::new(x, field.y, wide.min((end - x).max(0.0)), field.height);
         let is_whole = !tag.starts_with(SOME);
         if is_whole {
-            canvas.rounded_rect(chip, 4.0, t.raised());
+            canvas.rounded_rect(chip, round, t.filled());
         } else {
-            canvas.stroke_rect(chip, 4.0, 1.0, t.hairline_strong());
+            canvas.stroke_rect(chip, round, line::THIN, t.line());
         }
-        let ink = if is_whole { t.text } else { t.readable_muted() };
-        let cross = Rect::new(chip.right() - 17.0, chip.y, 17.0, chip.height);
-        let inside = Rect::new(chip.x, chip.y, (chip.width - 17.0).max(0.0), chip.height);
-        canvas.clipped(inside, |canvas| label(canvas, font, name, chip.x + 6.0, chip.y + 2.0, ink));
-        label(canvas, font, "\u{d7}", cross.x + 4.0, cross.y + 2.0, t.readable_muted());
+        let ink = if is_whole { t.ink() } else { t.quiet() };
+        parts::word_in_middle(canvas, font, chip, name, text::SIDE, ink);
+        // The cross comes with the pointer, over the end of the name.
+        let cross = Rect::new(chip.right() - field.height, chip.y, field.height, field.height);
+        if pointer.is_some_and(|point| chip.contains(point)) {
+            canvas.rounded_rect(cross, round, t.filled_over());
+            let ink = if pointer.is_some_and(|point| cross.contains(point)) { t.ink() } else { t.quiet() };
+            parts::sign(canvas, cross, Icon::Close, icon::ARROW, ink);
+        }
         out.push((cross, name.to_owned()));
-        x = chip.right() + 3.0;
+        x = chip.right() + space::TIGHT;
     }
-    out
+    let add_chip = Rect::new(x, field.y, width_of(add), field.height);
+    canvas.stroke_rect(add_chip, round, line::THIN, t.line());
+    let ink = if pointer.is_some_and(|point| add_chip.contains(point)) { t.ink() } else { t.quiet() };
+    parts::word_in_middle(canvas, font, add_chip, add, text::SIDE, ink);
+    (add_chip, out)
 }
 
 impl EngineWorkspaceView {

@@ -9,7 +9,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
-use horizon::components3d::DayPhase;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::{Paint, Theme};
@@ -18,7 +17,9 @@ use super::document::{Document, FileChange, Write, entries_of, field_value, meas
 use super::inspector::{self, Inspector, Item, Property};
 use super::presets3d::{self, Preset, Presets, Sky, sky_at};
 use super::project_names::why_no_name;
-use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, label, schema3d};
+use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, schema3d};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
 
 /// The component that has all of it but the sun and the lens.
 pub(super) const ENVIRONMENT: &str = "Environment3D";
@@ -102,7 +103,7 @@ pub(super) fn title(group: &str) -> &str {
         "weather" => "Weather",
         "exposure" => "Exposure",
         "bloom" => "Bloom",
-        "grading" => "Color grading",
+        "grading" => GRADING,
         other => other,
     }
 }
@@ -133,17 +134,36 @@ const fn group(name: &'static str, title: &'static str, folded: bool) -> Section
 const TIME: &str = "time_of_day";
 const DAY: [&str; 2] = [TIME, "day_length"];
 
+const GRADING: &str = "Color grading";
+
 const SECTIONS: &[Section] = &[
     Section { title: "Time of day", kind: ENVIRONMENT, of: Of::Named(&DAY), folded: true },
-    group("weather", "Weather", false),
-    group("wind", "Wind", false),
-    group("fog", "Fog", false),
+    Section {
+        title: "Clouds and wind",
+        kind: ENVIRONMENT,
+        of: Of::Named(&["weather.clouds", "wind.strength", "wind.direction", "wind.gusts"]),
+        folded: false,
+    },
+    Section {
+        title: "Rain and snow",
+        kind: ENVIRONMENT,
+        of: Of::Named(&[
+            "weather.rain",
+            "weather.snow",
+            "weather.thunder",
+            "weather.temperature",
+            "weather.dry_time",
+            "weather.volume",
+        ]),
+        folded: true,
+    },
+    group("fog", "Fog", true),
     Section { title: "Sun", kind: SUN, of: Of::Named(&["rotation", "color", "illuminance"]), folded: true },
     group("sky", "Sky", true),
     group("gi", "Global illumination", true),
     group("exposure", "Exposure", true),
     group("bloom", "Bloom", true),
-    group("grading", "Color grading", true),
+    group("grading", GRADING, true),
     Section {
         title: "Camera lens",
         kind: CAMERA,
@@ -303,12 +323,16 @@ pub(super) enum Press {
     Copy,
 }
 
-/// The looks have two rows.
-const LOOKS_IN_A_ROW: usize = 3;
-
 const PRESETS_IN_A_ROW: usize = 4;
 /// From a row of presets to the next one, and how high the sky of one is.
-const PRESET: (f32, f32) = (64.0, 42.0);
+const PRESET: (f32, f32) = (72.0, 48.0);
+/// How high the time of day, the weather and the looks are.
+const TIME_HIGH: f32 = 110.0;
+const WEATHER_HIGH: f32 = 80.0;
+/// The bar with the hours.
+const HOURS: f32 = 26.0;
+/// The field with the time.
+const CLOCK: f32 = 62.0;
 
 /// So long the pointer rests on a preset before the viewport shows it. Who goes past them sees no flicker.
 const REST: Duration = Duration::from_millis(140);
@@ -316,146 +340,150 @@ const REST: Duration = Duration::from_millis(140);
 impl Control {
     pub fn height(&self) -> f32 {
         match self {
-            Self::Presets(chips, _) => 30.0 + chips.len().div_ceil(PRESETS_IN_A_ROW) as f32 * PRESET.0,
-            Self::Time(_) | Self::Weather(..) => 76.0,
-            Self::Looks(_) => 88.0,
-            Self::Add => 64.0,
+            // The last card makes a new one.
+            Self::Presets(chips, _) => space::GAP + (chips.len() + 1).div_ceil(PRESETS_IN_A_ROW) as f32 * PRESET.0 + space::TIGHT,
+            Self::Time(_) => TIME_HIGH,
+            Self::Weather(..) => WEATHER_HIGH,
+            Self::Looks(_) => height::BUTTON + space::INNER,
+            Self::Add => height::HEAD + height::BUTTON + space::EDGE,
         }
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, clip: Rect, hits: &mut Vec<Region>) {
+    /// Where the pointer pulls, of what is pressed: from the first to the last place of a control.
+    fn bar(press: Press, region: Rect) -> Rect {
+        match press {
+            Press::Weather => {
+                let half = region.width / STATIONS.len() as f32 * 0.5;
+                Rect::new(region.x + half, region.y, region.width - half * 2.0, region.height)
+            }
+            _ => region,
+        }
+    }
+
+    pub fn paint(
+        &self,
+        (canvas, font, t): (&mut Canvas, &Font, &Theme),
+        area: Rect,
+        clip: Rect,
+        pointer: Option<Vec2>,
+        hits: &mut Vec<Region>,
+    ) {
         let mut press = |rect: Rect, press: Press, hint: &'static str| {
             if let Some(rect) = rect.intersection(clip) {
                 hits.push(Region::new(rect, Hit::Environment(press), hint));
             }
         };
+        let over = |rect: Rect| State::over(pointer.is_some_and(|point| rect.contains(point) && clip.contains(point)));
+        // Its name at the left of a line, and what holds at the right.
+        let head = Rect::new(area.x, area.y + space::GAP, area.width, height::BUTTON);
         match *self {
             Self::Presets(ref chips, now) => {
-                label(canvas, font, "Presets", area.x + 3.0, area.y + 4.0, t.text);
-                let text = "+ Save preset";
-                let wide = font.measure(text, 13.0).x + 16.0;
-                let save = Rect::new(area.right() - wide, area.y + 1.0, wide, 24.0);
-                canvas.rounded_rect(save, 5.0, t.raised());
-                label(canvas, font, text, save.x + 8.0, save.y + 4.0, t.text);
-                press(save, Press::SavePreset, "Makes a preset out of the environment that the scene has now. Scripts can go over to it.");
-                let step = (area.width + 6.0) / PRESETS_IN_A_ROW as f32;
-                for (at, chip) in chips.iter().enumerate() {
+                let step = (area.width + space::NEAR) / PRESETS_IN_A_ROW as f32;
+                let card = |at: usize| {
                     let (x, y) = ((at % PRESETS_IN_A_ROW) as f32 * step, (at / PRESETS_IN_A_ROW) as f32 * PRESET.0);
-                    let sky = Rect::new(area.x + x, area.y + 30.0 + y, step - 6.0, PRESET.1);
-                    let whole = Rect::new(sky.x, sky.y, sky.width, PRESET.0 - 4.0);
+                    Rect::new(area.x + x, area.y + space::GAP + y, step - space::NEAR, PRESET.1)
+                };
+                let below = |sky: Rect| Rect::new(sky.x, sky.bottom(), sky.width, height::BADGE);
+                let new = card(chips.len());
+                let state = over(new);
+                if state == State::Over {
+                    canvas.rounded_rect(new, corner::BUTTON, t.card());
+                }
+                canvas.stroke_rect(new, corner::BUTTON, line::THIN, t.line());
+                parts::sign(canvas, new, Icon::Add, icon::USUAL, if state == State::Over { t.ink() } else { t.quiet() });
+                parts::word_in_middle(canvas, font, below(new), "Save", text::SMALL, t.quiet());
+                press(new, Press::SavePreset, "Makes a preset of the environment that the scene has now. Scripts can go over to it");
+                for (at, chip) in chips.iter().enumerate() {
+                    let sky = card(at);
+                    let whole = Rect { height: PRESET.1 + height::BADGE, ..sky };
                     // A long list is painted in every frame that is drawn.
-                    let Some(seen) = whole.expand(3.0).intersection(clip) else { continue };
+                    let Some(seen) = whole.intersection(clip) else { continue };
                     match chip.sky {
-                        Some(look) => presets3d::paint_sky(canvas, sky, look, t.surface),
+                        Some(look) => presets3d::paint_sky(canvas, sky, look, t.panel()),
                         None => {
-                            canvas.rounded_rect(sky, 4.0, t.sunken());
-                            canvas.stroke_rect(sky, 4.0, 1.0, t.danger);
-                            label(canvas, font, "!", sky.center().x - 2.0, sky.center().y - 9.0, t.danger);
+                            canvas.rounded_rect(sky, corner::BUTTON, t.field());
+                            canvas.stroke_rect(sky, corner::BUTTON, line::THIN, t.wrong());
+                            parts::sign(canvas, sky, Icon::Warning, icon::USUAL, t.wrong());
                         }
                     }
-                    if now == Some(at) {
-                        canvas.stroke_rect(sky.expand(2.0), 6.0, 2.0, t.accent);
+                    let is_now = now == Some(at);
+                    if is_now {
+                        canvas.stroke_rect(sky, corner::BUTTON, line::MARK, t.accent);
                     }
-                    let ink = if now == Some(at) { t.text } else { t.readable_muted() };
-                    let wide = font.measure(&chip.title, 11.0).x;
-                    // A long title takes the gaps on both sides too.
-                    let left = sky.x + ((sky.width - wide) * 0.5).max(-3.0);
-                    let below = Rect::new(sky.x - 3.0, sky.bottom() + 2.0, sky.width + 6.0, 16.0);
-                    canvas.clipped(below, |canvas| {
-                        canvas.text(font, &chip.title, Vec2::new(left, sky.bottom() + 4.0), 11.0, ink);
-                    });
+                    let ink = if is_now { t.chosen_ink() } else if over(whole) == State::Over { t.ink() } else { t.quiet() };
+                    parts::word_in_middle(canvas, font, below(sky), &chip.title, text::SMALL, ink);
                     hits.push(Region::new(seen, Hit::Environment(Press::Preset(at)), Rc::clone(&chip.hint)));
                 }
             }
             Self::Time(hours) => {
-                label(canvas, font, "Time of day", area.x + 3.0, area.y + 4.0, t.text);
-                let bar = Self::bar(area);
+                parts::rule(canvas, t, clip.x, area.y, clip.width);
+                let end = parts::word(canvas, font, head, "Time of day", text::NAME, t.ink());
+                let time = Rect::new(head.right() - CLOCK, head.center().y - height::CHIP * 0.5, CLOCK, height::CHIP);
+                if let Some(hours) = hours {
+                    parts::field(canvas, t, time, true, State::Rest);
+                    parts::word_in_middle(canvas, font, time, &clock(hours), text::NAME, t.ink());
+                    let none = Rect::new(time.x - height::BUTTON, head.y, height::BUTTON, height::BUTTON);
+                    parts::sign(canvas, none, Icon::Close, icon::USUAL, if over(none) == State::Over { t.ink() } else { t.quiet() });
+                    press(none, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again");
+                } else {
+                    parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), "Not set", text::SIDE, t.quiet());
+                }
+                let bar = Rect::new(area.x, head.bottom() + space::NEAR, area.width, HOURS);
                 const PARTS: usize = 48;
                 let wide = bar.width / PARTS as f32;
-                for at in 0..PARTS {
-                    let ink = |at: usize| sky_at(at as f32 * 24.0 / PARTS as f32).with_alpha(if hours.is_some() { 1.0 } else { 0.35 });
-                    let part = Rect::new(bar.x + at as f32 * wide, bar.y - 1.0, wide, bar.height + 2.0);
-                    canvas.gradient(part, 0.0, ink(at), ink(at + 1), true);
-                }
-                let mut right = area.right() - 3.0;
+                canvas.clipped(bar, |canvas| {
+                    for at in 0..PARTS {
+                        let ink = |at: usize| sky_at(at as f32 * 24.0 / PARTS as f32).with_alpha(if hours.is_some() { 1.0 } else { 0.35 });
+                        canvas.gradient(Rect::new(bar.x + at as f32 * wide, bar.y, wide, bar.height), 0.0, ink(at), ink(at + 1), true);
+                    }
+                });
                 if let Some(hours) = hours {
-                    let knob = Vec2::new(bar.x + bar.width * (hours / 24.0).clamp(0.0, 1.0), bar.center().y);
-                    canvas.circle(knob, 8.0, t.text);
-                    canvas.circle(knob, 6.0, sky_at(hours));
-                    let close = Rect::new(right - 16.0, area.y + 3.0, 18.0, 20.0);
-                    label(canvas, font, "\u{d7}", close.x + 5.0, area.y + 4.0, t.readable_muted());
-                    press(close, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again.");
-                    right = close.x - 4.0;
+                    let x = bar.x + bar.width * (hours / 24.0).clamp(0.0, 1.0);
+                    let knob = Rect::new(x - line::MARK, bar.y - line::MARK, line::MARK * 2.0, bar.height + line::MARK * 2.0);
+                    canvas.rounded_rect(knob.expand(line::THIN), line::MARK, t.shade());
+                    canvas.rounded_rect(knob, line::MARK, t.knob());
                 }
-                let phase = |hours: f32| match DayPhase::at(hours) {
-                    DayPhase::Night => "night",
-                    DayPhase::Dawn => "dawn",
-                    DayPhase::Day => "day",
-                    DayPhase::Dusk => "dusk",
-                };
-                let now = hours.map_or("Not set".to_owned(), |hours| format!("{}, {}", clock(hours), phase(hours)));
-                label(canvas, font, &now, right - font.measure(&now, 13.0).x, area.y + 4.0, t.readable_muted());
                 for hour in [0, 6, 12, 18, 24] {
                     let name = hour.to_string();
-                    let x = bar.x + (bar.width - font.measure(&name, 11.0).x) * hour as f32 / 24.0;
-                    canvas.text(font, &name, Vec2::new(x, bar.bottom() + 11.0), 11.0, t.readable_muted());
+                    let x = bar.x + (bar.width - font.measure(&name, text::SMALL).x) * hour as f32 / 24.0;
+                    canvas.text(font, &name, Vec2::new(x, bar.bottom() + space::NEAR), text::SMALL, t.quiet());
                 }
-                press(bar.expand(9.0), Press::Time, "Puts sun, moon and stars where they are at that hour.");
+                press(bar, Press::Time, "Puts sun, moon and stars where they are at that hour");
             }
             Self::Weather(share, is_one_of_it) => {
-                label(canvas, font, "Weather", area.x + 3.0, area.y + 4.0, t.text);
-                let last = STATIONS.len() - 1;
-                let name = if is_one_of_it { STATIONS[(share * last as f32).round() as usize].0 } else { "Custom" };
-                label(canvas, font, name, area.right() - 3.0 - font.measure(name, 13.0).x, area.y + 4.0, t.readable_muted());
-                let bar = Self::bar(area);
-                canvas.rounded_rect(bar, 3.0, t.raised());
-                let knob = Vec2::new(bar.x + bar.width * share, bar.center().y);
-                if is_one_of_it {
-                    canvas.rounded_rect(Rect::new(bar.x, bar.y, bar.width * share, bar.height), 3.0, t.accent);
-                    canvas.circle(knob, 8.0, t.accent);
-                } else {
-                    // The nearest that it could give, which it doesn't have.
-                    canvas.circle(knob, 8.0, t.readable_muted());
-                    canvas.circle(knob, 6.0, t.surface);
-                }
-                for (at, (name, _)) in STATIONS.iter().enumerate() {
-                    let share = at as f32 / last as f32;
-                    let x = bar.x + (bar.width - font.measure(name, 11.0).x) * share;
-                    canvas.text(font, name, Vec2::new(x, bar.bottom() + 11.0), 11.0, t.readable_muted());
-                }
-                let hint = "From a clear day to a storm: wind, clouds, rain and thunder together. Below 0 \u{b0}C it snows.";
-                press(bar.expand(9.0), Press::Weather, hint);
+                parts::rule(canvas, t, clip.x, area.y, clip.width);
+                let head = Rect::new(head.x, area.y + space::TIGHT, head.width, height::BUTTON);
+                let end = parts::word(canvas, font, head, "Weather", text::NAME, t.ink());
+                let along = share * (STATIONS.len() - 1) as f32;
+                let is_between = (along - along.round()).abs() > 0.08;
+                let says = match (is_one_of_it, is_between) {
+                    (false, _) => "Custom".to_owned(),
+                    (true, true) => format!("{} to {}", STATIONS[along as usize].0, STATIONS[along as usize + 1].0),
+                    (true, false) => String::new(),
+                };
+                parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), &says, text::SIDE, t.quiet());
+                let track = Rect::new(area.x, head.bottom() + space::TIGHT, area.width, height::BUTTON - line::MARK);
+                let names = STATIONS.map(|(name, _)| name);
+                parts::segments(canvas, font, t, track, &names, is_one_of_it.then_some(along), pointer);
+                let hint = "From a clear day to a storm: wind, clouds, rain and thunder together. Pull for what is in between. Below 0 \u{b0}C it snows";
+                press(track, Press::Weather, hint);
             }
             Self::Looks(now) => {
-                label(canvas, font, "Look", area.x + 3.0, area.y + 4.0, t.text);
-                let (width, step) = ((area.width - 8.0) / LOOKS_IN_A_ROW as f32, 28.0);
-                for (at, (name, _)) in LOOKS.iter().enumerate() {
-                    let (x, y) = ((at % LOOKS_IN_A_ROW) as f32 * (width + 4.0), (at / LOOKS_IN_A_ROW) as f32 * step);
-                    let chip = Rect::new(area.x + x, area.y + 26.0 + y, width, 24.0);
-                    canvas.rounded_rect(chip, 5.0, if now == Some(at) { t.text.with_alpha(0.12) } else { t.raised() });
-                    if now == Some(at) {
-                        canvas.stroke_rect(chip, 5.0, 1.0, t.hairline_strong());
-                    }
-                    let left = (chip.width - font.measure(name, 13.0).x) * 0.5;
-                    label(canvas, font, name, chip.x + left, chip.y + 4.0, t.text);
-                    press(chip, Press::Look(at), "Sets saturation, contrast and white balance of the color grading.");
+                let track = Rect::new(area.x, area.y, area.width, height::BUTTON - line::MARK);
+                parts::segments(canvas, font, t, track, &LOOKS.map(|(name, _)| name), now.map(|at| at as f32), pointer);
+                let wide = track.width / LOOKS.len() as f32;
+                for at in 0..LOOKS.len() {
+                    let one = Rect::new(track.x + at as f32 * wide, track.y, wide, track.height);
+                    press(one, Press::Look(at), "Sets saturation, contrast and white balance of the color grading");
                 }
             }
             Self::Add => {
-                label(canvas, font, "This scene has no environment.", area.x + 3.0, area.y + 4.0, t.readable_muted());
-                let button = Rect::new(area.x, area.y + 28.0, area.width, 26.0);
-                canvas.rounded_rect(button, 5.0, t.raised());
-                let text = "+ Add Environment";
-                let left = (button.width - font.measure(text, 13.0).x) * 0.5;
-                label(canvas, font, text, button.x + left, button.y + 5.0, t.text);
-                press(button, Press::Add, "Adds an entity with an Environment3D.");
+                parts::word(canvas, font, head, "This scene has no environment", text::NAME, t.quiet());
+                let button = Rect::new(area.x, area.y + height::HEAD, area.width, height::BUTTON);
+                parts::button(canvas, font, t, button, Face::text("Add Environment"), Weight::Main, over(button));
+                press(button, Press::Add, "Adds an entity with an Environment3D");
             }
         }
-    }
-
-    /// The bar of the time and of the weather.
-    fn bar(area: Rect) -> Rect {
-        Rect::new(area.x + 11.0, area.y + 34.0, (area.width - 22.0).max(10.0), 6.0)
     }
 }
 
@@ -638,7 +666,6 @@ impl EnvironmentTab {
             Control::Presets(presets.iter().map(chip).collect(), worn),
             Control::Time(has_time.then_some(time)),
             Control::Weather(share, is_one_of_it),
-            Control::Looks(now),
         ];
         let mut items: Vec<_> = controls.into_iter().map(Item::Control).collect();
         for (at, section) in SECTIONS.iter().enumerate() {
@@ -647,11 +674,9 @@ impl EnvironmentTab {
             if section.kind == SUN && has_time {
                 continue;
             }
-            let is_folded = self.folded.contains(&at);
-            let arrow = if is_folded { "\u{203a}" } else { "\u{2304}" };
-            items.push(Item::Section { fold: FOLDS + at, title: format!("{arrow} {}", section.title).into(), remove: None });
-            if is_folded {
-                continue;
+            let mut lines = Vec::new();
+            if section.title == GRADING {
+                lines.push(Item::Control(Control::Looks(now)));
             }
             let fields = schema3d::fields(section.kind);
             let all = || fields.iter().flat_map(|fields| fields.iter());
@@ -666,13 +691,13 @@ impl EnvironmentTab {
                 Of::Group(group) => {
                     let is_in = |name: &str| name.strip_prefix(group).is_some_and(|rest| rest.starts_with('.'));
                     let counts = |name: &str| has_time || !name.starts_with("sky.sun_");
-                    items.extend(all().filter(|field| is_in(&field.name) && counts(&field.name)).map(known));
+                    lines.extend(all().filter(|field| is_in(&field.name) && counts(&field.name)).map(known));
                 }
                 Of::Rest => {
                     let is_rest = |name: &str| !name.contains('.') && !DAY.contains(&name);
-                    items.extend(all().filter(|field| is_rest(&field.name)).map(known));
+                    lines.extend(all().filter(|field| is_rest(&field.name)).map(known));
                 }
-                Of::Named(names) => items.extend(names.iter().map(|name| match all().find(|field| field.name == *name) {
+                Of::Named(names) => lines.extend(names.iter().map(|name| match all().find(|field| field.name == *name) {
                     Some(field) => known(field),
                     // One of the entity itself, which is where the sun stands in the sky.
                     None => {
@@ -680,6 +705,17 @@ impl EnvironmentTab {
                         line(Property::new(None, name, &raw), &raw)
                     }
                 })),
+            }
+            let is_open = !self.folded.contains(&at);
+            let says = match section.title {
+                _ if is_open => "".into(),
+                GRADING if let Some(now) = now => LOOKS[now].0.into(),
+                "Fog" if numbers(doc, place, ["fog.density"]) == [0.0] => "Off".into(),
+                _ => inspector::summary(&lines).into(),
+            };
+            items.push(Item::Section { fold: FOLDS + at, title: section.title.into(), says, more: section.kind.into(), is_open, remove: None });
+            if is_open {
+                items.append(&mut lines);
             }
         }
         items
@@ -743,24 +779,26 @@ impl EngineWorkspaceView {
 
     pub(super) fn paint_environment(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
         let t = ctx.theme;
-        ctx.canvas.fill_rect(bounds, t.surface);
-        label(ctx.canvas, ctx.font, "Inspector", bounds.x + 12.0, bounds.y + 9.0, t.readable_muted());
+        ctx.canvas.fill_rect(bounds, t.panel());
         let Some(doc) = &self.document else { return };
         let items = self.environment.items(&self.inspector, doc, self.project.as_deref(), &self.names.index.presets);
-        let clip = Rect::new(bounds.x, bounds.y + 38.0, bounds.width, (bounds.height - 77.0).max(0.0));
-        let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, hits);
+        let foot = height::BUTTON + space::EDGE * 2.0;
+        let clip = Rect::new(bounds.x, bounds.y + height::HEAD, bounds.width, (bounds.height - height::HEAD - foot).max(0.0));
+        let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, self.pointer(), hits);
         self.environment.overflow.set((end + self.environment.scroll - clip.bottom()).max(0.0));
         // What a script writes for what was changed last.
-        let row = Rect::new(bounds.x + 9.0, bounds.bottom() - 33.0, bounds.width - 18.0, 26.0);
+        parts::rule(ctx.canvas, t, bounds.x, clip.bottom(), bounds.width);
+        let row = Rect::new(bounds.x + space::EDGE, clip.bottom() + space::EDGE, bounds.width - space::EDGE * 2.0, height::BUTTON);
         let lines = self.environment.lines(doc);
         let (text, ink) = match &*lines {
-            [] => ("Change something to see its line for a script.".to_owned(), t.readable_muted()),
-            [line] => (line.clone(), t.text),
-            [line, more @ ..] => (format!("{line} (+{})", more.len()), t.text),
+            [] => ("Change something to see its line for a script".to_owned(), t.quiet()),
+            [line] => (line.clone(), t.ink()),
+            [line, more @ ..] => (format!("{line} (+{})", more.len()), t.ink()),
         };
-        ctx.canvas.rounded_rect(row, 4.0, t.sunken());
-        let inside = Rect::new(row.x + 7.0, row.y, row.width - 14.0, row.height);
-        ctx.canvas.clipped(inside, |canvas| label(canvas, ctx.font, &text, inside.x, inside.y + 5.0, ink));
+        let state = State::over(!lines.is_empty() && self.pointer().is_some_and(|point| row.contains(point)));
+        parts::field(ctx.canvas, t, row, true, state);
+        let inside = Rect::new(row.x + space::INNER, row.y, row.width - space::INNER * 2.0, row.height);
+        parts::word(ctx.canvas, ctx.font, inside, &text, text::SIDE, ink);
         if !lines.is_empty() {
             let is_missing = self.preset_to_bring().is_some();
             let more = if is_missing { "Click to copy. The preset goes into the project with it." } else { "Click to copy." };
@@ -768,31 +806,29 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// The titles above the pane at the right, of which one is in front.
+    /// The titles above the pane at the right, of which one is in front. A 2D scene has no environment, so it has only one.
     pub(super) fn paint_side_tabs(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
+        let t = ctx.theme;
+        let head = Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD);
+        let mut x = head.x + space::EDGE;
         if !self.is_3d() || self.document.is_none() {
+            let title = Rect::new(x, head.y, head.width - space::EDGE * 2.0, head.height);
+            parts::word(ctx.canvas, parts::bold(), title, "Inspector", text::NAME, t.ink());
             return;
         }
-        let (t, font) = (ctx.theme, ctx.font);
+        parts::rule(ctx.canvas, t, head.x, head.bottom() - line::THIN, head.width);
         let in_front = self.shows_environment();
-        let mut x = bounds.x + 12.0;
         for (name, is_environment, hint) in [
-            ("Inspector", false, "What is chosen."),
-            ("Environment", true, "Weather, light, wind, fog, exposure and the look of the camera of the whole scene."),
+            ("Inspector", false, "What is selected"),
+            ("Environment", true, "Weather, light, wind, fog, exposure and the look of the camera of the whole scene"),
         ] {
-            let width = font.measure(name, 13.0).x;
-            let tab = Rect::new(x - 6.0, bounds.y + 3.0, width + 12.0, 28.0);
-            if is_environment {
-                let ink = if in_front { t.text } else { t.readable_muted() };
-                ctx.canvas.clipped(bounds, |canvas| label(canvas, font, name, x, bounds.y + 9.0, ink));
+            let tab = Rect::new(x, head.y, parts::tab_width(name), head.height);
+            let state = State::over(self.pointer().is_some_and(|point| tab.contains(point)));
+            ctx.canvas.clipped(head, |canvas| parts::tab(canvas, ctx.font, t, tab, name, in_front == is_environment, true, state));
+            if let Some(area) = tab.expand(space::NEAR).intersection(head) {
+                hits.push(Region::new(area, Hit::Environment(Press::Show(is_environment)), hint));
             }
-            if in_front == is_environment {
-                ctx.canvas.fill_rect(Rect::new(x, bounds.y + 29.0, width, 2.0), t.accent);
-            }
-            if let Some(tab) = tab.intersection(bounds) {
-                hits.push(Region::new(tab, Hit::Environment(Press::Show(is_environment)), hint));
-            }
-            x += width + 18.0;
+            x = tab.right() + space::STEP;
         }
     }
 
@@ -811,7 +847,7 @@ impl EngineWorkspaceView {
             Press::Time | Press::Weather => {
                 let bar = self.hits.borrow().iter().rfind(|region| region.hit == Hit::Environment(press)).map(|region| region.area)?;
                 let before = self.document.as_ref()?.source.clone();
-                self.drag = Some(Drag::Environment { control: press, bar: bar.expand(-9.0), before });
+                self.drag = Some(Drag::Environment { control: press, bar: Control::bar(press, bar), before });
                 self.slide_environment(x);
             }
             Press::Look(at) => {
@@ -1100,7 +1136,7 @@ mod tests {
     #[test]
     fn a_pull_at_the_weather_makes_a_storm_and_undo_takes_all_of_it_back() {
         let mut shown = open();
-        let bar = shown.area(|hit| *hit == Hit::Environment(Press::Weather)).expand(-9.0);
+        let bar = Control::bar(Press::Weather, shown.area(|hit| *hit == Hit::Environment(Press::Weather)));
         drag(&mut shown, Vec2::new(bar.x, bar.center().y), Vec2::new(bar.right() + 40.0, bar.center().y));
         let source = shown.source();
         assert!(source.contains("fog: { density: 0.01 },"), "{source}");
@@ -1122,7 +1158,7 @@ mod tests {
             items.iter().any(|item| matches!(item, Item::Section { title, .. } if title.contains("Sun")))
         };
         assert!(has_sun(&mut shown));
-        let bar = shown.area(|hit| *hit == Hit::Environment(Press::Time)).expand(-9.0);
+        let bar = shown.area(|hit| *hit == Hit::Environment(Press::Time));
         drag(&mut shown, bar.center(), Vec2::new(bar.x + bar.width * 0.775, bar.center().y));
         assert_eq!(value(&shown, TIME), 18.6, "{}", shown.source());
         let doc = shown.view().document.as_ref().unwrap();
@@ -1167,6 +1203,10 @@ mod tests {
     #[test]
     fn looks_fold_and_the_menu_of_weathers_work_on_the_one_environment() {
         let mut shown = open();
+        // The looks stand with the fields that they set.
+        let grading = SECTIONS.iter().position(|section| section.title == GRADING).unwrap();
+        shown.view_mut().environment.folded = (0..SECTIONS.len()).filter(|at| *at != grading).collect();
+        shown.frame();
         let look = shown.area(|hit| *hit == Hit::Environment(Press::Look(3))).center();
         shown.click(look);
         assert_eq!(LOOK.map(|key| value(&shown, key)), LOOKS[3].1);
