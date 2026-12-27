@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use glam::Vec2;
 use horizon::ui::EmptyState;
-use horizon_core::Rect;
+use horizon_core::{Color, Rect};
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
