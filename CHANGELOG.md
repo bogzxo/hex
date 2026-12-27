@@ -2,7 +2,12 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
-## Release 16
+## Release 16, 27 December 2026
+
+### What to know first
+
+- **The fields of `Environment3D` stand in groups,** such as `fog: { density: 0.02 }`, in scenes, in prefabs and in the Inspector, and the component `Weather` has become part of it. A project that still has the old fields has errors until they are changed, and the Problems panel names the places. [The change log of HIDL](https://github.com/bogzxo/hidl/blob/master/CHANGELOG.md) has a table with the old and the new names.
+- Hex 16 needs the `hidl` of release 16, which comes with it. Whoever has set a path to another `hidl` in the settings takes the new one there.
 
 ### New
 
@@ -15,15 +20,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Animations in Assets:** a file that has only animations gets a card of its own, which says how long the animation is or how many there are, and a filter Animations beside Models. It used to say "Can't be shown". Dragged into the viewport or double-clicked, it plays on the character that is chosen. A file that really can't be read says why in its tooltip.
 - **Each half of a split editor has its own tabs and its own breadcrumbs**, so it's always clear which file is where. A tab can be dragged into the other half, or to an edge of the text to split the editor there. Ctrl+K Shift+Right and Ctrl+K Shift+Left do the same with the keyboard. A file can be open in both halves, and closing it in one leaves it open in the other. Both rows are there again after a restart.
 - **Open to the Side:** Ctrl+Enter opens a file beside the one in use, in the file tree, in Go to File and on a search result. Ctrl+K F12, or a click with Ctrl and Alt, does it with the definition of a name.
-- **The terminal knows your commands.** PowerShell, Git Bash and the Command Prompt tell Hex where a command begins, how it ended and in which folder it ran. The line that you type is coloured and completed, and the palette can go to the previous command, copy the output of the last one or run it again. The files of your shell stay as they are, and the setting Shell integration switches it off.
+- **The terminal knows your commands.** PowerShell, Git Bash and the Command Prompt tell Hex where a command begins, how it ended and in which folder it ran. The line that you type is colored and completed, and the palette can go to the previous command, copy the output of the last one or run it again. The files of your shell stay as they are, and the setting Shell integration switches it off.
 - **View: Toggle Maximized Panel** gives the terminal or the problems the place of the editor too, as does the button beside the one that hides the panel. The text comes back when you go to it or open a file.
 - **Edit: Fold All Except Here** with Ctrl+K Ctrl+-, **Edit: Unfold All Except Here** with Ctrl+K Ctrl+= and **Go: Parent Fold**.
 - **F4 and Shift+F4** go to the next and the previous result of the search in all files, wherever the keyboard is.
 - **Notifications: Accept Primary Action** (Ctrl+Shift+A) presses the first button of the newest notification, and **Notifications: Close All** closes them.
-
-### Changed
-
-- The fields of `Environment3D` stand in groups, such as `fog: { density: 0.02 }`, in scenes, in prefabs and in the Inspector, and the component `Weather` has become part of it.
 
 ### Better
 
@@ -37,14 +38,14 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A notification from the list of the bell has its buttons again.
 - The first letter typed into a new PowerShell isn't lost any more when the PC is busy.
 - A terminal finds the programs that Hex finds, such as those of an environment that was active when Hex was started, and `hidl` by its name.
-- A breakpoint that works has its colour in the list of breakpoints too. It was grey there until the program was started again.
+- A breakpoint that works has its color in the list of breakpoints too. It was grey there until the program was started again.
 - While a program is paused, the values behind a line use the whole room to the right of it, and no lone dot stands behind the first one.
 - Only what has the keyboard shows a caret. The text used to show one too while you typed into the terminal, the Debug Console or the palette.
 - Tabs near the buttons at the right end of their row can be clicked, closed and dragged. With an editor of half the width that could be all of them.
 - A tab that is dragged along its row and brought back to where it was taken is in its old place again. It stayed one place further on.
 - An editor that is split keeps the caret in both halves. The one that was left used to go to the first line.
 - The gear at the lower left stays in its corner when the panel at the bottom opens.
-- Models and prefabs show their textures on their cards in Assets and in the tree. One whose colours come from a texture was grey there, and a dark one is easier to see now.
+- Models and prefabs show their textures on their cards in Assets and in the tree. One whose colors come from a texture was grey there, and a dark one is easier to see now.
 - Nothing stays highlighted, and no card stays open over the code, when the pointer leaves the window.
 - **What is added to a 3D scene stands on what is in the middle of the viewport:** the ground, a terrain or a table, by its own lower edge. That goes for the menu for new entities and for what is dropped from Assets. A lamp hangs 2.5 m above it, and a river or a path lies on it with all its points. Things used to stand in the air or inside a hill.
 - The menu for new entities and the list of components have first what begins with the typed letters. `rain` finds rain, and no longer the yard terrain.
@@ -53,6 +54,13 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - New grass in a scene with a terrain keeps off painted paths, bridges and the bed of a brook. It begins with `grows_on: base`, and in a scene without a terrain it still grows on everything.
 - The text of tooltips is sharp on a screen above 100 %. It was coarse there, with colored fringes.
 - The names in the Inspector have a column as wide as the longest one needs, and one that is still too long is cut in its middle.
+
+### Known faults
+
+- A brook, a river or a path that is added while a block on the ground is in the middle of the viewport keeps the height of that block and floats above the ground. With the ground itself in the middle it lies right.
+- Zsh, Fish and the shells of WSL don't tell Hex yet where a command begins.
+- An editor can be split into two halves, not into more.
+- Hex switches off most programs that a repository's own settings can start, but this isn't complete yet. Folders from strangers that have a `.git` inside shouldn't be opened yet.
 
 ## Release 15, 26 December 2026
 
