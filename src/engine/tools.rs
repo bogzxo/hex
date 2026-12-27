@@ -12,7 +12,7 @@ use super::color_popover::Popover;
 use super::document::{self, quoted};
 use super::inspector::{self, Kind, Property};
 use super::scene_tree::SceneTree;
-use super::{Drag, EngineWorkspaceView, Hit, environment3d};
+use super::{Drag, EngineWorkspaceView, Hit};
 
 impl EngineWorkspaceView {
     /// Where the box of `property` was last painted.
@@ -91,7 +91,7 @@ impl EngineWorkspaceView {
             return;
         };
         let at = ((x - bar.x) / bar.width.max(1.0)).clamp(0.0, 1.0);
-        let value = environment3d::even(minimum + at * (maximum - minimum), (minimum, maximum), property.unit, inspector::whole(&property.key));
+        let value = property.unit.even(minimum + at * (maximum - minimum), (minimum, maximum), inspector::whole(&property.key));
         // An angle stays one.
         let now = self.shown_value(id, &property).unwrap_or_default();
         let unit = document::measure(&now).map_or("", |(_, unit)| unit);

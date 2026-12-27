@@ -134,28 +134,32 @@ impl Models {
         }
     }
 
-    /// Prepares the next of these files for its card, once nothing else is under way. The scene comes first.
+    /// Prepares the next of these files for its card, once nothing else is under way. The scene comes first, and then the small
+    /// files, so that a single large one doesn't leave all others without a picture.
     pub fn show(&mut self, files: &[PathBuf], news: &mut Vec<News>) {
         if self.shown.is_some() || self.models.values().any(|model| model.waits.is_some()) {
             return;
         }
+        let mut next = None;
         for file in files {
             if self.had.contains_key(file) {
                 continue;
             }
-            self.had.insert(file.clone(), written(file));
-            let Ok(path) = file.strip_prefix(&self.root) else { continue };
             let size = size_of(file);
             if size > LARGEST {
+                self.had.insert(file.clone(), written(file));
                 news.push(News::Says(file.clone(), format!("{} MB", size >> 20)));
-                continue;
+            } else if next.is_none_or(|(least, _)| size < least) {
+                next = Some((size, file));
             }
-            let path = path.to_string_lossy().replace('\\', "/");
-            let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
-            let ticket = library.request(MeshSource::File(AssetPath::new(&path)), CookOptions::default());
-            self.shown = Some((file.clone(), Model { ticket, waits: Some(u32::MAX) }));
-            return;
         }
+        let Some((_, file)) = next else { return };
+        self.had.insert(file.clone(), written(file));
+        let Ok(path) = file.strip_prefix(&self.root) else { return };
+        let path = path.to_string_lossy().replace('\\', "/");
+        let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let ticket = library.request(MeshSource::File(AssetPath::new(&path)), CookOptions::default());
+        self.shown = Some((file.clone(), Model { ticket, waits: Some(u32::MAX) }));
     }
 
     /// Finds the models a document names, for the viewport on this layer. Costs nothing while the text is the same.
@@ -286,7 +290,7 @@ impl Models {
             waits = true;
             if percent != said {
                 model.waits = Some(percent);
-                news.push(News::Says(file, format!("Preparing {percent} %")));
+                news.push(News::Says(file, format!("Preparing, {percent} %")));
             }
         }
         if let Some((_, model)) = self.shown.take_if(|(_, model)| model.waits.is_none()) {

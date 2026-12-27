@@ -14,14 +14,15 @@ use horizon_graphics::{Canvas, Font};
 use horizon_ui::lists::middle_cut;
 use horizon_ui::{Paint, Theme};
 
-use super::super::color_popover::{curve_points, paint_curve};
+use super::super::color_popover::{byte, curve_points, paint_curve};
 use super::super::document::{measure, unquote};
 use super::super::tags::TAGS;
 use super::super::thumbs::{self, ThumbCache};
-use super::super::{Hit, Region, environment3d, prefabs, tags};
+use super::super::{Hit, Region, prefabs, tags};
 use super::{Item, Kind, Missing, PAINTED, Property, last, parts as numbers_of};
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Icon, Look, Rows, State, control, corner, height, icon, line, space, text};
+use crate::words::counted;
 
 /// The field with the number beside a slider.
 const NUMBER: f32 = 62.0;
@@ -107,7 +108,7 @@ pub(super) fn label_column(font: &Font, items: &[Item], row: f32) -> f32 {
 fn unit<'a>(property: &Property, written: &'a str) -> &'a str {
     match written {
         "deg" => "\u{b0}",
-        "" if !property.unit.is_empty() => property.unit,
+        "" if !property.unit.name.is_empty() => property.unit.name,
         "" if last(&property.key) == "rotation" => "\u{b0}",
         "" if property.component.is_none() && property.kind == Kind::Triple && &*property.key == "position" => "m",
         written => written,
@@ -118,7 +119,7 @@ fn unit<'a>(property: &Property, written: &'a str) -> &'a str {
 fn number_and_unit<'a>(property: &Property, raw: &'a str) -> (Cow<'a, str>, &'a str) {
     let written = measure(raw).map_or("", |(_, unit)| unit);
     let number = raw.strip_suffix(written).unwrap_or(raw);
-    let shown = environment3d::in_unit(number, property.unit).map_or(Cow::Borrowed(number), Cow::Owned);
+    let shown = property.unit.show(number).map_or(Cow::Borrowed(number), Cow::Owned);
     (shown, unit(property, written))
 }
 
@@ -149,6 +150,25 @@ pub(in super::super) fn summary(lines: &[Item]) -> String {
     });
     let said: Vec<_> = said.take(2).collect();
     if said.is_empty() { "Default".to_owned() } else { said.join(", ") }
+}
+
+/// What a list says that is too long to be read in a field, such as the 14 points of a path. `key` is what the field is called.
+fn many(key: &str, raw: &str) -> Option<String> {
+    let inside = raw.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inside.len() < 16 {
+        return None;
+    }
+    let mut depth = 0;
+    let commas = inside.trim_end_matches(',').chars().filter(|c| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        *c == ',' && depth == 0
+    });
+    let one = key.rsplit('_').next().and_then(|word| word.strip_suffix('s')).unwrap_or("value");
+    Some(counted(commas.count() + 1, one))
 }
 
 /// The name of a file without its folders and its ending.
@@ -287,10 +307,22 @@ impl Brush<'_, '_> {
                     "" if property.kind == Kind::Reference => "None",
                     text if property.kind == Kind::Reference => name_of_file(text),
                     text if property.kind == Kind::Color => {
-                        said = text.strip_prefix("0x").map_or_else(|| text.to_owned(), |digits| format!("#{}", digits.to_uppercase()));
+                        let digits = text.strip_prefix("0x").or_else(|| text.strip_prefix('#'));
+                        said = match (digits, prefabs::parse_tint(text)) {
+                            (Some(digits), _) => format!("#{}", digits.to_uppercase()),
+                            // Three numbers in the file say little, and next to another color nothing at all.
+                            (None, Some(color)) => format!("#{:02X}{:02X}{:02X}", byte(color.r), byte(color.g), byte(color.b)),
+                            (None, None) => text.to_owned(),
+                        };
                         &said
                     }
-                    text => text,
+                    text => match many(last(&property.key), text) {
+                        Some(count) => {
+                            said = count;
+                            &said
+                        }
+                        None => text,
+                    },
                 };
                 self.box_with(area, text, is_set, opens, x);
             }

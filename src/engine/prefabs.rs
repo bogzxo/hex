@@ -173,9 +173,18 @@ fn parse_bool_field(raw: &str) -> Option<bool> {
     raw.trim().parse().ok()
 }
 
-/// A colour as a scene file writes it: `0xRRGGBB`, `#RRGGBB`, or either with alpha.
+/// A color as a scene file writes it: `0xRRGGBB`, `#RRGGBB`, either with alpha, or three or four numbers as in
+/// `(0.13, 0.25, 0.21)`, where 1 is the whole of a channel.
 pub(super) fn parse_tint(raw: &str) -> Option<Color> {
     let trimmed = raw.trim().trim_matches('"');
+    if let Some(inside) = trimmed.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
+        let parts: Option<Vec<f32>> = inside.split(',').map(super::document::number).collect();
+        return match parts?[..] {
+            [r, g, b] => Some(Color::rgba(r, g, b, 1.0)),
+            [r, g, b, a] => Some(Color::rgba(r, g, b, a)),
+            _ => None,
+        };
+    }
     let hex = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))

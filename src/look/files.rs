@@ -61,7 +61,10 @@ impl Kind {
 }
 
 const FILE: Kind = Kind::own(Icon::File, Family::Other, "file");
-const SPRITE: Kind = Kind::own(Icon::Sprite, Family::Material, "sprite");
+const IMAGE: Kind = Kind::own(Icon::Sprite, Family::Material, "image");
+/// What an image is for, where the place it lies in says it.
+pub const TEXTURE: Kind = Kind::own(Icon::Sprite, Family::Material, "texture");
+pub const PAINT_MAP: Kind = Kind::own(Icon::Terrain, Family::Material, "paint map");
 const MODEL: Kind = Kind::own(Icon::Mesh, Family::Model, "model");
 const SOUND: Kind = Kind::own(Icon::Sound, Family::Sound, "sound");
 const TILE_MAP: Kind = Kind::own(Icon::Layers, Family::Scene, "tilemap");
@@ -95,11 +98,11 @@ const KINDS: &[(&str, Kind)] = &[
     (".sheet.hor", Kind::own(Icon::Sprite, Family::Motion, "sprite sheet")),
     (".tiles.hor", TILE_SET),
     (".hor", Kind::own(Icon::Script, Family::Script, "script")),
-    (".png", SPRITE),
-    (".jpg", SPRITE),
-    (".jpeg", SPRITE),
-    (".ase", SPRITE),
-    (".aseprite", SPRITE),
+    (".png", IMAGE),
+    (".jpg", IMAGE),
+    (".jpeg", IMAGE),
+    (".ase", IMAGE),
+    (".aseprite", IMAGE),
     (".glb", MODEL),
     (".gltf", MODEL),
     (".obj", MODEL),
@@ -204,6 +207,7 @@ mod tests {
             ("docker-compose.yml", "docker-compose.yml", "Docker"),
             ("Dockerfile", "Dockerfile", "Docker"),
             ("ci.yml", "ci", "YAML"),
+            ("paint/hills.png", "hills", "image"),
             ("Cargo.toml", "Cargo.toml", "file"),
             (".gitignore", ".gitignore", "file"),
             ("", "", "file"),

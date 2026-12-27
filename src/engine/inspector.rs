@@ -22,6 +22,7 @@ use super::document::{
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
+use super::units::{self, Unit};
 use super::{Hit, Region, environment3d, pipeline, prefabs, scene_tree, schema3d};
 use crate::look::parts::{self as drawn, Face, Weight};
 use crate::look::{Icon, Look, Rows, State, corner, height, line, space};
@@ -112,7 +113,7 @@ pub(super) struct Property {
     pub kind: Kind,
     pub range: Option<(f32, f32)>,
     /// What its number counts, where the value doesn't say it.
-    pub unit: &'static str,
+    pub unit: Unit,
     /// What the script has for it while no document has a value.
     pub plain: Option<Rc<str>>,
     /// The cases of the enum it is one of.
@@ -129,7 +130,7 @@ impl Property {
             key: key.into(),
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
-            unit: "",
+            unit: units::NONE,
             plain: None,
             words: None,
         }
@@ -176,7 +177,7 @@ fn range(key: &str) -> (f32, f32) {
 
 /// Whether a field counts something, so that a slider stops at whole numbers.
 pub(super) fn whole(key: &str) -> bool {
-    matches!(last(key), "gi_rays" | "gi_bounces")
+    matches!(last(key), "gi_rays" | "gi_bounces" | "steps" | "sides" | "chunks")
 }
 
 /// What a component calls a field. One of a copy's prefab has the name of the component before that, and one in a group of
@@ -1174,8 +1175,12 @@ fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
 pub(super) fn known_property(component: usize, kind: &str, field: &schema3d::Field, raw: &str) -> Property {
     let mut property = Property::new(Some(component), &field.name, raw);
     (property.kind, property.range) = (schema3d::editor(field.kind), None);
-    if let Some((range, unit)) = environment3d::shown(kind, &field.name).filter(|_| measure(raw).is_some()) {
-        (property.kind, property.range, property.unit) = (Kind::Bounded, Some(range), unit);
+    if let Some((range, unit)) = units::of(kind, &field.name) {
+        property.unit = unit;
+        // Several numbers, and one that is open, have no place on a slider.
+        if range.is_some() && measure(raw).is_some() {
+            (property.kind, property.range) = (Kind::Bounded, range);
+        }
     }
     property
 }

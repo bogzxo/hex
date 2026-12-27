@@ -16,7 +16,7 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{EventCtx, Paint};
 
 use super::camera3d::{Eye, Flight};
-use super::label;
+use super::loading3d::{Left, Loading};
 use super::scene_tree::ROW;
 
 /// The layer of the scene editor. Each viewport needs one of its own, because the renderer keeps the last frame of every
@@ -126,6 +126,8 @@ pub(super) struct Stage3D {
     pub counts: bool,
     /// Goes before the quality that the world asks for.
     pub detail: Option<Detail3D>,
+    /// What is still on its way.
+    loading: Option<Loading>,
 }
 
 /// The box round an entity and everything below it.
@@ -169,6 +171,7 @@ impl Stage3D {
             culls: [true; 2],
             counts: false,
             detail: None,
+            loading: None,
         }
     }
 
@@ -229,6 +232,10 @@ impl Stage3D {
             shown = self.extractor.extract(world, 1.0, &views);
         }
         frame.world3d = Some(shown);
+        let (meshes, textures) = self.extractor.left_to_load();
+        let was_drawn = self.extractor.was_drawn();
+        let work = if meshes > 0 { self.extractor.work_to_load()[0] } else { 0.0 };
+        self.loading = Loading::next(self.loading.take(), Left { meshes, textures, work, was_drawn }, Instant::now());
         if let Some(next) = self.next_frame() {
             wake(frame, next);
         }
@@ -243,10 +250,8 @@ impl Stage3D {
     /// Shows the layer that [`draw`](Self::draw) has filled by the time the canvas is drawn.
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
         paint_layer(ctx, self.layer, area);
-        if !self.extractor.was_drawn() {
-            let text = "Preparing the viewport";
-            let at = area.center() - Vec2::new(ctx.font.measure(text, 13.0).x * 0.5, 8.0);
-            label(ctx.canvas, ctx.font, text, at.x, at.y, ctx.theme.text_dim());
+        if let Some(loading) = &self.loading {
+            loading.paint(ctx, area);
         }
     }
 

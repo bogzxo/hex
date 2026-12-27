@@ -11,7 +11,7 @@ use super::document::{
 };
 use super::assets_dock::Category;
 use super::inspector::{self, Kind, Property, parts};
-use super::{EngineWorkspaceView, document, environment3d, path3d, place_write, prefabs};
+use super::{EngineWorkspaceView, document, path3d, place_write, prefabs};
 
 /// The prefabs that entities are copies of, each read once.
 #[derive(Default)]
@@ -217,7 +217,11 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
     }
     let (value, unit) = measure(raw)?;
     let next = match property.range {
-        Some(range) => environment3d::even(value + by, range, property.unit, inspector::whole(&property.key)).clamp(range.0, range.1),
+        // Who typed a value beyond the slider doesn't lose it at the first touch.
+        Some(range) => {
+            let next = property.unit.even(value + by, range, inspector::whole(&property.key));
+            next.clamp(range.0.min(value), range.1.max(value))
+        }
         None if solid => round(value + by, 1000.0),
         None => value + by,
     };

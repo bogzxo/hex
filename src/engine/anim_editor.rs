@@ -13,6 +13,7 @@ use horizon_ui::Paint;
 use super::{Hit, Region, thumbs};
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Icon, Look, OFF, State as Touch, corner, line, space, text};
+use crate::words::counted;
 
 /// How much of the width the playing frame takes at most, and the least that it and the sheet have.
 const PREVIEW_SHARE: f32 = 0.24;
@@ -111,7 +112,7 @@ impl State {
             let value = self.value(*control).to_string();
             self.values[slot] = value;
         }
-        self.size = format!("{width} \u{d7} {height} px \u{b7} {total} cells");
+        self.size = format!("{width} \u{d7} {height} px \u{b7} {}", counted(total as usize, "cell"));
     }
 
     /// Where frame `index` of the sheet starts, in texels.

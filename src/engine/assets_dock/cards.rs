@@ -23,6 +23,8 @@ const AS_LIST: f32 = 0.06;
 /// The size in the middle, at which a card is as large as the table says.
 pub(super) const USUAL: f32 = 0.5;
 const SLIDER: f32 = 84.0;
+/// How much larger than chosen cards get at most where there are only a few.
+const FEW: f32 = 1.4;
 /// The search takes no more room than this, and gives way down to that.
 const SEARCH: [f32; 2] = [120.0, 300.0];
 /// The least that is left for the names of the folders.
@@ -39,12 +41,18 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    pub fn new(size: f32, width: f32, row: f32) -> Self {
+    /// For `count` files in a body as large as `room`, where a row of the list is `row` high.
+    pub fn new(size: f32, count: usize, room: Vec2, row: f32) -> Self {
+        let width = room.x;
         if size < AS_LIST {
             let one = Vec2::new(width, row);
             return Self { columns: 1, step: one, size: one, is_list: true };
         }
-        let grown = SIZES[0] + (SIZES[1] - SIZES[0]) * size.min(1.0);
+        let chosen = SIZES[0] + (SIZES[1] - SIZES[0]) * size.min(1.0);
+        // A few of them take some of the room that would stay empty beside and below them.
+        let beside = ((width + space::GAP) / count.max(1) as f32 - space::GAP) / card::WIDTH;
+        let below = (room.y - card::WORDS - space::INNER) / card::PICTURE;
+        let grown = (chosen * FEW).min(beside).min(below).max(chosen);
         let wide = (card::WIDTH * grown).round().min(width.max(1.0));
         let high = (card::PICTURE * grown).round() + card::WORDS;
         let columns = ((width + space::GAP) / (wide + space::GAP)).floor().max(1.0) as usize;
@@ -78,7 +86,7 @@ fn says(dock: &AssetsDock, file: usize, thumb: &Thumb) -> String {
     if let Some(note) = dock.notes.get(path) {
         return note.to_string();
     }
-    let word = if row.category == Some(Category::Textures) { "texture" } else { row.kind.word };
+    let word = row.kind.word;
     match thumb {
         Thumb::Ready(Shot { of: Some([wide, high]), .. }) => format!("{word}, {wide} \u{d7} {high}"),
         _ => word.to_owned(),
@@ -154,7 +162,7 @@ impl AssetsDock {
     pub(super) fn paint_assets(&self, ctx: &mut Paint<'_>, body: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
         let (t, font) = (ctx.theme, ctx.font);
         let shown = self.shown();
-        let grid = Grid::new(self.size, body.width, t.rows().list);
+        let grid = Grid::new(self.size, shown.len(), body.size(), t.rows().list);
         if shown.is_empty() {
             let said = if self.files.is_empty() { "The project has no files yet" } else { "Nothing here has that name or is of that kind" };
             parts::word(ctx.canvas, font, Rect::new(body.x, body.y, body.width, height::BUTTON), said, text::NAME, t.quiet());
@@ -374,8 +382,8 @@ mod tests {
     fn cards_fill_their_line_and_the_smallest_are_a_list() {
         for width in [300.0, 1252.0, 1892.0, 3812.0] {
             for size in [0.1, 0.3, USUAL, 0.8, 1.0] {
-                let grid = Grid::new(size, width, 27.0);
                 let body = Rect::new(14.0, 40.0, width, 200.0);
+                let grid = Grid::new(size, 60, body.size(), 27.0);
                 let first = grid.place(body, 0, 0.0);
                 let last = grid.place(body, grid.columns - 1, 0.0);
                 assert_eq!(first.x, body.x);
@@ -385,9 +393,13 @@ mod tests {
                 assert!(grid.overflow(grid.columns * 9, body.height) > grid.overflow(grid.columns * 8, body.height));
             }
         }
-        let usual = Grid::new(USUAL, 1892.0, 27.0);
+        let room = Vec2::new(1892.0, 200.0);
+        let usual = Grid::new(USUAL, 13, room, 27.0);
         assert_eq!((usual.columns, usual.size), (13, Vec2::new(card::WIDTH, card::PICTURE + card::WORDS)));
-        let list = Grid::new(0.0, 500.0, 27.0);
+        // Six of them had half of the line for themselves and stayed small.
+        let few = Grid::new(USUAL, 6, room, 27.0);
+        assert!(few.size.x > usual.size.x * 1.3 && few.size.y <= room.y && few.overflow(6, room.y) == 0.0, "{few:?}");
+        let list = Grid::new(0.0, 10, Vec2::new(500.0, 200.0), 27.0);
         assert!(list.is_list && list.overflow(10, 200.0) == 70.0);
         assert_eq!(list.first(54.0), 2);
     }

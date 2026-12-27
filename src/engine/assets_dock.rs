@@ -19,7 +19,7 @@ use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, ThumbCache};
 use super::{Hit, Region};
-use crate::look::files::Kind;
+use crate::look::files::{self, Kind};
 use crate::look::parts;
 use crate::look::{Density, Look, Rows, State, height, space};
 
@@ -223,6 +223,11 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
                 }));
         if texture { Some(Category::Textures) } else { category }
     };
+    // The brush of a terrain and that of the plants keep there what somebody painted.
+    let is_painted = |path: &Path| {
+        let folder = path.parent().filter(|folder| folder.parent() == root);
+        folder.and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case("paint"))
+    };
     let mut rows: Vec<Row> = files
         .iter()
         .map(|path| {
@@ -231,13 +236,19 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            let (kind, short) = cards::named(path);
+            let (mut kind, short) = cards::named(path);
+            let mut category = category(path);
+            if category == Some(Category::Sprites) && is_painted(path) {
+                (kind, category) = (files::PAINT_MAP, Some(Category::Textures));
+            } else if category == Some(Category::Textures) {
+                kind = files::TEXTURE;
+            }
             Row {
                 kind,
                 short,
                 lower: relative.to_ascii_lowercase(),
                 relative: relative.into(),
-                category: category(path),
+                category,
                 maps: 0,
                 base: None,
                 textures: Vec::new(),
@@ -677,7 +688,10 @@ impl AssetsDock {
         let (body, rows) = (Self::inside(bounds), self.rows_now.get());
         match self.tab {
             Tab::Markers => self.over.get(),
-            Tab::Assets => Grid::new(self.size, body.width, rows.list).overflow(self.shown().len(), body.height),
+            Tab::Assets => {
+                let count = self.shown().len();
+                Grid::new(self.size, count, body.size(), rows.list).overflow(count, body.height)
+            }
             Tab::Console => self.console_overflow(rows, body.height),
             Tab::Profiler => self.profiler_overflow(rows, body.height),
             Tab::Animation => 0.0,
@@ -818,6 +832,14 @@ mod tests {
         let expected =
             ["Sprites", "Sprites", "Models", "Models", "Textures", "Sprites", "Textures", "Textures"];
         assert_eq!(kinds, expected);
+    }
+
+    #[test]
+    fn a_painted_map_of_a_terrain_is_no_sprite() {
+        let files = ["paint/hills.png", "textures/moss.jpg", "sprites/tree.png", "sprites/paint/coat.png"];
+        let rows = rows(Some(Path::new("game")), &files.map(|file| Path::new("game").join(file)));
+        let words: Vec<_> = rows.iter().map(|row| row.kind.word).collect();
+        assert_eq!(words, ["paint map", "texture", "image", "image"]);
     }
 
     #[test]

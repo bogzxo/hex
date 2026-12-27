@@ -48,12 +48,21 @@ const EASINGS: [(&str, [f32; 4]); 5] = [
 ];
 const EASING_TITLES: [&str; 5] = ["Linear", "Ease", "In", "Out", "In-out"];
 
+/// How the file writes a color. It keeps the form it had.
+#[derive(Clone, Copy)]
+enum Form {
+    /// `0x6f6a62`, or the same in quotes.
+    Number { is_quoted: bool },
+    /// `"#6f6a62"`
+    Hash,
+    /// `(0.13, 0.25, 0.21)`
+    Channels,
+}
+
 enum Kind {
     Color {
         hsva: [f32; 4],
-        /// How the file wrote it: with `#`, in quotes.
-        hash: bool,
-        quoted: bool,
+        form: Form,
         /// Whether the file gave it an alpha.
         alpha: bool,
     },
@@ -77,7 +86,7 @@ pub(super) struct Popover {
     plot: std::cell::Cell<[Rect; 3]>,
 }
 
-fn byte(value: f32) -> u32 {
+pub(super) fn byte(value: f32) -> u32 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
@@ -132,9 +141,12 @@ impl Popover {
             property,
             kind: Kind::Color {
                 hsva: color.to_hsva(),
-                hash: plain.starts_with('#'),
-                quoted: trimmed.starts_with('"'),
-                alpha: digits.len() == 8,
+                form: match plain.as_bytes().first() {
+                    Some(b'(') => Form::Channels,
+                    Some(b'#') => Form::Hash,
+                    _ => Form::Number { is_quoted: trimmed.starts_with('"') },
+                },
+                alpha: if plain.starts_with('(') { plain.matches(',').count() == 3 } else { digits.len() == 8 },
             },
             text: String::new(),
             anchor,
@@ -192,27 +204,22 @@ impl Popover {
     /// The value as the file is to write it.
     pub fn value(&self) -> String {
         match &self.kind {
-            Kind::Color {
-                hsva,
-                hash,
-                quoted,
-                alpha,
-            } => {
+            Kind::Color { hsva, form, alpha } => {
                 let color = Color::from_hsva(hsva[0], hsva[1], hsva[2], hsva[3]);
-                let mut hex = format!(
-                    "{}{:02x}{:02x}{:02x}",
-                    if *hash { "#" } else { "0x" },
-                    byte(color.r),
-                    byte(color.g),
-                    byte(color.b)
-                );
-                if *alpha || byte(color.a) != 255 {
+                let has_alpha = *alpha || byte(color.a) != 255;
+                let mut hex = format!("{:02x}{:02x}{:02x}", byte(color.r), byte(color.g), byte(color.b));
+                if has_alpha {
                     hex.push_str(&format!("{:02x}", byte(color.a)));
                 }
-                if *quoted || *hash {
-                    format!("\"{hex}\"")
-                } else {
-                    hex
+                match form {
+                    Form::Number { is_quoted: false } => format!("0x{hex}"),
+                    Form::Number { is_quoted: true } => format!("\"0x{hex}\""),
+                    Form::Hash => format!("\"#{hex}\""),
+                    Form::Channels => {
+                        let part = |value: f32| (value * 1000.0).round() / 1000.0;
+                        let (r, g, b) = (part(color.r), part(color.g), part(color.b));
+                        if has_alpha { format!("({r}, {g}, {b}, {})", part(color.a)) } else { format!("({r}, {g}, {b})") }
+                    }
                 }
             }
             Kind::Curve { points, named } => {
@@ -431,4 +438,28 @@ fn paint_grip(canvas: &mut Canvas, t: &Theme, track: Rect, share: f32) {
     let grip = Rect::new(x - GRIP * 0.5, track.y - line::MARK, GRIP, track.height + line::MARK * 2.0);
     canvas.stroke_rect(grip.expand(line::THIN), line::MARK, line::THIN, t.shade());
     canvas.stroke_rect(grip, line::MARK, line::MARK, Color::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn popover(raw: &str) -> Popover {
+        Popover::color(0, Property::new(Some(0), "color", raw), raw, Rect::ZERO)
+    }
+
+    #[test]
+    fn a_color_keeps_the_form_it_has_in_the_file() {
+        // A river has its color as three numbers. It was shown as white and written back as a number of another kind.
+        for raw in ["(0.13, 0.25, 0.21)", "(0.13, 0.25, 0.21, 0.5)", "0x6f6a62", "0x6f6a6280", "\"#6f6a62\"", "\"0x6f6a62\""] {
+            assert_eq!(popover(raw).value(), raw);
+        }
+    }
+
+    #[test]
+    fn a_swatch_goes_into_the_file_in_the_same_form() {
+        let mut river = popover("(0.13, 0.25, 0.21)");
+        river.preset(0);
+        assert_eq!(river.value(), "(1, 1, 1)");
+    }
 }

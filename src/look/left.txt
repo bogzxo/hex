@@ -32,7 +32,7 @@
 1 engine/gizmos3d.rs
 6 engine/markers3d.rs
 2 engine/path3d.rs
-2 engine/prefabs.rs
+4 engine/prefabs.rs
 5 engine/presets3d.rs
 1 engine/rig3d/bones.rs
 2 engine/rig3d/colliders.rs
