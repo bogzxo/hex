@@ -134,7 +134,7 @@ impl DebugPanel {
             seen: Seen::default(),
             starts: Vec::new(),
             folds: Folds::default(),
-            list: LineList::new(""),
+            list: LineList::new("").with_heads_apart(),
             rows: Vec::new(),
             tools: Vec::new(),
             typed: None,

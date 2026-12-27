@@ -891,14 +891,20 @@ impl super::HexApp {
         // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
         let mut fix_request = None;
-        if let Some(wb_id) = self.workbench_host
+        let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
+        // Touching a widget lays it out again.
+        let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
+            host.dock_host.ensure_pane_ui(BOTTOM_ID).get::<ProblemsPanel>(id).is_some_and(ProblemsPanel::has_news)
+        });
+        if has_news
+            && let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
         {
             let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
             if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
                 self.queue.extend(panel.drain_app_actions());
                 fix_request = panel.take_fix_request();
-                if panel.take_clear_requested() {
+                if panel.take_forget_request() {
                     self.tools.clear_build_problems();
                     self.terminal_problems.clear();
                     self.diagnostics_dirty = true;
@@ -955,17 +961,6 @@ impl super::HexApp {
                     OutputStream::System,
                     false,
                 );
-            }
-            LspEvent::ServerMissing {
-                spec_name,
-                install_hint,
-                ..
-            } => {
-                let msg = match install_hint {
-                    Some(h) => format!("Language server '{spec_name}' is not installed ({h})"),
-                    None => format!("Language server '{spec_name}' is not installed"),
-                };
-                self.set_status(msg, false);
             }
             LspEvent::ServerFailed { server_key, reason } => {
                 let failed = self.tools.lsp.failed_server(&server_key).map(|(spec, path)| {
@@ -1289,9 +1284,6 @@ impl super::HexApp {
                 DocumentLifecycleOutcome::NeedsTrust { notice }
                 | DocumentLifecycleOutcome::Missing(notice) => {
                     self.tools_note_missing_server(notice);
-                }
-                DocumentLifecycleOutcome::Failed { server_key, reason } => {
-                    self.set_status(format!("'{server_key}' failed: {reason}"), true);
                 }
                 _ => {}
             }

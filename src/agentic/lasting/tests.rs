@@ -170,7 +170,8 @@ fn tidy() {
     fs::create_dir_all("new/deep").expect("a folder");
     fs::write("new/deep/Extra.hor", "namespace Runner.Extra;\n").expect("written");
     let game = fs::read_to_string("scripts/Game.hor").expect("the script");
-    fs::write("scripts/Game.hor", game.replace("=> 0", "=> 1")).expect("written");
+    // As many programs do, without a thought for how the lines ended.
+    fs::write("scripts/Game.hor", game.replace("=> 0", "=> 1").replace("\r\n", "\n")).expect("written");
     fs::rename("scripts/Walker.hor", "scripts/Goer.hor").expect("moved");
     fs::write("icon.png", [137_u8, 80, 78, 71, 1]).expect("written");
 }

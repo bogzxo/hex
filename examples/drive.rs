@@ -50,6 +50,8 @@
 //!                          `until steps 5 60`, which only go on after that time
 //! stop                     stop the agent in front
 //! undo                     take back what its last turn has changed
+//! reject_all               take back all that is in its list of changes
+//! fault program            end its program in the middle of what it does. `fault hex` ends Hex itself, without closing anything
 //! report out.json          write what the chat in front has done: times, tokens, cost, each step, the questions with their answers and how
 //!                          long the frames took since the last `tell`
 //! ```
@@ -673,6 +675,13 @@ impl Hex {
             "until" => self.until(&words),
             "stop" => self.code().app().chat_stops(),
             "undo" => println!("  {}", self.code().app().chat_undoes()),
+            "reject_all" => println!("  {}", self.code().app().chat_rejects_all()),
+            "fault" if rest.trim() == "program" => println!("  the program of the agent {}", if self.code().app().chat_program_breaks() { "was ended" } else { "doesn't run" }),
+            "fault" if rest.trim() == "hex" => {
+                println!("  Hex ends without a word");
+                let _ = std::io::stdout().flush();
+                std::process::exit(9);
+            }
             "report" => self.report(Path::new(rest.trim())),
             "in" => self.go_to(usize::from(rest == "engine")),
             "size" => {

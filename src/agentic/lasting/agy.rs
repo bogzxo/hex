@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, quoted, says_signed_out, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, quoted, says_signed_out, text};
 use crate::agentic::driver::{DriverEvent, ToolsAccess, TurnRequest, Used};
 use crate::agentic::model::{PermissionMode, PlanItem, PlanState};
 use crate::agentic::models;
@@ -36,6 +36,8 @@ pub struct Agy {
     tools: Option<ToolsAccess>,
     known: Option<String>,
     session: Option<String>,
+    /// What goes along with the first message of a new session.
+    about: Option<String>,
     waiting: Vec<Ask>,
     /// The prompts that have no answer yet.
     prompts: usize,
@@ -70,6 +72,7 @@ impl Agy {
             tools: request.tools.clone(),
             known: request.session.clone(),
             session: None,
+            about: None,
             waiting: Vec::new(),
             prompts: 0,
             sent: HashMap::new(),
@@ -102,6 +105,7 @@ impl Agy {
             self.session = Some(known);
             self.send(Sent::Session { carried_on: true }, "session/resume", &params, out);
         } else {
+            self.about = self.tools.as_ref().map(|_| about_project(&self.folder));
             self.send(Sent::Session { carried_on: false }, "session/new", &params, out);
         }
     }
@@ -121,7 +125,9 @@ impl Agy {
         self.set("mode", word(ask.mode), out);
         self.prompts += 1;
         self.pieces.end();
-        let params = json!({ "sessionId": self.session, "prompt": [{ "type": "text", "text": ask.text }] });
+        let words = [Some(ask.text.clone()), self.about.take()].into_iter().flatten();
+        let prompt: Vec<Value> = words.map(|text| json!({ "type": "text", "text": text })).collect();
+        let params = json!({ "sessionId": self.session, "prompt": prompt });
         self.send(Sent::Prompt, "session/prompt", &params, out);
     }
 

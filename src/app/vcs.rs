@@ -1,28 +1,14 @@
 //! Hex IDE application integration for Source Control, real editor diffs, 3-way merge conflict
 //! resolution, commit/stash previews, and inline Git blame annotations.
 //!
-//! Host wiring (owned by `src/app.rs`):
-//! - Declare `pub mod vcs;` in `src/app.rs`.
-//! - Add `vcs_state: vcs::VcsState` initialized with `vcs::VcsState::default()` on `HexApp`.
-//! - Replace the `vcs.pump()` block in `poll_background_modules` with `self.vcs_poll(dt);`.
-//! - Replace `branch_text` in `sync_status_bar` with `self.vcs_branch_label()`.
-//! - Forward `Action::Custom(raw)` starting with `"vcs:"` to `self.vcs_handle_custom_action(raw)`.
-//! - Center-UI merge editor (single authority, see below): route `ActionOrigin::Center` actions
-//!   through `self.vcs_handle_center_action(widget, &action)`, fold `self.vcs_merge_visible()` into
-//!   `sync_extensions_visibility`, and call `self.vcs_hide_merge()` wherever a document, the
-//!   extensions manager or a contributed view takes the center.
+//! The app calls `vcs_poll` in every frame. It takes what git has read in the background, and puts the bars of changed lines and the
+//! note on the line of the caret on the active `CodeEditor`. The lists of branches and tags are in `branches`, the changes of a file
+//! in `changes`.
 //!
-//! Editor wiring done in `vcs_poll`: git gutter bars and the caret-line blame note are put on
-//! the active `CodeEditor` (`set_line_changes`, `set_line_note`), and the background fetch timer
-//! runs. Optional host hook: `vcs_forget_tab(path)` on tab close. The lists of branches and tags
-//! are in `branches`.
-//!
-//! The merge editor is ONE `MergeConflictView` registered in the center `Ui` (hidden until a
-//! session opens) and addressed only through `VcsState::merge_widget`. Its session, undo history
-//! and result buffer live in that widget alone; `VcsState` keeps only the file path as a mirror,
-//! so there is no second view or buffer to drift. Hiding it (opening a file, the extensions
-//! manager) keeps the buffer; closing it keeps unsaved work as a draft; only a successful save or
-//! an explicit discard drops it.
+//! There is one merge editor, a `MergeConflictView` in the center `Ui`, addressed only through `VcsState::merge_widget`, and one tab
+//! for it, see `merge_tab`. Its session, history and text live in that widget alone. `VcsState` keeps only the path of the file, so
+//! there is no second view or buffer to drift. Going to another tab keeps the text, closing the tab keeps unsaved work as a draft.
+//! Only a successful save or an explicit discard drops it.
 //!
 //! Merge save flow (never writes or stages on the UI thread's say-so alone):
 //! 1. Save in the merge editor queues a `MergeSaveRequest` (after explicit confirmation when
@@ -42,12 +28,13 @@ mod branch_tests;
 mod branches;
 mod changes;
 mod clone;
+mod merge_tab;
 mod refused;
 mod trust;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
@@ -58,13 +45,13 @@ use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
 use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
-use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
+use crate::editor::{ChangeAction, DiffKind, DiffSide, EditorTab, EditorViewConfig, TabId, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::permalink::{LinkUse, LinkedPlace};
 use crate::words::counted;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::{
-    BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
+    BinaryVersions, DetailPreview, DiskKind, DiskStamp, GRAPH_COMMITS, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
     MergeWorkResult, Notice, OpenRequest, SourceControlView, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
@@ -106,6 +93,10 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git",
     ),
     ("vcs.merge.reset", "Git: Reset Conflict", "Git"),
+    ("vcs.merge.rest_current", "Git: Accept Current for All Open Conflicts", "Git"),
+    ("vcs.merge.rest_incoming", "Git: Accept Incoming for All Open Conflicts", "Git"),
+    ("vcs.merge.start_over", "Git: Start the Merge of This File Over", "Git"),
+    ("vcs.merge.base", "Git: Show What Both Sides Began With", "Git"),
     ("vcs.merge.undo", "Git: Undo Merge Edit", "Git"),
     ("vcs.merge.redo", "Git: Redo Merge Edit", "Git"),
     ("vcs.merge.save", "Git: Complete Merge", "Git"),
@@ -214,9 +205,9 @@ pub(super) struct VcsState {
     /// Last known "the loaded session has unsaved choices" (refreshed every `vcs_poll`), so
     /// `&self` queries such as `vcs_has_unsaved_drafts` need no widget access.
     merge_dirty_hint: bool,
-    /// Whether the merge editor currently owns the center area (false while hidden behind a
-    /// document or manager; the session and buffer survive hiding).
-    merge_shown: bool,
+    /// The tab of that session, and the place the editor was given there.
+    merge_tab: Option<TabId>,
+    merge_place: Option<Rect>,
     /// The look of the editors that the merge editor has too, and its zoom.
     merge_look: Option<(EditorViewConfig, f32)>,
     /// Sessions that arrived before the center `Ui` could host the widget; retried on poll.
@@ -320,6 +311,7 @@ impl super::HexApp {
         self.vcs_offer_when_refused();
         self.vcs_apply_diff_when_ready();
         self.vcs_follow_versions();
+        self.vcs_name_sides();
         self.vcs_show_question();
 
         let mut sessions = std::mem::take(&mut self.vcs_state.deferred_sessions);
@@ -338,7 +330,13 @@ impl super::HexApp {
         self.vcs_check_merge_flow_timeout();
         self.vcs_dress_merge();
         self.vcs_drain_merge_saves();
-        self.vcs_state.merge_dirty_hint = self.vcs_merge_dirty();
+        let is_dirty = self.vcs_merge_dirty();
+        if self.vcs_state.merge_dirty_hint != is_dirty {
+            self.vcs_state.merge_dirty_hint = is_dirty;
+            // Its tab has a dot.
+            self.tabs_dirty = true;
+        }
+        self.vcs_tell_merge_standing();
 
         self.vcs_sync_gutter(dt);
         if self.settings.borrow().git_blame {
@@ -469,10 +467,6 @@ impl super::HexApp {
             self.vcs_drain_merge_saves();
             return true;
         }
-        if raw == "vcs:merge_close" {
-            self.vcs_close_merge();
-            return true;
-        }
         false
     }
 
@@ -524,21 +518,17 @@ impl super::HexApp {
         self.vcs_state.merge_path.is_some()
     }
 
-    /// Whether the merge editor should own the center area right now. Fold this into
-    /// `sync_extensions_visibility` (editor, welcome, manager and tab bar hidden while true).
-    pub(super) fn vcs_merge_visible(&self) -> bool {
-        self.vcs_state.merge_shown
-            && self.vcs_state.merge_path.is_some()
-            && self.vcs_state.merge_widget.is_some()
-    }
-
     /// Whether the open merge session holds choices or edits that are not saved.
-    pub(super) fn vcs_merge_dirty(&mut self) -> bool {
-        self.vcs_merge_mut(|view| view.has_unsaved_changes())
-            .unwrap_or(false)
+    pub(super) fn vcs_merge_dirty(&self) -> bool {
+        self.vcs_look_at_merge(MergeConflictView::has_unsaved_changes).unwrap_or(false)
     }
 
-    /// Brings a hidden merge session back to the center and focuses it.
+    /// Whether the tab of the merge has a dot.
+    pub(super) fn vcs_merge_has_dot(&self) -> bool {
+        self.vcs_state.merge_dirty_hint
+    }
+
+    /// Brings the tab with the merge to the front.
     pub(super) fn vcs_show_merge(&mut self) {
         if self.vcs_open_merge_of_text() {
             return;
@@ -550,9 +540,7 @@ impl super::HexApp {
             );
             return;
         }
-        self.vcs_state.merge_shown = true;
-        self.vcs_sync_merge_layout();
-        self.vcs_focus_merge();
+        self.vcs_select_merge_tab();
     }
 
     /// Opens the merge editor for the file on show, when it has a conflict and isn't the one that is open there already.
@@ -578,45 +566,21 @@ impl super::HexApp {
         true
     }
 
-    /// Hides the merge editor so a document, the extensions manager or a contributed view can
-    /// take the center. The session, buffer, undo history and any pending save confirmation are
-    /// untouched; `vcs_show_merge` brings them back.
-    pub(super) fn vcs_hide_merge(&mut self) {
-        if !self.vcs_state.merge_shown {
-            return;
-        }
-        self.vcs_state.merge_shown = false;
-        self.vcs_sync_merge_layout();
-    }
-
-    /// Gives keyboard focus to the merge editor (no-op while it is hidden).
-    pub(super) fn vcs_focus_merge(&mut self) {
-        if !self.vcs_merge_visible() {
-            return;
-        }
-        let id = self.vcs_state.merge_widget;
-        self.with_center_ui(|center_ui| center_ui.set_keyboard_focus(id));
-        if let Some(wb_id) = self.workbench_host {
-            self.ui.set_keyboard_focus(Some(wb_id));
-        }
-    }
-
     /// Removes the merge editor from the center `Ui` (workspace close, window rebuild, quit).
     /// Unsaved choices stay in memory as a draft; nothing is written.
     pub(super) fn vcs_teardown_merge(&mut self) {
         self.vcs_stash_merge_draft();
+        self.vcs_drop_merge_tab();
         let id = self.vcs_state.merge_widget.take();
         self.vcs_state.merge_path = None;
         self.vcs_state.merge_repo = None;
         self.vcs_state.merge_dirty_hint = false;
-        self.vcs_state.merge_shown = false;
         self.vcs_state.pending_save_confirm = None;
         if let Some(id) = id {
             self.with_center_ui(|center_ui| {
                 center_ui.remove(id);
             });
         }
-        self.vcs_sync_merge_layout();
     }
 
     /// Routes an action emitted by a center-`Ui` widget. Returns `true` when `widget` is the
@@ -671,6 +635,10 @@ impl super::HexApp {
                     "vcs.merge.reset" => self
                         .vcs_merge_mut(|v| v.accept_selected(MergeChoice::Unresolved))
                         .unwrap_or(false),
+                    "vcs.merge.rest_current" => self.vcs_merge_mut(|v| v.accept_open(MergeChoice::Mine)).is_some(),
+                    "vcs.merge.rest_incoming" => self.vcs_merge_mut(|v| v.accept_open(MergeChoice::Theirs)).is_some(),
+                    "vcs.merge.start_over" => self.vcs_merge_mut(MergeConflictView::start_over).is_some(),
+                    "vcs.merge.base" => self.vcs_merge_mut(MergeConflictView::toggle_base).is_some(),
                     "vcs.merge.undo" => {
                         self.vcs_merge_mut(MergeConflictView::undo).unwrap_or(false)
                     }
@@ -1025,38 +993,11 @@ impl super::HexApp {
         self.vcs_merge_mut(MergeConflictView::take_zoomed_font_size).flatten()
     }
 
-    /// Applies `merge_shown` to the center: merge editor visible, everything else it replaces
-    /// hidden; the usual extension/editor/welcome visibility is restored when it is not.
-    fn vcs_sync_merge_layout(&mut self) {
-        let show = self.vcs_merge_visible();
-        // Let the app's own rules decide editor / welcome / manager first.
-        self.sync_extensions_visibility();
-        let merge_id = self.vcs_state.merge_widget;
-        let slot_id = self.editor_slot;
-        self.with_center_ui(|center_ui| {
-            if let Some(id) = merge_id {
-                center_ui.set_visible(id, show);
-            }
-            if show {
-                if let Some(slot) = slot_id {
-                    center_ui.set_visible(slot, false);
-                }
-            }
-        });
-        if show {
-            // Until `sync_extensions_visibility` itself consults `vcs_merge_visible`, make sure
-            // nothing else paints or takes the tab bar over the merge editor.
-            if let Some(wb_id) = self.workbench_host {
-                if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
-                    wb.show_tab_bar = false;
-                }
-            }
-            self.welcome.set_visible(&mut self.ui, false);
-        }
-    }
-
     /// Takes and processes the Save requests the merge editor queued (each exactly once).
     fn vcs_drain_merge_saves(&mut self) {
+        if self.vcs_look_at_merge(MergeConflictView::asks_host) != Some(true) {
+            return;
+        }
         let requests = self
             .vcs_merge_mut(MergeConflictView::take_save_requests)
             .unwrap_or_default();
@@ -1075,9 +1016,8 @@ impl super::HexApp {
         self.vcs_state.merge_path = None;
         self.vcs_state.merge_repo = None;
         self.vcs_state.merge_dirty_hint = false;
-        self.vcs_state.merge_shown = false;
         self.vcs_state.pending_save_confirm = None;
-        self.vcs_sync_merge_layout();
+        self.vcs_drop_merge_tab();
     }
 
     /// Explicitly resolves a save paused because conflict markers were still unresolved.
@@ -1165,15 +1105,11 @@ impl super::HexApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| want_path.to_string_lossy().into_owned());
-        let (kind, title) = if want_staged {
-            (DiffKind::Staged, format!("{name} (Staged)"))
-        } else {
-            (DiffKind::Changes, format!("{name} (Working Tree)"))
-        };
+        let kind = if want_staged { DiffKind::Staged } else { DiffKind::Changes };
         let known = self.open_tabs();
         match binary {
             Some(versions) if is_picture_path(&want_path) => {
-                self.previews_compare_versions(&want_path, want_staged, title, versions);
+                self.previews_compare_versions(&want_path, want_staged, name, versions);
                 if self.look_at_new_tab(&known) {
                     self.after_tab_change();
                 }
@@ -1187,7 +1123,7 @@ impl super::HexApp {
             None => {}
         }
         self.with_editor(|ed| {
-            ed.open_diff(&want_path, kind, title, &before, &after, None);
+            ed.open_diff(&want_path, kind, name, &before, &after, None);
         });
         if self.look_at_new_tab(&known) {
             self.layout_dirty = true;
@@ -1236,6 +1172,40 @@ impl super::HexApp {
                 }
             }
         }
+    }
+
+    /// Says above the two sides of a comparison which commit the old one is of, and when the file was written.
+    fn vcs_name_sides(&mut self) {
+        for beside in [false, true] {
+            let Some((path, staged)) = self.documents_shown_diff_of_git(beside) else { continue };
+            let sides = self.vcs_sides_of(&path, staged);
+            if self.documents_look_at_diff(beside, |diff| *diff.sides() != sides) == Some(true) {
+                self.documents_with_diff(beside, |diff| diff.set_sides(sides));
+            }
+        }
+    }
+
+    fn vcs_sides_of(&mut self, path: &Path, staged: bool) -> [DiffSide; 2] {
+        let mut vcs = self.vcs.borrow_mut();
+        let root = vcs.repo_for_path(path).map(|repository| repository.root.clone());
+        let commit = root.and_then(|root| {
+            let is_of_it = vcs.graph().repo.as_ref().is_some_and(|of| path_key(of) == path_key(&root));
+            if !is_of_it && !vcs.graph().loading {
+                vcs.request_graph(root, None, GRAPH_COMMITS);
+                return None;
+            }
+            let head = vcs.graph().rows.iter().filter(|_| is_of_it).map(|row| &row.commit).find(|commit| commit.is_head)?;
+            Some(format!("{}, {}", head.subject, format_relative_time(head.timestamp_secs, now_unix_secs())))
+        });
+        let commit = commit.unwrap_or_else(|| "the last commit".to_owned());
+        if staged {
+            return [DiffSide::new("Before", commit), DiffSide::new("Now", "staged")];
+        }
+        let before = if vcs.file_state(path).staged { "staged".to_owned() } else { commit };
+        let tab = self.editor.tabs().iter().find(|tab| tab.note() == DiffKind::Changes.note() && tab.is_of(path));
+        let saved = tab.and_then(EditorTab::saved_at).and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let now = saved.map_or_else(|| "in the folder".to_owned(), |at| format!("saved {}", format_relative_time(at.as_secs() as i64, now_unix_secs())));
+        [DiffSide::new("Before", before), DiffSide::new("Now", now)]
     }
 
     /// Does something with one change of the comparison in the window, the one that the caret is in. `false` when there is none.
@@ -1674,10 +1644,8 @@ impl super::HexApp {
         self.vcs_merge_mut(|view| view.set_session(session));
         self.vcs_state.merge_path = Some(path);
         self.vcs_state.merge_repo = repo;
-        self.vcs_state.merge_shown = true;
-        self.vcs_sync_merge_layout();
+        self.vcs_open_merge_tab(name.clone());
         self.vcs_dress_merge();
-        self.vcs_focus_merge();
         let restored = match &draft {
             Some(draft) => self
                 .vcs_merge_mut(|view| view.restore_draft(draft))

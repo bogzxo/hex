@@ -2,17 +2,16 @@
 
 use std::path::Path;
 
-use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
+use horizon_ui::look::{Icon, corner, line, parts, space, text};
+use horizon_ui::theme::Tone;
 use horizon_ui::widget::Paint;
 
-use super::LABEL_PX;
 use crate::vcs::hidl_structural::{SemanticChange, color_of, is_meaning_path, semantic_changes};
 
-const ROW_H: f32 = 22.0;
-const PAD: f32 = 12.0;
-const SWATCH: f32 = 12.0;
+const ROW_H: f32 = 28.0;
+const SWATCH: f32 = 14.0;
 
 /// A row, with its texts made once.
 enum Row {
@@ -71,49 +70,43 @@ impl Meaning {
 
     /// `Entity`, then `property  before → after` for each of its changes. Only the rows in view are drawn.
     pub fn paint(&self, ctx: &mut Paint<'_>, body: Rect) {
-        ctx.canvas.fill_rect(body, ctx.theme.surface);
-        let font = Font::ui();
-        let semi = font.semibold();
+        let (theme, font) = (ctx.theme, Font::ui());
+        ctx.canvas.fill_rect(body, theme.background);
         let first = (self.scroll / ROW_H) as usize;
         let shown = (body.height / ROW_H) as usize + 2;
-        let text_h = font.line_height(LABEL_PX);
         let name_w = (body.width * 0.28).clamp(120.0, 280.0);
-        let value_w = ((body.width - name_w - PAD * 4.0 - 20.0) * 0.5).max(80.0);
+        let arrow_w = 2.0 * space::APART;
+        let value_w = ((body.width - name_w - space::EDGE * 3.0 - arrow_w) * 0.5).max(80.0);
         ctx.canvas.clipped(body, |canvas| {
             for (at, row) in self.rows.iter().enumerate().skip(first).take(shown) {
-                let y = body.y + at as f32 * ROW_H - self.scroll;
-                let ty = (y + (ROW_H - text_h) * 0.5).round();
-                let (name, before, after, before_color, after_color) = match row {
+                let place = Rect::new(body.x + space::EDGE, body.y + at as f32 * ROW_H - self.scroll, body.width - 2.0 * space::EDGE, ROW_H);
+                let (name, sides) = match row {
                     Row::Entity(name) => {
-                        canvas.text(&semi, name, Vec2::new(body.x + PAD, ty), LABEL_PX, ctx.theme.text);
+                        parts::word(canvas, &parts::bold(), place, name, text::NAME, theme.ink());
                         continue;
                     }
                     Row::Property { name, before, after, before_color, after_color, .. } => {
-                        (name, before, after, before_color, after_color)
+                        (name, [(before, before_color, theme.quiet()), (after, after_color, theme.ink_of(Tone::Warning))])
                     }
                 };
-                let name_x = body.x + PAD * 2.0;
-                canvas.clipped(Rect::new(name_x, y, name_w, ROW_H), |canvas| {
-                    canvas.text(&font, name, Vec2::new(name_x, ty), LABEL_PX, ctx.theme.muted);
-                });
-                let before_x = name_x + name_w + PAD;
-                let after_x = before_x + value_w + 20.0;
-                for (mut x, value, color, ink) in [
-                    (before_x, before, before_color, ctx.theme.muted),
-                    (after_x, after, after_color, ctx.theme.text),
-                ] {
-                    let cell = Rect::new(x, y, value_w, ROW_H);
-                    if let Some(color) = color {
-                        let swatch = Rect::new(x, y + 5.0, SWATCH, SWATCH);
-                        canvas.rounded_rect(swatch, 3.0, *color);
-                        canvas.stroke_rect(swatch, 3.0, 1.0, ctx.theme.line());
-                        x += SWATCH + 5.0;
+                let mut x = place.x + space::EDGE;
+                parts::word(canvas, &font, Rect::new(x, place.y, name_w, ROW_H), name, text::NAME, theme.ink());
+                x += name_w;
+                for (nth, (value, color, ink)) in sides.into_iter().enumerate() {
+                    if nth == 1 {
+                        parts::sign(canvas, Rect::new(x, place.y, arrow_w, ROW_H), Icon::ARROW_RIGHT, text::SMALL, theme.quiet());
+                        x += arrow_w;
                     }
-                    canvas.clipped(cell, |canvas| {
-                        canvas.text(&font, value, Vec2::new(x, ty), LABEL_PX, ink);
-                    });
+                    let mut cell = Rect::new(x, place.y, value_w, ROW_H);
+                    if let Some(color) = color {
+                        let swatch = Rect::new(x, place.y + (ROW_H - SWATCH) * 0.5, SWATCH, SWATCH);
+                        canvas.rounded_rect(swatch, corner::FIELD, *color);
+                        canvas.stroke_rect(swatch, corner::FIELD, line::THIN, theme.line());
+                        cell = Rect::new(swatch.right() + space::NEAR, cell.y, (value_w - SWATCH - space::NEAR).max(0.0), ROW_H);
+                    }
+                    parts::word(canvas, &font, cell, value, text::NAME, ink);
+                    x += value_w;
                 }
-                canvas.text(&font, "\u{2192}", Vec2::new(after_x - 16.0, ty), LABEL_PX, ctx.theme.muted);
             }
         });
     }

@@ -18,13 +18,13 @@ use horizon_text::TextPosition;
 use horizon_ui::Theme;
 use horizon_ui::editor::{BlankRows, CodeEditor, LineHighlight, RangeHighlight};
 
-use self::compared::{Compared, Same, WordMark, lines_of, new_of, old_of, with_lines};
+pub(crate) use self::compared::{WordMark, changed_words};
+use self::compared::{Compared, Same, lines_of, new_of, old_of, with_lines};
 use self::meaning::Meaning;
 use super::{EditorViewConfig, apply_view_config};
 use crate::vcs::diff::{DiffHunk, DiffText};
 use crate::vcs::hidl_structural::SemanticChange;
 
-const LABEL_PX: f32 = 12.0;
 /// Whose the blank rows of an editor are: those that keep the sides level, and the one that stands for lines that are folded away.
 const LEVEL: &str = "level";
 const HIDDEN: &str = "unchanged";
@@ -83,22 +83,28 @@ impl DiffKind {
         matches!(self, Self::Changes | Self::Saved)
     }
 
-    pub const fn left_label(self) -> &'static str {
+    /// The word behind the name of the file in its tab.
+    pub const fn note(self) -> &'static str {
         match self {
-            Self::Changes => "Index (Staged)",
-            Self::Staged => "HEAD (Committed)",
-            Self::Saved => "Saved on Disk",
-            Self::Compare => "Original",
+            Self::Changes => "changes",
+            Self::Staged => "staged",
+            Self::Saved => "not saved",
+            Self::Compare => "",
         }
     }
 
-    pub const fn right_label(self) -> &'static str {
-        match self {
-            Self::Changes => "Working Copy",
-            Self::Staged => "Index (Staged)",
-            Self::Saved => "Unsaved Buffer",
-            Self::Compare => "Modified",
-        }
+    /// What the sides are as long as nobody knows more about them.
+    fn sides(self, title: &str) -> [DiffSide; 2] {
+        let says = match self {
+            Self::Changes => ["as it was staged or committed last", "in the folder"],
+            Self::Staged => ["the last commit", "staged"],
+            Self::Saved => ["saved in the folder", "not saved yet"],
+            Self::Compare => {
+                let (one, other) = title.split_once(" \u{2194} ").unwrap_or(("Before", "Now"));
+                return [one, other].map(|name| DiffSide { name: name.to_owned(), says: String::new() });
+            }
+        };
+        [DiffSide::new("Before", says[0]), DiffSide::new("Now", says[1])]
     }
 
     const fn actions(self) -> &'static [ChangeAction] {
@@ -108,6 +114,20 @@ impl DiffKind {
             Self::Saved => &[ChangeAction::Revert],
             Self::Compare => &[],
         }
+    }
+}
+
+/// What stands above one side of a comparison.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffSide {
+    pub name: String,
+    /// What it is, in quiet words.
+    pub says: String,
+}
+
+impl DiffSide {
+    pub fn new(name: impl Into<String>, says: impl Into<String>) -> Self {
+        Self { name: name.into(), says: says.into() }
     }
 }
 
@@ -128,27 +148,30 @@ pub enum DiffViewAction {
     /// A change was staged or unstaged: `text` is what the staged version is to be instead of `was`. `whole` when nothing is left of
     /// the file's changes on this side, so that a new file or a deleted one can be staged as such.
     Stage { was: String, text: String, whole: bool },
-    SaveWorkingCopy,
 }
 
-/// The colours behind changed lines, and behind the words in them that changed.
+/// The colors behind changed lines, behind the words in them that changed, and of the numbers of those lines.
 #[derive(Clone, Copy, PartialEq)]
 struct Colors {
     added: Color,
     removed: Color,
     added_words: Color,
     removed_words: Color,
+    added_number: Color,
+    removed_number: Color,
 }
 
 impl Colors {
-    /// A light page needs about twice as much of a colour as a dark one before a line stands out from the white.
+    /// A light page needs about twice as much of a color as a dark one before a line stands out from the white.
     fn of(theme: &Theme) -> Self {
-        let (line, words) = if theme.is_dark() { (0.16, 0.30) } else { (0.24, 0.34) };
+        let (line, words) = if theme.is_dark() { (0.11, 0.30) } else { (0.20, 0.34) };
         Self {
             added: theme.success.with_alpha(line),
             removed: theme.danger.with_alpha(line),
             added_words: theme.success.with_alpha(words),
             removed_words: theme.danger.with_alpha(words),
+            added_number: theme.go(),
+            removed_number: theme.wrong(),
         }
     }
 }
@@ -186,6 +209,9 @@ pub struct SideBySideDiff {
     not_text: bool,
     colors: Colors,
     pointer: Vec2,
+    /// The change that the pointer is at.
+    over: Option<usize>,
+    sides: [DiffSide; 2],
 }
 
 fn show_change_lines(editor: &mut CodeEditor, lines: Vec<LineHighlight>, words: Vec<RangeHighlight>) {
@@ -221,8 +247,10 @@ impl SideBySideDiff {
             editor
         };
         let right_editor = editor(&after_text, !kind.is_editable());
+        let title = title.into();
         let mut diff = Self {
-            title: title.into(),
+            sides: kind.sides(&title),
+            title,
             kind,
             look: DiffLook::default(),
             compared: Compared::default(),
@@ -243,6 +271,7 @@ impl SideBySideDiff {
             not_text: false,
             colors: Colors::of(&Theme::default()),
             pointer: Vec2::new(-1.0, -1.0),
+            over: None,
             path,
             before_text,
             after_text,
@@ -373,18 +402,26 @@ impl SideBySideDiff {
         self.is_editable() && !self.right_editor.document().text_equals(&self.after_text)
     }
 
+    pub fn sides(&self) -> &[DiffSide; 2] {
+        &self.sides
+    }
+
+    /// What stands above the two sides from now on.
+    pub fn set_sides(&mut self, sides: [DiffSide; 2]) {
+        self.sides = sides;
+    }
+
     pub fn hunks(&self) -> &[DiffHunk] {
         &self.compared.hunks
     }
 
+    /// Which of the changes it is at.
     pub fn summary(&self) -> String {
-        let count = self.compared.hunks.len();
-        if count == 0 {
-            return if self.only_space { "Only whitespace changed" } else { "No changes" }.to_owned();
+        match self.compared.hunks.len() {
+            0 if self.only_space => "only whitespace changed".to_owned(),
+            0 => "no changes".to_owned(),
+            count => format!("change {} of {count}", self.current.min(count - 1) + 1),
         }
-        let noun = if count == 1 { "change" } else { "changes" };
-        let (added, removed) = (self.compared.added(), self.compared.removed());
-        format!("{}/{count} {noun}   +{added} -{removed}", self.current.min(count - 1) + 1)
     }
 
     pub fn left_editor(&self) -> &CodeEditor {
@@ -397,6 +434,10 @@ impl SideBySideDiff {
 
     pub fn right_editor_mut(&mut self) -> &mut CodeEditor {
         &mut self.right_editor
+    }
+
+    pub fn wants_something(&self) -> bool {
+        !self.actions.is_empty()
     }
 
     pub fn take_actions(&mut self) -> Vec<DiffViewAction> {
@@ -465,6 +506,7 @@ impl SideBySideDiff {
         self.only_space =
             self.look.ignore_space && self.compared.hunks.is_empty() && lines_of(&self.before_text) != lines_of(after);
         self.current = self.current.min(self.compared.hunks.len().saturating_sub(1));
+        self.over = None;
         let [old, new] = self.compared.blanks();
         self.left_editor.set_blank_rows(LEVEL, &old);
         self.right_editor.set_blank_rows(LEVEL, &new);
@@ -474,7 +516,7 @@ impl SideBySideDiff {
         self.meaning.read(&self.path, &self.before_text, after);
     }
 
-    /// Wears the colours of a theme that may be another one than when it was seen last.
+    /// Wears the colors of a theme that may be another one than when it was seen last.
     pub(crate) fn take_colors(&mut self, theme: &Theme) {
         let colors = Colors::of(theme);
         if self.colors != colors {
@@ -499,21 +541,21 @@ impl SideBySideDiff {
         self.unified = Some(text);
     }
 
-    /// Colours what changed.
+    /// Colors what changed.
     fn mark(&mut self) {
-        let Colors { added, removed, added_words, removed_words } = self.colors;
+        let Colors { added, removed, added_words, removed_words, added_number, removed_number } = self.colors;
         let Compared { hunks, old_words, new_words, .. } = &self.compared;
-        let run = |lines: std::ops::Range<usize>, color| {
-            (!lines.is_empty()).then(|| LineHighlight { line: lines.start, count: lines.len(), color })
+        let run = |lines: std::ops::Range<usize>, color, number| {
+            (!lines.is_empty()).then(|| LineHighlight { line: lines.start, count: lines.len(), color, number: Some(number) })
         };
         show_change_lines(
             &mut self.left_editor,
-            hunks.iter().filter_map(|hunk| run(old_of(hunk), removed)).collect(),
+            hunks.iter().filter_map(|hunk| run(old_of(hunk), removed, removed_number)).collect(),
             old_words.iter().map(|mark| word(mark, mark.line, removed_words)).collect(),
         );
         show_change_lines(
             &mut self.right_editor,
-            hunks.iter().filter_map(|hunk| run(new_of(hunk), added)).collect(),
+            hunks.iter().filter_map(|hunk| run(new_of(hunk), added, added_number)).collect(),
             new_words.iter().map(|mark| word(mark, mark.line, added_words)).collect(),
         );
         let Some(text) = &self.unified else { return };
@@ -521,6 +563,7 @@ impl SideBySideDiff {
             line: run.line,
             count: run.count,
             color: if run.added { added } else { removed },
+            number: Some(if run.added { added_number } else { removed_number }),
         });
         // Where in the one text a line of a change is: first come the old lines, and then the new ones.
         let place = |mark: &WordMark, right: bool| {

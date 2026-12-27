@@ -12,6 +12,7 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_text::TextPosition;
 use horizon_ui::editor::CodeEditor;
+use horizon_ui::units::at_a_glance;
 use horizon_ui::{InlineLineValue, LineHeat, Ui};
 
 use crate::bridge::AppAction;
@@ -55,10 +56,6 @@ impl HeatRequest {
     }
 }
 
-/// What stands between two values written on the same line.
-const VALUE_SEPARATOR: &str = "  \u{b7}  ";
-/// The most values the editor writes on one line.
-const VALUES_PER_LINE: usize = 3;
 /// How long function costs stand before they are counted again, in milliseconds.
 const COSTS_EVERY_MS: u64 = 1000;
 
@@ -293,6 +290,8 @@ fn lines_of_names(lines: &[String], paused_at: usize, names: &[&str]) -> Vec<Opt
 /// `name = value` on one line, cut to a length that leaves room for the next one.
 fn value_text(name: &str, value: &str) -> String {
     let flat = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    // The panel and the card of the value have all its digits.
+    let flat = at_a_glance(&flat);
     if flat.chars().count() <= MOST_VALUE_CHARS {
         return format!("{name} = {flat}");
     }
@@ -911,9 +910,7 @@ fn value_zones(
     values: &[InlineLineValue],
 ) -> Vec<ValueZone> {
     let lines = code.document().lines();
-    let px = (code.font_size() - 1.5).max(10.0);
     let height = ui.font.line_height(code.font_size());
-    let separator = ui.font.measure(VALUE_SEPARATOR, px).x;
     let mut zones = Vec::new();
     for on_line in values.chunk_by(|a, b| a.line == b.line) {
         let line = on_line[0].line;
@@ -927,21 +924,17 @@ fn value_zones(
         if end.y < bounds.y || end.y - height > bounds.bottom() {
             continue;
         }
-        let mut x = end.x + 10.0;
-        let budget = x + (bounds.right() - x).max(0.0) * 0.4;
-        for value in on_line.iter().take(VALUES_PER_LINE) {
-            let width = ui.font.measure(&value.text, px).x;
+        // The editor leaves this much behind the end of a line.
+        let from = end.x + 10.0;
+        // Costs and tests stand behind lines as well, and can't be pressed.
+        for (value, x, width) in code.line_values_between(line, from, bounds.right()).filter(|(value, ..)| on_line.contains(value)) {
             let Some((name, _)) = value.text.split_once(" = ") else {
                 continue;
             };
-            if x + width > budget {
-                break;
-            }
             zones.push(ValueZone {
                 rect: Rect::new(x, end.y - height, width, height),
                 name: name.to_owned(),
             });
-            x += width + separator;
         }
     }
     zones
@@ -1156,6 +1149,7 @@ mod tests {
     #[test]
     fn long_and_multiline_values_stay_on_one_short_line() {
         assert_eq!(value_text("a", "{\n  x: 1\n}"), "a = { x: 1 }");
+        assert_eq!(value_text("dt", "0.016666668"), "dt = 0.0167");
         let long = value_text("a", &"é".repeat(200));
         assert_eq!(long.chars().count(), "a = ".len() + MOST_VALUE_CHARS);
         assert!(long.ends_with('\u{2026}'));

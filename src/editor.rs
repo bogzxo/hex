@@ -37,8 +37,9 @@ pub use self::breadcrumbs::{
     Crumb, CrumbKind, CrumbTarget, OutlineCrumb, breadcrumbs, folder_names, outline_chain,
 };
 pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diagnostic};
+pub(crate) use self::diff::{WordMark, changed_words};
 pub use self::diff::{
-    ChangeAction, ChangeStep, DiffKind, DiffLook, DiffMode, DiffViewAction, SideBySideDiff,
+    ChangeAction, ChangeStep, DiffKind, DiffLook, DiffMode, DiffSide, DiffViewAction, SideBySideDiff,
 };
 pub use self::file_io::{
     EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
@@ -128,6 +129,8 @@ pub struct TabSummary {
     pub id: TabId,
     pub index: usize,
     pub name: String,
+    /// The quiet word behind the name of a comparison.
+    pub note: &'static str,
     pub path: Option<PathBuf>,
     pub dirty: bool,
     pub pinned: bool,
@@ -289,6 +292,8 @@ pub struct EditorTab {
     compared: RefCell<Option<Compared>>,
     /// Which of the two groups of a split have it.
     groups: [bool; 2],
+    /// The quiet word behind its name, for a comparison.
+    note: &'static str,
 }
 
 /// The key of a document, the saved text it was compared with, and whether they differ.
@@ -299,6 +304,11 @@ impl EditorTab {
         self.id
     }
 
+    /// When the file was written last, as far as Hex has seen it.
+    pub fn saved_at(&self) -> Option<std::time::SystemTime> {
+        self.disk_stamp?.modified
+    }
+
     /// Which of the two groups of a split have it.
     #[must_use]
     pub fn groups(&self) -> [bool; 2] {
@@ -307,6 +317,16 @@ impl EditorTab {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Which version of the file it shows, in a word, and nothing for the file itself.
+    pub const fn note(&self) -> &'static str {
+        self.note
+    }
+
+    /// Its name with that word, where nothing else says that it is a comparison.
+    pub fn long_name(&self) -> String {
+        if self.note.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.note) }
     }
 
     /// What it shows is in its file, which somebody else writes, as Hex does for a notebook.
@@ -555,6 +575,7 @@ impl EditorTab {
             id: self.id,
             index,
             name: self.name.clone(),
+            note: self.note,
             path: self.path.clone(),
             dirty: self.is_dirty(),
             pinned: self.pinned,
@@ -862,6 +883,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note: "",
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);
@@ -912,16 +934,16 @@ impl Editor {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        self.push_placeholder(name, Some(path))
+        self.push_placeholder(name, "", Some(path))
     }
 
     /// Opens a tab called `name` for something that is no single file, like two versions of an image. It has no
     /// path, so it doesn't come back with the session.
-    pub fn open_stand_in(&mut self, name: String) -> TabId {
-        self.push_placeholder(name, None)
+    pub fn open_stand_in(&mut self, name: String, note: &'static str) -> TabId {
+        self.push_placeholder(name, note, None)
     }
 
-    fn push_placeholder(&mut self, name: String, path: Option<&Path>) -> TabId {
+    fn push_placeholder(&mut self, name: String, note: &'static str, path: Option<&Path>) -> TabId {
         let id = self.alloc_id();
         let mut widget = CodeEditor::new("");
         widget.read_only = true;
@@ -956,6 +978,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note,
         });
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -1515,9 +1538,10 @@ impl Editor {
                 placeholder: false,
                 widget: placeholder,
                 widget_is_out: false,
-            diff_is_out: false,
-            compared: RefCell::default(),
-            groups: [false; 2],
+                diff_is_out: false,
+                compared: RefCell::default(),
+                groups: [false; 2],
+                note: kind.note(),
             });
             self.tabs.len() - 1
         };
@@ -1569,7 +1593,7 @@ impl Editor {
             });
             return Ok(None);
         }
-        let title = format!("{} (Saved ↔ Buffer)", tab.name);
+        let title = tab.name.clone();
         let line = Some(tab.caret().line);
         Ok(Some(self.open_diff(
             &path,
@@ -2965,6 +2989,7 @@ impl Editor {
             diff_is_out: false,
             compared: RefCell::default(),
             groups: [false; 2],
+            note: "",
         };
         self.tabs.push(tab);
         self.bring_forward(self.tabs.len() - 1);

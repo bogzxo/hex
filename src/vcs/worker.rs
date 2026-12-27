@@ -19,6 +19,7 @@ use super::line_diff::{self, StructuralDiff};
 use super::merge::{
     DiskStamp, GitOperation, GitUnmergedFile, MergeRefusal, MergeRefusalKind, MergeSessionData,
 };
+use super::merge_sides::{MergeCommits, conflicts_in};
 use super::permalink::{LinkUse, LinkedPlace, Permalink, permalink};
 use super::{guard, process};
 use super::refs::RefsStamp;
@@ -321,6 +322,13 @@ pub enum VcsRequest {
         path: PathBuf,
         staged: bool,
     },
+    /// Counts the conflicts in `files`, and reads the commits of both sides of a merge if they aren't those between `known`.
+    LookIntoMerge {
+        repo: PathBuf,
+        head: String,
+        known: Option<[String; 2]>,
+        files: Vec<PathBuf>,
+    },
     /// Measures the editor's `text` against Git's copy of `path` for the gutter. `staged` is the
     /// copy the host already holds; with `read_staged` the worker reads it from the index first.
     MeasureLines {
@@ -358,6 +366,7 @@ impl VcsRequest {
             | Self::LoadFileHistory { repo, .. }
             | Self::LoadDiff { repo, .. }
             | Self::LoadVersions { repo, .. }
+            | Self::LookIntoMerge { repo, .. }
             | Self::Stage { repo, .. }
             | Self::Unstage { repo, .. }
             | Self::Discard { repo, .. }
@@ -449,6 +458,7 @@ impl VcsRequest {
             | Self::LoadFileHistory { .. }
             | Self::LoadDiff { .. }
             | Self::LoadVersions { .. }
+            | Self::LookIntoMerge { .. }
             | Self::LoadBlame { .. }
             | Self::LoadGraph { .. }
             | Self::ShowCommit { .. }
@@ -574,6 +584,12 @@ pub enum VcsEvent {
         generation: u64,
     },
     VersionsLoaded(FileVersions),
+    MergeLookedInto {
+        repo: PathBuf,
+        /// Nothing when they are the known ones.
+        commits: Option<MergeCommits>,
+        conflicts: Vec<(PathBuf, usize)>,
+    },
     PermalinkMade {
         link: Result<Permalink, String>,
         then: LinkUse,
@@ -1013,6 +1029,11 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::LoadVersions { repo, path, staged } => {
             let (before, after, binary) = texts_or_bytes(&GitRepository::new(&repo), &path, staged);
             emit(tx, wake, VcsEvent::VersionsLoaded(FileVersions { path, staged, before, after, binary }));
+        }
+        VcsRequest::LookIntoMerge { repo, head, known, files } => {
+            let conflicts = files.into_iter().filter_map(|path| conflicts_in(&path).map(|count| (path, count))).collect();
+            let commits = GitRepository::new(&repo).merge_commits(&head, known.as_ref());
+            emit(tx, wake, VcsEvent::MergeLookedInto { repo, commits, conflicts });
         }
         VcsRequest::LoadDiff {
             repo,

@@ -61,6 +61,14 @@ impl From<&str> for Held {
     }
 }
 
+/// How the lines of a text end: with `\r\n` or only with `\n`. `None` where no line ends or nobody knows.
+pub type Crlf = Option<bool>;
+
+fn crlf_of(bytes: &[u8]) -> Crlf {
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    Some(end > 0 && bytes[end - 1] == b'\r')
+}
+
 /// The size of a file and when it was written, in nanoseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamp {
@@ -84,6 +92,11 @@ pub(super) fn lf(text: &str) -> String {
 
 /// What is in a file now, and `None` when it isn't there.
 pub fn read_held(path: &Path) -> std::io::Result<Option<Held>> {
+    read_whole(path).map(|read| read.map(|(held, _)| held))
+}
+
+/// As [`read_held`], with how its lines end.
+fn read_whole(path: &Path) -> std::io::Result<Option<(Held, Crlf)>> {
     let meta = match fs::metadata(path) {
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
         meta => meta?,
@@ -92,9 +105,12 @@ pub fn read_held(path: &Path) -> std::io::Result<Option<Held>> {
         return Err(ErrorKind::InvalidInput.into());
     }
     if meta.len() > MOST_FILE_BYTES {
-        return Ok(Some(Held::Large(Stamp::of(&meta))));
+        return Ok(Some((Held::Large(Stamp::of(&meta)), None)));
     }
-    fs::read(path).map(|bytes| Some(Held::of(bytes)))
+    fs::read(path).map(|bytes| {
+        let crlf = crlf_of(&bytes);
+        Some((Held::of(bytes), crlf))
+    })
 }
 
 /// A path as two of them are compared.
@@ -203,9 +219,10 @@ fn is_made(path: &Path) -> bool {
 
 #[derive(Debug, Clone)]
 enum Was {
-    Blob(Blob),
+    /// With the size of the file, which says whether Git gave it other line ends.
+    Blob(Blob, u64),
     /// `None` when there was no room for it.
-    File(Stamp, Option<Held>),
+    File(Stamp, Option<(Held, Crlf)>),
 }
 
 /// What a file was.
@@ -224,6 +241,10 @@ pub struct Differs {
     pub before: Before,
     /// `None` when it is gone.
     pub now: Option<Held>,
+    /// How its lines ended before.
+    pub crlf: Crlf,
+    /// They end in another way now.
+    pub ends_differ: bool,
 }
 
 /// A project as it was at one moment.
@@ -243,18 +264,21 @@ impl Project {
         let Listing { files: listed, repositories, in_part } = Listing::of(folder);
         let mut files = HashMap::with_capacity(listed.len());
         let mut to_read = Vec::new();
+        let mut known = Vec::new();
         for (key, (path, blob)) in listed {
             match blob {
-                Some(blob) => drop(files.insert(key, (path, Was::Blob(blob)))),
+                Some(blob) => known.push((key, path, blob)),
                 None => to_read.extend(fs::metadata(&path).ok().map(|meta| (Stamp::of(&meta), key, path))),
             }
         }
+        let sizes = sizes_of(&known.iter().map(|(_, path, _)| path.as_path()).collect::<Vec<_>>());
+        files.extend(known.into_iter().zip(sizes).map(|((key, path, blob), size)| (key, (path, Was::Blob(blob, size)))));
         // Many small files are worth more than a large one.
         to_read.sort_unstable_by_key(|(stamp, ..)| stamp.len);
         let mut room = MOST_KEPT;
         for (stamp, key, path) in to_read {
             let fits = stamp.len <= MOST_FILE_BYTES && stamp.len <= room;
-            let held = if fits { read_held(&path).ok().flatten() } else { None };
+            let held = if fits { read_whole(&path).ok().flatten() } else { None };
             room -= if held.is_some() { stamp.len } else { 0 };
             files.insert(key, (path, Was::File(stamp, held)));
         }
@@ -272,7 +296,7 @@ impl Project {
         let mut maybe: Vec<(&PathBuf, Option<&Was>)> = Vec::new();
         for (key, (path, was)) in &self.files {
             let is_same = match was {
-                Was::Blob((_, id)) => now.files.get(key).is_some_and(|(_, blob)| blob.as_ref().is_some_and(|(_, now)| now == id)),
+                Was::Blob((_, id), _) => now.files.get(key).is_some_and(|(_, blob)| blob.as_ref().is_some_and(|(_, now)| now == id)),
                 Was::File(stamp, _) => fs::metadata(path).is_ok_and(|meta| Stamp::of(&meta) == *stamp),
             };
             if !is_same {
@@ -282,7 +306,7 @@ impl Project {
         maybe.extend(now.files.iter().filter(|(key, _)| !self.files.contains_key(*key)).map(|(_, (path, _))| (path, None)));
         maybe.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
         let blobs = self.blobs(maybe.iter().filter_map(|(_, was)| match was {
-            Some(Was::Blob(blob)) => Some(blob),
+            Some(Was::Blob(blob, _)) => Some(blob),
             _ => None,
         }));
         // What was ignored and isn't any more looks like something new.
@@ -290,21 +314,24 @@ impl Project {
         let is_older = |path: &Path| fs::metadata(path).is_ok_and(|meta| [meta.created(), meta.modified()].into_iter().flatten().all(|at| at < self.began));
         let mut all = Vec::new();
         for (path, was) in maybe {
-            let Ok(now) = read_held(path) else { continue };
-            let before = match was {
+            let Ok(now) = read_whole(path) else { continue };
+            let (now, ends) = now.map_or((None, None), |(held, ends)| (Some(held), ends));
+            let known = |found: Option<(Held, Crlf)>| found.map_or((Before::Unknown, None), |(held, crlf)| (Before::Held(held), crlf));
+            let (before, crlf) = match was {
                 None if ignores_others && is_older(path) => continue,
-                None if self.in_part => Before::Unknown,
-                None => Before::Absent,
-                Some(Was::File(_, held)) => held.clone().map_or(Before::Unknown, Before::Held),
-                Some(Was::Blob(blob)) => blobs.get(blob).cloned().map_or(Before::Unknown, Before::Held),
+                None if self.in_part => (Before::Unknown, None),
+                None => (Before::Absent, None),
+                Some(Was::File(_, held)) => known(held.clone()),
+                Some(Was::Blob(blob, size)) => known(blobs.get(blob).map(|(held, bytes, crlf)| (held.clone(), ends_on_disk(held, *bytes, *crlf, *size)))),
             };
+            let ends_differ = crlf.zip(ends).is_some_and(|(before, now)| before != now);
             let is_same = match (&before, &now) {
-                (Before::Held(before), Some(now)) => before == now,
+                (Before::Held(before), Some(now)) => before == now && !ends_differ,
                 (Before::Absent, None) => true,
                 _ => false,
             };
             if !is_same {
-                all.push(Differs { path: path.clone(), before, now });
+                all.push(Differs { path: path.clone(), before, now, crlf, ends_differ });
             }
         }
         all
@@ -317,21 +344,45 @@ impl Project {
     }
 
     /// What Git has under these numbers. One program answers for all files of a repository.
-    fn blobs<'a>(&self, asked: impl Iterator<Item = &'a Blob>) -> HashMap<Blob, Held> {
+    fn blobs<'a>(&self, asked: impl Iterator<Item = &'a Blob>) -> HashMap<Blob, Read> {
         let mut by_repository: HashMap<usize, Vec<&str>> = HashMap::new();
         asked.for_each(|(at, id)| by_repository.entry(*at).or_default().push(id));
         let mut found = HashMap::new();
         for (at, ids) in by_repository {
             let asks = ids.join("\n") + "\n";
             let Ok(said) = process::run_bytes_on(&self.repositories[at], &["cat-file", "--batch"], asks.as_bytes(), PATIENCE) else { continue };
-            found.extend(read_batch(&said).into_iter().map(|(id, held)| ((at, id), held)));
+            found.extend(read_batch(&said).into_iter().map(|(id, read)| ((at, id), read)));
         }
         found
     }
 }
 
+/// What Git has of a file, how many bytes that is and how its lines end there.
+type Read = (Held, u64, Crlf);
+
+/// How the lines of a file ended that had `size` bytes, when Git has `held` of it with `bytes`. Git can write `\r\n` into the
+/// folder where it keeps `\n`, and then the file is larger by one byte for each line.
+fn ends_on_disk(held: &Held, bytes: u64, crlf: Crlf, size: u64) -> Crlf {
+    let lines = held.text().map_or(0, |text| text.bytes().filter(|byte| *byte == b'\n').count()) as u64;
+    match crlf {
+        _ if size == bytes => crlf,
+        Some(false) if size == bytes + lines => Some(true),
+        _ => None,
+    }
+}
+
+/// How large each of these files is, 0 for one that is gone.
+fn sizes_of(paths: &[&Path]) -> Vec<u64> {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from).min(8);
+    let size = |path: &&Path| fs::metadata(path).map_or(0, |meta| meta.len());
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = paths.chunks(paths.len().div_ceil(threads).max(1)).map(|part| scope.spawn(move || part.iter().map(size).collect::<Vec<_>>())).collect();
+        parts.into_iter().zip(paths.chunks(paths.len().div_ceil(threads).max(1))).flat_map(|(sizes, part)| sizes.join().unwrap_or_else(|_| vec![0; part.len()])).collect()
+    })
+}
+
 /// Reads `<id> blob <size>`, that many bytes and a line end, again and again. One that Git doesn't have is `<id> missing`.
-fn read_batch(mut said: &[u8]) -> Vec<(String, Held)> {
+fn read_batch(mut said: &[u8]) -> Vec<(String, Read)> {
     let mut found = Vec::new();
     while let Some(end) = said.iter().position(|byte| *byte == b'\n') {
         let head = String::from_utf8_lossy(&said[..end]).into_owned();
@@ -341,7 +392,7 @@ fn read_batch(mut said: &[u8]) -> Vec<(String, Held)> {
         let Some((bytes, rest)) = said.split_at_checked(size) else { break };
         // Of a file in Git LFS only a note is here, and the rest is in no repository.
         if !bytes.starts_with(b"version https://git-lfs") && size as u64 <= MOST_FILE_BYTES {
-            found.push((id.to_owned(), Held::of(bytes.to_vec())));
+            found.push((id.to_owned(), (Held::of(bytes.to_vec()), size as u64, crlf_of(bytes))));
         }
         said = rest.get(1..).unwrap_or_default();
     }
@@ -403,6 +454,30 @@ mod tests {
     }
 
     #[test]
+    fn it_is_known_how_the_lines_of_a_file_ended() {
+        // Without Git, with Git, and where Git keeps other line ends than the folder has.
+        let with_lf: &[(&str, &str)] = &[("a.txt", "one\ntwo\n"), ("b.txt", "one\ntwo\n"), ("c.txt", "one\ntwo\n")];
+        for (attributes, in_git) in [(None, None), (Some("* -text\n"), Some(&[][..])), (Some("*.txt text eol=crlf\n"), Some(with_lf))] {
+            let folder = tempfile::tempdir().expect("a folder");
+            let put = |name: &str, text: &str| fs::write(folder.path().join(name), text).expect("written");
+            attributes.iter().for_each(|text| put(".gitattributes", text));
+            ["a.txt", "b.txt", "c.txt"].iter().for_each(|name| put(name, "one\r\ntwo\r\n"));
+            if let Some(files) = in_git {
+                test_repository::make(folder.path(), &[("main", "first", files)]);
+            }
+            let before = Project::read(folder.path());
+            assert!(before.differs().is_empty(), "{attributes:?}");
+            assert_eq!(matches!(before.files[&key(&folder.path().join("a.txt"))].1, Was::Blob(..)), in_git.is_some());
+            put("a.txt", "one\nTWO\n");
+            put("b.txt", "one\ntwo\n");
+            put("c.txt", "one\r\nTWO\r\n");
+            let all: Vec<_> = before.differs().into_iter().map(|it| (it.before, it.crlf, it.ends_differ)).collect();
+            let was = || text("one\ntwo\n");
+            assert_eq!(all, [(was(), Some(true), true), (was(), Some(true), true), (was(), Some(true), false)], "{attributes:?}");
+        }
+    }
+
+    #[test]
     fn what_a_command_did_is_found_with_git_also_when_it_was_committed() {
         let folder = tempfile::tempdir().expect("a folder");
         fill(folder.path());
@@ -411,7 +486,7 @@ mod tests {
         fs::write(folder.path().join("gone.txt"), "gone too far\n").expect("written");
         fs::write(folder.path().join("own.txt"), "own\n").expect("written");
         let before = Project::read(folder.path());
-        assert!(matches!(before.files[&key(&folder.path().join("kept.txt"))].1, Was::Blob(_)));
+        assert!(matches!(before.files[&key(&folder.path().join("kept.txt"))].1, Was::Blob(..)));
         assert!(told(&before, folder.path()).is_empty());
         change(folder.path());
         fs::write(folder.path().join("own.txt"), "not own\n").expect("written");

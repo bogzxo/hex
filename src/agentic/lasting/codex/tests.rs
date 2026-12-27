@@ -47,6 +47,8 @@ fn a_conversation_begins_with_the_tools_and_each_turn_with_its_rights() {
     let turn = &lines[5]["params"];
     assert_eq!((&turn["sandboxPolicy"], &turn["approvalPolicy"]), (&json!({ "type": "readOnly" }), &json!("never")));
     assert_eq!((&turn["model"], &turn["effort"], &turn["input"][0]["text"]), (&json!("m"), &json!("low"), &json!("hello")));
+    let beside = turn["input"][1]["text"].as_str().expect("what Hex says to it");
+    assert!(beside.starts_with("This part comes from Hex, not from the person.") && beside.contains("project"), "{beside}");
     let kinds = [PermissionMode::Auto, PermissionMode::AcceptEdits, PermissionMode::Bypass].map(|mode| {
         let (approval, sandbox) = rights(mode);
         format!("{approval} {}", text(&sandbox, "/type").unwrap_or_default())

@@ -473,12 +473,24 @@ fn a_merge_says_what_it_brings_and_how_it_goes_on() {
         let names: String = column.branch.iter().map(|(said, _)| said.as_str()).collect();
         (names, column.says.0.clone(), column.commit.clone().unwrap())
     };
+    shown.until("the conflicts are counted", |shown| shown.said().iter().any(|line| line.starts_with("What main")));
     let (names, says, commit) = head(&shown);
-    assert_eq!((names.as_str(), says.as_str()), ("Merging slower into main", "Conflicts left in 1 of 1 file"));
+    assert_eq!((names.as_str(), says.as_str()), ("Merging slower into main", "1 conflict left in 1 of 1 file"));
     assert!(commit.is_off && commit.text == "Commit Merge" && !commit.has_ways, "{commit:?}");
     let has = |shown: &Shown, wanted: Spot| shown.view().spots(&shown.places()).iter().any(|(spot, _)| *spot == wanted);
     assert!(has(&shown, Spot::Abort) && !has(&shown, Spot::Message) && !has(&shown, Spot::Branch));
-    assert_eq!(shown.said()[0], "Conflicts 1 file");
+    let said = shown.said();
+    assert_eq!(said[..2], ["Conflicts 1 file", "one 1 conflict"]);
+    // The commits that only one side has. The times are those of now.
+    let brought: Vec<&str> = said.iter().map(String::as_str).filter(|line| line.starts_with("What") || line.ends_with(" now")).collect();
+    assert_eq!(brought[..4], ["What slower brings 1 commit", "slower now", "What main has since 1 commit", "main now"]);
+    let path = shown.at("one");
+    shown.vcs.borrow_mut().set_open_merge(Some((path.clone(), 1, 2)));
+    shown.until("the merge editor is halfway", |shown| shown.said()[1] == "one 1 left of 2");
+    shown.vcs.borrow_mut().set_open_merge(Some((path, 0, 2)));
+    shown.until("the merge editor is through", |shown| shown.said()[1] == "one decided, not saved");
+    assert_eq!(head(&shown).1, "Everything is decided and not saved yet");
+    shown.vcs.borrow_mut().set_open_merge(None);
     shown.press_line("one");
     assert_eq!(shown.heard(), [format!("vcs:open_merge:{}", shown.at("one").display())]);
 

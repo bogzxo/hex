@@ -29,6 +29,7 @@ use crate::dusk_mode::DuskFace;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::{Joins, Variant};
 use horizon_ui::controls::{Button, Shape, Tool, Toolbar};
+use horizon_ui::lists::TabStripView;
 use horizon_ui::look::{Icon, height, line, space, text};
 use horizon_ui::theme::Tone;
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
@@ -48,7 +49,7 @@ pub(super) struct ChromeState {
     strip_expand: Option<WidgetId>,
     strip_shown: bool,
     /// What the words of the strip were last written for.
-    strip_says: Option<[usize; 6]>,
+    strip_says: Option<[usize; 7]>,
     work_slot: Option<usize>,
     work_text: String,
     taskbar_busy: bool,
@@ -70,18 +71,45 @@ pub(super) struct ChromeState {
     /// The Command Center and the tab toolbar: their buttons, and whether they are on show.
     bars: Bars,
     center_key: Option<[u32; 8]>,
-    toolbar_key: Option<([u32; 4], bool, bool, bool)>,
+    toolbar_key: Option<([u32; 4], [bool; 4])>,
     /// Paint-only ground layer behind all four modes (`Dawn`, `Engine`, `Agentic`, `Dusk`), so that nothing is left unpainted.
     body_ground: Option<WidgetId>,
     /// The Windows backdrop and the frame's dark mode last asked of the window: `(kind, dark)`.
     backdrop_sent: Option<(BackdropKind, bool)>,
 }
 
-/// A word of the strip that is left of the closed panel. Tests are in the side bar, but how they went belongs here.
+/// A tab of the panel below, and a word of the strip that is left of it while it is closed. Tests are in the side bar, but
+/// how they went belongs here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StripWord {
+pub(super) enum StripWord {
     Panel(BottomTab),
     Tests,
+}
+
+/// All of them, from the left.
+pub(super) const STRIP: [StripWord; 5] = [
+    StripWord::Panel(BottomTab::Terminal),
+    StripWord::Panel(BottomTab::Problems),
+    StripWord::Panel(BottomTab::Output),
+    StripWord::Panel(BottomTab::DebugConsole),
+    StripWord::Tests,
+];
+
+impl StripWord {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Panel(tab) => tab.label(),
+            Self::Tests => "Tests",
+        }
+    }
+
+    /// What a press on it does.
+    pub(super) fn action(self) -> AppAction {
+        match self {
+            Self::Panel(tab) => AppAction::ShowBottomTab(tab),
+            Self::Tests => AppAction::RunCommand("test.explorer".to_owned()),
+        }
+    }
 }
 
 /// The Command Center's buttons on the title bar.
@@ -160,9 +188,13 @@ struct Bars {
     toolbar: Vec<(ToolItem, WidgetId)>,
     /// The tools for a program that is debugged. While there are any they take the place of the others.
     debug: Option<WidgetId>,
+    /// The tools for a comparison. While there are any they take the place of the usual ones, to the left of the debugger's.
+    compare: Option<WidgetId>,
     toolbar_shown: bool,
     /// The row has no room for more than their icons.
     is_narrow: bool,
+    /// The row has room for the tools of a comparison beside those of the debugger, both with their words.
+    is_wide: bool,
 }
 
 /// The field that opens Quick Open is as wide as this, or as there is room for.
@@ -177,6 +209,7 @@ const SEARCH_ALL: &str = "Search files, symbols and commands";
 const ROW_MIN: f32 = 420.0;
 const ROW_MIN_DEBUGGING: f32 = 330.0;
 const ROW_NARROW: f32 = 760.0;
+const ROW_WIDE: f32 = 1150.0;
 /// Where the Command Center and the tab toolbar stand among the widgets of the window.
 const BARS_Z: i32 = 10;
 
@@ -233,13 +266,8 @@ impl HexApp {
 
         // The panel strip.
         self.chrome.strip.clear();
-        let panels = [BottomTab::Terminal, BottomTab::Problems, BottomTab::Output, BottomTab::DebugConsole];
-        for word in panels.map(StripWord::Panel).into_iter().chain([StripWord::Tests]) {
-            let name = match word {
-                StripWord::Panel(tab) => tab.label(),
-                StripWord::Tests => "Tests",
-            };
-            let id = self.ui.add(Button::tool(name).shaped(Shape::Word));
+        for word in STRIP {
+            let id = self.ui.add(Button::tool(word.label()).shaped(Shape::Word));
             self.chrome.strip.push((word, id));
         }
         let expand = self.ui.add(Button::icon_tool(Icon::ARROW_UP));
@@ -283,12 +311,13 @@ impl HexApp {
             let id = self.chrome_add_button(button, tip);
             self.chrome.bars.toolbar.push((item, id));
         }
-        let debug = self.ui.add(Toolbar::default());
-        self.ui.set_z(debug, BARS_Z);
+        let [debug, compare] = [(); 2].map(|()| self.ui.add(Toolbar::default()));
         self.chrome.bars.debug = Some(debug);
+        self.chrome.bars.compare = Some(compare);
         let time_travel = self.ui.add(TimeTravel::new());
         self.tools_state.panel_ids.time_travel = Some(time_travel);
-        for id in [debug, time_travel] {
+        for id in [debug, compare, time_travel] {
+            self.ui.set_z(id, BARS_Z);
             place(&mut self.ui, id, Vec2::ZERO, Vec2::ZERO);
             self.ui.set_visible(id, false);
         }
@@ -296,7 +325,16 @@ impl HexApp {
 
     /// Gives the row of tabs the tools for the program that is debugged. With none of them the usual buttons are back.
     pub(super) fn chrome_show_debug_tools(&mut self, tools: Vec<Tool>) {
-        let Some(id) = self.chrome.bars.debug else {
+        self.chrome_show_tools(self.chrome.bars.debug, tools);
+    }
+
+    /// The same for the comparison in the window.
+    pub(super) fn chrome_show_compare_tools(&mut self, tools: Vec<Tool>) {
+        self.chrome_show_tools(self.chrome.bars.compare, tools);
+    }
+
+    fn chrome_show_tools(&mut self, bar: Option<WidgetId>, tools: Vec<Tool>) {
+        let Some(id) = bar else {
             return;
         };
         if self.ui.get::<Toolbar>(id).is_none_or(|bar| bar.tools() == tools) {
@@ -315,6 +353,28 @@ impl HexApp {
     pub(super) fn chrome_debug_tools_place(&self) -> Rect {
         let bar = self.chrome.bars.debug.filter(|id| self.ui.is_visible(*id));
         bar.and_then(|id| self.ui.bounds(id)).unwrap_or(Rect::ZERO)
+    }
+
+    /// Where the tools of the comparison are, nowhere without one in the window.
+    pub(super) fn chrome_compare_tools_place(&self) -> Rect {
+        let bar = self.chrome.bars.compare.filter(|id| self.ui.is_visible(*id));
+        bar.and_then(|id| self.ui.bounds(id)).unwrap_or(Rect::ZERO)
+    }
+
+    /// What they are, as long as they are on show.
+    #[cfg(test)]
+    pub(super) fn chrome_compare_tools(&self) -> &[Tool] {
+        let bar = self.chrome.bars.compare.filter(|id| self.ui.is_visible(*id));
+        bar.and_then(|id| self.ui.get::<Toolbar>(id)).map_or(&[], Toolbar::tools)
+    }
+
+    /// Whether the row of tabs has only room for the icons of a comparison's tools.
+    pub(super) fn chrome_compare_is_narrow(&self) -> bool {
+        self.chrome.bars.is_narrow || (self.chrome_has_tools(self.chrome.bars.debug) && !self.chrome.bars.is_wide)
+    }
+
+    fn chrome_has_tools(&self, bar: Option<WidgetId>) -> bool {
+        bar.and_then(|id| self.ui.get::<Toolbar>(id)).is_some_and(|bar| !bar.tools().is_empty())
     }
 
     /// Whether the row of tabs has only room for the icons of the debugger's tools.
@@ -449,10 +509,13 @@ impl HexApp {
             .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
             .is_some_and(|wb| wb.show_tab_bar);
         self.chrome.bars.is_narrow = tab_rect.width < ROW_NARROW;
+        self.chrome.bars.is_wide = tab_rect.width >= ROW_WIDE;
         let debug = self.chrome.bars.debug;
-        let is_debugging = debug
-            .and_then(|id| self.ui.get::<Toolbar>(id))
-            .is_some_and(|bar| !bar.tools().is_empty());
+        let is_debugging = self.chrome_has_tools(debug);
+        let compare = self.chrome.bars.compare;
+        let is_comparing = self.chrome_has_tools(compare);
+        // The debugger's tools are needed more.
+        let has_compare = is_comparing && !(is_debugging && self.chrome.bars.is_narrow);
         let least = if is_debugging { ROW_MIN_DEBUGGING } else { ROW_MIN };
         let shown = tab_bar_on
             && !self.dawn_chrome_hidden()
@@ -474,9 +537,7 @@ impl HexApp {
                 tab_rect.width.round().to_bits(),
                 tab_rect.height.round().to_bits(),
             ],
-            shown,
-            entity_open,
-            is_debugging,
+            [shown, entity_open, is_debugging, is_comparing],
         );
         if self.chrome.toolbar_key == Some(tkey) {
             return;
@@ -485,7 +546,7 @@ impl HexApp {
         if !shown {
             if self.chrome.bars.toolbar_shown {
                 self.chrome.bars.toolbar_shown = false;
-                let ids = self.chrome.bars.toolbar.iter().map(|&(_, id)| id).chain(debug).collect();
+                let ids = self.chrome.bars.toolbar.iter().map(|&(_, id)| id).chain(debug).chain(compare).collect();
                 self.chrome_show_bar(ids, false);
             }
             if let Some(wb_id) = self.workbench_host
@@ -498,13 +559,14 @@ impl HexApp {
         let font = self.ui.font.clone();
         let y = (tab_rect.y + (tab_rect.height - height::BUTTON) * 0.5).round();
         let mut right = tab_rect.right() - space::GAP;
-        if let Some(id) = debug.filter(|_| is_debugging) {
+        for id in debug.filter(|_| is_debugging).into_iter().chain(compare.filter(|_| has_compare)) {
             let size = self.ui.get::<Toolbar>(id).map_or(Vec2::ZERO, |bar| bar.measure(&font, Vec2::INFINITY));
             right -= size.x;
             place(&mut self.ui, id, vec2(right.round(), y), size);
+            right -= space::EDGE;
         }
         for (item, id) in self.chrome.bars.toolbar.clone().into_iter().rev() {
-            if is_debugging || (item == ToolItem::OpenInEngine && !entity_open) {
+            if is_debugging || is_comparing || (item == ToolItem::OpenInEngine && !entity_open) {
                 continue;
             }
             let width = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
@@ -521,10 +583,13 @@ impl HexApp {
         }
         self.chrome.bars.toolbar_shown = true;
         for &(item, id) in &self.chrome.bars.toolbar {
-            self.ui.set_visible(id, !is_debugging && (item != ToolItem::OpenInEngine || entity_open));
+            let has_room = !is_debugging && !is_comparing;
+            self.ui.set_visible(id, has_room && (item != ToolItem::OpenInEngine || entity_open));
         }
-        if let Some(id) = debug {
-            self.ui.set_visible(id, is_debugging);
+        for (bar, is_shown) in [(debug, is_debugging), (compare, has_compare)] {
+            if let Some(id) = bar {
+                self.ui.set_visible(id, is_shown);
+            }
         }
     }
 
@@ -811,7 +876,7 @@ impl HexApp {
             if self.documents_is_unsaved(tab) {
                 title.push_str("● ");
             }
-            title.push_str(tab.name());
+            title.push_str(&tab.long_name());
             title.push_str(" - ");
         }
         self.read_workspace_folders(|folders| {
@@ -890,12 +955,14 @@ impl HexApp {
         }
     }
 
-    /// Behind the words of the strip stands how things are: the problems, how the last task went, and how the tests did.
+    /// Behind the words of the strip and the tabs of the panel stands how things are: the problems, how the last task went, and
+    /// how the tests did.
     fn chrome_say_what_holds(&mut self) {
         let (errors, warnings) = (self.status.errors, self.status.warnings);
         let (passed, failed) = self.testing_ran();
         let changes = self.vcs_changes();
-        let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended, changes];
+        let is_mounted = usize::from(self.bottom_mounted);
+        let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended, changes, is_mounted];
         if self.chrome.strip_says == Some(holds) {
             return;
         }
@@ -905,16 +972,24 @@ impl HexApp {
             let says = if changes == 0 { String::new() } else { changes.to_string() };
             Button::say(&mut self.ui, git, &says, Tone::Neutral);
         }
-        for &(word, id) in &self.chrome.strip {
-            let (says, tone) = match word {
-                StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Danger),
-                StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Warning),
-                StripWord::Panel(BottomTab::Output) => self.terminal_state.last_task.clone().unwrap_or_default(),
-                StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Danger),
-                StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Success),
-                _ => Default::default(),
-            };
-            self.layout_dirty |= Button::say(&mut self.ui, id, &says, tone);
+        let says = STRIP.map(|word| match word {
+            StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Danger),
+            StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Warning),
+            StripWord::Panel(BottomTab::Problems) => ("none".to_owned(), Tone::Neutral),
+            StripWord::Panel(BottomTab::Output) => self.terminal_state.last_task.clone().unwrap_or_default(),
+            StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Danger),
+            StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Success),
+            _ => Default::default(),
+        });
+        for (&(_, id), (says, tone)) in self.chrome.strip.iter().zip(&says) {
+            self.layout_dirty |= Button::say(&mut self.ui, id, says, *tone);
+        }
+        if let Some(tabs) = self.bottom_tabs {
+            self.with_bottom_ui(|ui| {
+                for (at, (says, tone)) in says.iter().enumerate() {
+                    TabStripView::say(ui, tabs, at, says, *tone);
+                }
+            });
         }
     }
 
@@ -968,10 +1043,7 @@ impl HexApp {
             .map(|&(word, _)| word);
         if let Some(word) = is_strip {
             if matches!(action, Action::Pressed) {
-                self.queue.push(match word {
-                    StripWord::Panel(tab) => AppAction::ShowBottomTab(tab),
-                    StripWord::Tests => AppAction::RunCommand("test.explorer".to_owned()),
-                });
+                self.queue.push(word.action());
             }
             return true;
         }
@@ -1000,6 +1072,12 @@ impl HexApp {
         if self.chrome.bars.debug == Some(widget) {
             if let Action::Custom(id) = action {
                 self.debug_use_tool(id);
+            }
+            return true;
+        }
+        if self.chrome.bars.compare == Some(widget) {
+            if let Action::Custom(id) = action {
+                self.compare_use_tool(id);
             }
             return true;
         }

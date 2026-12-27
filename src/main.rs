@@ -7,7 +7,7 @@ use hex_ide::{CodeWindow, HexApp};
 use hex_ide::app::args::{HELP_TEXT, parse_args};
 use hex_ide::app::single_instance;
 use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
-use horizon::core::diagnostics::StartupTrace;
+use horizon::core::diagnostics::{SlowRender, StartupTrace};
 use horizon::desktop::{BoundsStore, WindowBounds, WindowIconSource};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
@@ -114,6 +114,10 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
 
+    // Whoever says that Hex stood still has the reason in its log.
+    if !SlowRender::is_on() {
+        SlowRender::set_threshold_ms(1000.0);
+    }
     // The longest part of a start, so it begins before the settings and the session are read.
     horizon::prepare_graphics();
     options.notice = hex_ide::take_earlier_settings_along();

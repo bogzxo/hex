@@ -235,7 +235,7 @@ impl HexApp {
         self.shell_state.tabs.of_terminal = true;
     }
 
-    pub(super) fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
+    pub(in crate::app) fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
         self.shell_state.menus.dismiss(&mut self.ui);
         let id = self.shell_tab_menu_widget(&model, true);
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {

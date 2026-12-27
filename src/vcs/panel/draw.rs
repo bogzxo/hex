@@ -112,7 +112,9 @@ impl SourceControlView {
         let behind = Rect::new(room.x + space::INNER, room.y, room.width - space::INNER, room.height);
         if !is_at_it && behind.width >= LEAST {
             let ink = if *tone == Tone::Neutral { t.quiet() } else { t.ink_of(*tone) };
-            parts::word(ctx.canvas, &WORDS, behind, says, text::SIDE, ink);
+            let in_short = &self.column.says_in_short;
+            let is_cut = !in_short.is_empty() && WORDS.measure(says, text::SIDE).x > behind.width;
+            parts::word(ctx.canvas, &WORDS, behind, if is_cut { in_short } else { says }, text::SIDE, ink);
         }
     }
 

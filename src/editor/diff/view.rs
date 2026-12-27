@@ -1,224 +1,81 @@
-//! The comparison on the screen: the strip with its buttons, the editors, what can be done with each change, and the rows that
-//! stand for lines that are folded away.
+//! The comparison on the screen: what its two sides are, the editors, what can be done with the change that is looked at, and the
+//! rows that stand for lines that are folded away.
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font};
+use horizon_core::Rect;
+use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
-use horizon_ui::Theme;
 use horizon_ui::editor::CodeEditor;
+use horizon_ui::look::{Face, Icon, State, Variant, height, icon, line, parts, space, text};
 use horizon_ui::widget::{Cursor, EventCtx, Paint, Widget};
-use horizon_ui::Elevation;
+use horizon_ui::Theme;
 
-use super::{ChangeAction, DiffMode, DiffViewAction, HIDDEN, LABEL_PX, LEVEL, SideBySideDiff};
+use super::{ChangeAction, DiffMode, HIDDEN, LEVEL, SideBySideDiff};
 
-const STRIP_H: f32 = 38.0;
-const HEADER_H: f32 = 22.0;
-/// The solid bar at the left edge of a changed line.
-const EDGE_BAR: f32 = 3.0;
-/// The buttons of a change, and what is around them.
-const ACTION: f32 = 20.0;
-const LANE_PAD: f32 = 3.0;
-/// How far the lines of an empty row are apart.
-const HATCH: f32 = 8.0;
-
-/// A button of the strip.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Button {
-    SideBySide,
-    Unified,
-    Meaning,
-    IgnoreSpace,
-    HideUnchanged,
-    Previous,
-    Next,
-    Save,
-}
-
-impl Button {
-    const ALL: [Self; 8] = [
-        Self::SideBySide,
-        Self::Unified,
-        Self::Meaning,
-        Self::IgnoreSpace,
-        Self::HideUnchanged,
-        Self::Previous,
-        Self::Next,
-        Self::Save,
-    ];
-
-    const fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::IgnoreSpace => Some("whitespace"),
-            Self::HideUnchanged => Some("fold"),
-            Self::Previous => Some("arrow_up"),
-            Self::Next => Some("arrow_down"),
-            _ => None,
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::SideBySide => "Side-by-Side",
-            Self::Unified => "Unified",
-            Self::Meaning => "Meaning",
-            Self::IgnoreSpace => "Ignore Whitespace at Line Ends",
-            Self::HideUnchanged => "Collapse Unchanged Lines",
-            Self::Previous => "Previous Change",
-            Self::Next => "Next Change",
-            Self::Save => "Save",
-        }
-    }
-}
+/// How far the plate of a change reaches over its first line.
+const LIFTED: f32 = 20.0;
 
 impl ChangeAction {
-    const fn icon(self) -> &'static str {
+    const fn label(self) -> &'static str {
         match self {
-            Self::Stage => "add",
-            Self::Unstage => "remove",
-            Self::Revert => "discard",
+            Self::Stage => "Stage",
+            Self::Unstage => "Unstage",
+            Self::Revert => "Revert",
         }
     }
 
-    const fn label(self) -> &'static str {
+    const fn tip(self) -> &'static str {
         match self {
-            Self::Stage => "Stage Change",
-            Self::Unstage => "Unstage Change",
-            Self::Revert => "Revert Change",
+            Self::Stage => "Take this change into the next commit",
+            Self::Unstage => "Leave this change out of the next commit",
+            Self::Revert => "Put back what was there before. Undo brings the change again",
         }
     }
 }
 
 /// Where everything is.
 pub(super) struct Places {
-    strip: Rect,
-    /// The frame around the two or three views to choose from.
-    track: Rect,
+    bounds: Rect,
     headers: [Rect; 2],
     left: Rect,
     right: Rect,
     unified: Rect,
-    /// Where the buttons of the changes are, between the sides or beside the one text.
-    lane: Rect,
 }
 
 impl Places {
-    fn of(bounds: Rect, actions: usize, mode: DiffMode) -> Self {
-        let strip = Rect::new(bounds.x, bounds.y, bounds.width, STRIP_H);
-        let lane_w = if actions == 0 { 1.0 } else { actions as f32 * ACTION + 2.0 * LANE_PAD };
-        let body = Rect::new(bounds.x, strip.bottom(), bounds.width, (bounds.height - STRIP_H).max(0.0));
-        let half = ((body.width - lane_w) * 0.5).max(0.0).floor();
-        let right_x = body.x + half + lane_w;
-        let right_w = (body.right() - right_x).max(0.0);
-        let text_y = body.y + HEADER_H;
-        let text_h = (body.height - HEADER_H).max(0.0);
-        let lane = match mode {
-            DiffMode::SideBySide => Rect::new(body.x + half, text_y, lane_w, text_h),
-            DiffMode::Unified if actions == 0 => Rect::new(body.right(), body.y, 0.0, body.height),
-            DiffMode::Unified => Rect::new(body.right() - lane_w, body.y, lane_w, body.height),
-        };
+    fn of(bounds: Rect) -> Self {
+        let half = (bounds.width * 0.5).floor();
+        let head = height::BUTTON;
+        let below = (bounds.height - head).max(0.0);
+        let side = |x: f32, width: f32| [Rect::new(x, bounds.y, width, head), Rect::new(x, bounds.y + head, width, below)];
+        // The line between the sides belongs to neither of them.
+        let right_x = bounds.x + half + line::THIN;
+        let [[before, left], [now, right]] = [side(bounds.x, half), side(right_x, (bounds.right() - right_x).max(0.0))];
         Self {
-            strip,
-            track: Rect::new(bounds.x + 10.0, bounds.y + 4.0, 174.0, 30.0),
-            headers: [Rect::new(body.x, body.y, half, HEADER_H), Rect::new(right_x, body.y, right_w, HEADER_H)],
-            left: Rect::new(body.x, text_y, half, text_h),
-            right: Rect::new(right_x, text_y, right_w, text_h),
-            unified: Rect::new(body.x, body.y, (body.width - lane.width).max(0.0), body.height),
-            lane,
-        }
-    }
-
-    fn body(&self) -> Rect {
-        let bottom = self.right.bottom().max(self.unified.bottom());
-        Rect::new(self.strip.x, self.strip.bottom(), self.strip.width, (bottom - self.strip.bottom()).max(0.0))
-    }
-
-    pub(super) fn button(&self, button: Button) -> Rect {
-        let side = 28.0;
-        let y = self.strip.y + (STRIP_H - side) * 0.5;
-        let from_right = |right: f32, width: f32| Rect::new(self.strip.right() - right - width, y, width, side);
-        let in_track = |x: f32, width: f32| Rect::new(self.track.x + x, self.track.y + 3.0, width, 24.0);
-        match button {
-            Button::SideBySide => in_track(3.0, 96.0),
-            Button::Unified => in_track(101.0, 70.0),
-            Button::Meaning => in_track(self.track.width + 8.0, 74.0),
-            Button::Next => from_right(10.0, side),
-            Button::Previous => from_right(42.0, side),
-            Button::HideUnchanged => from_right(82.0, side),
-            Button::IgnoreSpace => from_right(114.0, side),
-            Button::Save => from_right(154.0, 58.0),
+            bounds,
+            headers: [before, now],
+            left,
+            right,
+            unified: Rect::new(bounds.x, bounds.y + head, bounds.width, below),
         }
     }
 }
 
-fn icon(canvas: &mut Canvas, name: &str, place: Rect, px: f32, ink: Color) {
-    let Some(glyph) = crate::theme::Theme::codicon(name) else { return };
-    let mut buffer = [0; 4];
-    let glyph: &str = glyph.encode_utf8(&mut buffer);
-    let icons = Font::icons();
-    let size = Vec2::new(icons.measure(glyph, px).x, icons.line_height(px));
-    let at = Vec2::new(place.x + (place.width - size.x) * 0.5, place.y + (place.height - size.y) * 0.5);
-    canvas.text(&icons, glyph, at.round(), px, ink);
-}
-
-fn centered(canvas: &mut Canvas, font: &Font, text: &str, place: Rect, ink: Color) {
-    let size = Vec2::new(font.measure(text, LABEL_PX).x, font.line_height(LABEL_PX));
-    let at = Vec2::new(place.x + (place.width - size.x) * 0.5, place.y + (place.height - size.y) * 0.5);
-    canvas.text(font, text, at.round(), LABEL_PX, ink);
-}
-
-/// Diagonal lines, which say that this side has nothing here. They are fast to the text and not to the window.
-fn hatch(canvas: &mut Canvas, place: Rect, view: Rect, ink: Color) {
-    let Some(shown) = place.intersection(view) else { return };
-    if shown.width <= 0.0 || shown.height <= 0.0 {
-        return;
-    }
-    canvas.clipped(shown, |canvas| {
-        // Every line goes up to the right. Its foot is at the bottom of what is shown.
-        let bottom = shown.bottom();
-        let offset = (bottom - place.y).rem_euclid(HATCH);
-        let mut x = shown.x - shown.height - offset;
-        while x < shown.right() {
-            canvas.line(Vec2::new(x, bottom), Vec2::new(x + shown.height, shown.y), 1.0, ink);
-            x += HATCH;
-        }
-    });
+/// What can be done with one change, on a plate over it.
+pub(super) struct Plate {
+    pub change: usize,
+    pub area: Rect,
+    pub buttons: Vec<(ChangeAction, Rect)>,
 }
 
 impl SideBySideDiff {
     pub(super) fn places(&self, bounds: Rect) -> Places {
-        Places::of(bounds, self.change_actions().count(), self.mode())
-    }
-
-    fn has_button(&self, button: Button) -> bool {
-        match button {
-            Button::Meaning => !self.meaning.changes.is_empty(),
-            Button::Save => self.is_right_dirty(),
-            _ => true,
-        }
-    }
-
-    fn button_at(&self, places: &Places, point: Vec2) -> Option<Button> {
-        let over = |button: &Button| places.button(*button).contains(point) && self.has_button(*button);
-        Button::ALL.into_iter().find(over)
-    }
-
-    fn press(&mut self, button: Button) {
-        match button {
-            Button::SideBySide => self.set_mode(DiffMode::SideBySide),
-            Button::Unified => self.set_mode(DiffMode::Unified),
-            Button::Meaning => drop(self.toggle_meaning()),
-            Button::IgnoreSpace => drop(self.toggle_ignore_space()),
-            Button::HideUnchanged => drop(self.toggle_hide_unchanged()),
-            Button::Previous => drop(self.prev_hunk()),
-            Button::Next => drop(self.next_hunk()),
-            Button::Save => self.actions.push(DiffViewAction::SaveWorkingCopy),
-        }
+        Places::of(bounds)
     }
 
     /// The changes that are in view, each with the rows it takes, across the editors.
-    fn changes_shown(&self, places: &Places) -> Vec<(usize, Rect)> {
+    pub(super) fn changes_shown(&self, places: &Places) -> Vec<(usize, Rect)> {
         let unified = self.unified.as_ref().filter(|_| self.look.unified);
         let (editor, view) = match unified {
             Some(_) => (&self.unified_editor, places.unified),
@@ -252,29 +109,54 @@ impl SideBySideDiff {
         shown.collect()
     }
 
-    /// The buttons of the changes in view: which change, what the button does, and where it is.
-    pub(super) fn action_buttons(&self, places: &Places) -> Vec<(usize, ChangeAction, Rect)> {
-        let lane = places.lane;
-        let mut buttons = Vec::new();
-        for (at, rows) in self.changes_shown(places) {
-            // They stay in view for as long as there are rows of the change.
-            let height = self.right_editor.row_height().unwrap_or(ACTION).max(ACTION);
-            let y = rows.y.max(lane.y).min((rows.bottom() - height).max(rows.y));
-            let y = y + (height - ACTION) * 0.5;
-            for (nth, action) in self.change_actions().enumerate() {
-                let x = lane.x + LANE_PAD + nth as f32 * ACTION;
-                buttons.push((at, action, Rect::new(x, y.round(), ACTION, ACTION)));
-            }
+    /// The plate of a change, over its first line and at the right end of the side that is new. It stays in view for as long as there
+    /// are rows of the change.
+    pub(super) fn plate_of(&self, places: &Places, change: usize) -> Option<Plate> {
+        let (_, rows) = self.changes_shown(places).into_iter().find(|(at, _)| *at == change)?;
+        let view = if self.look.unified { places.unified } else { places.right };
+        let font = Font::ui();
+        let high = height::BUTTON + 2.0 * space::TIGHT;
+        let faces = self.change_actions().map(|action| (action, parts::button_width(&font, Face::text(action.label()), Variant::Ghost)));
+        let faces: Vec<(ChangeAction, f32)> = faces.collect();
+        if faces.is_empty() {
+            return None;
         }
-        buttons
+        let wide = faces.iter().map(|(_, wide)| wide + space::HAIR).sum::<f32>() - space::HAIR + 2.0 * space::TIGHT;
+        // A change that goes out of view at the top takes its plate along.
+        let y = (rows.y - LIFTED).max(view.y + space::TIGHT).min(rows.bottom() - space::TIGHT).round();
+        let area = Rect::new((view.right() - space::APART - wide).max(view.x), y, wide, high);
+        let mut x = area.x + space::TIGHT;
+        let buttons = faces.into_iter().map(|(action, wide)| {
+            let place = Rect::new(x, area.y + space::TIGHT, wide, height::BUTTON);
+            x += wide + space::HAIR;
+            (action, place)
+        });
+        Some(Plate { change, area, buttons: buttons.collect() })
+    }
+
+    /// The change that has its plate now: the one under the pointer, and without one that of the caret.
+    pub(super) fn plate(&self, places: &Places, is_hovered: bool, is_focused: bool) -> Option<Plate> {
+        if self.showing_meaning() {
+            return None;
+        }
+        let looked_at = self.over.filter(|_| is_hovered).or_else(|| self.change_at_caret().filter(|_| is_focused))?;
+        self.plate_of(places, looked_at)
+    }
+
+    /// Which change the pointer is at. On its way to the plate, which reaches over the lines before the change, it stays the same.
+    fn look_at_change(&mut self, places: &Places) {
+        let point = self.pointer;
+        let stays = self.over.filter(|at| self.plate_of(places, *at).is_some_and(|plate| plate.area.contains(point)));
+        self.over = stays.or_else(|| {
+            let is_in_text = self.panes(places).iter().any(|(_, view, _)| view.contains(point));
+            let shown = self.changes_shown(places).into_iter();
+            shown.filter(|_| is_in_text).find(|(_, rows)| (rows.y..rows.bottom()).contains(&point.y)).map(|(at, _)| at)
+        });
     }
 
     fn action_at(&self, places: &Places, point: Vec2) -> Option<(usize, ChangeAction)> {
-        if self.showing_meaning() || !places.lane.contains(point) {
-            return None;
-        }
-        let mut buttons = self.action_buttons(places).into_iter();
-        buttons.find(|(_, _, place)| place.contains(point)).map(|(at, action, _)| (at, action))
+        let plate = self.plate(places, true, true)?;
+        plate.buttons.into_iter().find(|(_, place)| place.contains(point)).map(|(action, _)| (plate.change, action))
     }
 
     /// The editors on screen, each with its place and its number: left, right, unified.
@@ -324,7 +206,7 @@ impl SideBySideDiff {
                 let at = document.clamp(at);
                 document.move_to(at, false);
             }
-        } else if !places.lane.contains(point) {
+        } else {
             return None;
         }
         self.follow_caret();
@@ -334,79 +216,23 @@ impl SideBySideDiff {
         Some(())
     }
 
-    fn paint_strip(&self, ctx: &mut Paint<'_>, places: &Places) {
-        let theme = ctx.theme;
-        let (font, semi) = (Font::ui(), Font::ui().semibold());
-        let over = if ctx.hovered { self.button_at(places, self.pointer) } else { None };
-        ctx.canvas.fill_rect(places.strip, theme.elevated);
-        ctx.canvas.fill_rect(Rect::new(places.strip.x, places.strip.bottom() - 1.0, places.strip.width, 1.0), theme.border);
-        ctx.canvas.rounded_rect(places.track, 7.0, theme.field());
-        ctx.canvas.stroke_rect(places.track, 7.0, 1.0, theme.line());
-
-        let meaning = self.showing_meaning();
-        for button in Button::ALL.into_iter().filter(|button| self.has_button(*button)) {
-            let place = places.button(button);
-            let on = match button {
-                Button::SideBySide => !meaning && !self.look.unified,
-                Button::Unified => !meaning && self.look.unified,
-                Button::Meaning => meaning,
-                Button::IgnoreSpace => self.look.ignore_space,
-                Button::HideUnchanged => self.look.hide_unchanged,
-                Button::Save => true,
-                Button::Previous | Button::Next => false,
-            };
-            let lit = over == Some(button);
-            if let Some(name) = button.icon() {
-                let (fill, edge, ink) = if on {
-                    (theme.chosen(), theme.accent.with_alpha(0.45), theme.chosen_ink())
-                } else {
-                    (theme.field(), theme.line(), theme.text)
-                };
-                ctx.canvas.rounded_rect(place, 6.0, fill);
-                ctx.canvas.stroke_rect(place, 6.0, 1.0, edge);
-                icon(ctx.canvas, name, place, 14.0, ink);
-            } else if button == Button::Save {
-                ctx.canvas.rounded_rect(place, 6.0, theme.chosen());
-                ctx.canvas.stroke_rect(place, 6.0, 1.0, theme.accent.with_alpha(0.45));
-                centered(ctx.canvas, &semi, button.label(), place, theme.chosen_ink());
-            } else {
-                if on {
-                    horizon_ui::look::parts::lifted(ctx.canvas, theme, place, 5.0, theme.filled(), Elevation::E1);
-                }
-                let ink = if on || lit { theme.text } else { theme.muted };
-                centered(ctx.canvas, if on { &semi } else { &font }, button.label(), place, ink);
-            }
-            if lit && button.icon().is_some() {
-                ctx.canvas.rounded_rect(place, 6.0, theme.text.with_alpha(0.07));
-            }
-        }
-
-        let summary = self.summary();
-        let before = if self.has_button(Button::Meaning) { places.button(Button::Meaning) } else { places.track };
-        let after = if self.is_right_dirty() { Button::Save } else { Button::IgnoreSpace };
-        let x = before.right() + 12.0;
-        if x + font.measure(&summary, LABEL_PX).x < places.button(after).x - 8.0 {
-            let y = places.strip.y + (STRIP_H - font.line_height(LABEL_PX)) * 0.5;
-            ctx.canvas.text(&font, &summary, Vec2::new(x, y.round()), LABEL_PX, theme.muted);
-        }
-    }
-
+    /// What the sides are: a word and what it means here.
     fn paint_headers(&self, ctx: &mut Paint<'_>, places: &Places) {
-        let labels = [(self.kind.left_label(), !self.focus_right), (self.kind.right_label(), self.focus_right)];
-        for (place, (label, active)) in places.headers.into_iter().zip(labels) {
-            let active = active && ctx.focused;
-            ctx.canvas.fill_rect(place, ctx.theme.surface);
-            let edge = if active { ctx.theme.accent } else { ctx.theme.border };
-            ctx.canvas.fill_rect(Rect::new(place.x, place.bottom() - 1.0, place.width, 1.0), edge);
-            let font = if active { Font::ui().semibold() } else { Font::ui() };
-            let y = (place.y + (place.height - font.line_height(LABEL_PX)) * 0.5).round();
-            let ink = if active { ctx.theme.text } else { ctx.theme.muted };
-            ctx.canvas.text(&font, label, Vec2::new(place.x + 10.0, y), LABEL_PX, ink);
+        let theme = ctx.theme;
+        let (font, bold) = (Font::ui(), parts::bold());
+        let [before, now] = places.headers;
+        let row = Rect::new(places.bounds.x, before.y, places.bounds.width, before.height);
+        ctx.canvas.fill_rect(row, theme.background);
+        parts::rule(ctx.canvas, theme, row.x, row.bottom() - line::THIN, row.width);
+        let mut from = before.x;
+        for (side, place) in self.sides.iter().zip([before, now]) {
+            // One text has both of them beside each other.
+            let place = if self.look.unified { Rect::new(from, row.y, (row.right() - from).max(0.0), row.height) } else { place };
+            let place = Rect::new(place.x + space::EDGE, place.y, (place.width - 2.0 * space::EDGE).max(0.0), place.height);
+            let end = parts::word(ctx.canvas, &bold, place, &side.name, text::SIDE, theme.ink());
+            let rest = Rect::new(end + space::GAP, place.y, (place.right() - end - space::GAP).max(0.0), place.height);
+            from = parts::word(ctx.canvas, &font, rest, &side.says, text::SIDE, theme.quiet()) + space::GAP;
         }
-        // The headers go on over the buttons of the changes.
-        let between = Rect::new(places.headers[0].right(), places.headers[0].y, places.lane.width, HEADER_H);
-        ctx.canvas.fill_rect(between, ctx.theme.surface);
-        ctx.canvas.fill_rect(Rect::new(between.x, between.bottom() - 1.0, between.width, 1.0), ctx.theme.border);
     }
 
     fn paint_editor(&self, ctx: &mut Paint<'_>, pane: usize, view: Rect, editor: &CodeEditor, fraction: f32) {
@@ -428,65 +254,50 @@ impl SideBySideDiff {
         });
     }
 
-    /// What lies over an editor: the bars of the changes, the rows without a line, and the rows that stand for folded lines.
-    fn paint_rows(&self, ctx: &mut Paint<'_>, pane: usize, view: Rect, editor: &CodeEditor, changes: &[(usize, Rect)]) {
+    /// What lies over an editor: the rows without a line, and the rows that stand for folded lines.
+    fn paint_rows(&self, ctx: &mut Paint<'_>, pane: usize, view: Rect, editor: &CodeEditor) {
         let theme = ctx.theme;
-        let row = editor.row_height().unwrap_or(1.0);
-        let blank = theme.border.with_alpha(0.55);
         let over = ctx.hovered.then_some(self.pointer);
+        let shade = parts::faint_shade(theme);
         ctx.canvas.clipped(view, |canvas| {
             for (_, place) in editor.blank_rows_shown(LEVEL) {
-                hatch(canvas, Rect::new(view.x, place.y, view.width, place.height), view, blank);
-            }
-            for &(at, rows) in changes {
-                let hunk = self.compared.hunks[at];
-                let (old, new) = (hunk.old_count as f32 * row, hunk.new_count as f32 * row);
-                let bars = match pane {
-                    0 => [(0.0, old, theme.danger), (0.0, 0.0, theme.danger)],
-                    1 => [(0.0, new, theme.success), (0.0, 0.0, theme.success)],
-                    _ => [(0.0, old, theme.danger), (old, new, theme.success)],
-                };
-                for (from, height, color) in bars {
-                    canvas.fill_rect(Rect::new(view.x, rows.y + from, EDGE_BAR, height), color);
-                }
+                parts::stripes(canvas, theme, Rect::new(view.x, place.y, view.width, place.height), view);
             }
             for (at, place) in self.hidden_rows(pane, view, editor) {
-                let lit = over.is_some_and(|point| place.contains(point));
-                let ink = if lit { theme.text } else { theme.muted };
-                canvas.fill_rect(place, if lit { theme.filled() } else { theme.field() });
-                for y in [place.y, place.bottom() - 1.0] {
-                    canvas.fill_rect(Rect::new(place.x, y, place.width, 1.0), theme.line());
-                }
-                let lines = self.hidden[at].lines;
-                let text = format!("{lines} unchanged lines");
-                let font = Font::ui();
-                icon(canvas, "unfold", Rect::new(place.x + 8.0, place.y, 16.0, place.height), 13.0, ink);
-                let y = place.y + (place.height - font.line_height(LABEL_PX)) * 0.5;
-                canvas.text(&font, &text, Vec2::new(place.x + 32.0, y.round()), LABEL_PX, ink);
+                let is_lit = over.is_some_and(|point| place.contains(point));
+                let ink = if is_lit { theme.ink() } else { theme.quiet() };
+                canvas.fill_rect(place, theme.background);
+                canvas.fill_rect(place, if is_lit { theme.filled_over() } else { shade });
+                let x = editor.text_left().unwrap_or(view.x) - icon::ARROW;
+                let sign = Rect::new(x, place.y, icon::ARROW, place.height);
+                parts::sign(canvas, sign, Icon::RIGHT, icon::ARROW, ink);
+                let words = Rect::new(sign.right() + space::GAP, place.y, (place.right() - sign.right() - space::GAP).max(0.0), place.height);
+                parts::word(canvas, &Font::ui(), words, &self.says_hidden(at, pane), text::SIDE, ink);
             }
         });
     }
 
-    fn paint_lane(&self, ctx: &mut Paint<'_>, places: &Places) {
-        let (lane, theme) = (places.lane, ctx.theme);
-        if lane.width <= 1.0 {
-            ctx.canvas.fill_rect(lane, theme.border);
-            return;
+    /// Which lines are folded away, by the numbers that they have on this side.
+    pub(super) fn says_hidden(&self, at: usize, pane: usize) -> String {
+        let same = &self.hidden[at];
+        // The line it is folded under stays, and people count from one.
+        let first = if pane == 0 { same.old } else { same.new } + 2;
+        match same.lines {
+            1 => format!("line {first} is the same"),
+            lines => format!("lines {first} to {} are the same", first + lines - 1),
         }
-        ctx.canvas.fill_rect(lane, theme.surface);
-        for x in [lane.x, lane.right() - 1.0] {
-            ctx.canvas.fill_rect(Rect::new(x, lane.y, 1.0, lane.height), theme.border);
-        }
-        let over = ctx.hovered.then_some(self.pointer).filter(|point| lane.contains(*point));
-        let buttons = self.action_buttons(places);
-        ctx.canvas.clipped(lane, |canvas| {
-            for (at, action, place) in buttons {
-                let lit = over.is_some_and(|point| place.contains(point));
-                if lit {
-                    canvas.rounded_rect(place, 4.0, theme.text.with_alpha(0.10));
-                }
-                let ink = if lit || at == self.current { theme.text } else { theme.muted };
-                icon(canvas, action.icon(), place, 14.0, ink);
+    }
+
+    fn paint_plate(&self, ctx: &mut Paint<'_>, places: &Places) {
+        let Some(plate) = self.plate(places, ctx.hovered, ctx.focused) else { return };
+        let (theme, font) = (ctx.theme, Font::ui());
+        let over = ctx.hovered.then_some(self.pointer);
+        let view = if self.look.unified { places.unified } else { places.right };
+        ctx.canvas.clipped(view, |canvas| {
+            parts::plate(canvas, theme, plate.area);
+            for (action, place) in plate.buttons {
+                let state = State::over(over.is_some_and(|point| place.contains(point)));
+                parts::button(canvas, &font, theme, place, Face::text(action.label()), Variant::Ghost, state);
             }
         });
     }
@@ -558,10 +369,7 @@ impl Widget for SideBySideDiff {
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         let places = self.places(bounds);
-        if self.button_at(&places, point).is_some()
-            || self.action_at(&places, point).is_some()
-            || self.hidden_at(&places, point).is_some()
-        {
+        if self.action_at(&places, point).is_some() || self.hidden_at(&places, point).is_some() {
             return Some(Cursor::Pointer);
         }
         if self.showing_meaning() {
@@ -573,17 +381,14 @@ impl Widget for SideBySideDiff {
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
         let places = self.places(bounds);
-        if let Some(button) = self.button_at(&places, point) {
-            return button.icon().map(|_| button.label().to_owned());
-        }
         if self.showing_meaning() {
-            let y = point.y - places.body().y;
+            let y = point.y - places.bounds.y;
             return (y >= 0.0).then(|| self.meaning.tooltip_at(y)).flatten();
         }
         if let Some((_, action)) = self.action_at(&places, point) {
-            return Some(action.label().to_owned());
+            return Some(action.tip().to_owned());
         }
-        self.hidden_at(&places, point).map(|_| "Show Unchanged Lines".to_owned())
+        self.hidden_at(&places, point).map(|_| "Show these lines".to_owned())
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -592,9 +397,8 @@ impl Widget for SideBySideDiff {
 
     fn paint_between(&self, ctx: &mut Paint<'_>, fraction: f32) {
         let places = self.places(ctx.bounds);
-        self.paint_strip(ctx, &places);
         if self.showing_meaning() {
-            self.meaning.paint(ctx, places.body());
+            self.meaning.paint(ctx, places.bounds);
             return;
         }
         let panes = self.panes(&places);
@@ -602,14 +406,15 @@ impl Widget for SideBySideDiff {
             self.paint_editor(ctx, pane, view, editor, fraction);
         }
         // Where the rows are is known once the editors are painted.
-        let changes = self.changes_shown(&places);
         for (pane, view, editor) in panes {
-            self.paint_rows(ctx, pane, view, editor, &changes);
+            self.paint_rows(ctx, pane, view, editor);
         }
-        self.paint_lane(ctx, &places);
+        self.paint_headers(ctx, &places);
         if !self.look.unified {
-            self.paint_headers(ctx, &places);
+            let between = Rect::new(places.left.right(), places.bounds.y, line::THIN, places.bounds.height);
+            ctx.canvas.fill_rect(between, ctx.theme.line());
         }
+        self.paint_plate(ctx, &places);
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
@@ -639,22 +444,22 @@ impl Widget for SideBySideDiff {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let places = self.places(ctx.bounds);
         if let InputEvent::MouseMotion(point) = &event.event {
-            let buttons = Rect::new(places.lane.x, places.strip.y, places.lane.width, places.lane.bottom() - places.strip.y);
-            let near = |point: Vec2| places.strip.contains(point) || buttons.contains(point);
-            if near(*point) || near(self.pointer) || !self.hidden.is_empty() {
+            let was = self.over;
+            self.pointer = *point;
+            if !self.showing_meaning() {
+                self.look_at_change(&places);
+            }
+            // The plate and the folded rows show where the pointer is.
+            if self.over.is_some() || was.is_some() || !self.hidden.is_empty() {
                 ctx.redraw();
             }
-            self.pointer = *point;
         }
         if let InputEvent::Pointer(pointer) = &event.event
             && pointer.button == MouseButton::Left
             && pointer.phase == Phase::Down
         {
             let point = pointer.position;
-            let pressed = if let Some(button) = self.button_at(&places, point) {
-                self.press(button);
-                true
-            } else if let Some((at, action)) = self.action_at(&places, point) {
+            let pressed = if let Some((at, action)) = self.action_at(&places, point) {
                 self.act(action, at)
             } else if let Some(at) = self.hidden_at(&places, point) {
                 self.open_hidden(at);
@@ -672,7 +477,11 @@ impl Widget for SideBySideDiff {
         if let InputEvent::Key { key, down: true, .. } = &event.event {
             let did = match key {
                 Key::F5 if event.modifiers.alt => {
-                    self.press(if event.modifiers.shift { Button::Previous } else { Button::Next });
+                    if event.modifiers.shift {
+                        self.prev_hunk();
+                    } else {
+                        self.next_hunk();
+                    }
                     true
                 }
                 Key::F4 => self.toggle_meaning(),
@@ -686,7 +495,7 @@ impl Widget for SideBySideDiff {
         }
         if self.showing_meaning() {
             if let InputEvent::Scroll(scroll) = &event.event {
-                let body = places.body();
+                let body = places.bounds;
                 self.meaning.scroll_by(scroll.pixels(body.size()).y, body.height);
                 ctx.consume();
                 ctx.redraw();

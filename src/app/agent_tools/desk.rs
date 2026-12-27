@@ -298,6 +298,5 @@ fn refused(outcome: &DocumentLifecycleOutcome) -> Option<Serving> {
             off(format!("{server_name} needs the file of a project, and there is none around this file."))
         }
         DocumentLifecycleOutcome::SkippedDeferred => off("The language server isn't started in this run.".to_owned()),
-        DocumentLifecycleOutcome::Failed { reason, .. } => off(format!("The language server doesn't start: {reason}")),
     }
 }

@@ -9,7 +9,7 @@ use horizon_agent::answer::{Lines, short};
 use horizon_agent::place::real;
 use horizon_agent::{Cancel, Folders, Project as _, code};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::desk::Desk;
 use crate::bridge::Severity;
@@ -97,6 +97,19 @@ fn place_of(test: &TestCase, folders: &Folders) -> String {
         Some(file) => format!(" ({})", folders.show(file)),
         None => String::new(),
     }
+}
+
+/// What is said where no test is. Whoever asks wants to write one, so an answer for HIDL has all that takes.
+fn none_yet(project: &Path) -> String {
+    let mut words = "There are no tests in this project yet that Hex knows how to run.".to_owned();
+    if project.join("project.hor").is_file() {
+        for chapter in ["Tests in a scene", "Tests"] {
+            if let Ok(found) = super::docs::docs(json!({ "name": chapter })) {
+                words.push_str(&format!("\n\n{}", found.trim_end()));
+            }
+        }
+    }
+    words
 }
 
 fn listed(chosen: &[Chosen], folders: &Folders) -> String {
@@ -191,7 +204,7 @@ impl Desk {
         let chosen = choose(projects, path.as_deref(), name, asked.only_failed.then_some(failed.as_slice()));
         if chosen.is_empty() {
             return Err(match (there_are, asked.only_failed) {
-                (false, _) => "There are no tests in this project that Hex knows how to run.".to_owned(),
+                (false, _) => return Ok(none_yet(folders.main())),
                 (true, true) => return Ok("No test of these failed when it ran last.".to_owned()),
                 (true, false) => "No test is there with that path or name. A file has only the tests that stand in it, so give a folder, or use list.".to_owned(),
             });
@@ -283,6 +296,15 @@ mod tests {
         let again = choose(all, None, None, Some(&failed));
         assert_eq!(names(&again), ["cart::adds"]);
         assert_eq!(again[0].request().names, Some(vec!["cart::adds".to_owned()]));
+    }
+
+    #[test]
+    fn who_finds_no_tests_reads_how_one_is_written() {
+        let here = tempfile::tempdir().expect("a folder");
+        assert_eq!(none_yet(here.path()).lines().count(), 1);
+        std::fs::write(here.path().join("project.hor"), "project {}").expect("written");
+        let words = none_yet(here.path());
+        assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 9_000, "{} characters: {words}", words.len());
     }
 
     #[test]

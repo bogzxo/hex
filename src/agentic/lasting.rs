@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use horizon_agent::catalog;
 use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
@@ -23,6 +24,9 @@ use super::model::{PermissionMode, ProviderKind};
 use super::providers;
 use crate::app::agent_tools::{ADDRESS, TICKET};
 use crate::tools::programs::{self, Bound};
+
+/// Characters that the files of a project take at most in the first words to a program, about 600 tokens.
+pub const MOST_OF_PROJECT: usize = 2_400;
 
 pub mod agy;
 pub mod claude;
@@ -291,6 +295,11 @@ impl Lasting {
     /// Whether the program has ended.
     pub fn is_over(&self) -> bool {
         self.shared.talk().ended
+    }
+
+    /// Ends the program in the middle of what it does, as a crash of it would.
+    pub fn break_off(&self) {
+        self.shared.kill();
     }
 
     /// How long it has had nothing to do.
@@ -656,6 +665,19 @@ pub(super) fn about_files<'a>(folder: &str, paths: impl IntoIterator<Item = &'a 
             inside.is_some_and(|path| path.components().all(|part| matches!(part, Component::Normal(name) if !name.to_string_lossy().starts_with('.'))))
         });
     if plain { About::Files } else { About::Once }
+}
+
+/// What a program hears beside the first message, when it shows its model only the beginning of what a server of tools says of
+/// itself: how the tools of Hex are meant, what each takes, and which files there are. That spares it the rounds in which it
+/// would ask for all of that.
+pub(super) fn about_project(folder: &str) -> String {
+    let folder = Path::new(folder);
+    let tools = catalog::in_short(folder.join("project.hor").is_file());
+    let files = horizon_agent::files::overview(folder, MOST_OF_PROJECT);
+    format!(
+        "This part comes from Hex, not from the person. {} The tools of the server hex, with what they take (a question mark is behind what may be left out):\n{tools}\n\n{files}",
+        catalog::instructions()
+    )
 }
 
 /// What the chat says when the maker's service didn't answer. `tries` is which try it was, of how many.

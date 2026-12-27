@@ -15,6 +15,7 @@ use super::desk::Desk;
 use super::docs::docs;
 use super::play::Games;
 use super::{Said, Show};
+use crate::agentic::lasting::MOST_OF_PROJECT;
 use crate::agentic::steps::{self, Step};
 use crate::app::HexApp;
 use crate::engine::asked::Measuring;
@@ -281,12 +282,17 @@ impl Host {
 
 impl Answers for Host {
     fn hello(&self, ticket: Option<&str>, folder: &Path) -> Hello {
-        let open = self.open();
         let folder = horizon_agent::place::real(folder).unwrap_or_else(|| folder.to_path_buf());
-        Hello {
+        let (is_open, game, main) = {
+            let open = self.open();
             // Who has a ticket was started from here, and may stand in the folder of a plugin.
-            open: ticket.is_some_and(|ticket| open.tickets.contains_key(ticket)) || open.folders.contain(&folder),
-            game: open.game,
+            let is_open = ticket.is_some_and(|ticket| open.tickets.contains_key(ticket)) || open.folders.contain(&folder);
+            (is_open, open.game, open.folders.main().to_path_buf())
+        };
+        Hello {
+            open: is_open,
+            game,
+            about: if is_open { horizon_agent::files::overview(&main, MOST_OF_PROJECT) } else { String::new() },
             version: crate::VERSION.to_owned(),
             tools: TOOLS.iter().map(|&name| name.to_owned()).collect(),
         }

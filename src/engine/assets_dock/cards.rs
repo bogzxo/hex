@@ -133,7 +133,7 @@ impl AssetsDock {
                             parts::sign(brush.canvas, picture, Icon::GROUP, px, t.quiet());
                             face.paint_edge(brush.canvas, t, picture);
                         }
-                        let hint = format!("{path}, {said}. Twice opens it");
+                        let hint = format!("{path}, {said}. A double-click opens it");
                         hits.push(Region::new(visible, Hit::AssetFolder(Rc::clone(path)), hint));
                     }
                     Card::File { file, is_below } => {

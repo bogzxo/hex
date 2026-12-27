@@ -38,6 +38,8 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_terminal::commands::{KeyPress, TerminalCommands};
+#[cfg(not(target_arch = "wasm32"))]
+use horizon_terminal::host::{InMemoryTerminalBridge, TerminalEvent as ProcessEvent, TerminalProcessConfig};
 use horizon_terminal::output_rules::OutputHighlighter;
 use horizon_terminal::problems::ProblemReader;
 use horizon_terminal::profiles::{
@@ -686,7 +688,7 @@ impl Terminal {
         profile: &TerminalProfile,
         cwd: Option<&str>,
     ) -> std::io::Result<()> {
-        let config = self.shell_process(profile, cwd)?;
+        let start = self.shell_process(profile, cwd);
         let pane = self
             .tabs
             .iter_mut()
@@ -695,28 +697,29 @@ impl Terminal {
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "terminal tab not found")
             })?;
-        pane.spawn_process(config)?;
+        pane.spawn_process_by(&profile.command, cwd, start);
         pane.set_profile(Some(profile), cwd);
         integration::help(pane, profile, &self.options, self.shell_folder.as_deref());
         Ok(())
     }
 
-    /// The program that a shell's profile starts, with the script that has it say its prompts and its commands.
+    /// What works out the program that a shell's profile starts, with the script that has it say its prompts and its
+    /// commands. It looks for files and writes some, so it is for the thread of the process.
     #[cfg(not(target_arch = "wasm32"))]
     fn shell_process(
         &self,
         profile: &TerminalProfile,
         cwd: Option<&str>,
-    ) -> std::io::Result<horizon_terminal::host::TerminalProcessConfig> {
-        let folder = self.shell_folder.as_deref();
-        if self.options.shell_integration
-            && let Some(Err(error)) = folder.map(integration::write_scripts)
-        {
-            // The shell starts without them.
-            let text = format!("The scripts for the shells can't be written: {error}");
-            self.events.borrow_mut().push(TerminalEvent::StatusMessage { text, error: true });
+    ) -> impl FnOnce(&InMemoryTerminalBridge) -> std::io::Result<TerminalProcessConfig> + Send + use<> {
+        let folder = self.shell_folder.clone().filter(|_| self.options.shell_integration);
+        let (profile, cwd) = (profile.clone(), cwd.map(str::to_owned));
+        move |bridge| {
+            if let Some(Err(error)) = folder.as_deref().map(integration::write_scripts) {
+                // The shell starts without them.
+                bridge.push_event(ProcessEvent::Error(format!("the scripts for the shells can't be written, {error}")));
+            }
+            integration::start(&profile, cwd.as_deref(), folder.as_deref())
         }
-        integration::start(profile, cwd, &self.options, folder)
     }
 
     /// Explicitly launches a task command as a direct child process in `tab_id` using safe
@@ -731,7 +734,7 @@ impl Terminal {
         command: &str,
     ) -> std::io::Result<()> {
         let (program, args) = build_task_command(profile, command);
-        let config = horizon_terminal::host::TerminalProcessConfig {
+        let config = TerminalProcessConfig {
             command: program,
             args,
             cwd: (!folder.is_empty()).then(|| std::path::PathBuf::from(folder)),
@@ -748,7 +751,7 @@ impl Terminal {
         &mut self,
         tab_id: TerminalTabId,
         key: Option<String>,
-        config: horizon_terminal::host::TerminalProcessConfig,
+        mut config: TerminalProcessConfig,
         profile: Option<&TerminalProfile>,
     ) -> std::io::Result<()> {
         let folder = config
@@ -762,7 +765,14 @@ impl Terminal {
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "terminal tab not found")
             })?;
-        pane.spawn_process(config)?;
+        let command = config.command.clone();
+        pane.spawn_process_by(&command, folder.as_deref(), move |_| {
+            // Looking through all folders of PATH can take a while.
+            if let Some(at) = crate::tools::catalog::locate_on_path(&config.command) {
+                config.command = at.to_string_lossy().into_owned();
+            }
+            Ok(config)
+        });
         pane.set_profile(profile, folder.as_deref());
         if let Some(tab) = self.tab_mut(tab_id) {
             tab.keep_on_exit = true;
@@ -1992,11 +2002,8 @@ impl Terminal {
         if let Some(prof) = profile
             && self.options.spawn_on_open
         {
-            let started = self.shell_process(prof, cwd).and_then(|config| pane.spawn_process(config));
-            if let Err(error) = started {
-                let message = error.to_string();
-                self.events.borrow_mut().push(TerminalEvent::TransportError { tab: tab_id, message });
-            }
+            pane.spawn_process_by(&prof.command, cwd, self.shell_process(prof, cwd));
+            pane.set_profile(Some(prof), cwd);
             integration::help(&mut pane, prof, &self.options, self.shell_folder.as_deref());
         }
         pane

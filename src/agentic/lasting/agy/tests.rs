@@ -62,6 +62,7 @@ fn a_session_that_is_gone_begins_anew_with_the_words_before() {
     assert_eq!(text(&there.lines[0], "/method"), Some("session/new"));
     let there = hears(&mut agy, &SESSION.replace("\"id\":2}", "\"id\":3}"));
     assert_eq!(text(&there.lines[0], "/params/prompt/0/text"), Some("before, hello"));
+    assert!(text(&there.lines[0], "/params/prompt/1/text").is_some_and(|beside| beside.starts_with("This part comes from Hex")));
 }
 
 #[test]

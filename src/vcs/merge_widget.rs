@@ -1,56 +1,45 @@
-//! Interactive 3-way merge conflict resolution widget built on `horizon_ui::Widget`.
+//! The merge editor: what both sides made of a file beside each other, and the result, which is written in like any other text.
 //!
-//! - Current and incoming text beside the result, or over it when there is less room, or the common ancestor in their
-//!   place. All of them are code editors, see `merge_panes`.
-//! - Per conflict: accept current, incoming, or both in either order, reset, and writing in the result. All of it is one
-//!   history of steps to go back. A side for binary files and files that one side deleted.
-//! - Never writes files directly or executes Git: clicking Save or pressing `Ctrl+S` emits an
-//!   explicit [`MergeSaveRequest`] drained via [`MergeConflictView::take_save_requests`].
+//! - The texts are code editors, see `merge_panes`. What lies over them, such as the card with the values both sides changed, is in
+//!   `merge_over`.
+//! - Per conflict one side can be taken, or both in either order, or the lines are written by hand. All of it is one history of
+//!   steps to go back. A file without lines, and one that a side deleted, is a question for one of the two.
+//! - It never writes files and never runs git: `Ctrl+S` makes an explicit [`MergeSaveRequest`], which the app takes with
+//!   [`MergeConflictView::take_save_requests`].
 
-use horizon_ui::look::corner;
 use std::ops::Range;
 use std::path::PathBuf;
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font};
+use horizon_core::Rect;
+use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::{TextDocument, TextEdit};
 use horizon_ui::editor::CodeEditor;
-use horizon_ui::theme::TextRole;
+use horizon_ui::look::{height, parts, space, text};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 use super::merge::{
-    DiskStamp, GitUnmergedFile, MergeBlock, MergeChoice, MergeSaveRequest, MergeSessionData,
-    MergeSide,
+    DiskStamp, GitUnmergedFile, LineEnding, MergeBlock, MergeChoice, MergeSaveRequest, MergeSessionData,
+    MergeSide, MergeSideName,
 };
-use super::merge_panes::MergePanes;
+use super::merge_over::{Over, Question, Spot};
+use super::merge_panes::{MergePanes, layout};
 use super::status::path_key;
 
-const HEADER_HEIGHT: f32 = 34.0;
-const ACTIONS_HEIGHT: f32 = 30.0;
-const GAP: f32 = 6.0;
 /// The steps that are kept, as many as the text of the result keeps.
 const HISTORY_LIMIT: usize = 300;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HeaderAction {
-    Prev,
-    Next,
-    AllMine,
-    AllTheirs,
-    ToggleBase,
-    Save,
-    Close,
-    PickCurrent,
-    PickIncoming,
-    PickBothMine,
-    PickBothTheirs,
-    ResetCurrent,
-    SideMine,
-    SideTheirs,
-    Undo,
-    Redo,
+/// How far the merge of the open file is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeStanding {
+    /// Which conflict is looked at, from 1, among those that somebody has to decide. `None` for one that Hex put together.
+    pub at: Option<usize>,
+    /// How many conflicts somebody has to decide or had to, and how many there are with those that Hex put together.
+    pub needed: usize,
+    pub all: usize,
+    /// How many aren't decided.
+    pub open: usize,
 }
 
 /// Identity of a conflict file for draft bookkeeping: repository root plus file path, so the same
@@ -108,7 +97,14 @@ pub struct MergeConflictView {
     blocks: Vec<MergeBlock>,
     selected_block: usize,
     showing_base: bool,
-    hover_pos: Option<Vec2>,
+    pointer: Vec2,
+    /// What the pointer is at, and the conflict of a side that it is beside.
+    lit: Option<Spot>,
+    near: Option<usize>,
+    /// The conflict whose card was put away.
+    without_card: Option<usize>,
+    /// How high a row of the card is.
+    row: f32,
     panes: MergePanes,
     /// The version of the result's text that the blocks have.
     version: u64,
@@ -138,7 +134,11 @@ impl MergeConflictView {
             blocks: Vec::new(),
             selected_block: 0,
             showing_base: false,
-            hover_pos: None,
+            pointer: Vec2::ZERO,
+            lit: None,
+            near: None,
+            without_card: None,
+            row: height::CHIP,
             panes: MergePanes::new(),
             version: 0,
             caret: 0,
@@ -157,12 +157,10 @@ impl MergeConflictView {
         } else {
             MergeBlock::from_model(&session.model)
         };
-        self.selected_block = self
-            .blocks
-            .iter()
-            .position(MergeBlock::is_conflict)
-            .unwrap_or(0);
+        let first = self.blocks.iter().position(|block| block.is_conflict() && !block.resolved);
+        self.selected_block = first.or_else(|| self.blocks.iter().position(MergeBlock::is_conflict)).unwrap_or(0);
         self.showing_base = false;
+        self.look_away();
         self.forget_steps();
         let path = session.path.to_string_lossy();
         self.panes.open(&path, &session.model, &MergeBlock::join_all(&self.blocks));
@@ -175,9 +173,46 @@ impl MergeConflictView {
     pub fn clear_session(&mut self) {
         self.session = None;
         self.blocks.clear();
+        self.look_away();
         self.forget_steps();
         self.panes.close();
         self.version = self.panes.result().document().version();
+    }
+
+    /// Forgets what the pointer was at and which card was put away, since they are of another text.
+    fn look_away(&mut self) {
+        self.lit = None;
+        self.near = None;
+        self.without_card = None;
+    }
+
+    /// Whether what both sides began with stands in their place.
+    #[must_use]
+    pub const fn shows_base(&self) -> bool {
+        self.showing_base
+    }
+
+    pub fn toggle_base(&mut self) {
+        self.showing_base = !self.showing_base;
+        self.look_away();
+    }
+
+    /// How far the merge is, for the row above the texts.
+    #[must_use]
+    pub fn standing(&self) -> MergeStanding {
+        let needed = || self.blocks.iter().enumerate().filter(|(_, block)| block.needs_somebody());
+        MergeStanding {
+            at: needed().position(|(at, _)| at == self.selected_block).map(|at| at + 1),
+            needed: needed().count(),
+            all: self.conflict_count(),
+            open: self.unresolved_count(),
+        }
+    }
+
+    /// What the own side and the other one are called.
+    #[must_use]
+    pub fn sides(&self) -> Option<&[MergeSideName; 3]> {
+        self.session.as_ref().map(|session| &session.sides)
     }
 
     fn forget_steps(&mut self) {
@@ -369,6 +404,17 @@ impl MergeConflictView {
         }
     }
 
+    /// The language of the result, its encoding and the end of its lines, as the status bar names them.
+    pub(crate) fn format(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        let session = self.session.as_ref().filter(|_| self.has_texts())?;
+        let ending = match session.model.line_ending {
+            LineEnding::Lf => "LF",
+            LineEnding::Crlf => "CRLF",
+            LineEnding::Cr => "CR",
+        };
+        Some((self.panes.result().language().name(), session.model.encoding.label(), ending))
+    }
+
     /// The line and the column in the result that the status bar names, both from 1.
     pub(crate) fn line_and_column(&self) -> (usize, usize) {
         let document = self.panes.result().document();
@@ -415,6 +461,12 @@ impl MergeConflictView {
         MergeBlock::join_all(&self.blocks)
     }
 
+    /// Whether there is something for the host to take: a request to save, or why there is none.
+    #[must_use]
+    pub fn asks_host(&self) -> bool {
+        !self.save_requests.is_empty() || self.not_saved.is_some()
+    }
+
     /// Why a save that was asked for never became a request, once.
     pub fn take_not_saved(&mut self) -> Option<String> {
         self.not_saved.take()
@@ -434,19 +486,34 @@ impl MergeConflictView {
         {
             return;
         }
-        self.choose(block_idx..block_idx + 1, choice);
+        self.choose_where(block_idx..block_idx + 1, choice, MergeBlock::is_conflict);
         self.selected_block = block_idx;
         self.show_selected();
         self.panes.mark(&self.blocks, self.selected_block);
     }
 
-    /// Resolves the conflicts among `places` with `choice`.
-    fn choose(&mut self, places: Range<usize>, choice: MergeChoice) {
+    /// Resolves the blocks among `places` that `is_meant` with `choice`.
+    fn choose_where(&mut self, places: Range<usize>, choice: MergeChoice, is_meant: impl Fn(&MergeBlock) -> bool) {
         self.follow();
         let old = &self.blocks[places.clone()];
-        let new: Vec<MergeBlock> =
-            old.iter().map(|block| if block.is_conflict() { block.with_choice(choice) } else { block.clone() }).collect();
-        if *old == *new {
+        let new = old.iter().map(|block| if is_meant(block) { block.with_choice(choice) } else { block.clone() }).collect();
+        self.put(places, new);
+    }
+
+    /// Makes the file what it was when the merge was opened, as one step that can be undone.
+    pub fn start_over(&mut self) {
+        self.follow();
+        let Some(session) = self.session.as_ref().filter(|_| self.has_texts()) else { return };
+        let new = MergeBlock::from_model(&session.model);
+        self.put(0..self.blocks.len(), new);
+        self.without_card = None;
+        self.caret = self.caret_at();
+        self.panes.mark(&self.blocks, self.selected_block);
+    }
+
+    /// Puts others in the place of the blocks among `places`, in the text as well.
+    fn put(&mut self, places: Range<usize>, new: Vec<MergeBlock>) {
+        if self.blocks[places.clone()] == *new {
             return;
         }
         let start = self.block_start_byte(places.start);
@@ -474,8 +541,7 @@ impl MergeConflictView {
         self.caret = self.caret_at();
     }
 
-    /// Resolves the currently selected conflict with `choice` (what the toolbar buttons and
-    /// `Alt+1..4` do). Returns `false` when no conflict is selected.
+    /// Resolves the currently selected conflict with `choice` (what `Alt+1..4` do). Returns `false` when no conflict is selected.
     pub fn accept_selected(&mut self, choice: MergeChoice) -> bool {
         let idx = self.selected_block;
         if !self.blocks.get(idx).is_some_and(MergeBlock::is_conflict) {
@@ -485,12 +551,11 @@ impl MergeConflictView {
         true
     }
 
-    /// Resolves every conflict block with `choice`.
-    pub fn accept_all(&mut self, choice: MergeChoice) {
-        let first = self.blocks.iter().position(MergeBlock::is_conflict);
-        let last = self.blocks.iter().rposition(MergeBlock::is_conflict);
-        let (Some(first), Some(last)) = (first, last) else { return };
-        self.choose(first..last + 1, choice);
+    /// Decides every conflict that is still open with `choice`, as one step.
+    pub fn accept_open(&mut self, choice: MergeChoice) {
+        let is_open = |block: &MergeBlock| block.is_conflict() && !block.resolved;
+        let (Some(first), Some(last)) = (self.blocks.iter().position(is_open), self.blocks.iter().rposition(is_open)) else { return };
+        self.choose_where(first..last + 1, choice, is_open);
         self.caret = self.caret_at();
         self.panes.mark(&self.blocks, self.selected_block);
     }
@@ -582,265 +647,73 @@ impl MergeConflictView {
         self.blocks.iter().take(target).map(|b| b.text.len()).sum()
     }
 
-    fn header_buttons(&self, bounds: Rect) -> Vec<(Rect, &'static str, HeaderAction, bool)> {
-        let Some(session) = &self.session else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        let mut x = bounds.x + GAP;
-        let y = bounds.y + 5.0;
-        let h = HEADER_HEIGHT - 10.0;
-
-        if session.model.is_binary() {
-            let mine_lbl = if session.mine_deleted {
-                "Delete (Current)"
-            } else {
-                "Keep Current"
-            };
-            let theirs_lbl = if session.theirs_deleted {
-                "Delete (Incoming)"
-            } else {
-                "Keep Incoming"
-            };
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                mine_lbl,
-                112.0,
-                HeaderAction::SideMine,
-                true,
-            );
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                theirs_lbl,
-                118.0,
-                HeaderAction::SideTheirs,
-                false,
-            );
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                "Close",
-                62.0,
-                HeaderAction::Close,
-                false,
-            );
-            return out;
-        }
-
-        // Leave space on the left for conflict count label
-        x = (bounds.x + 150.0).min(bounds.right() - 60.0);
-        let right_reserve = 220.0;
-        if x + 64.0 < bounds.right() - right_reserve {
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                "Prev",
-                52.0,
-                HeaderAction::Prev,
-                false,
-            );
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                "Next",
-                52.0,
-                HeaderAction::Next,
-                false,
-            );
-        }
-        if x + 244.0 < bounds.right() - right_reserve {
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                "All Current",
-                84.0,
-                HeaderAction::AllMine,
-                false,
-            );
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                "All Incoming",
-                92.0,
-                HeaderAction::AllTheirs,
-                false,
-            );
-            push_btn(
-                &mut out,
-                &mut x,
-                y,
-                h,
-                if self.showing_base {
-                    "Hide Base"
-                } else {
-                    "Base"
-                },
-                68.0,
-                HeaderAction::ToggleBase,
-                false,
-            );
-        }
-
-        // Right-aligned Save / Close
-        let close_w = 58.0;
-        let save_w = 132.0;
-        let close_r = Rect::new(bounds.right() - GAP - close_w, y, close_w, h);
-        let save_r = Rect::new(close_r.x - GAP - save_w, y, save_w, h);
-        out.push((save_r, "Complete Merge", HeaderAction::Save, true));
-        out.push((close_r, "Close", HeaderAction::Close, false));
-        out
-    }
-
-    fn conflict_action_buttons(&self, bounds: Rect) -> Vec<(Rect, &'static str, HeaderAction)> {
-        let Some(session) = &self.session else {
-            return Vec::new();
-        };
-        if session.model.is_binary() {
-            return Vec::new();
-        }
-        let y = bounds.y + HEADER_HEIGHT + 3.0;
-        let h = ACTIONS_HEIGHT - 6.0;
-        let mut x = bounds.x + GAP;
-        let items = [
-            ("Accept Current", 104.0, HeaderAction::PickCurrent),
-            ("Accept Incoming", 112.0, HeaderAction::PickIncoming),
-            ("Both (Current First)", 138.0, HeaderAction::PickBothMine),
-            ("Both (Incoming First)", 144.0, HeaderAction::PickBothTheirs),
-            ("Reset", 58.0, HeaderAction::ResetCurrent),
-            ("Undo", 54.0, HeaderAction::Undo),
-            ("Redo", 54.0, HeaderAction::Redo),
-        ];
-        let mut out = Vec::with_capacity(items.len());
-        for (label, w, act) in items {
-            if x + w > bounds.right() - GAP {
-                break;
-            }
-            out.push((Rect::new(x, y, w, h), label, act));
-            x += w + GAP;
-        }
-        out
-    }
-
-    fn body_rect(&self, bounds: Rect) -> Rect {
-        let top = if self.session.as_ref().is_some_and(|s| s.model.is_binary()) {
-            HEADER_HEIGHT
-        } else {
-            HEADER_HEIGHT + ACTIONS_HEIGHT
-        };
-        Rect::new(
-            bounds.x,
-            bounds.y + top,
-            bounds.width,
-            (bounds.height - top).max(0.0),
-        )
-    }
-
-    fn action_enabled(&self, action: HeaderAction) -> bool {
-        match action {
-            HeaderAction::Undo => self.can_undo(),
-            HeaderAction::Redo => self.can_redo(),
-            _ => true,
+    /// What stands around and over the texts in `bounds`.
+    fn over<'a>(&'a self, sides: &'a [MergeSideName; 3], bounds: Rect) -> Over<'a> {
+        // The card is there for as long as the caret is in the conflict, and out of the way otherwise.
+        let looks_at = self.conflict_at(self.caret).filter(|at| *at == self.selected_block);
+        Over {
+            panes: &self.panes,
+            blocks: &self.blocks,
+            sides,
+            rooms: layout(bounds, self.showing_base),
+            selected: self.selected_block,
+            card: looks_at.filter(|at| self.without_card != Some(*at)),
+            near: self.near,
+            row: self.row,
         }
     }
 
-    fn run_header_action(&mut self, action: HeaderAction, ctx: &mut EventCtx) {
-        if !self.action_enabled(action) {
-            ctx.redraw();
-            return;
+    /// What is at `point` over the texts, see [`Over::at`].
+    fn spot_at(&self, bounds: Rect, point: Vec2) -> Option<Option<Spot>> {
+        let session = self.session.as_ref()?;
+        match Question::of(session, bounds) {
+            Some(question) => Some(question.at(point)),
+            None => self.over(&session.sides, bounds).at(point),
         }
-        match action {
-            HeaderAction::Undo => {
-                self.undo();
-            }
-            HeaderAction::Redo => {
-                self.redo();
-            }
-            HeaderAction::Prev => self.step_conflict(-1),
-            HeaderAction::Next => self.step_conflict(1),
-            HeaderAction::AllMine => self.accept_all(MergeChoice::Mine),
-            HeaderAction::AllTheirs => self.accept_all(MergeChoice::Theirs),
-            HeaderAction::ToggleBase => self.showing_base = !self.showing_base,
-            HeaderAction::PickCurrent => self.accept_block(self.selected_block, MergeChoice::Mine),
-            HeaderAction::PickIncoming => {
-                self.accept_block(self.selected_block, MergeChoice::Theirs);
-            }
-            HeaderAction::PickBothMine => {
-                self.accept_block(self.selected_block, MergeChoice::BothMineFirst);
-            }
-            HeaderAction::PickBothTheirs => {
-                self.accept_block(self.selected_block, MergeChoice::BothTheirsFirst);
-            }
-            HeaderAction::ResetCurrent => {
-                self.accept_block(self.selected_block, MergeChoice::Unresolved);
-            }
-            HeaderAction::Save => {
-                if self.queue_save(true) {
+    }
+
+    /// Takes over where the pointer is. Answers whether that looks different.
+    fn point_at(&mut self, bounds: Rect, point: Vec2) -> bool {
+        self.pointer = point;
+        let near = self.session.as_ref().filter(|_| self.has_texts()).and_then(|session| self.over(&session.sides, bounds).conflict_at(point));
+        let was = (std::mem::replace(&mut self.near, near), self.lit);
+        self.lit = self.spot_at(bounds, point).flatten();
+        was != (self.near, self.lit)
+    }
+
+    fn press(&mut self, spot: Spot, ctx: &mut EventCtx) {
+        match spot {
+            Spot::Take(at, choice) => self.accept_block(at, choice),
+            Spot::Look(at) => self.look_at(at),
+            Spot::Side(side) => {
+                if self.queue_binary_side(side) {
                     ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
                 }
             }
-            HeaderAction::SideMine => {
-                if self.queue_binary_side(MergeSide::Mine) {
-                    ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
-                }
-            }
-            HeaderAction::SideTheirs => {
-                if self.queue_binary_side(MergeSide::Theirs) {
-                    ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
-                }
-            }
-            HeaderAction::Close => {
-                ctx.emit(Action::Custom("vcs:merge_close".to_owned()));
-            }
         }
-        ctx.redraw();
     }
 
-    /// Does what a row of buttons over a conflict offers.
-    fn run_offer(&mut self, block: usize, word: &str) {
-        let choice = match word {
-            "current" => MergeChoice::Mine,
-            "incoming" => MergeChoice::Theirs,
-            "both" => MergeChoice::BothMineFirst,
-            "reset" => MergeChoice::Unresolved,
-            _ => {
-                if self.blocks.get(block).is_some_and(MergeBlock::is_conflict) {
-                    self.selected_block = block;
-                    self.show_selected();
-                    self.panes.mark(&self.blocks, block);
-                }
-                return;
-            }
-        };
-        self.accept_block(block, choice);
+    fn look_at(&mut self, at: usize) {
+        if self.blocks.get(at).is_some_and(MergeBlock::is_conflict) {
+            self.selected_block = at;
+            self.without_card = None;
+            self.show_selected();
+            self.panes.mark(&self.blocks, at);
+        }
     }
 
     /// Where a place in the result is on the screen.
     #[cfg(test)]
     pub(crate) fn place_on_screen(&self, bounds: Rect, font: &Font, at: horizon_text::TextPosition) -> Option<Vec2> {
-        use super::merge_panes::{Pane, TITLE_HEIGHT, layout};
-        let rooms = layout(self.body_rect(bounds), self.showing_base);
+        use super::merge_panes::{Pane, below_title};
+        let rooms = layout(bounds, self.showing_base);
         let (_, room) = rooms.into_iter().find(|(pane, _)| *pane == Pane::Result)?;
-        let room = Rect::new(room.x, room.y + TITLE_HEIGHT, room.width, room.height - TITLE_HEIGHT);
-        self.panes.result().position_screen_pos(room, font, at)
+        self.panes.result().position_screen_pos(below_title(room), font, at)
     }
 
-    fn has_texts(&self) -> bool {
+    /// Whether the file has lines that can be merged.
+    #[must_use]
+    pub fn has_texts(&self) -> bool {
         self.session.as_ref().is_some_and(|session| !session.model.is_binary())
     }
 
@@ -867,8 +740,8 @@ impl MergeConflictView {
             let _ = if held.shift { self.redo() } else { self.undo() };
         } else if held.primary() && !held.alt && key == Key::Y {
             let _ = self.redo();
-        } else if key == Key::Escape && self.closes_with_escape() {
-            ctx.emit(Action::Custom("vcs:merge_close".to_owned()));
+        } else if key == Key::Escape && self.puts_card_away() {
+            self.without_card = Some(self.selected_block);
         } else {
             return false;
         }
@@ -878,10 +751,11 @@ impl MergeConflictView {
     }
 
     /// Escape ends a search, a selection or further carets in the text first.
-    fn closes_with_escape(&self) -> bool {
+    fn puts_card_away(&self) -> bool {
         let code = self.panes.holder();
-        let busy = code.is_find_open() || code.document().has_selection() || code.document().has_extra_carets();
-        !self.has_texts() || !busy
+        let is_busy = code.is_find_open() || code.document().has_selection() || code.document().has_extra_carets();
+        let is_open = self.blocks.get(self.selected_block).is_some_and(|block| block.is_conflict() && !block.resolved);
+        is_open && !is_busy && self.without_card != Some(self.selected_block)
     }
 }
 
@@ -903,6 +777,7 @@ impl Widget for MergeConflictView {
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
+        self.row = theme.rows().list;
         self.panes.theme_changed(theme);
         self.panes.mark(&self.blocks, self.selected_block);
     }
@@ -924,41 +799,41 @@ impl Widget for MergeConflictView {
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let on_header = self.header_buttons(bounds).iter().any(|(rect, ..)| rect.contains(point));
-        if on_header || self.conflict_action_buttons(bounds).iter().any(|(rect, ..)| rect.contains(point)) {
-            return Some(Cursor::Pointer);
+        match self.spot_at(bounds, point) {
+            Some(Some(_)) => Some(Cursor::Pointer),
+            Some(None) => None,
+            None if self.has_texts() => self.panes.cursor(bounds, self.showing_base, point),
+            None => None,
         }
-        if !self.has_texts() {
-            return None;
-        }
-        self.panes.cursor(self.body_rect(bounds), self.showing_base, point)
     }
 
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if let Some(spot) = self.spot_at(bounds, point) {
+            return spot.zip(self.sides()).and_then(|(spot, sides)| spot.tip(sides));
+        }
         if !self.has_texts() {
             return None;
         }
-        let (code, room) = self.panes.text_at(self.body_rect(bounds), self.showing_base, point)?;
+        let (code, room) = self.panes.text_at(bounds, self.showing_base, point)?;
         code.tooltip_at(room, point)
     }
 
     fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
-        if !self.has_texts() {
+        if !self.has_texts() || self.spot_at(bounds, point).is_some() {
             return Vec::new();
         }
-        self.panes.menu(self.body_rect(bounds), self.showing_base, point)
+        self.panes.menu(bounds, self.showing_base, point)
     }
 
     fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
-        let body = self.body_rect(ctx.bounds);
-        let done = self.has_texts() && self.panes.menu_action(body, self.showing_base, id, ctx);
+        let done = self.has_texts() && self.panes.menu_action(ctx.bounds, self.showing_base, id, ctx);
         self.follow();
         done
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         if self.has_texts() {
-            self.panes.tick(self.body_rect(ctx.bounds), self.showing_base, ctx, dt);
+            self.panes.tick(ctx.bounds, self.showing_base, ctx, dt);
             self.follow();
         }
     }
@@ -967,22 +842,27 @@ impl Widget for MergeConflictView {
         if self.session.is_none() {
             return;
         }
+        let bounds = ctx.bounds;
+        let moved = match &event.event {
+            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => Some(pointer.position),
+            InputEvent::MouseMotion(point) => Some(*point),
+            _ => None,
+        };
+        if let Some(point) = moved
+            && self.point_at(bounds, point)
+        {
+            ctx.redraw();
+        }
         match &event.event {
-            InputEvent::Pointer(ptr) if ptr.phase == Phase::Move => {
-                let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
-                let next_in = ctx.bounds.contains(ptr.position);
-                self.hover_pos = next_in.then_some(ptr.position);
-                if prev_in || next_in {
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(ptr) if ptr.phase == Phase::Down && ptr.button == MouseButton::Left => {
-                let header = self.header_buttons(ctx.bounds).into_iter().map(|(rect, _, action, _)| (rect, action));
-                let strip = self.conflict_action_buttons(ctx.bounds).into_iter().map(|(rect, _, action)| (rect, action));
-                let pressed = header.chain(strip).find(|(rect, _)| rect.contains(ptr.position));
-                if let Some((_, action)) = pressed {
+            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down => {
+                // Nothing under a button or the card hears of the press.
+                if let Some(spot) = self.spot_at(bounds, pointer.position) {
                     ctx.focus();
-                    self.run_header_action(action, ctx);
+                    if let Some(spot) = spot.filter(|_| pointer.button == MouseButton::Left) {
+                        self.press(spot, ctx);
+                        self.point_at(bounds, pointer.position);
+                    }
+                    ctx.redraw();
                     ctx.consume();
                     return;
                 }
@@ -993,13 +873,9 @@ impl Widget for MergeConflictView {
         if !self.has_texts() {
             return;
         }
-        let body = self.body_rect(ctx.bounds);
-        self.panes.keep_holder(body, self.showing_base);
-        let offer = self.panes.event(body, self.showing_base, ctx, event);
+        self.panes.keep_holder(bounds, self.showing_base);
+        self.panes.event(bounds, self.showing_base, ctx, event);
         self.follow();
-        if let Some((block, word)) = offer {
-            self.run_offer(block, &word);
-        }
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
@@ -1010,151 +886,22 @@ impl Widget for MergeConflictView {
         if ctx.bounds.is_empty() {
             return;
         }
-        let theme = ctx.theme;
-        // The font of the center is the one code is written in while there is code on show.
-        let font = &Font::ui();
-        let body_px = theme.text_size(12.5, TextRole::Body);
-        let caption_px = theme.text_size(11.5, TextRole::Caption);
-        let radius = theme.radius(corner::FIELD);
-
-        ctx.canvas.fill_rect(ctx.bounds, theme.background);
-
+        let over = self.lit.filter(|_| ctx.hovered);
         let Some(session) = &self.session else {
-            draw_text_mid(
-                ctx.canvas,
-                font,
-                "No merge conflict open.",
-                ctx.bounds.x + 14.0,
-                ctx.bounds.center().y,
-                body_px,
-                theme.muted,
-            );
+            // Only seen while the tab is on its way out.
+            let theme = ctx.theme;
+            ctx.canvas.fill_rect(ctx.bounds, theme.background);
+            let row = Rect::new(ctx.bounds.x + space::EDGE, ctx.bounds.y, (ctx.bounds.width - 2.0 * space::EDGE).max(0.0), height::HEAD);
+            parts::word(ctx.canvas, &Font::ui(), row, "No merge is open", text::NAME, theme.quiet());
             return;
         };
-
-        // Header bar
-        let header = Rect::new(ctx.bounds.x, ctx.bounds.y, ctx.bounds.width, HEADER_HEIGHT);
-        ctx.canvas.fill_rect(header, theme.surface);
-        ctx.canvas.line(
-            Vec2::new(header.x, header.bottom()),
-            Vec2::new(header.right(), header.bottom()),
-            1.0,
-            theme.border,
-        );
-        let status = if session.model.is_binary() {
-            if session.mine_deleted || session.theirs_deleted {
-                "One side deleted the file".to_owned()
-            } else {
-                "Binary conflict".to_owned()
-            }
-        } else {
-            let total = self.conflict_count();
-            let unresolved = self.unresolved_count();
-            if total == 0 {
-                "No conflicts".to_owned()
-            } else if unresolved == 0 {
-                format!("{total} resolved ({})", session.model.encoding.label())
-            } else {
-                format!(
-                    "{unresolved}/{total} unresolved ({})",
-                    session.model.encoding.label()
-                )
-            }
-        };
-        draw_text_mid(
-            ctx.canvas,
-            font,
-            &status,
-            header.x + 10.0,
-            header.center().y,
-            caption_px,
-            if self.unresolved_count() > 0 {
-                theme.warning()
-            } else {
-                theme.success
-            },
-        );
-        for (rect, label, _, primary) in self.header_buttons(ctx.bounds) {
-            let hovered = self.hover_pos.is_some_and(|p| rect.contains(p));
-            let bg = if primary {
-                if hovered {
-                    theme.accent.lerp(Color::WHITE, 0.14)
-                } else {
-                    theme.accent
-                }
-            } else if hovered {
-                theme.hover
-            } else {
-                theme.elevated
-            };
-            ctx.canvas.rounded_rect(rect, radius, bg);
-            if !primary {
-                ctx.canvas.stroke_rect(rect, radius, 1.0, theme.border);
-            }
-            let tw = font.measure(label, caption_px).x;
-            draw_text_mid(
-                ctx.canvas,
-                font,
-                label,
-                rect.center().x - tw * 0.5,
-                rect.center().y,
-                caption_px,
-                if primary { theme.on_accent } else { theme.text },
-            );
-        }
-
-        if session.model.is_binary() {
-            let info_y = ctx.bounds.y + HEADER_HEIGHT + 24.0;
-            draw_text_mid(
-                ctx.canvas,
-                font,
-                &format!("{} — choose a side to save.", session.title),
-                ctx.bounds.x + 14.0,
-                info_y,
-                body_px,
-                theme.text,
-            );
+        if let Some(question) = Question::of(session, ctx.bounds) {
+            question.paint(ctx, over);
             return;
         }
-
-        // Resolution strip
-        let strip = Rect::new(
-            ctx.bounds.x,
-            ctx.bounds.y + HEADER_HEIGHT,
-            ctx.bounds.width,
-            ACTIONS_HEIGHT,
-        );
-        ctx.canvas
-            .fill_rect(strip, theme.surface.lerp(theme.background, 0.35));
-        ctx.canvas.line(
-            Vec2::new(strip.x, strip.bottom()),
-            Vec2::new(strip.right(), strip.bottom()),
-            1.0,
-            theme.border.with_alpha(0.6),
-        );
-        for (rect, label, action) in self.conflict_action_buttons(ctx.bounds) {
-            let enabled = self.action_enabled(action);
-            let hovered = enabled && self.hover_pos.is_some_and(|p| rect.contains(p));
-            ctx.canvas.rounded_rect(
-                rect,
-                radius,
-                if hovered { theme.hover } else { theme.elevated },
-            );
-            ctx.canvas.stroke_rect(rect, radius, 1.0, theme.border);
-            let tw = font.measure(label, caption_px).x;
-            draw_text_mid(
-                ctx.canvas,
-                font,
-                label,
-                rect.center().x - tw * 0.5,
-                rect.center().y,
-                caption_px,
-                if enabled { theme.text } else { theme.muted },
-            );
-        }
-
-        let titles = [session.mine_label.as_str(), "Result", &session.theirs_label, &session.base_label];
-        self.panes.paint(self.body_rect(ctx.bounds), self.showing_base, titles, ctx, fraction);
+        self.panes.paint(ctx.bounds, self.showing_base, ctx, fraction);
+        // Where the lines are is known once the texts are painted.
+        self.over(&session.sides, ctx.bounds).paint(ctx, over);
     }
 }
 
@@ -1175,33 +922,6 @@ fn difference<'a>(old: &str, new: &'a str, caret: usize) -> (Range<usize>, &'a s
     (start..old.len() - end, &new[start..new.len() - end])
 }
 
-fn push_btn(
-    out: &mut Vec<(Rect, &'static str, HeaderAction, bool)>,
-    x: &mut f32,
-    y: f32,
-    h: f32,
-    label: &'static str,
-    w: f32,
-    action: HeaderAction,
-    primary: bool,
-) {
-    out.push((Rect::new(*x, y, w, h), label, action, primary));
-    *x += w + GAP;
-}
-
-fn draw_text_mid(
-    canvas: &mut Canvas,
-    font: &Font,
-    text: &str,
-    x: f32,
-    center_y: f32,
-    px: f32,
-    color: Color,
-) {
-    let lh = font.line_height(px);
-    canvas.text(font, text, Vec2::new(x, center_y - lh * 0.5), px, color);
-}
-
 #[cfg(test)]
 mod tests {
     use horizon_text::TextPosition;
@@ -1214,20 +934,23 @@ mod tests {
     const BASE: &str = "a\nb\nc\nd\ne\nf\ng\n";
     const MINE: &str = "a\nb1\nb2\nc\nmine\ne\nnew here\nf\ng\n";
     const THEIRS: &str = "a\nb\nc\ntheirs\ntoo\ne\nnew there\nf\n";
-    const START: &str = "a\nb1\nb2\nc\nd\ne\nf\n";
+    /// Where nobody has decided yet, the own lines stand.
+    const START: &str = "a\nb1\nb2\nc\nmine\ne\nnew here\nf\n";
 
     fn session() -> MergeSessionData {
+        session_of(BASE, MINE, THEIRS)
+    }
+
+    fn session_of(base: &str, mine: &str, theirs: &str) -> MergeSessionData {
         MergeSessionData {
             repo: None,
             path: PathBuf::from("a.rs"),
             title: "a.rs".to_owned(),
-            mine_label: "Mine".to_owned(),
-            theirs_label: "Theirs".to_owned(),
-            base_label: "Base".to_owned(),
+            sides: [("main", "yours"), ("gate", "theirs"), ("Before", "")].map(|(name, says)| MergeSideName::new(name, says)),
             model: MergeModel::from_three_bytes(
-                BASE.as_bytes(),
-                MINE.as_bytes(),
-                THEIRS.as_bytes(),
+                base.as_bytes(),
+                mine.as_bytes(),
+                theirs.as_bytes(),
                 "Mine",
                 "Base",
                 "Theirs",
@@ -1259,7 +982,7 @@ mod tests {
         // The caret begins at the first conflict.
         write(&mut view, |text| text.type_char('x'));
         write(&mut view, |text| text.type_char('y'));
-        assert_eq!(view.result_text(), START.replace("\nd", "\nxyd"));
+        assert_eq!(view.result_text(), START.replace("\nmine", "\nxymine"));
         assert_eq!(view.unresolved_count(), 1);
         assert!(view.undo(), "the word is one step");
         assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
@@ -1273,18 +996,32 @@ mod tests {
         });
         assert_eq!(view.unresolved_count(), 1, "that line is in no conflict");
 
-        // The one without a line gets what is typed where it stands.
         view.step_conflict(1);
+        write(&mut view, |text| text.insert("one\n"));
+        assert_eq!(view.result_text(), "a!\nb1\nb2\nc\nxymine\ne\none\nnew here\nf\n");
+        assert_eq!(view.unresolved_count(), 0);
+    }
+
+    #[test]
+    fn a_conflict_without_a_line_gets_what_is_typed_where_it_stands() {
+        let mut view = MergeConflictView::new();
+        // The own side took the line out that the other one changed.
+        view.set_session(session_of("a\nb\nc\n", "a\nc\n", "a\nchanged\nc\n"));
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), ("a\nc\n", 1));
         assert!(view.blocks[view.selected_block].text.is_empty());
         write(&mut view, |text| text.insert("one\n"));
-        assert_eq!(view.result_text(), "a!\nb1\nb2\nc\nxyd\ne\none\nf\n");
-        assert_eq!(view.unresolved_count(), 0);
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), ("a\none\nc\n", 0));
+        assert!(view.undo());
+        assert!(view.accept_selected(MergeChoice::Mine), "that it stays out can be decided too");
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), ("a\nc\n", 0));
+        assert!(view.undo() && view.accept_selected(MergeChoice::Theirs));
+        assert_eq!(view.result_text(), "a\nchanged\nc\n");
     }
 
     #[test]
     fn a_choice_is_a_step_like_a_word_that_was_typed() {
         let mut view = view();
-        let with = |lines: &str| START.replace("d\n", lines);
+        let with = |lines: &str| START.replace("mine\n", lines);
         write(&mut view, |text| text.type_char('x'));
         for (choice, lines) in [
             (MergeChoice::Theirs, "theirs\ntoo\n"),
@@ -1294,7 +1031,7 @@ mod tests {
             assert!(view.accept_selected(choice));
             assert_eq!(view.result_text(), with(lines));
         }
-        for (lines, column) in [("mine\ntheirs\ntoo\n", 0), ("theirs\ntoo\n", 0), ("xd\n", 1), ("d\n", 0)] {
+        for (lines, column) in [("mine\ntheirs\ntoo\n", 0), ("theirs\ntoo\n", 0), ("xmine\n", 1), ("mine\n", 0)] {
             assert!(view.undo());
             assert_eq!(view.result_text(), with(lines));
             // The caret is where it was before that step, behind the letter that was typed.
@@ -1304,14 +1041,23 @@ mod tests {
         assert!(view.redo() && view.redo());
         assert_eq!(view.result_text(), with("theirs\ntoo\n"));
 
-        view.accept_all(MergeChoice::Mine);
-        assert_eq!(view.result_text(), "a\nb1\nb2\nc\nmine\ne\nnew here\nf\n");
-        assert_eq!(view.unresolved_count(), 0);
+        // What is decided stays when a side is taken for the rest.
+        view.accept_open(MergeChoice::Mine);
+        assert_eq!((view.result_text(), view.unresolved_count()), (with("theirs\ntoo\n"), 0));
         assert!(!view.can_redo());
-        view.accept_all(MergeChoice::Unresolved);
-        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+        while view.undo() {}
+        view.accept_open(MergeChoice::Theirs);
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), ("a\nb1\nb2\nc\ntheirs\ntoo\ne\nnew there\nf\n", 0));
         assert!(view.undo(), "both came and went in one step");
-        assert_eq!(view.unresolved_count(), 0);
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+
+        view.accept_selected(MergeChoice::Theirs);
+        write(&mut view, |text| text.type_char('x'));
+        let decided = view.result_text();
+        view.start_over();
+        assert_eq!((view.result_text().as_str(), view.unresolved_count()), (START, 2));
+        assert!(view.undo(), "starting over is a step too");
+        assert_eq!((view.result_text(), view.unresolved_count()), (decided, 1));
     }
 
     #[test]
@@ -1401,18 +1147,155 @@ mod tests {
         };
         assert_eq!(marked(&view, Pane::Current), ["mine", "new here"]);
         assert_eq!(marked(&view, Pane::Incoming), ["theirs too", "new there"]);
-        assert_eq!(marked(&view, Pane::Result), ["d"]);
+        assert_eq!(marked(&view, Pane::Result), ["mine", "new here"], "the own lines stand there for now");
         assert_eq!(marked(&view, Pane::Base), ["d"]);
-        let offers = |view: &MergeConflictView| {
-            let lenses = view.panes.result().lenses().iter();
-            lenses.filter(|lens| lens.title == "Reset").map(|lens| lens.line).collect::<Vec<_>>()
-        };
-        assert!(offers(&view).is_empty());
-        view.run_offer(4, "nothing that is known");
-        let conflict = view.selected_block;
-        view.run_offer(conflict, "incoming");
-        assert_eq!(marked(&view, Pane::Result), ["theirs too"]);
-        assert_eq!(offers(&view), [4]);
+        assert!(view.accept_selected(MergeChoice::Theirs));
+        assert_eq!(marked(&view, Pane::Result), ["theirs too", "new here"]);
         assert!(view.panes.result().language() == horizon_syntax::Language::Rust);
+    }
+
+    const BOUNDS: Rect = Rect::new(0.0, 0.0, 1500.0, 900.0);
+
+    /// The editor in a window.
+    struct Shown {
+        ui: horizon_ui::Ui,
+        id: horizon_ui::WidgetId,
+        input: horizon_input::InputState,
+    }
+
+    impl Shown {
+        fn new(session: MergeSessionData) -> Self {
+            let mut ui = horizon_ui::Ui::new();
+            let id = ui.add(MergeConflictView::new());
+            ui.style_mut(id).unwrap().size = BOUNDS.size();
+            ui.set_focus(Some(id));
+            let mut shown = Self { ui, id, input: horizon_input::InputState::default() };
+            shown.view().set_session(session);
+            shown.frame();
+            shown.frame();
+            shown
+        }
+
+        fn view(&mut self) -> &mut MergeConflictView {
+            self.ui.get_mut(self.id).unwrap()
+        }
+
+        fn frame(&mut self) {
+            self.ui.update(&self.input, BOUNDS, 0.016);
+            self.input.end_frame();
+            self.ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+        }
+
+        fn look<R>(&mut self, look: impl FnOnce(&Over<'_>, &Theme) -> R) -> R {
+            let theme = self.ui.theme;
+            let view = self.view();
+            let sides = view.session.as_ref().expect("a merge").sides.clone();
+            look(&view.over(&sides, BOUNDS), &theme)
+        }
+
+        fn spots(&mut self) -> Vec<Spot> {
+            self.look(|over, _| over.spots().into_iter().map(|(spot, _)| spot).collect())
+        }
+
+        fn said(&mut self) -> Vec<String> {
+            self.look(|over, _| (0..over.blocks.len()).filter(|&at| over.blocks[at].is_conflict()).map(|at| over.said(at)).collect())
+        }
+
+        fn heads(&mut self) -> [String; 2] {
+            self.look(|over, theme| over.heads(theme))
+        }
+
+        fn press(&mut self, spot: Spot) {
+            let spots = self.look(|over, _| over.spots());
+            let (_, place) = spots.iter().find(|(there, _)| *there == spot).unwrap_or_else(|| panic!("{spot:?} in {spots:?}"));
+            for down in [true, false] {
+                self.input.push(InputEvent::mouse(MouseButton::Left, down, place.center()));
+                self.frame();
+            }
+        }
+
+        fn key(&mut self, key: Key) {
+            self.input.push(InputEvent::key(key, true));
+            self.input.push(InputEvent::key(key, false));
+            self.frame();
+        }
+    }
+
+    #[test]
+    fn values_that_only_one_side_changed_are_merged_and_the_rest_is_asked_for() {
+        const BEFORE: &str = "f(depth: 2, time: 2);\nbetween\nweather.change(clouds: 0.7, wind: 0.5, time: 6);\nend\n";
+        const OWN: &str = "f(depth: 2, time: 3);\nbetween\nweather.change(clouds: 0.9, wind: 0.8, time: 6);\nend\n";
+        const OTHER: &str = "f(depth: 3, time: 2);\nbetween\nweather.change(clouds: 0.4, wind: 0.5, time: 10);\nend\n";
+        let mut shown = Shown::new(session_of(BEFORE, OWN, OTHER));
+        let result = OWN.replace("depth: 2", "depth: 3");
+        assert_eq!(shown.view().result_text(), result);
+        assert_eq!(shown.view().standing(), MergeStanding { at: Some(1), needed: 1, all: 2, open: 1 });
+        assert!(!shown.view().has_unsaved_changes(), "nobody has done anything yet");
+        assert_eq!(shown.heads(), ["Both sides changed weather.change in line 3", "1 merged by itself  \u{b7}  1 needs you"]);
+        assert_eq!(shown.said(), ["depth from gate, time from main", "not decided yet, main stands here for now"]);
+        let take = |choice| Spot::Take(2, choice);
+        let (mine, theirs, both) = (take(MergeChoice::Mine), take(MergeChoice::Theirs), take(MergeChoice::BothMineFirst));
+        assert_eq!(shown.spots(), [mine, theirs, both, mine, theirs], "three on the card, and one over each side");
+
+        // Escape puts the card away, and a side can still be taken above.
+        shown.key(Key::Escape);
+        assert_eq!(shown.spots(), [mine, theirs]);
+        shown.press(theirs);
+        assert_eq!(shown.view().result_text(), OTHER.replace("time: 2", "time: 3"));
+        assert_eq!(shown.said()[1], "from gate");
+        assert_eq!(shown.heads(), ["", "1 merged by itself  \u{b7}  all decided"]);
+        assert_eq!(shown.spots(), [mine], "the other one can still be had");
+        assert!(shown.view().undo());
+        shown.frame();
+        shown.press(mine);
+        assert_eq!((shown.view().result_text(), shown.view().unresolved_count()), (result, 0));
+
+        // What Hex put together can be taken apart again.
+        shown.view().step_conflict(1);
+        shown.frame();
+        assert_eq!(shown.view().standing().at, None);
+        shown.press(Spot::Take(0, MergeChoice::Mine));
+        assert_eq!((shown.view().result_text().as_str(), shown.said()[0].as_str()), (OWN, "from main"));
+    }
+
+    #[test]
+    fn a_line_that_one_side_took_out_has_a_row_to_press() {
+        let mut shown = Shown::new(session_of("a\nb\nc\nd\n", "a\nc\nd\n", "a\nchanged\nc\nd\n"));
+        assert_eq!(shown.said(), ["not decided yet, main has nothing here"]);
+        assert_eq!(shown.heads()[0], "main took out what gate changed before line 2");
+        write(shown.view(), |text| text.move_to(TextPosition::new(2, 0), false));
+        shown.frame();
+        let look = Spot::Look(1);
+        assert_eq!(shown.spots(), [Spot::Take(1, MergeChoice::Mine), Spot::Take(1, MergeChoice::Theirs), look], "the caret is elsewhere");
+        shown.press(look);
+        assert_eq!(shown.spots().len(), 6, "the card is there again: {:?}", shown.spots());
+        shown.press(Spot::Take(1, MergeChoice::Mine));
+        assert_eq!(shown.said(), ["taken out, as in main"]);
+    }
+
+    #[test]
+    fn a_file_without_lines_is_a_question() {
+        let mut session = session();
+        session.model = MergeModel::binary(vec![0], vec![0, 1], vec![0, 1, 2]);
+        let mut shown = Shown::new(session);
+        for (deleted, side, bytes) in [
+            ([false, false], MergeSide::Mine, vec![0, 1]),
+            ([false, false], MergeSide::Theirs, vec![0, 1, 2]),
+            ([true, false], MergeSide::Mine, vec![0, 1]),
+            ([true, false], MergeSide::Theirs, vec![0, 1, 2]),
+        ] {
+            let session = shown.view().session.as_mut().expect("a merge");
+            [session.mine_deleted, session.theirs_deleted] = deleted;
+            shown.frame();
+            let question = shown.view().session.as_ref().and_then(|session| Question::of(session, BOUNDS)).expect("a question");
+            let at = question.button(side).center();
+            for down in [true, false] {
+                shown.input.push(InputEvent::mouse(MouseButton::Left, down, at));
+                shown.frame();
+            }
+            let saved = shown.view().take_save_requests();
+            assert_eq!(saved.len(), 1);
+            assert_eq!((saved[0].delete_file, &saved[0].bytes), (deleted[0] && side == MergeSide::Mine, &bytes));
+        }
     }
 }

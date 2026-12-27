@@ -14,7 +14,7 @@
 //! - [`output`]: bounded Build / Tasks / Language Servers / Debug output channels and compiler
 //!   problem extraction (rustc, dotnet/msbuild, gcc/clang, python) feeding the Problems panel.
 //! - [`debug_panel`]: the view Run and Debug of the side panel ([`DebugPanel`]).
-//! - [`views`]: the list of problems ([`ProblemsPanel`]).
+//! - [`problems_panel`]: the list of problems ([`ProblemsPanel`]).
 //!
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
@@ -38,6 +38,7 @@ pub mod lsp_results;
 pub mod node;
 pub mod output;
 pub mod problems;
+pub mod problems_panel;
 pub mod programs;
 pub mod ribbon;
 pub mod setup_flow;
@@ -46,9 +47,9 @@ pub mod task_picker;
 pub mod tasks;
 pub mod time_travel;
 pub mod timeline;
-pub mod views;
 pub mod why_card;
 
+use horizon::core::diagnostics::SlowRender;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -130,7 +131,7 @@ pub use tasks::{
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
 pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
-pub use views::ProblemsPanel;
+pub use problems_panel::{Problems, ProblemsPanel};
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
 #[derive(Debug, Default)]
@@ -577,7 +578,10 @@ impl Tools {
         explicit_language_id: Option<&str>,
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
-        let selection = self.select_server_for_document(path, explicit_language_id);
+        let selection = {
+            let _slow = SlowRender::scope("the language server for a file", "find");
+            self.select_server_for_document(path, explicit_language_id)
+        };
         match selection {
             ServerSelection::NoServer => DocumentLifecycleOutcome::SkippedNoServer,
             ServerSelection::Disabled { server_name } => {
@@ -597,10 +601,8 @@ impl Tools {
                     && self.workspace_roots.iter().all(|open| !lifecycle::lies_in(path, open))
                     && let Some((root, solution)) = self.lsp.place_of_running(&spec.name)
                 {
-                    return match self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines()) {
-                        Ok(server_key) => DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution },
-                        Err(_) => DocumentLifecycleOutcome::SkippedDeferred,
-                    };
+                    let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
+                    return DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution };
                 }
                 let mut command = command;
                 if !needs_satisfied {
@@ -656,34 +658,8 @@ impl Tools {
                 if !allow_start {
                     return DocumentLifecycleOutcome::SkippedDeferred;
                 }
-                match self.lsp.start_with_spec(
-                    &spec,
-                    &command,
-                    &root,
-                    solution.as_deref(),
-                    path,
-                    lines(),
-                ) {
-                    Ok(server_key) => DocumentLifecycleOutcome::Started {
-                        server_key,
-                        server_name: spec.name,
-                        root,
-                        solution,
-                    },
-                    Err(LspEvent::ServerMissing { .. }) => {
-                        self.record_missing_server(path, &spec, &command, None)
-                    }
-                    Err(LspEvent::ServerFailed { server_key, reason }) => {
-                        self.output.append_line(
-                            OutputChannelId::LanguageServers,
-                            format!("[{server_key}] failed to start: {reason}"),
-                            OutputStream::Stderr,
-                            true,
-                        );
-                        DocumentLifecycleOutcome::Failed { server_key, reason }
-                    }
-                    Err(_) => DocumentLifecycleOutcome::SkippedDeferred,
-                }
+                let server_key = self.lsp.start_with_spec(&spec, &command, &root, solution.as_deref(), path, lines());
+                DocumentLifecycleOutcome::Started { server_key, server_name: spec.name, root, solution }
             }
         }
     }
@@ -1190,22 +1166,6 @@ impl Tools {
                         format!("[{server_key}] failed: {reason}"),
                         OutputStream::Stderr,
                         true,
-                    );
-                }
-                LspEvent::ServerMissing {
-                    spec_name,
-                    install_hint,
-                    ..
-                } => {
-                    let msg = match install_hint {
-                        Some(hint) => format!("language server '{spec_name}' not found ({hint})"),
-                        None => format!("language server '{spec_name}' not found"),
-                    };
-                    self.output.append_line(
-                        OutputChannelId::LanguageServers,
-                        msg,
-                        OutputStream::System,
-                        false,
                     );
                 }
                 _ => {}

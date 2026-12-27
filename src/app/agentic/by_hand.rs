@@ -174,6 +174,12 @@ impl HexApp {
         self.agentic_stop_selected();
     }
 
+    /// Ends the program of the chat in front in the middle of its work, to see what Hex does then. `false` when none runs.
+    pub fn chat_program_breaks(&mut self) -> bool {
+        let program = self.agentic_state.fleet.selected.and_then(|chat| self.agentic_state.programs.get(&chat));
+        program.map(crate::agentic::lasting::Lasting::break_off).is_some()
+    }
+
     /// Takes back what the last turn of the chat in front has changed that isn't taken back yet. Gives what Hex says to it.
     pub fn chat_undoes(&mut self) -> String {
         let last = self.agentic_state.fleet.selected.zip(undo_store()).and_then(|(chat, store)| store.summaries(chat).first().map(|turn| turn.number));

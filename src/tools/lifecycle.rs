@@ -284,10 +284,6 @@ pub enum DocumentLifecycleOutcome {
     Asking {
         server_name: String,
     },
-    Failed {
-        server_key: String,
-        reason: String,
-    },
 }
 
 /// Strips backup suffixes (`Foo.cs.orig` -> `Foo.cs`) matching `CodeLanguages.WithoutBackupSuffix`.

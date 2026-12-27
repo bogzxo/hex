@@ -474,6 +474,7 @@ fn a_question_takes_the_pointer_from_the_history_too() {
     let held = |window: &mut Window| app(window).ui.get::<TimeTravel>(time).expect("Time Travel").is_held();
     // On the scale, which is above the lower edge.
     let on = Vec2::new(area.center().x, area.bottom() - 18.0);
+    assert_eq!(app(&mut window).ui.hit_test(on), Some(time), "nothing lies over it");
     pointer(&mut window, Phase::Down, on, MouseButton::Left);
     assert!(held(&mut window));
     app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");

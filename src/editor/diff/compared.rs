@@ -10,12 +10,12 @@ use crate::vcs::diff::{DiffHunk, diff_lines, split_diff_lines};
 const MOST_LINES: usize = 400;
 const MOST_WORDS: usize = 20_000;
 /// The lines that stay around a change when the rest is folded, and how many have to go for a fold to be worth its row.
-const AROUND: usize = 3;
+const AROUND: usize = 10;
 const LEAST_FOLDED: usize = 4;
 
 /// A piece of a line that is different, in UTF-8 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct WordMark {
+pub(crate) struct WordMark {
     pub line: usize,
     pub column: usize,
     pub length: usize,
@@ -175,7 +175,8 @@ struct Word<'a> {
     column: usize,
 }
 
-/// Letters and digits that belong together, whitespace that does, and every other sign by itself.
+/// Letters and digits that belong together, a number with its point, whitespace that belongs together, and every other sign by
+/// itself.
 fn split<'a>(lines: &[&'a str]) -> Vec<Word<'a>> {
     let kind = |ch: char| match ch {
         ch if ch.is_alphanumeric() || ch == '_' => 1,
@@ -187,7 +188,10 @@ fn split<'a>(lines: &[&'a str]) -> Vec<Word<'a>> {
         let mut from = 0;
         let mut last = 0;
         for (at, ch) in text.char_indices() {
-            let now = kind(ch);
+            // The point in a number belongs to it.
+            let is_digit = |ch: char| ch.is_ascii_digit();
+            let is_point = ch == '.' && text[from..at].starts_with(is_digit) && text[at + 1..].starts_with(is_digit);
+            let now = if is_point { 1 } else { kind(ch) };
             if at > from && (now == 0 || now != last) {
                 words.push(Word { text: &text[from..at], line, column: from });
                 from = at;
@@ -200,6 +204,11 @@ fn split<'a>(lines: &[&'a str]) -> Vec<Word<'a>> {
         words.push(Word { text: "\n", line, column: text.len() });
     }
     words
+}
+
+/// The words that are different in two versions of the same lines. `None` when they aren't the same ones any more.
+pub(crate) fn changed_words(old: &[&str], new: &[&str]) -> Option<(Vec<WordMark>, Vec<WordMark>)> {
+    words(old, new, false)
 }
 
 /// The words of a change that are different in each of its sides. `None` when so little is left of the old lines that they aren't
@@ -274,6 +283,9 @@ mod tests {
         // Two words that changed one after the other are one mark.
         let compared = Compared::new("the red house is here\n", "the big blue house is here\n", false);
         assert_eq!(marked("the big blue house is here\n", &compared.new_words), [(0, "big blue")]);
+        // A number is one word, with its point.
+        let compared = Compared::new("wind(0.5, 1..3);\n", "wind(0.75, 1..4);\n", false);
+        assert_eq!(marked("wind(0.75, 1..4);\n", &compared.new_words), [(0, "0.75"), (0, "4")]);
         // Nothing is left of the line but a bracket.
         let compared = Compared::new("start(engine);\n", "somebody.else(entirely, here);\n", false);
         assert!(compared.new_words.is_empty() && compared.old_words.is_empty());

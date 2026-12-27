@@ -337,9 +337,9 @@ impl EngineWorkspaceView {
             let (is_hidden, is_locked) = (keeps.hidden.contains(name), keeps.locked.contains(name));
             let ink = if lacks.is_some() { t.held() } else if is_hidden || !is_asked { t.quiet() } else { t.ink() };
             let hint = match lacks {
-                Some(lacks) => format!("{lacks}. Twice opens the kind"),
-                None if !is_asked => format!("No script asks for {name}. Twice opens the kind"),
-                None => format!("{name}. Twice opens the kind"),
+                Some(lacks) => format!("{lacks}. A double-click opens the kind"),
+                None if !is_asked => format!("No script asks for {name}. A double-click opens the kind"),
+                None => format!("{name}. A double-click opens the kind"),
             };
             let eye = if is_hidden { (Icon::EYE_OFF, "Show them in the viewport") } else { (Icon::EYE, "Hide them in the viewport") };
             let lock = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
@@ -517,7 +517,7 @@ impl EngineWorkspaceView {
             let is_over = self.pointer().is_some_and(|point| seen.contains(point));
             let is_chosen = row.index.is_some_and(|index| chosen.contains(&index));
             let faults = row.id.map(|id| self.checks.of(id)).unwrap_or_default();
-            hits.push(Region::new(seen, Hit::Listed(Press::Row(at)), "Twice goes there"));
+            hits.push(Region::new(seen, Hit::Listed(Press::Row(at)), "A double-click goes there"));
             ctx.canvas.clipped(seen, |canvas| {
                 parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
                 let mut name = cell(place, 0);

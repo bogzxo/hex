@@ -1323,7 +1323,9 @@ impl super::HexApp {
             let current = undo::read_held(&path).map_err(|_| "it can't be read".to_owned())?;
             Some(back(current)?)
         };
-        let windows_ends = std::fs::read(&path).is_ok_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n"));
+        // As the lines ended before the first of these turns, or as they end now where nobody knows that.
+        let first = steps.last().and_then(|step| step.crlf).filter(|_| hunk.is_none());
+        let windows_ends = first.unwrap_or_else(|| std::fs::read(&path).is_ok_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n")));
         let disk = match disk {
             Some(Some(Held::Text(text))) if windows_ends => Some(Some(text.replace('\n', "\r\n").into_bytes())),
             Some(Some(Held::Text(text))) => Some(Some(text.into_bytes())),

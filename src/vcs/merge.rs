@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use super::diff::diff_lines;
+use super::merge_values::Values;
 use crate::editor::{EditorError, TextEncoding, decode_bytes, encode_text, legacy};
 
 const MARKER_START: &str = "<<<<<<<";
@@ -270,11 +271,13 @@ pub enum MergeChoice {
     Theirs,
     BothMineFirst,
     BothTheirsFirst,
+    /// Each value from the side that changed it, see [`Values`].
+    ByValue,
     Custom,
 }
 
 /// Which side to keep for a binary or delete/modify conflict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MergeSide {
     Mine,
     Theirs,
@@ -393,20 +396,22 @@ impl MergeRegion {
                     out.extend(mine_lines.iter().cloned());
                     out
                 }
-                MergeChoice::Custom => custom_lines.clone().unwrap_or_default(),
+                MergeChoice::ByValue | MergeChoice::Custom => custom_lines.clone().unwrap_or_default(),
             },
         }
     }
 }
 
-/// Editable block inside the Result buffer (mirrors C# `Hex.Core.Merge.MergeBlock`).
+/// A stretch of the result.
 ///
-/// An unresolved conflict holds its base text (or empty string), never raw `<<<<<<<` markers.
+/// While nobody has decided about a conflict, the lines of the own side stand in it, never the `<<<<<<<` markers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeBlock {
     pub region: MergeRegion,
     pub text: String,
     pub resolved: bool,
+    /// The values both sides changed, when the lines of a conflict differ in nothing else.
+    pub values: Option<Values>,
 }
 
 impl MergeBlock {
@@ -430,28 +435,47 @@ impl MergeBlock {
     pub fn initial_text(region: &MergeRegion) -> String {
         match region {
             MergeRegion::Clean { lines, .. } => Self::join_lines(lines),
-            MergeRegion::Conflict { base_lines, .. } => {
-                Self::join_lines(base_lines.as_deref().unwrap_or(&[]))
-            }
+            MergeRegion::Conflict { mine_lines, .. } => Self::join_lines(mine_lines),
         }
+    }
+
+    /// The block as a merge begins with it. Where each value was changed by one side only, it is decided already.
+    fn begin(region: MergeRegion) -> Self {
+        let values = match &region {
+            MergeRegion::Conflict { base_lines: Some(base), mine_lines, theirs_lines, .. } => {
+                Values::read(base, mine_lines, theirs_lines)
+            }
+            _ => None,
+        };
+        let is_merged = values.as_ref().is_some_and(|values| values.merged.is_some());
+        let block = Self { text: Self::initial_text(&region), resolved: !region.is_conflict(), region, values };
+        if is_merged { block.with_choice(MergeChoice::ByValue) } else { block }
+    }
+
+    /// What was decided about a conflict.
+    #[must_use]
+    pub fn choice(&self) -> Option<MergeChoice> {
+        match &self.region {
+            MergeRegion::Conflict { choice, .. } => Some(*choice),
+            MergeRegion::Clean { .. } => None,
+        }
+    }
+
+    /// Whether Hex put it together from the values of both sides, and nobody has changed that.
+    #[must_use]
+    pub fn is_by_itself(&self) -> bool {
+        self.choice() == Some(MergeChoice::ByValue)
+    }
+
+    /// Whether it is or was for somebody to decide, since the sides don't go together.
+    #[must_use]
+    pub fn needs_somebody(&self) -> bool {
+        self.is_conflict() && self.values.as_ref().is_none_or(|values| values.merged.is_none())
     }
 
     #[must_use]
     pub fn from_model(model: &MergeModel) -> Vec<Self> {
-        model
-            .regions
-            .iter()
-            .cloned()
-            .map(|region| {
-                let resolved = !region.is_conflict();
-                let text = Self::initial_text(&region);
-                Self {
-                    region,
-                    text,
-                    resolved,
-                }
-            })
-            .collect()
+        model.regions.iter().cloned().map(Self::begin).collect()
     }
 
     #[must_use]
@@ -463,11 +487,10 @@ impl MergeBlock {
         out
     }
 
-    /// Resolves this block with `choice` (`Unresolved` resets to base text).
+    /// Decides this block with `choice`. `Unresolved` takes the decision back.
     #[must_use]
     pub fn with_choice(&self, choice: MergeChoice) -> Self {
         let MergeRegion::Conflict {
-            base_lines,
             mine_lines,
             theirs_lines,
             ..
@@ -476,7 +499,7 @@ impl MergeBlock {
             return self.clone();
         };
         let next_text = match choice {
-            MergeChoice::Mine => Self::join_lines(mine_lines),
+            MergeChoice::Mine | MergeChoice::Unresolved => Self::join_lines(mine_lines),
             MergeChoice::Theirs => Self::join_lines(theirs_lines),
             MergeChoice::BothMineFirst => {
                 let mut both = mine_lines.clone();
@@ -488,8 +511,11 @@ impl MergeBlock {
                 both.extend(mine_lines.iter().cloned());
                 Self::join_lines(&both)
             }
+            MergeChoice::ByValue => match self.values.as_ref().and_then(|values| values.merged.as_deref()) {
+                Some(merged) => Self::join_lines(merged),
+                None => return self.clone(),
+            },
             MergeChoice::Custom => self.text.clone(),
-            MergeChoice::Unresolved => Self::join_lines(base_lines.as_deref().unwrap_or(&[])),
         };
         let mut next_region = self.region.clone();
         if let MergeRegion::Conflict {
@@ -499,7 +525,7 @@ impl MergeBlock {
         } = &mut next_region
         {
             *region_choice = choice;
-            *custom_lines = if choice == MergeChoice::Custom {
+            *custom_lines = if matches!(choice, MergeChoice::Custom | MergeChoice::ByValue) {
                 Some(split_normalized_lines(&next_text))
             } else {
                 None
@@ -509,6 +535,7 @@ impl MergeBlock {
             region: next_region,
             text: next_text,
             resolved: choice != MergeChoice::Unresolved,
+            values: self.values.clone(),
         }
     }
 
@@ -793,15 +820,28 @@ impl MergeModel {
     }
 }
 
+/// What a side of a merge is called, and what is said about it beside its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MergeSideName {
+    pub name: String,
+    pub says: String,
+}
+
+impl MergeSideName {
+    #[must_use]
+    pub fn new(name: impl Into<String>, says: impl Into<String>) -> Self {
+        Self { name: name.into(), says: says.into() }
+    }
+}
+
 /// Complete merge conflict session handed to [`crate::vcs::MergeConflictView`].
 #[derive(Clone, Debug)]
 pub struct MergeSessionData {
     pub repo: Option<PathBuf>,
     pub path: PathBuf,
     pub title: String,
-    pub mine_label: String,
-    pub theirs_label: String,
-    pub base_label: String,
+    /// What the own side and the other one are called, and what they had in common.
+    pub sides: [MergeSideName; 3],
     pub model: MergeModel,
     pub stages: Option<GitUnmergedFile>,
     pub mine_deleted: bool,

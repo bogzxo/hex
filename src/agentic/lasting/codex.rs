@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, asks_again, files, quoted, says_signed_out, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, asks_again, files, quoted, says_signed_out, text};
 use crate::agentic::driver::{DriverEvent, ToolsAccess, TurnRequest, Used};
 use crate::agentic::model::{PermissionMode, PlanItem, PlanState};
 use crate::agentic::models;
@@ -42,6 +42,8 @@ pub struct Codex {
     tools: Option<ToolsAccess>,
     session: Option<String>,
     thread: Option<String>,
+    /// What goes along with the first message of a new conversation.
+    about: Option<String>,
     /// The turn that runs. Empty while its number isn't known.
     turn: Option<String>,
     /// What waits until there is a conversation, or until the number of the turn is known.
@@ -75,6 +77,7 @@ impl Codex {
             tools: request.tools.clone(),
             session: request.session.clone(),
             thread: None,
+            about: None,
             turn: None,
             waiting: Vec::new(),
             sent: HashMap::new(),
@@ -113,6 +116,8 @@ impl Codex {
             params["excludeTurns"] = json!(true);
             self.send(Sent::Thread { carried_on: true }, "thread/resume", &params, out);
         } else {
+            // Codex shows its model only the first two hundred characters of what a server of tools says.
+            self.about = self.tools.as_ref().map(|_| about_project(&self.folder));
             self.send(Sent::Thread { carried_on: false }, "thread/start", &params, out);
         }
     }
@@ -120,9 +125,10 @@ impl Codex {
     fn begin_turn(&mut self, ask: Ask, out: &mut Out) {
         self.mode = ask.mode;
         let (approval, sandbox) = rights(ask.mode);
+        let words = [Some(ask.text), self.about.take()].into_iter().flatten();
         let mut params = json!({
             "threadId": self.thread,
-            "input": [{ "type": "text", "text": ask.text }],
+            "input": words.map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>(),
             "approvalPolicy": approval,
             "sandboxPolicy": sandbox,
         });

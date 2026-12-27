@@ -1011,14 +1011,9 @@ impl super::HexApp {
             let fits = query.is_empty()
                 || is_ascii_fuzzy_match(&name, query)
                 || is_ascii_fuzzy_match(folder, query);
-            let mut detail = folder.to_owned();
-            if tab.is_dirty() {
-                detail.push_str(if detail.is_empty() {
-                    "not saved"
-                } else {
-                    ", not saved"
-                });
-            }
+            let is_unsaved = if tab.is_dirty() { "not saved" } else { "" };
+            let detail = [folder, tab.note(), is_unsaved].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>();
+            let detail = detail.join(", ");
             fits.then(|| NavRow {
                 text: name.to_string(),
                 detail,

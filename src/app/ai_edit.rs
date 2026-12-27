@@ -748,6 +748,7 @@ impl super::HexApp {
                     line: target.start.line,
                     count: target.end.line - target.start.line + 1,
                     color: Color::rgba(0.35, 0.55, 1.0, 0.14),
+                    number: None,
                 }]);
             } else {
                 ed.set_line_highlights(Vec::new());

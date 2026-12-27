@@ -291,6 +291,8 @@ fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
         let (mut window, project) = open(folder);
         let window = &mut window;
         fs::write(project.join("icon.png"), [137_u8, 80, 78, 71, 0]).expect("an image");
+        let game = fs::read_to_string(project.join("scripts/Game.hor")).expect("the script").replace('\n', "\r\n");
+        fs::write(project.join("scripts/Game.hor"), game).expect("written");
         let before = everything(&project);
         let kind = ProviderKind::ClaudeCode;
         let stand_in = StandIn::new("tidies", "", true);

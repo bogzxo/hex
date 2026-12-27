@@ -2942,44 +2942,125 @@ pub struct ComparisonMenu {
     pub has_file: bool,
 }
 
-/// The right-click menu of a comparison.
-#[must_use]
-pub fn build_comparison_menu(facts: &ComparisonMenu) -> (MenuModel, HashMap<u64, AppAction>) {
-    let mut model = MenuModel::new("Comparison");
-    let mut actions = HashMap::new();
-    let mut push = |model: &mut MenuModel, (label, shortcut, id): (&str, &str, &str), enabled: bool, checked: bool| {
-        let number = actions.len() as u64 + 1;
+/// What the menu at the end of the row of tabs has to know about a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComparisonOptions {
+    pub look: DiffLook,
+    /// The row has no room for the two ways to show it.
+    pub is_narrow: bool,
+    pub has_file: bool,
+    /// Whether there is something to save, `None` where neither side can be edited.
+    pub can_save: Option<bool>,
+}
+
+/// A menu of the comparison while it is put together, the rows named by what they run.
+struct ComparisonRows {
+    model: MenuModel,
+    actions: HashMap<u64, AppAction>,
+}
+
+impl ComparisonRows {
+    fn new() -> Self {
+        Self { model: MenuModel::new("Comparison"), actions: HashMap::new() }
+    }
+
+    fn push(&mut self, (label, shortcut, action): (&str, &str, AppAction), enabled: bool, checked: bool) {
+        let number = self.actions.len() as u64 + 1;
         let mut item = MenuItemModel::action(number, label);
         shortcut.clone_into(&mut item.shortcut);
         (item.enabled, item.checked) = (enabled, checked);
-        model.add_item(item);
-        actions.insert(number, run(id));
-    };
+        self.model.add_item(item);
+        self.actions.insert(number, action);
+    }
+
+    fn push_look(&mut self, look: DiffLook, with_unified: bool) {
+        if with_unified {
+            self.push(("Unified View", "", run("diff.toggle_mode")), true, look.unified);
+        }
+        self.push(("Ignore Whitespace at Line Ends", "", run("diff.toggle_whitespace")), true, look.ignore_space);
+        self.push(("Collapse Unchanged Lines", "", run("diff.toggle_unchanged")), true, look.hide_unchanged);
+    }
+
+    fn done(self) -> (MenuModel, HashMap<u64, AppAction>) {
+        (self.model, self.actions)
+    }
+}
+
+/// The menu at the end of the row of tabs while a comparison is in the window.
+#[must_use]
+pub fn build_comparison_options(facts: &ComparisonOptions) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut rows = ComparisonRows::new();
+    rows.push_look(facts.look, facts.is_narrow);
+    rows.model.add_separator();
+    rows.push(("Open File", "", run("diff.open_file")), facts.has_file, false);
+    if let Some(has_changes) = facts.can_save {
+        rows.push(("Save", "Ctrl+S", AppAction::SaveActive), has_changes, false);
+    }
+    rows.done()
+}
+
+/// What the menu of a merge needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeOptions {
+    /// What the own side and the other one are called.
+    pub sides: [String; 2],
+    /// How many conflicts aren't decided.
+    pub open: usize,
+    pub shows_base: bool,
+    /// The row of tabs has no room for all of the tools.
+    pub is_narrow: bool,
+    pub has_changes: bool,
+    pub file: PathBuf,
+}
+
+/// The menu at the end of the row of tabs while a merge is in the window.
+#[must_use]
+pub fn build_merge_options(facts: &MergeOptions) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut rows = ComparisonRows::new();
+    let [mine, theirs] = &facts.sides;
+    if facts.is_narrow {
+        rows.push(("Show Base", "", run("vcs.merge.base")), true, facts.shows_base);
+        rows.model.add_separator();
+    }
+    rows.push((&format!("Both, {mine} First"), "Alt+3", run("vcs.merge.accept_both")), true, false);
+    rows.push((&format!("Both, {theirs} First"), "Alt+4", run("vcs.merge.accept_both_theirs_first")), true, false);
+    rows.push(("Start This Conflict Over", "", run("vcs.merge.reset")), true, false);
+    rows.model.add_separator();
+    rows.push((&format!("Take {mine} for the Rest"), "", run("vcs.merge.rest_current")), facts.open > 0, false);
+    rows.push((&format!("Take {theirs} for the Rest"), "", run("vcs.merge.rest_incoming")), facts.open > 0, false);
+    rows.push(("Start the File Over", "", run("vcs.merge.start_over")), facts.has_changes, false);
+    rows.model.add_separator();
+    rows.push(("Open File", "", AppAction::OpenFile(facts.file.clone())), true, false);
+    rows.done()
+}
+
+/// The right-click menu of a comparison.
+#[must_use]
+pub fn build_comparison_menu(facts: &ComparisonMenu) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut rows = ComparisonRows::new();
     for action in &facts.actions {
-        let row = match action {
-            ChangeAction::Stage => ("Stage Change", "", "vcs.stage_change"),
-            ChangeAction::Unstage => ("Unstage Change", "", "vcs.unstage_change"),
-            ChangeAction::Revert => ("Revert Change", "", "vcs.revert_change"),
+        let (label, command) = match action {
+            ChangeAction::Stage => ("Stage Change", "vcs.stage_change"),
+            ChangeAction::Unstage => ("Unstage Change", "vcs.unstage_change"),
+            ChangeAction::Revert => ("Revert Change", "vcs.revert_change"),
         };
-        push(&mut model, row, facts.on_change, false);
+        rows.push((label, "", run(command)), facts.on_change, false);
     }
     if !facts.actions.is_empty() {
-        model.add_separator();
+        rows.model.add_separator();
     }
-    push(&mut model, ("Previous Change", "Shift+Alt+F5", "diff.prev_change"), true, false);
-    push(&mut model, ("Next Change", "Alt+F5", "diff.next_change"), true, false);
-    model.add_separator();
-    push(&mut model, ("Cut", "Ctrl+X", "edit.cut"), facts.has_selection && facts.can_type, false);
-    push(&mut model, ("Copy", "Ctrl+C", "edit.copy"), facts.has_selection, false);
-    push(&mut model, ("Paste", "Ctrl+V", "edit.paste"), facts.can_type, false);
-    push(&mut model, ("Select All", "Ctrl+A", "edit.select_all"), true, false);
-    model.add_separator();
-    push(&mut model, ("Unified View", "", "diff.toggle_mode"), true, facts.look.unified);
-    push(&mut model, ("Ignore Whitespace at Line Ends", "", "diff.toggle_whitespace"), true, facts.look.ignore_space);
-    push(&mut model, ("Collapse Unchanged Lines", "", "diff.toggle_unchanged"), true, facts.look.hide_unchanged);
-    model.add_separator();
-    push(&mut model, ("Open File", "", "diff.open_file"), facts.has_file, false);
-    (model, actions)
+    rows.push(("Previous Change", "Shift+Alt+F5", run("diff.prev_change")), true, false);
+    rows.push(("Next Change", "Alt+F5", run("diff.next_change")), true, false);
+    rows.model.add_separator();
+    rows.push(("Cut", "Ctrl+X", run("edit.cut")), facts.has_selection && facts.can_type, false);
+    rows.push(("Copy", "Ctrl+C", run("edit.copy")), facts.has_selection, false);
+    rows.push(("Paste", "Ctrl+V", run("edit.paste")), facts.can_type, false);
+    rows.push(("Select All", "Ctrl+A", run("edit.select_all")), true, false);
+    rows.model.add_separator();
+    rows.push_look(facts.look, true);
+    rows.model.add_separator();
+    rows.push(("Open File", "", run("diff.open_file")), facts.has_file, false);
+    rows.done()
 }
 
 /// What the right-click menu of the terminal needs to know about the pane that was clicked.

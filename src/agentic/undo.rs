@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use super::before::{Project, key, lf};
+use super::before::{Crlf, Project, key, lf};
 pub use super::before::{Before, Held, Stamp, read_held};
 use crate::editor::write_atomic;
 use crate::vcs::line_diff::{self, GitHunk};
@@ -73,6 +73,8 @@ pub struct Stored {
     pub unsaved: bool,
     /// How many folders above a new file are new too.
     pub folders: usize,
+    /// How the lines of the file ended before the turn, where that is known.
+    pub crlf: Crlf,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +234,10 @@ impl ActiveTurn {
         }
         let project = self.before.get();
         let differs = project.map(Project::differs).unwrap_or_default();
+        let crlf: HashMap<String, Crlf> = differs.iter().map(|it| (key(&it.path), it.crlf)).collect();
+        let crlf = |of: &str| crlf.get(of).copied().flatten();
+        // Only the ends of its lines are others, which a list of changes can't show.
+        let turned: HashSet<String> = differs.iter().filter(|it| it.ends_differ).map(|it| key(&it.path)).collect();
         let mut stored: Vec<Stored> = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
         for file in &self.files {
@@ -240,7 +246,7 @@ impl ActiveTurn {
                 && let Some(now) = open.get(&of).and_then(|open| open.unsaved.as_deref())
             {
                 let now = Some(Held::from(now));
-                stored.push(Stored { path: file.path.clone(), before: file.without(now.as_ref()), after: now, unsaved: true, folders: 0 });
+                stored.push(Stored { path: file.path.clone(), before: file.without(now.as_ref()), after: now, unsaved: true, folders: 0, crlf: crlf(&of) });
                 done.insert(of);
                 continue;
             }
@@ -250,6 +256,7 @@ impl ActiveTurn {
                 continue;
             }
             done.insert(of.clone());
+            let crlf = crlf(&of);
             let Ok(now) = read_held(&file.path) else { continue };
             let mut before = file.without(now.as_ref());
             if before == Before::Unknown
@@ -263,7 +270,7 @@ impl ActiveTurn {
                 (Some(written), Some(_)) if file.exact.is_empty() => Some(Held::Text(written.clone())),
                 (_, now) => now,
             };
-            stored.push(Stored { path: file.path.clone(), before, after, unsaved: false, folders: 0 });
+            stored.push(Stored { path: file.path.clone(), before, after, unsaved: false, folders: 0, crlf });
         }
         for found in differs {
             let of = key(&found.path);
@@ -274,11 +281,11 @@ impl ActiveTurn {
                 Some((_, left)) => left.clone().map_or(Before::Absent, Before::Held),
                 None => found.before,
             };
-            stored.push(Stored { path: found.path, before, after: found.now, unsaved: false, folders: 0 });
+            stored.push(Stored { path: found.path, before, after: found.now, unsaved: false, folders: 0, crlf: found.crlf });
         }
         stored.retain(|it| match (&it.before, &it.after) {
             (Before::Absent, None) => false,
-            (Before::Held(before), Some(after)) => before != after,
+            (Before::Held(before), Some(after)) => before != after || turned.contains(&key(&it.path)),
             _ => true,
         });
         for it in &mut stored {
@@ -438,6 +445,7 @@ fn entry_of(stored: &Stored, held: &Names) -> Value {
         "after": held.after,
         "unsaved": stored.unsaved,
         "folders": stored.folders,
+        "crlf": stored.crlf,
         "hunks": hunks,
         "done": false,
     })
@@ -608,6 +616,7 @@ impl UndoStore {
             after,
             unsaved: entry["unsaved"] == true,
             folders: entry["folders"].as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or_default(),
+            crlf: entry["crlf"].as_bool(),
         })
     }
 
@@ -779,7 +788,7 @@ mod tests {
     fn a_turn_is_kept_while_it_runs_and_read_again() {
         let folder = tempfile::tempdir().expect("a folder");
         let store = UndoStore::new(folder.path());
-        let file = |name: &str, before: Before, after: Option<Held>| Stored { path: folder.path().join(name), before, after, unsaved: false, folders: 0 };
+        let file = |name: &str, before: Before, after: Option<Held>| Stored { path: folder.path().join(name), before, after, unsaved: false, folders: 0, crlf: Some(true) };
         let first = [file("a.txt", text("a\nb\nc\n"), Some("A\nb\nc\n".into()))];
         store.keep(7, store.next(7), "tidy up", &first).expect("kept");
         let large = Held::Large(Stamp { len: 5, at: 6 });
