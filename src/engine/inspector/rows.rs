@@ -3,6 +3,7 @@
 //! A value that nobody has set is quiet and its field only a thin line. One that somebody has set has a dot before its name, so
 //! what makes this entity what it is can be seen at a glance.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -17,7 +18,7 @@ use super::super::color_popover::{curve_points, paint_curve};
 use super::super::document::{measure, unquote};
 use super::super::tags::TAGS;
 use super::super::thumbs::{self, ThumbCache};
-use super::super::{Hit, Region, prefabs, tags};
+use super::super::{Hit, Region, environment3d, prefabs, tags};
 use super::{Item, Kind, Missing, PAINTED, Property, last, parts as numbers_of};
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Icon, Look, Rows, State, control, corner, height, icon, line, space, text};
@@ -113,10 +114,12 @@ fn unit<'a>(property: &Property, written: &'a str) -> &'a str {
     }
 }
 
-/// A number as a document writes it, without its unit and with it.
-fn number_and_unit<'a>(property: &Property, raw: &'a str) -> (&'a str, &'a str) {
+/// A number of a document as it is shown, and its unit.
+fn number_and_unit<'a>(property: &Property, raw: &'a str) -> (Cow<'a, str>, &'a str) {
     let written = measure(raw).map_or("", |(_, unit)| unit);
-    (raw.strip_suffix(written).unwrap_or(raw), unit(property, written))
+    let number = raw.strip_suffix(written).unwrap_or(raw);
+    let shown = environment3d::in_unit(number, property.unit).map_or(Cow::Borrowed(number), Cow::Owned);
+    (shown, unit(property, written))
 }
 
 /// What a part says while it is folded: the file it is about, or else the first things that somebody has set in it.
@@ -224,7 +227,7 @@ impl Brush<'_, '_> {
                 for axis in 0..count {
                     let cell = Rect::new(area.x + axis as f32 * (wide + space::TIGHT), area.y, wide, area.height);
                     let (value, unit) = number_and_unit(property, values.next().unwrap_or("0"));
-                    let value = if mixed & 1 << axis == 0 { value } else { DIFFERENT };
+                    let value = if mixed & 1 << axis == 0 { &*value } else { DIFFERENT };
                     self.number(cell, value, unit, is_set);
                     // The colors of the handles in the view. The width and the height of a rectangle have none.
                     let ink = if property.kind == Kind::Rect && axis > 1 { self.t.quiet() } else { self.t.axis(axis) };
@@ -237,13 +240,13 @@ impl Brush<'_, '_> {
                 let share = (mixed == 0).then(|| (value - low) / (high - low));
                 let bar = slider(area);
                 parts::slider(self.canvas, self.t, bar, share, self.over(bar));
-                let (value, unit) = if mixed == 0 { number_and_unit(property, raw) } else { (DIFFERENT, "") };
+                let (value, unit) = if mixed == 0 { number_and_unit(property, raw) } else { (DIFFERENT.into(), "") };
                 let left = bar.right() + space::GAP;
-                self.number(Rect::new(left, area.y, (area.right() - left).max(0.0), area.height), value, unit, is_set);
+                self.number(Rect::new(left, area.y, (area.right() - left).max(0.0), area.height), &value, unit, is_set);
             }
             Kind::Number | Kind::Bounded => {
-                let (value, unit) = if mixed == 0 { number_and_unit(property, raw) } else { (DIFFERENT, "") };
-                self.number(area, value, unit, is_set);
+                let (value, unit) = if mixed == 0 { number_and_unit(property, raw) } else { (DIFFERENT.into(), "") };
+                self.number(area, &value, unit, is_set);
             }
             _ => {
                 parts::field(self.canvas, self.t, area, is_set, self.over(area));

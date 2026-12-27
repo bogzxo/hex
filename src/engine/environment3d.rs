@@ -13,7 +13,7 @@ use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::{Paint, Theme};
 
-use super::document::{Document, FileChange, Write, entries_of, field_value, measure, quoted};
+use super::document::{self, Document, FileChange, Write, entries_of, field_value, measure, quoted};
 use super::inspector::{self, Inspector, Item, Property};
 use super::presets3d::{self, Preset, Presets, Sky, sky_at};
 use super::project_names::why_no_name;
@@ -31,6 +31,48 @@ const CAMERA: &str = "Camera3D";
 /// Who presses the title of a group in the tab folds the number of that group behind this one.
 pub(super) const FOLDS: usize = 20_000;
 
+/// Metres a second in which the strongest wind of the engine blows, which a scene has as 1.
+const GALE: f32 = 17.0;
+
+/// How many of a unit are a 1 in the scene. A share is shown in percent and the wind in metres a second, and the file keeps the
+/// numbers that the engine wants.
+fn per_one(unit: &str) -> f32 {
+    match unit {
+        "%" => 100.0,
+        "m/s" => GALE,
+        _ => 1.0,
+    }
+}
+
+/// A number of a scene as it is shown in `unit`, or `None` where it stands there as it is in the scene.
+pub(super) fn in_unit(raw: &str, unit: &str) -> Option<String> {
+    let by = per_one(unit);
+    let shown = document::number(raw).filter(|_| by != 1.0)? * by;
+    let said = format!("{shown:.1}");
+    Some(said.strip_suffix(".0").unwrap_or(&said).to_owned())
+}
+
+/// What the scene has for a number in `unit`, which may stand behind it. Anything else stays as it was typed.
+pub(super) fn from_unit(typed: &str, unit: &str) -> String {
+    let by = per_one(unit);
+    let number = if by == 1.0 { None } else { document::number(typed.trim().trim_end_matches(unit)) };
+    number.map_or_else(|| typed.to_owned(), |shown| rounded(shown / by).to_string())
+}
+
+/// With no more digits than anybody sees.
+fn rounded(raw: f32) -> f32 {
+    (raw * 1e4).round() / 1e4
+}
+
+/// `value` of a scene as the slider of a field with `unit` gives it.
+pub(super) fn even(value: f32, range: (f32, f32), unit: &str, whole: bool) -> f32 {
+    let by = per_one(unit);
+    if by == 1.0 {
+        return inspector::even(value, range, whole);
+    }
+    rounded(inspector::even(value * by, (range.0 * by, range.1 * by), whole || unit == "%") / by)
+}
+
 /// How far the slider of a field goes, and what its number counts. Whoever types can go further.
 const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
     (
@@ -38,16 +80,16 @@ const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
         &[
             ("time_of_day", 0.0, 24.0, "h"),
             ("day_length", 0.0, 3_600.0, "s"),
-            ("weather.clouds", 0.0, 1.0, ""),
-            ("weather.rain", 0.0, 1.0, ""),
-            ("weather.snow", 0.0, 1.0, ""),
-            ("weather.thunder", 0.0, 1.0, ""),
+            ("weather.clouds", 0.0, 1.0, "%"),
+            ("weather.rain", 0.0, 1.0, "%"),
+            ("weather.snow", 0.0, 1.0, "%"),
+            ("weather.thunder", 0.0, 1.0, "%"),
             ("weather.temperature", -20.0, 40.0, "\u{b0}C"),
             ("weather.dry_time", 10.0, 600.0, "s"),
-            ("weather.volume", 0.0, 1.0, ""),
-            ("wind.strength", 0.0, 1.0, ""),
-            ("wind.direction", 0.0, 360.0, ""),
-            ("wind.gusts", 0.0, 1.0, ""),
+            ("weather.volume", 0.0, 1.0, "%"),
+            ("wind.strength", 0.0, 1.0, "m/s"),
+            ("wind.direction", 0.0, 360.0, "\u{b0}"),
+            ("wind.gusts", 0.0, 1.0, "%"),
             ("fog.density", 0.0, 0.08, ""),
             ("fog.height", -5.0, 40.0, "m"),
             ("fog.falloff", 0.0, 1.0, ""),
@@ -60,16 +102,16 @@ const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
             ("exposure.bias", -4.0, 4.0, "EV"),
             ("exposure.speed_up", 0.0, 10.0, ""),
             ("exposure.speed_down", 0.0, 10.0, ""),
-            ("exposure.histogram_clip", 0.0, 0.4, ""),
-            ("bloom.intensity", 0.0, 1.0, ""),
+            ("exposure.histogram_clip", 0.0, 0.4, "%"),
+            ("bloom.intensity", 0.0, 1.0, "%"),
             ("bloom.threshold", 0.0, 4.0, ""),
             ("grading.white_temperature", 2_500.0, 12_000.0, "K"),
             ("grading.white_tint", -1.0, 1.0, ""),
-            ("grading.saturation", 0.0, 2.0, ""),
-            ("grading.contrast", 0.5, 1.6, ""),
-            ("grading.lut_intensity", 0.0, 1.0, ""),
-            ("grading.storm_response", 0.0, 1.0, ""),
-            ("foliage_amount", 0.0, 1.0, ""),
+            ("grading.saturation", 0.0, 2.0, "%"),
+            ("grading.contrast", 0.5, 1.6, "%"),
+            ("grading.lut_intensity", 0.0, 1.0, "%"),
+            ("grading.storm_response", 0.0, 1.0, "%"),
+            ("foliage_amount", 0.0, 1.0, "%"),
         ],
     ),
     (SUN, &[("illuminance", 0.0, 130_000.0, "lux")]),
@@ -78,10 +120,10 @@ const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
         &[
             ("focal_length", 12.0, 200.0, "mm"),
             ("focus_distance", 0.3, 80.0, "m"),
-            ("motion_blur", 0.0, 1.0, ""),
-            ("vignette", 0.0, 1.0, ""),
-            ("chromatic_aberration", 0.0, 1.0, ""),
-            ("lens_dirt_intensity", 0.0, 1.0, ""),
+            ("motion_blur", 0.0, 1.0, "%"),
+            ("vignette", 0.0, 1.0, "%"),
+            ("chromatic_aberration", 0.0, 1.0, "%"),
+            ("lens_dirt_intensity", 0.0, 1.0, "%"),
         ],
     ),
     ("River3D", &[("turbulence", 0.0, 3.0, ""), ("foam", 0.0, 1.0, "")]),
@@ -1131,6 +1173,29 @@ mod tests {
             }
         }
         assert!(WEATHER.iter().chain(&LOOK).all(|key| shown(ENVIRONMENT, key).is_some()));
+    }
+
+    #[test]
+    fn a_share_is_shown_in_percent_and_the_wind_in_metres_a_second() {
+        use horizon::render3d::wind::Wind;
+
+        assert!((Wind::new(1.0, 0.0, 0.0).speed().length() - GALE).abs() < 1e-3, "the engine has another gale by now");
+        let said = |raw: &str, unit: &str| in_unit(raw, unit).unwrap_or_default();
+        assert_eq!([said("0.25", "%"), said("0.005", "%"), said("1.2", "%")], ["25", "0.5", "120"]);
+        assert_eq!([said("0.1294", "m/s"), said("1", "m/s"), said("12", "h")], ["2.2", "17", ""]);
+        for (typed, unit, wanted) in
+            [("25", "%", "0.25"), ("7 %", "%", "0.07"), ("0.5%", "%", "0.005"), ("2.2 m/s", "m/s", "0.1294"), ("many", "%", "many"), ("12", "h", "12")]
+        {
+            assert_eq!(from_unit(typed, unit), wanted, "{typed} in {unit}");
+        }
+        assert_eq!(even(0.254, (0.0, 1.0), "%", false), 0.25);
+        // What is shown is what is typed, and the scene has the number of the engine.
+        let mut shown = open();
+        let clouds = shown.field("weather.clouds");
+        shown.click(Vec2::new(clouds.right() - 8.0, clouds.center().y));
+        shown.type_in("40");
+        shown.send(InputEvent::key(horizon_input::Key::Enter, true));
+        assert!(shown.source().contains("clouds: 0.4"), "{}", shown.source());
     }
 
     #[test]

@@ -1856,6 +1856,7 @@ impl EngineWorkspaceView {
         let differs = self.differs(id, &property) & axis.map_or(u8::MAX, |axis| 1 << axis) != 0;
         let text = part.filter(|_| axis.is_some()).unwrap_or_else(|| unquote(value));
         let is_empty = differs || inspector::is_open(&property, value);
+        let text = environment3d::in_unit(&text, property.unit).unwrap_or(text);
         self.begin_edit(Edit::Field(id, property), if is_empty { String::new() } else { text });
         if let Some(editor) = &mut self.edit {
             editor.differs = differs;
@@ -1937,7 +1938,7 @@ impl EngineWorkspaceView {
             Edit::Field(id, ref property) => {
                 let part = editor.axis.as_ref().filter(|_| !editor.text().contains(['(', ',']));
                 let part = part.map(|(axis, _)| *axis);
-                let value = editor.value(property.kind.axes().unwrap_or(1));
+                let value = environment3d::from_unit(&editor.value(property.kind.axes().unwrap_or(1)), property.unit);
                 let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
                 let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
                 editor.fault = if wrong {
