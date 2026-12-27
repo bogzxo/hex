@@ -67,14 +67,6 @@ impl Compared {
         compared
     }
 
-    pub fn added(&self) -> usize {
-        self.hunks.iter().map(|hunk| hunk.new_count).sum()
-    }
-
-    pub fn removed(&self) -> usize {
-        self.hunks.iter().map(|hunk| hunk.old_count).sum()
-    }
-
     /// The rows without a line that each text needs, so that what is the same stands side by side.
     pub fn blanks(&self) -> [Vec<BlankRows>; 2] {
         let mut blanks = [Vec::new(), Vec::new()];
@@ -336,12 +328,9 @@ mod tests {
             (0..60).map(|line| if changed.contains(&line) { "changed\n".to_owned() } else { format!("{line}\n") }).collect::<String>()
         };
         let compared = Compared::new(&text(&[]), &text(&[20, 24, 50]), false);
-        // Lines 1 to 16, 28 to 46 and 54 to the last one, which is empty.
-        assert_eq!(compared.same(), [
-            Same { old: 0, new: 0, lines: 16 },
-            Same { old: 27, new: 27, lines: 19 },
-            Same { old: 53, new: 53, lines: 7 },
-        ]);
+        // Ten lines stay around each change, as many as the panel of Git shows. So lines 2 to 10 and 36 to 40 are folded, and
+        // after the last change there are no more than ten.
+        assert_eq!(compared.same(), [Same { old: 0, new: 0, lines: 9 }, Same { old: 34, new: 34, lines: 5 }]);
         assert!(Compared::new("a\n", "a\n", false).same().is_empty());
         assert!(compared.is_same(28, 46, true) && !compared.is_same(18, 22, true));
     }
