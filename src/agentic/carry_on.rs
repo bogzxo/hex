@@ -1,8 +1,7 @@
 //! What the next turn of a chat is asked with: the session of the agent's program that it carries on, or, where there
-//! is none, the words that were said before. A copied chat, a chat whose session is gone and one that got a stricter
-//! mode have none.
+//! is none, the words that were said before. A copied chat and a chat whose session is gone have none.
 
-use super::model::{Chat, Message, PermissionMode, ProviderKind, Role};
+use super::model::{Chat, Message, ProviderKind, Role};
 use std::fmt::Write as _;
 
 /// The most characters of the words before that are sent along. The oldest are left out.
@@ -21,35 +20,10 @@ pub struct NextTurn {
     pub history: Vec<(String, String)>,
 }
 
-/// How much a mode lets an agent do: read, write in the folder, everything.
-const fn reach(mode: PermissionMode) -> u8 {
-    match mode {
-        PermissionMode::Plan => 0,
-        PermissionMode::Auto | PermissionMode::AcceptEdits => 1,
-        PermissionMode::Bypass => 2,
-    }
-}
-
 impl Chat {
-    /// Whether the session can be carried on with in the mode of the chat.
-    ///
-    /// A session of Codex keeps the rights it once had. One that could write still writes after it was resumed for
-    /// reading only, although its log says `read-only` (0.180.0, tried on Windows). So it isn't carried on with in a
-    /// stricter mode than any it has run in, and not when nobody knows which those were.
-    fn session_fits(&self) -> bool {
-        self.provider != ProviderKind::Codex || self.session_mode.is_some_and(|ran| reach(ran) <= reach(self.mode))
-    }
-
-    /// What `text` is asked with. The chat remembers which session goes on and in which mode it ran.
-    pub fn next_turn(&mut self, text: &str) -> NextTurn {
+    /// What `text` is asked with. Every program hears with each message what the chat may do now.
+    pub fn next_turn(&self, text: &str) -> NextTurn {
         let history = said_before(&self.messages);
-        if self.session.is_some() && !self.session_fits() {
-            self.session = None;
-        }
-        self.session_mode = match self.session_mode {
-            Some(ran) if self.session.is_some() && reach(ran) > reach(self.mode) => Some(ran),
-            _ => Some(self.mode),
-        };
         let anew = with_history(&history, text);
         let prompt = if self.session.is_some() || self.provider == ProviderKind::Local { text.to_owned() } else { anew.clone() };
         NextTurn { session: self.session.clone(), prompt, anew, history }
@@ -108,7 +82,7 @@ fn with_history(history: &[(String, String)], text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agentic::model::Fleet;
+    use crate::agentic::model::{Fleet, PermissionMode};
 
     fn chat(provider: ProviderKind, mode: PermissionMode) -> Chat {
         let mut fleet = Fleet::default();
@@ -145,28 +119,6 @@ mod tests {
         assert_eq!(turn.session, None);
         assert_eq!(turn.prompt, "Prior conversation for context:\n\nUser: one\n\nAgent: I look.\n\nIt is 5.\n\nCurrent user message:\ntwo");
         assert_eq!(turn.history.len(), 2);
-    }
-
-    #[test]
-    fn a_session_of_codex_that_could_write_is_not_resumed_for_reading_only() {
-        let mut chat = chat(ProviderKind::Codex, PermissionMode::Plan);
-        chat.next_turn("plan it");
-        say(&mut chat, &[(Role::User, "plan it"), (Role::Agent, "planned")]);
-        chat.session = Some("s".to_owned());
-        // From the plan to the work it is the same session.
-        chat.mode = PermissionMode::AcceptEdits;
-        assert_eq!(chat.next_turn("do it").session.as_deref(), Some("s"));
-        // Back to reading only it is a new one that knows what was said.
-        chat.mode = PermissionMode::Plan;
-        let turn = chat.next_turn("plan more");
-        assert_eq!((turn.session, chat.session.take()), (None, None));
-        assert!(turn.prompt.contains("Agent: planned"));
-        // The new one has never written, so it goes on.
-        chat.session = Some("t".to_owned());
-        assert_eq!(chat.next_turn("and more").session.as_deref(), Some("t"));
-        // A chat of an earlier Hex doesn't say in which mode its session ran.
-        chat.session_mode = None;
-        assert_eq!(chat.next_turn("and more").session, None);
     }
 
     #[test]

@@ -1918,7 +1918,7 @@ impl Document {
     }
 
     /// The entity of a prefab that all others are in. A game takes only a prefab with one entity at the top.
-    fn root_of_prefab(&self) -> Option<usize> {
+    pub(super) fn root_of_prefab(&self) -> Option<usize> {
         self.entities.iter().position(|node| node.parent.is_none()).filter(|_| self.format.prefab())
     }
 
@@ -2002,12 +2002,17 @@ impl Document {
         turn: Option<Vec3>,
         parts: &[(&str, Vec<String>)],
     ) -> Result<(), String> {
+        self.as_one_edit(|document| document.preview_with(name, at, turn, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_with(&mut self, name: &str, at: Vec3, turn: Option<Vec3>, parts: &[(&str, Vec<String>)]) -> Result<(), String> {
         let parent = self.root_of_prefab();
         let mut entries = vec![format!("position: {}", triple(self.below_the_root(at)))];
         entries.extend(turn.map(|turn| format!("rotation: {}", triple(turn))));
         entries.extend(parts.iter().map(|(kind, fields)| block_text(&format!("{kind} {}", instance_name(kind, &[])), fields)));
         let text = block_text(&entity_head(&self.free_name(parent, name), None), &entries);
-        self.patch(self.insertion(parent, &text), true)
+        self.patch(self.insertion(parent, &text), false)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
@@ -2359,7 +2364,12 @@ impl Document {
 
     /// Adds components that are written already as a scene has them, all of them as one edit.
     pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
-        self.as_one_edit(|document| document.patch(document.append(&document.entities[index].block, parts), false))
+        self.as_one_edit(|document| document.preview_parts(index, parts))
+    }
+
+    /// The same without a step of undo, for a change that goes on.
+    pub(super) fn preview_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
+        self.patch(self.append(&self.entities[index].block, parts), false)
     }
 
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {

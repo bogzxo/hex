@@ -66,9 +66,9 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
 
-    // C# `--mcp`: the MCP server on stdio for agents, no window.
+    // The tools of the Hex that has the folder open, for the program that started this one.
     if options.mcp {
-        if let Err(err) = hex_ide::app::agentic::run_mcp_stdio() {
+        if let Err(err) = hex_ide::app::agent_tools::run_mcp_stdio() {
             eprintln!("hex-ide: mcp: {err}");
             std::process::exit(1);
         }

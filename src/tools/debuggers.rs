@@ -1,13 +1,18 @@
-//! Debuggers that Hex can fetch by itself when somebody asks for it: CodeLLDB for Rust, C and C++, netcoredbg for C#.
-//! Nothing here starts on its own. The host calls [`fetch`] after a click on a button that says what it brings.
+//! Debuggers that Hex can fetch by itself when somebody asks for it: CodeLLDB for Rust, C, C++ and D, netcoredbg for C# and F#,
+//! js-debug for JavaScript and TypeScript, Delve for Go. Nothing here starts on its own. The host calls [`fetch`] after a click on
+//! a button that says what it brings.
+//!
+//! Each is of one version that was tried with Hex, and what came is only unpacked when it is that file to the last bit.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use horizon_tooling::ADAPTER_PORT;
 use horizon_tooling::dap_session::CODELLDB;
+use horizon_tooling::{ADAPTER_PORT, ADAPTER_SERVES};
+use sha2::{Digest as _, Sha256};
 
 use super::catalog::{DebugAdapterSpec, locate_on_path};
 
@@ -17,63 +22,119 @@ pub struct DebuggerDownload {
     /// The adapter of the catalog it stands in for.
     pub adapter: &'static str,
     pub title: &'static str,
+    /// The languages it is for.
+    pub what: &'static str,
     /// What it is about as large as.
     pub size: &'static str,
     repository: &'static str,
+    /// The release, as its tag is called.
+    version: &'static str,
     file: &'static str,
+    sha256: &'static str,
     /// The program in what was unpacked.
     program: &'static str,
 }
 
-const CODELLDB_FILE: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
-    Some("codelldb-win32-x64.vsix")
+/// A file for this system with its checksum, by the name that [`SYSTEM`] has.
+type ForSystem = (&'static str, &'static str, &'static str);
+
+const SYSTEM: &str = if cfg!(all(windows, target_arch = "x86_64")) {
+    "windows"
 } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    Some("codelldb-darwin-arm64.vsix")
+    "mac"
 } else if cfg!(target_os = "macos") {
-    Some("codelldb-darwin-x64.vsix")
+    "mac-intel"
 } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-    Some("codelldb-linux-x64.vsix")
+    "linux"
 } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-    Some("codelldb-linux-arm64.vsix")
+    "linux-arm"
 } else {
-    None
+    ""
 };
 
-const NETCOREDBG_FILE: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
-    Some("netcoredbg-win64.zip")
-} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    Some("netcoredbg-osx-arm64.zip")
-} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-    Some("netcoredbg-linux-amd64.tar.gz")
-} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-    Some("netcoredbg-linux-arm64.tar.gz")
-} else {
-    None
-};
+const CODELLDB_FILES: [ForSystem; 5] = [
+    ("windows", "codelldb-win32-x64.vsix", "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a"),
+    ("mac", "codelldb-darwin-arm64.vsix", "2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91"),
+    ("mac-intel", "codelldb-darwin-x64.vsix", "e25cc716b94c62c07fec268ff2785d2b797245b160502baef8b9c970a0c4d8e8"),
+    ("linux", "codelldb-linux-x64.vsix", "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1"),
+    ("linux-arm", "codelldb-linux-arm64.vsix", "0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101"),
+];
+
+const NETCOREDBG_FILES: [ForSystem; 4] = [
+    ("windows", "netcoredbg-win64.zip", "3c410a45fa502415203a94fcb88654af65bf8e3dac158a5527a722e7a6b9274a"),
+    ("mac", "netcoredbg-osx-arm64.zip", "f4fa33b3ff874910cc184b4bb3b9c56d0abdf5c6521cee0b144d7c6e4a6e59ea"),
+    ("linux", "netcoredbg-linux-amd64.tar.gz", "080eb3b2d2152465f599d3b33d1ee6e747794e11cc0a3773ec689f5e5f2c5afa"),
+    ("linux-arm", "netcoredbg-linux-arm64.tar.gz", "065ff49badec8a695dbea2de6ab6a330c774a191e426a217ab8cc05250627ccb"),
+];
+
+const DELVE_FILES: [ForSystem; 5] = [
+    ("windows", "dlv_1.28.0_windows_amd64.zip", "d08e8555482175234a65e0f43a680045827037082cf3e5619e6e665d2120ed14"),
+    ("mac", "dlv_1.28.0_darwin_arm64.tar.gz", "3c9ce93f1d0d265251a20da0e6ecb9f5a36c62e0866d2957ed835f1e08565c6f"),
+    ("mac-intel", "dlv_1.28.0_darwin_amd64.tar.gz", "a3add32045c66384ae174107d6e07127bb2f1a314ed91f1543c183f1339235ec"),
+    ("linux", "dlv_1.28.0_linux_amd64.tar.gz", "e73b870f10846ac04b96539f81a51f3ff7e55afd24b0488ee9ffc3d82d5dc420"),
+    ("linux-arm", "dlv_1.28.0_linux_arm64.tar.gz", "8d122bb7b517088bd8557b85effd92d54cb151cf42067fd5b6dcfa998470d18a"),
+];
+
+const JS_DEBUG_SHA256: &str = "e106f4b93e28240a6d02587709c9b243b866f0fa4a2db3fc44d6e7f69bef27d4";
 
 /// What can be fetched for an adapter on this system.
 pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
+    let here = |files: &'static [ForSystem]| files.iter().find(|(system, ..)| *system == SYSTEM).map(|(_, file, sha256)| (*file, *sha256));
     match adapter {
-        "lldb-dap" => Some(DebuggerDownload {
-            adapter: "lldb-dap",
-            title: "CodeLLDB",
-            size: "50 MB",
-            repository: "vadimcn/codelldb",
-            file: CODELLDB_FILE?,
-            program: if cfg!(windows) {
-                "extension/adapter/codelldb.exe"
-            } else {
-                "extension/adapter/codelldb"
-            },
+        "lldb-dap" => {
+            let (file, sha256) = here(&CODELLDB_FILES)?;
+            Some(DebuggerDownload {
+                adapter: "lldb-dap",
+                title: "CodeLLDB",
+                what: "Rust, C, C++ and D",
+                size: "50 MB",
+                repository: "vadimcn/codelldb",
+                version: "v1.12.3",
+                file,
+                sha256,
+                program: if cfg!(windows) { "extension/adapter/codelldb.exe" } else { "extension/adapter/codelldb" },
+            })
+        }
+        "netcoredbg" => {
+            let (file, sha256) = here(&NETCOREDBG_FILES)?;
+            Some(DebuggerDownload {
+                adapter: "netcoredbg",
+                title: "netcoredbg",
+                what: "C# and F#",
+                size: "4 MB",
+                repository: "Samsung/netcoredbg",
+                version: "3.2.0-1092",
+                file,
+                sha256,
+                program: if cfg!(windows) { "netcoredbg/netcoredbg.exe" } else { "netcoredbg/netcoredbg" },
+            })
+        }
+        // It runs in Node, so one file is for all systems.
+        "js-debug" => Some(DebuggerDownload {
+            adapter: "js-debug",
+            title: "js-debug",
+            what: "JavaScript and TypeScript",
+            size: "2 MB",
+            repository: "microsoft/vscode-js-debug",
+            version: "v1.151.0",
+            file: "js-debug-dap-v1.151.0.tar.gz",
+            sha256: JS_DEBUG_SHA256,
+            program: "js-debug/src/dapDebugServer.js",
         }),
-        "netcoredbg" => Some(DebuggerDownload {
-            adapter: "netcoredbg",
-            title: "netcoredbg",
-            size: "4 MB",
-            repository: "Samsung/netcoredbg",
-            file: NETCOREDBG_FILE?,
-            program: if cfg!(windows) { "netcoredbg/netcoredbg.exe" } else { "netcoredbg/netcoredbg" },
-        }),
+        "delve" => {
+            let (file, sha256) = here(&DELVE_FILES)?;
+            Some(DebuggerDownload {
+                adapter: "delve",
+                title: "Delve",
+                what: "Go",
+                size: "13 MB",
+                repository: "go-delve/delve",
+                version: "v1.28.0",
+                file,
+                sha256,
+                program: if cfg!(windows) { "dlv.exe" } else { "dlv" },
+            })
+        }
         _ => None,
     }
 }
@@ -94,6 +155,11 @@ fn located_in(
 ) -> Option<DebugAdapterSpec> {
     let at = |path: PathBuf| {
         let mut spec = spec.clone();
+        if spec.id == "js-debug" {
+            spec.args = vec![path.to_string_lossy().into_owned(), ADAPTER_SERVES.to_owned(), "127.0.0.1".to_owned()];
+            spec.command = "node".to_owned();
+            return spec;
+        }
         if path.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case("codelldb")) {
             spec.display_name = "CodeLLDB".to_owned();
             spec.dap_kind = CODELLDB.to_owned();
@@ -102,8 +168,12 @@ fn located_in(
         spec.command = path.to_string_lossy().into_owned();
         spec
     };
+    if spec.id == "js-debug" && locate_on_path("node").is_none() {
+        return None;
+    }
     if let Some(configured) = configured {
-        return locate_on_path(configured).map(at);
+        let is_script = spec.id == "js-debug" && Path::new(configured).is_file();
+        return if is_script { Some(PathBuf::from(configured)) } else { locate_on_path(configured) }.map(at);
     }
     let fetched = || {
         let path = folder?.join(&spec.id).join(download_for(&spec.id)?.program);
@@ -123,14 +193,18 @@ pub fn fetch(
 ) -> Receiver<Result<PathBuf, String>> {
     let (tx, rx) = channel();
     let work = move || {
-        let _ = tx.send(folder().ok_or_else(|| "HexRS has no folder for it".to_owned()).and_then(|folder| {
+        let _ = tx.send(folder().ok_or_else(|| "Hex has no folder for it".to_owned()).and_then(|folder| {
             fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
             let file = folder.join(download.file);
             let address = format!(
-                "https://github.com/{}/releases/latest/download/{}",
-                download.repository, download.file
+                "https://github.com/{}/releases/download/{}/{}",
+                download.repository, download.version, download.file
             );
             download_to(&file, &address, STANDS_STILL_SECONDS)?;
+            if !is_that_file(&file, download.sha256) {
+                let _ = fs::remove_file(&file);
+                return Err(format!("what came isn't {} as it was published, so it was deleted", download.title));
+            }
             let unpacked = unpack(&file, &folder.join(download.adapter), download.program);
             let _ = fs::remove_file(&file);
             unpacked
@@ -140,6 +214,16 @@ pub fn fetch(
     // Without a thread the sender is gone, which the host takes for a failure.
     let _ = thread::Builder::new().name("debugger-download".to_owned()).spawn(work);
     rx
+}
+
+fn is_that_file(file: &Path, sha256: &str) -> bool {
+    let mut hasher = Sha256::new();
+    let read = fs::File::open(file).and_then(|mut file| std::io::copy(&mut file, &mut hasher));
+    let sum = hasher.finalize().iter().fold(String::new(), |mut sum, byte| {
+        let _ = write!(sum, "{byte:02x}");
+        sum
+    });
+    read.is_ok() && sum == sha256
 }
 
 /// Downloads `address` into `file`. A connection that stands still for `patience` seconds ends, so that it can be tried
@@ -223,6 +307,37 @@ mod tests {
         let found = located_in(Some(folder.path()), &native, own.to_str()).unwrap();
         assert_eq!(Path::new(&found.command), own);
         assert_eq!((found.dap_kind, found.args), (native.dap_kind, native.args));
+    }
+
+    #[test]
+    fn only_the_file_that_was_tried_is_unpacked() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.zip");
+        fs::write(&file, "abc").unwrap();
+        assert!(is_that_file(&file, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        fs::write(&file, "abd").unwrap();
+        assert!(!is_that_file(&file, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert!(!is_that_file(&folder.path().join("none"), ""));
+        for adapter in ["lldb-dap", "netcoredbg", "js-debug", "delve"] {
+            let download = download_for(adapter).unwrap();
+            assert!(download.sha256.len() == 64 && download.version.contains('.'), "{adapter}");
+        }
+    }
+
+    #[test]
+    fn the_debugger_of_javascript_runs_in_node() {
+        let folder = tempfile::tempdir().unwrap();
+        let script = adapter("js-debug");
+        let program = download_for(&script.id).unwrap().program;
+        let path = folder.path().join("js-debug").join(program);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "").unwrap();
+        // Without Node there is nothing that runs it.
+        let found = located_in(Some(folder.path()), &script, None);
+        assert_eq!(found.is_some(), locate_on_path("node").is_some());
+        if let Some(found) = found {
+            assert_eq!((found.command.as_str(), Path::new(&found.args[0]), found.args[1].as_str()), ("node", path.as_path(), ADAPTER_SERVES));
+        }
     }
 
     #[test]

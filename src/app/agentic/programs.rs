@@ -1,0 +1,171 @@
+//! The programs that stay with their chats: starting and ending them, what the person says while they work, their
+//! questions, and the way to sign in where nobody is.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::*;
+use crate::agentic::lasting::{About, Question, Reply};
+use crate::app::HexApp;
+use crate::app::terminal::ProgramRun;
+use crate::tools::launch::ProgramCall;
+
+/// The command that opens a program as it is in the terminal, with the name of its kind behind it.
+pub(super) const SIGN_IN: &str = "agentic.sign_in.";
+/// How long a program stays without work. The next message starts it again and carries its session on.
+const IDLE: Duration = Duration::from_secs(10 * 60);
+/// How many programs stay without work.
+const MOST_IDLE: usize = 4;
+
+impl HexApp {
+    /// Starts a turn of `chat`, with the program that stayed or with a new one.
+    pub(super) fn agentic_start_turn(&mut self, chat: u64, mut request: TurnRequest) {
+        let mut program = self.agentic_state.programs.remove(&chat);
+        if program.as_ref().is_none_or(|program| !program.fits(&request)) {
+            self.agent_tools_program_ended(chat);
+            request.tools = self.agent_tools_access(chat, request.mode);
+        }
+        let turn = driver::start_turn(request, &mut program, self.tools.debug.waker());
+        self.agentic_state.turns.insert(chat, turn);
+        if let Some(program) = program {
+            self.agentic_state.programs.insert(chat, program);
+        }
+    }
+
+    /// Ends the program of a chat, if it has one, and its way to the tools.
+    pub(super) fn agentic_end_program(&mut self, chat: u64) {
+        if self.agentic_state.programs.remove(&chat).is_some() {
+            self.agent_tools_program_ended(chat);
+        }
+    }
+
+    /// Says something to an agent that is still at work.
+    pub(super) fn agentic_say_meanwhile(&mut self, id: u64, text: String) {
+        let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
+        let now = self.now_ms();
+        let heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| {
+            let effort = self.agentic_effort(chat.provider, &chat.model);
+            let request = TurnRequest {
+                provider: chat.provider,
+                program: None,
+                prompt: text.clone(),
+                anew: text.clone(),
+                folder,
+                model: chat.model.clone(),
+                mode: chat.mode,
+                session: None,
+                tools: None,
+                history: Vec::new(),
+                local: LocalSetup::default(),
+                effort,
+            };
+            self.agentic_state.turns.get(&id).is_some_and(|turn| turn.say(&request))
+        });
+        if !heard {
+            self.agentic_say_in_composer(&text);
+            self.set_status("The agent can't hear this now. Send it when the answer is there, or stop it first.", true);
+        } else if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+            chat.messages.push(Message::new(Role::User, text, now));
+            self.agentic_state.dirty = true;
+        }
+    }
+
+    /// Once a frame: turns that programs began by themselves, what the chats may do now, and programs that had nothing
+    /// to do for long.
+    pub(super) fn agentic_look_after_programs(&mut self) {
+        let state = &mut self.agentic_state;
+        if state.programs.is_empty() {
+            return;
+        }
+        let begun: Vec<(u64, Turn)> = state.programs.iter().filter(|(id, _)| !state.turns.contains_key(id)).filter_map(|(id, program)| Some((*id, driver::began_by_itself(program)?))).collect();
+        for (id, turn) in &state.turns {
+            if let Some(chat) = state.fleet.chat(*id) {
+                turn.mode(chat.mode);
+            }
+        }
+        let mut over: Vec<u64> = Vec::new();
+        let mut idle: Vec<(Duration, u64)> = Vec::new();
+        for (id, program) in &mut state.programs {
+            if state.turns.contains_key(id) || begun.iter().any(|(of, _)| of == id) {
+                continue;
+            }
+            let rests = program.rests_for();
+            if program.is_over() || rests > IDLE {
+                over.push(*id);
+            } else {
+                idle.push((rests, *id));
+            }
+        }
+        idle.sort_unstable();
+        over.extend(idle.into_iter().skip(MOST_IDLE).map(|(_, id)| id));
+        for id in over {
+            self.agentic_end_program(id);
+        }
+        let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
+        for (id, turn) in begun {
+            let Some(chat) = self.agentic_state.fleet.chat_mut(id) else { continue };
+            chat.state = ChatState::Working;
+            self.agentic_state.honest.journals.insert(id, ActiveTurn::begin(&folder, "The agent went on by itself"));
+            self.agentic_state.turns.insert(id, turn);
+            self.agentic_state.dirty = true;
+        }
+    }
+
+    // -- questions -----------------------------------------------------------------------
+
+    /// A program waits for the person. What the chat may do anyway, and what was allowed in it before, needs no card.
+    pub(super) fn agentic_program_asks(&mut self, chat: u64, question: Question) {
+        let Some(mode) = self.agentic_state.fleet.chat(chat).map(|chat| chat.mode) else { return };
+        let can_be_kept = matches!(question.about, About::Files | About::Command(_));
+        let known = can_be_kept && self.agentic_state.allowed.get(&chat).is_some_and(|allowed| allowed.contains(&question.about));
+        let free = mode == PermissionMode::Bypass && !matches!(question.about, About::Choice(_) | About::Begin);
+        if known || free {
+            self.agentic_answer_program(chat, &question, &Reply::Yes, false);
+        } else {
+            self.agent_tools_ask_for(chat, question);
+        }
+    }
+
+    /// Hands the person's answer on. With `keeps` it also holds for everything of that kind in this chat.
+    pub(crate) fn agentic_answer_program(&mut self, chat: u64, question: &Question, reply: &Reply, keeps: bool) {
+        if keeps {
+            self.agentic_state.allowed.entry(chat).or_default().push(question.about.clone());
+        }
+        if question.about == About::Begin && *reply == Reply::Yes
+            && let Some(chat) = self.agentic_state.fleet.chat_mut(chat)
+        {
+            chat.mode = PermissionMode::Auto;
+            self.agentic_state.dirty = true;
+        }
+        if let Some(turn) = self.agentic_state.turns.get(&chat) {
+            turn.answer(question.number, reply);
+        }
+    }
+
+    // -- signing in ----------------------------------------------------------------------
+
+    /// Says that nobody is signed in there, with a button that opens the program itself.
+    pub(super) fn agentic_offer_sign_in(&mut self, kind: ProviderKind) {
+        let open = AppAction::RunCommand(format!("{SIGN_IN}{}", kind.id()));
+        self.shell_ask(NoticeSeverity::Warning, kind.not_signed_in(), vec![NoticeAction::new("Open in the Terminal", open)], None);
+    }
+
+    /// Opens the program as it is, without a word from Hex. It asks its own first questions and shows its own terms, and
+    /// the person answers them there.
+    pub(super) fn agentic_open_program(&mut self, kind: ProviderKind) {
+        let program = self.agentic_state.providers.iter().find(|info| info.kind == kind).and_then(|info| info.program.clone());
+        let Some(program) = program else {
+            self.set_status(kind.not_installed(), true);
+            return;
+        };
+        let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
+        let run = program_as_it_is(&program);
+        self.terminal_run_program(kind.title().to_owned(), run, folder, &format!("agent-{}", kind.id()), true);
+        self.terminal_reveal();
+    }
+}
+
+/// The program with no arguments and no environment of Hex.
+pub(super) fn program_as_it_is(program: &Path) -> ProgramRun {
+    ProgramRun { call: ProgramCall { program: program.to_string_lossy().into_owned(), arguments: Vec::new() }, environment: Vec::new() }
+}

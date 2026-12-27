@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::{AppAction, DocumentLocation};
 use crate::tools::catalog::{DebugAdapterSpec, ServerCatalog};
 use crate::tools::debug_console::{ConsoleCommand, DebugConsole, console_help, parse_console_line};
+use crate::tools::programs::Started;
 use crate::tools::ribbon::{MarkKind, Pins, TimeRibbon};
 use crate::tools::timeline::TimelineView;
 
@@ -700,6 +701,8 @@ pub struct DebugManager {
     pending_stop_mark: Option<MarkKind>,
     pending_print_mark: bool,
     watched: Option<WatchedTest>,
+    /// What started the test host that is debugged, and whether that went on from where it waited.
+    runner: Option<(Started, bool)>,
     /// The session looks into the scripts of the game that runs.
     game: bool,
     game_asked: Option<Instant>,
@@ -808,6 +811,7 @@ impl DebugManager {
             pending_stop_mark: None,
             pending_print_mark: false,
             watched: None,
+            runner: None,
             game: false,
             game_asked: None,
             game_missed: false,
@@ -1300,6 +1304,16 @@ impl DebugManager {
     // -----------------------------------------------------------------------
     // Session lifecycle & execution controls (explicit host calls only)
 
+    /// The session at work, for whoever looks into the same program beside the person.
+    pub fn session(&self) -> Option<Arc<DebugSession>> {
+        self.session.clone()
+    }
+
+    /// How often the program has stopped in this session.
+    pub fn stops_so_far(&self) -> u64 {
+        self.stops
+    }
+
     /// Which session this is, counted from the first one started.
     pub fn session_number(&self) -> u64 {
         self.sessions
@@ -1448,6 +1462,16 @@ impl DebugManager {
         session.attach(options, self.enabled_dap_breakpoints());
         self.sessions += 1;
         self.session = Some(session);
+        Ok(())
+    }
+
+    /// Puts the debugger on a test host that waits for one. `runner` has started it, and is ended with the session.
+    pub fn attach_test(&mut self, adapter: &DebugAdapterSpec, process: u32, runner: Started) -> Result<(), String> {
+        let mut options = AttachOptions::new(process);
+        options.kind.clone_from(&adapter.dap_kind);
+        self.attach(adapter, options)?;
+        self.last_launch = None;
+        self.runner = Some((runner, false));
         Ok(())
     }
 
@@ -2660,6 +2684,13 @@ impl DebugManager {
             }
             while let Some(ev) = session.take_event() {
                 match ev.kind {
+                    // A test host stops by itself once a debugger is there, in code whose source isn't here.
+                    DebugEventKind::Stopped
+                        if self.runner.as_mut().is_some_and(|(_, went_on)| !std::mem::replace(went_on, true))
+                            && !ev.frames.iter().take(3).any(|frame| frame.file.as_deref().is_some_and(|file| Path::new(file).is_file())) =>
+                    {
+                        session.continue_execution();
+                    }
                     DebugEventKind::Stopped => {
                         let mut ev = ev;
                         if let Some(watched) = &self.watched {
@@ -3108,6 +3139,7 @@ impl DebugManager {
 
     fn clear_runtime_state(&mut self) {
         self.forget_watched();
+        self.runner = None;
         self.threads.clear();
         self.frames.clear();
         self.clear_frame_values();

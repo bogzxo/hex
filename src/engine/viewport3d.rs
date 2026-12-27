@@ -3,7 +3,8 @@
 
 mod arrange;
 mod ground;
-mod surface;
+pub(super) mod measure;
+pub(super) mod surface;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};

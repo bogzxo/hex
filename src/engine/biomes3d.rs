@@ -901,6 +901,14 @@ fn field_size(world: &World, id: EntityId) -> Option<Vec3> {
     Some(Vec3::new(terrain.size.x.abs(), tall, terrain.size.y.abs()))
 }
 
+/// Gives a terrain what a biome needs and it lacks, without a step of undo of its own. Answers with what the project can't give.
+pub(super) fn prepare(document: &mut Document, index: usize, which: usize, root: &Path, scene: &DocumentWorld3D) -> Result<Vec<String>, String> {
+    let size = scene.id_of(index).and_then(|id| field_size(&scene.world, id)).ok_or("The terrain can't be read.")?;
+    let (parts, lacks) = missing(document, index, root, &BIOMES[which], size);
+    document.preview_parts(index, &parts)?;
+    Ok(lacks)
+}
+
 impl EngineWorkspaceView {
     /// What a field of plants begins with on the chosen terrain. Nothing on anything else.
     pub(super) fn field_on_land(&mut self) -> Vec<(String, String)> {

@@ -1255,18 +1255,18 @@ fn finish_group(rows: &mut Vec<Row>, at: usize, count: usize, is_it: impl Fn(Tar
 fn shown_name(kind: TestKind, name: &str) -> &str {
     match kind {
         TestKind::Hidl | TestKind::Python => name.strip_prefix("test_").filter(|rest| !rest.is_empty()).unwrap_or(name),
-        TestKind::Rust | TestKind::Dotnet => name,
+        _ => name,
     }
 }
 
 /// How a group is called: a script by its file with the folder beside it, everything else as its language calls it.
 fn suite_label(project: &ProjectView, suite: &SuiteView) -> (String, String) {
     let (name, folder) = match project.kind {
-        TestKind::Hidl | TestKind::Python => suite.name.rsplit_once(['/', '\\']).map_or((suite.name.as_str(), ""), |(folder, name)| (name, folder)),
-        TestKind::Rust | TestKind::Dotnet => (suite.name.as_str(), ""),
+        TestKind::Hidl | TestKind::Python | TestKind::JavaScript | TestKind::Go | TestKind::D => suite.name.rsplit_once(['/', '\\']).map_or((suite.name.as_str(), ""), |(folder, name)| (name, folder)),
+        TestKind::Rust | TestKind::Dotnet | TestKind::Java | TestKind::CTest => (suite.name.as_str(), ""),
     };
     // The tests that stand at the top of a crate are in no module.
-    let name = if name.is_empty() { project.name.as_str() } else { name };
+    let name = if name.is_empty() || name == "." { project.name.as_str() } else { name };
     (name.to_owned(), folder.to_owned())
 }
 

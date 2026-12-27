@@ -41,6 +41,8 @@ mod workspace_edits;
 mod workspace_edits_tests;
 
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
+pub(super) use renamed_files::follow;
+pub(super) use workspace_edits::tab_of;
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState,
     RenameSession, RequestMark,
@@ -255,30 +257,6 @@ impl super::HexApp {
     pub(super) fn tools_on_folder_deleting(&mut self, folder: &Path) {
         self.tools.on_folder_deleting(folder);
         self.tools_state.output_panel_dirty = true;
-    }
-
-    /// Launches debugging scoped to a single test filter (called by Slot 1 for
-    /// `testing_take_debug_request()`).
-    #[allow(dead_code)]
-    pub(super) fn tools_debug_test(&mut self, test_name: &str, cwd: Option<&Path>) {
-        let name = test_name.trim();
-        let target_cwd = cwd.map(Path::to_path_buf).or_else(|| self.primary_root());
-        if name.is_empty() {
-            self.tools_debug_or_continue();
-            return;
-        }
-        self.set_status(
-            format!(
-                "Debugging test '{name}'{}",
-                target_cwd
-                    .as_ref()
-                    .map(|p| format!(" in {}", p.display()))
-                    .unwrap_or_default()
-            ),
-            false,
-        );
-        self.tools_debug_or_continue();
-        self.tools_state.debug_panel_dirty = true;
     }
 
     /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.

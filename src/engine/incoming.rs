@@ -306,6 +306,16 @@ pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
     unreachable!("there is always another number")
 }
 
+/// Copies one file into the folder of a project where others of its kind are, and says where it is now.
+pub(super) fn bring(root: &Path, files: &[PathBuf], file: &Path) -> Result<PathBuf, String> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    match kind_of(file) {
+        Some(kind) => take_in(&home(root, files, kind), file),
+        None if FOREIGN.contains(&&*ending(file)) => Err(format!("{name} can't be read. Models are .glb, .gltf or .obj, and Blender for example saves .glb.")),
+        None => Err(format!("{name} is no model, texture, sound or tilemap.")),
+    }
+}
+
 impl EngineWorkspaceView {
     /// Takes files that were let go at `at` into the project. One alone is also put into the scene there, if the scene
     /// shows such things.

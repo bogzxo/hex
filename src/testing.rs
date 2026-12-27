@@ -1,7 +1,6 @@
 //! Test Explorer (C# `Hex.Dawn/Tests/HexTestExplorer*.cs`): finds the tests of the workspace by
-//! reading its source, runs them with `cargo test`, `dotnet test`, `pytest`/`unittest` and
-//! `hidl test` on background threads, reads the results back and keeps every test's last
-//! outcome, duration, failure message and clickable stack.
+//! reading its source, runs them with the tool of their language on background threads, reads the
+//! results back and keeps every test's last outcome, duration, failure message and clickable stack.
 //!
 //! [`TestController`] is the model and the only thing that starts processes, and only when the
 //! user asks (a run, Refresh, the explorer shown). [`TestExplorerPanel`] is the widget.
@@ -10,9 +9,15 @@
 //! Nothing here blocks the UI thread: discovery and every run are threads that talk through
 //! channels drained by [`TestController::poll`] once a frame.
 
+pub mod debugged;
 pub mod discover;
+pub mod go;
 pub mod hidl;
+pub mod java;
+pub mod javascript;
+pub mod junit;
 pub mod model;
+pub mod native;
 pub mod panel;
 pub mod runners;
 
@@ -42,6 +47,42 @@ enum LastRun {
     Request(RunRequest),
 }
 
+/// Somebody waits for a run to end, such as an agent.
+#[derive(Debug, Clone)]
+pub struct Order {
+    /// Ends this run and no other.
+    pub stop: Arc<AtomicBool>,
+    pub done: Sender<RunDone>,
+}
+
+/// How a run went that somebody waited for. When it couldn't even begin, `why` has the reason.
+#[derive(Debug, Clone, Default)]
+pub struct RunDone {
+    pub what: String,
+    /// Each test that ran, with the project's name for it.
+    pub results: Vec<(TestCase, CaseResult)>,
+    /// The end of what the commands have said.
+    pub output: Vec<String>,
+    pub exit: Option<i32>,
+    pub why: Option<String>,
+    pub took: Duration,
+}
+
+/// So many lines of the output are kept for the one who waits.
+const MOST_KEPT: usize = 600;
+
+/// A run that waits for the one before it.
+struct Queued {
+    request: RunRequest,
+    order: Option<Order>,
+}
+
+impl From<RunRequest> for Queued {
+    fn from(request: RunRequest) -> Self {
+        Self { request, order: None }
+    }
+}
+
 enum RunMsg {
     Line(String),
     Result(ParsedResult),
@@ -64,6 +105,10 @@ struct ActiveRun {
     cancelled: bool,
     /// The keys the run was waiting on, dropped when it ends without having said anything.
     waiting: HashSet<String>,
+    order: Option<Order>,
+    /// The names of the tests that have a result, in the order they came, and the output, both for `order`.
+    seen: Vec<String>,
+    said: VecDeque<String>,
 }
 
 /// What the explorer knows: the projects found, how each test came out, and the run going.
@@ -79,7 +124,7 @@ pub struct TestController {
     discovered: bool,
     rediscover: bool,
     discover_rx: Option<Receiver<(u64, Vec<TestProject>)>>,
-    queue: VecDeque<RunRequest>,
+    queue: VecDeque<Queued>,
     active: Option<ActiveRun>,
     last_run: Option<LastRun>,
     /// Since when tests are running.
@@ -116,6 +161,12 @@ impl TestController {
     #[must_use]
     pub const fn is_discovered(&self) -> bool {
         self.discovered
+    }
+
+    /// Whether the tests are known and nobody asked to look again. While tests run nobody looks.
+    #[must_use]
+    pub const fn is_settled(&self) -> bool {
+        self.discovered && !self.discovering && (!self.rediscover || self.active.is_some())
     }
 
     #[must_use]
@@ -241,11 +292,12 @@ impl TestController {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        let relevant = ["rs", "cs", "py", "hor"].iter().any(|ext| {
+        let relevant = ["rs", "cs", "py", "hor", "go", "d", "java", "cpp", "cc", "cxx", "c"].iter().any(|ext| {
             path.extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        }) || name == "cargo.toml"
+        }) || javascript::may_have_tests(path)
+            || ["cargo.toml", "package.json", "cmakelists.txt"].contains(&name.as_str())
             || name.ends_with(".csproj");
         if relevant && self.roots.iter().any(|root| path.starts_with(root)) {
             self.rediscover = true;
@@ -273,13 +325,13 @@ impl TestController {
             self.say("No tests were found in this workspace.", true);
             return;
         }
-        self.queue.extend(requests);
+        self.queue.extend(requests.into_iter().map(Queued::from));
         self.bump();
     }
 
-    /// The tests that failed last time again.
-    pub fn run_failed(&mut self) {
-        self.last_run = Some(LastRun::Failed);
+    /// The tests that failed last time, a request for each project.
+    #[must_use]
+    pub fn failed(&self) -> Vec<RunRequest> {
         let mut requests = Vec::new();
         for project in &self.projects {
             let names: Vec<String> = project
@@ -305,18 +357,32 @@ impl TestController {
                 });
             }
         }
+        requests
+    }
+
+    /// The tests that failed last time again.
+    pub fn run_failed(&mut self) {
+        self.last_run = Some(LastRun::Failed);
+        let requests = self.failed();
         if requests.is_empty() {
             self.say("No test has failed.", false);
             return;
         }
-        self.queue.extend(requests);
+        self.queue.extend(requests.into_iter().map(Queued::from));
         self.bump();
     }
 
     /// Runs the tests of one request (and remembers it for Repeat Last Run).
     pub fn run(&mut self, request: RunRequest) {
         self.last_run = Some(LastRun::Request(request.clone()));
-        self.queue.push_back(request);
+        self.queue.push_back(request.into());
+        self.bump();
+    }
+
+    /// As [`Self::run`], for somebody who waits for the result.
+    pub fn run_for(&mut self, request: RunRequest, order: Order) {
+        self.last_run = Some(LastRun::Request(request.clone()));
+        self.queue.push_back(Queued { request, order: Some(order) });
         self.bump();
     }
 
@@ -352,36 +418,34 @@ impl TestController {
         self.python.get_or_insert_with(runners::find_python).clone()
     }
 
-    fn start(&mut self, request: RunRequest) {
-        let Some(project) = self
-            .projects
-            .iter()
-            .find(|p| p.id == request.project)
-            .cloned()
-        else {
-            self.say(
-                "That test project is gone, Refresh finds the tests again.",
-                true,
-            );
+    fn start(&mut self, queued: Queued) {
+        let Queued { request, order } = queued;
+        if order.as_ref().is_some_and(|order| order.stop.load(Ordering::SeqCst)) {
             return;
-        };
-        let trx_dir = std::env::temp_dir().join("hex-tests");
-        let _ = std::fs::create_dir_all(&trx_dir);
+        }
+        if let Err(why) = self.begin(request, order.clone()) {
+            self.say(why.clone(), true);
+            if let Some(order) = order {
+                let _ = order.done.send(RunDone { why: Some(why), ..RunDone::default() });
+            }
+        }
+    }
+
+    /// Starts a run, or says why it can't.
+    fn begin(&mut self, request: RunRequest, order: Option<Order>) -> Result<(), String> {
+        let project = self.projects.iter().find(|p| p.id == request.project).cloned();
+        let project = project.ok_or("That test project is gone, Refresh finds the tests again.")?;
+        let reports = std::env::temp_dir().join("hex-tests");
+        let _ = std::fs::create_dir_all(&reports);
         let python = if project.kind == TestKind::Python {
             self.python()
         } else {
             None
         };
         if project.kind == TestKind::Python && python.is_none() {
-            self.say("Python is required to run these tests.", true);
-            return;
+            return Err("Python is required to run these tests.".to_owned());
         }
-        let commands = runners::plan(
-            &project,
-            request.names.as_deref(),
-            &trx_dir,
-            python.as_deref(),
-        );
+        let commands = runners::plan(&project, request.names.as_deref(), &reports, python.as_deref())?;
 
         let covered: Vec<&TestCase> = match &request.names {
             None => project.tests.iter().collect(),
@@ -422,8 +486,7 @@ impl TestController {
             for key in &waiting {
                 self.waiting.remove(key);
             }
-            self.say("The tests could not be run (no thread).", true);
-            return;
+            return Err("The tests could not be run (no thread).".to_owned());
         }
         self.output.push(format!("--- Tests: {} ---", request.what));
         self.active = Some(ActiveRun {
@@ -438,8 +501,12 @@ impl TestController {
             skipped: 0,
             cancelled: false,
             waiting,
+            order,
+            seen: Vec::new(),
+            said: VecDeque::new(),
         });
         self.bump();
+        Ok(())
     }
 
     // -----------------------------------------------------------------------------------------
@@ -449,11 +516,16 @@ impl TestController {
     /// Takes in what the threads have said, starts the next run in the queue. Cheap when idle.
     pub fn poll(&mut self) {
         self.poll_discovery();
+        let is_unwanted = |order: &Option<Order>| order.as_ref().is_some_and(|order| order.stop.load(Ordering::SeqCst));
+        if let Some(run) = self.active.as_mut().filter(|run| !run.cancelled && is_unwanted(&run.order)) {
+            run.cancelled = true;
+            run.cancel.store(true, Ordering::SeqCst);
+        }
         self.poll_run();
         if self.active.is_none()
-            && let Some(request) = self.queue.pop_front()
+            && let Some(queued) = self.queue.pop_front()
         {
-            self.start(request);
+            self.start(queued);
         }
         match (self.is_running(), self.began) {
             (true, None) => self.began = Some(Instant::now()),
@@ -536,7 +608,15 @@ impl TestController {
         }
         for message in messages {
             match message {
-                RunMsg::Line(line) => self.output.push(line),
+                RunMsg::Line(line) => {
+                    if let Some(run) = self.active.as_mut().filter(|run| run.order.is_some()) {
+                        if run.said.len() == MOST_KEPT {
+                            run.said.pop_front();
+                        }
+                        run.said.push_back(line.clone());
+                    }
+                    self.output.push(line);
+                }
                 RunMsg::Result(parsed) => self.apply_result(parsed),
                 RunMsg::Done { .. } => {}
             }
@@ -668,7 +748,14 @@ impl TestController {
             self.results.remove(&key);
         }
         if let Some(run) = &mut self.active {
+            // Whoever runs one test of a file hears of the others that they were skipped.
+            if parsed.result.outcome == TestOutcome::Skipped && run.request.names.is_some() && !run.waiting.contains(&key) && !run.seen.contains(&base) {
+                return;
+            }
             run.waiting.remove(&key);
+            if run.order.is_some() && !run.seen.contains(&base) {
+                run.seen.push(base.clone());
+            }
         }
         let outcome = parsed.result.outcome;
         // The outcome that counts for the summary: set when the case is new or changed outcome.
@@ -688,6 +775,9 @@ impl TestController {
                     }
                     if !parsed.result.frames.is_empty() {
                         existing.result.frames = parsed.result.frames;
+                    }
+                    if !parsed.result.printed.is_empty() {
+                        existing.result.printed = parsed.result.printed;
                     }
                 } else {
                     existing.result = parsed.result;
@@ -714,6 +804,15 @@ impl TestController {
         let project = &mut self.projects[index];
         let base = match kind {
             TestKind::Dotnet => without_arguments(reported).to_owned(),
+            TestKind::Java => Some(java::without_values(reported)).filter(|name| !name.ends_with('.')).unwrap_or(reported).to_owned(),
+            // `TestAdds/two` is a part of `TestAdds`.
+            TestKind::Go => match reported.split_once("::") {
+                Some((folder, test)) => format!("{folder}::{}", test.split('/').next().unwrap_or(test)),
+                None => reported.to_owned(),
+            },
+            TestKind::JavaScript if !project.tests.iter().any(|test| test.full_name == reported) => {
+                javascript::case_of(reported, &project.tests).map_or_else(|| reported.to_owned(), |test| test.full_name.clone())
+            }
             TestKind::Python => {
                 if reported.contains("::") {
                     reported.to_owned()
@@ -739,7 +838,7 @@ impl TestController {
             return found.full_name.clone();
         }
         let (suite, name) = match kind {
-            TestKind::Dotnet => base.rsplit_once('.').unwrap_or(("", base.as_str())),
+            TestKind::Dotnet | TestKind::Java | TestKind::CTest => base.rsplit_once('.').unwrap_or(("", base.as_str())),
             _ => base.rsplit_once("::").unwrap_or(("", base.as_str())),
         };
         let (suite, name) = (suite.to_owned(), name.to_owned());
@@ -764,6 +863,22 @@ impl TestController {
             if !run.cancelled {
                 self.results.remove(key);
             }
+        }
+        if let Some(order) = &run.order {
+            let project = self.projects.iter().find(|project| project.id == run.project);
+            let of = |base: &String| {
+                let test = project?.tests.iter().find(|test| test.full_name == *base)?;
+                let cases = self.results.get(&test_key(&run.project, base))?;
+                Some(cases.iter().map(|case| (test.clone(), case.clone())).collect::<Vec<_>>())
+            };
+            let _ = order.done.send(RunDone {
+                what: run.request.what.clone(),
+                results: run.seen.iter().filter_map(of).flatten().collect(),
+                output: run.said.iter().cloned().collect(),
+                exit,
+                why: error.clone().or_else(|| run.cancelled.then(|| "The run was stopped.".to_owned())),
+                took: run.started.elapsed(),
+            });
         }
         let what = &run.request.what;
         let took = format_duration(run.started.elapsed());
@@ -1052,6 +1167,9 @@ fn execute(
         match run_command(&command, project, unittest, tx, cancel) {
             Ok((exit, no_pytest)) => {
                 last_exit = exit;
+                if command.is_needed && exit != Some(0) {
+                    break;
+                }
                 if no_pytest
                     && !unittest
                     && let Some(python) = python
@@ -1084,7 +1202,10 @@ fn run_command(
     tx: &Sender<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<i32>, bool), String> {
-    let mut process = horizon_tooling::process::hidden(&command.program);
+    // Windows doesn't start a script such as `mvn.cmd` by its short name.
+    let program = crate::tools::catalog::locate_on_path(&command.program).unwrap_or_else(|| PathBuf::from(&command.program));
+    let begun = std::time::SystemTime::now();
+    let mut process = horizon_tooling::process::hidden(program);
     process
         .args(&command.args)
         .current_dir(&command.cwd)
@@ -1097,19 +1218,16 @@ fn run_command(
         .env("DOTNET_CLI_UI_LANGUAGE", "en")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8");
-    let mut child = process
-        .spawn()
-        .map_err(|e| format!("Couldn't start {}: {e}", command.program))?;
+    let mut started = crate::tools::programs::start(process).map_err(|e| format!("Couldn't start {}: {e}", command.program))?;
 
     let (line_tx, line_rx) = mpsc::channel::<String>();
-    let mut readers = Vec::new();
-    if let Some(out) = child.stdout.take() {
+    if let Some(out) = started.child.stdout.take() {
         let tx = line_tx.clone();
-        readers.push(thread::spawn(move || read_lines(out, &tx)));
+        thread::spawn(move || read_lines(out, &tx));
     }
-    if let Some(err) = child.stderr.take() {
+    if let Some(err) = started.child.stderr.take() {
         let tx = line_tx.clone();
-        readers.push(thread::spawn(move || read_lines(err, &tx)));
+        thread::spawn(move || read_lines(err, &tx));
     }
     drop(line_tx);
 
@@ -1126,32 +1244,27 @@ fn run_command(
                 for parsed in parser.feed(&line) {
                     let _ = tx.send(RunMsg::Result(parsed));
                 }
-                let _ = tx.send(RunMsg::Line(parser.shown(line)));
+                if let Some(line) = parser.shown(line) {
+                    let _ = tx.send(RunMsg::Line(line));
+                }
             }
+            // Something that it started and left behind may hold the pipes for ever.
+            Err(RecvTimeoutError::Timeout) if matches!(started.child.try_wait(), Ok(Some(_))) => break,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if cancel.load(Ordering::SeqCst) && !killed {
             killed = true;
-            let _ = child.kill();
+            started.end();
         }
     }
-    let exit = child.wait().ok().and_then(|status| status.code());
-    for reader in readers {
-        let _ = reader.join();
+    let exit = started.child.wait().ok().and_then(|status| status.code());
+    if !killed {
+        started.let_go();
     }
-    for parsed in parser.finish() {
+    let reported = command.report.iter().flat_map(|report| report.take(project, begun));
+    for parsed in parser.finish(exit, &project.tests).into_iter().chain(reported) {
         let _ = tx.send(RunMsg::Result(parsed));
-    }
-
-    // dotnet writes its results to a .trx, read once it is done and deleted.
-    if let Some(trx) = &command.trx {
-        if let Ok(text) = std::fs::read_to_string(trx) {
-            for parsed in runners::read_trx(&text, std::slice::from_ref(&project.root)) {
-                let _ = tx.send(RunMsg::Result(parsed));
-            }
-        }
-        let _ = std::fs::remove_file(trx);
     }
     Ok((exit, no_pytest))
 }

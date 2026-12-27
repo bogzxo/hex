@@ -1,0 +1,685 @@
+//! An agent's program that stays with its chat. It is started once, unchanged and with the person's own sign-in, reads
+//! and answers line by line, and hears what the person says while it works. What it wants to do is asked in Hex. After
+//! a while without work it is ended, and the next message carries its session on.
+//!
+//! How each program speaks is in [`claude`], [`codex`] and [`agy`]. They know nothing of processes, so what the
+//! programs really said tests them.
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
+
+use super::driver::{self, DriverEvent, ToolsAccess, TurnRequest, Wake};
+use super::model::{PermissionMode, ProviderKind};
+use super::providers;
+use crate::app::agent_tools::{ADDRESS, TICKET};
+
+pub mod agy;
+pub mod claude;
+pub mod codex;
+
+/// How long a program has to stop by itself.
+const TO_STOP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+/// How long it has to end by itself once nobody speaks to it any more.
+const TO_END: Duration = Duration::from_secs(2);
+/// How long a program has to say whether somebody is signed in.
+const TO_SAY_WHO: Duration = Duration::from_secs(20);
+
+/// Something a program wants to do, or wants to know, and waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// Counts the questions of one program.
+    pub number: u64,
+    /// What comes behind the name of the agent, such as "wants to run `git push`".
+    pub says: String,
+    pub about: About,
+}
+
+/// What a question is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum About {
+    /// Changes to files of the folder.
+    Files,
+    /// This command.
+    Command(String),
+    /// Something else that is allowed only this once.
+    Once,
+    /// It has a plan and wants to begin with it.
+    Begin,
+    /// It wants to know something, and these are the answers it can think of.
+    Choice(Vec<String>),
+}
+
+/// What the person said to a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Yes,
+    No,
+    /// One of the answers of [`About::Choice`].
+    This(usize),
+}
+
+/// What a chat asks its program.
+#[derive(Debug, Clone)]
+pub struct Ask {
+    pub text: String,
+    /// What is asked instead when the program doesn't know its session any more, with the words before it.
+    pub anew: String,
+    /// Empty for the program's own choice, as are the other two.
+    pub model: String,
+    pub effort: Option<String>,
+    pub mode: PermissionMode,
+}
+
+/// What comes of a line, or of something the person did.
+#[derive(Default)]
+pub struct Out {
+    /// For the program.
+    pub lines: Vec<Value>,
+    /// For the chat.
+    pub events: Vec<DriverEvent>,
+    /// The program says that nobody is signed in there.
+    pub signed_out: bool,
+}
+
+/// How one kind of program speaks.
+pub trait Tongue: Send {
+    /// The first words after the start.
+    fn begin(&mut self, out: &mut Out);
+    /// The person says something, also while the program works.
+    fn say(&mut self, ask: Ask, out: &mut Out);
+    /// The program said something.
+    fn hear(&mut self, line: &Value, out: &mut Out);
+    fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out);
+    /// The work is to stop. The program stays.
+    fn stop(&mut self, out: &mut Out);
+    /// What the agent may do changed while it works.
+    fn mode(&mut self, _mode: PermissionMode, _out: &mut Out) {}
+}
+
+/// What a program is started for. It can't go on for another one.
+#[derive(Clone, PartialEq, Eq)]
+struct MadeFor {
+    provider: ProviderKind,
+    program: Option<PathBuf>,
+    folder: PathBuf,
+    /// Claude Code hears of the effort only when it starts.
+    effort: Option<String>,
+}
+
+impl MadeFor {
+    fn of(request: &TurnRequest) -> Self {
+        let effort = driver::effort_word(&request.effort).filter(|_| request.provider == ProviderKind::ClaudeCode);
+        Self { provider: request.provider, program: request.program.clone(), folder: request.folder.clone(), effort }
+    }
+}
+
+struct Talk {
+    tongue: Box<dyn Tongue>,
+    /// Goes to the program. Without it nobody speaks to it any more.
+    pen: Option<Sender<Value>>,
+    turn: Option<Sender<DriverEvent>>,
+    turns: u64,
+    /// A turn that the program began by itself.
+    own: Option<Receiver<DriverEvent>>,
+    /// What the program is to hear as soon as it is there.
+    early: Vec<Ask>,
+    /// What it heard since it was started, until the first turn is over. It may have to be said again.
+    said: Vec<Ask>,
+    heard: bool,
+    stops: bool,
+    ended: bool,
+    wake: Option<Wake>,
+}
+
+/// One program with what it says. The window's thread never waits for it.
+pub(super) struct Shared {
+    talk: Mutex<Talk>,
+    child: Mutex<Option<Child>>,
+}
+
+impl Shared {
+    fn talk(&self) -> MutexGuard<'_, Talk> {
+        self.talk.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn kill(&self) {
+        if let Some(child) = &mut *self.child.lock().unwrap_or_else(PoisonError::into_inner) {
+            driver::kill_tree(child);
+        }
+    }
+
+    /// Lets the program hear what the person says now. `false` when it has ended.
+    pub(super) fn say(&self, request: &TurnRequest) -> bool {
+        let mut talk = self.talk();
+        if talk.ended || talk.stops {
+            return false;
+        }
+        talk.say(ask_of(request));
+        true
+    }
+
+    pub(super) fn answer(&self, question: u64, reply: &Reply) {
+        self.talk().does(|tongue, out| tongue.answer(question, reply, out));
+    }
+
+    pub(super) fn mode(&self, mode: PermissionMode) {
+        let mut talk = self.talk();
+        if talk.pen.is_some() {
+            talk.does(|tongue, out| tongue.mode(mode, out));
+        }
+    }
+
+    /// Stops the work. A program that goes on working is ended, its session carries on with the next message.
+    pub(super) fn stop(self: &Arc<Self>) {
+        let turn = {
+            let mut talk = self.talk();
+            if talk.turn.is_none() || std::mem::replace(&mut talk.stops, true) {
+                return;
+            }
+            talk.does(|tongue, out| tongue.stop(out));
+            talk.turns
+        };
+        let shared = Arc::clone(self);
+        let _ = thread::Builder::new().name("agent-stop".to_owned()).spawn(move || {
+            let until = Instant::now() + TO_STOP;
+            while Instant::now() < until {
+                let talk = shared.talk();
+                if talk.turns != turn || talk.turn.is_none() {
+                    return;
+                }
+                drop(talk);
+                thread::sleep(Duration::from_millis(50));
+            }
+            shared.kill();
+        });
+    }
+}
+
+impl Talk {
+    fn say(&mut self, ask: Ask) {
+        if self.pen.is_none() {
+            self.early.push(ask);
+            return;
+        }
+        if !self.heard {
+            self.said.push(ask.clone());
+        }
+        self.does(|tongue, out| tongue.say(ask, out));
+    }
+
+    /// Lets the tongue do something, and sends on what comes of it. Says whether nobody is signed in.
+    fn does(&mut self, work: impl FnOnce(&mut dyn Tongue, &mut Out)) -> bool {
+        let mut out = Out::default();
+        work(self.tongue.as_mut(), &mut out);
+        if let Some(pen) = &self.pen {
+            for line in out.lines {
+                let _ = pen.send(line);
+            }
+        }
+        for event in out.events {
+            self.tell(event);
+        }
+        out.signed_out
+    }
+
+    fn tell(&mut self, event: DriverEvent) {
+        let ends = matches!(event, DriverEvent::Finished { .. });
+        if self.turn.is_none() {
+            // An agent that was waiting for something of its own goes on by itself.
+            let begins = matches!(event, DriverEvent::Text(_) | DriverEvent::Tool(_) | DriverEvent::HexTool | DriverEvent::Asks(_) | DriverEvent::Failed(_));
+            if !begins {
+                return;
+            }
+            let (send, own) = mpsc::channel();
+            (self.turn, self.own) = (Some(send), Some(own));
+            self.turns += 1;
+        }
+        if let Some(turn) = &self.turn {
+            let _ = turn.send(event);
+        }
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+        if ends {
+            self.turn = None;
+            self.stops = false;
+            self.heard = true;
+            self.said.clear();
+        }
+    }
+}
+
+/// A program that stays with a chat. Without this it is ended.
+pub struct Lasting {
+    shared: Arc<Shared>,
+    made_for: MadeFor,
+    used: Instant,
+}
+
+impl Lasting {
+    /// Starts the program of `request` for its first turn.
+    pub(super) fn start(request: &TurnRequest, wake: Option<Wake>) -> (Self, Receiver<DriverEvent>, Arc<Shared>) {
+        let (turn, events) = mpsc::channel();
+        let ask = ask_of(request);
+        let talk = Talk { tongue: tongue_of(request), pen: None, turn: Some(turn), turns: 1, own: None, early: vec![ask], said: Vec::new(), heard: false, stops: false, ended: false, wake };
+        let shared = Arc::new(Shared { talk: Mutex::new(talk), child: Mutex::default() });
+        let (theirs, request_of_it) = (Arc::clone(&shared), request.clone());
+        let _ = thread::Builder::new().name("agent-program".to_owned()).spawn(move || live(&theirs, request_of_it));
+        let lasting = Self { shared: Arc::clone(&shared), made_for: MadeFor::of(request), used: Instant::now() };
+        (lasting, events, shared)
+    }
+
+    /// Whether the program can go on with `request`.
+    pub fn fits(&self, request: &TurnRequest) -> bool {
+        !self.is_over() && self.made_for == MadeFor::of(request)
+    }
+
+    /// Whether the program has ended.
+    pub fn is_over(&self) -> bool {
+        self.shared.talk().ended
+    }
+
+    /// How long it has had nothing to do.
+    pub fn rests_for(&mut self) -> Duration {
+        if self.shared.talk().turn.is_some() {
+            self.used = Instant::now();
+        }
+        self.used.elapsed()
+    }
+
+    /// Begins another turn, if the program can go on with it.
+    pub(super) fn next(&mut self, request: &TurnRequest) -> Option<(Receiver<DriverEvent>, Arc<Shared>)> {
+        if self.made_for != MadeFor::of(request) {
+            return None;
+        }
+        let mut talk = self.shared.talk();
+        if talk.ended {
+            return None;
+        }
+        let (turn, events) = mpsc::channel();
+        (talk.turn, talk.stops) = (Some(turn), false);
+        talk.turns += 1;
+        talk.say(ask_of(request));
+        self.used = Instant::now();
+        Some((events, Arc::clone(&self.shared)))
+    }
+
+    /// A turn that the program began by itself, for example because a command of it in the background is done.
+    pub(super) fn began_by_itself(&self) -> Option<(Receiver<DriverEvent>, Arc<Shared>)> {
+        let own = self.shared.talk().own.take()?;
+        Some((own, Arc::clone(&self.shared)))
+    }
+}
+
+impl Drop for Lasting {
+    /// Says goodbye by closing the program's input, and ends it when that isn't enough.
+    fn drop(&mut self) {
+        {
+            let mut talk = self.shared.talk();
+            talk.stops = true;
+            talk.pen = None;
+            if talk.ended {
+                return;
+            }
+        }
+        let shared = Arc::clone(&self.shared);
+        let end = move || {
+            let until = Instant::now() + TO_END;
+            while Instant::now() < until && !shared.talk().ended {
+                thread::sleep(Duration::from_millis(30));
+            }
+            if !shared.talk().ended {
+                shared.kill();
+            }
+        };
+        // Hex waits for the threads of its farewell, where this is dropped when it closes.
+        if thread::current().name().is_some_and(|name| name.starts_with("hex-close")) {
+            end();
+        } else {
+            let _ = thread::Builder::new().name("agent-end".to_owned()).spawn(end);
+        }
+    }
+}
+
+fn ask_of(request: &TurnRequest) -> Ask {
+    Ask {
+        text: request.prompt.clone(),
+        anew: request.anew.clone(),
+        model: request.model.clone(),
+        effort: driver::effort_word(&request.effort),
+        mode: request.mode,
+    }
+}
+
+fn tongue_of(request: &TurnRequest) -> Box<dyn Tongue> {
+    match request.provider {
+        ProviderKind::Codex => Box::new(codex::Codex::new(request)),
+        ProviderKind::Antigravity => Box::new(agy::Agy::new(request)),
+        ProviderKind::ClaudeCode | ProviderKind::Local => Box::new(claude::Claude::new(request)),
+    }
+}
+
+/// The words the program is started with. Nothing in them answers a question of the program for the person, and
+/// nothing is secret.
+pub fn arguments(request: &TurnRequest) -> Vec<String> {
+    match request.provider {
+        ProviderKind::ClaudeCode => claude::arguments(request),
+        ProviderKind::Codex => vec!["app-server".to_owned()],
+        ProviderKind::Antigravity => vec!["acp".to_owned()],
+        ProviderKind::Local => Vec::new(),
+    }
+}
+
+// -- signing in ------------------------------------------------------------------------------
+
+/// The programs that said in this run of Hex that somebody is signed in.
+static SIGNED_IN: Mutex<Option<HashSet<(ProviderKind, PathBuf)>>> = Mutex::new(None);
+
+fn signed_in() -> MutexGuard<'static, Option<HashSet<(ProviderKind, PathBuf)>>> {
+    SIGNED_IN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the program itself says that somebody is signed in. Only the end of its own command counts, what it prints
+/// isn't read. Codex and Antigravity say it in their first answers instead, before a session begins.
+fn somebody_is_signed_in(provider: ProviderKind, program: &Path) -> bool {
+    if provider != ProviderKind::ClaudeCode {
+        return true;
+    }
+    let key = (provider, program.to_path_buf());
+    if signed_in().as_ref().is_some_and(|known| known.contains(&key)) {
+        return true;
+    }
+    let mut command = providers::command_for(program);
+    command.args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = command.spawn() else { return true };
+    let until = Instant::now() + TO_SAY_WHO;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(20)),
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        driver::kill_tree(&mut child);
+        return true;
+    };
+    if status.success() {
+        signed_in().get_or_insert_default().insert(key);
+    }
+    status.success()
+}
+
+/// Nobody is signed in there after all, so the next start asks again.
+fn nobody_is_signed_in(provider: ProviderKind) {
+    if let Some(known) = &mut *signed_in() {
+        known.retain(|(of, _)| *of != provider);
+    }
+}
+
+// -- the program's life ----------------------------------------------------------------------
+
+/// Runs on a thread of its own for as long as the program lives.
+fn live(shared: &Arc<Shared>, mut request: TurnRequest) {
+    let provider = request.provider;
+    let said = match request.program.clone() {
+        None => Some(DriverEvent::Failed(provider.not_installed())),
+        Some(program) if !somebody_is_signed_in(provider, &program) => Some(DriverEvent::SignedOut),
+        Some(program) => loop {
+            match run(shared, &request, &program) {
+                // It is asked again with the words before, once.
+                End::SessionGone if request.session.is_some() => {
+                    request.session = None;
+                    let mut talk = shared.talk();
+                    talk.tongue = tongue_of(&request);
+                    let mut again = std::mem::take(&mut talk.said);
+                    if let Some(first) = again.first_mut() {
+                        first.text = first.anew.clone();
+                    }
+                    again.append(&mut talk.early);
+                    talk.early = again;
+                }
+                End::SessionGone => break Some(DriverEvent::Failed(format!("{} doesn't know its session any more.", provider.title()))),
+                End::Failed(why) => break Some(DriverEvent::Failed(why)),
+                End::SignedOut => break Some(DriverEvent::SignedOut),
+                End::Quiet => break None,
+            }
+        },
+    };
+    if said == Some(DriverEvent::SignedOut) {
+        nobody_is_signed_in(provider);
+    }
+    let mut talk = shared.talk();
+    (talk.ended, talk.pen) = (true, None);
+    if talk.turn.is_some() {
+        let said = said.filter(|_| !talk.stops);
+        let code = said.is_some().then_some(1);
+        if let Some(said) = said {
+            talk.tell(said);
+        }
+        talk.tell(DriverEvent::Finished { code });
+    }
+}
+
+/// How a program ended.
+enum End {
+    /// In order, or because it was told to.
+    Quiet,
+    SessionGone,
+    SignedOut,
+    Failed(String),
+}
+
+fn start(request: &TurnRequest, program: &Path) -> std::io::Result<Child> {
+    let mut command: Command = providers::command_for(program);
+    command.args(arguments(request)).current_dir(&request.folder).env("MSBUILDDISABLENODEREUSE", "1");
+    if let Some(ToolsAccess { address, ticket, .. }) = &request.tools {
+        command.env(ADDRESS, address).env(TICKET, ticket);
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+}
+
+/// Starts the program and hears it until it ends.
+fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
+    let name = request.provider.title();
+    let mut child = match start(request, program) {
+        Ok(child) => child,
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return End::Failed(request.provider.not_installed()),
+        Err(why) => return End::Failed(format!("{name} couldn't be started, {why}")),
+    };
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    *shared.child.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
+
+    // Whoever writes may have to wait until the program reads, so a thread does it. It ends with the pen.
+    let (pen, lines) = mpsc::channel::<Value>();
+    if let Some(mut stdin) = stdin {
+        let _ = thread::Builder::new().name("agent-writer".to_owned()).spawn(move || {
+            for line in lines {
+                if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let errors = stderr.and_then(|err| thread::Builder::new().name("agent-errors".to_owned()).spawn(move || last_words(err)).ok());
+    {
+        let mut talk = shared.talk();
+        // The chat may have been closed while the program was started.
+        if !talk.stops {
+            talk.pen = Some(pen);
+            talk.does(|tongue, out| tongue.begin(out));
+            for ask in std::mem::take(&mut talk.early) {
+                talk.say(ask);
+            }
+        }
+    }
+    let (mut gone, mut signed_out) = (false, false);
+    for line in stdout.map(BufReader::new).into_iter().flat_map(BufRead::lines).map_while(Result::ok) {
+        if request.session.is_some() && says_session_is_gone(&line) {
+            gone = true;
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        signed_out |= shared.talk().does(|tongue, out| tongue.hear(&value, out));
+        if signed_out {
+            shared.kill();
+            break;
+        }
+    }
+    shared.talk().pen = None;
+    let status = shared.child.lock().unwrap_or_else(PoisonError::into_inner).take().and_then(|mut child| {
+        // Its output is closed, so it is about to end.
+        let until = Instant::now() + TO_END;
+        while Instant::now() < until {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Some(status);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        driver::kill_tree(&mut child);
+        child.wait().ok()
+    });
+    let errors = errors.and_then(|errors| errors.join().ok()).unwrap_or_default();
+    if gone || request.session.is_some() && says_session_is_gone(&errors) {
+        return End::SessionGone;
+    }
+    if signed_out {
+        return End::SignedOut;
+    }
+    if status.is_some_and(|status| status.success()) && shared.talk().turn.is_none() {
+        return End::Quiet;
+    }
+    if says_signed_out(&errors) {
+        return End::SignedOut;
+    }
+    let code = status.and_then(|status| status.code()).map_or_else(String::new, |code| format!(" with exit code {code}"));
+    let words = errors.trim();
+    End::Failed(if words.is_empty() { format!("{name} ended{code}.") } else { format!("{name} ended{code}: {words}") })
+}
+
+/// The last lines a program wrote about its troubles.
+fn last_words(from: impl Read) -> String {
+    let mut last: Vec<String> = Vec::new();
+    for line in BufReader::new(from).lines().map_while(Result::ok) {
+        let line = plain(&line);
+        if !line.trim().is_empty() {
+            last.push(line);
+        }
+        if last.len() > 4 {
+            last.remove(0);
+        }
+    }
+    last.join("\n")
+}
+
+/// A line without the colours that are meant for a terminal.
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            let _ = chars.by_ref().find(|c| c.is_ascii_alphabetic());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a program says that it has no such session.
+fn says_session_is_gone(text: &str) -> bool {
+    text.contains("No conversation found with session ID")
+}
+
+/// Whether an error of a program is about its sign-in.
+pub(super) fn says_signed_out(text: &str) -> bool {
+    ["Not logged in", "not logged in", "not signed in", "claude auth login", "codex login", "agy login", "run /login", "401 Unauthorized", "Authentication required"]
+        .iter()
+        .any(|said| text.contains(said))
+}
+
+// -- for the tongues -------------------------------------------------------------------------
+
+pub(super) fn text<'a>(value: &'a Value, path: &str) -> Option<&'a str> {
+    value.pointer(path).and_then(Value::as_str)
+}
+
+/// A command as it stands in a sentence, one line of it.
+pub(super) fn quoted(command: &str) -> String {
+    const LONGEST: usize = 200;
+    let mut lines = command.trim().lines();
+    let first = lines.next().unwrap_or_default();
+    let mut short: String = first.chars().take(LONGEST).collect();
+    if short.len() < first.len() || lines.next().is_some() {
+        short.push('…');
+    }
+    format!("`{short}`")
+}
+
+/// "a.rs", "a.rs and b.rs", "a.rs and 3 more files".
+pub(super) fn files(paths: &[String]) -> String {
+    match paths {
+        [] => "files".to_owned(),
+        [one] => one.clone(),
+        [one, two] => format!("{one} and {two}"),
+        [one, more @ ..] => format!("{one} and {} more files", more.len()),
+    }
+}
+
+/// A change to files of the folder can be allowed for a whole chat. One outside of it, or in a hidden folder, which may
+/// hold settings that start programs, is asked about each time.
+pub(super) fn about_files<'a>(folder: &str, paths: impl IntoIterator<Item = &'a str>) -> About {
+    let mut there = paths.into_iter().map(Path::new).peekable();
+    let plain = there.peek().is_some()
+        && there.all(|path| {
+            let inside = if path.is_absolute() { path.strip_prefix(folder).ok() } else { Some(path) };
+            inside.is_some_and(|path| path.components().all(|part| matches!(part, Component::Normal(name) if !name.to_string_lossy().starts_with('.'))))
+        });
+    if plain { About::Files } else { About::Once }
+}
+
+/// The words of an agent that come in pieces.
+#[derive(Default)]
+pub(super) struct Pieces {
+    /// Which text is being said.
+    of: Option<String>,
+}
+
+impl Pieces {
+    pub fn more(&mut self, of: &str, piece: &str, out: &mut Out) {
+        if piece.is_empty() {
+            return;
+        }
+        if self.of.as_deref() == Some(of) {
+            out.events.push(DriverEvent::MoreText(piece.to_owned()));
+        } else if !piece.trim().is_empty() {
+            self.of = Some(of.to_owned());
+            out.events.push(DriverEvent::Text(piece.trim_start().to_owned()));
+        }
+    }
+
+    /// The whole text is there. It is only said when no piece of it was.
+    pub fn whole(&mut self, of: &str, text: &str, out: &mut Out) {
+        if self.of.as_deref() != Some(of) && !text.trim().is_empty() {
+            out.events.push(DriverEvent::Text(text.to_owned()));
+        }
+        self.end();
+    }
+
+    pub fn end(&mut self) {
+        self.of = None;
+    }
+}
+
+#[cfg(test)]
+pub mod tests;

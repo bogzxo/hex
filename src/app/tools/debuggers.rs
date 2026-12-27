@@ -11,7 +11,7 @@ use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::terminal::ProgramRun;
 use crate::bridge::{AppAction, BottomTab, DiagnosticItem};
 use crate::search::normalize_path_key;
-use crate::tools::debuggers::{download_for, fetch};
+use crate::tools::debuggers::{DebuggerDownload, download_for, fetch};
 use crate::tools::LaunchConfiguration;
 use crate::tools::launch::ProgramCall;
 
@@ -100,6 +100,10 @@ fn script_errors(problems: Vec<DiagnosticItem>, root: &Path) -> Vec<DiagnosticIt
             && normalize_path_key(path).strip_prefix(&root).is_some_and(|rest| rest.starts_with(['/', '\\']))
     };
     problems.into_iter().filter(|problem| problem.is_error() && is_script(&problem.path)).collect()
+}
+
+fn offer_of(download: &DebuggerDownload) -> String {
+    format!("Hex has no debugger for {} yet. It can get {} from GitHub ({}).", download.what, download.title, download.size)
 }
 
 impl crate::app::HexApp {
@@ -246,15 +250,19 @@ impl crate::app::HexApp {
         let Some(download) = download_for(adapter) else {
             return false;
         };
-        let what = if adapter == "netcoredbg" { "C#" } else { "Rust, C and C++" };
-        self.debug_offer(
-            format!(
-                "HexRS has no debugger for {what} yet. It can get {} from GitHub ({}).",
-                download.title, download.size
-            ),
-            download.title,
-            adapter,
-        );
+        self.debug_offer(offer_of(&download), download.title, adapter);
+        true
+    }
+
+    /// Offers a missing debugger on a card that says `why` and starts nothing. `false` when there is none to offer.
+    pub(in crate::app) fn debug_offers(&mut self, adapter: &str, why: &str) -> bool {
+        if self.tools.has_debug_adapter_path(adapter) {
+            return false;
+        }
+        let Some(download) = download_for(adapter) else { return false };
+        let command = AppAction::RunCommand(format!("{INSTALL}{adapter}"));
+        let install = NoticeAction::new(format!("Install {}", download.title), command);
+        self.shell_notify(NoticeSeverity::Info, format!("{why} {}", offer_of(&download)), vec![install]);
         true
     }
 
@@ -310,7 +318,7 @@ impl crate::app::HexApp {
     pub(super) fn debug_offer_debugpy(&mut self, python: String) {
         self.tools_state.debuggers.python = Some(python);
         self.debug_offer(
-            "This Python has no debugger yet. HexRS can install it with \"pip install debugpy\".".to_owned(),
+            "This Python has no debugger yet. Hex can install it with \"pip install debugpy\".".to_owned(),
             PYTHON,
             PYTHON,
         );

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::steps::Step;
+
 /// The agent systems Hex can talk to, in the order the sidebar lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
@@ -62,14 +64,30 @@ impl ProviderKind {
         }
     }
 
-    /// Where to get it, for the notice of a program that is not there (C# `not_found`'s `{install}`).
-    pub const fn install_hint(self) -> &'static str {
+    /// Who makes the program, and the page that says how to get it. Hex installs none of them.
+    pub const fn maker(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Local => "Run Set Up llama.cpp, or put llama-server on PATH.",
-            Self::Antigravity => "Install Antigravity's agy command-line tool.",
-            Self::ClaudeCode => "Install it with: npm install -g @anthropic-ai/claude-code",
-            Self::Codex => "Install it with: npm install -g @openai/codex",
+            Self::Local => None,
+            Self::Antigravity => Some(("Google", "https://antigravity.google/docs/install/?tab=cli")),
+            Self::ClaudeCode => Some(("Anthropic", "https://code.claude.com/docs/en/setup")),
+            Self::Codex => Some(("OpenAI", "https://learn.chatgpt.com/docs/codex/cli")),
         }
+    }
+
+    /// What is said when the program isn't there.
+    pub fn not_installed(self) -> String {
+        match self.maker() {
+            Some((maker, page)) => format!("{} isn't installed, or isn't on the PATH. It comes from {maker}: {page}", self.title()),
+            None => "llama-server isn't installed, or isn't on the PATH. Set Up llama.cpp gets it.".to_owned(),
+        }
+    }
+
+    /// What is said when nobody is signed in there. The person does that in the program itself, Hex has no sign-in for it.
+    pub fn not_signed_in(self) -> String {
+        if self == Self::Local {
+            return "The local model needs no sign-in.".to_owned();
+        }
+        format!("{} isn't signed in. Run {} in a terminal and sign in there, then send your message again.", self.title(), self.programs()[0])
     }
 
     pub fn id(self) -> &'static str {
@@ -237,6 +255,9 @@ pub struct Message {
     pub text: String,
     pub error: bool,
     pub at_ms: u64,
+    /// The call of a tool of Hex that this row is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
 }
 
 impl Message {
@@ -246,7 +267,13 @@ impl Message {
             text: text.into(),
             error: false,
             at_ms,
+            step: None,
         }
+    }
+
+    /// A row for a call of a tool of Hex.
+    pub fn of_step(step: Step, at_ms: u64) -> Self {
+        Self { step: Some(step.clone()), ..Self::new(Role::Tool, step.line(), at_ms) }
     }
 }
 
@@ -295,14 +322,17 @@ pub struct Chat {
     pub state: ChatState,
     pub unread: u32,
     pub cost: f64,
+    /// What it has taken in this run of Hex, in tokens. What was read again from the maker's cache isn't in it.
+    #[serde(skip)]
+    pub tokens: u64,
+    /// How many tokens the conversation has, and how many fit. 0 where it isn't known.
+    #[serde(skip)]
+    pub context: [u64; 2],
     pub started_ms: u64,
     pub changes: Vec<FileChange>,
     pub plan: Vec<PlanItem>,
     /// The agent program's own id of this conversation, to carry on with it next turn.
     pub session: Option<String>,
-    /// The mode with the most rights that this session has run in. Chats of an earlier Hex don't say it.
-    #[serde(default)]
-    pub session_mode: Option<PermissionMode>,
 }
 
 impl Chat {
@@ -337,11 +367,12 @@ impl Fleet {
             state: ChatState::Idle,
             unread: 0,
             cost: 0.0,
+            tokens: 0,
+            context: [0; 2],
             started_ms: now_ms,
             changes: Vec::new(),
             plan: Vec::new(),
             session: None,
-            session_mode: None,
         });
         self.selected = Some(id);
         id
@@ -505,6 +536,23 @@ mod tests {
         assert_eq!(fleet.step(1), Some(a));
         assert_eq!(fleet.step(-1), Some(c));
         assert_eq!(fleet.next_needing_me(), Some(a));
+    }
+
+    /// What a chat gained since it was saved is missing in the file, and it still opens.
+    #[test]
+    fn a_chat_that_an_earlier_hex_saved_still_opens() {
+        let kept = r#"{"id":7,"title":"The gate","provider":"Codex","model":"","mode":"Auto","parent":null,
+            "messages":[{"role":"Tool","text":"Read a.rs","error":false,"at_ms":5}],"state":"Done","unread":0,"cost":0.5,
+            "started_ms":1,"changes":[],"plan":[],"session":"s","session_mode":"Plan"}"#;
+        let mut chat: Chat = serde_json::from_str(kept).expect("a chat");
+        assert_eq!((chat.messages[0].text.as_str(), chat.session.as_deref(), chat.tokens), ("Read a.rs", Some("s"), 0));
+
+        let step = Step::begins(3, "outline", &serde_json::Map::new());
+        chat.messages.push(Message::of_step(step, 6));
+        chat.tokens = 900;
+        let again: Chat = serde_json::from_str(&serde_json::to_string(&chat).expect("JSON")).expect("a chat");
+        let row = again.messages[1].step.as_ref().expect("the call");
+        assert_eq!((row.says.as_str(), row.runs, again.tokens), ("Reads the outline of the project", false, 0));
     }
 
     #[test]

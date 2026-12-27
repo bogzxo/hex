@@ -3,7 +3,7 @@
 mod morph;
 pub(super) mod window;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,8 @@ use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 use serde_json::json;
 
+use super::agent_tools::fallen::{Fallen, inputs_of};
+use super::agentic::repair::{Stopped, in_short};
 use super::documents::{Changed, SheetOutcome};
 use super::navigation::NavPicker;
 use super::shell::WorkspaceMode;
@@ -28,6 +30,7 @@ use super::windows::{Mounted, mount_window};
 use self::window::{engine_ui, workspace, workspace_mut};
 use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
+use crate::engine::asked::Lent;
 use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
@@ -81,6 +84,13 @@ struct GameLine {
     stderr: bool,
 }
 
+/// What an agent asks of the game that the person plays.
+pub(super) enum AskedOfGame {
+    Drive(horizon::bridge::drive::Drive),
+    /// A time-travel message with its arguments.
+    Travel(&'static str, serde_json::Value),
+}
+
 /// A line longer than this many bytes goes on in the next one.
 const LONGEST_LINE: usize = 4_000;
 
@@ -113,6 +123,16 @@ pub(super) struct EngineState {
     paused: bool,
     /// What the game wrote last about a fault. If it ends, that is why.
     last_fault: Option<String>,
+    /// The last lines it wrote beside its output.
+    last_words: VecDeque<String>,
+    /// The project of the game that runs, and the file it keeps what is pressed in.
+    keeps_inputs: Option<(PathBuf, PathBuf)>,
+    /// The game whose program ended by itself, until another one starts.
+    fallen: Option<Fallen>,
+    /// How many games were started.
+    runs: u64,
+    /// A game that has just stopped by a fault, for whoever may repair it.
+    stopped: Option<Stopped>,
     scanned_root: Option<PathBuf>,
     /// Each script as the running game was last given it.
     pub(super) sent_scripts: HashMap<String, String>,
@@ -182,6 +202,21 @@ fn note_fault(kept: &mut Option<String>, line: &str) {
     }
 }
 
+/// The fault of a script in the words of a line that the player wrote, if it is one.
+fn script_fault(line: &str) -> Option<String> {
+    line.trim().strip_prefix("horizon-player: script fault: ").map(in_short)
+}
+
+/// Keeps the last lines of a game.
+fn note_words(words: &mut VecDeque<String>, line: &str) {
+    const MOST: usize = 30;
+    let line = line.trim().trim_start_matches("horizon-player: ");
+    if !line.is_empty() {
+        words.push_back(line.to_owned());
+        words.drain(..words.len().saturating_sub(MOST));
+    }
+}
+
 fn command(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
     CommandDescriptor {
         id,
@@ -244,7 +279,7 @@ fn runner_for(root: &Path, scene: Option<String>) -> Option<Runner> {
 /// Whether `path` is a scene or a prefab document. Asked every frame, so it does not allocate.
 /// The name a game gives the script at `path` below `root`, with forward slashes. Documents such
 /// as scenes and prefabs are `.hor` files too but are not scripts.
-fn script_name(root: &Path, path: &Path) -> Option<String> {
+pub(super) fn script_name(root: &Path, path: &Path) -> Option<String> {
     let name = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
     let file = name.rsplit('/').next()?;
     let document = matches!(file, "project.hor" | "project.lock.hor" | "settings.hor")
@@ -660,6 +695,22 @@ impl super::HexApp {
 
     pub(super) fn engine_is_paused(&self) -> bool {
         self.engine_state.paused
+    }
+
+    /// Asks the game that the person plays for an agent. The number is that of its process, another game has another one.
+    pub(super) fn engine_ask_game(&mut self, asked: AskedOfGame) -> Option<(u32, std::sync::mpsc::Receiver<Result<serde_json::Value, String>>)> {
+        let number = self.engine_state.child.as_ref()?.id();
+        let runtime = self.engine_state.runtime.as_mut()?;
+        let answer = match asked {
+            AskedOfGame::Drive(what) => runtime.drive(what),
+            AskedOfGame::Travel(op, args) => runtime.travel_for_agent(op, args),
+        };
+        Some((number, answer?))
+    }
+
+    /// Where the person looks from in the Engine workspace.
+    pub(super) fn engine_person_looks(&self) -> Option<horizon::bridge::drive::Look> {
+        workspace!(self)?.person_looks()
     }
 
     /// Streams for the debugger that looks into the scripts of the running game.
@@ -1320,6 +1371,52 @@ impl super::HexApp {
         dialog.map_or([None; 2], PublishDialog::browser_buttons)
     }
 
+    /// The files whose unsaved changes the workspace has.
+    pub(super) fn engine_unsaved(&self) -> Vec<PathBuf> {
+        workspace!(self).map(|view| view.unsaved_texts().map(|(path, ..)| path.to_path_buf()).collect()).unwrap_or_default()
+    }
+
+    /// The text of a scene or prefab with unsaved changes in the workspace.
+    pub(super) fn engine_unsaved_text(&self, path: &Path) -> Option<String> {
+        workspace!(self)?.unsaved_text(path)
+    }
+
+    /// Gives such a one another text, as one step of undo there.
+    pub(super) fn engine_change_unsaved(&mut self, path: &Path, from: &str, to: &str) -> Result<(), String> {
+        let view = workspace_mut!(self).ok_or("it was closed.")?;
+        view.change_unsaved(path, from, to.to_owned())?;
+        engine_ui!(self).request_redraw();
+        Ok(())
+    }
+
+    /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
+    pub(super) fn engine_lend(&self, path: &Path) -> Option<Lent> {
+        workspace!(self)?.lend(path)
+    }
+
+    /// Puts such a copy, or a scene that wasn't open, in its place with what was changed in it. The workspace needn't be on show.
+    pub(super) fn engine_take_lent(&mut self, lent: Lent) -> Result<(), String> {
+        if !self.module_enabled(crate::modules::ModuleId::Engine) {
+            return Err("the Engine workspace is switched off in the settings.".into());
+        }
+        let is_new = self.engine_state.widget.is_none();
+        let id = self.engine_mount();
+        if is_new {
+            self.ui.set_visible(id, false);
+        }
+        let taken = workspace_mut!(self).ok_or("it was closed.")?.take_lent(lent);
+        engine_ui!(self).request_redraw();
+        taken
+    }
+
+    /// The scene or prefab in front of the person: the one of the Engine workspace, or of the tab.
+    pub(super) fn engine_open_document(&self) -> Option<PathBuf> {
+        let shown = || workspace!(self).and_then(EngineWorkspaceView::document_path);
+        let tab = || self.editor.active_tab().and_then(|tab| tab.path()).filter(|path| is_entity_document(path));
+        let path = if self.engine_has_keys() { shown().or_else(tab) } else { tab().or_else(shown) };
+        path.map(Path::to_path_buf)
+    }
+
     /// The scene or prefab that the workspace shows.
     #[cfg(test)]
     pub(super) fn engine_shown(&self) -> Option<&Path> {
@@ -1587,7 +1684,7 @@ impl super::HexApp {
         }
     }
 
-    fn engine_root(&self) -> Option<PathBuf> {
+    pub(super) fn engine_root(&self) -> Option<PathBuf> {
         self.primary_root()
     }
 
@@ -1730,6 +1827,11 @@ impl super::HexApp {
                 cmd.env(horizon::bridge::ENVIRONMENT_VARIABLE, endpoint);
             }
         }
+        // With what was pressed a game can be played again whose program has ended.
+        let kept = if bridge_flag { inputs_of(&root).ok() } else { None };
+        if let Some(file) = &kept {
+            args.extend(["--keep-inputs".to_owned(), file.to_string_lossy().into_owned()]);
+        }
         cmd.args(&args)
             .current_dir(&root)
             .stdin(Stdio::null())
@@ -1753,6 +1855,11 @@ impl super::HexApp {
                 self.engine_state.sent_scripts.clear();
                 self.engine_state.taken_scripts.clear();
                 self.engine_state.last_fault = None;
+                self.engine_state.last_words.clear();
+                self.engine_state.fallen = None;
+                self.engine_state.stopped = None;
+                self.engine_state.runs += 1;
+                self.engine_state.keeps_inputs = kept.map(|file| (root.clone(), file));
                 self.engine_state.child = Some(child);
                 self.engine_state.runtime = runtime;
                 // The counts of the run before are not this game's
@@ -1788,6 +1895,21 @@ impl super::HexApp {
             }
             Err(err) => self.set_status(format!("Could not start {program}: {err}"), true),
         }
+    }
+
+    /// The last game, if its program ended by itself.
+    pub(super) fn engine_fallen(&self) -> Option<Fallen> {
+        self.engine_state.fallen.clone()
+    }
+
+    /// A game that has stopped by a fault since this was last asked.
+    pub(super) fn engine_take_stopped(&mut self) -> Option<Stopped> {
+        self.engine_state.stopped.take()
+    }
+
+    /// Which of the games it is that Hex has started, counted from 1.
+    pub(super) const fn engine_run_number(&self) -> u64 {
+        self.engine_state.runs
     }
 
     /// Lets a game that is debugged end by itself, so that a breakpoint in what it ends with is reached. Gives `false`
@@ -2287,6 +2409,7 @@ impl super::HexApp {
         self.engine_state.last_frame_at = Some(now);
 
         let mut wrote = false;
+        let mut failed = None;
         let mut collected = Vec::new();
         let closed = !self.engine_closing();
         for rx in [&self.engine_state.last_lines, &self.engine_state.lines].into_iter().flatten() {
@@ -2300,6 +2423,8 @@ impl super::HexApp {
                     self.tools.output.append_line(OutputChannelId::Tasks, whole.clone(), stream, false);
                     if line.stderr {
                         note_fault(&mut self.engine_state.last_fault, whole);
+                        note_words(&mut self.engine_state.last_words, whole);
+                        failed = failed.or_else(|| script_fault(whole));
                     }
                 }
                 collected.push(line);
@@ -2308,6 +2433,9 @@ impl super::HexApp {
         }
         if closed && !wrote {
             self.engine_state.last_lines = None;
+        }
+        if let (Some(why), true, Some(root)) = (failed, self.engine_state.child.is_some(), self.engine_root()) {
+            self.engine_state.stopped = Some(Stopped { root, why, run: self.engine_state.runs });
         }
         if wrote {
             self.tools_state.output_panel_dirty = true;
@@ -2415,6 +2543,7 @@ impl super::HexApp {
             for line in rest {
                 if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
                     note_fault(&mut self.engine_state.last_fault, whole);
+                    note_words(&mut self.engine_state.last_words, whole);
                 }
                 let view = workspace_mut!(self);
                 if let Some(view) = view {
@@ -2429,6 +2558,12 @@ impl super::HexApp {
             self.engine_sync_view();
             self.engine_follow_refusal();
             let was_asked = self.engine_state.ends_since.take().is_some();
+            if let Some((root, inputs)) = self.engine_state.keeps_inputs.take().filter(|_| !status.success() && !was_asked) {
+                let words = std::mem::take(&mut self.engine_state.last_words).into();
+                let why = self.engine_state.last_fault.as_deref().map_or_else(|| format!("its program ended ({status})"), in_short);
+                self.engine_state.stopped = Some(Stopped { root: root.clone(), why, run: self.engine_state.runs });
+                self.engine_state.fallen = Some(Fallen::of_the_person(root, inputs, words, status));
+            }
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
                 None if was_asked && status.success() => "Game preview stopped".to_owned(),
                 Some(fault) => format!("The game stopped: {fault}"),

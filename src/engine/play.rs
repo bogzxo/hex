@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use glam::{Affine2, Vec2, Vec3};
 use horizon::bridge::BridgeMessage;
+use horizon::bridge::drive::Look;
 use horizon::scene::Transform3D;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
@@ -444,6 +445,23 @@ impl EngineWorkspaceView {
                 game_zoom(view.size(), self.viewport.zoom, self.game_view_size()),
             )
         })
+    }
+
+    /// Where the person looks from at the scene, whether a game runs or not.
+    pub(crate) fn person_looks(&self) -> Option<Look> {
+        if self.document.as_ref()?.is_3d() {
+            let held = self.view3d.borrow();
+            let eye = &held.as_ref()?.stage.eye;
+            return Some(Look {
+                from: Some(eye.at.to_array().to_vec()),
+                at: Some((eye.at + eye.ahead() * 10.0).to_array()),
+                fov: Some(eye.fov),
+                ..Look::default()
+            });
+        }
+        let view = self.view_area.get();
+        let zoom = (view.width > 1.0).then(|| game_zoom(view.size(), self.viewport.zoom, self.game_view_size()))?;
+        Some(Look { from: Some(self.viewport.to_world(view, view.center()).to_array().to_vec()), zoom: Some(zoom), ..Look::default() })
     }
 
     /// The size of the view the scene's own camera draws, when the scene has one that says.

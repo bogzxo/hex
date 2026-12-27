@@ -1,6 +1,7 @@
 //! Primary Hex IDE shell (`HexApp`) integrating all real feature widgets onto
 //! Horizon's 2D engine, `horizon-ui`, and `DockWorkbenchHost`.
 
+pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
 mod auto_save;
@@ -274,6 +275,7 @@ pub struct HexApp {
     dusk_mode_state: dusk_mode::DuskModeState,
     engine_state: engine_mode::EngineState,
     agentic_state: agentic::AgenticState,
+    agent_tools: agent_tools::AgentTools,
     hex_link_state: hex_link::HexLinkState,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
@@ -494,6 +496,7 @@ impl HexApp {
             dusk_mode_state: dusk_mode::DuskModeState::default(),
             engine_state: engine_mode::EngineState::default(),
             agentic_state: Default::default(),
+            agent_tools: Default::default(),
             hex_link_state: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
@@ -2713,6 +2716,7 @@ impl HexApp {
             }
             AppAction::UndoWorkspaceEdit => self.tools_undo_workspace_edit(),
             AppAction::AnswerServer { question, answer } => self.tools_answer(question, answer),
+            AppAction::AnswerAgent { question, answer } => self.agent_tools_answer(question, answer),
             AppAction::StatusMessage { text, is_error } => self.set_status(text, is_error),
             AppAction::Quit => {
                 if self.confirm_and_shutdown() {
@@ -3789,16 +3793,8 @@ impl HexApp {
             c.commands.copy_text(text);
         }
         self.testing_poll(dt);
-        if let Some(req) = self.testing_take_debug_request() {
-            if !self.tools_debug_session_active() {
-                let test_name = req
-                    .names
-                    .as_ref()
-                    .and_then(|v| v.first())
-                    .map(String::as_str)
-                    .unwrap_or(&req.what);
-                self.tools_debug_test(test_name, Some(&req.cwd));
-            }
+        if after_first_frame {
+            self.agent_tools_poll();
         }
         let dusk_only = self.dusk_active();
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)

@@ -68,11 +68,9 @@ pub fn tests_in(source: &str, file: &Path, path: &str) -> Vec<TestCase> {
 
 /// What runs these tests, or all of them. The tests of one script are one command if all of them are asked for.
 pub fn commands(project: &TestProject, names: Option<&[String]>) -> Vec<PlannedCommand> {
-    let command = |of: &[&str]| PlannedCommand {
-        program: hidl_program(),
-        args: ["test", "--message-format", "json"].iter().chain(of).map(|&word| word.to_owned()).collect(),
-        cwd: project.root.clone(),
-        trx: None,
+    let command = |of: &[&str]| {
+        let args = ["test", "--message-format", "json"].iter().chain(of).map(|&word| word.to_owned()).collect();
+        PlannedCommand::new(hidl_program(), args, &project.root)
     };
     let by_file = |names: &mut dyn Iterator<Item = &'_ String>| {
         let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();

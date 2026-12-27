@@ -190,6 +190,11 @@ impl ActiveTurn {
         }
     }
 
+    /// The files that the agent has changed so far.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(|file| file.path.as_path())
+    }
+
     /// The agent said it changes `path`: `old` became `new`, or `new` is the whole file.
     pub fn touched(&mut self, path: &Path, tool: &str, old: &str, new: &str) {
         let at = match self.files.iter().position(|f| key(&f.path) == key(path)) {

@@ -16,6 +16,16 @@ pub enum TestKind {
     Python,
     /// `hidl test` (the `hidl` executable next to Hex).
     Hidl,
+    /// vitest, jest, mocha or `node --test`, for TypeScript too.
+    JavaScript,
+    /// `go test`.
+    Go,
+    /// JUnit or TestNG, by way of Maven or Gradle.
+    Java,
+    /// `ctest`, for C and C++.
+    CTest,
+    /// `dub test`.
+    D,
 }
 
 impl TestKind {
@@ -27,6 +37,11 @@ impl TestKind {
             Self::Dotnet => ".NET",
             Self::Python => "Python",
             Self::Hidl => "HIDL",
+            Self::JavaScript => "JavaScript",
+            Self::Go => "Go",
+            Self::Java => "Java",
+            Self::CTest => "C++",
+            Self::D => "D",
         }
     }
 
@@ -34,8 +49,8 @@ impl TestKind {
     #[must_use]
     pub const fn icon(self) -> &'static str {
         match self {
-            Self::Rust => "package",
-            Self::Dotnet => "symbol_namespace",
+            Self::Rust | Self::JavaScript | Self::Go | Self::D => "package",
+            Self::Dotnet | Self::Java | Self::CTest => "symbol_namespace",
             Self::Python => "symbol_method",
             Self::Hidl => "symbol_structure",
         }
@@ -102,6 +117,8 @@ pub struct TestResult {
     pub ticks: Option<u64>,
     pub message: String,
     pub frames: Vec<StackFrame>,
+    /// What the test wrote itself, where the output tells it apart from the failure.
+    pub printed: String,
 }
 
 impl TestResult {
@@ -113,6 +130,7 @@ impl TestResult {
             ticks: None,
             message: String::new(),
             frames: Vec::new(),
+            printed: String::new(),
         }
     }
 }

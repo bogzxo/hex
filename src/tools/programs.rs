@@ -89,10 +89,24 @@ pub fn start(mut command: Command) -> std::io::Result<Started> {
     Ok(Started { child, bound })
 }
 
-impl Drop for Started {
-    fn drop(&mut self) {
+impl Started {
+    /// Ends it with all that it has started.
+    pub fn end(&mut self) {
         drop(self.bound.take());
         let _ = self.child.kill();
+    }
+
+    /// It has ended by itself. What it left running for the next time stays, such as the server of Gradle or MSBuild.
+    pub fn let_go(mut self) {
+        if let Some(bound) = self.bound.take() {
+            bound.let_go();
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        self.end();
         let _ = self.child.wait();
     }
 }
@@ -124,6 +138,12 @@ impl Bound {
         let job = win32job::Job::create_with_limit_info(&limits).ok();
         Self(job.filter(|job| job.assign_process(child.as_raw_handle() as isize).is_ok()))
     }
+
+    fn let_go(self) {
+        if let Some(job) = &self.0 {
+            let _ = job.set_extended_limit_info(&win32job::ExtendedLimitInfo::new());
+        }
+    }
 }
 
 /// The number of the program, which is also that of the group it was started in.
@@ -134,6 +154,10 @@ struct Bound(u32);
 impl Bound {
     fn to_hex(child: &Child) -> Self {
         Self(child.id())
+    }
+
+    fn let_go(self) {
+        std::mem::forget(self);
     }
 }
 

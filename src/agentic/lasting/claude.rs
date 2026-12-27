@@ -1,0 +1,331 @@
+//! Claude Code with lines of JSON in and out (`claude -p --input-format stream-json`), as version 2.1 speaks them.
+//!
+//! What the person says is a `user` line, also while it works. It repeats each of them when it takes it, so Hex knows
+//! what it hasn't heard yet. What it wants to do comes as a `control_request` and waits for its answer.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, quoted, text};
+use crate::agentic::driver::{self, DriverEvent, TurnRequest, Used};
+use crate::agentic::model::PermissionMode;
+use crate::agentic::models;
+
+/// The names under which a request is answered.
+struct Asked {
+    request: String,
+    tool: String,
+    input: Value,
+}
+
+pub struct Claude {
+    folder: String,
+    session: Option<String>,
+    mode: PermissionMode,
+    model: String,
+    /// Messages that it hasn't taken yet.
+    unheard: usize,
+    pieces: Pieces,
+    asked: HashMap<u64, Asked>,
+    questions: u64,
+    requests: u64,
+    /// What the session has cost up to now, as each turn says the sum.
+    cost: f64,
+    /// The tokens that were told of already. The sum at the end of a turn also has those of its helpers.
+    counted: u64,
+    /// The model that spoke last, how long the conversation is and how much fits.
+    speaks: String,
+    context: u64,
+    fits: u64,
+    stops: bool,
+}
+
+/// The mode it is started in or put into. It never gets the one that asks nothing: Hex answers for the person then, so
+/// that its own warning about that mode isn't passed over.
+fn word(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::Plan => "plan",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Auto | PermissionMode::Bypass => "default",
+    }
+}
+
+pub fn arguments(request: &TurnRequest) -> Vec<String> {
+    let mut args: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"].map(str::to_owned).into();
+    args.extend(["--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"].map(str::to_owned));
+    args.extend(["--permission-mode".to_owned(), word(request.mode).to_owned()]);
+    if !request.model.is_empty() {
+        args.extend(["--model".to_owned(), request.model.clone()]);
+    }
+    if let Some(effort) = driver::effort_word(&request.effort) {
+        args.extend(["--effort".to_owned(), effort]);
+    }
+    if let Some(session) = &request.session {
+        args.extend(["--resume".to_owned(), session.clone()]);
+    }
+    if let Some(tools) = &request.tools {
+        args.extend(["--mcp-config".to_owned(), tools.config.display().to_string()]);
+        // Hex asks the person about its own tools itself, by what the chat may do.
+        args.extend(["--allowedTools", "mcp__hex"].map(str::to_owned));
+    }
+    args
+}
+
+impl Claude {
+    pub fn new(request: &TurnRequest) -> Self {
+        Self {
+            folder: request.folder.display().to_string(),
+            session: None,
+            mode: request.mode,
+            model: request.model.clone(),
+            unheard: 0,
+            pieces: Pieces::default(),
+            asked: HashMap::new(),
+            questions: 0,
+            requests: 0,
+            cost: 0.0,
+            counted: 0,
+            speaks: String::new(),
+            context: 0,
+            fits: 0,
+            stops: false,
+        }
+    }
+
+    fn control(&mut self, request: Value, out: &mut Out) {
+        self.requests += 1;
+        out.lines.push(json!({ "type": "control_request", "request_id": format!("hex_{}", self.requests), "request": request }));
+    }
+
+    fn asks(&mut self, line: &Value, out: &mut Out) {
+        let Some(request) = text(line, "/request_id") else { return };
+        if text(line, "/request/subtype") != Some("can_use_tool") {
+            out.lines.push(json!({ "type": "control_response", "response": { "subtype": "error", "request_id": request, "error": "Hex has no answer to this." } }));
+            return;
+        }
+        let tool = text(line, "/request/tool_name").unwrap_or("a tool").to_owned();
+        let input = line.pointer("/request/input").cloned().unwrap_or(Value::Null);
+        let asked = Asked { request: request.to_owned(), tool, input };
+        let Some((says, about)) = question_of(line, &asked, &self.folder, out) else {
+            let why = "The person reads these questions in the chat and answers in their next message. End your turn now.";
+            out.lines.push(answer_line(&asked, &json!({ "behavior": "deny", "message": why })));
+            return;
+        };
+        self.pieces.end();
+        self.questions += 1;
+        self.asked.insert(self.questions, asked);
+        out.events.push(DriverEvent::Asks(Question { number: self.questions, says, about }));
+    }
+
+    fn hears_event(&mut self, line: &Value, out: &mut Out) {
+        match text(line, "/event/type") {
+            Some("message_start") => {
+                self.pieces.end();
+                self.speaks = text(line, "/event/message/model").unwrap_or_default().to_owned();
+            }
+            Some("content_block_start") => self.pieces.end(),
+            Some("message_delta") => {
+                if let Some(usage) = line.pointer("/event/usage") {
+                    let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+                    let tokens = number("input_tokens") + number("cache_creation_input_tokens") + number("output_tokens");
+                    self.context = tokens + number("cache_read_input_tokens");
+                    self.used(tokens, out);
+                }
+            }
+            Some("content_block_delta") if text(line, "/event/delta/type") == Some("text_delta") => {
+                self.pieces.more("", text(line, "/event/delta/text").unwrap_or_default(), out);
+            }
+            _ => {}
+        }
+    }
+
+    fn used(&mut self, tokens: u64, out: &mut Out) {
+        self.counted += tokens;
+        out.events.push(DriverEvent::Used(Used { tokens, context: self.context, fits: self.fits }));
+    }
+
+    fn hears_message(&mut self, line: &Value, helper: bool, out: &mut Out) {
+        for block in line.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+            match text(block, "/type") {
+                Some("text") if !helper => self.pieces.whole("", text(block, "/text").unwrap_or_default(), out),
+                Some("tool_use") => {
+                    out.events.extend(driver::tool_use(text(block, "/name").unwrap_or("tool"), block.get("input").unwrap_or(&Value::Null)));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn hears_result(&mut self, line: &Value, out: &mut Out) {
+        if let Some(sum) = line.get("total_cost_usd").and_then(Value::as_f64) {
+            if sum > self.cost {
+                out.events.push(DriverEvent::Cost(sum - self.cost));
+            }
+            self.cost = sum;
+        }
+        if let Some(models) = line.get("modelUsage").and_then(Value::as_object) {
+            let number = |model: &Value, key: &str| model.get(key).and_then(Value::as_u64).unwrap_or(0);
+            let all: u64 = models.values().map(|model| number(model, "inputTokens") + number(model, "cacheCreationInputTokens") + number(model, "outputTokens")).sum();
+            let speaks = models.iter().find(|(name, _)| !self.speaks.is_empty() && name.starts_with(&self.speaks)).map(|(_, model)| model);
+            self.fits = speaks.map_or(self.fits, |model| number(model, "contextWindow"));
+            self.used(all.saturating_sub(self.counted), out);
+        }
+        let failed = line.get("is_error").and_then(Value::as_bool) == Some(true) && !self.stops;
+        if failed {
+            let why = text(line, "/result").or_else(|| text(line, "/errors/0")).unwrap_or("The agent reported an error");
+            out.events.push(DriverEvent::Failed(why.to_owned()));
+        }
+        self.pieces.end();
+        if self.unheard > 0 {
+            // It takes the next message by itself. When everything is to stop that one ends as well.
+            if self.stops {
+                self.control(json!({ "subtype": "interrupt" }), out);
+            }
+            return;
+        }
+        self.stops = false;
+        out.events.push(DriverEvent::Finished { code: Some(i32::from(failed)) });
+    }
+}
+
+/// How a question reads, and what it is about. `None` for questions that can only be answered in words: they are put into the chat.
+fn question_of(line: &Value, asked: &Asked, folder: &str, out: &mut Out) -> Option<(String, About)> {
+    let input = &asked.input;
+    Some(match asked.tool.as_str() {
+        "Bash" | "PowerShell" => {
+            let command = text(input, "/command").unwrap_or_default();
+            (format!("wants to run {}", quoted(command)), About::Command(command.to_owned()))
+        }
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
+            let file = text(line, "/request/description").or_else(|| text(input, "/file_path")).unwrap_or("a file");
+            let path = text(input, "/file_path").or_else(|| text(input, "/notebook_path"));
+            (format!("wants to change {file}"), about_files(folder, path))
+        }
+        "ExitPlanMode" => {
+            if let Some(plan) = text(input, "/plan") {
+                out.events.push(DriverEvent::Text(plan.to_owned()));
+            }
+            ("has a plan and wants to begin. It asks before it changes something".to_owned(), About::Begin)
+        }
+        "AskUserQuestion" => {
+            let questions = input.get("questions").and_then(Value::as_array)?;
+            let labels = |question: &Value| -> Vec<String> {
+                let options = question.get("options").and_then(Value::as_array).into_iter().flatten();
+                options.filter_map(|option| text(option, "/label")).map(str::to_owned).collect()
+            };
+            if let [one] = questions.as_slice()
+                && one.get("multiSelect").and_then(Value::as_bool) != Some(true)
+            {
+                return Some((format!("asks: {}", text(one, "/question").unwrap_or_default()), About::Choice(labels(one))));
+            }
+            let words: Vec<String> = questions.iter().map(|one| format!("{}\n{}", text(one, "/question").unwrap_or_default(), labels(one).iter().map(|label| format!("- {label}\n")).collect::<String>())).collect();
+            out.events.push(DriverEvent::Text(words.join("\n")));
+            return None;
+        }
+        "WebFetch" => (format!("wants to read {}", text(input, "/url").unwrap_or("a page")), About::Once),
+        other => {
+            let more = text(line, "/request/description").map(|more| format!(", {more}")).unwrap_or_default();
+            (format!("wants to use {other}{more}"), About::Once)
+        }
+    })
+}
+
+fn answer_line(asked: &Asked, answer: &Value) -> Value {
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": asked.request, "response": answer } })
+}
+
+impl Tongue for Claude {
+    fn begin(&mut self, out: &mut Out) {
+        self.control(json!({ "subtype": "initialize" }), out);
+    }
+
+    fn say(&mut self, ask: Ask, out: &mut Out) {
+        self.mode(ask.mode, out);
+        if self.model != ask.model {
+            let model = if ask.model.is_empty() { "default" } else { &ask.model };
+            self.control(json!({ "subtype": "set_model", "model": model }), out);
+            self.model = ask.model;
+        }
+        self.unheard += 1;
+        out.lines.push(json!({ "type": "user", "message": { "role": "user", "content": ask.text } }));
+    }
+
+    fn mode(&mut self, mode: PermissionMode, out: &mut Out) {
+        if word(self.mode) != word(mode) {
+            self.control(json!({ "subtype": "set_permission_mode", "mode": word(mode) }), out);
+        }
+        self.mode = mode;
+    }
+
+    fn hear(&mut self, line: &Value, out: &mut Out) {
+        // What its helpers do is shown, what they say to it isn't.
+        let helper = text(line, "/parent_tool_use_id").is_some();
+        match text(line, "/type") {
+            Some("system") => {
+                if let Some(session) = text(line, "/session_id").filter(|session| self.session.as_deref() != Some(session)) {
+                    self.session = Some(session.to_owned());
+                    out.events.push(DriverEvent::Session(session.to_owned()));
+                }
+                if text(line, "/status") == Some("compacting") {
+                    out.events.push(DriverEvent::Notice("The conversation is long, so its older part is summed up now.".to_owned()));
+                }
+            }
+            Some("user") if line.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+                self.unheard = self.unheard.saturating_sub(1);
+                self.pieces.end();
+            }
+            Some("stream_event") if !helper => self.hears_event(line, out),
+            Some("assistant") if text(line, "/error").is_some_and(|error| error.starts_with("authentication")) => out.signed_out = true,
+            Some("assistant") => self.hears_message(line, helper, out),
+            Some("control_request") => self.asks(line, out),
+            Some("control_response") => {
+                let models = line.pointer("/response/response").map(models::of_claude).unwrap_or_default();
+                if !models.is_empty() {
+                    out.events.push(DriverEvent::Models(models));
+                }
+            }
+            Some("control_cancel_request") => {
+                let request = text(line, "/request_id").unwrap_or_default();
+                let gone: Vec<u64> = self.asked.iter().filter(|(_, asked)| asked.request == request).map(|(number, _)| *number).collect();
+                for number in gone {
+                    self.asked.remove(&number);
+                    out.events.push(DriverEvent::Withdrawn(number));
+                }
+            }
+            Some("result") => self.hears_result(line, out),
+            _ => {}
+        }
+    }
+
+    fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out) {
+        let Some(asked) = self.asked.remove(&question) else { return };
+        let mut input = asked.input.clone();
+        let answer = match reply {
+            Reply::No => json!({ "behavior": "deny", "message": "The person said no. Don't try it another way, ask them what they want instead." }),
+            Reply::Yes => json!({ "behavior": "allow", "updatedInput": input }),
+            Reply::This(at) => {
+                let said = text(&input, "/questions/0/question").unwrap_or_default().to_owned();
+                let chosen = text(&input, &format!("/questions/0/options/{at}/label")).unwrap_or_default().to_owned();
+                if let Some(input) = input.as_object_mut() {
+                    input.insert("answers".to_owned(), json!({ said: chosen }));
+                }
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+        };
+        if asked.tool == "ExitPlanMode" && *reply == Reply::Yes {
+            // It leaves its planning by itself.
+            self.mode = PermissionMode::Auto;
+        }
+        out.lines.push(answer_line(&asked, &answer));
+    }
+
+    fn stop(&mut self, out: &mut Out) {
+        self.stops = true;
+        self.asked.clear();
+        self.control(json!({ "subtype": "interrupt" }), out);
+    }
+}
+
+#[cfg(test)]
+mod tests;

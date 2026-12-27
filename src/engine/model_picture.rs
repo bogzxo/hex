@@ -148,6 +148,12 @@ impl Shape {
         Ok((shape, reader.named.into_inner()))
     }
 
+    /// The corners of the box around everything that has a surface.
+    pub(super) fn span(&self) -> Option<(Vec3, Vec3)> {
+        let used = || self.triangles.iter().flatten().filter_map(|at| self.positions.get(*at as usize)).map(|at| Vec3::from(*at)).filter(|at| at.is_finite());
+        Some((used().reduce(Vec3::min)?, used().reduce(Vec3::max)?))
+    }
+
     pub(super) fn triangle_count(&self) -> usize {
         self.triangles.len()
     }

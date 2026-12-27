@@ -222,11 +222,7 @@ pub fn discover(local: &LocalSetup) -> Vec<ProviderInfo> {
                 None => ProviderInfo {
                     kind,
                     version: None,
-                    status: ProviderStatus::Missing(format!(
-                        "{} isn't installed or isn't on PATH. {}",
-                        other.programs()[0],
-                        other.install_hint()
-                    )),
+                    status: ProviderStatus::Missing(other.not_installed()),
                     program: None,
                 },
             },

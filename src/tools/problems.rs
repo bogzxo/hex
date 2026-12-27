@@ -9,6 +9,7 @@
 //!   `warning`, `info` or `hint`), `path:line:col: CODE message` for a runtime fault, one JSON
 //!   object a line with `--message-format=json`, and `info[P016]: path::function ...` in
 //!   `--perf-report`.
+//! - **Go, dmd and ldc, Maven, ruff, svelte-check**: each in its own form, see [`OTHER_FORMS`].
 //!
 //! Every matcher is a pure function over text, so a task's output can be read as it comes (line by
 //! line) or once at its end (with the exit code, which the linker and SDK matchers need). Problems
@@ -125,6 +126,42 @@ pub fn extra_problems(
         out.extend(dotnet_sdk_problem(&text, built_file));
     }
     out.extend(hidl_problems(&text, base_dir));
+    out.extend(other_compilers(&text, base_dir));
+    out
+}
+
+/// What Go, dmd and ldc, Maven, ruff and svelte-check say, each in a form of its own.
+static OTHER_FORMS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let forms = [
+        r"^(?:vet: )?(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*\.go):(?P<line>\d+)(?::(?P<column>\d+))?: (?P<message>.+)$",
+        r"^(?P<file>\S.*?\.di?)\((?P<line>\d+)(?:,(?P<column>\d+))?\): (?P<level>Error|Warning|Deprecation): (?P<message>.+)$",
+        r"^\[(?P<level>ERROR|WARNING)\] (?P<file>.+?\.(?:java|kt)):\[(?P<line>\d+),(?P<column>\d+)\] (?P<message>.+)$",
+        r"^(?P<file>\S.*?\.pyi?):(?P<line>\d+):(?P<column>\d+): (?P<message>[A-Z]+\d+ .+)$",
+        r#"^\d+ (?P<level>ERROR|WARNING) "(?P<file>[^"]+)" (?P<line>\d+):(?P<column>\d+) "(?P<message>.*)"$"#,
+    ];
+    forms.iter().filter_map(|form| Regex::new(form).ok()).collect()
+});
+
+fn other_compilers(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = strip_ansi(line);
+        let Some(said) = OTHER_FORMS.iter().find_map(|form| form.captures(line.trim_end())) else { continue };
+        let number = |name: &str| said.name(name).and_then(|number| number.as_str().parse::<usize>().ok()).map_or(0, |number| number.saturating_sub(1));
+        // Maven writes `/C:/src/A.java`.
+        let file = &said["file"];
+        let file = file.strip_prefix('/').filter(|rest| rest.as_bytes().get(1) == Some(&b':')).unwrap_or(file);
+        let is_error = said.name("level").is_none_or(|level| level.as_str().eq_ignore_ascii_case("error"));
+        out.push(DiagnosticItem {
+            length: 0,
+            path: resolve(file, base_dir),
+            line: number("line"),
+            column: number("column"),
+            message: said["message"].trim().to_owned(),
+            severity: Severity::of(is_error),
+            source: String::new(),
+        });
+    }
     out
 }
 
@@ -509,6 +546,23 @@ mod tests {
         assert_eq!(code_after("plain message"), "plain message");
         assert_eq!(code_of("no member (CS1061)"), "CS1061");
         assert_eq!(code_of("no member"), "");
+    }
+
+    #[test]
+    fn each_compiler_is_understood_in_its_own_form() {
+        let said = "# example.com/shop\nvet: ./main.go:5:2: undefined: price\nsource/app.d(10,5): Error: undefined identifier `x`\n[ERROR] /C:/shop/src/Main.java:[3,9] cannot find symbol\na/b.py:1:8: F401 `os` imported but unused\n1590680326283 WARNING \"src/App.svelte\" 4:20 \"Unused selector\"\n    main_test.go:12: got 3\n";
+        let found: Vec<_> = other_compilers(said, None).into_iter().map(|it| (it.path, it.line, it.column, it.message, it.severity)).collect();
+        let one = |path: &str, line, column, message: &str, severity| (PathBuf::from(path), line, column, message.to_owned(), severity);
+        assert_eq!(
+            found,
+            [
+                one("./main.go", 4, 1, "undefined: price", Severity::Error),
+                one("source/app.d", 9, 4, "undefined identifier `x`", Severity::Error),
+                one("C:/shop/src/Main.java", 2, 8, "cannot find symbol", Severity::Error),
+                one("a/b.py", 0, 7, "F401 `os` imported but unused", Severity::Error),
+                one("src/App.svelte", 3, 19, "Unused selector", Severity::Warning),
+            ]
+        );
     }
 
     #[test]

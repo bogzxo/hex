@@ -31,6 +31,7 @@ use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
+mod agents;
 mod designs;
 mod rights;
 mod two_windows;
@@ -44,6 +45,11 @@ const LONG: Duration = Duration::from_secs(60);
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
+    alone_as(test, programs, true, body);
+}
+
+/// The same, but with the home of whoever runs it if `own_home` isn't wanted. Only a test that needs a sign-in of theirs does that.
+fn alone_as(test: &str, programs: &[&str], own_home: bool, body: fn(&Path)) {
     if let Some(folder) = std::env::var_os(SANDBOX) {
         return body(Path::new(&folder));
     }
@@ -68,9 +74,10 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");
+    let homes = ["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home));
     let status = horizon_tooling::process::hidden(&exe)
         .args(["--exact", &format!("app::session_tests::{test}")])
-        .args(["--nocapture", "--test-threads=1"])
+        .args(["--nocapture", "--test-threads=1", "--include-ignored"])
         .env(SANDBOX, &folder)
         .env("HEX_RUST_DATA_DIR", folder.join("data"))
         .env("HEX_NO_SINGLE_INSTANCE", "1")
@@ -79,7 +86,7 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         // No test opens the browser of who runs it.
         .env("BROWSER", std::env::var_os("HEX_TEST_BROWSER").map_or_else(|| stand_in_browser(&folder), PathBuf::from))
         .env("HEX_TEST_OPENED", folder.join(OPENED))
-        .envs(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home)))
+        .envs(homes.into_iter().filter(|_| own_home))
         .status()
         .expect("a process of its own");
     if !status.success() {

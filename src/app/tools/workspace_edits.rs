@@ -83,7 +83,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// The tab with the text of `path`.
-fn tab_of<'a>(editor: &'a Editor, path: &Path) -> Option<&'a EditorTab> {
+pub(in crate::app) fn tab_of<'a>(editor: &'a Editor, path: &Path) -> Option<&'a EditorTab> {
     let is_it = |tab: &&EditorTab| !tab.is_diff() && !tab.is_placeholder() && tab.path().is_some_and(|it| paths_same(it, path));
     editor.tabs().iter().find(is_it)
 }
@@ -132,7 +132,7 @@ impl HexApp {
     }
 
     /// Whether the server wrote `edit` for the texts as they are now.
-    fn tools_edit_is_current(&mut self, edit: &WorkspaceEdit) -> Result<(), IntelligenceRefusal> {
+    pub(in crate::app) fn tools_edit_is_current(&mut self, edit: &WorkspaceEdit) -> Result<(), IntelligenceRefusal> {
         // Also of what was typed in this frame.
         self.documents_follow_typing();
         for (path, revision) in &edit.versions {
@@ -267,6 +267,11 @@ impl HexApp {
         done.map(|entry| entry.map(Step::OnDisk)).map_err(|error| unusable(error.to_string()))
     }
 
+    /// Gives a file or folder another name or place, without asking the servers what else that changes.
+    pub(in crate::app) fn tools_move_on_disk(&mut self, from: &Path, to: &Path) -> Result<(), IntelligenceRefusal> {
+        self.tools_on_disk(|files| files.move_to(from, to).map(drop)).map(drop)
+    }
+
     /// Goes back over `steps`, the last one first. A text that somebody went on writing stays as it is.
     fn tools_take_back(&mut self, steps: &[Step]) {
         let mut closed = Vec::new();
@@ -386,6 +391,10 @@ impl HexApp {
 
     /// Makes the edit that a server asked for and tells it how that went.
     pub(super) fn tools_make_asked_edit(&mut self, asked: &EditRequest, server: &str, asker: &Asker) {
+        if let Some(made) = self.agent_takes_asked_edit(asked, asker.position_encoding()) {
+            asker.answer_edit(asked.token, made.is_ok(), made.err().as_deref());
+            return;
+        }
         match self.tools_apply_workspace_edit(&asked.edit, asker.position_encoding()) {
             Ok(edited) => {
                 asker.answer_edit(asked.token, true, None);

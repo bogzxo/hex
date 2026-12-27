@@ -20,7 +20,7 @@ pub(super) const FAR: f32 = 100.0;
 /// So far before the camera stands what finds nothing there.
 pub(super) const AHEAD: f32 = 10.0;
 /// Steeper than about 75 degrees is a wall, and nothing stands on it.
-const LEVEL: f32 = 0.25;
+pub(super) const LEVEL: f32 = 0.25;
 /// How much higher or lower it may be half a metre further, where the grid would have it. More than that is an edge.
 const STEP: f32 = 0.5;
 
@@ -50,7 +50,7 @@ pub(super) struct Row {
 }
 
 /// How far along a ray it meets a triangle, from either side of it.
-fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
+pub(super) fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
     let (ab, ac) = (*b - *a, *c - *a);
     let across = along.cross(ac);
     let faces = ab.dot(across);
@@ -68,7 +68,7 @@ fn meets(from: Vec3, along: Vec3, [a, b, c]: &[Vec3; 3]) -> Option<f32> {
 }
 
 /// How far along a ray it comes into a box. 0 from inside of it.
-fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
+pub(super) fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
     let (mut near, mut far) = (0.0_f32, f32::MAX);
     for axis in 0..3 {
         if along[axis].abs() < 1e-9 {
@@ -83,7 +83,7 @@ fn enters(from: Vec3, along: Vec3, (low, high): Span) -> Option<f32> {
     (near <= far).then_some(near)
 }
 
-fn normal_of([a, b, c]: &[Vec3; 3]) -> Vec3 {
+pub(super) fn normal_of([a, b, c]: &[Vec3; 3]) -> Vec3 {
     (*b - *a).cross(*c - *a).normalize_or_zero()
 }
 
