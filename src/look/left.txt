@@ -18,7 +18,7 @@
 2 app/shell/frame.rs
 1 app/shell/modes.rs
 1 app/shell/status.rs
-4 app/subwindows.rs
+2 app/subwindows.rs
 1 app/terminal.rs
 6 app/tools/setup.rs
 1 app/tools/setup_f5.rs
