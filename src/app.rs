@@ -1850,6 +1850,9 @@ impl HexApp {
         let outcome = timed("a file", "read", || self.with_editor(|ed| ed.open_checked(&path)));
         match outcome {
             Ok(opened @ (OpenOutcome::Opened(_) | OpenOutcome::AlreadyOpen(_))) => {
+                if line.is_some() {
+                    self.previews_reveal_source();
+                }
                 let newly_opened = matches!(opened, OpenOutcome::Opened(_));
                 if let Some(l) = line {
                     self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
@@ -2632,6 +2635,7 @@ impl HexApp {
                 });
                 self.mount_active_editor();
                 self.focus_center();
+                self.previews_reveal_source();
             }
             AppAction::ReplaceInFile => {
                 self.with_editor(|ed| {

@@ -703,12 +703,8 @@ pub fn build_commit_box(
     } else {
         "What is new".to_owned()
     };
-    // Amending takes a changed message alone, nothing staged needed; conflicts still stop it.
-    let ready = if amend {
-        conflict_count == 0
-    } else {
-        merging || (change_count > 0 && conflict_count == 0 && !never)
-    };
+    // Amending takes a changed message alone, and a merge needs nothing more than itself. Open conflicts stop them all.
+    let ready = conflict_count == 0 && (amend || merging || (change_count > 0 && !never));
 
     CommitBoxState {
         repo: Some(repo.root.clone()),

@@ -100,7 +100,7 @@ struct Widgets {
 #[derive(Default)]
 struct CrumbBar {
     row: Option<WidgetId>,
-    targets: Vec<Option<CrumbTarget>>,
+    targets: Vec<CrumbTarget>,
     key: String,
     /// The tab that the declarations are of, and they themselves.
     tab: Option<TabId>,
@@ -559,22 +559,22 @@ impl HexApp {
             return false;
         };
         if let Action::Selected(at) = action {
-            let target = self.outline_state.crumbs[group].targets.get(*at).cloned().flatten();
+            let target = self.outline_state.crumbs[group].targets.get(*at).cloned().unwrap_or(CrumbTarget::None);
             // What is said of a file is done in the editor that shows it.
-            if target.is_some()
+            if target != CrumbTarget::None
                 && group != self.editor.group_in_use()
                 && let Some(tab) = self.editor.shown_in_group(group)
             {
                 self.documents_show_in(group, tab);
             }
             match target {
-                Some(CrumbTarget::RevealFile) => {
+                CrumbTarget::RevealFile => {
                     // The explorer, shown (never toggled away), with the file selected in it.
                     self.reveal_sidebar_view(SidebarView::Explorer);
                     self.workspace_reveal_active_file();
                 }
-                Some(CrumbTarget::Symbol { line, column }) => self.outline_go(line, column),
-                Some(CrumbTarget::None) | None => {}
+                CrumbTarget::Symbol { line, column } => self.outline_go(line, column),
+                CrumbTarget::None => {}
             }
         }
         true
@@ -682,8 +682,7 @@ impl HexApp {
 
     /// "2 references" for the last name of the row, once the language server has said that above its line.
     fn outline_uses(&self, group: usize, path: Option<&Path>) -> Option<&str> {
-        let last = self.outline_state.crumbs[group].targets.iter().rev().flatten().next();
-        let Some(CrumbTarget::Symbol { line, .. }) = last else {
+        let Some(CrumbTarget::Symbol { line, .. }) = self.outline_state.crumbs[group].targets.last() else {
             return None;
         };
         let known = self.tools_state.extras.lenses.as_ref().filter(|known| !known.stale && known.path.as_deref() == path)?;
@@ -698,6 +697,10 @@ impl HexApp {
             .map(|c| format!("{:?}:{}", c.kind, c.text))
             .collect::<Vec<_>>()
             .join("\u{1}");
+        // The folders are one word. A declaration can be in another line now although all words are the same.
+        let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
+        let targets = crumbs.iter().skip(folders.saturating_sub(1)).map(|crumb| crumb.target.clone());
+        self.outline_state.crumbs[group].targets = targets.collect();
         if key != self.outline_state.crumbs[group].key {
             self.outline_build_crumbs(group, crumbs);
             self.outline_state.crumbs[group].key = key;
@@ -709,15 +712,13 @@ impl HexApp {
         // The folders are one place, and a press of it shows the file in the Explorer.
         let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
         let way = crumbs[..folders].iter().map(|crumb| &*crumb.text).collect::<Vec<_>>().join(" / ");
-        let way = (!way.is_empty()).then(|| (way.as_str(), Some(crumbs[0].target.clone())));
         let rest = crumbs[folders..].iter().map(|crumb| match crumb.kind {
-            CrumbKind::File => (kind_of(Path::new(&crumb.text)).1, None),
-            _ => (&*crumb.text, Some(crumb.target.clone())),
+            CrumbKind::File => kind_of(Path::new(&crumb.text)).1,
+            _ => &*crumb.text,
         });
-        let (words, targets): (Vec<_>, Vec<_>) = way.into_iter().chain(rest).unzip();
+        let words = Some(way.as_str()).filter(|way| !way.is_empty()).into_iter().chain(rest);
         let bar = &mut self.outline_state.crumbs[group];
         let row = *bar.row.get_or_insert_with(|| self.ui.add(Breadcrumbs::new().bar()));
-        bar.targets = targets;
         bar.placed = None;
         if let Some(row) = self.ui.get_mut::<Breadcrumbs>(row) {
             row.set(words);
@@ -851,7 +852,7 @@ mod tests {
     use crate::app::panel_tests::with_an_edge;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
-    use crate::bridge::{AppAction, DiagnosticItem, Severity};
+    use crate::bridge::{DiagnosticItem, Severity};
 
     /// The last name in a long file is at the lower edge and not below it.
     #[test]
@@ -880,12 +881,10 @@ mod tests {
         }
     }
 
-    /// Two editors, as somebody new sees the row only then.
     #[test]
     fn the_row_says_how_often_the_declaration_is_used_and_what_is_wrong_before_that() {
         let (mut window, folder) = with_a_file("outline-uses");
         let file = folder.join("project/main.rs");
-        app(&mut window).dispatch(AppAction::RunCommand("editor.split_right".to_owned()));
         app(&mut window).open_file_at(file.clone(), Some(2), Some(5));
         window.frame();
         app(&mut window).intelligence_answer_lenses(&[0]);

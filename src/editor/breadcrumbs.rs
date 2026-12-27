@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 pub enum CrumbTarget {
     /// A folder crumb: reveal the file in the explorer (C# `RevealInExplorer(document)`).
     RevealFile,
-    /// The file's own crumb: nothing.
+    /// The file's own crumb, unless it stands for a declaration too: nothing.
     None,
     /// An outline crumb: put the caret at this 0-based `(line, column)`.
     Symbol { line: usize, column: usize },
@@ -89,7 +89,8 @@ pub fn outline_chain(outline: &[OutlineCrumb], line: usize) -> Vec<&OutlineCrumb
 
 /// The breadcrumbs of a document: folders, the file, then (for code) the outline entries the
 /// caret's line is inside of. `file_name` is the tab's name for an untitled document. The folder of the project is only
-/// named where there are several, the title bar has it already. An entry with the name of its file isn't said twice.
+/// named where there are several, the title bar has it already. An entry with the name of its file isn't said twice, and the word
+/// that stands for both goes to the entry.
 pub fn breadcrumbs(
     path: Option<&Path>,
     file_name: &str,
@@ -114,12 +115,15 @@ pub fn breadcrumbs(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| file_name.to_owned());
     let stem = name.split('.').next().unwrap_or_default().to_owned();
+    let chain = outline_chain(outline, caret_line);
+    let is_file = |entry: &OutlineCrumb| entry.depth == 0 && entry.name == stem;
+    let place_of = |entry: &OutlineCrumb| CrumbTarget::Symbol { line: entry.line, column: entry.column };
     crumbs.push(Crumb {
         text: name,
         kind: CrumbKind::File,
-        target: CrumbTarget::None,
+        target: chain.iter().find(|entry| is_file(entry)).map_or(CrumbTarget::None, |entry| place_of(entry)),
     });
-    for entry in outline_chain(outline, caret_line).into_iter().filter(|entry| entry.depth > 0 || entry.name != stem) {
+    for entry in chain.into_iter().filter(|entry| !is_file(entry)) {
         crumbs.push(Crumb {
             text: entry.name.clone(),
             kind: if entry.depth == 0 {
@@ -127,10 +131,7 @@ pub fn breadcrumbs(
             } else {
                 CrumbKind::Field
             },
-            target: CrumbTarget::Symbol {
-                line: entry.line,
-                column: entry.column,
-            },
+            target: place_of(entry),
         });
     }
     crumbs
@@ -205,6 +206,8 @@ mod tests {
             crumbs.into_iter().map(|crumb| crumb.text).collect()
         };
         assert_eq!(said(&["/work/proj".into()]), ["scripts", "Gate.hor", "open", "Gate"]);
+        let file = &breadcrumbs(Some(Path::new("/work/proj/Gate.hor")), "", &[], &outline, 1)[1];
+        assert_eq!((file.kind, &file.target), (CrumbKind::File, &CrumbTarget::Symbol { line: 0, column: 0 }), "it stands for both");
         assert_eq!(said(&["/work/proj".into(), "/work/other".into()])[0], "proj");
     }
 

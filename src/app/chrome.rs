@@ -644,15 +644,11 @@ impl HexApp {
     pub(super) fn chrome_layout_welcome(&mut self, body: Rect) {
         // Show it again after a mode that covered it: leaving the mode mounts nothing itself.
         let show = !self.mode_covers_workbench() && self.welcome_belongs_in_center() && !self.dock.bottom_maximized();
-        let was_shown = self.welcome.root().is_some_and(|root| self.ui.is_visible(root));
         self.welcome.set_visible(&mut self.ui, show);
         if show && !body.is_empty() && let Some(root) = self.welcome.root() {
             place(&mut self.ui, root, vec2(body.x, body.y), vec2(body.width, body.height));
         }
-        // The last file was closed. At the start the files of the last session come first.
-        if show && !was_shown && self.deferred_startup_done {
-            self.start_take_keyboard();
-        }
+        self.start_comes_or_goes(show);
     }
 
     /* ---------------------------------------------------------------------------------------- */

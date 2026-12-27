@@ -134,7 +134,7 @@ mod tests {
         notes.keep(&note).unwrap();
 
         let looking = Looking::default();
-        let mut seen = |path: &Path| {
+        let seen = |path: &Path| {
             looking.ask(&notes, path.to_path_buf(), None);
             let (of, seen) = looking.answers.1.recv_timeout(Duration::from_secs(20)).expect("an answer");
             assert_eq!(of, path);
