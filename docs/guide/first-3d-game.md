@@ -67,7 +67,7 @@ With several things chosen the Inspector shows the fields that all of them have.
 
 ## Build a room
 
-1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It appears where the view looks.
+1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It stands on the ground in the middle of the viewport.
 2. Press **T** and pull its sides until it has the size you want.
 3. Keep the room chosen and choose **Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
 4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
@@ -198,13 +198,15 @@ The model brings its own materials. Add a `Material3D` to change them: it begins
 
 Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's environment.
 
+The card of a model in Assets has the number of its textures. A click on it shows them behind the card, and **Textures** shows those of all models.
+
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `Mesh3D`.
 
 ## Let grass grow
 
-1. Create a `PlantField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
+1. Create a `PlantField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows. In a scene with a terrain it keeps to the base layer and off painted paths, as **grows_on** says. Choose `any` there for grass on blocks and other things too.
 2. Press **T**. While the field is chosen this tool is a brush, and its panel is at the top left of the view.
-3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
+3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger. A click beside the field makes it larger, up to that place.
 
 A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
 

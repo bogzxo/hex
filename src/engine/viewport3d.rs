@@ -2,6 +2,7 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 mod arrange;
+mod ground;
 mod surface;
 
 use std::cell::RefCell;
@@ -25,7 +26,7 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{biomes3d, blockout, clips, environment3d, particles3d};
+use super::{biomes3d, blockout, clips, environment3d, grounds3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
@@ -34,7 +35,7 @@ use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
-use super::path3d::Bend;
+use super::path3d::{self, Bend};
 use super::presets3d::Presets;
 use super::publish::dialog::wrap;
 use super::sculpt3d;
@@ -454,6 +455,14 @@ struct Landing {
     turn: Quat,
 }
 
+impl Landing {
+    /// It is where `document` has it now.
+    fn of(document: &Document, index: usize, turn: Quat) -> Self {
+        let node = &document.entities[index];
+        Self { index, name: node.name.clone(), at: node.place(&document.source).position, turn }
+    }
+}
+
 /// What to say about a model that was hardly made in metres.
 fn oddly_sized(name: &str, size: Vec3) -> Option<String> {
     let most = size.max_element();
@@ -475,6 +484,8 @@ const BLOCK: &str = "PrototypeBlock3D";
 const WATER: &str = "Water3D";
 /// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
 pub(super) const ABOVE_GROUND: f32 = 0.2;
+/// Metres above the ground at which a new lamp hangs. On it, it lights next to nothing.
+const LAMP: f32 = 2.5;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
 const WIND_HINT: &str = "Realtime preview. The selected character plays its clip, particles are simulated and plants sway. Plants need a Weather in the scene whose Wind is above 0";
@@ -522,6 +533,8 @@ pub(super) struct Viewport3D {
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
+    /// The blocks that were added since the camera moved.
+    row: ground::Row,
     /// How far the last copy that was dragged went, for another one.
     copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
@@ -580,6 +593,7 @@ impl Viewport3D {
             dropped: None,
             carried: None,
             landing: None,
+            row: ground::Row::default(),
             copied: None,
             odd: None,
             by_corner: false,
@@ -851,8 +865,8 @@ impl Viewport3D {
         self.stage.frame(&self.scene.world, entity, size);
     }
 
-    /// Where a model that was let go belongs, so that it stands on the surface and isn't half inside it. Nothing
-    /// while its mesh isn't ready, and nothing any more once somebody moved it.
+    /// Where a model or a prefab that was let go belongs, so that it stands on the surface and isn't half inside it.
+    /// Nothing while its meshes aren't ready, and nothing any more once somebody moved it.
     fn landed(&mut self, document: &Document) -> Option<(usize, Place3)> {
         let landing = self.landing.as_ref()?;
         let node = document.entities.get(landing.index).filter(|node| node.name == landing.name);
@@ -864,11 +878,19 @@ impl Viewport3D {
         if !self.scene.is_up_to_date(document) {
             return None;
         }
-        let id = self.scene.id_of(landing.index)?;
-        let (low, high) = self.stage.bounds(&self.scene.world, id)?;
-        let landing = self.landing.take()?;
-        self.odd = oddly_sized(&landing.name, high - low);
+        let is_prefab = document.entities[landing.index].base.is_some();
+        if is_prefab && (self.stage.extractor.is_loading() || !self.has_its_models()) {
+            // The part of it that is still missing may be the lowest one.
+            return None;
+        }
+        let family = self.scene.family(landing.index);
+        let span = join(family.into_iter().filter_map(|id| self.box_of(id)));
         let mesh = document.entities[landing.index].component("Mesh3D");
+        // Of a prefab with nothing to be seen, a lamp or a sound, the origin is all there is.
+        let own = document.world3(landing.index);
+        let (low, high) = span.or(is_prefab.then_some((own.translation.into(), own.translation.into())))?;
+        let landing = self.landing.take()?;
+        self.odd = oddly_sized(&landing.name, high - low).filter(|_| !is_prefab);
         let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
         let rig = asset.and_then(|asset| self.library.models.borrow().rig(&document::unquote(asset)));
         let idle = rig.and_then(|rig| {
@@ -876,9 +898,14 @@ impl Viewport3D {
         });
         self.idle = idle.map(|clip| (landing.index, clip));
         // It still stands upright, so this is how far it reaches down along its own up.
-        let lift = landing.at.y - low.y;
+        let lift = own.translation.y - low.y;
         let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
-        let position = landing.at + landing.turn * Vec3::Y * lift;
+        let parent = document.entities[landing.index].parent;
+        let above = parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent));
+        if above.matrix3.determinant().abs() < 1e-9 {
+            return None;
+        }
+        let position = landing.at + above.inverse().transform_vector3(landing.turn * Vec3::Y * lift);
         let rotation = if turned { Place3::angles(landing.turn * place.turn()) } else { place.rotation };
         // Less than that is what the cooked mesh is off by, and 0 is nicer to read than 0.0016.
         (turned || lift.abs() > 3e-3).then_some((landing.index, Place3 { position, rotation, ..place }))
@@ -964,9 +991,10 @@ impl Viewport3D {
             PickAnswer::Pending => return None,
             PickAnswer::Hit(hit) => (hit.position, hit.normal),
             PickAnswer::Nothing => {
-                let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
-                let near = |place: &Vec3| place.distance(self.stage.eye.at) < 200.0;
-                (ground.filter(near).unwrap_or(self.stage.eye.at + dropped.ray.1 * self.stage.eye.reach), Vec3::Y)
+                let grid = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
+                let near = |place: &Vec3| place.distance(self.stage.eye.at) < ground::FAR;
+                let ahead = || self.stage.eye.at + dropped.ray.1.normalize_or_zero() * ground::AHEAD;
+                (grid.filter(near).unwrap_or_else(|| self.put_down(ahead(), ground::AHEAD, &HashSet::new()).at), Vec3::Y)
             }
         };
         // The height is the surface's own. On a slope it is another one a step of the grid further.
@@ -991,19 +1019,6 @@ impl Viewport3D {
         let open = carried.asked.is_some();
         self.carried = Some(carried);
         open
-    }
-
-    /// Where something new is put: on the ground in the middle of the picture, or else ahead.
-    fn free_place(&self) -> Vec3 {
-        let ahead = (self.stage.eye.at, self.stage.eye.ahead());
-        let ground = gizmos3d::meets(ahead, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(self.stage.eye.at) < 60.0);
-        let mut place = ground.unwrap_or(self.stage.eye.at + ahead.1 * self.stage.eye.reach);
-        // Who stands on the ground and looks straight on wants it there too, and not in the air before the eyes.
-        if ground.is_none() && (0.0..self.stage.eye.reach).contains(&self.stage.eye.at.y) {
-            place.y = 0.0;
-        }
-        // Half a metre is as fine as one wants to see in the text.
-        (place * 2.0).round() * 0.5
     }
 
     /// The box round a block or a model, along the world's axes.
@@ -1403,10 +1418,20 @@ impl EngineWorkspaceView {
             && !is_covered(hits, point)
         {
             let eye = &view.stage.eye;
-            let (mut on_ground, layer) = (false, paints.is_ground());
+            let (mut on_ground, layer) = (None, paints.is_ground());
             ctx.canvas.clipped(area, |canvas| {
                 on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, paints, point);
             });
+            let ends = |at| grass3d::says_at(&view.scene, chosen?.1, &view.brush, paints, at);
+            if let Some(says) = on_ground.and_then(ends) {
+                let width = ctx.font.measure(says, 13.0).x + 16.0;
+                // Beside the pointer, and not out of the viewport.
+                let x = (point.x + 14.0).min(area.right() - width - 8.0).max(area.x);
+                let rect = Rect::new(x, (point.y + 18.0).min(area.bottom() - 32.0), width, 24.0);
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.hairline_strong());
+                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+            }
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
@@ -1419,7 +1444,7 @@ impl EngineWorkspaceView {
                     None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
                         "The base lies everywhere. Add another TerrainLayer3D to paint it on.".into()
                     }
-                    None if !on_ground && !layer => {
+                    None if on_ground.is_none() && !layer => {
                         "Plants grow on what has a collider, and there is nothing like that here.".into()
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
@@ -1664,19 +1689,10 @@ impl EngineWorkspaceView {
         if let Some((path, at, turn)) = landed {
             let before = self.selected();
             self.spawn_3d(&path, None, Some(at));
-            // The origin of a prefab is where whoever made it wants it to stand.
             if let Some(index) = self.selected().filter(|index| before != Some(*index))
-                && let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
+                && let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut())
             {
-                let place = document.entities[index].place(&document.source);
-                if Category::path(&path) == Some(Category::Models) {
-                    let name = document.entities[index].name.clone();
-                    view.landing = Some(Landing { index, name, at: place.position, turn });
-                } else if !turn.abs_diff_eq(Quat::IDENTITY, 1e-4) {
-                    let place = Place3 { rotation: Place3::angles(turn * place.turn()), ..place };
-                    let result = document.set_place(index, place, false);
-                    self.result(result);
-                }
+                view.landing = Some(Landing::of(document, index, turn));
             }
             ctx.redraw();
         } else if self.view3d.get_mut().as_ref().is_some_and(|view| view.dropped.is_some()) {
@@ -1874,13 +1890,16 @@ impl EngineWorkspaceView {
             return true;
         }
         let Some((what, name)) = entry.split_once(": ") else { return false };
-        let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
+        let spot = self.new_spot(what == "Block");
+        let place = spot.at;
         if what == environment3d::VOLUME_MENU {
             return self.add_volume(name, place);
         }
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
+        // Why a new terrain has no textures.
+        let mut plain = None;
         // In a prefab it is below the root.
         let top = document.place_for(None);
         let result = if what == "Block" {
@@ -1897,8 +1916,11 @@ impl EngineWorkspaceView {
                 return self.create_cut(name, &fields, Vec3::from(*size), on_the_ground);
             }
             let centre = on_the_ground + middle * half;
-            let beside = |view: &Box<Viewport3D>| view.beside(centre - half, centre + half);
-            let at = on_the_ground + self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, beside);
+            let aside = |view: &mut Box<Viewport3D>| {
+                let row = view.row(document);
+                view.aside(spot, (centre - half, centre + half), &row)
+            };
+            let at = on_the_ground + self.view3d.get_mut().as_mut().map_or(Vec3::ZERO, aside);
             match *tilt {
                 0.0 => document.create_3d(None, name, Some((BLOCK, &fields)), at, None),
                 tilt => document.create_turned(name, (BLOCK, &fields), at, Vec3::X * tilt),
@@ -1916,7 +1938,10 @@ impl EngineWorkspaceView {
         } else if what == "Terrain" {
             let Some((_, side)) = sculpt3d::LANDS.iter().find(|(known, _)| *known == name) else { return false };
             let name = document.free_name(top, "Terrain");
-            let parts = sculpt3d::components(document, &root, &name, *side);
+            // A scene without a project has no folder to copy them to.
+            let has_textures = !root.as_os_str().is_empty()
+                && grounds3d::bring(&grounds3d::folder(), &root).map_err(|why| plain = Some(why)).is_ok();
+            let parts = sculpt3d::components(document, &root, &name, *side, has_textures);
             // The brush is what one wants next.
             self.viewport.tool = super::Tool::Rect;
             document.create_group(&name, Vec3::ZERO, parts)
@@ -1933,13 +1958,23 @@ impl EngineWorkspaceView {
             result
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
-            document.create_group(name, place, seed.children())
+            // On the grid its floor is even with it. On anything else the two would lie in each other.
+            let floor = if spot.on == ground::On::Grid { 0.0 } else { blockout::FLOOR };
+            document.create_group(name, place + Vec3::Y * floor, seed.children())
         };
         let added = (document.entities.len() > made)
             .then(|| document.entities.iter().rposition(|node| node.parent == top))
             .flatten();
+        let name = added.map(|index| document.entities[index].name.clone());
+        if let (Some(name), "Block", Some(view)) = (name, what, self.view3d.get_mut()) {
+            view.go_on_with_row(&name);
+        }
         self.result(result);
-        if added.is_some() {
+        if let Some(why) = plain {
+            self.push_console(why, true);
+        }
+        if let Some(index) = added {
+            self.lay_path(index, spot);
             self.select(added);
         }
         true
@@ -2303,8 +2338,8 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Adds an entity at a place, or where the view looks, and picks it. Right on its parent only when that has no body
-    /// it would be lost in.
+    /// Adds an entity at a place, or on what is in the middle of the viewport, and picks it. Right on its parent only when
+    /// that has no body it would be lost in.
     pub(super) fn create_3d(
         &mut self,
         parent: Option<usize>,
@@ -2312,22 +2347,28 @@ impl EngineWorkspaceView {
         reference: Option<(&str, &str)>,
         at: Option<Vec3>,
     ) {
-        // A lamp on the ground lights next to nothing.
-        let lamp = matches!(kind, Some("OmniLight3D" | "SpotLight3D"));
-        let free = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
-        let free = if lamp { free + Vec3::Y * 2.0 } else { free };
+        let spot = self.new_spot(false);
+        let above = match kind {
+            Some("OmniLight3D" | "SpotLight3D") => LAMP,
+            Some(kind) if kind == WATER || kind == path3d::PATH || !path3d::beside(kind).is_empty() => ABOVE_GROUND,
+            // Its origin is in the middle of the metre that it is large.
+            Some(BLOCK) => 0.5,
+            _ => 0.0,
+        };
+        let free = spot.at + Vec3::Y * above;
         let fields = kind.filter(|_| reference.is_none()).map(|kind| super::lines_of(&self.first_fields(kind))).unwrap_or_default();
         let Some(document) = &mut self.document else { return };
         let body = |index: usize| {
             let node = document.entities.get(index)?;
-            (node.component(BLOCK).is_some() || node.component("Mesh3D").is_some()).then(|| document.world3(index))
+            let has_one = [BLOCK, "Mesh3D", "Terrain3D"].iter().any(|kind| node.component(kind).is_some());
+            has_one.then(|| document.world3(index))
         };
-        let place = match (at, parent) {
-            (Some(at), _) => at,
-            (None, None) => free,
+        let (place, stands) = match (at, parent) {
+            (Some(at), _) => (at, false),
+            (None, None) => (free, true),
             (None, Some(parent)) => match body(parent).filter(|world| world.matrix3.determinant().abs() > 1e-9) {
-                Some(world) => ((world.inverse().transform_point3(free)) * 100.0).round() / 100.0,
-                None => Vec3::ZERO,
+                Some(world) => (((world.inverse().transform_point3(free)) * 1000.0).round() / 1000.0, true),
+                None => (Vec3::ZERO, false),
             },
         };
         let name = match (kind, reference) {
@@ -2343,8 +2384,14 @@ impl EngineWorkspaceView {
         let name = document.free_name(under, &name);
         let result = document.create_3d(parent, &name, kind.map(|kind| (kind, &*fields)), place, reference);
         let added = document.entities.iter().position(|node| node.parent == under && node.name == name);
+        if let (Some(index), true, Some(_), Some(view)) = (added, stands, reference, self.view3d.get_mut()) {
+            view.landing = Some(Landing::of(document, index, Quat::IDENTITY));
+        }
         self.result(result);
-        if added.is_some() {
+        if let Some(index) = added {
+            if stands {
+                self.lay_path(index, spot);
+            }
             self.select(added);
         }
     }
@@ -3384,6 +3431,7 @@ mod tests {
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.view3d.get_mut().as_mut().unwrap().scene.read(view.document.as_ref().unwrap());
+        let free = view.new_spot(true).at;
         let mut places = Vec::new();
         for name in ["Block: Box", "Block: Box", "Block: Pillar", "Block: Stairs"] {
             assert!(view.create_blocks(name), "{name}");
@@ -3392,7 +3440,6 @@ mod tests {
             places.push(document.world3(view.selected.unwrap()).translation);
         }
         let view3d = view.view3d.get_mut().as_ref().unwrap();
-        let free = view3d.free_place();
         assert_eq!((places[0].x, places[0].z), (free.x, free.z), "{places:?}");
         let boxes: Vec<(Vec3, Vec3)> = (view3d.scene.world.query::<PrototypeBlock3D>())
             .filter(|(_, block)| block.size.x < 80.0)
@@ -3457,8 +3504,8 @@ mod tests {
         let source = "scene 3d\nentity Floor {\n    position: (4, -1, 0),\n    PrototypeBlock3D block { size: (30, 2, 30) },\n}\n\
                       entity Group {\n    position: (4, 1, 0),\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        let looks = view.view3d.get_mut().as_ref().unwrap().free_place();
-        let above = looks + Vec3::Y * 2.0;
+        // A lamp 2.5 m above the floor is clear of heads and doors, which one at 2 m wasn't.
+        let above = view.new_spot(false).at + Vec3::Y * 2.5;
         let on_the_group = Vec3::new(4.0, 1.0, 0.0);
         for (parent, kind, wanted) in [(Some("Floor"), "OmniLight3D", above), (None, "SpotLight3D", above), (Some("Group"), "OmniLight3D", on_the_group)] {
             let entities = &view.document.as_ref().unwrap().entities;
@@ -3480,7 +3527,7 @@ mod tests {
         for name in shapes.chain(seeds) {
             let mut view = view();
             view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-            let ground = view.view3d.get_mut().as_ref().unwrap().free_place().y;
+            let ground = view.new_spot(false).at.y;
             assert!(view.create_blocks(&name), "{name}");
             let mut scene = DocumentWorld3D::new(Path::new("."));
             scene.read(view.document.as_ref().unwrap());
@@ -3650,7 +3697,7 @@ mod tests {
     }
 
     /// The files of a terrain are read on another thread, and the viewport is there before them. Nobody has to change anything
-    /// for the grass to come.
+    /// for the grass to come, also when the scene was left before it was all there and is opened again.
     #[test]
     fn grass_is_there_after_a_scene_with_land_is_opened() {
         let root = std::env::temp_dir().join(format!("hex-meadow-{}", std::process::id()));
@@ -3659,25 +3706,39 @@ mod tests {
         for name in ["-1_-1", "-1_0", "0_-1", "0_0"] {
             std::fs::write(root.join(format!("terrain/Meadow/{name}.exr")), &tile).unwrap();
         }
-        let source = "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64), heights: \"terrain/Meadow\" },\n    \
-                      PlantField3D grass { size: (16, 4, 16) },\n}\n";
+        let grass = "PlantField3D grass { size: (16, 4, 16) },\n}\n";
+        let land = format!("scene 3d\n\nentity Land {{\n    Terrain3D ground {{ size: (64, 64), heights: \"terrain/Meadow\" }},\n    {grass}");
+        let yard = format!("scene 3d\n\nentity Yard {{\n    PrototypeBlock3D block {{ size: (8, 1, 8) }},\n    {grass}");
         let mut view = view();
-        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
-        open_3d(&mut view, &root);
-        view.view_area.set(BOUNDS);
-        let started = Instant::now();
-        // It is given a moment once nothing is on its way any more, because the last thing to come may need another frame.
-        let (mut after, mut grown) = (0, 0);
-        while after < 20 {
+        let read = |name: &str, source: &str| Document::parse(name.into(), source.into()).unwrap();
+        let draw = |view: &mut EngineWorkspaceView| {
             let mut frame = Frame::default();
             view.draw_3d(None, &mut frame);
             let grass = &frame.world3d.as_ref().expect("a viewport is drawn").grass;
-            grown = grass.iter().flat_map(|field| field.samples.iter()).filter(|sample| *sample >> 16 & 255 == 255).count();
-            after += i32::from(!view.view3d.borrow().as_ref().unwrap().stage.extractor.is_loading());
-            assert!(started.elapsed().as_secs() < 20, "the heights never came");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(grown, 33 * 33);
+            grass.iter().flat_map(|field| field.samples.iter()).filter(|sample| *sample >> 16 & 255 == 255).count()
+        };
+        // It is given a moment once nothing is on its way any more, because the last thing to come may need another frame.
+        let grown = |view: &mut EngineWorkspaceView| {
+            let (started, mut after, mut grown) = (Instant::now(), 0, 0);
+            while after < 20 {
+                grown = draw(view);
+                after += i32::from(!view.view3d.borrow().as_ref().unwrap().stage.extractor.is_loading());
+                assert!(started.elapsed().as_secs() < 20, "the heights never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            grown
+        };
+        view.document = Some(read("Land.scene.hor", &land));
+        open_3d(&mut view, &root);
+        view.view_area.set(BOUNDS);
+        draw(&mut view);
+        // A tab keeps its document while another one is on show.
+        let left = view.document.replace(read("Yard.scene.hor", &yard));
+        assert!(grown(&mut view) > 0, "there is a lawn in the yard");
+        view.document = left;
+        assert_eq!(grown(&mut view), 33 * 33, "opened again");
+        view.document = Some(read("Meadow.scene.hor", &land));
+        assert_eq!(grown(&mut view), 33 * 33, "opened for the first time");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3800,6 +3861,68 @@ mod tests {
         dab(&mut view, area.center());
         assert!((0.2..0.45).contains(&paint(&view).height(Vec2::ZERO)), "{}", paint(&view).height(Vec2::ZERO));
         assert_eq!(paint(&view).at(Vec2::ZERO), Some(middle));
+    }
+
+    /// Where a field of plants ends the brush says so, and a press there makes it as large as it takes. One step back takes
+    /// both away, and what was painted before stays where it is.
+    #[test]
+    fn a_press_beside_a_field_makes_it_larger() {
+        let source = "scene 3d\nentity Ground {\n    position: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (60, 1, 60) },\n}\n\
+                      entity Meadow {\n    PlantField3D grass { size: (6, 4, 6), density: 0 },\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.viewport.tool = Tool::Rect;
+        view.select(Some(1));
+        let area = view.layout(BOUNDS).view;
+        let look = |view: &mut EngineWorkspaceView| {
+            let document = view.document.as_ref().unwrap();
+            let held = view.view3d.get_mut().as_mut().unwrap();
+            held.scene.read(document);
+            let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
+            grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
+            held.stage.eye = Eye::towards(Vec3::new(0.0, 20.0, 8.0), Vec3::ZERO);
+        };
+        look(&mut view);
+        let on_screen = |view: &EngineWorkspaceView, at: Vec3| {
+            let seen = view.view3d.borrow();
+            area.min() + seen.as_ref().unwrap().stage.eye.on_screen(at, area.size()).unwrap()
+        };
+        let says = |view: &EngineWorkspaceView, at: Vec3| {
+            let seen = view.view3d.borrow();
+            let seen = seen.as_ref().unwrap();
+            grass3d::says_at(&seen.scene, 1, &seen.brush, Paints::Density, at)
+        };
+        let dab = |view: &mut EngineWorkspaceView, at: Vec2, erase: bool| {
+            assert!(view.begin_stroke(at, area, erase, false));
+            assert!(view.end_stroke(true));
+        };
+        let (inside, beside) = (Vec3::new(1.0, 0.0, 1.0), Vec3::new(7.0, 0.0, 0.0));
+        assert_eq!(says(&view, inside), None);
+        assert_eq!(says(&view, beside), Some("The field ends here. Click to make it larger"));
+
+        // What is inside leaves it as large as it is, and there is nothing outside that could be taken away.
+        let at = on_screen(&view, inside);
+        dab(&mut view, at, false);
+        let small = view.document.as_ref().unwrap().source.clone();
+        assert!(small.contains("size: (6, 4, 6)") && small.contains("painted"), "{small}");
+        look(&mut view);
+        let at = on_screen(&view, beside);
+        dab(&mut view, at, true);
+        assert!(view.document.as_ref().unwrap().source.contains("size: (6, 4, 6)"), "Ctrl takes away");
+
+        dab(&mut view, at, false);
+        let large = view.document.as_ref().unwrap();
+        // 7 m to the middle of the brush and 2 to its edge, on both sides.
+        assert!(large.source.contains("size: (18, 4, 6)"), "{}", large.source);
+        let fields = &large.entities[1].component("PlantField3D").unwrap().fields;
+        let text = document::unquote(document::field_value(fields, &large.source, &["painted"]).unwrap());
+        let paint = horizon::components3d::PlantPaint::read(&text).unwrap();
+        assert!(paint.at(Vec2::new(7.0, 0.0)) > Some(0.2) && paint.at(Vec2::new(1.0, 1.0)) > Some(0.2));
+        look(&mut view);
+        assert_eq!(says(&view, beside), None);
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, small, "one step back takes both away");
     }
 
     /// What one stroke paints on a ground is one step back, also in the text, and the file has it once it is saved.

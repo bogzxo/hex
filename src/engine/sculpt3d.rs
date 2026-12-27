@@ -88,14 +88,20 @@ impl Lies {
 
     /// The land below or above some places, each of them where it was if there is none.
     pub fn below(&self, world: &World, places: impl Iterator<Item = Vec3>) -> Vec<Vec3> {
-        let (heights, back) = (self.heights(world), self.place.inverse());
-        let on = |place: Vec3| {
-            let (heights, own) = (heights.as_ref()?, back.transform_point3(place));
-            let flat = Vec2::new(own.x, own.z);
-            let is_there = self.area.contains(heights.corner(flat));
-            is_there.then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
-        };
-        places.map(|place| on(place).unwrap_or(place)).collect()
+        let heights = self.heights(world);
+        places.map(|place| heights.as_ref().and_then(|heights| self.over(heights, place)).unwrap_or(place)).collect()
+    }
+
+    /// The terrain below or above a place, where there is some.
+    pub fn at(&self, world: &World, place: Vec3) -> Option<Vec3> {
+        self.over(&self.heights(world)?, place)
+    }
+
+    fn over(&self, heights: &Heights, place: Vec3) -> Option<Vec3> {
+        let own = self.place.inverse().transform_point3(place);
+        let flat = Vec2::new(own.x, own.z);
+        let is_there = self.area.contains(heights.corner(flat));
+        is_there.then(|| self.place.transform_point3(Vec3::new(own.x, heights.height_at(flat), own.z)))
     }
 }
 
@@ -179,13 +185,21 @@ impl Stroke {
 /// Land to begin with, by name, with the metres of a side.
 pub(super) const LANDS: [(&str, f32); 3] = [("Yard terrain, 128 m", 128.0), ("Valley terrain, 256 m", 256.0), ("Region terrain, 512 m", 512.0)];
 
-/// The components of new land, as a scene has them: its heights in a folder of its own, grass, and earth to paint.
-pub(super) fn components(document: &Document, root: &Path, name: &str, side: f32) -> Vec<String> {
+/// The components of new land, as a scene has them: its heights in a folder of its own, and the layers to paint. They are the
+/// ones of [`grounds3d`](super::grounds3d) if the project has their textures, and otherwise grass and earth in plain colors.
+pub(super) fn components(document: &Document, root: &Path, name: &str, side: f32, textures: bool) -> Vec<String> {
     let folder = quoted(&free_path(document, Kept::Land, name, root));
     let [earth, grass] = document::GROUND_COLORS;
     let part = |head: String, fields: &[String]| block_text(&head, fields);
+    let land = [format!("size: ({side}, {side})"), format!("heights: {folder}")];
+    if textures {
+        let land = [&land[..], &["sharpness: 0.7".into()]].concat();
+        let layers = super::grounds3d::layers();
+        let layers = layers.into_iter().map(|(head, fields)| part(head, &fields));
+        return std::iter::once(part(format!("{GROUND} {GROUND_FIELD}"), &land)).chain(layers).collect();
+    }
     vec![
-        part(format!("{GROUND} {GROUND_FIELD}"), &[format!("size: ({side}, {side})"), format!("heights: {folder}")]),
+        part(format!("{GROUND} {GROUND_FIELD}"), &land),
         part("TerrainLayer3D grass".into(), &[format!("base_color: {grass}")]),
         part("TerrainLayer3D earth".into(), &["paint: red".into(), format!("base_color: {earth}")]),
     ]

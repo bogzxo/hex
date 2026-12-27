@@ -19,6 +19,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod grounds3d;
 mod model_picture;
 mod prefab_picture;
 mod models;
@@ -157,6 +158,8 @@ enum Hit {
     AssetSearch,
     AssetList,
     Asset(usize),
+    /// The textures below the card of a model.
+    AssetFold(usize),
     Severity(Option<Severity>),
     ConsoleLocation(usize),
     ProfilerHint,
@@ -524,6 +527,38 @@ enum Popup {
     Tags(Property, Vec<String>),
     /// The kinds of markers.
     Kinds,
+}
+
+/// How well a name fits what is typed, which is in lower case: 0 when that is a whole word of it, 1 when a word begins with
+/// it, 2 when it is somewhere inside, and nothing when it isn't there at all.
+fn fits(name: &str, typed: &str) -> Option<u8> {
+    let letters: Vec<char> = name.chars().collect();
+    let small: Vec<char> = letters.iter().map(|letter| letter.to_lowercase().next().unwrap_or(*letter)).collect();
+    let typed: Vec<char> = typed.chars().collect();
+    if typed.is_empty() {
+        return Some(0);
+    }
+    let places = small.windows(typed.len()).enumerate().filter(|(_, part)| *part == typed);
+    let ranks = places.map(|(at, _)| {
+        // The names of components are written together, `OmniLight3D`.
+        let begins = at == 0 || !letters[at - 1].is_alphanumeric() || letters[at].is_uppercase() && letters[at - 1].is_lowercase();
+        let ends = letters.get(at + typed.len()).is_none_or(|next| !next.is_alphanumeric());
+        match (begins, ends) {
+            (true, true) => 0,
+            (true, false) => 1,
+            _ => 2,
+        }
+    });
+    ranks.min()
+}
+
+/// The entries of a menu that fit what is typed, the best first, as Enter takes the first one. Without that, `rain` finds
+/// "Yard terrain" before "Rain".
+fn best_first(entries: impl Iterator<Item = (String, Hit)>, typed: &str) -> Vec<(String, Hit)> {
+    let mut found: Vec<_> = entries.filter_map(|entry| Some((fits(&entry.0, typed)?, entry))).collect();
+    // Those that fit equally well stay in their order.
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, entry)| entry).collect()
 }
 
 impl Popup {
@@ -1983,13 +2018,12 @@ impl EngineWorkspaceView {
                     Some(edit) if matches!(edit.kind, Edit::New) => edit.text.to_lowercase(),
                     _ => String::new(),
                 };
-                std::iter::once(("Empty entity".into(), Hit::Create(None)))
+                let all = std::iter::once(("Empty entity".into(), Hit::Create(None)))
                     .chain(self.block_menu())
                     .chain([heading("With a component")])
-                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))))
-                    // The headings say nothing over the few that are left.
-                    .filter(|(name, hit)| filter.is_empty() || *hit != Hit::Note && name.to_lowercase().contains(&filter))
-                    .collect()
+                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))));
+                // The headings say nothing over the few that are left.
+                best_first(all.filter(|(_, hit)| filter.is_empty() || *hit != Hit::Note), &filter)
             }
             Popup::Components => {
                 let filter = self
@@ -1997,12 +2031,8 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .map_or("", |edit| edit.text.as_str())
                     .to_lowercase();
-                self.component_kinds()
-                    .into_iter()
-                    .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
-                    .filter(|name| name.to_lowercase().contains(&filter))
-                    .map(|name| (name.clone(), Hit::Component(name)))
-                    .collect()
+                let all = self.component_kinds().into_iter().chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
+                best_first(all.map(|name| (name.clone(), Hit::Component(name))), &filter)
             }
             Popup::Options(property, choices) => {
                 let filter = match &self.edit {
@@ -2357,13 +2387,10 @@ impl EngineWorkspaceView {
                         }
                     }
                     Edit::Component => {
-                        let filter = editor.text.to_lowercase();
-                        let kind = self
-                            .component_kinds()
-                            .into_iter()
-                            .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
-                            .find(|kind| kind.to_lowercase().contains(&filter));
-                        if let Some(kind) = kind {
+                        self.edit = Some(editor);
+                        let first = self.options(&Popup::Components).into_iter().next();
+                        self.edit = None;
+                        if let Some((_, Hit::Component(kind))) = first {
                             self.add_component(&kind);
                         }
                     }
@@ -2548,12 +2575,19 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
-    /// What a new component can't do without. Plants on a terrain grow all over it and on its base alone, so paths and bridges stay free.
+    /// What a new component can't do without. Plants on a terrain grow all over it. Beside one they keep to its base too, and so off
+    /// painted paths and the bed of a brook. Without a terrain nothing would grow by that.
     /// A map has no usual file, and a scene with a map of none is refused, so it starts with the
     /// first one of the project. Without any the console says what is missing.
     fn first_fields(&mut self, kind: &str) -> Vec<(String, String)> {
         if kind == grass3d::GRASS {
-            return self.field_on_land();
+            let own = self.field_on_land();
+            if !own.is_empty() {
+                return own;
+            }
+            let all = self.document.iter().flat_map(|document| &document.entities);
+            let is_on_terrain = all.into_iter().any(|node| node.component("Terrain3D").is_some());
+            return is_on_terrain.then(|| ("grows_on".to_owned(), "base".to_owned())).into_iter().collect();
         }
         if kind != "Tilemap2D" {
             return vec![];
@@ -2842,6 +2876,7 @@ impl EngineWorkspaceView {
                 self.dock.list = !self.dock.list;
                 self.dock.offset = 0.0;
             }
+            Hit::AssetFold(model) => self.dock.fold(model),
             Hit::Asset(index) => {
                 self.dock.selected = Some(index);
                 if double {
@@ -4669,6 +4704,25 @@ mod script_saved_tests {
         let document = view.document.as_ref().unwrap();
         assert!(document.entities.len() == 2 && document.source.contains("OmniLight3D"), "{}", document.source);
 
+        // Enter takes the first one, so a whole word comes before the start of one, and that before what is only inside.
+        let first = |view: &mut EngineWorkspaceView, typed: &str| {
+            view.begin_edit(Edit::New, typed.into());
+            view.options(&Popup::Create).into_iter().map(|(name, _)| name).next()
+        };
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        for (typed, wanted) in [
+            ("rain", "Rain"),
+            ("wind", "Wind"),
+            ("terrain", "Yard terrain, 128 m"),
+            ("stairs", "Stairs"),
+            // All lights fit equally well, and what fits equally well keeps its order.
+            ("light", "OmniLight3D"),
+            ("wall", "Room of single walls"),
+        ] {
+            assert_eq!(first(view, typed).as_deref(), Some(wanted), "{typed}");
+        }
+        (view.popup, view.edit) = (None, None);
+
         // Enter without a word makes nothing, and what was typed doesn't stay behind after a press beside the menu.
         shown.click(button.center());
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
@@ -4719,6 +4773,93 @@ mod script_saved_tests {
         assert!(view.dock.console.back().is_some_and(|line| line.text.contains("takes a picture")));
         view.name_file(&second, &root.join("maps/cobbles.png"));
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
+    }
+
+    /// Whether it is added to something or as something new.
+    #[test]
+    fn new_plants_keep_to_the_base_of_a_terrain_and_grow_on_anything_without_one() {
+        let grounds = [
+            ("Terrain3D ground { size: (64, 64) }", Some("base")),
+            ("PrototypeBlock3D block { size: (60, 1, 60) }", None),
+        ];
+        for (ground, says) in grounds {
+            let mut shown = Shown::new(&format!("scene 3d\nentity Ground {{\n    {ground},\n}}\nentity Meadow {{}}\n"));
+            let view = shown.view_mut();
+            view.select(Some(1));
+            view.add_component("PlantField3D");
+            view.select(None);
+            view.create_beside(Some("PlantField3D"));
+            let document = view.document.as_ref().unwrap();
+            let fields = document.entities.iter().filter_map(|node| node.component("PlantField3D"));
+            let grows_on = fields.map(|field| document::field_value(&field.fields, &document.source, &["grows_on"]));
+            assert_eq!(grows_on.collect::<Vec<_>>(), [says, says], "{}", document.source);
+        }
+    }
+
+    #[test]
+    fn the_textures_of_a_model_are_folded_below_its_card() {
+        let root = std::env::temp_dir().join(format!("hex-folded-textures-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models/fern/textures")).unwrap();
+        let fern = r#"{"meshes":[{"primitives":[]}],"images":[{"uri":"textures/leaf%20diffuse.jpg"},
+            {"uri":"./textures/leaf_normal.jpg"},{"uri":"../moss.png"},{"uri":"data:image/png;base64,"},{"bufferView":0}]}"#;
+        // In the order of the names, as a project is listed. Nobody names the last texture of the fern.
+        let files = [
+            ("chair.mtl", "newmtl Wood\nmap_Kd oak_diffuse.png\n"),
+            ("models/chair.obj", "mtllib ../chair.mtl\n"),
+            ("models/fern/fern.gltf", fern),
+            ("models/fern/textures/leaf diffuse.jpg", ""),
+            ("models/fern/textures/leaf_normal.jpg", ""),
+            ("models/fern/textures/unused.jpg", ""),
+            ("models/moss.png", ""),
+            ("models/oak_diffuse.png", ""),
+        ];
+        for (file, text) in files {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let mut shown = Shown::new("scene 3d\nentity A {}\n");
+        let view = shown.view_mut();
+        view.dock.set_files(Some(&root), files[1..].iter().map(|(file, _)| root.join(file)).collect());
+        let started = Instant::now();
+        while view.dock.poll_clips().1 {
+            assert!(started.elapsed().as_secs() < 20, "the models are never read");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let cards = |shown: &mut Shown| {
+            shown.frame();
+            let view = shown.view();
+            let hits = view.hits.borrow();
+            let names = hits.iter().filter_map(|region| match region.hit {
+                Hit::Asset(index) => view.dock.files[index].file_name()?.to_str(),
+                _ => None,
+            });
+            names.collect::<Vec<_>>().join(", ")
+        };
+        let folded = "chair.obj, fern.gltf, unused.jpg";
+        assert_eq!(cards(&mut shown), folded);
+
+        // A click on the number behind the name of the model shows them behind its card, and a second one puts them away.
+        let chip = shown.area(|hit| matches!(hit, Hit::AssetFold(_))).center();
+        shown.click(chip);
+        let unfolded = "chair.obj, fern.gltf, leaf diffuse.jpg, leaf_normal.jpg, moss.png, unused.jpg";
+        assert_eq!(cards(&mut shown), unfolded);
+        assert_eq!(shown.view().dock.selected, None, "it was no click on the model");
+        shown.view_mut().dock.category = Category::Models;
+        assert_eq!(cards(&mut shown), unfolded.trim_end_matches(", unused.jpg"));
+        shown.view_mut().dock.category = Category::All;
+        shown.frame();
+        shown.click(chip);
+        assert_eq!(cards(&mut shown), folded);
+
+        // Whoever looks for textures sees them all, and a search finds one by its own name.
+        let view = shown.view_mut();
+        view.dock.category = Category::Textures;
+        assert_eq!(cards(&mut shown), "leaf diffuse.jpg, leaf_normal.jpg, unused.jpg, moss.png, oak_diffuse.png");
+        let view = shown.view_mut();
+        (view.dock.category, view.dock.search) = (Category::All, "Leaf".into());
+        assert_eq!(cards(&mut shown), "leaf diffuse.jpg, leaf_normal.jpg");
+        shown.view_mut().dock.search = "fern".into();
+        assert_eq!(cards(&mut shown), "fern.gltf, unused.jpg");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
