@@ -1235,9 +1235,11 @@ fn run_command(
     let mut parser = OutputParser::new(kind, &command.cwd, unittest);
     let mut no_pytest = false;
     let mut killed = false;
+    let mut last_words = crate::tools::programs::LastWords::default();
     loop {
         match line_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(line) => {
+                last_words.heard();
                 if kind == TestKind::Python && line.contains("No module named pytest") {
                     no_pytest = true;
                 }
@@ -1248,8 +1250,7 @@ fn run_command(
                     let _ = tx.send(RunMsg::Line(line));
                 }
             }
-            // Something that it started and left behind may hold the pipes for ever.
-            Err(RecvTimeoutError::Timeout) if matches!(started.child.try_wait(), Ok(Some(_))) => break,
+            Err(RecvTimeoutError::Timeout) if matches!(started.child.try_wait(), Ok(Some(_))) && last_words.are_over() => break,
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }

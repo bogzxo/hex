@@ -69,6 +69,7 @@ impl Step {
         read_lines(started.child.stdout.take(), send.clone());
         read_lines(started.child.stderr.take(), send);
         let mut lines = std::collections::VecDeque::new();
+        let mut last_words = programs::LastWords::default();
         loop {
             match said.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
@@ -76,10 +77,10 @@ impl Step {
                         lines.pop_front();
                     }
                     lines.push_back(line);
+                    last_words.heard();
                 }
                 Err(RecvTimeoutError::Disconnected) => break,
-                // Something that it started and left behind may hold the pipes for ever.
-                Err(RecvTimeoutError::Timeout) if matches!(started.child.try_wait(), Ok(Some(_))) => break,
+                Err(RecvTimeoutError::Timeout) if matches!(started.child.try_wait(), Ok(Some(_))) && last_words.are_over() => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if cancel.is_stopped() {

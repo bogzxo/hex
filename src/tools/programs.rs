@@ -26,6 +26,23 @@ const ASKED_AGAIN: Duration = Duration::from_secs(30);
 /// that couldn't be ended with it, needs more than a moment.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
+/// Whether more may come from a program that has ended. What it said last arrives after its end on a busy computer, and something
+/// that it started and left behind may hold its pipes for ever.
+#[derive(Default)]
+pub struct LastWords(Option<Instant>);
+
+impl LastWords {
+    /// It said something.
+    pub fn heard(&mut self) {
+        self.0 = None;
+    }
+
+    /// It has ended and says nothing. `true` when that has been so for long enough.
+    pub fn are_over(&mut self) -> bool {
+        self.0.get_or_insert_with(Instant::now).elapsed() > LAST_WORDS
+    }
+}
+
 /// What a program said before it ended.
 #[derive(Debug, Clone)]
 pub struct Said {
