@@ -8,6 +8,8 @@
 //!
 //! Registered with `pub mod notebooks;` in `lib.rs`.
 
+#[cfg(test)]
+mod faithful_tests;
 pub mod file;
 pub mod kernel;
 pub mod model;

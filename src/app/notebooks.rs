@@ -1027,6 +1027,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A file that Colab wrote. Its indent and the order of its keys aren't those of Jupyter.
+    #[test]
+    fn saving_a_notebook_writes_only_what_somebody_changed() {
+        let (mut window, folder) = with_a_file("faithful-notebook");
+        let path = folder.join("project").join("colab.ipynb");
+        let file = "{\r\n  \"nbformat\": 4,\r\n  \"nbformat_minor\": 0,\r\n  \"cells\": [\r\n    {\r\n      \"source\": [\r\n        \"a = 1\"\r\n      ],\r\n      \"cell_type\": \"markdown\",\r\n      \"metadata\": {}\r\n    }\r\n  ],\r\n  \"metadata\": {}\r\n}";
+        std::fs::write(&path, file).unwrap();
+        let hex = app(&mut window);
+        hex.notebooks_open(&path);
+        hex.notebooks_poll(1.0);
+        assert!(!hex.notebooks_unsaved(), "opening changes nothing");
+        assert!(hex.notebooks_save());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file);
+
+        let tab = hex.notebooks_state.open.as_ref().expect("is open").tab;
+        hex.with_editor(|editor| {
+            let document = editor.tab_by_id_mut(tab).expect("has its tab").document_mut();
+            document.set_text(document.text().replace("a = 1", "a = 2"));
+        });
+        hex.notebooks_poll(1.0);
+        assert!(hex.notebooks_unsaved());
+        assert!(hex.notebooks_save());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), file.replace("a = 1", "a = 2"));
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn default_state_is_inert() {
         let state = NotebooksState::default();
