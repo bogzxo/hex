@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::driver::effort_word;
 use super::model::ProviderKind;
-use crate::editor::write_atomic;
+use crate::editor::write_note;
 
 /// How a program calls its own choice. Hex sends nothing for it.
 pub const BY_ITSELF: &str = "Default model";
@@ -72,7 +72,7 @@ impl Known {
         {
             // Without the file the lists are only missing until the program is started again.
             let _ = file.parent().map(std::fs::create_dir_all);
-            let _ = write_atomic(file, &text);
+            let _ = write_note(file, &text);
         }
         true
     }

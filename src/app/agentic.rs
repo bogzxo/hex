@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use horizon::desktop::DesktopClipboard;
@@ -40,7 +40,7 @@ use crate::agentic::view::{
     AgenticEvent, AgenticView, QuestionRow, ViewChat, ViewFrames, ViewHelper, ViewMessage, ViewProvider, ViewSaw, ViewSnapshot,
 };
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::{TabId, encode_text, read_document_file, write_atomic};
+use crate::editor::{NOT_NOTICED, Prepared, TabId, encode_text, read_document_file, write_atomic};
 use crate::tools::debug::same_debug_source;
 
 pub(crate) mod permits;
@@ -122,6 +122,8 @@ pub(super) struct Honesty {
     keeping: HashMap<u64, settles::Keeping>,
     /// What ended turns have changed, still being worked out.
     settling: HashMap<u64, Receiver<settles::Settled>>,
+    /// What the person takes back, while the disk still writes it.
+    undoing: Option<Undoing>,
     questions: Vec<PendingQuestion>,
     notes: Vec<MarginNote>,
     /// The number of the last question or note.
@@ -573,6 +575,7 @@ impl super::HexApp {
         self.agentic_poll_data_size();
         self.agentic_poll_turns();
         self.agentic_poll_settled();
+        self.agentic_poll_undo();
         self.agentic_keep_turns();
         self.agentic_save_meanwhile(c);
         self.agent_tools_tell();
@@ -1194,17 +1197,66 @@ impl super::HexApp {
         let Some(chat) = self.agentic_state.fleet.selected else {
             return;
         };
+        if self.agentic_state.honest.undoing.is_some() {
+            self.set_status("The last ones are still being undone. Try again in a moment.", true);
+            return;
+        }
+        let Some((plan, unrecorded)) = self.agentic_plan_turn(chat, turn, file, hunk) else { return };
+        let files: Vec<_> = plan.iter().filter_map(|it| Some((it.path.clone(), it.disk.clone()??))).collect();
+        // A busy disk takes seconds until it has them, and the window doesn't wait for so long.
+        let (send, written) = channel();
+        let wake = self.tools.debug.waker();
+        let is_here = files.is_empty()
+            || std::thread::Builder::new()
+                .name("agent-undo".to_owned())
+                .spawn(move || {
+                    let _ = send.send(Prepared::all(files));
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                })
+                .is_err();
+        // Without a thread it is written as it always was.
+        let ready = if is_here { Some(Vec::new()) } else { written.recv_timeout(NOT_NOTICED).ok() };
+        match ready {
+            Some(ready) => self.agentic_undo_planned(chat, turn, hunk, plan, unrecorded, ready),
+            None => {
+                self.set_status("Undoing, as soon as the disk has time.", false);
+                self.agentic_state.honest.undoing = Some(Undoing { chat, turn, file, hunk, written });
+            }
+        }
+    }
+
+    /// Once a frame: takes back what the disk has written by now.
+    fn agentic_poll_undo(&mut self) {
+        let Some(undoing) = &self.agentic_state.honest.undoing else { return };
+        let ready = match undoing.written.try_recv() {
+            Ok(ready) => ready,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.agentic_finish_undo(ready);
+    }
+
+    fn agentic_finish_undo(&mut self, ready: Vec<Prepared>) {
+        let Some(Undoing { chat, turn, file, hunk, .. }) = self.agentic_state.honest.undoing.take() else { return };
+        // Something may have been changed since.
+        if let Some((plan, unrecorded)) = self.agentic_plan_turn(chat, turn, file, hunk) {
+            self.agentic_undo_planned(chat, turn, hunk, plan, unrecorded, ready);
+        }
+    }
+
+    /// What an undo would write, and how many files can't be undone. `None` when nothing may be, and then the status says why.
+    fn agentic_plan_turn(&mut self, chat: u64, turn: u32, file: Option<usize>, hunk: Option<usize>) -> Option<(Vec<PlannedUndo>, usize)> {
         if !self.agentic_state.turns.is_empty() {
             self.set_status("An agent is still working. Stop it first, or wait.", true);
-            return;
+            return None;
         }
         if !self.agentic_state.honest.settling.is_empty() {
             self.set_status("Hex still looks at what the last turn has changed. Try again in a moment.", true);
-            return;
+            return None;
         }
-        let Some(store) = undo_store() else {
-            return;
-        };
+        let store = undo_store()?;
         let listed = store.files(chat, turn);
         let files = match file {
             Some(at) => listed.get(at).copied().into_iter().collect(),
@@ -1227,7 +1279,7 @@ impl super::HexApp {
                 Err(why) => {
                     let name = stored.path.display();
                     self.set_status(format!("Nothing was undone. {name}: {why}."), true);
-                    return;
+                    return None;
                 }
             }
         }
@@ -1236,15 +1288,23 @@ impl super::HexApp {
                 "Nothing to undo: what those files held before wasn't recorded. Use Source Control.",
                 true,
             );
-            return;
+            return None;
         }
+        Some((plan, unrecorded))
+    }
+
+    /// Takes back what was planned. `ready` are the texts that the disk has already.
+    fn agentic_undo_planned(&mut self, chat: u64, turn: u32, hunk: Option<usize>, plan: Vec<PlannedUndo>, unrecorded: usize, ready: Vec<Prepared>) {
+        let Some(store) = undo_store() else { return };
         let count = plan.len();
         let mut undone = Vec::with_capacity(count);
         let mut back = Vec::with_capacity(count);
+        self.editor.ready = ready;
         for planned in plan {
             if let Err(why) = self.agentic_apply_undo(&planned) {
                 let name = planned.path.display();
                 self.set_status(format!("Stopped undoing at {name}: {why}"), true);
+                self.editor.ready.clear();
                 store.taken_back(chat, turn, back);
                 self.agentic_state.honest.shown_turns = None;
                 return;
@@ -1254,6 +1314,7 @@ impl super::HexApp {
             }
             back.push((planned.file, planned.after));
         }
+        self.editor.ready.clear();
         store.taken_back(chat, turn, back);
         // the change cards of files that no kept turn holds any more
         let left = store.summaries(chat);
@@ -1364,7 +1425,7 @@ impl super::HexApp {
                     std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
                 }
                 // the text carries its own byte order mark, when the file had one
-                write_atomic(path, bytes).map_err(|error| error.to_string())?;
+                Prepared::put(&mut self.editor.ready, path, bytes).map_err(|error| error.to_string())?;
             }
             None => {}
         }
@@ -2315,6 +2376,15 @@ fn agent_path(root: Option<&Path>, path: &str) -> PathBuf {
 
 fn undo_store() -> Option<UndoStore> {
     super::session::rust_hex_data_dir().map(|dir| UndoStore::new(&dir))
+}
+
+/// An undo that waits for the disk.
+struct Undoing {
+    chat: u64,
+    turn: u32,
+    file: Option<usize>,
+    hunk: Option<usize>,
+    written: Receiver<Vec<Prepared>>,
 }
 
 /// One file of an undo, worked out before anything is written.

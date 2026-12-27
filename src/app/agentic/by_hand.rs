@@ -185,7 +185,18 @@ impl HexApp {
         let last = self.agentic_state.fleet.selected.zip(undo_store()).and_then(|(chat, store)| store.summaries(chat).first().map(|turn| turn.number));
         let Some(last) = last else { return "There is no turn to take back".to_owned() };
         self.agentic_undo(last, None, None);
+        self.agentic_end_undo();
         self.status.message.clone()
+    }
+
+    /// As [`Self::chat_undoes`] on a disk that is busy until something is sent.
+    #[cfg(test)]
+    pub(in crate::app) fn chat_undoes_slowly(&mut self) -> std::sync::mpsc::Sender<Vec<crate::editor::Prepared>> {
+        let (disk, written) = std::sync::mpsc::channel();
+        let chat = self.agentic_state.fleet.selected.expect("a chat");
+        let turn = undo_store().and_then(|store| Some(store.summaries(chat).first()?.number)).expect("a turn");
+        self.agentic_state.honest.undoing = Some(super::Undoing { chat, turn, file: None, hunk: None, written });
+        disk
     }
 
     /// Takes back all that is in the list of changes of the chat in front, as Reject All does. Gives what Hex says to it.

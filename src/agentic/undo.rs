@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::before::{Crlf, Project, key, lf};
 pub use super::before::{Before, Held, Reading, Stamp, read_held};
-use crate::editor::write_atomic;
+use crate::editor::write_note;
 use crate::vcs::line_diff::{self, GitHunk};
 
 /// The most kept for one chat; the oldest turns go first.
@@ -550,7 +550,7 @@ impl UndoStore {
             entries.push(entry_of(file, &Names { before, after }));
         }
         let list = folder.join("turn.json");
-        write_atomic(&list, json!({ "label": label, "files": entries }).to_string().as_bytes()).map_err(std::io::Error::other)?;
+        write_note(&list, json!({ "label": label, "files": entries }).to_string().as_bytes()).map_err(std::io::Error::other)?;
         for path in old.into_iter().filter(|path| *path != list) {
             let _ = fs::remove_file(path);
         }
@@ -635,7 +635,7 @@ impl UndoStore {
                 _ => entry["done"] = json!(true),
             }
         }
-        let _ = write_atomic(&folder.join("turn.json"), index.to_string().as_bytes());
+        let _ = write_note(&folder.join("turn.json"), index.to_string().as_bytes());
     }
 
     fn summary(&self, chat: u64, number: u32) -> Option<TurnSummary> {

@@ -6,10 +6,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon_agent::place::real;
-use horizon_agent::{Cancel, Change, Changed, Folders, Level, NoServer, Problem, Project, Served, code};
+use horizon_agent::{Cancel, Change, Changed, Folders, Level, NewText, NoServer, Problem, Project, Served, code};
 use horizon_tooling::{Answer as Reply, LanguageServer, PendingRequest, PositionEncodingKind, WorkspaceEdit};
 use serde_json::Value;
 
+use super::change::written_beside;
 use super::host::Host;
 use crate::app::HexApp;
 use crate::bridge::Severity;
@@ -134,8 +135,8 @@ impl Project for Desk {
     fn change(&self, change: Change) -> Result<Changed, String> {
         let chat = self.chat;
         match change {
-            Change::Texts(texts) => self.host.in_window(move |hex| hex.agent_write(texts, chat))?,
-            Change::Server { edit, encoding } => self.host.in_window(move |hex| hex.agent_make_edit(&edit, encoding, chat))?,
+            Change::Texts(texts) => self.write(texts),
+            Change::Server { edit, encoding } => self.make_edit(*edit, encoding),
             Change::Move { from, to } => self.rename_file(&from, &to),
             Change::Delete { path, before } => self.host.in_window(move |hex| hex.agent_delete(&path, &before, chat))?.map(|()| Changed::default()),
         }
@@ -152,20 +153,42 @@ impl Project for Desk {
 }
 
 impl Desk {
+    /// Gives files their new texts. The slow part of it is done here and not in the window.
+    fn write(&self, texts: Vec<NewText>) -> Result<Changed, String> {
+        let (ready, chat) = (written_beside(&texts), self.chat);
+        self.host.in_window(move |hex| {
+            hex.editor.ready = ready;
+            let changed = hex.agent_write(texts, chat);
+            hex.editor.ready.clear();
+            changed
+        })?
+    }
+
+    /// Makes the change that a language server wants.
+    fn make_edit(&self, edit: WorkspaceEdit, encoding: PositionEncodingKind) -> Result<Changed, String> {
+        let chat = self.chat;
+        if !edit.operations.is_empty() {
+            return self.host.in_window(move |hex| hex.agent_make_edit(&edit, encoding, chat))?;
+        }
+        self.write(self.host.in_window(move |hex| hex.agent_texts_of(&edit, encoding))??)
+    }
+
     /// A file gets another name, and then everything that names it, as the language servers say.
     fn rename_file(&self, from: &Path, to: &Path) -> Result<Changed, String> {
-        let (old, new, chat) = (from.to_path_buf(), to.to_path_buf(), self.chat);
+        let (old, new) = (from.to_path_buf(), to.to_path_buf());
         let is_folder = from.is_dir();
         let files = vec![(old.clone(), new.clone(), is_folder)];
         let asked: Vec<(PositionEncodingKind, PendingRequest)> = self.host.in_window(move |hex| hex.agent_move(&old, &new, is_folder))??;
         let mut changed = Changed { files: vec![to.to_path_buf()], not_saved: Vec::new() };
         for (encoding, asked) in asked {
-            let Ok(Some(Reply::Rename(Some(edit)))) = code::answer_of(Some(asked), &Cancel::default()) else {
+            let Ok(Some(Reply::Rename(Some(mut edit)))) = code::answer_of(Some(asked), &Cancel::default()) else {
                 continue;
             };
-            let moved = files.clone();
-            let followed = self.host.in_window(move |hex| hex.agent_follow_move(edit, encoding, &moved, chat))?;
-            let followed = followed.map_err(|why| format!("The file has its new name, but what names it doesn't: {why}"))?;
+            crate::app::tools::follow(&mut edit, &files);
+            if edit.is_empty() {
+                continue;
+            }
+            let followed = self.make_edit(edit, encoding).map_err(|why| format!("The file has its new name, but what names it doesn't: {why}"))?;
             changed.files.extend(followed.files);
             changed.not_saved.extend(followed.not_saved);
         }
@@ -267,14 +290,6 @@ impl HexApp {
         self.documents_follow_typing();
         self.tools_move_on_disk(from, to).map_err(|refusal| refusal.to_string())?;
         Ok(self.tools.lsp.ask_renamed(&[(from.to_path_buf(), to.to_path_buf(), is_folder)]))
-    }
-
-    fn agent_follow_move(&mut self, mut edit: WorkspaceEdit, encoding: PositionEncodingKind, files: &[(PathBuf, PathBuf, bool)], chat: Option<u64>) -> Result<Changed, String> {
-        crate::app::tools::follow(&mut edit, files);
-        if edit.is_empty() {
-            return Ok(Changed::default());
-        }
-        self.agent_make_edit(&edit, encoding, chat)
     }
 }
 

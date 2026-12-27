@@ -15,7 +15,7 @@ use crate::agentic::changed::line_in;
 use crate::agentic::model::FileChange;
 use crate::app::HexApp;
 use crate::app::tools::tab_of;
-use crate::editor::{LoadedFile, SaveOutcome, TabId, encode_text, read_document_file, with_line_endings, write_atomic};
+use crate::editor::{EditorError, LoadedFile, Prepared, SaveOutcome, TabId, encode_text, read_document_file, with_line_endings};
 
 /// Where a new text goes.
 enum Place {
@@ -38,6 +38,28 @@ struct Planned {
     place: Place,
     before: String,
     after: String,
+}
+
+/// The bytes of a file with a new text, in the encoding and with the line ends that it has.
+fn bytes_with(file: &LoadedFile, text: &str) -> Result<Vec<u8>, EditorError> {
+    encode_text(&with_line_endings(text, Some(&file.disk_text), file.line_ending, file.line_ending), file.encoding)
+}
+
+/// Writes the new texts beside their files. This is for the thread of a tool: a busy disk takes seconds until it has them, and the
+/// window, which only gives them their names then, doesn't stand still for so long. What isn't written here, the window writes.
+pub(super) fn written_beside(texts: &[NewText]) -> Vec<Prepared> {
+    let files = texts.iter().filter_map(|new| {
+        let bytes = match &new.before {
+            None => new.text.clone().into_bytes(),
+            Some(before) => {
+                let file = read_document_file(&new.path).ok()?;
+                // With unsaved text the file on the disk stays as it is.
+                (*file.text == **before && *before != new.text).then(|| bytes_with(&file, &new.text).ok())??
+            }
+        };
+        Some((new.path.clone(), bytes))
+    });
+    Prepared::all(files.collect())
 }
 
 /// The one edit that makes `after` out of `before`, with columns in bytes.
@@ -219,9 +241,8 @@ impl HexApp {
             }
             Place::Scene => self.engine_change_unsaved(&it.path, from, to)?,
             Place::Disk(file) => {
-                let text = with_line_endings(to, Some(&file.disk_text), file.line_ending, file.line_ending);
-                let bytes = encode_text(&text, file.encoding).map_err(|why| why.to_string())?;
-                write_atomic(&it.path, &bytes).map_err(|why| why.to_string())?;
+                let bytes = bytes_with(file, to).map_err(|why| why.to_string())?;
+                Prepared::put(&mut self.editor.ready, &it.path, &bytes).map_err(|why| why.to_string())?;
                 self.agent_written(&it.path, to, OnDisk::Changed);
             }
             Place::New if back => {
@@ -232,7 +253,7 @@ impl HexApp {
                 if let Some(folder) = it.path.parent() {
                     std::fs::create_dir_all(folder).map_err(|why| why.to_string())?;
                 }
-                write_atomic(&it.path, to.as_bytes()).map_err(|why| why.to_string())?;
+                Prepared::put(&mut self.editor.ready, &it.path, to.as_bytes()).map_err(|why| why.to_string())?;
                 self.agent_written(&it.path, to, OnDisk::Created);
             }
         }
@@ -262,8 +283,8 @@ impl HexApp {
         }
     }
 
-    /// Makes the change that a language server wants, for a tool.
-    pub(super) fn agent_make_edit(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind, chat: Option<u64>) -> Result<Changed, String> {
+    /// The texts that a language server wants files to have.
+    pub(super) fn agent_texts_of(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind) -> Result<Vec<NewText>, String> {
         if edit.invalid {
             return Err("The language server sent a malformed edit. Nothing was changed.".to_owned());
         }
@@ -283,6 +304,12 @@ impl HexApp {
             }
             texts.push(NewText { path, before: Some(before), text: document.text() });
         }
+        Ok(texts)
+    }
+
+    /// Makes the change that a language server wants, for a tool.
+    pub(super) fn agent_make_edit(&mut self, edit: &WorkspaceEdit, encoding: PositionEncodingKind, chat: Option<u64>) -> Result<Changed, String> {
+        let texts = self.agent_texts_of(edit, encoding)?;
         if edit.operations.is_empty() {
             return self.agent_write(texts, chat);
         }

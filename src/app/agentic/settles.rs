@@ -248,8 +248,18 @@ impl HexApp {
         Some(done)
     }
 
+    /// Waits for an undo that the disk still writes.
+    pub(super) fn agentic_end_undo(&mut self) {
+        if let Some(undoing) = &self.agentic_state.honest.undoing {
+            let ready = undoing.written.recv().unwrap_or_default();
+            self.agentic_finish_undo(ready);
+        }
+    }
+
     /// At the end of Hex: what the turns have changed that still run, and what threads still work out.
     pub(super) fn agentic_settle_all(&mut self, mut ends: HashMap<u64, Box<dyn FnOnce() + Send>>) {
+        // Somebody who takes a turn back and closes Hex wants both.
+        self.agentic_end_undo();
         let store = undo_store();
         let journals: Vec<(u64, ActiveTurn)> = self.agentic_state.honest.journals.drain().collect();
         for (id, journal) in journals {

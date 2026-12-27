@@ -314,7 +314,12 @@ fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
         let named: Vec<(&str, &str)> = all.iter().map(|change| (change.0.as_str(), change.1.as_str())).collect();
         assert_eq!(named, [("icon.png", "Edit"), ("new/deep/Extra.hor", "Write"), ("scripts/Game.hor", "Edit"), ("scripts/Goer.hor", "Write"), ("scripts/Walker.hor", "Delete")]);
         assert_eq!((all[2].2.as_str(), all[2].3.as_str()), ("func main(): int => 0\n", "func main(): int => 1\n"));
-        assert_eq!(app(window).chat_undoes(), "Undid 5 files.");
+        // The disk is busy. The window goes on, and what was asked for happens as soon as it can.
+        let disk = app(window).chat_undoes_slowly();
+        window.comes_to_rest();
+        assert_eq!(changed(window).len(), 5);
+        drop(disk);
+        wait(window, "the undo", |app| app.status.message == "Undid 5 files.");
         assert_eq!(everything(&project), before);
         assert!(changed(window).is_empty());
 
