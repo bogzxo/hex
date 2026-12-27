@@ -9,7 +9,7 @@
 pub const LESSON_SCRIPT: &str = "scripts/MarioController.hor";
 /// The exported field the lesson asks the learner to raise.
 pub const LESSON_FIELD: &str = "jump_velocity";
-/// The sample's `@range` ends here; a value already near it may be changed either way.
+/// The range of the sample's field ends a little above this; a value already near it may be changed either way.
 const NEAR_TOP: f32 = 600.0;
 
 /// How many steps the lesson has.
@@ -194,7 +194,7 @@ mod tests {
     fn finds_the_declared_value_and_not_a_use() {
         let lines = [
             "    vy = this.jump_velocity;",
-            "    @range(240, 620) jump_velocity: f32 = 420,",
+            "    jump_velocity: f32 in 240 to 620 = 420,",
         ];
         let found = find_field(lines, LESSON_FIELD).expect("declared");
         assert_eq!((found.line, found.value), (1, 420.0));

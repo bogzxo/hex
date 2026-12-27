@@ -152,7 +152,7 @@ pub enum ExtensionEvent {
         version: Option<i32>,
         stale: bool,
         result: Result<Vec<HidlLayoutNode>, CustomError>,
-        /// The server's answer as it came, so the designer sees `@range`/`@choices` annotations,
+        /// The server's answer as it came, so the designer sees `@choices` annotations,
         /// handlers, styles, slots and `hasErrors` the node list leaves out. `None` on a failure.
         raw: Option<Value>,
     },

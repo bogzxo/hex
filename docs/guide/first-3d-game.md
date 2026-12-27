@@ -262,7 +262,7 @@ A script is a behaviour that belongs to an entity. This one makes a thing go up 
 namespace Yard;
 
 /// Goes up and down.
-behaviour Lift(@range(0, 10) height: f32 = 2.0, @range(0.1, 5) speed: f32 = 1.0) {
+behaviour Lift(height: f32 in 0 to 10 = 2.0, speed: f32 in 0.1 to 5 = 1.0) {
     var gone: f32 = 0.0;
     var way: f32 = 1.0;
 
@@ -282,7 +282,7 @@ A parameter without a default has to get a value. The Inspector marks it with **
 
 - `me` is the entity, `this` is the behaviour itself.
 - `fixed_tick` runs 60 times a second, `dt` is the time since the last one.
-- `@range` gives a field its limits in the Inspector.
+- A range behind the type, as in `speed: f32 in 0 to 9 = 1.5`, says which values are right. The Inspector shows a slider for it, and a script that sets another value stops the game with a message.
 - A `///` line above a parameter explains it. The Inspector shows it when the pointer rests on the field.
 - `@group("Jump")` gives the parameters from there on a heading, until the next `@group`.
 - `@when(jumps)` shows a parameter only while `jumps` is true. `@when(kind == ranged && !jumps)` works too. What is hidden keeps its value, and the game uses it.

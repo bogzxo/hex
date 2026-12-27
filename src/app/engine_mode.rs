@@ -282,10 +282,7 @@ fn runner_for(root: &Path, scene: Option<String>) -> Option<Runner> {
 pub(super) fn script_name(root: &Path, path: &Path) -> Option<String> {
     let name = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
     let file = name.rsplit('/').next()?;
-    let document = matches!(file, "project.hor" | "project.lock.hor" | "settings.hor")
-        || [".scene.hor", ".prefab.hor", ".layout.hor", ".environment.hor"]
-            .iter()
-            .any(|suffix| file.ends_with(suffix));
+    let document = matches!(file, "project.hor" | "project.lock.hor") || hidl_syntax::files::is_document(&name);
     (file.ends_with(".hor") && !document).then_some(name)
 }
 

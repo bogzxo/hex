@@ -309,7 +309,7 @@ component Stats {
 }
 @icon("a (b")
 behaviour Mario(
-    @range(160, 520) walk_speed: f32 = 290,
+    walk_speed: f32 in 160 to 520 = 290,
     jump: f32 = max(1, 2),
 ) for prefabs.player {
     expects {
