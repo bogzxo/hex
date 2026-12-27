@@ -1,13 +1,18 @@
 //! Paints grass and other plants on the ground in the 3D view, and lets them grow there. The tool that pulls the faces of
 //! blocks is a brush where a field of plants, a [ground of layers](super::ground3d) or [land](super::sculpt3d) is chosen.
+//!
+//! While the brush is down the view shows its paint without a word in the document, which gets the text once at the end.
+
+use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{
     AssetPath, Collider3D, ColliderShape3D, Terrain3D, GroundPart3D, Mesh3D, PlantField3D, PlantKind3D, PlantPaint,
     Plants3D,
 };
+use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Filter, Physics3D};
-use horizon::scene::{EntityId, Spatial, Transform3D, World};
+use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::terrain;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -20,7 +25,7 @@ use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
 use super::sculpt3d::{self, Lies};
 use super::world3d::DocumentWorld3D;
-use super::EngineWorkspaceView;
+use super::{EngineWorkspaceView, biomes3d};
 
 pub(super) const GRASS: &str = "PlantField3D";
 pub(super) const KIND: &str = "PlantKind3D";
@@ -45,13 +50,44 @@ pub(super) enum Paints {
     Layer(GroundPart3D),
     /// How high the land is.
     Land(terrain::Tool),
+    /// All that belongs to a kind of place, by its place among [`BIOMES`](biomes3d::BIOMES).
+    Biome(usize),
 }
 
 impl Paints {
-    /// Whether it is about the ground itself, and not about what stands on it.
+    /// Whether it is about the ground itself, and not only about what stands on it.
     pub fn is_ground(self) -> bool {
-        matches!(self, Self::Layer(_) | Self::Land(_))
+        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_))
     }
+
+    pub fn mode(self) -> Mode {
+        match self {
+            Self::Biome(_) => Mode::Biomes,
+            Self::Land(_) => Mode::Sculpt,
+            Self::Layer(_) => Mode::Paint,
+            Self::Everything | Self::Density | Self::Kind(_) | Self::Height => Mode::Foliage,
+        }
+    }
+}
+
+/// What the brush is out for, a tab each at the top of its panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Biomes,
+    Sculpt,
+    Paint,
+    Foliage,
+}
+
+impl Mode {
+    pub const ALL: [(Self, &str, &str); 4] = [
+        (Self::Biomes, "Biomes", "Paints whole places, the ground and all that grows and lies on it"),
+        (Self::Sculpt, "Sculpt", "Raises, lowers and smooths the terrain"),
+        (Self::Paint, "Paint", "Paints the layers of the ground, such as a path"),
+        (Self::Foliage, "Foliage", "Paints grass and single kinds of plants"),
+    ];
+    /// The first one of these that there is something for is open until somebody has chosen one.
+    const FIRST: [Self; 4] = [Self::Biomes, Self::Foliage, Self::Sculpt, Self::Paint];
 }
 
 /// Something the brush can paint on what is chosen.
@@ -62,8 +98,12 @@ pub(super) struct Tab {
 }
 
 pub(super) struct Brush {
-    pub paints: Paints,
-    /// Metres. Terrain has another one, because hills are larger than what grows on them.
+    /// The mode that somebody has chosen, and what they last painted in each.
+    mode: Option<Mode>,
+    chosen: [Option<Paints>; 4],
+    /// The page of the single plants that is open. There can be dozens of them, so they are closed at first.
+    pub kinds: Option<usize>,
+    /// Metres. Terrain and whole places have another one, because hills and woods are larger than a patch of flowers.
     radius: f32,
     wide: f32,
     /// How much of the way to its density it goes at each place of the pointer.
@@ -83,7 +123,9 @@ pub(super) struct Brush {
 impl Default for Brush {
     fn default() -> Self {
         Self {
-            paints: Paints::Density,
+            mode: None,
+            chosen: [None; 4],
+            kinds: None,
             radius: 2.0,
             wide: 8.0,
             strength: 0.35,
@@ -112,12 +154,15 @@ enum On {
     Plants { index: usize, size: Vec3, middle: Vec3, height: bool, painted: Vec<Painted> },
     Ground(ground3d::Stroke),
     Land(Box<sculpt3d::Stroke>),
+    Biome(Box<biomes3d::Stroke>),
 }
 
 /// What a stroke changes in one component.
 struct Painted {
     component: usize,
-    paint: PlantPaint,
+    /// The same component in the world of the view.
+    id: ComponentId,
+    paint: Arc<PlantPaint>,
     /// How dense it is where nobody has painted.
     usual: f32,
 }
@@ -129,11 +174,11 @@ impl Brush {
 
     /// How large it is for what it paints, in metres.
     pub fn radius(&self, paints: Paints) -> f32 {
-        if matches!(paints, Paints::Land(_)) { self.wide } else { self.radius }
+        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { self.wide } else { self.radius }
     }
 
     fn radius_mut(&mut self, paints: Paints) -> &mut f32 {
-        if matches!(paints, Paints::Land(_)) { &mut self.wide } else { &mut self.radius }
+        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { &mut self.wide } else { &mut self.radius }
     }
 
     fn resize(&mut self, paints: Paints, larger: bool) {
@@ -144,11 +189,38 @@ impl Brush {
         }
     }
 
-    /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with.
+    pub fn choose(&mut self, paints: Paints) {
+        self.turn_to(paints.mode());
+        self.chosen[paints.mode() as usize] = Some(paints);
+    }
+
+    pub fn turn_to(&mut self, mode: Mode) {
+        self.mode = Some(mode);
+    }
+
+    /// Opens a page of the single plants. Closing them gives the brush back to all plants, since nobody would see what it paints.
+    pub fn show_kinds(&mut self, page: Option<usize>) {
+        self.kinds = page;
+        let chosen = &mut self.chosen[Mode::Foliage as usize];
+        if page.is_none() && matches!(chosen, Some(Paints::Kind(_))) {
+            *chosen = Some(Paints::Everything);
+        }
+    }
+
+    /// The mode it is in for what there is to paint.
+    pub fn mode(&self, rows: &[Vec<Tab>]) -> Option<Mode> {
+        let has = |mode: &Mode| rows.iter().flatten().any(|tab| tab.paints.mode() == *mode);
+        self.mode.filter(has).or_else(|| Mode::FIRST.into_iter().find(has))
+    }
+
+    /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with, and a whole place is
+    /// painted only by somebody who has chosen one.
     pub fn active(&self, rows: &[Vec<Tab>]) -> Option<Paints> {
-        let all = || rows.iter().flatten().map(|tab| tab.paints);
+        let mode = self.mode(rows)?;
+        let all = || rows.iter().flatten().map(|tab| tab.paints).filter(|paints| paints.mode() == mode);
         let base = Paints::Layer(GroundPart3D::Base);
-        all().find(|paints| *paints == self.paints).or_else(|| all().find(|paints| *paints != base)).or_else(|| all().next())
+        let first = || all().find(|paints| *paints != base).or_else(|| all().next()).filter(|_| mode != Mode::Biomes);
+        all().find(|paints| self.chosen[mode as usize] == Some(*paints)).or_else(first)
     }
 
     /// Where its three sliders stand, from 0 to 1, and what they say.
@@ -160,7 +232,7 @@ impl Brush {
             (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
             match paints {
                 Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
-                Paints::Density | Paints::Everything | Paints::Kind(_) => {
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => {
                     (self.density, format!("Density  {:.0} %", self.density * 100.0))
                 }
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
@@ -178,7 +250,7 @@ impl Brush {
             1 => self.strength = share.max(0.05),
             _ => match paints {
                 Paints::Height => self.height = share,
-                Paints::Density | Paints::Everything | Paints::Kind(_) => self.density = share,
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => self.density = share,
                 Paints::Layer(_) => self.amount = share,
                 Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
@@ -193,23 +265,32 @@ impl Brush {
             Paints::Everything | Paints::Kind(_) => "takes plants away",
             Paints::Height => "lets it grow again",
             Paints::Land(tool) => sculpt3d::undoes(tool),
+            Paints::Biome(_) => "clears the place",
         }
     }
 }
 
-/// What the brush can paint on an entity. First all of its plants at once, then its blades and each kind of plant, and then its
+/// What the brush can paint on an entity. First whole places if it is a terrain, then all of its plants at once, then its blades and each kind of plant, and then its
 /// ground. Names need room, so there are two in a row.
 pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -> Vec<Vec<Tab>> {
     let node = &document.entities[index];
     let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
     let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "What the brush paints".into() };
     let mut rows = vec![];
+    let terrain = scene.id_of(index).and_then(|id| scene.world.get::<Terrain3D>(id));
+    if has(GROUND) && terrain.is_some_and(|terrain| !terrain.heights.is_empty() && !terrain.vertex_colors) {
+        rows.push(biomes3d::tabs());
+    }
     if has(GRASS) {
         let models = node.components.iter().filter(|component| component.kind == KIND).map(|component| {
             let asset = document::field_value(&component.fields, &document.source, &["asset"]).map(document::unquote);
-            name_of(&asset.unwrap_or_default())
+            (name_of(&asset.unwrap_or_default()), &component.name)
         });
-        let kinds: Vec<Tab> = models.enumerate().map(|(at, name)| tab(Paints::Kind(at), &name)).collect();
+        let models: Vec<_> = models.collect();
+        // Two of the same model are told apart by what the scene calls them.
+        let is_twice = |model: &String| models.iter().filter(|(name, _)| name == model).count() > 1;
+        let named = models.iter().map(|(model, own)| if is_twice(model) && !own.is_empty() { own.as_str() } else { model.as_str() });
+        let kinds: Vec<Tab> = named.enumerate().map(|(at, name)| tab(Paints::Kind(at), name)).collect();
         if !kinds.is_empty() {
             let says = "The blades and every kind of plant at once, each by its own share".into();
             rows.push(vec![Tab { paints: Paints::Everything, name: "All plants".into(), says }]);
@@ -257,6 +338,7 @@ pub(super) fn grow(
     changed: bool,
     provide: impl FnOnce(&mut horizon::scene::World),
 ) -> bool {
+    let _slow = SlowRender::scope("plants of the scene", "grow");
     let world = &mut scene.world;
     if changed || !world.resources.contains::<Physics3D>() {
         provide(world);
@@ -431,7 +513,7 @@ impl EngineWorkspaceView {
         let fields = asset.iter().map(|asset| ("asset", &**asset)).chain([("density", "0")]);
         let result = document.add_component_with_fields(index, KIND, &fields.collect::<Vec<_>>());
         if let (Ok(()), Some(view)) = (&result, self.view3d.get_mut()) {
-            view.brush.paints = Paints::Kind(count);
+            view.brush.choose(Paints::Kind(count));
         }
         self.result(result);
     }
@@ -486,11 +568,19 @@ impl EngineWorkspaceView {
     /// Begins a stroke at a point of the window. With `erase` it takes plants away, lets them grow again, brings the base
     /// of the ground back, or does the opposite to the land. `smooth` is for land only.
     pub(super) fn begin_stroke(&mut self, point: Vec2, area: Rect, erase: bool, smooth: bool) -> bool {
-        let Some((index, paints)) = self.chosen_to_paint().zip(self.paints()) else { return false };
+        let Some(index) = self.chosen_to_paint() else { return false };
+        let Some(paints) = self.paints() else {
+            // A click before a biome is chosen shouldn't choose what stands there instead of the terrain.
+            let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
+            return view.brush.mode(&rows(document, index, &view.scene)).is_some();
+        };
         if let Paints::Land(tool) = paints {
             let tool = if smooth { terrain::Tool::Smooth } else if erase { tool.opposite() } else { tool };
             self.hover = Some(point);
             return self.begin_sculpting(tool, point, area, erase);
+        }
+        if let Paints::Biome(which) = paints {
+            return self.begin_place(index, which, point, area, erase);
         }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let of = |kind: &str| {
@@ -502,7 +592,9 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Height => of(GRASS).into_iter().take(1).collect(),
             Paints::Kind(at) => of(KIND).into_iter().skip(at).take(1).collect(),
             Paints::Everything => [of(GRASS).into_iter().take(1).collect(), of(KIND)].concat(),
+            Paints::Biome(_) => vec![],
         };
+        view.read_now(document);
         let (Some(component), Some(id)) = (components.first().copied(), view.scene.id_of(index)) else { return false };
         let world = &view.scene.world;
         let Some(place) = world.world_matrix(id) else { return false };
@@ -513,11 +605,10 @@ impl EngineWorkspaceView {
             begun.map(On::Ground)
         } else {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
-            let kinds = world.entity(id).into_iter().flat_map(|it| it.components::<PlantKind3D>());
-            let kinds: Vec<f32> = kinds.map(|kind| kind.density).collect();
-            let all = of(KIND);
             let (middle, height, mut size) = (place.translation.into(), paints == Paints::Height, field.size);
             let ray = view.stage.eye.ray(point - area.min(), area.size());
+            // The view doesn't know them any more once the document has another size.
+            let known = view.scene.components_of(document, index);
             // The hint at the brush says that a press outside of it does this.
             if !(erase || height)
                 && let Some(at) = ground(&view.scene, &view.brush.canvas, false, ray).filter(|at| ends_before(size, middle, *at))
@@ -530,16 +621,15 @@ impl EngineWorkspaceView {
                 }
             }
             let read = |component: usize| {
-                // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
                 let fields = &document.entities[index].components[component].fields;
                 let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
-                let paint = PlantPaint::read(&painted.unwrap_or_default())
-                    .ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
-                let usual = match all.iter().position(|at| *at == component) {
-                    Some(at) => kinds.get(at).copied().unwrap_or(1.0),
-                    None => field.density,
-                };
-                Ok::<_, String>(Painted { component, paint, usual })
+                let text = painted.unwrap_or_default();
+                let shown = world.resources.get::<Plants3D>();
+                let paint = shown.map_or_else(|| PlantPaint::read(&text).map(Arc::new), |shown| shown.read(&text));
+                let paint = paint.ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
+                let id = known[component].ok_or("The view doesn't show these plants")?;
+                let usual = world.component::<PlantKind3D>(id).map_or(field.density, |kind| kind.density);
+                Ok::<_, String>(Painted { component, id, paint, usual })
             };
             let painted: Result<Vec<_>, _> = components.iter().map(|component| read(*component)).collect();
             painted.map(|painted| On::Plants { index, size, middle, height, painted })
@@ -559,10 +649,34 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Everything | Paints::Kind(_) => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
-            Paints::Layer(_) | Paints::Land(_) => amount,
+            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) => amount,
         };
         view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
+        true
+    }
+
+    /// Begins a stroke with a whole kind of place. What the terrain lacks for it comes first, if somebody has taken it away again.
+    fn begin_place(&mut self, index: usize, which: usize, point: Vec2, area: Rect, erase: bool) -> bool {
+        self.prepare_biome(which, false);
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        view.read_now(document);
+        let world = &view.scene.world;
+        let Some(id) = view.scene.id_of(index) else { return false };
+        let Some(terrain) = world.get::<Terrain3D>(id).zip(world.world_matrix(id)) else { return false };
+        let before = document.source.clone();
+        let Brush { strength, density, .. } = view.brush;
+        match biomes3d::begin(document, index, which, density, (&view.library.root, &view.scene, terrain)) {
+            Ok(place) => {
+                let on = On::Biome(Box::new(place));
+                view.brush.stroke = Some(Stroke { on, erase, strength, wanted: 1.0, last: None, before });
+                self.stroke(point, area);
+            }
+            Err(error) => {
+                document.cancel_edit(before);
+                self.push_console(error, true);
+            }
+        }
         true
     }
 
@@ -574,34 +688,36 @@ impl EngineWorkspaceView {
         if matches!(&view.brush.stroke, Some(Stroke { on: On::Land(_), .. })) {
             return;
         }
-        let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
+        let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_) | On::Biome(_)));
         let ray = view.stage.eye.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
-        let radius = view.brush.radius;
-        let Some(stroke) = &mut view.brush.stroke else { return };
+        let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;
+        let Some(stroke) = stroke else { return };
+        let radius = if matches!(stroke.on, On::Biome(_)) { *wide } else { *radius };
         let places = stroke.along(at, radius);
         let (wanted, strength) = (stroke.wanted, stroke.strength);
         match &mut stroke.on {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
             On::Land(_) => {}
-            On::Plants { index, size, middle, height, painted } => {
-                let mut result = Ok(());
-                for Painted { component, paint, usual } in painted {
+            On::Biome(place) => {
+                place.dab(document, (&mut view.scene.world, canvas), &places, (radius, strength), stroke.erase);
+            }
+            On::Plants { size, middle, height, painted, .. } => {
+                for Painted { id, paint, usual, .. } in painted {
                     let mut changed = false;
+                    let shown = Arc::make_mut(paint);
                     for place in &places {
                         let place = Vec2::new(place.x - middle.x, place.z - middle.z);
                         changed |= if *height {
-                            paint.trim(*size, place, radius, wanted, strength)
+                            shown.trim(*size, place, radius, wanted, strength)
                         } else {
-                            paint.dab(*size, *usual, place, radius, wanted, strength)
+                            shown.dab(*size, *usual, place, radius, wanted, strength)
                         };
                     }
-                    if changed && result.is_ok() {
-                        let text = format!("\"{}\"", paint.text());
-                        result = document.preview_field(*index, Some(*component), "painted", text);
+                    if changed {
+                        view.scene.world.resources.get_or_default::<Plants3D>().paint(*id, paint.clone());
                     }
                 }
-                self.result(result);
             }
         }
     }
@@ -610,13 +726,19 @@ impl EngineWorkspaceView {
     pub(super) fn end_stroke(&mut self, keep: bool) -> bool {
         let Some(view) = self.view3d.get_mut() else { return false };
         let (Some(stroke), Some(document)) = (view.brush.stroke.take(), &mut self.document) else { return false };
+        let mut result = Ok(());
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
-            On::Plants { .. } if keep => document.finish_edit(stroke.before),
+            On::Biome(place) => result = place.end(document, &mut view.scene.world, stroke.before, keep),
+            On::Plants { index, painted, .. } if keep => {
+                let painted = painted.into_iter().map(|painted| (painted.paint, vec![painted.component])).collect();
+                result = write(document, &mut view.scene.world, index, painted);
+                document.finish_edit(stroke.before);
+            }
             On::Plants { .. } => document.cancel_edit(stroke.before),
         }
-        self.result(Ok(()));
+        self.result(result);
         true
     }
 
@@ -630,6 +752,34 @@ impl EngineWorkspaceView {
         view.brush.resize(paints, *key == Key::RightBracket);
         true
     }
+}
+
+/// Writes what is painted into the components of an entity that have it. Those whose text is the same already stay as they are. The world
+/// of the view keeps what the texts say, so that nobody reads them again.
+pub(super) fn write(
+    document: &mut Document,
+    world: &mut World,
+    index: usize,
+    painted: Vec<(Arc<PlantPaint>, Vec<usize>)>,
+) -> Result<(), String> {
+    let _slow = SlowRender::scope("what was painted", "write as text");
+    // Each of them takes milliseconds, and a wood has dozens of kinds.
+    let texts: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = painted.iter().map(|(paint, _)| scope.spawn(|| paint.text())).collect();
+        all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
+    });
+    let is_there = |component: usize, text: &str| {
+        let fields = &document.entities[index].components[component].fields;
+        document::field_value(fields, &document.source, &["painted"]).map(document::unquote).unwrap_or_default() == text
+    };
+    let mut new = vec![];
+    let shown = world.resources.get_or_default::<Plants3D>();
+    for ((paint, components), text) in painted.into_iter().zip(texts) {
+        let others = components.into_iter().filter(|component| !is_there(*component, &text));
+        new.extend(others.map(|component| (component, format!("\"{text}\""))));
+        shown.is_written(text, paint);
+    }
+    if new.is_empty() { Ok(()) } else { document.preview_fields(index, "painted", new) }
 }
 
 impl Stroke {
@@ -665,10 +815,38 @@ mod tests {
         assert_eq!(name_of(""), "No model");
     }
 
-    /// All kinds at once are painted in one stroke, and one step back takes all of it away. The brush for one of them leaves the
-    /// others as they are, and with Ctrl it takes them away.
+    /// Whole places come first and wait until somebody chooses one. Each mode knows what was painted in it last, and one that there is
+    /// nothing for falls back to the first that there is.
     #[test]
-    fn a_stroke_paints_the_blades_and_every_kind_of_plant() {
+    fn a_brush_has_modes() {
+        let row = |all: &[Paints]| all.iter().map(|paints| Tab { paints: *paints, name: String::new(), says: String::new() }).collect::<Vec<_>>();
+        let (raise, smooth) = (Paints::Land(terrain::Tool::Raise), Paints::Land(terrain::Tool::Smooth));
+        let (base, path) = (Paints::Layer(GroundPart3D::Base), Paints::Layer(GroundPart3D::Red));
+        let plants = [row(&[Paints::Everything]), row(&[Paints::Density, Paints::Height]), row(&[Paints::Kind(0), Paints::Kind(1)])];
+        let mut land = vec![row(&[Paints::Biome(0), Paints::Biome(1)])];
+        land.extend(plants);
+        land.extend([row(&[raise, smooth]), row(&[base, path])]);
+        let mut brush = Brush::default();
+        assert_eq!((brush.mode(&land), brush.active(&land)), (Some(Mode::Biomes), None));
+        brush.choose(Paints::Biome(1));
+        brush.choose(smooth);
+        brush.turn_to(Mode::Paint);
+        assert_eq!(brush.active(&land), Some(path), "nobody begins with the base");
+        brush.turn_to(Mode::Sculpt);
+        assert_eq!(brush.active(&land), Some(smooth));
+        brush.turn_to(Mode::Biomes);
+        assert_eq!(brush.active(&land), Some(Paints::Biome(1)));
+        assert_eq!((brush.mode(&land[1..4]), brush.active(&land[1..4])), (Some(Mode::Foliage), Some(Paints::Everything)));
+        assert_eq!(brush.active(&[]), None);
+        brush.choose(Paints::Kind(1));
+        brush.show_kinds(Some(0));
+        assert_eq!(brush.active(&land), Some(Paints::Kind(1)));
+        brush.show_kinds(None);
+        assert_eq!(brush.active(&land), Some(Paints::Everything), "nobody would see which one it paints");
+    }
+
+    /// A floor with a field on it, in which nothing grows yet, two kinds of plants, and the brush out for it.
+    fn meadow() -> EngineWorkspaceView {
         let source = "scene 3d\nentity Ground {\n  position: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\n\
                       entity Meadow {\n  PlantField3D grass { size: (16, 4, 16), density: 0 },\n}\n";
         let mut view = EngineWorkspaceView::new();
@@ -678,19 +856,88 @@ mod tests {
         view.viewport.tool = Tool::Rect;
         view.select(Some(1));
         view.spawn_3d(Path::new("fern.glb"), None, Some(Vec3::ZERO));
-        assert_eq!(view.view3d.get_mut().as_ref().unwrap().brush.paints, Paints::Kind(0));
+        assert_eq!(view.view3d.get_mut().as_ref().unwrap().brush.chosen[Mode::Foliage as usize], Some(Paints::Kind(0)));
         view.spawn_3d(Path::new("stone.glb"), None, Some(Vec3::ZERO));
+        view
+    }
+
+    /// Looks down at the middle of the field with this brush.
+    fn take(view: &mut EngineWorkspaceView, paints: Paints) {
+        let held = view.view3d.get_mut().as_mut().unwrap();
+        held.read_now(view.document.as_ref().unwrap());
+        grow(&mut held.scene, &[], true, |_| {});
+        held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        held.brush.choose(paints);
+        held.brush.strength = 1.0;
+    }
+
+    /// What the brush paints is seen while it is down, without a word in the document. That gets the text once at the end, and then nothing
+    /// grows anew, because each kind of plant stays the component it was.
+    #[test]
+    fn a_stroke_is_seen_before_the_document_has_it() {
+        let mut view = meadow();
+        let area = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let ids = |view: &mut EngineWorkspaceView| {
+            let scene = &view.view3d.get_mut().as_ref().unwrap().scene;
+            scene.components_of(view.document.as_ref().unwrap(), 1).into_iter().map(Option::unwrap).collect::<Vec<_>>()
+        };
+        let shown = |view: &mut EngineWorkspaceView, field| {
+            let scene = &mut view.view3d.get_mut().as_mut().unwrap().scene;
+            let mut frames = 0;
+            while grow(scene, &[(field, Vec3::ZERO)], false, |_| {}) {
+                frames += 1;
+            }
+            frames
+        };
+        let sown = |view: &mut EngineWorkspaceView, id| {
+            let plants = view.view3d.get_mut().as_ref().unwrap().scene.world.resources.get::<Plants3D>().unwrap();
+            plants.sown(id).unwrap().clone()
+        };
+        let let_go = |view: &mut EngineWorkspaceView| {
+            view.view3d.get_mut().as_mut().unwrap().read_now(view.document.as_ref().unwrap());
+        };
+        take(&mut view, Paints::Everything);
+        let (bare, own) = (view.document.as_ref().unwrap().source.clone(), ids(&mut view));
+        shown(&mut view, own[0]);
+        assert!(sown(&mut view, own[1]).places.is_empty());
+
+        assert!(view.begin_stroke(area.center(), area, false, false));
+        assert_eq!(view.document.as_ref().unwrap().source, bare);
+        assert_eq!(shown(&mut view, own[0]), 1);
+        let painted = sown(&mut view, own[1]);
+        assert!(!painted.places.is_empty());
+        view.end_stroke(true);
+        assert_eq!(view.document.as_ref().unwrap().source.matches("painted: \"").count(), 3);
+        let_go(&mut view);
+        assert_eq!((ids(&mut view), shown(&mut view, own[0])), (own.clone(), 0));
+        assert!(Arc::ptr_eq(&painted, &sown(&mut view, own[1])));
+
+        // One that is broken off goes back to what the document says.
+        assert!(view.begin_stroke(area.center(), area, true, false));
+        shown(&mut view, own[0]);
+        assert!(sown(&mut view, own[1]).places.len() < painted.places.len());
+        view.end_stroke(false);
+        let_go(&mut view);
+        shown(&mut view, own[0]);
+        assert_eq!(sown(&mut view, own[1]), painted);
+        // And so does a step back, where the text goes away as a whole.
+        view.document.as_mut().unwrap().undo();
+        let_go(&mut view);
+        shown(&mut view, own[0]);
+        assert!(ids(&mut view) == own && sown(&mut view, own[1]).places.is_empty());
+    }
+
+    /// All kinds at once are painted in one stroke, and one step back takes all of it away. The brush for one of them leaves the
+    /// others as they are, and with Ctrl it takes them away.
+    #[test]
+    fn a_stroke_paints_the_blades_and_every_kind_of_plant() {
+        let mut view = meadow();
         let bare = view.document.as_ref().unwrap().source.clone();
         assert_eq!(view.document.as_ref().unwrap().entities.len(), 2, "they are kinds of plants and no entities");
 
         let area = Rect::new(0.0, 0.0, 640.0, 480.0);
         let paint = |view: &mut EngineWorkspaceView, paints, erase| {
-            let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(view.document.as_ref().unwrap());
-            grow(&mut held.scene, &[], true, |_| {});
-            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
-            held.brush.paints = paints;
-            held.brush.strength = 1.0;
+            take(view, paints);
             assert!(view.begin_stroke(area.center(), area, erase, false));
             view.end_stroke(true);
             let document = view.document.as_ref().unwrap();

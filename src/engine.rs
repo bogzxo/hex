@@ -5,6 +5,7 @@ mod add_tests;
 mod anim_editor;
 mod assets_dock;
 mod beside;
+mod biomes3d;
 mod camera3d;
 mod clips;
 mod color_popover;
@@ -18,6 +19,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod grounds3d;
 mod model_picture;
 mod prefab_picture;
 mod models;
@@ -2595,11 +2597,16 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
-    /// What a new component can't do without. A map has no usual file, and a scene with a map of none is refused, so it starts with the
-    /// first one of the project. Without any the console says what is missing. Plants on a terrain keep to its base, and so off
+    /// What a new component can't do without. Plants on a terrain grow all over it. Beside one they keep to its base too, and so off
     /// painted paths and the bed of a brook. Without a terrain nothing would grow by that.
+    /// A map has no usual file, and a scene with a map of none is refused, so it starts with the
+    /// first one of the project. Without any the console says what is missing.
     fn first_fields(&mut self, kind: &str) -> Vec<(String, String)> {
         if kind == grass3d::GRASS {
+            let own = self.field_on_land();
+            if !own.is_empty() {
+                return own;
+            }
             let all = self.document.iter().flat_map(|document| &document.entities);
             let is_on_terrain = all.into_iter().any(|node| node.component("Terrain3D").is_some());
             return is_on_terrain.then(|| ("grows_on".to_owned(), "base".to_owned())).into_iter().collect();

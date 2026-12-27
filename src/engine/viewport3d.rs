@@ -9,13 +9,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
-use horizon::graphics::Card;
+use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
@@ -26,14 +26,14 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{blockout, clips, environment3d, particles3d};
+use super::{biomes3d, blockout, clips, environment3d, grounds3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
 use super::markers3d::Sight;
 use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
-use super::grass3d::{self, Brush, Paints};
+use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::{self, Bend};
 use super::presets3d::Presets;
@@ -55,6 +55,9 @@ const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
 /// The row of the brush's panel where one chooses what it paints.
 const TABS: f32 = 32.0;
+/// The row with its modes, and one with tiles for the kinds of places.
+const MODES: f32 = 34.0;
+const TILES: f32 = 82.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
@@ -98,6 +101,9 @@ pub(super) enum Chip {
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
     Paints(Paints),
+    /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
+    Mode(Mode),
+    Kinds(Option<usize>),
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
     /// The panel of a clip that is tried on.
@@ -231,9 +237,127 @@ fn panel(area: Rect) -> Rect {
 }
 
 /// The panel of the brush, under the buttons. It has its sliders above the choice of what it paints, so that they stay
-/// where they are.
-fn brush_panel(area: Rect, rows: usize) -> Rect {
-    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + TABS * rows as f32)
+/// where they are. `more` is how much higher it is than those.
+fn brush_panel(area: Rect, more: f32) -> Rect {
+    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + more)
+}
+
+/// The pictures on the tiles of the biomes.
+fn biome_looks() -> &'static [Option<Image>] {
+    static LOOKS: LazyLock<Vec<Option<Image>>> =
+        LazyLock::new(|| biomes3d::BIOMES.iter().map(|biome| Image::decode(biome.looks, Filter::Linear).ok()).collect());
+    &LOOKS
+}
+
+/// A choice in the panel of the brush. Whoever paints has to see at a glance with what.
+fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
+    let name = crate::theme::fit(ctx.font, name, 13.0, rect.width - 12.0);
+    if !active {
+        return pill(ctx, rect, &name, false);
+    }
+    ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+    ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
+    let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+    label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
+}
+
+/// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
+fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+    let Some(mode) = brush.mode(rows) else { return };
+    let active = brush.active(rows);
+    let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
+    let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
+    let top = if modes.len() > 1 { MODES } else { 0.0 };
+    let own = rows.iter().filter(|row| is_in(row, mode));
+    let (kinds, others): (Vec<_>, Vec<_>) = own.partition(|row| matches!(row[0].paints, Paints::Kind(_)));
+    // The single plants are closed at first, and a page has as many as there is room for.
+    let left = area.height - 160.0 - top - PANEL.y;
+    let fit = ((left / TABS) as usize).saturating_sub(others.len() + 2).max(2);
+    let is_painted = |row: &&Vec<Tab>| row.iter().any(|tab| Some(tab.paints) == active);
+    let page = brush.kinds.or_else(|| kinds.iter().position(is_painted).map(|row| row / fit)).map(|page| page.min(kinds.len().saturating_sub(1) / fit));
+    let pages = kinds.len().div_ceil(fit);
+    let open: Vec<_> = page.map_or(vec![], |page| kinds.iter().skip(page * fit).take(fit).collect());
+    let mut high = if mode == Mode::Biomes { TILES * others.len() as f32 } else { TABS * others.len() as f32 };
+    if !kinds.is_empty() {
+        high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
+    }
+    let panel = brush_panel(area, top + high);
+    paint_panel(ctx, panel, hits);
+    if modes.len() > 1 {
+        let width = (panel.width - 12.0) / modes.len() as f32;
+        for (number, (one, name, says)) in modes.into_iter().enumerate() {
+            let rect = Rect::new(panel.x + 6.0 + number as f32 * width, panel.y + 4.0, width, 26.0);
+            let color = if one == mode { ctx.theme.text } else { ctx.theme.readable_muted() };
+            let middle = (rect.width - ctx.font.measure(name, 13.0).x) * 0.5;
+            label(ctx.canvas, ctx.font, name, rect.x + middle, rect.y + 5.0, color);
+            if one == mode {
+                ctx.canvas.rounded_rect(Rect::new(rect.x + 6.0, rect.bottom() - 2.0, rect.width - 12.0, 2.0), 1.0, ctx.theme.accent);
+            }
+            hits.push(Region::new(rect, Hit::View3D(Chip::Mode(one)), says));
+        }
+    }
+    let sliders = Rect::new(panel.x, panel.y + top, panel.width, PANEL.y);
+    // As long as no biome is chosen they are those for all of them.
+    paint_sliders(ctx, sliders, &brush.sliders(active.unwrap_or(Paints::Biome(0))), hits, Chip::Brush);
+    let mut y = sliders.bottom();
+    let place = |tabs: usize, number: usize, y: f32, height: f32| {
+        let width = (panel.width - 12.0) / tabs as f32;
+        Rect::new(panel.x + 8.0 + number as f32 * width, y, width - 4.0, height)
+    };
+    if mode == Mode::Biomes {
+        for (at, tab) in others.into_iter().flatten().enumerate() {
+            let rect = place(3, at % 3, y + (at / 3) as f32 * TILES, TILES - 6.0);
+            let is_active = active == Some(tab.paints);
+            if is_active {
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+            }
+            let looks = Rect::new(rect.x + 2.0, rect.y + 2.0, rect.width - 4.0, (rect.width - 4.0) / 1.5);
+            if let Paints::Biome(which) = tab.paints
+                && let Some(Some(image)) = biome_looks().get(which)
+            {
+                ctx.canvas.image(image, looks, Color::WHITE);
+            }
+            let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.hairline()) };
+            ctx.canvas.stroke_rect(rect, 5.0, width, color);
+            let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
+            let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+            label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
+            hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
+        }
+        return;
+    }
+    let mut row = |ctx: &mut Paint<'_>, tabs: Vec<(&str, &str, bool, Chip)>, hits: &mut Vec<Region>| {
+        let count = tabs.len();
+        for (number, (name, says, active, chip)) in tabs.into_iter().enumerate() {
+            let rect = place(count, number, y, 24.0);
+            paint_choice(ctx, rect, name, active);
+            hits.push(Region::new(rect, Hit::View3D(chip), says.to_owned()));
+        }
+        y += TABS;
+    };
+    fn choices(tabs: &[Tab], active: Option<Paints>) -> Vec<(&str, &str, bool, Chip)> {
+        tabs.iter().map(|tab| (&*tab.name, &*tab.says, active == Some(tab.paints), Chip::Paints(tab.paints))).collect()
+    }
+    for tabs in others {
+        row(ctx, choices(tabs, active), hits);
+    }
+    if kinds.is_empty() {
+        return;
+    }
+    let count = kinds.iter().map(|row| row.len()).sum::<usize>();
+    let name = match page {
+        Some(page) if pages > 1 => format!("Single plants, page {} of {pages}", page + 1),
+        _ => format!("Single plants ({count})"),
+    };
+    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint one kind of plant alone", Some(0)) };
+    row(ctx, vec![(&name, says, false, Chip::Kinds(then))], hits);
+    for tabs in open {
+        row(ctx, choices(tabs, active), hits);
+    }
+    if let Some(page) = page.filter(|_| pages > 1) {
+        let turn = |name, to: usize| (name, "More kinds of plants", false, Chip::Kinds(Some(to % pages)));
+        row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
+    }
 }
 
 /// The track of a slider in a panel.
@@ -449,6 +573,8 @@ pub(super) struct Viewport3D {
     pub(super) brush: Brush,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
+    /// Whether the scene was read since the last frame, by somebody who couldn't wait for the next one.
+    was_read: bool,
     /// Land is another one since then. What stands on it follows when the brush is let go.
     sculpted: bool,
     path: PathBuf,
@@ -519,6 +645,7 @@ impl Viewport3D {
             library,
             brush: Brush::default(),
             ground_known: false,
+            was_read: false,
             sculpted: false,
             kept: HashMap::new(),
             presets: None,
@@ -684,6 +811,15 @@ impl Viewport3D {
         self.let_go();
     }
 
+    /// Lets the scene show the document as it is now.
+    pub(super) fn read_now(&mut self, document: &Document) {
+        self.was_read |= self.scene.read(document);
+        // It has the text of the last stroke then.
+        if let Some(plants) = self.scene.world.resources.get_mut::<Plants3D>().filter(|_| !self.brush.is_painting()) {
+            plants.let_go();
+        }
+    }
+
     fn draw(
         &mut self,
         document: &Document,
@@ -695,7 +831,8 @@ impl Viewport3D {
         card: Option<&Card>,
         frame: &mut Frame,
     ) {
-        let read = self.scene.read(document);
+        self.read_now(document);
+        let read = std::mem::take(&mut self.was_read);
         document.masks.show(&mut self.scene.world);
         self.sculpted |= document.lands.show(&mut self.scene.world);
         let held = self.dragged.as_ref().map(|dragged| dragged.index);
@@ -1152,7 +1289,7 @@ impl Viewport3D {
     }
 
     fn slide_brush(&mut self, paints: Paints, which: usize, x: f32, area: Rect) {
-        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0), which), x));
+        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0.0), which), x));
     }
 
     /// Leaves the text as it is, because it isn't the one any more that the drag began with.
@@ -1330,30 +1467,16 @@ impl EngineWorkspaceView {
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
         let paints = view.brush.active(&rows);
-        if let Some(active) = paints
-            && brush_panel(area, 0).right() < area.right()
-        {
-            let panel = brush_panel(area, rows.len());
-            paint_panel(ctx, panel, hits);
-            for (row, tabs) in rows.iter().enumerate() {
-                let width = (panel.width - 12.0) / tabs.len() as f32;
-                for (number, tab) in tabs.iter().enumerate() {
-                    let x = panel.x + 8.0 + number as f32 * width;
-                    let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0);
-                    if active == tab.paints {
-                        // Whoever paints has to see at a glance with what.
-                        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
-                        ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
-                        let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
-                        label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
-                    } else {
-                        pill(ctx, rect, &name, false);
-                    }
-                    hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
-                }
-            }
-            paint_sliders(ctx, panel, &view.brush.sliders(active), hits, Chip::Brush);
+        if brush_panel(area, 0.0).right() < area.right() {
+            paint_brush(ctx, area, &rows, &view.brush, hits);
+        }
+        let says_at_the_foot = |ctx: &mut Paint<'_>, says: &str| {
+            let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(says, 13.0).x + 20.0, 26.0);
+            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+            label(ctx.canvas, ctx.font, says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
+        };
+        if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| area.contains(point)) {
+            says_at_the_foot(ctx, "Choose a biome, and paint the terrain with it.");
         }
         if let Some(point) = self.hover
             && let Some(paints) = paints
@@ -1392,9 +1515,7 @@ impl EngineWorkspaceView {
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
                 };
-                let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(&says, 13.0).x + 20.0, 26.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
-                label(ctx.canvas, ctx.font, &says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
+                says_at_the_foot(ctx, &says);
             }
         }
         if let Some((Hold::Frame(from), to)) = view.hold {
@@ -1501,7 +1622,14 @@ impl EngineWorkspaceView {
                 }
             }
             Chip::Axes => view.own_axes = !view.own_axes,
-            Chip::Paints(paints) => view.brush.paints = paints,
+            Chip::Paints(paints) => {
+                view.brush.choose(paints);
+                if let Paints::Biome(which) = paints {
+                    self.prepare_biome(which, true);
+                }
+            }
+            Chip::Mode(mode) => view.brush.turn_to(mode),
+            Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Clip(press) => {
@@ -1867,6 +1995,8 @@ impl EngineWorkspaceView {
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
+        // Why a new terrain has no textures.
+        let mut plain = None;
         // In a prefab it is below the root.
         let top = document.place_for(None);
         let result = if what == "Block" {
@@ -1905,7 +2035,10 @@ impl EngineWorkspaceView {
         } else if what == "Terrain" {
             let Some((_, side)) = sculpt3d::LANDS.iter().find(|(known, _)| *known == name) else { return false };
             let name = document.free_name(top, "Terrain");
-            let parts = sculpt3d::components(document, &root, &name, *side);
+            // A scene without a project has no folder to copy them to.
+            let has_textures = !root.as_os_str().is_empty()
+                && grounds3d::bring(&grounds3d::folder(), &root).map_err(|why| plain = Some(why)).is_ok();
+            let parts = sculpt3d::components(document, &root, &name, *side, has_textures);
             // The brush is what one wants next.
             self.viewport.tool = super::Tool::Rect;
             document.create_group(&name, Vec3::ZERO, parts)
@@ -1934,6 +2067,9 @@ impl EngineWorkspaceView {
             view.go_on_with_row(&name);
         }
         self.result(result);
+        if let Some(why) = plain {
+            self.push_console(why, true);
+        }
         if let Some(index) = added {
             self.lay_path(index, spot);
             self.select(added);
@@ -2396,7 +2532,7 @@ impl EngineWorkspaceView {
                     && (!event.modifiers.shift || self.sculpts())
                     && self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift);
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
-                let paints = slides.then(|| self.paints()).flatten();
+                let paints = slides.then(|| self.paints().unwrap_or(Paints::Biome(0)));
                 let hand = self.space || tool == super::Tool::Hand;
                 if placing {
                     let Some(view) = self.view3d.get_mut() else { return false };
@@ -2820,7 +2956,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-        seen.scene.read(document);
+        seen.read_now(document);
         seen.stage.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
         let on = |at: Vec3| area.min() + seen.stage.eye.on_screen(at, area.size()).unwrap();
         let (from, to) = (on(Vec3::new(-0.8, 1.0, -4.5)), on(Vec3::new(0.71, 1.37, -4.9)) + Vec2::new(4.0, -3.0));
@@ -2947,7 +3083,7 @@ mod tests {
         };
         let shown = |view: &mut EngineWorkspaceView| {
             let (document, held) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            held.scene.read(document);
+            held.read_now(document);
             let at = Vec3::from(held.scene.world.world_matrix(held.scene.id_of(0).unwrap()).unwrap().translation);
             assert!(held.stand(document, 0).at.distance(at) < 1e-3, "the handles go along");
             at.x
@@ -3106,7 +3242,7 @@ mod tests {
         let index = view.selected().unwrap();
         assert_eq!(document.entities[index].name, "leaf");
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
-        seen.scene.read(document);
+        seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
@@ -3214,7 +3350,7 @@ mod tests {
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let document = view.document.as_mut().unwrap();
         let before = document.source.clone();
-        seen.scene.read(document);
+        seen.read_now(document);
         // Nobody is chosen, and there is only one figure. It has no animator yet, so it isn't known as one.
         assert_eq!(seen.whom_to_try(&[], document.entities.len()), None);
         let (whom, model) = seen.whom_to_try(&[index], document.entities.len()).unwrap();
@@ -3251,7 +3387,7 @@ mod tests {
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
         seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
-        seen.scene.read(document);
+        seen.read_now(document);
         seen.library.models.borrow_mut().read(stage3d::SCENE, document);
         let started = Instant::now();
         while seen.landing.is_some() {
@@ -3264,7 +3400,7 @@ mod tests {
         let (whose, clip) = seen.idle.take().unwrap();
         assert_eq!((whose, &*clip), (index, "idle"));
         document.bring_component(index, "Animator3D", &[("clip", &document::quoted(&clip))], false).unwrap();
-        seen.scene.read(document);
+        seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
         let time = |seen: &Viewport3D| seen.scene.world.get::<Animator3D>(id).unwrap().time();
@@ -3316,7 +3452,7 @@ mod tests {
         let document = view.document.as_ref().unwrap();
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
-        seen.scene.read(document);
+        seen.read_now(document);
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let at = loop {
@@ -3649,7 +3785,7 @@ mod tests {
         let show = |view: &mut EngineWorkspaceView| {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let mut changed = true;
             for _ in 0..50 {
@@ -3760,7 +3896,7 @@ mod tests {
             view.document = Some(Document::parse("Test.scene.hor".into(), text).unwrap());
             view.select(Some(0));
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            seen.scene.read(document);
+            seen.read_now(document);
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
             seen.library.models.borrow_mut().read(stage3d::SCENE, document);
             seen.stage.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
@@ -3790,7 +3926,7 @@ mod tests {
 
         view.viewport.tool = Tool::Rect;
         let dab = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().as_mut().unwrap().brush.paints = Paints::Density;
+            view.view3d.get_mut().as_mut().unwrap().brush.choose(Paints::Density);
             assert_eq!(view.paints(), Some(Paints::Density));
             assert!(view.begin_stroke(area.center(), area, true, false));
             view.end_stroke(true);
@@ -3820,7 +3956,7 @@ mod tests {
         {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
             grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
@@ -3832,7 +3968,7 @@ mod tests {
         };
         // Full strength, and half as dense.
         for (which, share) in [(1, 1.0), (2, 0.5)] {
-            let track = track(brush_panel(area, 0), which);
+            let track = track(brush_panel(area, 0.0), which);
             let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
             view.hits.borrow_mut().push(hit);
             dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
@@ -3945,7 +4081,7 @@ mod tests {
             view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             document.masks.show(&mut held.scene.world);
             grass3d::grow(&mut held.scene, &[], true, |_| {});
             held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
@@ -4024,6 +4160,135 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Brings the view up to date with its scene, with the heights of the land, and looks down on the middle of it.
+    fn see_land(view: &mut EngineWorkspaceView, root: &Path, path: &Path) {
+        view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(root), path)));
+        let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+        seen.read_now(document);
+        assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+        document.lands.show(&mut seen.scene.world);
+        seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
+        let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let started = Instant::now();
+        loop {
+            seen.library.provide(&mut seen.scene.world);
+            seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
+            if !seen.stage.extractor.waits_for_heights() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the heights never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let library = seen.library.clone();
+        seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
+    }
+
+    /// A click on a kind of place brings what it needs, and one stroke paints all of it beside a path that stays free. One step back takes
+    /// the stroke away, and the next one what the click brought.
+    #[test]
+    fn a_wood_is_painted_with_one_stroke_and_leaves_the_path_free() {
+        let root = std::env::temp_dir().join(format!("hex-wood-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        for model in ["models/fir_sapling.glb", "models/fern.glb"] {
+            std::fs::write(root.join(model), "").unwrap();
+        }
+        let path = root.join("Island.scene.hor");
+        std::fs::write(&path, "scene 3d\n").unwrap();
+        let mut view = view();
+        *view.view3d.get_mut() = None;
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        see_land(&mut view, &root, &path);
+        assert_eq!(view.paints(), None, "nobody has chosen a place yet");
+        let empty = view.document.as_ref().unwrap().source.clone();
+        let middle = view.layout(BOUNDS).view.center();
+        assert!(view.begin_stroke(middle, view.layout(BOUNDS).view, false, false) && !view.end_stroke(true), "and nothing else happens");
+        assert_eq!((view.selected, &view.document.as_ref().unwrap().source), (Some(0), &empty));
+
+        let area = view.layout(BOUNDS).view;
+        let brush = |view: &mut EngineWorkspaceView, paints: Paints, radius: f32| {
+            let brush = &mut view.view3d.get_mut().as_mut().unwrap().brush;
+            brush.choose(paints);
+            // From half a metre to a hundred times that.
+            brush.slide(paints, 0, (radius / 0.5).ln() / 100.0_f32.ln());
+            brush.slide(paints, 1, 1.0);
+        };
+        let stroke = |view: &mut EngineWorkspaceView, erase: bool| {
+            assert!(view.begin_stroke(area.center(), area, erase, false) && view.end_stroke(true));
+            see_land(view, &root, &path);
+        };
+        brush(&mut view, Paints::Layer(GroundPart3D::Red), 2.0);
+        stroke(&mut view, false);
+        let bare = view.document.as_ref().unwrap().source.clone();
+        let wood = Paints::Biome(1);
+        view.press_3d(Chip::Paints(wood));
+        let ready = view.document.as_ref().unwrap().source.clone();
+        for part in ["PlantField3D plants", "size: (128, 100, 128)", "TerrainLayer3D forest", "paint: blue", "PlantKind3D firs", "scale: 6.5", "PlantKind3D ferns"] {
+            assert!(ready.contains(part), "no {part} in {ready}");
+        }
+        assert!(!ready.contains("shrubs"), "the project has none");
+        view.press_3d(Chip::Paints(wood));
+        assert_eq!(view.document.as_ref().unwrap().source, ready, "all of it is there");
+
+        see_land(&mut view, &root, &path);
+        brush(&mut view, wood, 8.0);
+        stroke(&mut view, false);
+        let laid = |view: &EngineWorkspaceView, x: f32| {
+            let masks = &view.document.as_ref().unwrap().masks;
+            masks.iter().next().unwrap().1.paint.at(Vec2::new(x, 0.0))
+        };
+        let grows = |view: &EngineWorkspaceView, name: &str, x: f32| {
+            let document = view.document.as_ref().unwrap();
+            let component = document.entities[0].components.iter().find(|component| component.name == name).unwrap();
+            let painted = document::field_value(&component.fields, &document.source, &["painted"]).map(document::unquote);
+            horizon::components3d::PlantPaint::read(&painted.unwrap_or_default()).unwrap().at(Vec2::new(x, 0.1)).unwrap_or(0.0)
+        };
+        assert!(laid(&view, 0.0)[1] > 0.9 && laid(&view, 3.0)[3] > 0.6, "{:?} {:?}", laid(&view, 0.0), laid(&view, 3.0));
+        assert_eq!(laid(&view, 6.0)[3], 0.0, "the needles end below the trees, and not where the brush does");
+        for plant in ["plants", "firs", "ferns"] {
+            assert_eq!(grows(&view, plant, 0.1), 0.0, "{plant} on the path");
+        }
+        assert!(grows(&view, "firs", 4.1) > 0.6 && grows(&view, "ferns", 4.1) > 0.4 && grows(&view, "plants", 4.1) > 0.1);
+        assert!(grows(&view, "ferns", 2.4) > 0.4 && grows(&view, "firs", 2.4) == 0.0, "a fir keeps further off the path than a fern");
+
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.source, ready);
+        assert_eq!(laid(&view, 3.0)[3], 0.0);
+        view.document.as_mut().unwrap().redo();
+        see_land(&mut view, &root, &path);
+        stroke(&mut view, true);
+        assert!(grows(&view, "ferns", 2.4) < 0.1 && laid(&view, 0.0)[1] > 0.9 && laid(&view, 1.0)[3] < 0.1, "Ctrl clears all but the path");
+
+        // More ferns grow at the trunks than elsewhere below the trees.
+        assert!(view.begin_stroke(area.center(), area, false, false));
+        let trees = {
+            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+            let place = |kind: &str| document.entities[0].components.iter().position(|component| component.name == kind).unwrap();
+            let known = seen.scene.components_of(document, 0);
+            let [field, firs] = ["plants", "firs"].map(|kind| known[place(kind)].unwrap());
+            let library = seen.library.clone();
+            while grass3d::grow(&mut seen.scene, &[(field, Vec3::ZERO)], true, |world| library.provide(world)) {}
+            seen.scene.world.resources.get::<Plants3D>().unwrap().sown(firs).unwrap().places.clone()
+        };
+        assert!(view.end_stroke(true) && trees.len() > 3, "{}", trees.len());
+        let document = view.document.as_ref().unwrap();
+        let ferns = document.entities[0].components.iter().find(|component| component.name == "ferns").unwrap();
+        let painted = document::field_value(&ferns.fields, &document.source, &["painted"]).map(document::unquote).unwrap();
+        let paint = horizon::components3d::PlantPaint::read(&painted).unwrap();
+        let trunks: Vec<_> = trees.iter().map(|tree| Vec2::new(tree.at.x, tree.at.z)).filter(|trunk| trunk.length() < 5.0).collect();
+        assert!(!trunks.is_empty() && trunks.iter().all(|trunk| paint.at(*trunk).is_some_and(|share| share > 0.9)), "{trunks:?}");
+        let few = |place: Vec2| place.length() < 5.0 && paint.at(place).is_some_and(|share| share > 0.1 && share < 0.6);
+        assert!((-10..10).any(|x| (-10..10).any(|z| few(Vec2::new(x as f32, z as f32) * 0.5 + 0.25))), "there are as many everywhere");
+
+        let document = view.document.as_mut().unwrap();
+        (0..4).for_each(|_| document.undo());
+        assert_eq!(document.source, bare);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Land from the menu is sculpted while the button is held, one stroke is one step back, and its files have it once it is saved.
     #[test]
     fn land_is_sculpted_undone_saved_and_comes_back_after_a_crash() {
@@ -4039,27 +4304,7 @@ mod tests {
             view.load(path.clone());
             view
         };
-        let look = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
-            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            seen.scene.read(document);
-            assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
-            document.lands.show(&mut seen.scene.world);
-            seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
-            let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
-            let started = Instant::now();
-            loop {
-                seen.library.provide(&mut seen.scene.world);
-                seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
-                if !seen.stage.extractor.waits_for_heights() {
-                    break;
-                }
-                assert!(started.elapsed().as_secs() < 20, "the heights never came");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let library = seen.library.clone();
-            seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
-        };
+        let look = |view: &mut EngineWorkspaceView| see_land(view, &root, &path);
         let mut view = open();
         assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
         let fresh = view.document.as_ref().unwrap().source.clone();
@@ -4067,6 +4312,7 @@ mod tests {
         assert!(fresh.contains("TerrainLayer3D earth") && !fresh.contains("Mesh3D"), "{fresh}");
         assert_eq!((view.selected, view.viewport.tool), (Some(0), Tool::Rect), "the brush is in the hand");
         look(&mut view);
+        view.press_3d(Chip::Mode(Mode::Sculpt));
         assert_eq!(view.paints(), Some(Paints::Land(horizon::terrain::Tool::Raise)));
 
         let height = |view: &EngineWorkspaceView| {

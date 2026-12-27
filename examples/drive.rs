@@ -1,6 +1,8 @@
 //! Uses Hex as a person does, without a window, and takes screenshots and films of it.
 //!
-//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1] [--engine-size 1440x900] [--engine-scale 1]`
+//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1] [--engine-size 1440x900] [--engine-scale 1] [--blind]`
+//!
+//! With `--blind` nothing is drawn and no GPU is needed. What `say` then tells of the longest frame is what Hex itself takes.
 //!
 //! The script is a file with one step on a line. A step sees frames at 60 a second until it is over, so servers
 //! and threads answer as they do in the window.
@@ -62,11 +64,17 @@ struct Live {
 
 struct Window {
     engine: GameEngine,
-    target: RenderTarget,
-    pipeline: Pipeline2D,
+    /// `None` with `--blind`.
+    screen: Option<Screen>,
     scale: f32,
     at: Vec2,
     held: Modifiers,
+}
+
+/// What the frames of a window are drawn on.
+struct Screen {
+    target: RenderTarget,
+    pipeline: Pipeline2D,
 }
 
 struct Hex {
@@ -75,7 +83,8 @@ struct Hex {
     /// The window the steps go to.
     now: usize,
     engine_size: ([u32; 2], f32),
-    gpu: GraphicsDevice,
+    /// `None` with `--blind`.
+    gpu: Option<GraphicsDevice>,
     /// Made with the first 3D scene that is on show, like the window does it.
     scenes: Option<Box<SceneRenderer3D>>,
     longest: Duration,
@@ -85,25 +94,30 @@ struct Hex {
 }
 
 impl Window {
-    fn new<S: Scene + 'static>(gpu: &GraphicsDevice, scene: S, size: [u32; 2], scale: f32) -> Self {
+    fn new<S: Scene + 'static>(gpu: Option<&GraphicsDevice>, scene: S, size: [u32; 2], scale: f32) -> Self {
         let pixels = size.map(|side| (side as f32 * scale) as u32);
-        let target = gpu.target(pixels[0], pixels[1]).expect("a target");
-        let pipeline = Pipeline2D::new(gpu, RenderTarget::FORMAT);
+        let screen = gpu.map(|gpu| Screen {
+            target: gpu.target(pixels[0], pixels[1]).expect("a target"),
+            pipeline: Pipeline2D::new(gpu, RenderTarget::FORMAT),
+        });
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
         engine.resize(pixels, scale);
         engine.set_scene(scene);
         engine.push_input(InputEvent::Focus(true));
-        Self { engine, target, pipeline, scale, at: Vec2::ZERO, held: Modifiers::default() }
+        Self { engine, screen, scale, at: Vec2::ZERO, held: Modifiers::default() }
     }
 
-    fn resize(&mut self, gpu: &GraphicsDevice, size: [u32; 2], scale: f32) {
+    fn resize(&mut self, gpu: Option<&GraphicsDevice>, size: [u32; 2], scale: f32) {
         let pixels = size.map(|side| (side as f32 * scale) as u32);
-        self.target = gpu.target(pixels[0], pixels[1]).expect("a target");
+        if let (Some(gpu), Some(screen)) = (gpu, &mut self.screen) {
+            screen.target = gpu.target(pixels[0], pixels[1]).expect("a target");
+        }
         self.scale = scale;
         self.engine.resize(pixels, scale);
     }
 
     fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Option<Box<SceneRenderer3D>>) {
+        let Some(screen) = &mut self.screen else { return };
         let frame = self.engine.frame();
         let mut input = FrameInput2D::new(&frame.canvas)
             .with_clear(Some(frame.clear_color))
@@ -118,12 +132,12 @@ impl Window {
             gpu.submit(encoder);
             input = input.with_layers(scenes.layers());
         }
-        self.pipeline.apply_presentation(&frame.presentation);
-        self.pipeline
-            .render_target(&self.target, frame.scale_factor, input)
-            .expect("a frame");
+        screen.pipeline.apply_presentation(&frame.presentation);
+        screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
     }
+}
 
+impl Screen {
     fn save(&self, gpu: &GraphicsDevice, path: &Path, area: [u32; 4]) {
         self.read(gpu, area).save_png(path).expect("the picture is written");
     }
@@ -137,11 +151,11 @@ impl Window {
 }
 
 impl Hex {
-    fn new(options: LaunchOptions, size: [u32; 2], scale: f32, engine_size: ([u32; 2], f32)) -> Self {
+    fn new(options: LaunchOptions, size: [u32; 2], scale: f32, engine_size: ([u32; 2], f32), blind: bool) -> Self {
         // The same device as Hex's window has, or its 3D scenes are drawn in another way here.
         let instance = GraphicsDevice::instance_3d();
-        let (gpu, _) = pollster::block_on(GraphicsDevice::request_3d(&instance, None)).expect("a GPU");
-        let first = Window::new(&gpu, CodeWindow::by_hand(HexApp::new(options)), size, scale);
+        let gpu = (!blind).then(|| pollster::block_on(GraphicsDevice::request_3d(&instance, None)).expect("a GPU").0);
+        let first = Window::new(gpu.as_ref(), CodeWindow::by_hand(HexApp::new(options)), size, scale);
         Self {
             windows: vec![first],
             now: 0,
@@ -186,8 +200,9 @@ impl Hex {
             self.render();
             let number = film.seen / film.every;
             for (window, before) in self.windows.iter().zip(["", "engine-"]) {
-                let [width, height] = window.target.size();
-                window.save(&self.gpu, &film.folder.join(format!("{before}{number:05}.png")), [0, 0, width, height]);
+                let (Some(gpu), Some(screen)) = (&self.gpu, &window.screen) else { continue };
+                let [width, height] = screen.target.size();
+                screen.save(gpu, &film.folder.join(format!("{before}{number:05}.png")), [0, 0, width, height]);
             }
             let window = &self.windows[self.now];
             let at = window.at * window.scale;
@@ -210,8 +225,9 @@ impl Hex {
         live.last = Some(Instant::now());
         for (index, window) in self.windows.iter().enumerate() {
             let name = format!("{}{:05}.png", ["", "engine-"][index], film.seen);
-            let [width, height] = window.target.size();
-            let (picture, path) = (window.read(&self.gpu, [0, 0, width, height]), film.folder.join(&name));
+            let (Some(gpu), Some(screen)) = (&self.gpu, &window.screen) else { continue };
+            let [width, height] = screen.target.size();
+            let (picture, path) = (screen.read(gpu, [0, 0, width, height]), film.folder.join(&name));
             live.saving.push(std::thread::spawn(move || picture.save_png(path).expect("the picture is written")));
             // How long the one before was to be seen is only known now.
             let list = &mut live.lists[index];
@@ -229,7 +245,7 @@ impl Hex {
         self.longest = self.longest.max(began.elapsed());
         if let Some((_, scene)) = self.code().take_wanted() {
             let (size, scale) = self.engine_size;
-            let window = Window::new(&self.gpu, scene, size, scale);
+            let window = Window::new(self.gpu.as_ref(), scene, size, scale);
             self.windows.push(window);
         }
         if self.windows.len() > 1 && self.code().app().engine_window_closes() {
@@ -239,8 +255,9 @@ impl Hex {
         if let Some(mut times) = self.times.take() {
             self.render();
             // The pixel is there once the GPU is done with the frame.
-            let target = &self.windows[self.now].target;
-            _ = pollster::block_on(target.read_rgba_region(&self.gpu, 0, 0, 1, 1)).expect("a pixel");
+            if let (Some(gpu), Some(screen)) = (&self.gpu, &self.windows[self.now].screen) {
+                _ = pollster::block_on(screen.target.read_rgba_region(gpu, 0, 0, 1, 1)).expect("a pixel");
+            }
             times.push(began.elapsed().as_secs_f64() * 1000.0);
             self.times = Some(times);
         }
@@ -264,8 +281,9 @@ impl Hex {
     }
 
     fn render(&mut self) {
+        let Some(gpu) = &self.gpu else { return };
         for window in &mut self.windows {
-            window.render(&self.gpu, &mut self.scenes);
+            window.render(gpu, &mut self.scenes);
         }
     }
 
@@ -275,13 +293,14 @@ impl Hex {
             self.draw();
         }
         let window = &self.windows[self.now];
-        let [full_width, full_height] = window.target.size();
+        let (Some(gpu), Some(screen)) = (&self.gpu, &window.screen) else { return };
+        let [full_width, full_height] = screen.target.size();
         let [x, y, width, height] = part.map_or([0, 0, full_width, full_height], |part| {
             let [x, y, width, height] = part.map(|n| (n * window.scale) as u32);
             let (x, y) = (x.min(full_width - 1), y.min(full_height - 1));
             [x, y, width.min(full_width - x), height.min(full_height - y)]
         });
-        window.save(&self.gpu, path, [x, y, width, height]);
+        screen.save(gpu, path, [x, y, width, height]);
     }
 
     fn hold(&mut self, held: Modifiers) {
@@ -441,7 +460,7 @@ impl Hex {
             "in" => self.go_to(usize::from(rest == "engine")),
             "size" => {
                 let size = [number(0) as u32, number(1) as u32];
-                self.windows[self.now].resize(&self.gpu, size, number(2));
+                self.windows[self.now].resize(self.gpu.as_ref(), size, number(2));
             }
             _ => panic!("no step {step}"),
         }
@@ -465,7 +484,7 @@ fn main() {
         std::env::var_os("HEX_RUST_DATA_DIR").is_some(),
         "HEX_RUST_DATA_DIR has to say where the settings of this run go"
     );
-    let (mut size, mut scale, mut given) = ([1440, 900], 1.0, Vec::new());
+    let (mut size, mut scale, mut blind, mut given) = ([1440, 900], 1.0, false, Vec::new());
     let mut engine_size = (size, scale);
     let sides = |value: String| {
         let (width, height) = value.split_once('x').expect("a width and a height");
@@ -479,6 +498,7 @@ fn main() {
             "--engine-size" => engine_size.0 = sides(value()),
             "--scale" => scale = value().parse().expect("a number"),
             "--engine-scale" => engine_size.1 = value().parse().expect("a number"),
+            "--blind" => blind = true,
             _ => given.push(arg),
         }
     }
@@ -493,7 +513,7 @@ fn main() {
         ..LaunchOptions::default()
     };
     let began = Instant::now();
-    let mut hex = Hex::new(options, size, scale, engine_size);
+    let mut hex = Hex::new(options, size, scale, engine_size, blind);
     let folder = folder.unwrap_or_default();
     hex.wait(Duration::from_millis(500));
     for line in script

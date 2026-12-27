@@ -83,6 +83,7 @@ const SLIDERS: &[(&str, &[(&str, f32, f32, &str)])] = &[
             ("lens_dirt_intensity", 0.0, 1.0, ""),
         ],
     ),
+    ("River3D", &[("turbulence", 0.0, 3.0, ""), ("foam", 0.0, 1.0, "")]),
 ];
 
 pub(super) fn shown(kind: &str, field: &str) -> Option<((f32, f32), &'static str)> {

@@ -260,7 +260,7 @@ mod tests {
     use std::path::Path;
 
     use glam::{IVec2, Quat, Vec2};
-    use horizon::components3d::PrototypeBlock3D;
+    use horizon::components3d::{GroundPart3D, PrototypeBlock3D, TerrainLayer3D};
     use horizon::terrain::{Area, Heights};
 
     use super::super::super::blockout;
@@ -363,6 +363,25 @@ mod tests {
         seen.scene.read(document);
         let path = seen.scene.world.query::<Terrain3D>().next().unwrap().1.heights.clone();
         seen.scene.world.resources.get_or_default::<TerrainHeights3D>().sculpt(&path, heights, None);
+    }
+
+    /// With their textures, and rock comes by itself where it gets steep.
+    #[test]
+    fn a_new_terrain_has_grass_a_path_rock_and_forest_floor() {
+        let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
+        let document = view.document.as_mut().unwrap();
+        let parts = crate::engine::sculpt3d::components(document, Path::new(""), "Terrain", 128.0, true);
+        document.create_group("Terrain", Vec3::ZERO, parts).unwrap();
+        let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+        seen.scene.read(document);
+        let layers: Vec<_> = seen.scene.world.query::<TerrainLayer3D>().map(|(_, layer)| layer.clone()).collect();
+        let parts = [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
+        assert_eq!(layers.iter().map(|layer| layer.paint).collect::<Vec<_>>(), parts, "{}", document.source);
+        assert_eq!(layers.iter().map(|layer| layer.slope_min).collect::<Vec<_>>(), [0.0, 0.0, 36.0, 0.0]);
+        for (layer, name) in layers.iter().zip(["grass", "earth_path", "rock_steep", "forest_floor"]) {
+            let maps = [&layer.base_color_map, &layer.normal_map, &layer.orm_map, &layer.height_map].map(|map| map.as_str().to_owned());
+            assert_eq!(maps, ["color", "normal", "orm", "height"].map(|map| format!("textures/grounds/{name}_{map}.jpg")));
+        }
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
+use horizon::core::diagnostics::SlowRender;
 
 use super::ground3d::Kept;
 use super::lands::{Land, Lands, Sculpted};
@@ -1343,6 +1344,7 @@ impl Document {
     }
 
     fn patch(&mut self, mut edits: Vec<Change>, record: bool) -> Result<(), String> {
+        let _slow = SlowRender::scope("the text of a scene", "change");
         edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
             return Err("Two changes of the text are in the same place".into());
@@ -2355,6 +2357,11 @@ impl Document {
         })
     }
 
+    /// Adds components that are written already as a scene has them, all of them as one edit.
+    pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
+        self.as_one_edit(|document| document.patch(document.append(&document.entities[index].block, parts), false))
+    }
+
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
         let node = &self.entities[index];
         if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
@@ -2397,6 +2404,13 @@ impl Document {
         value: String,
     ) -> Result<(), String> {
         self.patch(self.field_edits(self.fields_of(index, component), [(key, value)]), false)
+    }
+
+    /// The same field of several components at once, which reads the document again only once.
+    pub(super) fn preview_fields(&mut self, index: usize, key: &str, values: Vec<(usize, String)>) -> Result<(), String> {
+        let edits = |(component, value)| self.field_edits(self.fields_of(index, Some(component)), [(key, value)]);
+        let edits = values.into_iter().flat_map(edits).collect();
+        self.patch(edits, false)
     }
 
     /// Whose field an override such as `sprite.tint` or `Arm.sprite.tint` of `index` sets, and its name. What isn't in

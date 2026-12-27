@@ -12,6 +12,7 @@ use horizon::assets2d::{Assets2D, ComponentSpec, EntitySpec, Registry, SpawnCont
 use horizon::components3d::{DirectionalLight3D, Environment3D, EnvironmentPreset3D, OmniLight3D, SpotLight3D};
 use horizon::content::{ContentSource, ContentStore, DiskSource};
 use horizon::core::Color;
+use horizon::core::diagnostics::SlowRender;
 use horizon::nature::Weather;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
@@ -259,6 +260,7 @@ impl DocumentWorld3D {
         if self.revision == document.revision() {
             return false;
         }
+        let _slow = SlowRender::scope("the world of a scene", "follow its text");
         self.revision = document.revision();
         self.paths = None;
         let path = self.source.resolve_path(&document.path.to_string_lossy());
@@ -411,6 +413,17 @@ impl DocumentWorld3D {
 
     pub fn id_of(&self, index: usize) -> Option<EntityId> {
         *self.ids.get(index)?
+    }
+
+    /// The components in the world of those that an entity of the document has, in the same order. `None` for one that isn't there, such as
+    /// a script, or as long as the world doesn't show the document as it is now.
+    pub fn components_of(&self, document: &Document, index: usize) -> Vec<Option<ComponentId>> {
+        fn find(nodes: &[Node], id: EntityId) -> Option<&Node> {
+            nodes.iter().find_map(|node| if node.id == id { Some(node) } else { find(&node.children, id) })
+        }
+        let node = self.id_of(index).filter(|_| self.is_up_to_date(document)).and_then(|id| find(&self.nodes, id));
+        let known = |name: &str| node?.components.iter().find(|(spec, _)| spec.name == name)?.1;
+        document.entities[index].components.iter().map(|component| known(&component.name)).collect()
     }
 
     /// Lets the environment of an entity look like a preset. The document knows nothing of that, so whoever does it gives back
@@ -642,19 +655,8 @@ impl Apply<'_> {
             let was = old.iter().position(same).map(|at| old.remove(at));
             let id = match was {
                 Some((was, id)) if was == *wanted => id,
-                // Changed where it is, so that what is drawn keeps its place. A field that went away needs its
-                // default again, and with two of a kind the registry would take the first.
-                Some((was, Some(id))) if keeps_fields(&was, wanted) && is_alone(spec, wanted) => {
-                    self.registry.update_or_add_component(
-                        self.world,
-                        node.id,
-                        &mut self.ctx,
-                        &wanted.type_name,
-                        &wanted.properties,
-                        &mut self.report,
-                    );
-                    Some(id)
-                }
+                // Changed where it is, so that what is drawn keeps its place and plants stay where they stand.
+                Some((was, Some(id))) if self.change(id, wanted, !keeps_fields(&was, wanted)) => Some(id),
                 was => {
                     if let Some((_, Some(id))) = was {
                         self.world.remove(id);
@@ -669,6 +671,12 @@ impl Apply<'_> {
                 self.world.remove(id);
             }
         }
+    }
+
+    /// Gives a component what is written now. A field that went away needs its default again, and then it is `anew`.
+    fn change(&mut self, id: ComponentId, wanted: &ComponentSpec, anew: bool) -> bool {
+        let (kind, fields) = (&wanted.type_name, &wanted.properties);
+        self.registry.update_component(self.world, id, &mut self.ctx, kind, fields, anew, &mut self.report)
     }
 
     /// `None` for what the engine doesn't know, such as a script, which has no part in this world.
@@ -703,10 +711,6 @@ fn place(pose: &Transform3DSpec) -> Transform3D {
 
 fn keeps_fields(old: &ComponentSpec, new: &ComponentSpec) -> bool {
     old.properties.iter().all(|(key, _)| new.properties.iter().any(|(other, _)| other == key))
-}
-
-fn is_alone(spec: &EntitySpec, component: &ComponentSpec) -> bool {
-    spec.components.iter().filter(|other| other.type_name == component.type_name).count() == 1
 }
 
 /// The parts of `'a.scene.hor' is not a usable scene: 3:5: what is wrong`, the line and column counted from 1. Of several

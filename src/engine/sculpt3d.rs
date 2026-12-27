@@ -73,6 +73,11 @@ impl Lies {
         Some(world.resources.get::<TerrainHeights3D>()?.get(&self.path)?.clone().with_cell(self.cell))
     }
 
+    /// How low and how high it goes, in metres of its own.
+    pub fn range(&self, world: &World) -> Option<(f32, f32)> {
+        Some(self.heights(world)?.range(self.area))
+    }
+
     /// Where a ray meets the land.
     pub fn touch(&self, world: &World, (from, along): (Vec3, Vec3), far: f32) -> Option<Vec3> {
         let back = self.place.inverse();
@@ -180,13 +185,21 @@ impl Stroke {
 /// Land to begin with, by name, with the metres of a side.
 pub(super) const LANDS: [(&str, f32); 3] = [("Yard terrain, 128 m", 128.0), ("Valley terrain, 256 m", 256.0), ("Region terrain, 512 m", 512.0)];
 
-/// The components of new land, as a scene has them: its heights in a folder of its own, grass, and earth to paint.
-pub(super) fn components(document: &Document, root: &Path, name: &str, side: f32) -> Vec<String> {
+/// The components of new land, as a scene has them: its heights in a folder of its own, and the layers to paint. They are the
+/// ones of [`grounds3d`](super::grounds3d) if the project has their textures, and otherwise grass and earth in plain colors.
+pub(super) fn components(document: &Document, root: &Path, name: &str, side: f32, textures: bool) -> Vec<String> {
     let folder = quoted(&free_path(document, Kept::Land, name, root));
     let [earth, grass] = document::GROUND_COLORS;
     let part = |head: String, fields: &[String]| block_text(&head, fields);
+    let land = [format!("size: ({side}, {side})"), format!("heights: {folder}")];
+    if textures {
+        let land = [&land[..], &["sharpness: 0.7".into()]].concat();
+        let layers = super::grounds3d::layers();
+        let layers = layers.into_iter().map(|(head, fields)| part(head, &fields));
+        return std::iter::once(part(format!("{GROUND} {GROUND_FIELD}"), &land)).chain(layers).collect();
+    }
     vec![
-        part(format!("{GROUND} {GROUND_FIELD}"), &[format!("size: ({side}, {side})"), format!("heights: {folder}")]),
+        part(format!("{GROUND} {GROUND_FIELD}"), &land),
         part("TerrainLayer3D grass".into(), &[format!("base_color: {grass}")]),
         part("TerrainLayer3D earth".into(), &["paint: red".into(), format!("base_color: {earth}")]),
     ]
