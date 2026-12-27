@@ -2,7 +2,7 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
-## Release 17
+## Release 17, 27 December 2026
 
 ### New
 
@@ -13,7 +13,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The brush for a terrain has three modes at its top:** sculpting the land, painting its ground, and what grows on it. Each place to paint is a tile with a picture of it. The single plants of a terrain are in a list of their own that is closed at first, for whoever wants more ferns in one corner.
 - **A stroke is seen while it is painted.** The brush gives its plants straight to the viewport, and only what lies under it grows anew. The scene gets the text once, at the end of the stroke. On a land of 256 by 256 m with a hundred kinds of plants Hex used to stop for a second at a time.
 - **A field of plants that is added to a terrain is as large as the terrain** and grows on its base alone, so paths stay free.
-- **A new terrain begins with four real grounds:** grass, an earth path to paint, rock that comes by itself where it is steeper than 36 degrees, and the floor of a forest. Hex copies their textures into `textures/grounds` of the project, 19 MB, and nothing is downloaded. Until they come with Hex they are read from the folder in `HEX_GROUNDS`. If they aren't there, the terrain has plain colors as before and the Console says why.
+- **A new terrain can begin with four real grounds:** grass, an earth path to paint, rock that comes by itself where it is steeper than 36 degrees, and the floor of a forest. Their textures don't come with Hex yet. Whoever has some names their folder in `HEX_GROUNDS`, and Hex copies them into `textures/grounds` of the project. Without them a new terrain has plain colors as before, and the Console says why.
 
 ### Better
 
@@ -26,6 +26,14 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Add Watch and Patch the Fault** open the Debug Console with the beginning of the command typed. They used to say in the status bar how it is done.
 - **Ctrl+Shift+B builds from the terminal too.** Three commands that the terminal offered and that did nothing are gone.
 - **Ctrl+R in the terminal is the shell's own search through its history.** Hex used to take the key for a list that was always empty. The command Terminal: Run Recent Command lists what was run in the terminals that are open and puts the line you pick on the prompt. The settings Command history and History size, which did nothing in Hex, are gone.
+
+### Known faults
+
+- **Publishing a 3D project takes longer than with release 16,** because its light is baked for longer. A small yard took 27 seconds in place of 19 on an RTX 3060.
+- On Vulkan the very first start of Hex needs about 4 seconds longer until its 3D view is there, 11.6 in place of 7.5 on an RTX 3060, once for each computer and version. Later starts take about a second, and with DirectX 12, which Hex uses on Windows, all starts take as long as before.
+- Zsh, Fish and the shells of WSL don't tell Hex yet where a command begins.
+- An editor can be split into two halves, not into more.
+- Hex switches off most programs that a repository's own settings can start, but this isn't complete yet. Folders from strangers that have a `.git` inside shouldn't be opened yet.
 
 ## Release 16, 27 December 2026
 
