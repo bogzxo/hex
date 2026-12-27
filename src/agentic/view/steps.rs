@@ -141,8 +141,11 @@ impl StepPaint<'_> {
         let kept = result.as_ref().map_or(0.0, |(_, gap, said)| (gap + self.ui.measure(said, text::SIDE).x).min(room.width * 0.6));
         let words = if step.runs { t.info() } else { t.ink() };
         let mut x = room.x;
+        // Code stands on the same line as the words beside it, although its letters are of another size.
+        let line = |font: &Font, px: f32| font.ascent(px) - font.line_height(px) * 0.5;
+        let lower = (line(self.ui, text::SIDE) - line(self.mono, text::SMALL)).round();
         for (is_code, piece) in pieces(&step.says) {
-            let place = Rect::new(x, at.y, room.right() - kept - x, ROW);
+            let place = Rect::new(x, at.y + if is_code { lower } else { 0.0 }, room.right() - kept - x, ROW);
             if place.width < space::GAP {
                 break;
             }

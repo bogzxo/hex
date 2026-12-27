@@ -337,6 +337,41 @@ fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
     });
 }
 
+/// The person types in a script that a command of the agent changes at the same moment. Neither the change nor its undo takes a letter
+/// of theirs, and nothing of theirs comes to the disk before they save it.
+#[test]
+fn what_the_person_types_beside_an_agent_stays() {
+    alone("agents::what_the_person_types_beside_an_agent_stays", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        fs::write(project.join("icon.png"), [137_u8, 80, 78, 71, 0]).expect("an image");
+        let script = project.join("scripts/Game.hor");
+        let saved = fs::read_to_string(&script).expect("the script");
+        let before = everything(&project);
+        app(window).dispatch(AppAction::OpenFile(script.clone()));
+        window.comes_to_rest();
+        window.types("// mine ");
+        let typed = window.text();
+        assert_eq!(typed, format!("// mine {saved}"));
+
+        let stand_in = StandIn::new("tidies-beside", "", true);
+        let kind = ProviderKind::ClaudeCode;
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        let chat = hex.agentic_state.fleet.new_chat(kind, 0);
+        hex.agentic_ask("tidy".to_owned());
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert!(fs::read_to_string(&script).expect("the script").contains("=> 1"), "the agent has changed it on the disk");
+        window.comes_to_rest();
+        assert_eq!(window.text(), typed);
+        assert_eq!(app(window).chat_undoes(), "Undid 5 files.");
+        window.comes_to_rest();
+        assert_eq!(everything(&project), before);
+        assert_eq!(window.text(), typed);
+    });
+}
+
 /// A program that stands in for the agent repairs the game. What it does first doesn't hold, which Hex sees by itself and tells it.
 #[test]
 fn a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds() {

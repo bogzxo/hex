@@ -138,6 +138,38 @@ impl Step {
         step
     }
 
+    /// Whether a file or a folder was read, and there is nothing else to say about it.
+    #[must_use]
+    pub fn is_reading(&self) -> bool {
+        matches!(self.tool.as_str(), "read_file" | "read") && !self.runs && !self.failed && self.result.is_none() && self.images.is_empty()
+    }
+
+    /// Several files that were read in a row, as one row. It opens to their names.
+    #[must_use]
+    pub fn together(all: &[Self]) -> Self {
+        let name = |step: &Self| step.says.split('`').nth(1).unwrap_or("a file").to_owned();
+        let mut names: Vec<String> = Vec::new();
+        for step in all {
+            let name = name(step);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let mut step = Self::begins(0, "read_file", &Map::new());
+        step.says = match names.as_slice() {
+            [one] => format!("Read `{one}` in {} parts", all.len()),
+            [first, ..] => format!("Read `{first}` and {} more", names.len() - 1),
+            [] => "Read files".to_owned(),
+        };
+        step.took_ms = all.iter().map(|step| step.took_ms).sum();
+        if all.iter().any(|step| !step.took.is_empty()) {
+            step.took = time(Duration::from_millis(step.took_ms));
+        }
+        step.answer = all.iter().map(|step| step.line().trim_start_matches("Read ").to_owned()).collect::<Vec<_>>().join("\n");
+        step.runs = false;
+        step
+    }
+
     /// The first image that it made of a scene, and from where.
     #[must_use]
     pub fn seen(&self) -> Option<(&Shot, &LookFrom)> {

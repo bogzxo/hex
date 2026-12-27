@@ -3,6 +3,8 @@
 //! A message is broken into lines once, and again only when it, the width or a font has changed. So a long chat costs as much to
 //! draw as the part of it that is in sight.
 
+use std::borrow::Cow;
+
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
@@ -34,6 +36,9 @@ struct Key {
     wide: u32,
     fonts: [usize; 2],
     is_turned: bool,
+    /// How many messages the row stands for. Files that are read one after the other are one row, that of the first, and the
+    /// others have 0.
+    together: usize,
 }
 
 /// A message in lines, and what it was made from.
@@ -71,10 +76,11 @@ enum Block {
 }
 
 impl Block {
-    /// With the room below it.
-    fn high(&self) -> f32 {
+    /// With the room below it, which is smaller between the entries of a list.
+    fn high(&self, next: Option<&Self>) -> f32 {
+        let is_entry = |block: &Self| matches!(block, Self::Words { mark, .. } if !mark.is_empty());
         match self {
-            Self::Words { rows, mark, .. } => rows.len() as f32 * LINE + if mark.is_empty() { space::GAP } else { space::TIGHT },
+            Self::Words { rows, .. } => rows.len() as f32 * LINE + if is_entry(self) && next.is_some_and(is_entry) { space::TIGHT } else { space::GAP },
             Self::Code { lines, .. } => Self::code_high(lines.len()) + space::GAP,
             Self::Table { rows, .. } => (rows.len() + 1) as f32 * height::BUTTON + space::GAP,
             Self::Rule => space::EDGE + space::GAP,
@@ -88,29 +94,33 @@ impl Block {
 
 enum Entry {
     /// What the person said, and above it what that names, each in its place on the column.
-    Own { lines: Vec<String>, wide: f32, named: Vec<(Mention, Rect)> },
+    Own { rows: Rows, wide: f32, named: Vec<(Mention, Rect)> },
     Error(Vec<String>),
     Notice(Vec<String>),
     /// A call of a tool, of Hex or of the program itself.
     Step(StepRow),
+    /// It is in the row above.
+    Within,
     Answer(Vec<Block>),
 }
 
 impl Entry {
     fn high(&self) -> f32 {
         match self {
-            Self::Own { lines, named, .. } => named_high(named) + lines.len() as f32 * LINE + space::GAP * 2.0,
+            Self::Own { rows, named, .. } => named_high(named) + rows.len() as f32 * LINE + space::GAP * 2.0,
             Self::Error(lines) => lines.len() as f32 * LINE + space::GAP * 3.0 + height::BUTTON,
             Self::Notice(lines) => lines.len() as f32 * LINE,
             Self::Step(row) => row.h,
+            Self::Within => 0.0,
             // The last part needs no room below it.
-            Self::Answer(blocks) => (blocks.iter().map(Block::high).sum::<f32>() - space::GAP).max(LINE),
+            Self::Answer(blocks) => (blocks.iter().enumerate().map(|(at, block)| block.high(blocks.get(at + 1))).sum::<f32>() - space::GAP).max(LINE),
         }
     }
 
     /// The room between this and the next. Steps stand close together.
     fn gap_to(&self, next: Option<&Self>) -> f32 {
-        if matches!((self, next), (Self::Step(_), Some(Self::Step(_)))) { 0.0 } else { space::EDGE }
+        let is_step = |entry: &Self| matches!(entry, Self::Step(_) | Self::Within);
+        if is_step(self) && next.is_some_and(is_step) { 0.0 } else { space::EDGE }
     }
 }
 
@@ -232,24 +242,83 @@ fn blocks_of(fonts: &Fonts, said: &str, wide: f32) -> Vec<Block> {
     parse_markdown(said).into_iter().map(block).collect()
 }
 
-fn lay_out(fonts: &Fonts, message: &ViewMessage, is_turned: bool, wide: f32) -> Entry {
+/// The call that a message is about, if it is about one.
+fn step_of(message: &ViewMessage) -> Option<Cow<'_, Step>> {
+    match &message.step {
+        _ if message.error => None,
+        Some(step) => Some(Cow::Borrowed(step)),
+        None => (message.role == Role::Tool).then(|| Cow::Owned(Step::of_own(&message.text))),
+    }
+}
+
+/// Whether a message only says that a file was read. That is asked of all of them in every frame.
+fn is_reading(message: &ViewMessage) -> bool {
+    let own = || message.role == Role::Tool && message.text.starts_with("Read ");
+    !message.error && message.step.as_ref().map_or_else(own, Step::is_reading)
+}
+
+/// How many messages the row of each stands for.
+fn together(messages: &[ViewMessage]) -> Vec<usize> {
+    let mut all = vec![1; messages.len()];
+    let mut first = None;
+    for (at, message) in messages.iter().enumerate() {
+        if is_reading(message) {
+            match first {
+                None => first = Some(at),
+                Some(first) => (all[first], all[at]) = (all[first] + 1, 0),
+            }
+        } else {
+            first = None;
+        }
+    }
+    all
+}
+
+/// What the person typed is shown as it is, but for the marks around a piece of code.
+fn typed(line: &str) -> Option<Vec<InlineSpan>> {
+    let parts: Vec<&str> = line.split('`').collect();
+    let has_code = parts.len() > 2 && parts.len() % 2 == 1 && parts.iter().skip(1).step_by(2).all(|code| !code.trim().is_empty());
+    let span = |(at, part): (usize, &&str)| if at % 2 == 1 { InlineSpan::Code((*part).to_owned()) } else { InlineSpan::Text((*part).to_owned()) };
+    has_code.then(|| parts.iter().enumerate().map(span).filter(|span| !span.as_str().is_empty()).collect())
+}
+
+/// `messages` begins with the one that is laid out, and has the others that are in its row.
+fn lay_out(fonts: &Fonts, messages: &[ViewMessage], is_turned: bool, wide: f32) -> Entry {
+    let message = &messages[0];
     let broken = |said: &str, px: f32, wide: f32| said.split('\n').flat_map(|line| wrap(&fonts.ui, line, px, wide)).collect::<Vec<_>>();
     let lines = |px: f32, wide: f32| broken(&message.text, px, wide);
     if message.error {
         return Entry::Error(lines(text::NAME, wide - space::EDGE * 2.0));
     }
-    if let Some(step) = &message.step {
-        return Entry::Step(StepRow::new(step, is_turned, wide));
+    if messages.len() > 1 {
+        let steps: Vec<Step> = messages.iter().filter_map(step_of).map(Cow::into_owned).collect();
+        return Entry::Step(StepRow::new(&Step::together(&steps), is_turned, wide));
+    }
+    if let Some(step) = step_of(message) {
+        return Entry::Step(StepRow::new(&step, is_turned, wide));
     }
     match message.role {
         Role::User => {
             let (said, named) = mentions::read(&message.text);
-            let lines = broken(&said, text::NAME, wide * OWN_SHARE - space::EDGE * 2.0);
-            let longest = lines.iter().map(|line| fonts.ui.measure(line, text::NAME).x).fold(0.0, f32::max);
-            Entry::Own { lines, wide: (longest + space::EDGE * 2.0).ceil(), named: places_of(&fonts.ui, named, wide) }
+            let most = wide * OWN_SHARE - space::EDGE * 2.0;
+            let plain = |text: String| vec![Piece { text, x: 0.0, look: Look::Usual }];
+            let rows: Rows = said
+                .split('\n')
+                .flat_map(|line| match typed(line) {
+                    Some(spans) => rows_of(fonts, &spans, text::NAME, most),
+                    None => wrap(&fonts.ui, line, text::NAME, most).into_iter().map(plain).collect(),
+                })
+                .collect();
+            let end = |piece: &Piece| {
+                let (font, px) = font_of(fonts, piece.look, text::NAME);
+                piece.x + font.measure(&piece.text, px).x
+            };
+            let longest = rows.iter().filter_map(|row| row.last()).map(end).fold(0.0, f32::max);
+            Entry::Own { rows, wide: (longest + space::EDGE * 2.0).ceil(), named: places_of(&fonts.ui, named, wide) }
         }
         Role::Notice => Entry::Notice(lines(text::SIDE, wide)),
-        Role::Tool => Entry::Step(StepRow::new(&Step::of_own(&message.text), is_turned, wide)),
+        // It has a step, so it is through already.
+        Role::Tool => Entry::Within,
         Role::Agent => Entry::Answer(blocks_of(fonts, &message.text, wide)),
     }
 }
@@ -264,14 +333,15 @@ fn paint_lines(c: &mut Canvas, font: &Font, lines: &[String], area: Rect, px: f3
 fn paint_rows(c: &mut Canvas, fonts: &Fonts, t: &Theme, rows: &Rows, at: Vec2, px: f32, ink: Color) {
     for (number, row) in rows.iter().enumerate() {
         for piece in row {
+            // All of them stand on the line of the usual letters.
+            let y = at.y + number as f32 * LINE + (LINE - fonts.ui.line_height(px)) * 0.5 + fonts.ui.ascent(px);
             let (font, px) = font_of(fonts, piece.look, px);
             let ink = match piece.look {
                 Look::Code => t.info(),
                 Look::Italic => t.quiet(),
                 Look::Usual | Look::Bold => ink,
             };
-            let y = at.y + number as f32 * LINE + (LINE - font.line_height(px)) * 0.5;
-            c.text(font, &piece.text, Vec2::new((at.x + piece.x).round(), y.round()), px, ink);
+            c.text(font, &piece.text, Vec2::new((at.x + piece.x).round(), (y - font.ascent(px)).round()), px, ink);
         }
     }
 }
@@ -302,7 +372,7 @@ impl Brush<'_> {
         let (t, fonts) = (self.t, self.fonts);
         let mut whole = area;
         match entry {
-            Entry::Own { lines, wide, named } => {
+            Entry::Own { rows, wide, named } => {
                 for (number, (one, place)) in named.iter().enumerate() {
                     let place = Rect::new(area.x + place.x, area.y + place.y, place.width, place.height);
                     let hit = Hit::Named(index, number);
@@ -321,8 +391,9 @@ impl Brush<'_> {
                 whole = Rect::new(area.right() - wide, area.y + above, *wide, area.height - above);
                 parts::lifted(c, t, whole, t.popup_radius(corner::FLOAT), t.filled(), Elevation::Flat);
                 let words = Rect::new(whole.x + space::EDGE, whole.y + space::GAP, whole.width - space::EDGE, whole.height);
-                paint_lines(c, &fonts.ui, lines, words, text::NAME, t.ink());
+                paint_rows(c, fonts, t, rows, words.min(), text::NAME, t.ink());
             }
+            Entry::Within => return,
             Entry::Error(lines) => {
                 parts::lifted(c, t, area, t.radius(corner::BUTTON), t.diff_remove(), Elevation::Flat);
                 let words = Rect::new(area.x + space::EDGE, area.y + space::GAP, area.width - space::EDGE * 2.0, area.height);
@@ -347,7 +418,7 @@ impl Brush<'_> {
             Entry::Answer(blocks) => {
                 let mut y = area.y;
                 for (number, block) in blocks.iter().enumerate() {
-                    let place = Rect::new(area.x, y, area.width, block.high());
+                    let place = Rect::new(area.x, y, area.width, block.high(blocks.get(number + 1)));
                     y = place.bottom();
                     if y >= self.content.y && place.y <= self.content.bottom() {
                         self.block(c, block, place, (index, number), found);
@@ -416,15 +487,16 @@ impl AgenticView {
     fn lay_out_transcript(&self, fonts: &Fonts, wide: f32) {
         let mut laid = self.transcript.borrow_mut();
         laid.truncate(self.snap.messages.len());
+        let together = together(&self.snap.messages);
         for (index, message) in self.snap.messages.iter().enumerate() {
-            let key = Key { wide: wide.to_bits(), fonts: [fonts.ui.id(), fonts.mono.id()], is_turned: self.expanded_tools.contains(&index) };
+            let key = Key { wide: wide.to_bits(), fonts: [fonts.ui.id(), fonts.mono.id()], is_turned: self.expanded_tools.contains(&index), together: together[index] };
             if laid.get(index).is_some_and(|there| there.key == key && there.message == *message) {
                 continue;
             }
             let new = Laid {
                 key,
                 message: message.clone(),
-                entry: lay_out(fonts, message, key.is_turned, wide),
+                entry: if key.together == 0 { Entry::Within } else { lay_out(fonts, &self.snap.messages[index..index + key.together], key.is_turned, wide) },
                 _fonts: [fonts.ui.clone(), fonts.mono.clone()],
             };
             match laid.get_mut(index) {
@@ -522,6 +594,30 @@ mod tests {
         assert_eq!(named_high(&[]), 0.0);
     }
 
+    fn message(role: Role, said: &str) -> ViewMessage {
+        ViewMessage { role, text: said.into(), error: false, step: None }
+    }
+
+    #[test]
+    fn files_that_are_read_in_a_row_are_one_row() {
+        let all = [message(Role::Agent, "I look."), message(Role::Tool, "Read a/One.hor"), message(Role::Tool, "Read a/Two.hor"), message(Role::Tool, "Run ls"), message(Role::Tool, "Read a/One.hor")];
+        assert_eq!(together(&all), [1, 2, 0, 1, 1]);
+        let row = Step::together(&[Step::of_own("Read a/One.hor"), Step::of_own("Read a/Two.hor"), Step::of_own("Read b/Three.hor")]);
+        assert_eq!((row.says.as_str(), row.answer.as_str(), row.took.as_str()), ("Read `One.hor` and 2 more", "One.hor\nTwo.hor\nThree.hor", ""));
+        assert_eq!(Step::together(&[Step::of_own("Read a/One.hor"), Step::of_own("Read a/One.hor")]).says, "Read `One.hor` in 2 parts");
+        // The row takes no more room than another one.
+        let high = |messages: &[ViewMessage]| lay_out(&fonts(), messages, false, 600.0).high();
+        assert_eq!(high(&all[1..3]), high(&all[1..2]));
+    }
+
+    #[test]
+    fn what_was_typed_is_shown_as_it_is_and_code_as_code() {
+        assert_eq!(typed("Rename `a` to `b`."), Some(vec![InlineSpan::Text("Rename ".into()), InlineSpan::Code("a".into()), InlineSpan::Text(" to ".into()), InlineSpan::Code("b".into()), InlineSpan::Text(".".into())]));
+        for plain in ["# a list", "```rust", "a ` alone", "two `` and two ``", ""] {
+            assert_eq!(typed(plain), None, "{plain}");
+        }
+    }
+
     #[test]
     fn lines_break_between_words_and_code_stays_whole() {
         let fonts = fonts();
@@ -550,7 +646,7 @@ mod tests {
 
     #[test]
     fn an_answer_is_as_high_as_its_parts() {
-        let entry = |said: &str| lay_out(&fonts(), &ViewMessage { role: Role::Agent, text: said.into(), error: false, step: None }, false, 600.0).high();
+        let entry = |said: &str| lay_out(&fonts(), &[message(Role::Agent, said)], false, 600.0).high();
         assert_eq!(entry("One line."), LINE);
         assert_eq!(entry("One.\n\nTwo."), LINE * 2.0 + space::GAP);
         assert_eq!(entry(""), LINE, "one that has said nothing yet takes a line");

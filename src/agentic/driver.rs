@@ -335,6 +335,8 @@ pub(super) fn tool_use(name: &str, input: &Value) -> Vec<DriverEvent> {
             out.push(DriverEvent::Plan(items));
         }
         hex if hex.starts_with("mcp__hex__") => out.push(DriverEvent::HexTool),
+        // Claude Code looks up how its own tools are called, which says nothing about the work.
+        "ToolSearch" => {}
         "Bash" => out.push(DriverEvent::Tool(format!(
             "Run {}",
             str_of(input, "command")
