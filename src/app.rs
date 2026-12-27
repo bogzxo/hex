@@ -75,6 +75,7 @@ mod pointer_tests;
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
+mod table_tab;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
@@ -281,6 +282,8 @@ pub struct HexApp {
     conflicts: conflicts::Conflicts,
     multibuffer_state: multibuffer::MultibufferState,
     notebooks_state: notebooks::NotebooksState,
+    /// The table file that is shown as a table in place of its text.
+    table_tab: Option<table_tab::TableTab>,
     subwindows_state: subwindows::SubwindowsState,
     /// The order of the open floating windows.
     windows: horizon_ui::WindowStack,
@@ -418,6 +421,7 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     all.extend(HexApp::multibuffer_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
+        all.extend(HexApp::table_commands());
     }
     all
 }
@@ -498,6 +502,7 @@ impl HexApp {
             conflicts: Default::default(),
             multibuffer_state: Default::default(),
             notebooks_state: Default::default(),
+            table_tab: None,
             subwindows_state: Default::default(),
             windows: Default::default(),
             single_instance: None,
@@ -1541,11 +1546,6 @@ impl HexApp {
             },
         );
         self.workbench_host = Some(wb_id);
-        // Deliver pane/center/tab actions exactly once, tagged with their origin Ui and widget id.
-        if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
-            wb.set_exclusive_routing(true);
-        }
-
         let fast_dusk = crate::dusk_mode::wants_dusk(self.options.face.as_deref())
             && self.module_enabled(crate::modules::ModuleId::Dusk);
 
@@ -2434,6 +2434,7 @@ impl HexApp {
             self.set_status("The keyboard is in the window of the Engine, so nothing was changed in the code.", false);
             return;
         }
+        self.table_keep_typing();
         if self.nav_dispatch(&action) {
             return;
         }
@@ -2782,6 +2783,7 @@ impl HexApp {
             || self.ai_edit_handle_command(cmd)
             || self.multibuffer_run_command(cmd)
             || self.notebooks_run_command(cmd)
+            || self.table_run_command(cmd)
         {
             return true;
         }
@@ -3483,7 +3485,7 @@ impl HexApp {
             // DockWorkbenchHost actions
             if self.workbench_host == Some(widget) {
                 let handled = if let Some(wb) = self.ui.get::<DockWorkbenchHost>(widget) {
-                    self.dock.handle_host_action(&action, Some(&wb.dock_host))
+                    self.dock.handle_host_action(&action, &wb.dock_host)
                 } else {
                     false
                 };
@@ -3504,7 +3506,7 @@ impl HexApp {
         }
 
         // Tab strip + nested-Ui actions from DockWorkbenchHost, delivered once with the origin
-        // Ui and the widget id inside that Ui (exclusive routing is switched on in `build_ui`).
+        // Ui and the widget id inside that Ui.
         let Some(wb_id) = self.workbench_host else {
             return;
         };
@@ -3567,6 +3569,7 @@ impl HexApp {
                     let _ = self.followed_handle_center_action(&action)
                         || self.guidance_handle_center_action(widget, &action)
                         || self.previews_handle_center_action(widget, &action)
+                        || self.table_handle_center_action(widget, &action)
                         || self.vcs_handle_center_action(widget, &action);
                 }
             }
@@ -3817,6 +3820,7 @@ impl HexApp {
             && self.module_enabled(crate::modules::ModuleId::Notebooks)
         {
             self.notebooks_poll(dt);
+            self.table_tick();
         }
         if after_first_frame
             && !dusk_only

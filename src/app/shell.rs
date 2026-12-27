@@ -1001,7 +1001,8 @@ impl HexApp {
     /// Whether the palette names a command that is only good for what is open now, a cell of a notebook for example.
     fn shell_command_applies(&self, id: &str) -> bool {
         match id.split('.').next() {
-            Some("notebook" | "table") => self.notebooks_command_available(id),
+            Some("notebook") => self.notebooks_command_available(id),
+            Some("table") => self.table_command_available(id),
             Some("multibuffer") => self.multibuffer_command_available(id),
             _ => true,
         }

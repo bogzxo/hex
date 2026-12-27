@@ -58,6 +58,3 @@ horizon PairView, two versions of an image
 horizon PictureView, goes into the image view that is there
 horizon PromptWidget, a question with a field or a list
 horizon RenameCard, a name typed where it stands
-horizon SplitHandle, the line between two panes
-horizon TableView, the cells that can be typed in go into the table that is there
-horizon ToolbarBackdrop, the ground of buttons that float over an image

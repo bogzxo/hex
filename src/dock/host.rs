@@ -1,31 +1,23 @@
-//! Retained hosting widget binding document widgets and tool-panel views into
-//! a real [`horizon_ui::dock_widget::DockHost`] and center [`TabStripView`].
-//!
-//! Wires Horizon's `DockExternalZone` / `begin_external_pane_drag` /
-//! `update_external_pane_drag` / `end_external_pane_drag` /
-//! `cancel_external_pane_drag` directly into the Hex workbench layout, with
-//! duplicate-drag guards, `Escape` / capture-loss / focus-loss cancellation,
-//! tab tear-off gestures, and caret-focus retention across tab moves.
+//! The widget that holds the workbench: Horizon's [`DockHost`] with the panels, the tabs of the two groups of editors,
+//! and the [`Ui`] with the documents in the middle.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use horizon_core::{Origin, Rect, Vec2};
-use horizon_docking::{DockDropTarget, DockExternalZone, DockSide};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, InputState, Key, Modifiers, MouseButton, Phase};
 use horizon_layout::{Fill, Style};
+use horizon_ui::containers::Splitter;
 use horizon_ui::dock_widget::DockHost;
 use horizon_ui::editor::CodeEditor;
 use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
-use crate::editor::{SPLIT_GAP, SideBySideDiff};
+use crate::editor::SideBySideDiff;
 
-use super::layout::FocusRegion;
-
-/// Default height of the center document tab strip in logical pixels.
-pub const CENTER_TAB_BAR_HEIGHT: f32 = horizon_ui::look::height::HEAD;
+/// How high a row of tabs is.
+const TAB_BAR_HEIGHT: f32 = horizon_ui::look::height::HEAD;
 
 /// Room before the first editor tab (the tab row is not flush against the sidebar divider).
 const TAB_LEFT_INSET: f32 = horizon_ui::look::space::TIGHT;
@@ -41,20 +33,11 @@ fn strip_rect(tab_rect: Rect) -> Rect {
     )
 }
 
-/// External dock zone id for splitting into the left half of the editor area.
-pub const ZONE_EDITOR_LEFT: &str = "hex.editor.left";
-/// External dock zone id for splitting into the right half of the editor area.
-pub const ZONE_EDITOR_RIGHT: &str = "hex.editor.right";
-/// External dock zone id for dropping file proxies or panes onto the terminal panel.
-pub const ZONE_TERMINAL: &str = "hex.terminal";
-/// External dock zone id for dropping file proxies or panes onto the agents panel.
-pub const ZONE_AGENTS: &str = "hex.agents";
-
 /// Vertical drag distance outside the center tab strip before tab tear-off begins.
 const TAB_TEAR_THRESHOLD_PX: f32 = 8.0;
 
 /// Most routed widget actions kept between two [`DockWorkbenchHost::drain_routed_actions`] calls;
-/// the oldest are dropped past this (counted by [`DockWorkbenchHost::dropped_routed_actions`]).
+/// the oldest are dropped past this.
 const MAX_ROUTED_ACTIONS: usize = 1024;
 
 /// Where the tabs of the second editor group are.
@@ -166,47 +149,32 @@ enum MiddleCapture {
     Pane(String),
 }
 
-/// The queue behind exclusive routing: where nested widget actions wait for the shell, once.
+/// Where the actions of the panels and the documents wait for the app.
 #[derive(Debug, Default)]
 struct ActionRouter {
-    exclusive: bool,
     routed: VecDeque<RoutedAction>,
-    dropped: usize,
 }
 
 impl ActionRouter {
     fn push(&mut self, origin: ActionOrigin, widget: WidgetId, action: Action) {
         if self.routed.len() >= MAX_ROUTED_ACTIONS {
             self.routed.pop_front();
-            self.dropped += 1;
         }
-        self.routed.push_back(RoutedAction {
-            origin,
-            widget,
-            action,
-        });
+        self.routed.push_back(RoutedAction { origin, widget, action });
     }
 }
 
-/// Small hosting widget that composes:
-/// - a real [`DockHost`] for side/bottom/floating tool panels and the center editor slot,
-/// - a retained [`TabStripView`] anchored to the top of the center editor slot, and
-/// - an embedded [`Ui`] hosting the active document/editor widget tree inside the center slot.
+/// The panels, the tabs and the documents of the first window.
 ///
-/// Tool panel contents attach directly to `dock_host` (`ensure_pane_ui`, `set_pane_painter`,
-/// or `set_pane_event_handler`). Events emitted by the tab bar and center editor UI are
-/// drained through [`Self::drain_tab_actions`] and [`Self::drain_center_actions`] without
-/// coupling `Dock` to `HexApp`.
+/// Every action of a widget in here reaches the app once: those of the tabs through [`Self::drain_tab_actions`], the
+/// others through [`Self::drain_routed_actions`], with the widget and where it is. Actions of the [`DockHost`] itself
+/// (`dock.*`) are emitted, for [`super::Dock::handle_host_action`].
 pub struct DockWorkbenchHost {
     /// Underlying Horizon dock host widget owning tool panels, splitters, and pop-outs.
     pub dock_host: DockHost,
     pub(super) dock_layout_revision: Option<(u64, bool)>,
-    /// Height of the center tab bar when tabs are shown.
-    pub tab_bar_height: f32,
     /// Whether the center tab bar is visible.
     pub show_tab_bar: bool,
-    /// Whether clicking or moving a tab preserves the center editor's keyboard caret focus.
-    pub preserve_center_focus: bool,
     /// Width reserved at the right end of the center tab bar for trailing toolbar actions
     /// (`Split`, `Run`, `Config`) so editor tabs clip cleanly before them.
     pub tab_trailing_reserve: f32,
@@ -217,8 +185,6 @@ pub struct DockWorkbenchHost {
     fullscreen_input: InputState,
     theme: Option<Theme>,
     scales: Option<(f32, f32)>,
-    last_bounds: Rect,
-    last_editor_body: Rect,
     last_modifiers: Modifiers,
     center_ui: RefCell<Option<Ui>>,
     center_editor: Option<WidgetId>,
@@ -235,10 +201,9 @@ pub struct DockWorkbenchHost {
     center_captured: bool,
     tabs_captured: bool,
     capture_owner: CaptureOwner,
-    external_drag_active: bool,
     /// The tab under the pointer when the button went down, by its id, since the row moves its tabs meanwhile.
     tab_press: Option<(String, Vec2)>,
-    tab_clicks: super::TabClickTracker,
+    tab_clicks: super::tabs::TabClickTracker,
     /// The closable tab a middle-button press began on; the release on the same tab closes it.
     middle_press: Option<usize>,
     middle_capture: Option<MiddleCapture>,
@@ -246,7 +211,6 @@ pub struct DockWorkbenchHost {
     takes_back: Cell<bool>,
     tab_drag_active: bool,
     pending_tab_actions: VecDeque<(usize, Action)>,
-    pending_center_actions: VecDeque<(WidgetId, Action)>,
     router: ActionRouter,
     kb_region: KbRegion,
     last_focused_pane: Option<String>,
@@ -255,17 +219,7 @@ pub struct DockWorkbenchHost {
     tab_taken: bool,
 }
 
-impl Default for DockWorkbenchHost {
-    fn default() -> Self {
-        Self::new(
-            DockHost::new(),
-            TabStripView::from_labels(std::iter::empty::<&str>()),
-        )
-    }
-}
-
-/// What the center tab strip says in the words the app (and [`super::Dock::handle_tab_action`])
-/// listen for: a tab closed from the keyboard is the same as one closed by its cross or a middle
+/// What the center tab strip says in the words the app listens for: a tab closed from the keyboard is the same as one closed by its cross or a middle
 /// click, `close:{index}`.
 fn normalize_tab_action(action: Action) -> Action {
     match action {
@@ -277,8 +231,12 @@ fn normalize_tab_action(action: Action) -> Action {
     }
 }
 
-/// The tab row fills the bar from its left edge (C# `DawnScene.Tabs`: tabs start at the editor
-/// column's left edge, never centred in the bar).
+/// Where a dragged tab is, or was let go of.
+fn tab_drag(what: &str, at: Vec2) -> Action {
+    Action::Custom(format!("hex.tab_drag_{what}:{:.1}:{:.1}", at.x, at.y))
+}
+
+/// The tab row fills the bar from its left edge.
 fn left_align_tabs(ui: &mut Ui, id: WidgetId) {
     ui.set_style(
         id,
@@ -296,19 +254,16 @@ impl DockWorkbenchHost {
     #[must_use]
     pub fn new(dock_host: DockHost, center_tabs: TabStripView) -> Self {
         let nothing = TabStripView::from_labels(std::iter::empty::<&str>());
+        dock_host.set_retain_pane_actions(true);
         Self {
             dock_host,
             dock_layout_revision: None,
-            tab_bar_height: CENTER_TAB_BAR_HEIGHT,
             show_tab_bar: true,
-            preserve_center_focus: true,
             tab_trailing_reserve: 0.0,
             fullscreen_pane: None,
             fullscreen_input: InputState::default(),
             theme: None,
             scales: None,
-            last_bounds: Rect::ZERO,
-            last_editor_body: Rect::ZERO,
             last_modifiers: Modifiers::default(),
             center_ui: RefCell::new(None),
             center_editor: None,
@@ -323,15 +278,13 @@ impl DockWorkbenchHost {
             center_captured: false,
             tabs_captured: false,
             capture_owner: CaptureOwner::None,
-            external_drag_active: false,
             tab_press: None,
-            tab_clicks: super::TabClickTracker::default(),
+            tab_clicks: super::tabs::TabClickTracker::default(),
             middle_press: None,
             middle_capture: None,
             takes_back: Cell::new(false),
             tab_drag_active: false,
             pending_tab_actions: VecDeque::new(),
-            pending_center_actions: VecDeque::new(),
             router: ActionRouter::default(),
             kb_region: KbRegion::Auto,
             last_focused_pane: None,
@@ -361,40 +314,12 @@ impl DockWorkbenchHost {
         self.center_ui.borrow().as_ref().map(f)
     }
 
-    /// Returns whether an embedded center document [`Ui`] has been created.
-    #[must_use]
-    pub fn has_center_ui(&self) -> bool {
-        self.center_ui.borrow().is_some()
-    }
-
     /// Mutable access to the embedded center document [`Ui`], if created.
     pub fn center_ui_mut(&mut self) -> Option<&mut Ui> {
         self.center_ui.get_mut().as_mut()
     }
 
-    /// Replaces the center document [`Ui`], inheriting current theme and scales if uncustomized.
-    pub fn set_center_ui(&mut self, mut ui: Ui) {
-        if let Some(t) = self.theme
-            && ui.base_theme() == Theme::default()
-        {
-            ui.set_theme(t);
-        }
-        if let Some((ui_scale, display_scale)) = self.scales {
-            ui.set_scales(ui_scale, display_scale);
-        }
-        self.center_input = InputState::default();
-        self.center_captured = false;
-        self.retained_center_focus = ui.focused();
-        *self.center_ui.get_mut() = Some(ui);
-    }
-
-    /// Replaces the center tab strip widget inside the retained tab bar UI without
-    /// disturbing the embedded center editor's keyboard/caret focus.
-    pub fn set_center_tabs(&mut self, strip: TabStripView) {
-        self.set_tabs_of(0, strip);
-    }
-
-    /// The same for one of the two rows of tabs.
+    /// Gives one of the two rows other tabs. The keyboard stays where it is.
     pub fn set_tabs_of(&mut self, row: usize, strip: TabStripView) {
         self.rows[row] = TabRow::new(strip, self.theme, self.scales);
         self.tabs_captured = false;
@@ -430,7 +355,7 @@ impl DockWorkbenchHost {
             SecondRow::None => [row, Rect::ZERO],
             SecondRow::Beside(at) => {
                 let at = at.clamp(0.0, row.width);
-                let first = Rect::new(row.x, row.y, (at - SPLIT_GAP).max(0.0), row.height);
+                let first = Rect::new(row.x, row.y, (at - Splitter::GAP).max(0.0), row.height);
                 [first, Rect::new(row.x + at, row.y, row.width - at, row.height)]
             }
             SecondRow::Below(at) => {
@@ -476,26 +401,18 @@ impl DockWorkbenchHost {
         self.rows[row].view()
     }
 
-    /// Last layout bounds assigned to this workbench host.
-    #[must_use]
-    pub const fn last_bounds(&self) -> Rect {
-        self.last_bounds
-    }
-
     /// Whether the nested [`Ui`] that has the keyboard (the focused tool pane, else the center
     /// document) would take a `Tab` (`Shift+Tab` with `shift`) press, per [`Ui::takes_tab`]. When
     /// it would not (the end of its tab stops, nothing to stop on) the host leaves the key
     /// unconsumed and the parent [`Ui`] walks its own focus order.
-    #[must_use]
-    pub fn takes_tab(&self, shift: bool) -> bool {
+    fn takes_tab(&self, shift: bool) -> bool {
         self.with_target_ui(|ui| ui.takes_tab(shift))
             .unwrap_or(false)
     }
 
     /// Whether the nested [`Ui`] that has the keyboard would take `key` with `modifiers`
     /// ([`Ui::takes_key`]); Tab is answered by [`Self::takes_tab`].
-    #[must_use]
-    pub fn takes_key(&self, key: Key, modifiers: Modifiers) -> bool {
+    fn takes_key(&self, key: Key, modifiers: Modifiers) -> bool {
         self.with_target_ui(|ui| ui.takes_key(key, modifiers))
             .unwrap_or(false)
     }
@@ -521,8 +438,7 @@ impl DockWorkbenchHost {
     }
 
     /// Whether the center document, rather than a tool pane, has the keyboard.
-    #[must_use]
-    pub fn center_has_keyboard(&self) -> bool {
+    fn center_has_keyboard(&self) -> bool {
         self.keyboard_target() == KeyTarget::Center
     }
 
@@ -567,76 +483,11 @@ impl DockWorkbenchHost {
         true
     }
 
-    /// Gives the keyboard to `region` (C# `FocusEditor` / the side and panel focus keys): the center
-    /// document for [`FocusRegion::Editor`], else the tool pane of that region. `false` when the dock
-    /// has no such pane (hidden panes are not focusable).
-    pub fn focus_region(&mut self, region: FocusRegion) -> bool {
-        match region.pane_id() {
-            None => {
-                self.focus_center();
-                true
-            }
-            Some(pane_id) => self.focus_pane(pane_id),
-        }
-    }
-
-    /// Turns exclusive action routing on or off (off by default, which keeps the older behavior).
-    ///
-    /// On, every action raised by a widget of a nested [`Ui`] is delivered **once**, only through
-    /// [`Self::drain_routed_actions`], with the widget id inside that nested Ui and, for a tool
-    /// pane, the pane id:
-    /// * pane widgets are retained by [`DockHost::set_retain_pane_actions`] and no longer
-    ///   `ctx.emit`ted (a plain emit would lose the widget id);
-    /// * center-document widgets are no longer `ctx.emit`ted nor queued for
-    ///   [`Self::drain_center_actions`] / [`Self::drain_center_actions_with_ids`];
-    /// * center tab-strip actions are queued for [`Self::drain_tab_actions`] only, not `ctx.emit`ted.
-    ///
-    /// Host-level `dock.*` / `hex.tab_drag_*` custom actions are not widget actions and are still
-    /// emitted from the host (for `Dock::handle_host_action`) exactly as before.
-    pub fn set_exclusive_routing(&mut self, on: bool) {
-        if self.router.exclusive == on {
-            return;
-        }
-        if !on {
-            self.collect_pane_actions();
-        }
-        self.router.exclusive = on;
-        self.dock_host.set_retain_pane_actions(on);
-    }
-
-    /// Whether [`Self::set_exclusive_routing`] is on.
-    #[must_use]
-    pub const fn exclusive_routing(&self) -> bool {
-        self.router.exclusive
-    }
-
     /// Takes the nested widget actions raised since the last call, oldest first, each exactly once.
-    /// Empty unless [`Self::set_exclusive_routing`] is on. Call it after the frame's `Ui::update`.
+    /// Call it after the frame's `Ui::update`.
     pub fn drain_routed_actions(&mut self) -> Vec<RoutedAction> {
         self.collect_pane_actions();
         self.router.routed.drain(..).collect()
-    }
-
-    /// Like [`Self::drain_routed_actions`] but only the tool-pane actions, as
-    /// `(pane id, widget id in that pane's Ui, action)`; center-document actions stay queued.
-    pub fn drain_routed_pane_actions(&mut self) -> Vec<(String, WidgetId, Action)> {
-        self.collect_pane_actions();
-        let mut taken = Vec::new();
-        let mut kept = VecDeque::with_capacity(self.router.routed.len());
-        for routed in self.router.routed.drain(..) {
-            match routed.origin {
-                ActionOrigin::Pane(pane) => taken.push((pane, routed.widget, routed.action)),
-                ActionOrigin::Center => kept.push_back(routed),
-            }
-        }
-        self.router.routed = kept;
-        taken
-    }
-
-    /// How many routed actions were dropped for being too many (more than the cap between two
-    /// drains, here or in the dock host) since the last call.
-    pub fn dropped_routed_actions(&mut self) -> usize {
-        std::mem::take(&mut self.router.dropped) + self.dock_host.dropped_pane_actions()
     }
 
     /// Runs `f` on the nested [`Ui`] that has the keyboard, if any.
@@ -685,9 +536,6 @@ impl DockWorkbenchHost {
 
     /// Moves what the dock host retained for its panes into the routed queue.
     fn collect_pane_actions(&mut self) {
-        if !self.router.exclusive {
-            return;
-        }
         for (pane, widget, action) in self.dock_host.drain_pane_actions() {
             self.router.push(ActionOrigin::Pane(pane), widget, action);
         }
@@ -805,17 +653,8 @@ impl DockWorkbenchHost {
         KeyRoute::Handled
     }
 
-    /// Currently remembered focused widget id inside the center document [`Ui`].
-    #[must_use]
-    pub const fn retained_center_focus(&self) -> Option<WidgetId> {
-        self.retained_center_focus
-    }
-
     /// Explicitly restores keyboard focus to the last focused widget in the center editor.
-    pub fn restore_center_focus_if_retained(&mut self) {
-        if !self.preserve_center_focus {
-            return;
-        }
+    fn restore_center_focus_if_retained(&mut self) {
         let Some(widget_id) = self.retained_center_focus else {
             return;
         };
@@ -827,8 +666,6 @@ impl DockWorkbenchHost {
         }
     }
 
-    /// Returns the current center tab-bar and document-body rectangles inside the dock host.
-    #[must_use]
     /// Updates the trailing width reserved for toolbar actions on the center tab strip and
     /// forwards it directly to `TabStripView::set_trailing_inset`.
     pub fn set_tab_trailing_reserve(&mut self, reserve: f32) {
@@ -873,7 +710,7 @@ impl DockWorkbenchHost {
         }
         let mut center = self.dock_host.target_center_rect(bounds)?;
         if self.show_tab_bar {
-            let bar = self.tab_bar_height.clamp(0.0, center.height);
+            let bar = TAB_BAR_HEIGHT.min(center.height);
             center.y += bar;
             center.height -= bar;
         }
@@ -892,6 +729,8 @@ impl DockWorkbenchHost {
         Some(view.strip.tab_bounds(font, row, active)).filter(|tab| !tab.is_empty())
     }
 
+    /// Where the row of tabs and the documents are.
+    #[must_use]
     pub fn center_rects(&self) -> (Rect, Rect) {
         if self.fullscreen_pane.is_some() {
             return (Rect::ZERO, Rect::ZERO);
@@ -905,7 +744,7 @@ impl DockWorkbenchHost {
         if !self.show_tab_bar {
             return (Rect::ZERO, center);
         }
-        let bar_h = self.tab_bar_height.max(0.0).min(center.height);
+        let bar_h = TAB_BAR_HEIGHT.min(center.height);
         let tab_rect = Rect::new(center.x, center.y, center.width, bar_h);
         let body_rect = Rect::new(
             center.x,
@@ -916,89 +755,9 @@ impl DockWorkbenchHost {
         (tab_rect, body_rect)
     }
 
-    /// Attaches or updates an external dock zone descriptor on the underlying [`DockHost`].
-    pub fn attach_external_zone(&self, zone: DockExternalZone) {
-        self.dock_host.attach_zone(zone);
-    }
-
-    /// Detaches an external dock zone by id from the underlying [`DockHost`].
-    pub fn detach_external_zone(&self, zone_id: &str) -> bool {
-        self.dock_host.detach_zone(zone_id)
-    }
-
-    /// Synchronizes left/right editor split external dock zones with `body_rect`.
-    pub fn sync_editor_zones(&mut self, body_rect: Rect) {
-        if self.last_editor_body == body_rect {
-            return;
-        }
-        self.last_editor_body = body_rect;
-        if body_rect.is_empty() {
-            self.dock_host.detach_zone(ZONE_EDITOR_LEFT);
-            self.dock_host.detach_zone(ZONE_EDITOR_RIGHT);
-            return;
-        }
-        let half_w = body_rect.width * 0.5;
-        let left = Rect::new(body_rect.x, body_rect.y, half_w, body_rect.height);
-        let right = Rect::new(
-            body_rect.x + half_w,
-            body_rect.y,
-            (body_rect.width - half_w).max(0.0),
-            body_rect.height,
-        );
-        self.dock_host.attach_zone(DockExternalZone::new(
-            ZONE_EDITOR_LEFT,
-            "Open to the Left",
-            DockSide::Left,
-            left,
-        ));
-        self.dock_host.attach_zone(DockExternalZone::new(
-            ZONE_EDITOR_RIGHT,
-            "Open to the Right",
-            DockSide::Right,
-            right,
-        ));
-    }
-
-    /// Returns true while a Horizon external pane drag, dock splitter drag, or tab tear drag is active.
-    #[must_use]
-    pub fn is_dragging(&self) -> bool {
-        self.external_drag_active
-            || self.tab_drag_active
-            || self.dock_host.is_dragging_pane()
-            || self.dock_host.is_dragging_splitter()
-    }
-
-    /// Starts an external pane drag on the underlying [`DockHost`], rejecting duplicate drags.
-    pub fn begin_external_pane_drag(&mut self, pane_id: &str, pointer: Vec2) -> bool {
-        if self.is_dragging() {
-            return false;
-        }
-        if !self.dock_host.begin_external_pane_drag(pane_id, pointer) {
-            return false;
-        }
-        self.external_drag_active = true;
-        self.tabs_captured = false;
-        self.center_captured = false;
-        self.tab_press = None;
-        self.tab_drag_active = false;
-        true
-    }
-
-    /// Updates the live external pane drag preview target on the underlying [`DockHost`].
-    pub fn update_external_pane_drag(&mut self, pointer: Vec2) -> Option<DockDropTarget> {
-        if !self.external_drag_active && !self.dock_host.is_dragging_pane() {
-            return None;
-        }
-        self.dock_host.update_external_pane_drag(pointer)
-    }
-
-    /// Completes an active external pane drag at `pointer` and returns whether layout changed.
-    pub fn end_external_pane_drag(&mut self, pointer: Vec2) -> bool {
-        let changed = self.dock_host.end_external_pane_drag(pointer);
-        self.external_drag_active = false;
-        self.tab_press = None;
-        self.tab_drag_active = false;
-        changed
+    /// Whether a line between the panels or a tab is dragged.
+    fn is_dragging(&self) -> bool {
+        self.tab_drag_active || self.dock_host.is_dragging_splitter()
     }
 
     /// Says before the events of a frame whether Escape is among them.
@@ -1006,14 +765,8 @@ impl DockWorkbenchHost {
         self.takes_back.set(pressed);
     }
 
-    /// Cancels any active external pane drag or tab tear drag without modifying layout.
-    pub fn cancel_active_drag(&mut self) -> bool {
-        let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
-        let had_tab = self.tab_drag_active || self.tab_press.is_some();
-        if had_external {
-            self.dock_host.cancel_external_pane_drag();
-        }
-        self.external_drag_active = false;
+    /// Ends a drag of a tab or in the documents without its effect.
+    fn cancel_active_drag(&mut self) {
         self.tab_drag_active = false;
         self.tab_press = None;
         self.tabs_captured = false;
@@ -1024,44 +777,11 @@ impl DockWorkbenchHost {
             center.cancel_capture();
         }
         self.capture_owner = CaptureOwner::None;
-        had_external || had_tab
     }
 
     /// Drains actions emitted by the center document tab strips and tab-drag gestures, each with its row.
     pub fn drain_tab_actions(&mut self) -> Vec<(usize, Action)> {
         self.pending_tab_actions.drain(..).collect()
-    }
-
-    /// Drains actions emitted by widgets hosted in the center document [`Ui`].
-    pub fn drain_center_actions(&mut self) -> Vec<Action> {
-        self.pending_center_actions
-            .drain(..)
-            .map(|(_, action)| action)
-            .collect()
-    }
-
-    /// Drains actions emitted by widgets hosted in the center document [`Ui`],
-    /// preserving the originating [`WidgetId`] for nested command routing.
-    pub fn drain_center_actions_with_ids(&mut self) -> Vec<(WidgetId, Action)> {
-        self.pending_center_actions.drain(..).collect()
-    }
-
-    /// Drains any pending actions with their originating [`WidgetId`] directly from
-    /// a pane's embedded [`Ui`] if one exists.
-    ///
-    /// This only sees actions a pane [`Ui`] has not yet handed to the dock host. Actions raised
-    /// while the host forwards `tick` / `event` to the pane are emitted without their widget id
-    /// unless [`Self::set_exclusive_routing`] is on: then they are retained with ids and come out
-    /// of [`Self::drain_routed_actions`] / [`Self::drain_routed_pane_actions`].
-    #[must_use]
-    pub fn drain_pane_actions_with_ids(&self, pane_id: &str) -> Vec<(WidgetId, Action)> {
-        if !self.dock_host.has_pane_ui(pane_id) {
-            return Vec::new();
-        }
-        self.dock_host
-            .ensure_pane_ui(pane_id)
-            .drain_actions()
-            .collect()
     }
 
     fn absorb_center_ui(&mut self, ctx: &mut EventCtx) {
@@ -1073,12 +793,7 @@ impl DockWorkbenchHost {
             self.retained_center_focus = Some(focused);
         }
         for (id, action) in ui.drain_actions() {
-            if self.router.exclusive {
-                self.router.push(ActionOrigin::Center, id, action);
-            } else {
-                self.pending_center_actions.push_back((id, action.clone()));
-                ctx.emit(action);
-            }
+            self.router.push(ActionOrigin::Center, id, action);
         }
         if let Some(text) = ui.take_clipboard() {
             ctx.copy_text(text);
@@ -1110,7 +825,7 @@ impl DockWorkbenchHost {
 
     /// The strip took a tab out itself (its cross) without saying which: `close:{index}` for the app,
     /// which owns the document and may still refuse (an unsaved one) and have the strip rebuilt.
-    fn note_strip_close(&mut self, ctx: &mut EventCtx, before: &[String], seen: usize) {
+    fn note_strip_close(&mut self, before: &[String], seen: usize) {
         if self
             .pending_tab_actions
             .iter()
@@ -1128,18 +843,13 @@ impl DockWorkbenchHost {
             .zip(after.iter())
             .position(|(b, a)| b != a)
             .unwrap_or(after.len());
-        let action = Action::Custom(format!("close:{index}"));
-        self.push_tab_action(action.clone());
-        if !self.router.exclusive {
-            ctx.emit(action);
-        }
+        self.push_tab_action(Action::Custom(format!("close:{index}")));
     }
 
-    /// A middle-button press and release on the same closable tab closes it (browser and C# editor
-    /// tab behaviour). Returns whether the event was the middle button's and is taken.
+    /// A middle-button press and release on the same closable tab closes it. Returns whether the event was the middle button's and is taken.
     fn middle_close(
         &mut self,
-        ctx: &mut EventCtx,
+        ctx: &EventCtx,
         tab_rect: Rect,
         phase: Phase,
         point: Vec2,
@@ -1157,11 +867,7 @@ impl DockWorkbenchHost {
             }
             Phase::Up => match (self.middle_press.take(), hit) {
                 (Some(pressed), Some(over)) if pressed == over && closable => {
-                    let action = Action::Custom(format!("close:{over}"));
-                    self.push_tab_action(action.clone());
-                    if !self.router.exclusive {
-                        ctx.emit(action);
-                    }
+                    self.push_tab_action(Action::Custom(format!("close:{over}")));
                     true
                 }
                 (Some(_), _) => true,
@@ -1173,7 +879,7 @@ impl DockWorkbenchHost {
 
     /// A second click on a tab soon after the first says so with `hex.tab_keep:`. The row is made anew when another tab
     /// comes to the front, so it can't tell by itself.
-    fn note_tab_click(&mut self, ctx: &mut EventCtx, tab_rect: Rect, point: Vec2, time: f64) -> Option<String> {
+    fn note_tab_click(&mut self, ctx: &EventCtx, tab_rect: Rect, point: Vec2, time: f64) -> Option<String> {
         let tab_rect = strip_rect(tab_rect);
         let strip = &self.rows[self.held_row].view()?.strip;
         let index = strip.tab_at(&ctx.font, tab_rect, point)?;
@@ -1204,16 +910,11 @@ impl DockWorkbenchHost {
         let tabs_ui = tabs_ui.get_mut();
         let pending = &mut self.pending_tab_actions;
         let captured = &mut self.tabs_captured;
-        let exclusive = self.router.exclusive;
         let _ = ctx.forward(tab_rect, |sub| {
             tabs_ui.update(tabs_input, tab_rect, 0.0);
             tabs_input.end_frame();
             for (_id, action) in tabs_ui.drain_actions() {
-                let action = normalize_tab_action(action);
-                pending.push_back((row, action.clone()));
-                if !exclusive {
-                    sub.emit(action);
-                }
+                pending.push_back((row, normalize_tab_action(action)));
             }
             if tabs_ui.needs_redraw() {
                 sub.redraw();
@@ -1226,7 +927,7 @@ impl DockWorkbenchHost {
             }
             *captured = tabs_ui.captured().is_some();
         });
-        self.note_strip_close(ctx, &ids_before, seen);
+        self.note_strip_close(&ids_before, seen);
         self.discard_strip_events();
     }
 
@@ -1240,7 +941,6 @@ impl DockWorkbenchHost {
         let center_ui = self.center_ui.get_mut();
         let center_input = &mut self.center_input;
         let retained_focus = &mut self.retained_center_focus;
-        let pending = &mut self.pending_center_actions;
         let router = &mut self.router;
         let captured = &mut self.center_captured;
         let _ = ctx.forward(body_rect, |sub| {
@@ -1251,12 +951,7 @@ impl DockWorkbenchHost {
                     *retained_focus = Some(focused);
                 }
                 for (id, action) in ui.drain_actions() {
-                    if router.exclusive {
-                        router.push(ActionOrigin::Center, id, action);
-                    } else {
-                        pending.push_back((id, action.clone()));
-                        sub.emit(action);
-                    }
+                    router.push(ActionOrigin::Center, id, action);
                 }
                 if let Some(text) = ui.take_clipboard() {
                     sub.copy_text(text);
@@ -1361,21 +1056,16 @@ impl DockWorkbenchHost {
         ctx.canvas.clipped(shown, |canvas| ui.draw(canvas, ctx.scale));
     }
 
-    fn cancel_and_emit(&mut self, ctx: &mut EventCtx) {
-        let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
+    /// Ends a drag that is interrupted, and says so of a tab.
+    fn interrupt_drag(&mut self, ctx: &mut EventCtx) {
         let had_tab = self.tab_drag_active;
         if !self.takes_back.get() {
             self.keep_dragged_number();
         }
-        let _ = self.cancel_active_drag();
+        self.cancel_active_drag();
         ctx.release();
         if had_tab {
-            let action = Action::Custom("hex.tab_drag_cancel".to_owned());
-            self.push_tab_action(action.clone());
-            ctx.emit(action);
-        }
-        if had_external {
-            ctx.emit(Action::Custom("dock.drag_cancel".to_owned()));
+            self.push_tab_action(Action::Custom("hex.tab_drag_cancel".to_owned()));
         }
         ctx.redraw();
     }
@@ -1523,7 +1213,7 @@ impl Widget for DockWorkbenchHost {
             if let SecondRow::Beside(at) = self.second_row {
                 self.paint_tab_row(ctx, 1);
                 // The line between the editors goes on between their tabs.
-                let x = tab_rect.x + at - SPLIT_GAP * 0.5 - 0.5;
+                let x = tab_rect.x + at - Splitter::GAP * 0.5 - 0.5;
                 ctx.canvas.fill_rect(Rect::new(x, tab_rect.y, 1.0, tab_rect.height), ctx.theme.border);
             }
             let line = Rect::new(
@@ -1568,7 +1258,6 @@ impl Widget for DockWorkbenchHost {
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        self.last_bounds = ctx.bounds;
         self.last_modifiers = event.modifiers;
         if let Some(pane_id) = self.fullscreen_pane.clone() {
             self.fullscreen_input.mouse = event.mouse;
@@ -1613,7 +1302,6 @@ impl Widget for DockWorkbenchHost {
             return;
         }
         let (_, body_rect) = self.center_rects();
-        self.sync_editor_zones(body_rect);
         // What the pointer has left has nothing under it any more.
         self.center_input.modifiers = event.modifiers;
         self.center_input.mouse = event.mouse;
@@ -1633,68 +1321,23 @@ impl Widget for DockWorkbenchHost {
                 || self.center_captured
                 || self.capture_owner != CaptureOwner::None
             {
-                self.cancel_and_emit(ctx);
+                self.interrupt_drag(ctx);
             }
             self.dock_event(ctx, event);
             return;
         }
         if self.is_dragging() && Self::is_escape_down(event) {
-            self.cancel_and_emit(ctx);
+            self.interrupt_drag(ctx);
             ctx.consume();
             return;
         }
 
-        // Route active external pane drags directly through Horizon's DockHost API.
-        if self.external_drag_active {
-            if let InputEvent::Pointer(p) = &event.event {
-                match p.phase {
-                    Phase::Move => {
-                        let _ = self.dock_host.update_external_pane_drag(p.position);
-                        ctx.redraw();
-                        ctx.consume();
-                        return;
-                    }
-                    Phase::Up => {
-                        let pane_id = self.dock_host.dragging_pane_id().unwrap_or_default();
-                        let changed = self.end_external_pane_drag(p.position);
-                        self.capture_owner = CaptureOwner::None;
-                        ctx.release();
-                        if changed {
-                            ctx.emit(Action::Custom("dock.layout".to_owned()));
-                        }
-                        ctx.emit(Action::Custom(format!(
-                            "dock.external_drag_end:{pane_id}:{}",
-                            u8::from(changed)
-                        )));
-                        ctx.redraw();
-                        ctx.consume();
-                        return;
-                    }
-                    Phase::Cancel => {
-                        self.cancel_and_emit(ctx);
-                        ctx.consume();
-                        return;
-                    }
-                    Phase::Down => {
-                        // Guard against duplicate drags while one is already in flight.
-                        ctx.consume();
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Track active tab tear-off drag (never overlapping an external pane drag).
+        // A tab that has left its row goes on to the app.
         if self.tab_drag_active {
             if let InputEvent::Pointer(p) = &event.event {
                 match p.phase {
                     Phase::Move => {
-                        let action = Action::Custom(format!(
-                            "hex.tab_drag_move:{:.1}:{:.1}",
-                            p.position.x, p.position.y
-                        ));
-                        self.push_tab_action(action.clone());
-                        ctx.emit(action);
+                        self.push_tab_action(tab_drag("move", p.position));
                         ctx.redraw();
                         ctx.consume();
                         return;
@@ -1705,19 +1348,14 @@ impl Widget for DockWorkbenchHost {
                         self.tabs_captured = false;
                         self.capture_owner = CaptureOwner::None;
                         ctx.release();
-                        let action = Action::Custom(format!(
-                            "hex.tab_drag_drop:{:.1}:{:.1}",
-                            p.position.x, p.position.y
-                        ));
-                        self.push_tab_action(action.clone());
-                        ctx.emit(action);
+                        self.push_tab_action(tab_drag("drop", p.position));
                         self.restore_center_focus_if_retained();
                         ctx.redraw();
                         ctx.consume();
                         return;
                     }
                     Phase::Cancel => {
-                        self.cancel_and_emit(ctx);
+                        self.interrupt_drag(ctx);
                         ctx.consume();
                         return;
                     }
@@ -1736,7 +1374,6 @@ impl Widget for DockWorkbenchHost {
         {
             if self.capture_owner == CaptureOwner::DockChrome
                 || self.dock_host.is_dragging_splitter()
-                || self.dock_host.is_dragging_pane()
             {
                 let ending = matches!(p.phase, Phase::Up | Phase::Cancel);
                 self.dock_event(ctx, event);
@@ -1765,12 +1402,11 @@ impl Widget for DockWorkbenchHost {
             let held = self.tab_rows()[self.held_row];
             if let InputEvent::Pointer(p) = &event.event {
                 if p.phase == Phase::Cancel {
-                    self.cancel_and_emit(ctx);
+                    self.interrupt_drag(ctx);
                     ctx.consume();
                     return;
                 }
                 if p.phase == Phase::Move
-                    && !self.dock_host.is_dragging_pane()
                     && !self.dock_host.is_dragging_splitter()
                     && let Some((id, origin)) = self.tab_press.clone()
                     && let Some(tab_idx) = self.place_of_id(&id)
@@ -1781,15 +1417,8 @@ impl Widget for DockWorkbenchHost {
                         || self.tab_row_at(p.position).is_some_and(|row| row != self.held_row))
                 {
                     self.tab_drag_active = true;
-                    let start = Action::Custom(format!("hex.tab_drag_start:{tab_idx}"));
-                    self.push_tab_action(start.clone());
-                    ctx.emit(start);
-                    let moved = Action::Custom(format!(
-                        "hex.tab_drag_move:{:.1}:{:.1}",
-                        p.position.x, p.position.y
-                    ));
-                    self.push_tab_action(moved.clone());
-                    ctx.emit(moved);
+                    self.push_tab_action(Action::Custom(format!("hex.tab_drag_start:{tab_idx}")));
+                    self.push_tab_action(tab_drag("move", p.position));
                     ctx.capture();
                     ctx.redraw();
                     ctx.consume();
@@ -1811,7 +1440,7 @@ impl Widget for DockWorkbenchHost {
             if let InputEvent::Pointer(p) = &event.event
                 && p.phase == Phase::Cancel
             {
-                self.cancel_and_emit(ctx);
+                self.interrupt_drag(ctx);
                 ctx.consume();
                 return;
             }
@@ -1931,7 +1560,6 @@ impl Widget for DockWorkbenchHost {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.last_bounds = ctx.bounds;
         self.tell_who_has_the_keyboard(ctx.focused);
         if let Some(pane_id) = self.fullscreen_pane.clone() {
             self.fullscreen_input.modifiers = self.last_modifiers;
@@ -1948,11 +1576,7 @@ impl Widget for DockWorkbenchHost {
             };
             self.fullscreen_input.end_frame();
             for (widget, action) in actions {
-                self.router
-                    .push(ActionOrigin::Pane(pane_id.clone()), widget, action.clone());
-                if !self.router.exclusive {
-                    ctx.emit(action);
-                }
+                self.router.push(ActionOrigin::Pane(pane_id.clone()), widget, action);
             }
             if needs_redraw {
                 ctx.redraw();
@@ -1974,7 +1598,6 @@ impl Widget for DockWorkbenchHost {
         self.collect_pane_actions();
         self.note_pane_focus();
         let (_, body_rect) = self.center_rects();
-        self.sync_editor_zones(body_rect);
         for (row, tab_rect) in self.tab_rows().into_iter().enumerate() {
             if tab_rect.is_empty() {
                 continue;
@@ -1989,11 +1612,7 @@ impl Widget for DockWorkbenchHost {
             tabs_ui.update(input, strip_rect(tab_rect), dt);
             input.end_frame();
             for (_id, action) in tabs_ui.drain_actions() {
-                let action = normalize_tab_action(action);
-                self.pending_tab_actions.push_back((row, action.clone()));
-                if !self.router.exclusive {
-                    ctx.emit(action);
-                }
+                self.pending_tab_actions.push_back((row, normalize_tab_action(action)));
             }
             if tabs_ui.needs_redraw() {
                 ctx.redraw();

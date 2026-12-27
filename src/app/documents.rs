@@ -29,6 +29,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
 use horizon_syntax::FoldKind;
+use horizon_ui::containers::{SplitAxis, Splitter};
 use horizon_text::{LetterCase, TextDocument, TextPosition};
 
 use super::saving_words;
@@ -36,8 +37,8 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::{DockWorkbenchHost, SecondRow};
 use crate::editor::{
-    ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP,
-    SaveOutcome, SideBySideDiff, SplitDrag, SplitHandle, TabId, TabPlace,
+    ChangeStep, DiffKind, DiffViewAction, Editor, EditorError, EditorTab, ExternalChangeKind, PendingClosePrompt, SaveOutcome,
+    SideBySideDiff, TabId, TabPlace,
 };
 use crate::theme::ComparisonMenu;
 
@@ -139,8 +140,10 @@ pub(super) struct DocumentsState {
     mounted_twin: bool,
     /// Stands in the second pane while its editor is looked at beside the first.
     stand_in: Option<CodeEditor>,
-    handle: Option<WidgetId>,
-    drag: SplitDrag,
+    /// The line between both panes.
+    line: Option<WidgetId>,
+    /// The share of the room that the line was given last. Another one is where somebody dragged it.
+    line_ratio: f32,
     applied: Option<AppliedLayout>,
     /// Active in-compositor top-anchored confirmation sheet (`ShowSheet`).
     sheet: Option<DocumentsSheet>,
@@ -398,12 +401,6 @@ fn fill_both() -> Style {
     }
 }
 
-/// How long both panes are together in the direction they are split in, and how long each of them has to be at least.
-fn room_to_split(room: Rect, stacked: bool) -> (f32, f32) {
-    let (all, least) = if stacked { (room.height, MIN_PANE_H) } else { (room.width, MIN_PANE_W) };
-    ((all - SPLIT_GAP).max(0.0), least)
-}
-
 /// The place in an action of a dragged tab.
 fn point_of(text: &str) -> Option<Vec2> {
     let (x, y) = text.split_once(':')?;
@@ -441,7 +438,6 @@ impl super::HexApp {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
-        let drag = self.documents_state.drag.clone();
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
             return;
         };
@@ -459,14 +455,15 @@ impl super::HexApp {
         center.set_style(secondary, pane(Rect::ZERO));
         center.set_visible(secondary, false);
 
-        let handle = center.add(SplitHandle::new(drag));
-        center.set_style(handle, pane(Rect::ZERO));
-        center.set_visible(handle, false);
+        let line = center.add(Splitter::default());
+        center.set_style(line, pane(Rect::ZERO));
+        center.set_visible(line, false);
 
         self.documents_state.diff_slot = Some(diff);
         self.documents_state.second_diff_slot = Some(second_diff);
         self.documents_state.secondary_slot = Some(secondary);
-        self.documents_state.handle = Some(handle);
+        self.documents_state.line = Some(line);
+        self.documents_state.line_ratio = Splitter::default().ratio;
     }
 
     /// Returns every widget this module mounted to the `Editor`. Call before touching tabs.
@@ -651,14 +648,20 @@ impl super::HexApp {
         host.map_or(0.0, |host| host.center_rects().0.height) + self.outline_crumbs_height()
     }
 
+    /// The line between two panes, which says how long each of them is.
+    fn documents_line(&self) -> Splitter {
+        let (axis, least) = if self.editor.is_split_stacked() {
+            (SplitAxis::Vertical, MIN_PANE_H)
+        } else {
+            (SplitAxis::Horizontal, MIN_PANE_W)
+        };
+        Splitter::new(axis, self.editor.split_ratio()).with_least(least, least).with_snap(SPLIT_SNAP_UNITS)
+    }
+
     /// How long the first of two panes is, in the direction the editor is split in.
     fn documents_first_pane(&self) -> f32 {
-        let (usable, least) = room_to_split(self.documents_split_room(), self.editor.is_split_stacked());
-        if usable > least * 2.0 {
-            (usable * self.editor.split_ratio()).round().clamp(least, usable - least)
-        } else {
-            (usable * 0.5).round()
-        }
+        let first = self.documents_line().first_rect(self.documents_split_room());
+        if self.editor.is_split_stacked() { first.height } else { first.width }
     }
 
     /// The place of a group from the corner of the document area, without its tabs. The breadcrumbs are at its top.
@@ -671,10 +674,10 @@ impl super::HexApp {
         let first = self.documents_first_pane();
         if self.editor.is_split_stacked() {
             let end = self.outline_text_top() + first;
-            let begin = end + SPLIT_GAP + self.documents_lower_head() - self.outline_crumbs_height();
+            let begin = end + Splitter::GAP + self.documents_lower_head() - self.outline_crumbs_height();
             [Rect::new(0.0, 0.0, body.width, end), Rect::new(0.0, begin, body.width, (body.height - begin).max(0.0))][group]
         } else {
-            let begin = first + SPLIT_GAP;
+            let begin = first + Splitter::GAP;
             [Rect::new(0.0, 0.0, first, body.height), Rect::new(begin, 0.0, (body.width - begin).max(0.0), body.height)][group]
         }
     }
@@ -690,7 +693,7 @@ impl super::HexApp {
 
     /// Whether something else is shown in place of the editor of a tab, a picture or a table.
     fn documents_is_covered(&self, tab: TabId) -> bool {
-        self.previews_has_picture(tab) || self.notebooks_table_is_of(tab)
+        self.previews_has_picture(tab) || self.table_is_of(tab)
     }
 
     fn documents_layout(&mut self) {
@@ -703,7 +706,7 @@ impl super::HexApp {
         // A picture, a rendered page or the layout designer stand in place of the editor.
         let covered = self.previews_covers_editor()
             || self.designer_covers_editor()
-            || self.notebooks_table_covers_editor();
+            || self.table_covers_editor();
         let state = &self.documents_state;
         let diff_mounted = state.mounted_diff.is_some();
         let second_diff_shown = state.mounted_second_diff.is_some() && !overlay;
@@ -715,12 +718,14 @@ impl super::HexApp {
         let room = self.documents_split_room();
         let first = self.documents_first_pane();
         let places = [front, 1 - front].map(|group| self.documents_text_place(group));
-        let between = if stacked {
-            Rect::new(0.0, self.outline_text_top() + first, room.width, SPLIT_GAP)
-        } else {
-            Rect::new(first, 0.0, SPLIT_GAP, self.documents_body_rect().height)
-        };
         let top = self.outline_text_top();
+        // Between two editors beside each other the line begins at their breadcrumbs.
+        let line = self.documents_line();
+        let line_room = if stacked {
+            Rect::new(0.0, top, room.width, room.height)
+        } else {
+            Rect::new(0.0, 0.0, room.width, self.documents_body_rect().height)
+        };
         let wanted = AppliedLayout {
             split,
             stacked,
@@ -734,8 +739,8 @@ impl super::HexApp {
 
         let slot = self.editor_slot;
         let state = &self.documents_state;
-        let (diff, second_diff, secondary, handle) =
-            (state.diff_slot, state.second_diff_slot, state.secondary_slot, state.handle);
+        let (diff, second_diff, secondary, line_slot) =
+            (state.diff_slot, state.second_diff_slot, state.secondary_slot, state.line);
         let changed = state.applied != Some(wanted);
         let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
             return;
@@ -743,9 +748,9 @@ impl super::HexApp {
         let second_row = if !split {
             SecondRow::None
         } else if stacked {
-            SecondRow::Below(top + first + SPLIT_GAP)
+            SecondRow::Below(top + first + Splitter::GAP)
         } else {
-            SecondRow::Beside(first + SPLIT_GAP)
+            SecondRow::Beside(first + Splitter::GAP)
         };
         wb.place_tab_rows(second_row, front);
         let center = wb.ensure_center_ui();
@@ -754,7 +759,7 @@ impl super::HexApp {
         show(center, second_diff, second_diff_shown);
         show(center, slot, has_docs && !diff_mounted && !overlay && !covered);
         show(center, secondary, second_shown);
-        show(center, handle, split);
+        show(center, line_slot, split);
 
         if !changed {
             return;
@@ -767,11 +772,13 @@ impl super::HexApp {
             for id in [secondary, second_diff].into_iter().flatten() {
                 center.set_style(id, pane(places[1]));
             }
-            if let Some(id) = handle {
-                center.set_style(id, pane(between));
-                if let Some(handle) = center.get_mut::<SplitHandle>(id) {
-                    handle.set_stacked(stacked);
+            if let Some(id) = line_slot {
+                center.set_style(id, pane(line_room));
+                if let Some(shown) = center.get_mut::<Splitter>(id) {
+                    (shown.axis, shown.ratio) = (line.axis, line.ratio);
+                    (shown.min_first, shown.min_second, shown.snap) = (line.min_first, line.min_second, line.snap);
                 }
+                self.documents_state.line_ratio = line.ratio;
             }
         } else {
             for id in [slot, diff].into_iter().flatten() {
@@ -840,7 +847,7 @@ impl super::HexApp {
     pub(super) fn documents_tick(&mut self, input: &InputState) {
         self.documents_mount();
         self.documents_poll_side_buttons(input);
-        self.documents_apply_divider();
+        self.documents_apply_line();
         self.documents_follow_split_focus();
         self.documents_follow_twin();
         self.documents_poll_diff_actions();
@@ -871,30 +878,24 @@ impl super::HexApp {
         }
     }
 
-    /// A drag of the divider moves the split ratio; a double click puts it back to the middle.
-    fn documents_apply_divider(&mut self) {
-        let reset = self.documents_state.drag.take_reset();
-        let pointer = self.documents_state.drag.take_pointer();
-        if !self.editor.is_split() || (!reset && pointer.is_none()) {
+    /// What the line between two panes was dragged to is the share of the first one from now on.
+    fn documents_apply_line(&mut self) {
+        if !self.editor.is_split() {
             return;
         }
-        let (room, stacked) = (self.documents_split_room(), self.editor.is_split_stacked());
-        let (usable, least) = room_to_split(room, stacked);
-        self.tabs_dirty = true;
-        if usable <= least * 2.0 {
+        let was = self.documents_state.line_ratio;
+        let ratio = self.workbench_host.zip(self.documents_state.line).and_then(|(host, line)| {
+            let host = self.ui.get::<DockWorkbenchHost>(host)?;
+            host.read_center_ui(|center| center.get::<Splitter>(line).map(|line| line.ratio)).flatten()
+        });
+        let Some(ratio) = ratio.filter(|ratio| *ratio != was) else {
             return;
-        }
-        let mut ratio = match pointer.filter(|_| !reset) {
-            Some(to) => {
-                let from_edge = to - room.min();
-                (if stacked { from_edge.y } else { from_edge.x } - SPLIT_GAP * 0.5) / usable
-            }
-            None => 0.5,
         };
-        if (ratio - 0.5).abs() * usable < SPLIT_SNAP_UNITS {
-            ratio = 0.5;
-        }
         self.editor.set_split_ratio(ratio);
+        // A share that is too small or too large was cut, and the line goes back to where that is.
+        self.documents_state.applied = None;
+        self.documents_state.line_ratio = ratio;
+        self.tabs_dirty = true;
         self.layout_dirty = true;
     }
 
@@ -906,7 +907,7 @@ impl super::HexApp {
         }
         // A picture or a table has a widget of its own.
         let beside = self.documents_tab_beside();
-        let cover = beside.and_then(|tab| self.previews_picture_widget(tab).or_else(|| self.notebooks_table_widget(tab)));
+        let cover = beside.and_then(|tab| self.previews_picture_widget(tab).or_else(|| self.table_widget(tab)));
         let slots = [self.documents_slot_beside(), cover];
         let Some(wb_id) = self.workbench_host else {
             return;

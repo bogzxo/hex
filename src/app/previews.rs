@@ -42,14 +42,16 @@ use std::time::SystemTime;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::controls::Button;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
-use horizon::ui::{Action, Elevation, Paint, Ui, Widget, WidgetId};
+use horizon::ui::{Action, Ui, Widget, WidgetId};
+use horizon_ui::containers::Splitter;
+use horizon_ui::controls::Toolbar;
+use horizon_ui::look::{Icon, space};
 
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
-use crate::editor::{SplitDrag, SplitHandle, TabId};
+use crate::editor::TabId;
 use crate::preview::{
     MarkdownPreview, PictureError, PicturePreview, PictureSummary, PreviewEvent, PreviewLayout,
     PreviewMode, is_markdown_path, is_picture_path,
@@ -63,13 +65,8 @@ const MARKDOWN_OPEN_MODE: PreviewMode = PreviewMode::Preview;
 const SYNC_EPSILON: f32 = 0.002;
 /// Depth of the floating toolbars: above the page, the picture and the editor.
 const TOOLBAR_Z: i32 = 60;
-/// Room between a toolbar and the top and right edges of what it floats on. The right is wider so
-/// the toolbar clears a scrollbar.
-const TOOLBAR_TOP: f32 = 12.0;
-const TOOLBAR_RIGHT: f32 = 22.0;
-/// Room inside a toolbar round its buttons, and between them.
-const TOOLBAR_PAD: f32 = 6.0;
-const TOOLBAR_GAP: f32 = 4.0;
+/// The room between a toolbar and the right edge of what it floats on, which has a scroll bar.
+const TOOLBAR_RIGHT: f32 = space::EDGE + space::INNER;
 /// Seconds between looks at a shown picture's file for changes.
 const PICTURE_WATCH_SECONDS: f32 = 1.0;
 /// Longest address handed to the operating system.
@@ -83,6 +80,14 @@ struct PicturePane {
     preview: PicturePreview,
     stamp: Option<SystemTime>,
     applied: Option<Rect>,
+}
+
+/// The line between the code and its page, with the room both have and the share it was given last. Another share is one that
+/// somebody dragged it to.
+struct PreviewLine {
+    id: WidgetId,
+    room: Rect,
+    ratio: f32,
 }
 
 /// Per-instance host state for previews inside `HexApp`.
@@ -101,9 +106,7 @@ pub(super) struct PreviewsState {
     scrolls: HashMap<TabId, f32>,
     pictures: HashMap<TabId, PicturePane>,
     pairs: HashMap<TabId, pairs::PairPane>,
-    handle: Option<WidgetId>,
-    handle_rect: Option<Rect>,
-    drag: SplitDrag,
+    line: Option<PreviewLine>,
     slot_rect: Option<Rect>,
     focus_pending: bool,
     watch_clock: f32,
@@ -113,9 +116,9 @@ pub(super) struct PreviewsState {
     clipboard: Vec<String>,
     /// Placeholder tabs whose picture could not be read: not tried again every frame.
     failed: HashSet<TabId>,
-    markdown_bar: Option<Toolbar>,
-    picture_bar: Option<Toolbar>,
-    pair_bar: Option<Toolbar>,
+    markdown_bar: Option<FloatingBar>,
+    picture_bar: Option<FloatingBar>,
+    pair_bar: Option<FloatingBar>,
 }
 
 /// One button of a floating toolbar.
@@ -201,6 +204,11 @@ impl Tool {
         }
     }
 
+    /// Whether it stands apart from the button before it.
+    fn begins_group(self) -> bool {
+        matches!(self, Self::Fit | Self::Turn | Self::Checker | Self::ExposureDown)
+    }
+
     fn tip(self) -> &'static str {
         match self {
             Self::Source => "Edit the Markdown text; F7 switches between source and preview",
@@ -223,174 +231,57 @@ impl Tool {
     }
 }
 
-/// Elevated `E2` backdrop painted beneath a floating preview toolbar (with an optional `sunken`
-/// segmented track and `raised` active thumb for Markdown mode switching).
-struct ToolbarBackdrop {
-    segmented: bool,
-    active_rect: Option<Rect>,
-}
-
-impl Widget for ToolbarBackdrop {
-    fn visual_outset(&self) -> f32 {
-        Elevation::E2.outset()
-    }
-
-    fn measure(&self, _font: &horizon::graphics::Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        if b.is_empty() {
-            return;
-        }
-        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, b, 8.0, ctx.theme.elevated, Elevation::E2);
-        if self.segmented {
-            let track = Rect::new(
-                b.x + 3.0,
-                b.y + 3.0,
-                (b.width - 6.0).max(0.0),
-                (b.height - 6.0).max(0.0),
-            );
-            ctx.canvas.rounded_rect(track, 6.0, ctx.theme.field());
-            if let Some(active) = self.active_rect {
-                let thumb = Rect::new(b.x + active.x, b.y + active.y, active.width, active.height);
-                horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, thumb, 5.0, ctx.theme.filled(), Elevation::E1);
-            }
-        }
-    }
-}
-
-/// A row of flat buttons on an elevated `E2` surface, floating over the top right of the center.
-struct Toolbar {
-    panel: WidgetId,
-    segmented: bool,
-    buttons: Vec<(WidgetId, Tool, f32)>,
-    height: f32,
+/// The buttons over the top right of a preview.
+struct FloatingBar {
+    id: WidgetId,
+    tools: &'static [Tool],
     rect: Option<Rect>,
-    local_rects: Vec<Rect>,
 }
 
-impl Toolbar {
-    fn mount(ui: &mut Ui, _theme: &Theme, tools: &[Tool], segmented: bool) -> Self {
-        let panel = ui.add(ToolbarBackdrop {
-            segmented,
-            active_rect: None,
-        });
-        ui.set_z(panel, TOOLBAR_Z);
-        let mut buttons = Vec::with_capacity(tools.len());
-        let mut height = 0.0f32;
-        for &tool in tools {
-            let mut button = Button::new(tool.label());
-            button.set_variant(horizon_ui::look::Variant::Ghost);
-            if segmented {
-                button.set_suppress_selected_fill(true);
-            }
-            if let Some(icon) = tool.icon() {
-                let _ = button.set_icon(icon);
-            }
-            let size = button.measure(&ui.font, vec2(4096.0, 4096.0));
-            height = height.max(size.y);
-            let id = ui.add(button);
-            ui.set_z(id, TOOLBAR_Z + 1);
-            ui.set_tooltip(id, Some(tool.tip()));
-            buttons.push((id, tool, size.x));
-        }
-        Self {
-            panel,
-            segmented,
-            buttons,
-            height,
-            rect: None,
-            local_rects: Vec::new(),
-        }
+impl FloatingBar {
+    fn mount(ui: &mut Ui, tools: &'static [Tool]) -> Self {
+        let id = ui.add(Toolbar::default().floating());
+        ui.set_z(id, TOOLBAR_Z);
+        Self { id, tools, rect: None }
     }
 
-    fn restyle(&self, _ui: &mut Ui, _theme: &Theme) {}
+    /// Which button was pressed.
+    fn pressed(&self, action: &Action) -> Option<Tool> {
+        let Action::Custom(id) = action else { return None };
+        self.tools.iter().copied().find(|tool| tool.label() == id)
+    }
 
-    fn owns(&self, id: WidgetId) -> Option<Tool> {
-        self.buttons
+    /// Puts the bar at the top right of `anchor`, with a second row where there is no room for all of it in one. `state` says of
+    /// each button whether it is chosen and whether it can be pressed.
+    fn place(&mut self, ui: &mut Ui, anchor: Rect, state: impl Fn(Tool) -> (bool, bool)) {
+        let tools: Vec<horizon_ui::controls::Tool> = self
+            .tools
             .iter()
-            .find(|(b, ..)| *b == id)
-            .map(|(_, tool, _)| *tool)
-    }
-
-    fn show(&mut self, ui: &mut Ui, visible: bool) {
-        set_shown(ui, self.panel, visible);
-        for (id, ..) in &self.buttons {
-            set_shown(ui, *id, visible);
+            .map(|tool| {
+                let (is_chosen, is_usable) = state(*tool);
+                let icon = tool.icon().and_then(Icon::named);
+                let mut item = horizon_ui::controls::Tool::new(tool.label(), tool.label()).with_icon(icon).with_tip(tool.tip());
+                item.is_chosen = is_chosen;
+                item.is_off = !is_usable;
+                item.begins_group = tool.begins_group();
+                item
+            })
+            .collect();
+        if ui.get::<Toolbar>(self.id).is_some_and(|bar| bar.tools() != tools)
+            && let Some(bar) = ui.get_mut::<Toolbar>(self.id)
+        {
+            bar.set_tools(tools);
+            self.rect = None;
         }
-    }
-
-    /// Floats the bar at the top right of `anchor`, wrapping cleanly to a second row if narrow so
-    /// no button ever clips past the viewport edge (e.g. at 1024×720).
-    fn place(&mut self, ui: &mut Ui, anchor: Rect, selected: impl Fn(Tool) -> bool) {
-        let max_row_w = (anchor.width - TOOLBAR_RIGHT - 8.0).max(160.0);
-        let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
-        let mut cur_w = TOOLBAR_PAD * 2.0;
-        let mut widest = 0.0f32;
-        for (idx, (_, _, w)) in self.buttons.iter().enumerate() {
-            let add_w = *w
-                + if rows.last().is_some_and(|r| !r.is_empty()) {
-                    TOOLBAR_GAP
-                } else {
-                    0.0
-                };
-            if rows.last().is_some_and(|r| !r.is_empty()) && cur_w + add_w > max_row_w {
-                widest = widest.max(cur_w);
-                rows.push(vec![idx]);
-                cur_w = TOOLBAR_PAD * 2.0 + *w;
-            } else {
-                rows.last_mut().unwrap().push(idx);
-                cur_w += add_w;
-            }
-        }
-        widest = widest.max(cur_w);
-        let height = rows.len() as f32 * self.height
-            + rows.len().saturating_sub(1) as f32 * TOOLBAR_GAP
-            + TOOLBAR_PAD * 2.0;
-        let rect = Rect::new(
-            (anchor.right() - TOOLBAR_RIGHT - widest).max(anchor.x + 8.0),
-            anchor.y + TOOLBAR_TOP,
-            widest,
-            height,
-        );
+        let room = vec2((anchor.width - TOOLBAR_RIGHT - space::INNER).max(160.0), anchor.height);
+        let size = ui.get::<Toolbar>(self.id).map_or(Vec2::ZERO, |bar| bar.measure(&ui.font, room));
+        let left = (anchor.right() - TOOLBAR_RIGHT - size.x).max(anchor.x + space::INNER);
+        let rect = Rect::from_min_size(vec2(left, anchor.y + space::GAP), size);
         if self.rect != Some(rect) {
-            ui.set_style(self.panel, pane_style(rect));
-            self.local_rects.resize(self.buttons.len(), Rect::ZERO);
-            let mut ry = rect.y + TOOLBAR_PAD;
-            for row in &rows {
-                let mut rx = rect.x + TOOLBAR_PAD;
-                for &idx in row {
-                    let (id, _, w) = &self.buttons[idx];
-                    let br = Rect::new(rx, ry, *w, self.height);
-                    ui.set_style(*id, pane_style(br));
-                    self.local_rects[idx] =
-                        Rect::new(br.x - rect.x, br.y - rect.y, br.width, br.height);
-                    rx += w + TOOLBAR_GAP;
-                }
-                ry += self.height + TOOLBAR_GAP;
-            }
+            ui.set_style(self.id, pane_style(rect));
             self.rect = Some(rect);
         }
-        self.show(ui, true);
-        let mut active_rect = None;
-        for (idx, (id, tool, _)) in self.buttons.iter().enumerate() {
-            let on = selected(*tool);
-            if on && self.segmented {
-                active_rect = self.local_rects.get(idx).copied();
-            }
-            if ui.get::<Button>(*id).is_some_and(|b| b.selected() != on)
-                && let Some(b) = ui.get_mut::<Button>(*id)
-            {
-                b.set_selected(on);
-            }
-        }
-        if self.segmented
-            && let Some(backdrop) = ui.get_mut::<ToolbarBackdrop>(self.panel)
-        {
-            backdrop.active_rect = active_rect;
-        }
+        set_shown(ui, self.id, true);
     }
 }
 
@@ -445,7 +336,6 @@ struct Parts<'a> {
     theme: &'a Theme,
     state: &'a mut PreviewsState,
     /// The document body in window space (the center `Ui` is positioned relative to its corner).
-    window_body: Rect,
     /// Where the editor of the group with the keyboard is, from that corner.
     body: Rect,
     /// The tab of the other group, and where its editor is.
@@ -520,9 +410,10 @@ impl Parts<'_> {
         let usable = body.width > 1.0 && body.height > 1.0;
         let mut say = None;
 
-        // The divider's hand-off is taken every frame so a stale drag never lands later.
-        let reset = st.drag.take_reset();
-        let pointer_x = st.drag.take_pointer().map(|pointer| pointer.x);
+        let dragged = st.line.as_ref().and_then(|line| {
+            let ratio = ui.get::<Splitter>(line.id)?.ratio;
+            (ratio != line.ratio).then_some(ratio)
+        });
 
         let layout = match view {
             View::Markdown { id, .. } => {
@@ -530,12 +421,10 @@ impl Parts<'_> {
                     .layouts
                     .entry(*id)
                     .or_insert_with(|| PreviewLayout::new(MARKDOWN_OPEN_MODE));
-                if entry.mode() == PreviewMode::SideBySide && !entry.is_stacked(body) {
-                    if reset {
-                        entry.set_ratio(0.5);
-                    } else if let Some(x) = pointer_x {
-                        entry.drag_to(body, vec2(x - self.window_body.x, 0.0));
-                    }
+                if entry.mode() == PreviewMode::SideBySide
+                    && let Some(ratio) = dragged
+                {
+                    entry.set_ratio(ratio);
                 }
                 Some(*entry)
             }
@@ -696,24 +585,33 @@ impl Parts<'_> {
         }
 
         // ---- the divider ----------------------------------------------------------------------
-        let want_divider = match (view, layout, rects) {
-            (View::Markdown { .. }, Some(l), Some(r)) if usable && !l.is_stacked(body) => r.divider,
+        let want_line = match (view, layout) {
+            (View::Markdown { .. }, Some(layout)) if usable => layout.line(body),
             _ => None,
         };
-        match want_divider {
-            Some(r) => {
-                let handle = *st
-                    .handle
-                    .get_or_insert_with(|| ui.add(SplitHandle::new(st.drag.clone())));
-                if st.handle_rect != Some(r) {
-                    ui.set_style(handle, pane_style(r));
-                    st.handle_rect = Some(r);
+        match want_line {
+            Some(wanted) => {
+                let line = st.line.get_or_insert_with(|| {
+                    let (id, ratio) = (ui.add(wanted.clone()), wanted.ratio);
+                    PreviewLine { id, room: Rect::ZERO, ratio }
+                });
+                if line.room != body {
+                    ui.set_style(line.id, pane_style(body));
+                    line.room = body;
                 }
-                set_shown(ui, handle, true);
+                let is_as_wanted = |line: &Splitter| line.axis == wanted.axis && line.ratio == wanted.ratio;
+                if !ui.get::<Splitter>(line.id).is_some_and(is_as_wanted)
+                    && let Some(line) = ui.get_mut::<Splitter>(line.id)
+                {
+                    line.axis = wanted.axis;
+                    line.ratio = wanted.ratio;
+                }
+                line.ratio = wanted.ratio;
+                set_shown(ui, line.id, true);
             }
             None => {
-                if let Some(handle) = st.handle {
-                    set_shown(ui, handle, false);
+                if let Some(line) = &st.line {
+                    set_shown(ui, line.id, false);
                 }
             }
         }
@@ -733,17 +631,19 @@ impl Parts<'_> {
             Some(anchor) => {
                 let bar = st
                     .markdown_bar
-                    .get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::MARKDOWN, true));
-                bar.place(ui, anchor, |tool| match tool {
-                    Tool::Source => mode == Some(PreviewMode::Source),
-                    Tool::Page => mode == Some(PreviewMode::Preview),
-                    Tool::Split => mode == Some(PreviewMode::SideBySide),
-                    _ => false,
+                    .get_or_insert_with(|| FloatingBar::mount(ui, &Tool::MARKDOWN));
+                bar.place(ui, anchor, |tool| {
+                    let shown = match tool {
+                        Tool::Source => PreviewMode::Source,
+                        Tool::Page => PreviewMode::Preview,
+                        _ => PreviewMode::SideBySide,
+                    };
+                    (mode == Some(shown), true)
                 });
             }
             None => {
-                if let Some(bar) = &mut st.markdown_bar {
-                    bar.show(ui, false);
+                if let Some(bar) = &st.markdown_bar {
+                    set_shown(ui, bar.id, false);
                 }
             }
         }
@@ -754,29 +654,29 @@ impl Parts<'_> {
                 });
                 let bar = st
                     .picture_bar
-                    .get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::PICTURE, false));
-                bar.place(ui, body, |tool| match tool {
-                    Tool::Checker => checker,
-                    Tool::Grid => grid,
-                    _ => false,
+                    .get_or_insert_with(|| FloatingBar::mount(ui, &Tool::PICTURE));
+                bar.place(ui, body, |tool| {
+                    let is_on = match tool {
+                        Tool::Checker => checker,
+                        Tool::Grid => grid,
+                        _ => false,
+                    };
+                    (is_on, true)
                 });
             }
             _ => {
-                if let Some(bar) = &mut st.picture_bar {
-                    bar.show(ui, false);
+                if let Some(bar) = &st.picture_bar {
+                    set_shown(ui, bar.id, false);
                 }
             }
         }
         if let Some(id) = active_pair {
             let on = Tool::PAIR.map(|tool| st.is_on_in_pair(ui, id, tool).then_some(tool));
             let has_two = st.has_two(ui, id);
-            let bar = st.pair_bar.get_or_insert_with(|| Toolbar::mount(ui, theme, &Tool::PAIR, false));
-            bar.place(ui, body, |tool| on.contains(&Some(tool)));
-            for (button, ..) in bar.buttons.iter().filter(|(_, tool, _)| Tool::COMPARING.contains(tool)) {
-                ui.set_enabled(*button, has_two);
-            }
-        } else if let Some(bar) = &mut st.pair_bar {
-            bar.show(ui, false);
+            let bar = st.pair_bar.get_or_insert_with(|| FloatingBar::mount(ui, &Tool::PAIR));
+            bar.place(ui, body, |tool| (on.contains(&Some(tool)), has_two || !Tool::COMPARING.contains(&tool)));
+        } else if let Some(bar) = &st.pair_bar {
+            set_shown(ui, bar.id, false);
         }
         say
     }
@@ -794,13 +694,11 @@ impl super::HexApp {
         let beside = beside.filter(|_| !self.extensions_overlay_active());
         let wb_id = self.workbench_host?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
-        let window_body = wb.center_rects().1;
         let ui = wb.ensure_center_ui();
         Some(Parts {
             ui,
             theme: &self.theme,
             state: &mut self.previews_state,
-            window_body,
             body,
             beside,
         })
@@ -915,12 +813,6 @@ impl super::HexApp {
             pane.preview.apply_theme(p.ui, p.theme);
         }
         p.state.style_pairs(p.ui, p.theme);
-        for bar in [&p.state.markdown_bar, &p.state.picture_bar, &p.state.pair_bar]
-            .into_iter()
-            .flatten()
-        {
-            bar.restyle(p.ui, p.theme);
-        }
     }
 
     /// Lets go of state and widgets of tabs that are gone (every close path: close, close others,
@@ -1172,9 +1064,10 @@ impl super::HexApp {
         ]
         .into_iter()
         .flatten()
-        .find_map(|bar| bar.owns(widget));
+        .find(|bar| bar.id == widget)
+        .map(|bar| bar.pressed(action));
         if let Some(tool) = tool {
-            if matches!(action, Action::Pressed) {
+            if let Some(tool) = tool {
                 self.previews_run_tool(tool);
             }
             return true;
