@@ -2,6 +2,13 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 17
+
+### New
+
+- **Whole places with one stroke:** the brush for a terrain has Meadow, Fir wood and Shore. A click adds the plants and the ground that the terrain lacks, taken from the models and pictures of the project, and a stroke paints all of it together. Paths, bridges and water stay free. Ctrl clears a place, and a stroke is one step of undo.
+- **A field of plants that is added to a terrain is as large as the terrain** and grows on its base alone, so paths stay free.
+
 ## Release 16
 
 ### New
