@@ -284,6 +284,10 @@ impl Tongue for Claude {
                 if !models.is_empty() {
                     out.events.push(DriverEvent::Models(models));
                 }
+                let commands = models::commands(line.pointer("/response/response/commands"));
+                if !commands.is_empty() {
+                    out.events.push(DriverEvent::Commands(commands));
+                }
             }
             Some("control_cancel_request") => {
                 let request = text(line, "/request_id").unwrap_or_default();

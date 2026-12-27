@@ -11,6 +11,7 @@ use horizon_text::TextDocument;
 use horizon_tooling::{EditRequest, FileChange as OnDisk, LspPosition, LspRange, PositionEncodingKind, TextEdit, WorkspaceEdit};
 
 use super::desk::read_disk;
+use crate::agentic::changed::line_in;
 use crate::agentic::model::FileChange;
 use crate::app::HexApp;
 use crate::app::tools::tab_of;
@@ -105,7 +106,8 @@ impl HexApp {
             } else if let Some(chat) = chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
                 let (old, new) = what_changed(&it.before, &it.after);
                 let tool = if matches!(it.place, Place::New) { "Write" } else { "Edit" };
-                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new });
+                let line = line_in(&it.after, &new);
+                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new, line });
                 self.agentic_state.dirty = true;
             }
             changed.files.push(it.path.clone());

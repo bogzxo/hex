@@ -9,22 +9,21 @@ use std::sync::mpsc::{self, Receiver};
 use horizon_core::{Color, Rect, Vec2};
 use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_ui::Theme;
-use horizon_ui::look::parts::fit;
+use horizon_ui::look::{State, control, corner, height, icon, parts, space, text};
+use horizon_ui::theme::Elevation;
 
 use crate::agentic::steps::{Mark, Shot, Step, pieces};
 
 /// How high a closed row is.
-pub(super) const ROW_H: f32 = 30.0;
-const PX: f32 = 13.0;
-const CODE_PX: f32 = 12.0;
-const LINE_H: f32 = 17.0;
-/// Where the words begin, behind the arrow and the icon.
-const WORDS_X: f32 = 50.0;
-const BODY_X: f32 = 23.0;
-const BODY_PAD: f32 = 9.0;
+pub(super) const ROW: f32 = height::BUTTON;
+const LINE: f32 = height::BADGE;
+/// How wide the arrow is, and the icon behind it. What a row opens to begins below the icon.
+const SIGN: f32 = height::CHIP;
 /// How many lines of an answer an open row shows.
 const MOST_LINES: usize = 24;
-const MOST_SHOT_H: f32 = 420.0;
+const LOOK: &str = "Look From Here";
+/// How high an image is at most.
+const MOST_SHOT: f32 = 420.0;
 /// How many images stay loaded.
 const MOST_SHOTS: usize = 12;
 
@@ -44,7 +43,7 @@ impl StepRow {
     /// `toggled` when the person has clicked it.
     pub(super) fn new(step: &Step, toggled: bool, width: f32) -> Self {
         let is_open = Self::can_open(step) && toggled == step.images.is_empty();
-        let (mut lines, mut more, mut shots, mut h) = (Vec::new(), 0, Vec::new(), ROW_H);
+        let (mut lines, mut more, mut shots, mut h) = (Vec::new(), 0, Vec::new(), ROW);
         if is_open {
             let all = step.answer.trim_end().lines();
             lines = all.clone().take(MOST_LINES).map(|line| line.replace('\t', "    ")).collect();
@@ -54,28 +53,48 @@ impl StepRow {
                 lines.truncate(1);
                 more = 0;
             }
-            let inner = (width - BODY_X).max(80.0);
+            let inner = (width - SIGN).max(height::FOOT);
             for shot in &step.images {
                 let [wide, high] = shot.size.map(|side| side.max(1) as f32);
-                let scale = (inner / wide).min(MOST_SHOT_H / high).min(1.0);
+                let scale = (inner / wide).min(MOST_SHOT / high).min(1.0);
                 shots.push((shot.clone(), Vec2::new((wide * scale).round(), (high * scale).round())));
             }
-            h += shots.iter().map(|(_, size)| size.y + 6.0).sum::<f32>();
+            h += shots.iter().map(|(_, size)| size.y + space::NEAR).sum::<f32>();
             let rows = lines.len() + usize::from(more > 0);
             if rows > 0 {
-                h += rows as f32 * LINE_H + 2.0 * BODY_PAD + 6.0;
+                h += Self::words_high(rows) + space::NEAR;
             }
         }
         Self { step: step.clone(), lines, more, shots, is_open, h }
+    }
+
+    fn words_high(rows: usize) -> f32 {
+        rows as f32 * LINE + space::INNER * 2.0
     }
 
     fn can_open(step: &Step) -> bool {
         !step.runs && !(step.answer.trim().is_empty() && step.images.is_empty())
     }
 
+    /// The button on the first image of an open row, with which the person looks at the scene from there.
+    pub(super) fn look_button(&self, ui: &Font, at: Vec2) -> Option<Rect> {
+        let (_, size) = self.shots.first().filter(|_| self.step.look.is_some())?;
+        let wide = parts::button_width(ui, parts::Face::text(LOOK), parts::Variant::Secondary);
+        let place = Rect::new(at.x + SIGN + size.x - space::GAP - wide, at.y + ROW + size.y - space::GAP - height::BUTTON, wide, height::BUTTON);
+        (size.x > wide + space::GAP * 2.0 && size.y > height::HEAD).then_some(place)
+    }
+
+    /// What the image shows, on the plate in its corner.
+    fn about(&self, size: [u32; 2]) -> Vec<String> {
+        let look = self.step.look.as_ref();
+        let from = look.and_then(|look| look.entity.as_deref()).map(|entity| entity.rsplit('/').next().unwrap_or(entity).to_owned());
+        let view = look.map(|look| look.view.as_deref().unwrap_or("lit"));
+        from.into_iter().chain([format!("{} \u{d7} {}", size[0], size[1])]).chain(view.map(crate::agentic::models::effort_name)).collect()
+    }
+
     /// The part that opens and closes it, if there is something to open.
     pub(super) fn head(&self, at: Vec2, width: f32) -> Option<Rect> {
-        Self::can_open(&self.step).then(|| Rect::new(at.x, at.y, width, ROW_H))
+        Self::can_open(&self.step).then(|| Rect::new(at.x, at.y, width, ROW))
     }
 }
 
@@ -83,102 +102,121 @@ impl StepRow {
 pub(super) struct StepPaint<'a> {
     pub(super) ui: &'a Font,
     pub(super) mono: &'a Font,
-    pub(super) icons: Option<&'a Font>,
     pub(super) theme: &'a Theme,
     pub(super) shots: &'a Shots,
     /// How much the pointer is on it.
     pub(super) glow: f32,
+    /// The same for the button on its image.
+    pub(super) look: State,
     /// Seconds, for the dot of a call that is running.
     pub(super) time: f32,
 }
 
 impl StepPaint<'_> {
     pub(super) fn paint(&self, c: &mut Canvas, row: &StepRow, at: Vec2, width: f32) {
-        let (theme, step) = (self.theme, &row.step);
-        let middle = |font: &Font, px: f32| (at.y + (ROW_H - font.line_height(px)) * 0.5).round();
+        let (t, step) = (self.theme, &row.step);
+        let area = Rect::new(at.x, at.y, width, ROW);
         if self.glow > 0.0 {
-            c.rounded_rect(Rect::new(at.x, at.y + 1.0, width, ROW_H - 2.0), 6.0, theme.hover.with_alpha(self.glow));
+            parts::row(c, t, area, false, self.glow);
         }
+        let sign = Rect::new(at.x + SIGN, at.y, SIGN, ROW);
         if step.runs {
             let beat = 0.55 + 0.45 * (self.time * 4.0).sin();
-            c.circle(Vec2::new(at.x + 34.0, at.y + ROW_H * 0.5), 3.5, theme.accent.with_alpha(beat));
+            c.circle(sign.center(), control::DOT * 1.75, t.info().lerp(t.quiet(), 1.0 - beat));
         } else {
             if StepRow::can_open(step) {
-                self.icon(c, if row.is_open { "chevron-down" } else { "chevron-right" }, Vec2::new(at.x + 8.0, at.y + ROW_H * 0.5), 12.0);
+                parts::fold(c, t, Rect::new(at.x, at.y, SIGN, ROW), row.is_open);
             }
-            self.icon(c, step.icon(), Vec2::new(at.x + 34.0, at.y + ROW_H * 0.5), 14.0);
+            parts::codicon(c, sign, step.icon(), icon::USUAL, t.quiet());
         }
-        let took_w = self.ui.measure(&step.took, 12.0).x;
+        let mut room = Rect::new(sign.right() + space::NEAR, at.y, width - SIGN * 2.0 - space::NEAR * 2.0, ROW);
         if !step.took.is_empty() {
-            c.text(self.ui, &step.took, Vec2::new((at.x + width - took_w).round(), middle(self.ui, 12.0)), 12.0, theme.quiet());
+            let from = parts::word_at_end(c, self.ui, room, &step.took, text::SMALL, t.quiet());
+            room.width = (from - space::EDGE - room.x).max(0.0);
         }
-
-        let right = at.x + width - took_w - 16.0;
-        let mut x = at.x + WORDS_X;
-        let words = if step.runs { theme.accent } else { theme.text };
-        let result = step.result.as_ref().map(|(mark, text)| (mark, format!(", {text}")));
+        let result = step.result.as_ref().map(|(mark, said)| (mark, format!(", {said}")));
         // What came of it is worth more than the end of a long name.
-        let kept = result.as_ref().map_or(0.0, |(_, text)| self.ui.measure(text, PX).x.min((right - x) * 0.6));
+        let kept = result.as_ref().map_or(0.0, |(_, said)| self.ui.measure(said, text::SIDE).x.min(room.width * 0.6));
+        let words = if step.runs { t.info() } else { t.ink() };
+        let mut x = room.x;
         for (is_code, piece) in pieces(&step.says) {
-            let (font, px, color) = if is_code { (self.mono, CODE_PX, theme.text) } else { (self.ui, PX, words) };
-            let room = right - kept - x;
-            if room < 12.0 {
+            let place = Rect::new(x, at.y, room.right() - kept - x, ROW);
+            if place.width < space::GAP {
                 break;
             }
-            let shown = fit(font, piece, px, room);
-            c.text(font, &shown, Vec2::new(x.round(), middle(font, px)), px, color);
-            x += font.measure(&shown, px).x;
+            let (font, px, ink) = if is_code { (self.mono, text::SMALL, t.ink()) } else { (self.ui, text::SIDE, words) };
+            x = parts::word(c, font, place, piece, px, ink);
         }
-        if let Some((mark, text)) = result {
-            let color = if *mark == Mark::Good { theme.success } else { theme.danger };
-            c.text(self.ui, &fit(self.ui, &text, PX, (right - x).max(0.0)), Vec2::new(x.round(), middle(self.ui, PX)), PX, color);
+        if let Some((mark, said)) = result {
+            let ink = match mark {
+                Mark::Good => t.success,
+                Mark::Bad => t.danger,
+                Mark::Plain => words,
+            };
+            parts::word(c, self.ui, Rect::new(x, at.y, (room.right() - x).max(0.0), ROW), &said, text::SIDE, ink);
         }
         if row.is_open {
-            self.body(c, row, Vec2::new(at.x + BODY_X, at.y + ROW_H), width - BODY_X);
+            self.body(c, row, Vec2::new(at.x + SIGN, at.y + ROW), width - SIGN);
+        }
+    }
+
+    /// What lies on an image: from where it is, and the way there.
+    fn plates(&self, c: &mut Canvas, row: &StepRow, frame: Rect, size: [u32; 2]) {
+        let t = self.theme;
+        let button = row.look_button(self.ui, Vec2::new(frame.x - SIGN, frame.y - ROW));
+        let about = row.about(size);
+        let wide = about.iter().map(|word| self.ui.measure(word, text::SIDE).x + space::EDGE).sum::<f32>() + space::INNER;
+        let plate = Rect::new(frame.x + space::GAP, frame.bottom() - space::GAP - height::BUTTON, wide, height::BUTTON);
+        // A small image is worth more than what stands on it.
+        if frame.height < height::HEAD * 2.0 || plate.right() > button.map_or(frame.right(), |button| button.x) - space::GAP {
+            return;
+        }
+        parts::plate(c, t, plate);
+        let mut x = plate.x + space::GAP;
+        for word in &about {
+            x = parts::word(c, self.ui, Rect::new(x, plate.y, plate.right() - x, plate.height), word, text::SIDE, t.ink()) + space::EDGE;
+        }
+        if let Some(button) = button {
+            parts::plate(c, t, button);
+            parts::button(c, self.ui, t, button, parts::Face::text(LOOK), parts::Variant::Secondary, self.look);
         }
     }
 
     fn body(&self, c: &mut Canvas, row: &StepRow, at: Vec2, width: f32) {
-        let theme = self.theme;
+        let t = self.theme;
+        let radius = t.radius(corner::BUTTON);
         let mut y = at.y;
-        for (shot, size) in &row.shots {
+        for (index, (shot, size)) in row.shots.iter().enumerate() {
             let frame = Rect::new(at.x, y, size.x, size.y);
             match self.shots.get(&shot.file) {
                 Some(image) => c.image(&image, frame, Color::WHITE),
-                None => c.rounded_rect(frame, 6.0, theme.field()),
+                None => parts::lifted(c, t, frame, radius, t.field(), Elevation::Flat),
             }
-            c.stroke_rect(frame, 0.0, 1.0, theme.line());
-            y += size.y + 6.0;
+            if index == 0 {
+                self.plates(c, row, frame, shot.size);
+            }
+            y += size.y + space::NEAR;
         }
         let rows = row.lines.len() + usize::from(row.more > 0);
         if rows == 0 {
             return;
         }
-        let card = Rect::new(at.x, y, width, rows as f32 * LINE_H + 2.0 * BODY_PAD);
-        c.rounded_rect(card, 6.0, theme.field());
-        c.stroke_rect(card, 6.0, 1.0, theme.line());
-        let inner = card.width - 2.0 * BODY_PAD - 4.0;
-        let line_at = |line: usize| Vec2::new(card.x + BODY_PAD + 2.0, (card.y + BODY_PAD + line as f32 * LINE_H).round());
+        parts::lifted(c, t, Rect::new(at.x, y, width, StepRow::words_high(rows)), radius, t.field(), Elevation::Flat);
+        let line_at = |line: usize| Rect::new(at.x, y + space::INNER + line as f32 * LINE, width, LINE);
+        let words = |line: Rect| Rect::new(line.x + space::GAP, line.y, line.width - space::GAP * 2.0, line.height);
         for (index, line) in row.lines.iter().enumerate() {
-            let color = match line.as_bytes() {
-                [b'+', b' ', ..] if row.step.has_change => theme.success,
-                [b'-', b' ', ..] if row.step.has_change => theme.danger,
-                _ => theme.text.with_alpha(0.85),
-            };
-            c.text(self.mono, &fit(self.mono, line, CODE_PX - 0.5, inner), line_at(index), CODE_PX - 0.5, color);
+            let place = line_at(index);
+            match line.as_bytes() {
+                [b'+', b' ', ..] if row.step.has_change => c.fill_rect(place, t.diff_add()),
+                [b'-', b' ', ..] if row.step.has_change => c.fill_rect(place, t.diff_remove()),
+                _ => {}
+            }
+            parts::word(c, self.mono, words(place), line, text::SMALL, t.ink());
         }
         if row.more > 0 {
             let more = if row.more == 1 { "1 more line".to_owned() } else { format!("{} more lines", row.more) };
-            c.text(self.ui, &more, line_at(row.lines.len()), 12.0, theme.quiet());
+            parts::word(c, self.ui, words(line_at(row.lines.len())), &more, text::SMALL, t.quiet());
         }
-    }
-
-    fn icon(&self, c: &mut Canvas, name: &str, center: Vec2, px: f32) {
-        let Some((font, icon)) = self.icons.zip(crate::theme::Theme::codicon(name)) else { return };
-        let mut held = [0u8; 4];
-        let icon = icon.encode_utf8(&mut held);
-        let size = Vec2::new(font.measure(icon, px).x, font.line_height(px));
-        c.text(font, icon, Vec2::new((center.x - size.x * 0.5).round(), (center.y - size.y * 0.5).round()), px, self.theme.quiet());
     }
 }
 
@@ -192,7 +230,7 @@ enum Slot {
 pub(super) struct Shots(RefCell<HashMap<PathBuf, Slot>>);
 
 impl Shots {
-    fn get(&self, file: &Path) -> Option<Image> {
+    pub(super) fn get(&self, file: &Path) -> Option<Image> {
         let mut slots = self.0.borrow_mut();
         if !slots.contains_key(file) {
             if slots.len() >= MOST_SHOTS {
@@ -240,16 +278,16 @@ mod tests {
     #[test]
     fn a_row_opens_on_a_click_and_one_with_an_image_closes() {
         let log = step("log", &"line\n".repeat(30), Vec::new());
-        assert_eq!(StepRow::new(&log, false, 700.0).h, ROW_H);
+        assert_eq!(StepRow::new(&log, false, 700.0).h, ROW);
         let open = StepRow::new(&log, true, 700.0);
         assert_eq!((open.lines.len(), open.more), (MOST_LINES, 6));
-        assert!(open.h > ROW_H + MOST_LINES as f32 * LINE_H);
+        assert!(open.h > ROW + MOST_LINES as f32 * LINE);
 
         let shot = Shot { file: "a.png".into(), size: [1920, 1080] };
         let seen = step("screenshot", "The scene from Corner, 1920 by 1080 pixels.\nMore.", vec![shot]);
-        let open = StepRow::new(&seen, false, 723.0);
+        let open = StepRow::new(&seen, false, 700.0 + SIGN);
         assert_eq!((open.shots[0].1, open.lines.len()), (Vec2::new(700.0, 394.0), 1));
-        assert_eq!(StepRow::new(&seen, true, 723.0).h, ROW_H);
+        assert_eq!(StepRow::new(&seen, true, 700.0 + SIGN).h, ROW);
     }
 
     #[test]

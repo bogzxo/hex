@@ -42,7 +42,7 @@ impl HexApp {
     /// Says something to an agent that is still at work.
     pub(super) fn agentic_say_meanwhile(&mut self, id: u64, text: String) {
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
-        let now = self.now_ms();
+        let now = clock_ms();
         let heard = self.agentic_state.fleet.chat(id).is_some_and(|chat| {
             let effort = self.agentic_effort(chat.provider, &chat.model);
             let request = TurnRequest {
@@ -105,6 +105,7 @@ impl HexApp {
         for (id, turn) in begun {
             let Some(chat) = self.agentic_state.fleet.chat_mut(id) else { continue };
             chat.state = ChatState::Working;
+            chat.turn_began_ms = Some(clock_ms());
             self.agentic_state.honest.journals.insert(id, ActiveTurn::begin(&folder, "The agent went on by itself"));
             self.agentic_state.turns.insert(id, turn);
             self.agentic_state.dirty = true;
@@ -117,7 +118,9 @@ impl HexApp {
     pub(super) fn agentic_program_asks(&mut self, chat: u64, question: Question) {
         let Some(mode) = self.agentic_state.fleet.chat(chat).map(|chat| chat.mode) else { return };
         let can_be_kept = matches!(question.about, About::Files | About::Command(_));
-        let known = can_be_kept && self.agentic_state.allowed.get(&chat).is_some_and(|allowed| allowed.contains(&question.about));
+        let in_chat = can_be_kept && self.agentic_state.allowed.get(&chat).is_some_and(|allowed| allowed.contains(&question.about));
+        // A chat that only plans runs nothing, whatever holds for the others.
+        let known = in_chat || mode != PermissionMode::Plan && matches!(&question.about, About::Command(command) if self.agentic_may_run(command));
         let free = mode == PermissionMode::Bypass && !matches!(question.about, About::Choice(_) | About::Begin);
         if known || free {
             self.agentic_answer_program(chat, &question, &Reply::Yes, false);

@@ -165,11 +165,16 @@ impl HexApp {
 
     /// Does something with the tools for Hex itself, on a thread of its own, and wakes the window when it is done.
     fn agent_tools_do<T: Send + 'static>(&self, work: impl FnOnce(&Desk) -> T + Send + 'static) -> Option<Receiver<T>> {
+        self.agent_tools_do_in(None, work)
+    }
+
+    /// The same with the game of a chat.
+    pub(super) fn agent_tools_do_in<T: Send + 'static>(&self, chat: Option<u64>, work: impl FnOnce(&Desk) -> T + Send + 'static) -> Option<Receiver<T>> {
         let host = self.agent_tools.host.clone()?;
         let (send, done) = channel();
         std::thread::spawn(move || {
-            let desk = Desk { host, chat: None };
-            // Nobody listens when the repair was given up meanwhile.
+            let desk = Desk { host, chat };
+            // Nobody listens when it was given up meanwhile.
             let _ = send.send(work(&desk));
             desk.host.wake();
         });

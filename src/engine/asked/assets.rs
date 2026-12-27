@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::Vec3;
-use horizon::assets3d::thumbnails::ThumbnailScene;
+use horizon::assets3d::thumbnails::{ThumbnailScene, shrink};
 use horizon::desktop::encode_png_rgba;
 use horizon_agent::answer::Lines;
 use serde::Deserialize;
@@ -213,7 +213,7 @@ pub(crate) fn show(root: &Path, file: &Path) -> Result<(Vec<u8>, String), String
         }
         _ => return Err(format!("{name} can't be shown. Models, textures and prefabs can.")),
     };
-    let image = thumbs::shrink(&image, SIDE);
+    let image = shrink(&image, SIDE);
     let png = encode_png_rgba(image.width(), image.height(), &image.rgba()).map_err(|why| why.to_string())?;
     Ok((png, format!("{name} {}", about(root, file, &files, true)).trim_end().to_owned()))
 }

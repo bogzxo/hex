@@ -15,6 +15,8 @@ use crate::editor::write_atomic;
 pub const BY_ITSELF: &str = "Default model";
 /// What fits in the menu of a chat.
 const MOST: usize = 14;
+/// A program with more commands than this has them from somewhere else.
+const MOST_COMMANDS: usize = 1000;
 /// The file is written by Hex and stays small. A larger one isn't read.
 const LARGEST: u64 = 256 * 1024;
 
@@ -27,6 +29,25 @@ pub struct Model {
     /// How much it may think, from the least to the most, in the words of the program. Empty where it can't be chosen.
     #[serde(default)]
     pub efforts: Vec<String>,
+}
+
+/// A command that a program knows itself, such as `compact`. A message that begins with `/compact` runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    /// What it does, in one sentence.
+    pub does: String,
+}
+
+/// From the list that Claude Code and Antigravity give, which is the same.
+pub fn commands(list: Option<&Value>) -> Vec<Command> {
+    let one = |command: &Value| {
+        let does = text(command, "description");
+        let does = does.split_inclusive(". ").next().unwrap_or_default().trim_end().to_owned();
+        Command { name: text(command, "name").trim_start_matches('/').to_owned(), does }
+    };
+    let all = list.and_then(Value::as_array).into_iter().flatten().take(MOST_COMMANDS);
+    all.map(one).filter(|command| !command.name.is_empty() && !command.name.contains(char::is_whitespace)).collect()
 }
 
 /// What the programs offered when they were asked last.
@@ -143,6 +164,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_command_says_in_one_sentence_what_it_does() {
+        let list = json!([{ "name": "compact", "description": "Makes room. Sums up what was said." }, { "name": "/goal" }, { "name": "two words" }, {}]);
+        let found: Vec<(String, String)> = commands(Some(&list)).into_iter().map(|one| (one.name, one.does)).collect();
+        assert_eq!(found, [("compact".to_owned(), "Makes room.".to_owned()), ("goal".to_owned(), String::new())]);
+        assert!(commands(None).is_empty());
+    }
 
     fn names(models: &[Model]) -> Vec<(&str, &str, usize)> {
         models.iter().map(|model| (model.value.as_str(), model.name.as_str(), model.efforts.len())).collect()

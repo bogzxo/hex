@@ -184,7 +184,7 @@ impl HexApp {
     }
 
     /// The text of a file in its tab or in the Engine workspace, if it isn't saved.
-    pub(super) fn agent_unsaved_text(&mut self, path: &Path) -> Option<String> {
+    pub(in crate::app) fn agent_unsaved_text(&mut self, path: &Path) -> Option<String> {
         if let Some(text) = self.engine_unsaved_text(path) {
             return Some(text);
         }

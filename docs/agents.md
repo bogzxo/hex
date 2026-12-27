@@ -23,7 +23,7 @@ When Hex looks for the programs, it only asks each for its version. **In a folde
 
 ## What Hex passes on
 
-- **Your message.** Where an agent can't go on with an earlier conversation, such as in a copied chat, the words from before go along, at most 60,000 characters of them.
+- **Your message**, with the names of files, declarations and entities that you put into it after `@`. That passes on the name and the place, and the agent reads the rest itself. Where an agent can't go on with an earlier conversation, such as in a copied chat, the words from before go along, at most 60,000 characters of them.
 - **The mode, the model and the effort** that you chose for the chat.
 - **The answers of Hex's tools**, and only when the agent calls one. Depending on the tool that is text of your files as it stands in the editor, saved or not, errors and types, what Git knows, the results of tests and builds, values in the debugger, the content of a scene, and from a game its log, its values, what was pressed and screenshots.
 
@@ -37,16 +37,16 @@ Hex itself sends your chats nowhere else.
 
 | Mode of the chat | Reads and looks | Changes files and scenes | Runs tests, builds and games |
 |---|---|---|---|
-| **Plan** | yes | no | no |
-| **Auto** | yes | asks you | asks you |
-| **Accept edits** | yes | yes | asks you |
-| **Bypass** | yes | yes | yes |
+| **Only plans** | yes | no | no |
+| **Asks first** | yes | asks you | asks you |
+| **Asks before commands** | yes | yes | asks you |
+| **Asks nothing** | yes | yes | yes |
 
-This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then comes as a card in Hex, for example before it runs a command. **Allow in This Chat** holds for that same command, or for all files of the project except those in hidden folders such as `.git`, until you close or clear the chat, or close Hex. Hex writes none of it into the settings of the program.
+This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then stands at the end of the chat, for example before it runs a command, and on a card as long as that chat isn't in front. The agent waits for your answer. **No** is always the last one, and the Enter key gives it. **Allow in This Chat** holds for that same command, or for all files of the project except those in hidden folders such as `.git`, until you close or clear the chat, or close Hex. Hex writes none of it into the settings of the program.
 
-**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder and for one plain command. Hex asks each time when a command consists of several, writes into a file, hands a script to Python, Node or a shell, uses a program such as `rm`, `mv` or `curl`, or pushes or resets with Git. A chat in the mode **Plan** still runs nothing.
+**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder and for one plain command. Hex asks each time when a command consists of several, writes into a file, hands a script to Python, Node or a shell, uses a program such as `rm`, `mv` or `curl`, or pushes or resets with Git. A chat that **only plans** still runs nothing.
 
-In **Bypass** Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
+In the mode **Asks nothing** Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
 
 An agent plays a game of its own, without a window. What it presses goes only into that game, never to the mouse or the keyboard of the computer. As long as it has none, it may look into the one that you play, and pause it.
 
@@ -54,7 +54,7 @@ An agent plays a game of its own, without a window. What it presses goes only in
 
 When a script fails or the game's program ends by itself while you play from Hex, Hex asks on a card whether an agent shall look for the reason and repair it.
 
-- **Repair It** starts a new chat in Accept Edits, with the agent that you chose last. Its first message is what Hex knows about the crash, with the line that failed, the values in it and what was pressed before. The maker of the agent's program receives that, like everything else in a chat.
+- **Repair It** starts a new chat that **asks before commands**, with the agent that you chose last. Its first message is what Hex knows about the crash, with the line that failed, the values in it and what was pressed before. The maker of the agent's program receives that, like everything else in a chat.
 - **Always in This Project** does the same from now on without asking. The command `Agents: Repair Games of This Project by Itself or Ask First` switches between the two. Hex still asks when you have breakpoints in your scripts, because then you are looking for something yourself.
 - **Not Now** leaves this project alone until you close Hex.
 
@@ -71,6 +71,7 @@ An agent in a terminal can use the tools of Hex too, while Hex has the same fold
 - The chats, and what files held before an agent changed them, so that you can undo it. What is kept for undoing takes at most 50 MB for each chat.
 - While you play a game from Hex, what you press in it, in `.hex/cache/last_run` of the project. Text in a field that hides it isn't written. The next run replaces the file. If the game's program ends by itself, it can be played again with that. It leaves the computer only when an agent asks about that crash.
 - The screenshots that a tool of Hex gave to an agent, so that the chat can still show them. All chats together keep at most 200 MB of them.
+- The screenshots that Hex makes for you after an agent has changed a scene, above **Changes**. For that it starts the game without a window and holds it at its first tick, only in a folder that you trust. **Follow the agent** switches that off for a project. The agent doesn't get them, and they count towards the same 200 MB.
 - The names of the models that a program offered when it was started last, for the menu of a chat.
 
 ## No agents

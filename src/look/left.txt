@@ -1,8 +1,4 @@
 # The files that still write colors, distances and grounds themselves, and how many of each. See tests.rs.
-6 6 17 agentic/local_ai_window.rs
-29 17 84 agentic/view.rs
-2 0 5 agentic/view/context.rs
-0 5 4 agentic/view/turns.rs
 1 0 0 app.rs
 1 0 0 app/ai_edit.rs
 1 5 0 app/chrome.rs

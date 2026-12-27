@@ -289,7 +289,7 @@ pub(super) fn script_name(root: &Path, path: &Path) -> Option<String> {
     (file.ends_with(".hor") && !document).then_some(name)
 }
 
-fn is_entity_document(path: &Path) -> bool {
+pub(super) fn is_entity_document(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|name| name.as_encoded_bytes()) else {
         return false;
     };
@@ -706,6 +706,40 @@ impl super::HexApp {
             AskedOfGame::Travel(op, args) => runtime.travel_for_agent(op, args),
         };
         Some((number, answer?))
+    }
+
+    /// Shows a scene or prefab in the Engine workspace, on the entity at `line`. False when it can't be shown there.
+    pub(super) fn engine_open_at(&mut self, path: &Path, line: usize) -> bool {
+        if !is_entity_document(path) {
+            return false;
+        }
+        self.engine_enter();
+        let Some(view) = workspace_mut!(self) else { return false };
+        view.focus_document(path.to_owned(), line);
+        let is_shown = view.document_path() == Some(path);
+        if is_shown {
+            self.engine_take_keyboard();
+        }
+        is_shown
+    }
+
+    /// Shows a scene in the Engine workspace from the place that a screenshot of it was made from.
+    pub(super) fn engine_look_as(&mut self, scene: &Path, look: &horizon::bridge::drive::Look) {
+        self.engine_enter();
+        let Some(view) = workspace_mut!(self) else { return };
+        if view.document_path() != Some(scene) {
+            view.focus_document(scene.to_owned(), 0);
+        }
+        let name = scene.file_name().unwrap_or_default().to_string_lossy();
+        let (says, is_wrong) = if view.document_path() != Some(scene) {
+            (format!("{name} can't be shown now. The Console of the Engine says why."), true)
+        } else if view.look_as(look) {
+            (format!("You see {name} as the screenshot has it"), false)
+        } else {
+            (format!("{name} no longer has the camera that the screenshot was made with"), true)
+        };
+        self.set_status(says, is_wrong);
+        self.engine_take_keyboard();
     }
 
     /// Where the person looks from in the Engine workspace.

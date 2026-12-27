@@ -222,19 +222,19 @@ fn old_answers_go_first_when_there_is_no_room() {
     let long = "x".repeat(1000);
     let message = |role: &str, text: &str| json!({ "role": role, "content": text });
     let mut messages = vec![message("system", "s"), message("user", &long), message("assistant", &long), message("user", "now")];
-    messages.extend((0..4).map(|_| message("tool", &long)));
+    messages.extend((0..6).map(|_| message("tool", &long)));
     let whole = messages.clone();
     assert_eq!(make_room(&mut messages, 3, 10_000), 3);
     assert_eq!(messages, whole);
 
-    // The two oldest answers are enough.
-    assert_eq!(make_room(&mut messages, 3, 6200), 3);
+    // The three oldest answers are enough for a third less.
+    assert_eq!(make_room(&mut messages, 3, 8000), 3);
     let left_out = |messages: &[Value]| messages.iter().filter(|message| message["content"] == LEFT_OUT).count();
-    assert_eq!((messages.len(), left_out(&messages)), (8, 2));
+    assert_eq!((messages.len(), left_out(&messages)), (10, 3));
 
     // Then the words before go, and what this turn is about stays.
     assert_eq!(make_room(&mut messages, 3, 3000), 1);
-    assert_eq!((messages.len(), role(&messages[0]), &messages[1]["content"]), (6, "system", &json!("now")));
+    assert_eq!((messages.len(), role(&messages[0]), &messages[1]["content"]), (8, "system", &json!("now")));
 }
 
 #[test]

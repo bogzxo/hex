@@ -106,7 +106,9 @@ impl Drop for StandIn {
 #[test]
 #[ignore = "it is started by the tests of this file"]
 fn the_stand_in() {
-    let (Ok(does), Ok(words)) = (std::env::var("STAND_IN"), std::env::var("STAND_IN_WORDS")) else { return };
+    let Ok(words) = std::env::var("STAND_IN_WORDS") else { return };
+    // Windows takes a variable away when it is set to nothing.
+    let does = std::env::var("STAND_IN").unwrap_or_default();
     let say = |line: Value| println!("{line}");
     println!();
     if words.contains("--resume gone") {
@@ -229,7 +231,9 @@ fn a_stopped_program_stays_and_one_that_does_not_listen_is_ended() {
 fn a_session_that_is_gone_begins_anew_with_the_words_before() {
     let stand_in = StandIn::new("gone", "", true);
     let gone = TurnRequest { session: Some("gone".into()), ..stand_in.request("hello") };
-    let seen = all(&mut driver::start_turn(gone, &mut None, None));
+    // The program ends with whoever holds it.
+    let mut program = None;
+    let seen = all(&mut driver::start_turn(gone, &mut program, None));
     assert_eq!(said(&seen), "heard before, hello. ");
     assert!(!seen.iter().any(|event| matches!(event, DriverEvent::Failed(_))), "{seen:?}");
 }

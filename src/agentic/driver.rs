@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use super::lasting::{Lasting, Question, Reply, Shared};
 use super::local::{self, Talk, Teller};
 use super::model::{PermissionMode, PlanItem, PlanState, ProviderKind};
-use super::models::Model;
+use super::models::{Command, Model};
 use super::providers::{self, LocalCheck, LocalSetup};
 
 /// What a turn says as it goes.
@@ -51,6 +51,8 @@ pub enum DriverEvent {
     Failed(String),
     /// What the person can choose from there.
     Models(Vec<Model>),
+    /// The commands that a message to it can begin with.
+    Commands(Vec<Command>),
     /// Nobody is signed in there, so nothing was asked.
     SignedOut,
     /// The program waits for the person.
@@ -341,84 +343,97 @@ pub(super) fn tool_use(name: &str, input: &Value) -> Vec<DriverEvent> {
 // ---------------------------------------------------------------------------------------------
 // The local provider: llama.cpp's server
 
-/// The llama-server Hex started, kept between turns and ended when Hex quits.
-static LOCAL_SERVER: Mutex<Option<Child>> = Mutex::new(None);
+/// The llama-server Hex started and its port, kept between turns and ended when Hex quits.
+static LOCAL_SERVER: Mutex<Option<(Child, u16)>> = Mutex::new(None);
+/// How long a model may take to load.
+const LOADS: Duration = Duration::from_secs(90);
 
-/// Ends the llama-server this Hex started. Call when Hex quits.
+/// Ends the llama-server this Hex started, if there is one.
 pub fn shutdown_local() {
-    if let Ok(mut held) = LOCAL_SERVER.lock()
-        && let Some(mut child) = held.take()
-    {
+    // Taken out first, so that nobody waits for its end who only asks whether there is one.
+    let held = LOCAL_SERVER.lock().ok().and_then(|mut held| held.take());
+    if let Some((mut child, _)) = held {
         kill_tree(&mut child);
         let _ = child.wait();
     }
 }
 
-/// Makes sure a llama.cpp server answers on the port, starting the one Hex was set up with when it
-/// can. `notice` hears what is going on while the model loads. The error is the words C# says when
-/// the server stops (`Llama.cpp stopped: ...`).
-pub fn ensure_local(
-    local: &LocalSetup,
-    notice: &dyn Fn(String),
-    cancel: &AtomicBool,
-) -> Result<u16, String> {
-    let port = if local.port == 0 {
-        providers::LLAMA_PORT
-    } else {
-        local.port
-    };
-    match providers::check_local(local) {
-        LocalCheck::Running => Ok(port),
-        LocalCheck::Broken(why) => Err(why),
-        LocalCheck::Startable { server, model } => {
-            notice("Starting llama-server...".to_owned());
-            let mut command = providers::command_for(&server);
-            command
-                .args(local.server_arguments(&model, port))
-                .current_dir(server.parent().unwrap_or(Path::new(".")))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            match command.spawn() {
-                Ok(child) => {
-                    if let Ok(mut held) = LOCAL_SERVER.lock() {
-                        *held = Some(child);
-                    }
-                }
-                Err(e) => {
-                    return Err(format!(
-                        "Llama.cpp stopped: llama-server couldn't be started: {e}"
-                    ));
-                }
-            }
-            // wait for the model to load, up to ninety seconds
-            let started = Instant::now();
-            loop {
+/// Whether this Hex has started a llama-server that still runs.
+pub fn has_local() -> bool {
+    LOCAL_SERVER.lock().is_ok_and(|mut held| held.as_mut().is_some_and(|(child, _)| matches!(child.try_wait(), Ok(None))))
+}
+
+/// Starts the server for `model`, unless the one of an earlier call is still loading on the same port.
+fn start_local(local: &LocalSetup, server: &Path, model: &Path, port: u16, cancel: &AtomicBool) -> Result<(), String> {
+    let mut held = LOCAL_SERVER.lock().map_err(|_| "Llama.cpp stopped: Hex lost track of llama-server.".to_owned())?;
+    // Asked while nobody else can end or start one, so a server never begins after it was stopped.
+    if cancel.load(Ordering::SeqCst) {
+        return Err("stopped".to_owned());
+    }
+    if let Some((mut child, its_port)) = held.take()
+        && matches!(child.try_wait(), Ok(None))
+    {
+        if its_port == port {
+            *held = Some((child, its_port));
+            return Ok(());
+        }
+        kill_tree(&mut child);
+        let _ = child.wait();
+    }
+    let child = providers::command_for(server)
+        .args(local.server_arguments(model, port))
+        .current_dir(server.parent().unwrap_or(Path::new(".")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Llama.cpp stopped: llama-server couldn't be started: {e}"))?;
+    *held = Some((child, port));
+    Ok(())
+}
+
+/// Makes sure a llama.cpp server answers on the port, starting the one Hex was set up with when it can. `notice` hears what
+/// is going on while the model loads. It blocks as long as that takes, so call it off the window's thread.
+pub fn ensure_local(local: &LocalSetup, notice: &dyn Fn(String), cancel: &AtomicBool) -> Result<u16, String> {
+    let port = if local.port == 0 { providers::LLAMA_PORT } else { local.port };
+    let started = Instant::now();
+    let (server, model) = match providers::check_local(local) {
+        LocalCheck::Broken(why) => return Err(why),
+        LocalCheck::Running => {
+            // It listens before its model is loaded, and says so.
+            while http_get(port, "/health").is_some_and(|(status, _)| status == 503) && started.elapsed() < LOADS {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("stopped".to_owned());
                 }
-                if health_ok(port) {
-                    return Ok(port);
-                }
-                // the server died on its own: the model is bad, or the port was taken
-                if let Ok(mut held) = LOCAL_SERVER.lock()
-                    && let Some(child) = held.as_mut()
-                    && let Ok(Some(status)) = child.try_wait()
-                {
-                    *held = None;
-                    return Err(format!(
-                        "Llama.cpp stopped: llama-server ended ({status}) while loading {}.",
-                        model.display()
-                    ));
-                }
-                if started.elapsed() > Duration::from_secs(90) {
-                    return Err(
-                        "Llama.cpp stopped: the server did not come up in 90 seconds.".to_owned(),
-                    );
-                }
                 thread::sleep(Duration::from_millis(500));
             }
+            return Ok(port);
         }
+        LocalCheck::Startable { server, model } => (server, model),
+    };
+    notice("Starting llama-server...".to_owned());
+    start_local(local, &server, &model, port, cancel)?;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("stopped".to_owned());
+        }
+        if health_ok(port) {
+            return Ok(port);
+        }
+        if let Ok(mut held) = LOCAL_SERVER.lock() {
+            let Some((child, _)) = held.as_mut() else {
+                return Err("Llama.cpp stopped: llama-server was ended while it loaded the model.".to_owned());
+            };
+            // The model is bad, or the port was taken.
+            if let Ok(Some(status)) = child.try_wait() {
+                *held = None;
+                return Err(format!("Llama.cpp stopped: llama-server ended ({status}) while loading {}.", model.display()));
+            }
+        }
+        if started.elapsed() > LOADS {
+            return Err(format!("Llama.cpp stopped: the server did not come up in {} seconds.", LOADS.as_secs()));
+        }
+        thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -475,17 +490,18 @@ fn health_ok(port: u16) -> bool {
     http_get(port, "/health").is_some_and(|(status, _)| status == 200)
 }
 
+/// Asks something that a server answers at once. `None` when it doesn't.
 pub(super) fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
     stream
         .write_all(
             format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
                 .as_bytes(),
         )
         .ok()?;
-    read_response(&mut stream, &AtomicBool::new(false)).ok()
+    read_response(&mut stream, &AtomicBool::new(false), Some(Duration::from_secs(2))).ok()
 }
 
 /// POSTs JSON and reads the answer. Polls the stop flag while it waits.
@@ -586,7 +602,7 @@ fn post_json_to(
     stream
         .write_all(body.as_bytes())
         .map_err(|e| e.to_string())?;
-    let (status, text) = read_response(&mut stream, cancel)?;
+    let (status, text) = read_response(&mut stream, cancel, None)?;
     if status / 100 == 2 {
         Ok(text)
     } else if status == 401 || status == 403 {
@@ -597,13 +613,17 @@ fn post_json_to(
 }
 
 /// Reads an HTTP/1.1 response to its end (it was asked `Connection: close`), de-chunking a chunked
-/// body. Gives up when `cancel` is set.
-fn read_response(stream: &mut TcpStream, cancel: &AtomicBool) -> Result<(u16, String), String> {
+/// body. Gives up when `cancel` is set, or when it takes longer than `most`.
+fn read_response(stream: &mut TcpStream, cancel: &AtomicBool, most: Option<Duration>) -> Result<(u16, String), String> {
+    let began = Instant::now();
     let mut raw: Vec<u8> = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err("stopped".to_owned());
+        }
+        if most.is_some_and(|most| began.elapsed() > most) {
+            return Err("it doesn't answer".to_owned());
         }
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -715,11 +735,13 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_said_not_panicked_on() {
-        let mut turn = start_turn(request(ProviderKind::Codex), &mut None, None);
+        let mut program = None;
+        let mut turn = start_turn(request(ProviderKind::Codex), &mut program, None);
         let seen = drain(&mut turn);
-        assert!(seen.iter().any(
-            |e| matches!(e, DriverEvent::Failed(why) if why.contains("Codex isn't installed") && why.contains("https://"))
-        ));
+        assert!(
+            seen.iter().any(|e| matches!(e, DriverEvent::Failed(why) if why.contains("Codex isn't installed") && why.contains("https://"))),
+            "{seen:?}"
+        );
     }
 
     #[test]

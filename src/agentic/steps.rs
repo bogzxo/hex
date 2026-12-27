@@ -25,6 +25,8 @@ pub const ROW: &str = "Uses a tool of Hex";
 pub enum Mark {
     Good,
     Bad,
+    /// It is only told.
+    Plain,
 }
 
 /// An image that a tool answered with.
@@ -32,6 +34,40 @@ pub enum Mark {
 pub struct Shot {
     pub file: PathBuf,
     pub size: [u32; 2],
+}
+
+/// A place in a scene, with the numbers as the agent wrote them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookFrom {
+    /// The file of the scene, as the tool names it.
+    pub scene: String,
+    /// The path of a camera, or of an entity that was to fill the frame.
+    pub entity: Option<String>,
+    /// Where the camera was and where it looked, each as a list of numbers.
+    pub from: Option<String>,
+    pub at: Option<String>,
+    /// What was drawn, such as `normals`. Without it everything is lit as in the game.
+    pub view: Option<String>,
+}
+
+impl LookFrom {
+    fn of(arguments: &Map<String, Value>, answer: &str) -> Option<Self> {
+        let word = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|word| !word.is_empty()).map(str::to_owned);
+        let list = |key: &str| arguments.get(key).filter(|value| value.is_array()).map(Value::to_string);
+        // A running game is somewhere else by now, and so is the view of the person.
+        if arguments.get("running").and_then(Value::as_bool) == Some(true) || word("camera").as_deref() == Some("editor") {
+            return None;
+        }
+        let scene = answer.lines().next()?.split(", ").next()?.to_owned();
+        let look = Self { scene, entity: word("entity").or(word("camera")), from: list("from"), at: list("look_at"), view: word("view").filter(|view| view != "lit") };
+        (look.entity.is_some() || look.from.is_some()).then_some(look)
+    }
+
+    /// The numbers of a place.
+    #[must_use]
+    pub fn numbers(list: Option<&String>) -> Vec<f32> {
+        list.and_then(|list| serde_json::from_str(list).ok()).unwrap_or_default()
+    }
 }
 
 /// One call of a tool.
@@ -55,15 +91,54 @@ pub struct Step {
     /// The answer begins with what was taken out of a file and what was put in, line by line with - and + in front.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_change: bool,
+    /// From where a screenshot of a scene was made, if the person can look from there too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<LookFrom>,
     #[serde(skip)]
     pub runs: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    failed: bool,
 }
 
 impl Step {
     /// A call that begins.
     #[must_use]
     pub fn begins(number: u64, tool: &str, arguments: &Map<String, Value>) -> Self {
-        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), answer: String::new(), images: Vec::new(), has_change: false, runs: true }
+        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), answer: String::new(), images: Vec::new(), has_change: false, look: None, runs: true, failed: false }
+    }
+
+    /// What a program did with a tool of its own, as its row in the chat has it: one word for the tool, then what it was used on.
+    #[must_use]
+    pub fn of_own(text: &str) -> Self {
+        let (first, answer) = text.split_once('\n').unwrap_or((text, ""));
+        let (word, on) = first.trim().split_once(' ').unwrap_or((first.trim(), ""));
+        let named = |front: &str, alone: &str| if on.is_empty() { alone.to_owned() } else { format!("{front} `{}`", on.trim().replace('`', "'")) };
+        // Programs name files in full, and the folder says little that the name doesn't.
+        let of_file = |front: &str, alone: &str| match on.rsplit(['/', '\\']).next() {
+            Some(name) if !name.is_empty() => format!("{front} `{name}`"),
+            _ => alone.to_owned(),
+        };
+        let (tool, says) = match word {
+            "Run" | "Bash" | "Shell" | "PowerShell" => ("command", named("Ran", "Ran a command")),
+            "Read" => ("read", of_file("Read", "Read a file")),
+            "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => ("edit_file", of_file("Changed", "Changed a file")),
+            "Grep" | "Glob" | "Search" => ("search", named("Looked for", "Looked through the project")),
+            "WebSearch" => ("web", named("Looked on the web for", "Looked on the web")),
+            "WebFetch" => ("web", named("Read", "Read a page on the web")),
+            "TodoWrite" => ("plan", "Wrote down its plan".to_owned()),
+            "Task" | "Agent" if on.is_empty() => ("helper", "Gave a part of it to a helper of its own".to_owned()),
+            _ => ("", first.trim().to_owned()),
+        };
+        let mut step = Self::begins(0, tool, &Map::new());
+        let whole = if matches!(tool, "read" | "edit_file") && on.contains(['/', '\\']) { format!("{on}\n") } else { String::new() };
+        (step.says, step.answer, step.runs) = (says, (whole + answer).trim_end().to_owned(), false);
+        step
+    }
+
+    /// The first image that it made of a scene, and from where.
+    #[must_use]
+    pub fn seen(&self) -> Option<(&Shot, &LookFrom)> {
+        self.images.first().zip(self.look.as_ref())
     }
 
     /// The same call at its end.
@@ -73,12 +148,14 @@ impl Step {
         self.took = time(took);
         let change = if self.tool == "edit_file" && !failed { change_of(arguments) } else { String::new() };
         self.has_change = !change.is_empty();
+        self.look = if self.tool == "screenshot" && !failed { LookFrom::of(arguments, answer) } else { None };
         let answer = change + answer;
         self.answer = match answer.char_indices().nth(MOST_KEPT) {
             Some((end, _)) => format!("{}\n…", &answer[..end]),
             None => answer,
         };
         self.runs = false;
+        self.failed = failed;
     }
 
     /// The row as one line, for copying and for whoever can't see colours.
@@ -86,6 +163,12 @@ impl Step {
     pub fn line(&self) -> String {
         let result = self.result.as_ref().map(|(_, result)| format!(", {result}")).unwrap_or_default();
         format!("{}{result}", self.says.replace('`', ""))
+    }
+
+    /// Whether the tool did nothing, because something was wrong with the call or it couldn't be done.
+    #[must_use]
+    pub fn did_not_work(&self) -> bool {
+        self.failed
     }
 
     /// The name of the icon in front.
@@ -105,6 +188,10 @@ impl Step {
             "debug" | "crash" => "debug-alt",
             "time_travel" => "history",
             "measure_frame" => "graph",
+            "command" => "terminal",
+            "web" => "globe",
+            "plan" => "checklist",
+            "helper" => "hubot",
             _ => "file",
         }
     }
@@ -212,6 +299,7 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
 }
 
 static TESTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) passed, (\d+) failed").expect("it is part of the program"));
+static WHOLE_FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^GPU (\d+\.\d+) ms").expect("it is part of the program"));
 static NEW_PROBLEMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^(\d+ new problems?):").expect("it is part of the program"));
 
 /// What came of a call, where the answer says it.
@@ -237,9 +325,19 @@ fn result_of(tool: &str, answer: &str, failed: bool) -> Option<(Mark, String)> {
         "crash" if answer.contains(" NOT REPAIRED. ") => Some((Mark::Bad, "it still stops".to_owned())),
         "crash" if answer.contains(" PASSED. ") => Some((Mark::Good, "the game goes on".to_owned())),
         "edit_file" | "rename" | "quick_fix" | "scene_edit" => NEW_PROBLEMS.captures(answer).map(|found| (Mark::Bad, found[1].to_owned())),
+        "measure_frame" => frame_of(answer).map(|(whole, _)| (Mark::Plain, format!("{whole:.1} ms"))),
         "play" | "send_input" | "evaluate" if answer.contains("A fault stopped it") => Some((Mark::Bad, "a fault stopped it".to_owned())),
         _ => None,
     }
+}
+
+/// How many ms the GPU took for a whole frame, and for each of its passes, from the answer of `measure_frame`.
+#[must_use]
+pub fn frame_of(answer: &str) -> Option<(f32, Vec<(&str, f32)>)> {
+    let whole = WHOLE_FRAME.captures(answer)?[1].parse().ok()?;
+    let passes = answer.lines().find_map(|line| line.strip_prefix("ms by pass: ")).unwrap_or_default();
+    let one = |pass: &'_ str| pass.rsplit_once(' ').and_then(|(name, ms)| Some((name.len(), ms.parse::<f32>().ok()?)));
+    Some((whole, passes.split(", ").filter_map(|pass| one(pass).map(|(end, ms)| (&pass[..end], ms))).collect()))
 }
 
 /// Keeps an image of an answer in `folder`, and gives its file. The same image is kept once.
@@ -302,6 +400,25 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_knows_from_where_it_was_made() {
+        let look = |arguments: Value, answer: &str| {
+            let arguments = arguments.as_object().expect("an object").clone();
+            let mut step = Step::begins(1, "screenshot", &arguments);
+            step.ends(&arguments, answer, false, Duration::ZERO);
+            step.look
+        };
+        let from = look(json!({ "from": [1, 2.5, 3], "look_at": [0, 0, 0], "view": "normals" }), "scenes/street.scene.hor, as normals, 960 by 540 pixels.").expect("a place");
+        assert_eq!((from.scene.as_str(), from.view.as_deref()), ("scenes/street.scene.hor", Some("normals")));
+        assert_eq!(LookFrom::numbers(from.from.as_ref()), [1.0, 2.5, 3.0]);
+        let camera = look(json!({ "camera": "Rig/Corner" }), "a.scene.hor, 960 by 540 pixels.").expect("a camera");
+        assert_eq!(camera.entity.as_deref(), Some("Rig/Corner"));
+        // Nobody knows the place of these any more.
+        for arguments in [json!({}), json!({ "camera": "editor" }), json!({ "camera": "Corner", "running": true })] {
+            assert_eq!(look(arguments, "a.scene.hor, 960 by 540 pixels."), None);
+        }
+    }
+
+    #[test]
     fn a_row_says_what_was_done_and_what_came_of_it() {
         let rename = done("rename", json!({ "path": "a/Gate.hor", "line": 5, "name": "left", "new_name": "coins_left" }), "7 places.\nNo new problems.", false);
         assert_eq!((rename.line().as_str(), rename.took.as_str()), ("Renamed left to coins_left", "8.7 s"));
@@ -322,10 +439,28 @@ mod tests {
     fn every_tool_has_words_for_now_and_for_later_and_an_icon() {
         for tool in catalog::offered(true) {
             let (now, then) = (words(&tool.name, &Map::new(), true), words(&tool.name, &Map::new(), false));
-            assert!(!now.contains(&tool.name) || tool.name == "debug", "{now}");
+            assert!(!now.contains(&format!("`{}`", tool.name)), "{now}");
             assert!(now != then || now.starts_with("Read"), "{} says {now} at both times", tool.name);
             assert!(!Step::begins(1, &tool.name, &Map::new()).icon().is_empty());
         }
+    }
+
+    #[test]
+    fn what_a_program_does_with_its_own_tools_reads_the_same() {
+        for (text, wanted, icon) in [
+            ("Run cargo test", "Ran `cargo test`", "terminal"),
+            ("Edit C:\\work\\yard\\Gate.hor", "Changed `Gate.hor`", "edit"),
+            ("Read src/a b.rs", "Read `a b.rs`", "file"),
+            ("Grep left", "Looked for `left`", "search"),
+            ("WebSearch", "Looked on the web", "globe"),
+            ("TodoWrite", "Wrote down its plan", "checklist"),
+            ("Uses a tool of Hex", "Uses a tool of Hex", "file"),
+        ] {
+            let step = Step::of_own(text);
+            assert_eq!((step.says.as_str(), step.icon(), step.runs), (wanted, icon, false));
+            assert!(horizon_ui::display::codicon_char(icon).is_some(), "{icon}");
+        }
+        assert_eq!(Step::of_own("Read src/a.rs").answer, "src/a.rs");
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub(super) mod fallen;
 mod game;
 mod history;
 mod host;
+mod look;
 mod past;
 mod play;
 pub(super) mod repair;
@@ -38,6 +39,7 @@ use super::shell::{NoticeAction, NoticeSeverity};
 use crate::agentic::driver::ToolsAccess;
 use crate::agentic::lasting::{About, Question, Reply};
 use crate::agentic::model::{ChatState, PermissionMode, ProviderKind};
+use crate::agentic::view::ViewAsk;
 use crate::bridge::AppAction;
 use crate::engine::asked::Scene;
 use host::{Host, Job};
@@ -52,6 +54,8 @@ enum Said {
     Yes,
     /// Also to all others of that kind in this chat.
     ForThisChat,
+    /// Also to all commands of that kind in this project, for good.
+    Always,
     No,
     /// One of the answers that the agent thought of.
     This(usize),
@@ -65,13 +69,52 @@ enum Waits {
     Program(Question),
 }
 
-/// What waits on a card for the person.
+/// What waits for the person.
 struct Asked {
     number: u64,
+    /// What it wants, without who it is, such as "wants to run `git push`".
+    wants: String,
+    /// The same as a sentence on a card.
     text: String,
     chat: Option<u64>,
+    /// How it stands in the chat.
+    view: ViewAsk,
+    /// What the answers there mean.
     answers: Vec<Said>,
     waits: Waits,
+    /// It is on a card, because its chat isn't in front.
+    on_card: bool,
+}
+
+/// The command that shows the chat of a question, with its number behind it.
+pub(super) const SHOW_QUESTION: &str = "agentic.show_question.";
+
+/// An answer as a button, with what it covers as its tooltip.
+type Choice = (String, String, Said);
+
+fn choice(label: &str, covers: &str, said: Said) -> Choice {
+    (label.to_owned(), covers.to_owned(), said)
+}
+
+fn no() -> Choice {
+    choice("No", "The agent hears that you said no, and goes on without it", Said::No)
+}
+
+/// How a question of an agent's program stands in the chat: what it asks, the command it is about, and what it says about that.
+fn asks_about(question: &Question) -> [String; 3] {
+    let (says, because) = question.says.split_once(". It says: ").unwrap_or((&question.says, ""));
+    let because = if because.is_empty() { String::new() } else { format!("It says: {because}") };
+    match &question.about {
+        About::Command(command) => ["May it run this command?".to_owned(), command.clone(), because],
+        About::Begin => ["It has a plan. May it begin?".to_owned(), String::new(), "It asks before it changes or runs something.".to_owned()],
+        _ => {
+            let asks = match says.strip_prefix("wants to ") {
+                Some(wants) => format!("May it {wants}?"),
+                None => says.strip_prefix("asks: ").unwrap_or(says).to_owned(),
+            };
+            [asks, String::new(), because]
+        }
+    }
 }
 
 /// The tools' part of the window.
@@ -237,7 +280,7 @@ impl HexApp {
     /// Nobody can call any more, and whoever still waits hears no.
     pub(super) fn agent_tools_close(&mut self) {
         let tools = std::mem::take(&mut self.agent_tools);
-        let texts: Vec<String> = tools.asked.iter().map(|asked| asked.text.clone()).collect();
+        let texts: Vec<String> = tools.asked.into_iter().map(|asked| asked.text).collect();
         self.shell_take_back(&texts);
         // Closing the pipe waits for the thread that listens there.
         self.farewell.run("hex-close-tools", move || {
@@ -280,7 +323,7 @@ impl HexApp {
         let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.agent_tools.asked).into_iter().partition(|asked| asked.chat == Some(chat));
         self.agent_tools.asked = stay;
         let texts: Vec<String> = gone.into_iter().map(|asked| asked.text).collect();
-        self.shell_take_back(&texts);
+        self.agent_tools_take_cards(&texts);
     }
 
     /// The process of the game that a chat plays.
@@ -289,59 +332,153 @@ impl HexApp {
         self.agent_tools.host.as_ref()?.games.process_of(chat)
     }
 
-    /// The card that waits longest for the person, its last answer, which is a no, and whether the program of the chat
-    /// wants to run a command of its own.
+    /// The question that waits longest for the person, its last answer, which is a no, and the command of its own that the
+    /// program of the chat wants to run.
     #[cfg(test)]
-    pub(super) fn agent_tools_question(&self) -> Option<(u64, usize, bool)> {
-        let command = |asked: &Asked| matches!(&asked.waits, Waits::Program(Question { about: About::Command(_), .. }));
+    pub(super) fn agent_tools_question(&self) -> Option<(u64, usize, Option<String>)> {
+        let command = |asked: &Asked| match &asked.waits {
+            Waits::Program(Question { about: About::Command(command), .. }) => Some(command.clone()),
+            _ => None,
+        };
         self.agent_tools.asked.first().map(|asked| (asked.number, asked.answers.len() - 1, command(asked)))
+    }
+
+    /// An agent works from now on as it would without Hex.
+    #[cfg(test)]
+    pub(super) fn agent_tools_take_away(&mut self) {
+        self.agent_tools.link = None;
     }
 
     // -- questions -----------------------------------------------------------------------
 
-    /// Puts a call on a card that stays until the person has answered. Gives the number of the question.
+    /// Puts a call to the person, who answers it when they want to. Gives the number of the question.
     fn agent_tools_ask(&mut self, chat: Option<u64>, wants: &str, once: bool, reply: Sender<Said>) -> u64 {
-        let mut buttons = vec![("Allow".to_owned(), Said::Yes)];
+        let mut answers = vec![choice("Allow", "Only this time", Said::Yes)];
         if once && chat.is_some() {
-            buttons.push(("Allow in This Chat".to_owned(), Said::ForThisChat));
+            answers.push(choice("Allow in This Chat", "Everything of this kind in this chat, until it or Hex is closed", Said::ForThisChat));
         }
-        buttons.push(("Don't Allow".to_owned(), Said::No));
-        self.agent_tools_card(chat, &format!("wants to {wants}."), &buttons, Waits::Call(reply))
+        answers.push(no());
+        // What it would run in the game stands behind a colon.
+        let (asks, code) = wants.split_once(": ").unwrap_or((wants, ""));
+        self.agent_tools_put(chat, &format!("wants to {wants}"), [format!("May it {asks}?"), code.to_owned(), String::new()], answers, Waits::Call(reply))
     }
 
-    /// Puts a question of the chat's program on a card.
+    /// Puts a question of the chat's program to the person.
     pub(super) fn agent_tools_ask_for(&mut self, chat: u64, question: Question) {
-        let button = |label: &str, said| (label.to_owned(), said);
-        let buttons = match &question.about {
-            About::Files | About::Command(_) => {
-                vec![button("Allow", Said::Yes), button("Allow in This Chat", Said::ForThisChat), button("Don't Allow", Said::No)]
+        let mut asks = asks_about(&question);
+        let answers = match &question.about {
+            About::Files => {
+                let all = choice("Allow in This Chat", "All changes to files of this project in this chat, until it or Hex is closed", Said::ForThisChat);
+                vec![choice("Allow", "Only these changes", Said::Yes), all, no()]
             }
-            About::Once => vec![button("Allow", Said::Yes), button("Don't Allow", Said::No)],
-            About::Begin => vec![button("Begin", Said::Yes), button("Not Yet", Said::No)],
-            About::Choice(labels) => labels.iter().enumerate().map(|(at, label)| button(label, Said::This(at))).collect(),
+            About::Command(command) => {
+                let folder = self.primary_root().map(|folder| folder.display().to_string());
+                if let Some(folder) = folder.as_ref().filter(|_| asks[2].is_empty()) {
+                    asks[2] = format!("In {folder}");
+                }
+                let same = choice("Allow in This Chat", "Exactly this command, as often as this chat wants, until it or Hex is closed", Said::ForThisChat);
+                let mut answers = vec![choice("Run It Once", "Only this time", Said::Yes), same];
+                if let (Some(family), Some(folder)) = (self.agentic_family(command), folder) {
+                    let covers = format!(
+                        "Every {family} with whatever stands behind it, for all agents in {folder}, also when Hex is started again. \"Agents: Ask Again Before Commands in This Project\" takes it back."
+                    );
+                    answers.push((format!("Always Run {family} Here"), covers, Said::Always));
+                }
+                answers.push(no());
+                answers
+            }
+            About::Once => vec![choice("Allow", "Only this time", Said::Yes), no()],
+            About::Begin => vec![choice("Begin", "It works on the plan, and asks before it changes or runs something", Said::Yes), choice("Not Yet", "It goes on planning", Said::No)],
+            About::Choice(labels) => labels.iter().enumerate().map(|(at, label)| choice(label, "", Said::This(at))).collect(),
         };
-        let says = if question.says.ends_with(['?', '.', '!']) { question.says.clone() } else { format!("{}.", question.says) };
-        self.agent_tools_card(Some(chat), &says, &buttons, Waits::Program(question));
+        let wants = question.says.clone();
+        self.agent_tools_put(Some(chat), &wants, asks, answers, Waits::Program(question));
     }
 
-    fn agent_tools_card(&mut self, chat: Option<u64>, says: &str, buttons: &[(String, Said)], waits: Waits) -> u64 {
+    fn agent_tools_put(&mut self, chat: Option<u64>, wants: &str, asks: [String; 3], answers: Vec<Choice>, waits: Waits) -> u64 {
         let who = chat.and_then(|chat| self.agentic_state.fleet.chat(chat)).map_or("A program outside of Hex", |chat| match chat.provider {
             ProviderKind::Local => "The local model",
             other => other.title(),
         });
-        let text = format!("{who} {says}");
+        let end = if wants.ends_with(['?', '.', '!']) { "" } else { "." };
+        let text = format!("{who} {wants}{end}");
         self.agent_tools.asked_so_far += 1;
         let number = self.agent_tools.asked_so_far;
-        let answer = |answer| AppAction::AnswerAgent { question: number, answer };
-        let actions = buttons.iter().enumerate().map(|(at, (label, _))| NoticeAction::new(label.clone(), answer(Some(at)))).collect();
-        let answers = buttons.iter().map(|(_, said)| *said).collect();
-        self.agent_tools.asked.push(Asked { number, text: text.clone(), chat, answers, waits });
-        self.shell_ask(NoticeSeverity::Warning, text, actions, Some(answer(None)));
+        let [asks, code, about] = asks;
+        let has_no = answers.last().is_some_and(|(_, _, said)| *said == Said::No);
+        let said = answers.iter().map(|(_, _, said)| *said).collect();
+        let view = ViewAsk { number, asks, code, about, answers: answers.into_iter().map(|(label, covers, _)| (label, covers)).collect(), has_no };
+        self.agent_tools.asked.push(Asked { number, wants: wants.to_owned(), text, chat, view, answers: said, waits, on_card: false });
         self.agent_tools_waits(chat, true);
+        self.agentic_state.dirty = true;
+        self.agent_tools_cards();
         number
     }
 
-    /// A button of the card, or `None` when it was closed, which is a no.
+    /// A question stands in its chat. As long as something else is in front, it is on a card too, with the shortest yes, the way
+    /// to the chat and the no.
+    pub(super) fn agent_tools_cards(&mut self) {
+        let in_front = self.agentic_state.fleet.selected.filter(|_| self.agentic_is_active());
+        let is_seen = |asked: &Asked| asked.chat.is_some() && asked.chat == in_front;
+        let seen: Vec<String> = self.agent_tools.asked.iter().filter(|asked| asked.on_card && is_seen(asked)).map(|asked| asked.text.clone()).collect();
+        if !seen.is_empty() {
+            self.agent_tools_take_cards(&seen);
+        }
+        let mut cards = Vec::new();
+        for asked in self.agent_tools.asked.iter_mut().filter(|asked| !asked.on_card && !is_seen(asked)) {
+            asked.on_card = true;
+            let answer = |answer| AppAction::AnswerAgent { question: asked.number, answer };
+            let button = |at: usize| NoticeAction::new(asked.view.answers[at].0.clone(), answer(Some(at)));
+            let show = asked.chat.map(|_| NoticeAction::new("Show the Chat", AppAction::RunCommand(format!("{SHOW_QUESTION}{}", asked.number))));
+            let last = asked.answers.len() - 1;
+            let actions: Vec<NoticeAction> = if asked.view.has_no {
+                [button(0)].into_iter().chain(show).chain([button(last)]).collect()
+            } else {
+                show.into_iter().chain((0..=last).map(button)).collect()
+            };
+            cards.push((asked.text.clone(), actions, answer(None), asked.view.has_no));
+        }
+        for (text, actions, closed, has_no) in cards {
+            if has_no {
+                self.shell_ask_carefully(text, actions, closed);
+            } else {
+                self.shell_ask(NoticeSeverity::Info, text, actions, Some(closed));
+            }
+        }
+    }
+
+    /// Takes cards away. Two questions can say the same, and the other one gets its card anew.
+    fn agent_tools_take_cards(&mut self, texts: &[String]) {
+        self.shell_take_back(texts);
+        for asked in self.agent_tools.asked.iter_mut().filter(|asked| texts.contains(&asked.text)) {
+            asked.on_card = false;
+        }
+    }
+
+    /// Shows the chat that a card asks for.
+    pub(super) fn agent_tools_show_question(&mut self, question: &str) {
+        let of_it = |asked: &&mut Asked| question.parse() == Ok(asked.number);
+        // The card went with the press of its button.
+        let chat = self.agent_tools.asked.iter_mut().find(of_it).and_then(|asked| {
+            asked.on_card = false;
+            asked.chat
+        });
+        if let Some(chat) = chat {
+            self.agentic_show_chat(chat);
+        }
+    }
+
+    /// The questions that stand in a chat, the oldest first.
+    pub(super) fn agent_tools_asks(&self, chat: u64) -> Vec<ViewAsk> {
+        self.agent_tools.asked.iter().filter(|asked| asked.chat == Some(chat)).map(|asked| asked.view.clone()).collect()
+    }
+
+    /// What a chat waits for, for its row in the list.
+    pub(super) fn agent_tools_wants(&self, chat: u64) -> Option<String> {
+        self.agent_tools.asked.iter().find(|asked| asked.chat == Some(chat)).map(|asked| asked.wants.replace('`', ""))
+    }
+
+    /// An answer by its place, or `None` when the card was closed, which is a no.
     pub(super) fn agent_tools_answer(&mut self, question: u64, answer: Option<usize>) {
         let Some(asked) = self.agent_tools_take_question(question) else { return };
         let said = answer.and_then(|at| asked.answers.get(at)).copied().unwrap_or(Said::No);
@@ -351,10 +488,13 @@ impl HexApp {
             }
             Waits::Program(question) => {
                 let reply = match said {
-                    Said::Yes | Said::ForThisChat => Reply::Yes,
+                    Said::Yes | Said::ForThisChat | Said::Always => Reply::Yes,
                     Said::No => Reply::No,
                     Said::This(at) => Reply::This(at),
                 };
+                if let (Said::Always, About::Command(command)) = (said, &question.about) {
+                    self.agentic_always_run(command);
+                }
                 if let Some(chat) = asked.chat {
                     self.agentic_answer_program(chat, &question, &reply, said == Said::ForThisChat);
                 }
@@ -373,6 +513,10 @@ impl HexApp {
     fn agent_tools_take_question(&mut self, question: u64) -> Option<Asked> {
         let at = self.agent_tools.asked.iter().position(|asked| asked.number == question)?;
         let asked = self.agent_tools.asked.remove(at);
+        self.agentic_state.dirty = true;
+        if asked.on_card {
+            self.agent_tools_take_cards(std::slice::from_ref(&asked.text));
+        }
         if self.agent_tools.asked.iter().all(|other| other.chat != asked.chat) {
             self.agent_tools_waits(asked.chat, false);
         }
@@ -381,9 +525,7 @@ impl HexApp {
 
     /// Nobody waits for the answer any more.
     fn agent_tools_forget_question(&mut self, question: u64) {
-        if let Some(asked) = self.agent_tools_take_question(question) {
-            self.shell_take_back(&[asked.text]);
-        }
+        let _ = self.agent_tools_take_question(question);
     }
 
     /// The chat says that it waits for the person, or that it goes on.

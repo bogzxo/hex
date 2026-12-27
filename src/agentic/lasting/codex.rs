@@ -258,7 +258,7 @@ impl Codex {
             }
             (Some("mcpToolCall"), true) if text(item, "/server") == Some("hex") => out.events.push(DriverEvent::HexTool),
             (Some("mcpToolCall"), true) => out.events.push(DriverEvent::Tool(text(item, "/tool").unwrap_or("tool").to_owned())),
-            (Some("webSearch"), true) => out.events.push(DriverEvent::Tool(format!("Search {}", text(item, "/query").unwrap_or_default()).trim().to_owned())),
+            (Some("webSearch"), true) => out.events.push(DriverEvent::Tool(format!("WebSearch {}", text(item, "/query").unwrap_or_default()).trim().to_owned())),
             (Some("contextCompaction"), true) => {
                 out.events.push(DriverEvent::Notice("The conversation is long, so its older part is summed up now.".to_owned()));
             }

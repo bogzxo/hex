@@ -6,17 +6,14 @@
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 
-use super::{
-    AgenticEvent, AgenticView, Event, EventCtx, FONT_PX, InputEvent, Key, MouseButton, Paint,
-    Phase, Rect, ScrollUnit, Vec2, fit, text_at,
-};
+use horizon_ui::look::{State, height, parts, space, text};
+
+use super::{AgenticEvent, AgenticView, Event, EventCtx, InputEvent, Key, MouseButton, Paint, Phase, Rect, ScrollUnit, Vec2};
 use crate::agentic::undo::TurnSummary;
 
-const ROW_H: f32 = 26.0;
-const CHIP_H: f32 = 24.0;
-const PANEL_W: f32 = 460.0;
-const PAD: f32 = 10.0;
-const INDENT: f32 = 14.0;
+const ROW: f32 = height::BUTTON;
+/// How wide the list is.
+const WIDE: f32 = 460.0;
 /// The most typed in a reply.
 const MOST_REPLY: usize = 500;
 
@@ -47,7 +44,10 @@ enum TurnHit {
 
 #[derive(Debug, Default)]
 struct Row {
-    indent: f32,
+    /// How many steps it stands further in.
+    level: u8,
+    /// Whether what belongs to it is shown, if something does.
+    open: Option<bool>,
     text: String,
     muted: bool,
     /// What clicking the text does.
@@ -138,7 +138,7 @@ impl TurnsRibbon {
                     && *id == q.id
                 {
                     self.rows.push(Row {
-                        indent: INDENT,
+                        level: 1,
                         text: format!("{typed}_"),
                         buttons: vec![("Send", TurnHit::SendReply)],
                         ..Row::default()
@@ -153,9 +153,9 @@ impl TurnsRibbon {
             let count = turn.files.len();
             let s = if count == 1 { "" } else { "s" };
             let open = self.expanded == Some(turn.number);
-            let mark = if open { "v" } else { ">" };
             self.rows.push(Row {
-                text: format!("{mark} {}  ({count} file{s})", turn.label),
+                open: Some(open),
+                text: format!("{}  ({count} file{s})", turn.label),
                 main: Some(TurnHit::Expand(turn.number)),
                 buttons: vec![("Undo turn", TurnHit::UndoTurn(turn.number))],
                 ..Row::default()
@@ -179,7 +179,7 @@ impl TurnsRibbon {
                     Vec::new()
                 };
                 self.rows.push(Row {
-                    indent: INDENT,
+                    level: 1,
                     text: format!("{}{what}", file.name),
                     buttons,
                     ..Row::default()
@@ -190,7 +190,7 @@ impl TurnsRibbon {
                 }
                 for (hunk, change) in file.hunks.iter().enumerate() {
                     self.rows.push(Row {
-                        indent: INDENT * 2.0,
+                        level: 2,
                         text: format!(
                             "line {}  +{} -{}",
                             change.line, change.added, change.removed
@@ -247,111 +247,58 @@ impl AgenticView {
         if ribbon.chip.is_empty() || content.width < 160.0 || content.height < 80.0 {
             return;
         }
-        let theme = *ctx.theme;
-        let px = FONT_PX - 1.0;
-        let line = ctx.font.line_height(px);
-        let chip_w = (ctx.font.measure(&ribbon.chip, px).x + PAD * 2.0).min(content.width - 24.0);
-        let chip = Rect::new(
-            content.right() - chip_w - 12.0,
-            content.y + 6.0,
-            chip_w,
-            CHIP_H,
-        );
+        let t = *ctx.theme;
+        let font = ctx.font.clone();
+        let over = |hit: TurnHit| if ribbon.hover == Some(hit) { State::Over } else { State::Rest };
+        let face = parts::Face::text(&ribbon.chip).that_opens();
+        let wide = parts::button_width(&font, face, parts::Variant::Secondary).min(content.width - space::EDGE * 2.0);
+        let chip = Rect::new(content.right() - wide - space::EDGE, content.y + space::INNER, wide, height::BUTTON);
         ribbon.chip_rect.set(chip);
-        let lit = ribbon.open || ribbon.hover == Some(TurnHit::Chip);
-        ctx.canvas.rounded_rect(
-            chip,
-            6.0,
-            if lit {
-                theme.chosen()
-            } else {
-                theme.surface
-            },
-        );
-        text_at(
-            ctx,
-            &ribbon.chip,
-            chip.x + PAD,
-            (chip.y + (CHIP_H - line) * 0.5).round(),
-            px,
-            theme.text,
-        );
+        let variant = if ribbon.open { parts::Variant::Lit } else { parts::Variant::Secondary };
+        parts::button(ctx.canvas, &font, &t, chip, face, variant, over(TurnHit::Chip));
         ribbon.hits.borrow_mut().push((chip, TurnHit::Chip));
         if !ribbon.open {
             return;
         }
-        let width = PANEL_W.min(content.width - 24.0);
-        let full = ribbon.rows.len() as f32 * ROW_H + PAD * 2.0;
-        let height = full.min((content.height - CHIP_H - 20.0).max(ROW_H + PAD * 2.0));
-        ribbon.max_scroll.set((full - height).max(0.0));
-        let panel = Rect::new(
-            content.right() - width - 12.0,
-            chip.bottom() + 4.0,
-            width,
-            height,
-        );
+        let width = WIDE.min(content.width - space::EDGE * 2.0);
+        let full = ribbon.rows.len() as f32 * ROW + space::INNER * 2.0;
+        let room = content.bottom() - chip.bottom() - space::TIGHT - space::EDGE;
+        let high = full.min(room.max(ROW + space::INNER * 2.0));
+        ribbon.max_scroll.set((full - high).max(0.0));
+        let panel = Rect::new(content.right() - width - space::EDGE, chip.bottom() + space::TIGHT, width, high);
         ribbon.panel.set(panel);
-        ctx.canvas.rounded_rect(panel, 8.0, theme.line());
-        ctx.canvas.rounded_rect(
-            Rect::new(panel.x + 1.0, panel.y + 1.0, width - 2.0, height - 2.0),
-            7.0,
-            theme.surface,
-        );
+        parts::popup(ctx.canvas, &t, panel);
         let scroll = ribbon.scroll.min(ribbon.max_scroll.get());
-        let mut y = panel.y + PAD - scroll;
-        for row in &ribbon.rows {
-            let top = y;
-            y += ROW_H;
-            // only whole rows, so nothing is drawn outside the panel
-            if top < panel.y + 2.0 || y > panel.bottom() - 2.0 {
+        for (at, row) in ribbon.rows.iter().enumerate() {
+            let mut line = Rect::new(panel.x + space::EDGE, panel.y + space::INNER - scroll + at as f32 * ROW, width - space::EDGE * 2.0, ROW);
+            // Only whole rows, so nothing is drawn outside the list.
+            if line.y < panel.y || line.bottom() > panel.bottom() {
                 continue;
             }
-            let mut right = panel.right() - PAD;
             for &(label, hit) in &row.buttons {
-                let w = ctx.font.measure(label, px).x + PAD * 1.6;
-                let button = Rect::new(right - w, top + 2.0, w, ROW_H - 4.0);
-                ctx.canvas.rounded_rect(
-                    button,
-                    5.0,
-                    if ribbon.hover == Some(hit) {
-                        theme.chosen()
-                    } else {
-                        theme.hover
-                    },
-                );
-                text_at(
-                    ctx,
-                    label,
-                    button.x + PAD * 0.8,
-                    (top + (ROW_H - line) * 0.5).round(),
-                    px,
-                    theme.text,
-                );
-                ribbon.hits.borrow_mut().push((button, hit));
-                right = button.x - 6.0;
+                let face = parts::Face::text(label);
+                let place = parts::at_end(&mut line, parts::button_width(&font, face, parts::Variant::Secondary));
+                let place = Rect::new(place.x, place.y + (ROW - height::CHIP) * 0.5, place.width, height::CHIP);
+                parts::button(ctx.canvas, &font, &t, place, face, parts::Variant::Secondary, over(hit));
+                ribbon.hits.borrow_mut().push((place, hit));
             }
-            let x = panel.x + PAD + row.indent;
-            let room = (right - x).max(0.0);
-            let colour = if row.muted {
-                theme.muted
-            } else if row.main.is_some() && ribbon.hover == row.main {
-                theme.chosen_ink()
-            } else {
-                theme.text
-            };
-            let ty = (top + (ROW_H - line) * 0.5).round();
-            if ctx.font.measure(&row.text, px).x <= room {
-                text_at(ctx, &row.text, x, ty, px, colour);
-            } else {
-                let short = fit(ctx.font, &row.text, px, room);
-                text_at(ctx, &short, x, ty, px, colour);
-            }
+            let in_by = f32::from(row.level) * space::STEP;
+            line = Rect::new(line.x + in_by, line.y, (line.width - in_by).max(0.0), ROW);
             if let Some(hit) = row.main {
-                ribbon
-                    .hits
-                    .borrow_mut()
-                    .push((Rect::new(x, top, room, ROW_H), hit));
+                ribbon.hits.borrow_mut().push((line, hit));
             }
+            if let Some(is_open) = row.open {
+                parts::fold(ctx.canvas, &t, Rect::new(line.x, line.y, space::STEP, ROW), is_open);
+                line = Rect::new(line.x + space::STEP, line.y, (line.width - space::STEP).max(0.0), ROW);
+            }
+            let ink = if row.muted {
+                t.quiet()
+            } else if row.main.is_some() && ribbon.hover == row.main {
+                t.chosen_ink()
+            } else {
+                t.ink()
+            };
+            parts::word(ctx.canvas, &font, line, &row.text, text::SIDE, ink);
         }
     }
 
@@ -393,7 +340,7 @@ impl AgenticView {
                 if self.turns.open && self.turns.panel.get().contains(event.mouse) =>
             {
                 let delta = if scroll.unit == ScrollUnit::Lines {
-                    scroll.delta.y * ROW_H * 3.0
+                    scroll.delta.y * ROW * 3.0
                 } else {
                     scroll.pixels(self.turns.panel.get().size()).y
                 };

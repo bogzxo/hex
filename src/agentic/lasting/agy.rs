@@ -321,6 +321,9 @@ impl Tongue for Agy {
             (Some(_), Some(id)) => {
                 out.lines.push(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Hex has no answer to this." } }));
             }
+            (Some("session/update"), None) if text(params, "/update/sessionUpdate") == Some("available_commands_update") => {
+                out.events.push(DriverEvent::Commands(models::commands(params.pointer("/update/availableCommands"))));
+            }
             // After a session was carried on it may say again what was said before.
             (Some("session/update"), None) if self.prompts > 0 => self.hears_update(params.get("update").unwrap_or(&nothing), out),
             (Some(_), None) | (None, None) => {}

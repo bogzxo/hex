@@ -1,12 +1,14 @@
-//! What the Agentic workspace (C# `Noon`) and its Agents fleet keep: providers, chats, what a chat
-//! said and did, the files it changed and its plan. Plain data, no UI and no processes, so it is
-//! tested on its own (`Fleet::summary` is the line at the top of the Agents sidebar).
+//! What the Agentic workspace keeps: providers, chats, what a chat said and did, the files it changed and its plan. Plain data,
+//! no UI and no processes, so it is tested on its own.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::RegexBuilder;
+
 use super::steps::Step;
+use super::{changed, rows};
 
 /// The agent systems Hex can talk to, in the order the sidebar lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -175,10 +177,20 @@ impl PermissionMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Auto",
-            Self::AcceptEdits => "Accept edits",
-            Self::Plan => "Plan",
-            Self::Bypass => "Bypass",
+            Self::Auto => "Asks first",
+            Self::AcceptEdits => "Asks before commands",
+            Self::Plan => "Only plans",
+            Self::Bypass => "Asks nothing",
+        }
+    }
+
+    /// What that means, behind the label.
+    pub const fn says(self) -> &'static str {
+        match self {
+            Self::Auto => "before it changes or runs something",
+            Self::AcceptEdits => "changes files by itself",
+            Self::Plan => "reads and makes a plan",
+            Self::Bypass => "changes and runs everything",
         }
     }
 
@@ -198,43 +210,31 @@ impl PermissionMode {
     }
 }
 
-/// Which of the four views of the stage is up (`Alt+1` to `Alt+4`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
-pub enum Stage {
+/// The tabs of the column at the right of a chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Side {
     #[default]
-    Chat,
-    Inbox,
     Changes,
     Plan,
+    Agents,
 }
 
-impl Stage {
-    pub const ALL: [Self; 4] = [Self::Chat, Self::Inbox, Self::Changes, Self::Plan];
+impl Side {
+    pub const ALL: [Self; 3] = [Self::Changes, Self::Plan, Self::Agents];
 
-    pub const fn label(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Chat => "Chat",
-            Self::Inbox => "Inbox",
             Self::Changes => "Changes",
             Self::Plan => "Plan",
-        }
-    }
-
-    pub const fn shortcut(self) -> &'static str {
-        match self {
-            Self::Chat => "Alt+1",
-            Self::Inbox => "Alt+2",
-            Self::Changes => "Alt+3",
-            Self::Plan => "Alt+4",
+            Self::Agents => "Agents",
         }
     }
 
     pub const fn command(self) -> &'static str {
         match self {
-            Self::Chat => "agentic.stage_chat",
-            Self::Inbox => "agentic.stage_inbox",
-            Self::Changes => "agentic.stage_changes",
-            Self::Plan => "agentic.stage_plan",
+            Self::Changes => "agentic.changes",
+            Self::Plan => "agentic.plan",
+            Self::Agents => "agentic.agents",
         }
     }
 }
@@ -295,6 +295,32 @@ pub struct FileChange {
     pub tool: String,
     pub old: String,
     pub new: String,
+    /// The line of the file at which both begin, counted from 1, where it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// How an entity differs from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum How {
+    /// It doesn't, but something in it does.
+    Same,
+    New,
+    Changed,
+    Gone,
+}
+
+/// An entity of a scene or prefab that a chat has changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntityChange {
+    pub name: String,
+    /// How many others it is in.
+    pub depth: usize,
+    pub how: How,
+    /// What it is made of or what of it has changed.
+    pub says: String,
+    /// Where it begins in the file, counted from 0, if it is still there.
+    pub line: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -329,13 +355,41 @@ pub struct Chat {
     #[serde(skip)]
     pub context: [u64; 2],
     pub started_ms: u64,
+    /// How long its turns took, without the one that runs.
+    #[serde(default)]
+    pub worked_ms: u64,
+    /// When the turn began that runs.
+    #[serde(skip)]
+    pub turn_began_ms: Option<u64>,
+    /// The files that were accepted, and how many lines were put in and taken out of them.
+    #[serde(default)]
+    pub accepted: [usize; 3],
     pub changes: Vec<FileChange>,
     pub plan: Vec<PlanItem>,
+    /// What the person has written for the time after this turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<String>,
     /// The agent program's own id of this conversation, to carry on with it next turn.
     pub session: Option<String>,
 }
 
 impl Chat {
+    /// Takes a change out of the list, because the person wants to keep it.
+    pub fn accept(&mut self, path: &str) {
+        let (taken, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.changes).into_iter().partition(|change| change.path == path);
+        self.changes = stay;
+        for (known, new) in self.accepted.iter_mut().zip(changed::count(&taken)) {
+            *known += new;
+        }
+    }
+
+    /// The turn that ran is over.
+    pub fn turn_ends(&mut self, now_ms: u64) {
+        if let Some(began) = self.turn_began_ms.take() {
+            self.worked_ms += now_ms.saturating_sub(began);
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         matches!(self.state, ChatState::Working | ChatState::Waiting)
     }
@@ -370,8 +424,12 @@ impl Fleet {
             tokens: 0,
             context: [0; 2],
             started_ms: now_ms,
+            worked_ms: 0,
+            turn_began_ms: None,
+            accepted: [0; 3],
             changes: Vec::new(),
             plan: Vec::new(),
+            queued: Vec::new(),
             session: None,
         });
         self.selected = Some(id);
@@ -390,52 +448,21 @@ impl Fleet {
         self.selected.and_then(|id| self.chat(id))
     }
 
-    pub fn running(&self) -> usize {
-        self.chats.iter().filter(|c| c.is_running()).count()
-    }
-
-    pub fn unread(&self) -> u32 {
-        self.chats.iter().map(|c| c.unread).sum()
-    }
-
-    pub fn cost(&self) -> f64 {
-        self.chats.iter().map(|c| c.cost).sum()
-    }
-
-    /// `0 agents · 0 running · $0.00 · 0 unread` (C# `noon.summary`, `summary_one` for one).
-    pub fn summary(&self) -> String {
-        let agents = if self.chats.len() == 1 {
-            "1 agent".to_owned()
-        } else {
-            format!("{} agents", self.chats.len())
-        };
-        format!(
-            "{agents} · {} running · ${:.2} · {} unread",
-            self.running(),
-            self.cost() + 0.0,
-            self.unread()
-        )
-    }
-
-    /// The chats the filter lets through, those that need the person first, then working ones, then
-    /// the rest, each by recency (C# `fleet_needs_you`, `fleet_working`, `fleet_rest`).
+    /// The chats in which what is searched for was said or stands in the title, in the order of the list: those that need the
+    /// person, those at work, and then the others with the last one first.
     pub fn visible(&self) -> Vec<&Chat> {
-        let needle = self.filter.trim().to_lowercase();
-        let mut shown: Vec<&Chat> = self
-            .chats
-            .iter()
-            .filter(|c| {
-                needle.is_empty()
-                    || c.title.to_lowercase().contains(&needle)
-                    || c.provider.title().to_lowercase().contains(&needle)
-            })
-            .collect();
-        let rank = |c: &Chat| match c.state {
+        let wanted = RegexBuilder::new(&regex::escape(self.filter.trim())).case_insensitive(true).build();
+        let is_wanted = |chat: &Chat| {
+            let has = |text: &str| wanted.as_ref().is_ok_and(|wanted| wanted.is_match(text));
+            has(&chat.title) || has(chat.provider.title()) || chat.messages.iter().any(|message| has(&message.text))
+        };
+        let mut shown: Vec<&Chat> = self.chats.iter().filter(|chat| self.filter.trim().is_empty() || is_wanted(chat)).collect();
+        let rank = |chat: &Chat| match chat.state {
             ChatState::Waiting => 0,
             ChatState::Working => 1,
             _ => 2,
         };
-        shown.sort_by(|a, b| rank(a).cmp(&rank(b)).then(b.started_ms.cmp(&a.started_ms)));
+        shown.sort_by_key(|chat| (rank(chat), std::cmp::Reverse(rows::last_ms(chat))));
         shown
     }
 
@@ -474,15 +501,20 @@ impl Fleet {
     }
 
     /// Replaces the fleet's chats with ones loaded from disk, ensuring ids stay unique and any
-    /// interrupted `Working` chat resumes as `Stopped`.
+    /// interrupted chat resumes as `Stopped`.
     pub fn restore(&mut self, mut chats: Vec<Chat>, selected: Option<u64>) {
         let mut max_id = 0u64;
         for chat in &mut chats {
             if chat.id > max_id {
                 max_id = chat.id;
             }
-            if chat.state == ChatState::Working {
+            // Nobody waits for an answer any more either.
+            if chat.is_running() {
                 chat.state = ChatState::Stopped;
+            }
+            // The number of a chat has the time in it at which it was made.
+            if chat.started_ms < rows::FIRST_MS {
+                chat.started_ms = chat.id / 1024;
             }
         }
         self.next_id = max_id;
@@ -510,18 +542,6 @@ pub fn title_from(prompt: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_summary_says_what_the_screenshot_says() {
-        let mut fleet = Fleet::default();
-        assert_eq!(fleet.summary(), "0 agents · 0 running · $0.00 · 0 unread");
-        let id = fleet.new_chat(ProviderKind::Local, 1);
-        assert!(fleet.summary().starts_with("1 agent · "));
-        fleet.chat_mut(id).unwrap().state = ChatState::Working;
-        fleet.chat_mut(id).unwrap().cost = 0.126;
-        fleet.chat_mut(id).unwrap().unread = 2;
-        assert_eq!(fleet.summary(), "1 agent · 1 running · $0.13 · 2 unread");
-    }
 
     #[test]
     fn stepping_wraps_and_waiting_chats_come_first() {
@@ -556,6 +576,20 @@ mod tests {
     }
 
     #[test]
+    fn what_is_accepted_leaves_the_list_and_is_counted() {
+        let mut fleet = Fleet::default();
+        let id = fleet.new_chat(ProviderKind::Codex, 1);
+        let chat = fleet.chat_mut(id).unwrap();
+        for (path, old, new) in [("a.hor", "one", "two\nthree"), ("b.hor", "", "new"), ("a.hor", "x", "y")] {
+            chat.changes.push(FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line: None });
+        }
+        chat.accept("a.hor");
+        assert_eq!((chat.changes.len(), chat.accepted), (1, [1, 3, 2]));
+        chat.accept("b.hor");
+        assert_eq!((chat.changes.len(), chat.accepted), (0, [2, 4, 2]));
+    }
+
+    #[test]
     fn titles_are_one_short_line() {
         assert_eq!(
             title_from("\n  Map this workspace\nmore"),
@@ -573,5 +607,8 @@ mod tests {
         assert_eq!(fleet.visible().len(), 1);
         fleet.filter = "claude".into();
         assert!(fleet.visible().is_empty());
+        fleet.chat_mut(id).unwrap().messages.push(Message::new(Role::Agent, "The gate (left) opens.", 1));
+        fleet.filter = "GATE (".into();
+        assert_eq!(fleet.visible().len(), 1, "what was said counts too, and nothing in it is a pattern");
     }
 }

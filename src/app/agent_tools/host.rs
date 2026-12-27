@@ -211,7 +211,7 @@ impl Host {
         let number = self.in_window(move |hex| hex.agent_tools_ask(chat, &wants, once, reply))?;
         loop {
             match said.recv_timeout(Duration::from_millis(200)) {
-                Ok(Said::Yes) => return Ok(()),
+                Ok(Said::Yes | Said::Always) => return Ok(()),
                 Ok(Said::ForThisChat) => {
                     if let Some(chat) = chat
                         && let Some(gate) = self.open().gates.get_mut(&chat)

@@ -99,7 +99,27 @@ impl Agent {
 /// Presses `Allow` on each card, only not for commands that a program would run beside the tools of Hex.
 fn allows(app: &mut HexApp) {
     if let Some((question, no, command)) = app.agent_tools_question() {
-        app.dispatch(AppAction::AnswerAgent { question, answer: Some(if command { no } else { 0 }) });
+        app.dispatch(AppAction::AnswerAgent { question, answer: Some(if command.is_some() { no } else { 0 }) });
+    }
+}
+
+/// Whether a command only looks, or asks `hidl` something. Anything that could be more is a no.
+fn only_looks(command: &str) -> bool {
+    const LOOKS: [&str; 14] = ["cat", "cd", "echo", "find", "grep", "head", "hidl", "ls", "pwd", "rg", "sort", "tail", "true", "wc"];
+    let strange = ["$(", "`", ">", "<(", "-exec", "-delete", "-ok", "-fprint", "--pre"];
+    let command = command.replace("2>&1", "").replace("2>/dev/null", "");
+    let quiet = !strange.iter().any(|word| command.contains(word));
+    let parts = command.split(['|', ';', '&', '\n']).map(str::trim).filter(|part| !part.is_empty());
+    quiet && parts.clone().count() > 0 && parts.into_iter().all(|part| part.split_whitespace().next().is_some_and(|word| LOOKS.contains(&word)))
+}
+
+#[test]
+fn a_trial_allows_only_commands_that_look() {
+    for command in ["hidl test . 2>&1 | tail -20", "cd scripts && grep -rn left .", "ls; cat project.hor"] {
+        assert!(only_looks(command), "{command}");
+    }
+    for command in ["", "rm -r scripts", "ls && del project.hor", "cat a > b", "find . -delete", "echo $(rm a)", "hidl test\ngit push"] {
+        assert!(!only_looks(command), "{command}");
     }
 }
 
@@ -337,6 +357,7 @@ fn nothing_presses_the_real_keys_or_moves_the_real_mouse() {
 /// A real agent with a real project, for whoever tries one. It uses the sign-in and the allowance of who runs it:
 /// `HEX_TRIAL_PROVIDER` (`claude_code`, `codex`, `antigravity` or `local` with `HEX_TRIAL_SERVER` and `HEX_TRIAL_GGUF`), `HEX_TRIAL_PROJECT` (a folder, which is copied), `HEX_TRIAL_PROMPT` (a
 /// file) and `HEX_TRIAL_OUT` (a folder for what was said and for the project as it is afterwards). `HEX_TEST_PROGRAMS` needs `hex-ide` too.
+/// `HEX_TRIAL_COMMANDS` allows it commands that only look or ask `hidl`, and with `HEX_TRIAL_WITHOUT` it gets no tools of Hex.
 #[test]
 #[ignore = "talks to a real agent"]
 fn a_real_agent_works_with_the_tools() {
@@ -364,11 +385,22 @@ fn a_real_agent_works_with_the_tools() {
         own.mode = PermissionMode::AcceptEdits;
         own.model = std::env::var("HEX_TRIAL_MODEL").unwrap_or_default();
         window.frame();
+        if std::env::var_os("HEX_TRIAL_WITHOUT").is_some() {
+            app(window).agent_tools_take_away();
+        }
         app(window).agentic_ask(prompt.trim().to_owned());
         let began = Instant::now();
+        let commands = std::env::var_os("HEX_TRIAL_COMMANDS").is_some();
+        let answers = |app: &mut HexApp| match app.agent_tools_question() {
+            Some((question, no, Some(command))) if commands => {
+                let answer = Some(if only_looks(&command) { 0 } else { no });
+                app.dispatch(AppAction::AnswerAgent { question, answer });
+            }
+            _ => allows(app),
+        };
         let runs = |app: &mut HexApp| app.agentic_state.fleet.chat(chat).is_some_and(crate::agentic::model::Chat::is_running);
         while runs(app(window)) && began.elapsed() < Duration::from_secs(1500) {
-            allows(app(window));
+            answers(app(window));
             window.frame();
             std::thread::sleep(Duration::from_millis(5));
         }

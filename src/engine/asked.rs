@@ -4,6 +4,7 @@
 //! for one that is only a file. Who calls it gives the new text to the right one of them.
 
 mod assets;
+mod differs;
 mod edit;
 mod land;
 mod measure;

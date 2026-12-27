@@ -419,7 +419,6 @@ impl HexApp {
         let output = &mut self.tools.output;
         output.append_line(OutputChannelId::Build, headline, OutputStream::System, false);
         output.append(OutputChannelId::Build, text, OutputStream::Stdout, failed);
-        self.tools_state.output_panel_dirty = true;
         self.tools.add_build_problems(problems);
     }
 }

@@ -29,7 +29,7 @@ const MOST_TRIES: u32 = 3;
 /// What it may take for one crash. What the program reads again from its maker's cache isn't in it.
 const MOST_TOKENS: u64 = 150_000;
 
-const BY_ITSELF: Kind = Kind {
+pub(super) const BY_ITSELF: Kind = Kind {
     word: "repaired_by_agents",
     about: "// The projects in which an agent repairs a game that stopped, without asking first.\n",
 };
@@ -83,20 +83,15 @@ pub(super) struct Repairs {
     trap: Option<(u64, String)>,
     /// Where the person said no, which holds until Hex is closed.
     refused: HashSet<PathBuf>,
-    by_itself: Option<Record>,
+    pub(super) by_itself: Option<Record>,
     /// The chat of the last repair.
     shown: Option<u64>,
 }
 
 impl Repairs {
     /// The projects that are repaired without a question. They lie in Hex's own folder, where no project can add itself.
-    fn by_itself(&mut self) -> &mut Record {
-        let record = self.by_itself.get_or_insert_with(|| match crate::app::session::rust_hex_data_dir() {
-            Some(folder) => Record::read(BY_ITSELF, folder.join(format!("{}.hor", BY_ITSELF.word))).0,
-            None => Record::empty(BY_ITSELF),
-        });
-        record.read_again();
-        record
+    pub(super) fn by_itself(&mut self) -> &mut Record {
+        permits::kept(BY_ITSELF, &mut self.by_itself)
     }
 
     fn is_by_itself(&mut self, root: &Path) -> bool {
@@ -292,7 +287,7 @@ impl HexApp {
         };
         let was = !is_asked && self.agentic_state.repairs.is_by_itself(&root);
         let record = self.agentic_state.repairs.by_itself();
-        let kept = if was { record.take_back(&key(&root)) } else { record.give(key(&root), "always".to_owned()) };
+        let kept = if was { record.take_back(&key(&root)) } else { permits::give(record, key(&root)) };
         if let Err(why) = kept {
             self.set_status(format!("This can't be kept: {why}"), true);
         } else if was {
@@ -304,6 +299,12 @@ impl HexApp {
         if is_asked {
             self.agentic_repair_now();
         }
+    }
+
+    /// Whether an agent repairs a game of the open project without asking first. `None` where no game is open.
+    pub(super) fn agentic_repairs_by_itself(&mut self) -> Option<bool> {
+        let root = self.engine_root()?;
+        Some(self.agentic_state.repairs.is_by_itself(&root))
     }
 
     /// Whether another chat than `but` is at work and not only makes a plan.
@@ -339,9 +340,8 @@ impl HexApp {
             self.agentic_end_repair("No agent is there that could repair the game.", true);
             return;
         };
-        let now = self.now_ms();
         let was = self.agentic_state.fleet.selected;
-        let chat = self.agentic_state.fleet.new_chat(kind, now);
+        let chat = self.agentic_state.fleet.new_chat(kind, clock_ms());
         let Some(repair) = &mut self.agentic_state.repairs.now else { return };
         (repair.step, repair.chat, repair.before) = (Step::Works, Some(chat), read.before);
         let title = title_from(&repair.stopped.why);
@@ -476,9 +476,7 @@ impl HexApp {
                 if let Some(repair) = self.agentic_repair_of(id) {
                     repair.step = Step::Works;
                 }
-                let was = self.agentic_state.fleet.selected.replace(id);
-                self.agentic_send(next_message(&told));
-                self.agentic_state.fleet.selected = was;
+                self.agentic_send_to(id, next_message(&told));
                 if !self.agentic_state.turns.contains_key(&id) {
                     self.agentic_end_repair("The agent couldn't go on.", true);
                 }
@@ -531,7 +529,7 @@ mod tests {
 
     fn change(app: &mut HexApp, chat: u64) {
         let chat = app.agentic_state.fleet.chat_mut(chat).expect("a chat");
-        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned() });
+        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), line: None });
     }
 
     #[test]
@@ -587,10 +585,12 @@ mod tests {
         app.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, ..ProviderInfo::checking(ProviderKind::ClaudeCode) }];
         app.agentic_state.repairs.by_itself = Some(Record::empty(BY_ITSELF));
         let root = folder.join("project");
-        app.agentic_state.repairs.by_itself().give(key(&root), "always".to_owned()).expect("kept");
+        permits::give(app.agentic_state.repairs.by_itself(), key(&root)).expect("kept");
         assert!(!app.tools.is_workspace_trusted());
+        // Other tests leave their chats in the same folder.
+        let chats = app.agentic_state.fleet.chats.len();
         app.agentic_game_stopped(Stopped { root, why: "it is empty".to_owned(), run: 0 });
-        assert!(app.agentic_state.repairs.now.is_none() && app.agentic_state.fleet.chats.is_empty());
+        assert!(app.agentic_state.repairs.now.is_none() && app.agentic_state.fleet.chats.len() == chats);
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }
