@@ -21,7 +21,8 @@ use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 use serde_json::json;
 
-use super::documents::{Changed, SheetOutcome};
+use super::ask::{self, Question};
+use super::documents::{Changed, ChangedAnswer};
 use super::navigation::NavPicker;
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
@@ -65,7 +66,7 @@ use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::PlatformDialogs;
 
 /// How long after files were let go the pointer is asked for its place.
 const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
@@ -726,12 +727,15 @@ impl super::HexApp {
         if names.is_empty() {
             return true;
         }
-        let question = format!("Save changes to {} before closing?", names.join(", "));
-        match PlatformDialogs::ask_save_changes("Unsaved Changes", &question) {
-            SaveChoice::Save => {}
-            SaveChoice::Discard => return true,
-            SaveChoice::Cancel => return false,
+        let question = match names.as_slice() {
+            [name] => Question::save("scenes", format!("Save {name} before Hex closes?"), "", "Save"),
+            names => Question::save("scenes", format!("Save {} files of the Engine before Hex closes?", names.len()), names.join("\n"), "Save All"),
+        };
+        match self.answer_to(question) {
+            Some(ask::SAVE) => {}
+            answer => return answer == Some(ask::DONT_SAVE),
         }
+        let Some(view) = workspace_mut!(self) else { return true };
         let saved = view.save_unsaved_documents();
         if let Err(error) = &saved {
             self.set_status(format!("Could not save before closing: {error}"), true);
@@ -804,15 +808,15 @@ impl super::HexApp {
     }
 
     /// Does with a scene that another program changed as well what was answered.
-    pub(super) fn engine_answer_changed(&mut self, path: &Path, outcome: SheetOutcome) {
-        if outcome == SheetOutcome::SaveAs {
+    pub(super) fn engine_answer_changed(&mut self, path: &Path, answer: ChangedAnswer) {
+        if answer == ChangedAnswer::SaveAs {
             return self.engine_save_as(path);
         }
         let Some(view) = workspace_mut!(self) else {
             return;
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if outcome == SheetOutcome::Save {
+        if answer == ChangedAnswer::KeepMine {
             if view.keep_mine(path) {
                 self.set_status(format!("Saved {}", path.display()), false);
             }
@@ -879,13 +883,14 @@ impl super::HexApp {
             self.set_status(why, true);
             return;
         }
-        let text = format!("{why}\n\nLoad it without keeping the game as it is now? What is going on in it is lost then.");
-        let request = ConfirmAlertRequest::new(format!("\u{201c}{name}\u{201d} was not loaded"), text)
-            .with_labels("Load Anyway", "Cancel")
-            .critical(true);
-        if PlatformDialogs::confirm_alert(&request) {
-            self.engine_load_state(name, None);
-        }
+        let question = Question::careful(
+            format!("load {name}"),
+            format!("\u{201c}{name}\u{201d} was not loaded"),
+            format!("{why}\n\nIt can be loaded without keeping the game as it is now. What is going on in it is lost then."),
+            ["Load It Anyway", "Cancel"],
+        );
+        let name = name.to_owned();
+        self.ask_if(question, move |app| app.engine_load_state(&name, None));
     }
 
     fn engine_ask_state(&mut self, op: &str, args: serde_json::Value) {
@@ -1286,7 +1291,8 @@ impl super::HexApp {
             }
         };
         let scene = dir.join(sample.entry_scene);
-        if !self.workspace_open_path(dir.clone()) {
+        let asked_for = slug.to_owned();
+        if !self.from_the_beginning(move |app| app.engine_open_sample(&asked_for), |app| app.workspace_open_path(dir.clone())) {
             return;
         }
         self.engine_state.scanned_root = None;

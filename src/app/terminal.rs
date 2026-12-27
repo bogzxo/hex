@@ -46,7 +46,7 @@ use glam::Vec2;
 use horizon::layout::Style;
 use horizon::prelude::*;
 use horizon::ui::lists::TabStripView;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
+
 use horizon::ui::{Action, WidgetId};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
@@ -56,6 +56,7 @@ use horizon_terminal::problems::links::TerminalLink;
 use horizon_terminal::split_tree::SplitOrientation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
+use super::ask::Question;
 use super::panels::route_terminal_event;
 use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
@@ -814,19 +815,18 @@ impl super::HexApp {
 
         let trusted = consented || self.tools.is_workspace_trusted();
         if !trusted {
-            let request = ConfirmAlertRequest::new(
-                "Run task from an untrusted workspace?",
-                format!(
-                    "Task: {name}\nFolder: {}\nCommand: {}\n\nThis workspace is not trusted. \
-                     Only run commands you understand.",
-                    folder.display(),
-                    plan.command_line.trim()
-                ),
+            let question = Question::careful(
+                format!("run {name} {}", plan.command_line),
+                format!("Run {name} in a folder you don't trust?"),
+                format!("It is in {}. Only run what you understand.", folder.display()),
+                ["Run It", "Don't Run"],
             )
-            .with_labels("Run Task", "Cancel")
-            .critical(true);
-            if !PlatformDialogs::confirm_alert(&request) {
-                self.set_status(format!("Task '{name}' was not run"), false);
+            .with_code(plan.command_line.trim());
+            let (planned, by) = (plan.clone(), runner.clone());
+            let again = move |app: &mut Self| {
+                app.terminal_start_task_plan(planned.clone(), by.clone(), false);
+            };
+            if self.from_the_beginning(again, |app| app.answer_to(question)).is_none() {
                 return false;
             }
         }
@@ -1284,24 +1284,18 @@ impl super::HexApp {
     /// Opens an `http(s)` link in the system browser after an explicit click.
     /// A shell without bracketed paste runs every line that is pasted at once, before anybody has read it there.
     fn terminal_ask_about_lines(&mut self, tab: TerminalTabId, text: &str) {
-        const SHOWN: usize = 5;
+        const SHOWN: usize = 60;
         let lines: Vec<&str> = text.trim_end().lines().collect();
-        let mut preview: String = lines
-            .iter()
-            .take(SHOWN)
-            .map(|line| one_line(line).chars().take(100).chain(['\n']).collect::<String>())
-            .collect();
+        let mut shown: Vec<String> = lines.iter().take(SHOWN).map(|line| one_line(line)).collect();
         if lines.len() > SHOWN {
-            preview.push_str(&format!("and {} more\n", lines.len() - SHOWN));
+            shown.push(format!("and {} more", lines.len() - SHOWN));
         }
-        let request = ConfirmAlertRequest::new(
-            format!("Paste {} lines into the terminal?", lines.len()),
-            format!("{preview}\nThe shell runs each line at once."),
-        )
-        .with_labels("Paste", "Cancel");
-        if PlatformDialogs::confirm_alert(&request) {
-            self.terminal_with(|term| term.paste_in(tab, text, true));
-        }
+        let heading = format!("Paste {} lines into the terminal?", lines.len());
+        let question = Question::careful("lines to paste", heading, "The shell runs each of them at once.", ["Paste Them", "Don't Paste"]);
+        let text = text.to_owned();
+        self.ask_if(question.with_code(shown.join("\n")), move |app| {
+            app.terminal_with(|term| term.paste_in(tab, &text, true));
+        });
     }
 
     /// The text of the clipboard, which a right click asked for.
@@ -1321,23 +1315,21 @@ impl super::HexApp {
                 return;
             }
         };
-        let request = ConfirmAlertRequest::new(
-            "Open this link in your browser?",
-            format!("{url}\n\nA program in the terminal printed this link."),
-        )
-        .with_labels("Open", "Cancel");
-        if !PlatformDialogs::confirm_alert(&request) {
-            self.terminal_state.last_refused_url = Some(url);
-            self.set_status("Link not opened", false);
-            return;
-        }
-        match open_external_url(&url) {
-            Ok(()) => self.set_status(format!("Opened {target}"), false),
-            Err(reason) => {
-                self.terminal_state.last_refused_url = Some(target.to_owned());
-                self.set_status(format!("Link not opened: {reason}"), true);
+        let question = Question::new("a link", "Open this link in your browser?", "A program in the terminal printed it.", ["Open", "Cancel"]);
+        let target = target.to_owned();
+        self.ask(question.with_code(url.clone()), move |app, answer| {
+            if answer != Some(0) {
+                app.terminal_state.last_refused_url = Some(url);
+                return;
             }
-        }
+            match open_external_url(&url) {
+                Ok(()) => app.set_status(format!("Opened {target}"), false),
+                Err(reason) => {
+                    app.terminal_state.last_refused_url = Some(target);
+                    app.set_status(format!("Link not opened: {reason}"), true);
+                }
+            }
+        });
     }
 
     fn terminal_restart_shell(&mut self, tab: TerminalTabId) {

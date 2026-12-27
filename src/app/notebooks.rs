@@ -19,11 +19,12 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::PlatformDialogs;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon_text::TextPosition;
 
 use super::HexApp;
+use super::ask::{self, Question};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::{TabId, paths_equal, write_atomic};
 use crate::notebooks::kernel::{
@@ -207,8 +208,13 @@ impl HexApp {
     }
 
     fn notebooks_show(&mut self, notebook: Notebook, path: Option<PathBuf>, on_disk: Option<Vec<u8>>) {
-        if !self.notebooks_may_leave() {
-            return;
+        self.notebooks_sync();
+        if self.notebooks_unsaved() {
+            let (kept, place, bytes) = (notebook.clone(), path.clone(), on_disk.clone());
+            let again = move |app: &mut Self| app.notebooks_show(kept.clone(), place.clone(), bytes.clone());
+            if !self.from_the_beginning(again, Self::notebooks_may_leave) {
+                return;
+            }
         }
         self.notebooks_close();
         let rendered = percent::render(&notebook, true);
@@ -447,11 +453,10 @@ impl HexApp {
         }
         let name = self.notebooks_state.open.as_ref().and_then(|open| self.editor.tab_by_id(open.tab));
         let name = name.map_or("the notebook", |(_, tab)| tab.name());
-        let question = format!("Only one notebook is open at a time. Save changes to {name} before it closes?");
-        match PlatformDialogs::ask_save_changes("Close Unsaved Notebook", &question) {
-            SaveChoice::Save => self.notebooks_save(),
-            SaveChoice::Discard => true,
-            SaveChoice::Cancel => false,
+        let question = Question::save("notebook", format!("Save {name} before it closes?"), "Hex has one notebook open at a time.", "Save");
+        match self.answer_to(question) {
+            Some(ask::SAVE) => self.notebooks_save(),
+            answer => answer == Some(ask::DONT_SAVE),
         }
     }
 
@@ -488,10 +493,18 @@ impl HexApp {
             Err(error) => error.kind() != std::io::ErrorKind::NotFound,
         };
         if changed {
-            let question = format!("Another program changed {} since it was opened. Overwrite it?", path.display());
-            let request = ConfirmAlertRequest::new("File Changed on Disk", question).with_labels("Overwrite", "Cancel").critical(true);
-            if !PlatformDialogs::confirm_alert(&request) {
-                self.set_status(format!("{} is not saved.", path.display()), true);
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            let question = Question::careful(
+                "a notebook that changed",
+                format!("{name} changed outside of Hex"),
+                "Saving it writes over what the other program wrote. Save As keeps both.",
+                ["Write Over It", "Cancel"],
+            )
+            .with_code(path.display().to_string());
+            let again = |app: &mut Self| {
+                app.notebooks_save();
+            };
+            if self.from_the_beginning(again, |app| app.answer_to(question)).is_none() {
                 return false;
             }
         }

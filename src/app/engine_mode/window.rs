@@ -614,13 +614,6 @@ impl HexApp {
         }
     }
 
-    /// A question about a scene opens in the window with the code. Somebody who works in the other one has to see it.
-    pub(in crate::app) fn engine_asks_beside_the_code(&mut self) {
-        if self.engine_state.out.is_some() && self.engine_state.windows.has_keyboard {
-            self.engine_code_window_to_front();
-        }
-    }
-
     pub(super) fn engine_code_window_to_front(&mut self) {
         if let Some(desktop) = &self.engine_state.windows.desktop {
             desktop.bring_to_front();
@@ -915,6 +908,7 @@ impl HexApp {
             }
         }
         self.engine_window_pickers(dt);
+        self.ask_tick();
         // A first window that is down in the taskbar hears nothing of the debugger.
         let windows = &self.engine_state.windows;
         if self.engine_state.child.is_some() && windows.code_drawn_at.is_none_or(|at| at.elapsed() > UNSEEN) {
@@ -956,6 +950,7 @@ impl HexApp {
             self.engine_workspace_action(action);
         } else {
             let _ = self.engine_publish_action(widget, action)
+                || self.ask_answered(widget, action)
                 || self.nav_handle_ui_action(widget, action)
                 || self.shell_route_palette_action(widget, action);
         }

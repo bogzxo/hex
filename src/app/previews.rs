@@ -41,7 +41,7 @@ use std::time::SystemTime;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
+use super::ask::Question;
 use horizon::ui::{Action, Ui, Widget, WidgetId};
 use horizon_ui::containers::Splitter;
 use horizon_ui::controls::Toolbar;
@@ -69,8 +69,6 @@ const TOOLBAR_RIGHT: f32 = space::EDGE + space::INNER;
 const PICTURE_WATCH_SECONDS: f32 = 1.0;
 /// Longest address handed to the operating system.
 const MAX_URL_LEN: usize = 2048;
-/// Longest address shown in the confirmation.
-const SHOWN_URL_LEN: usize = 240;
 
 /// One picture tab: the decoded picture, its viewer widget and the file it came from.
 struct PicturePane {
@@ -1129,23 +1127,11 @@ impl super::HexApp {
                 return;
             }
         };
-        let mut shown: String = url.chars().take(SHOWN_URL_LEN).collect();
-        if shown.len() < url.len() {
-            shown.push('…');
-        }
-        let request = ConfirmAlertRequest::new(
-            "Open link?",
-            format!("The preview links to:\n\n{shown}\n\nOpen it with the default program?"),
-        )
-        .with_labels("Open", "Cancel");
-        if !PlatformDialogs::confirm_alert(&request) {
-            self.set_status("Link not opened", false);
-            return;
-        }
-        match open_external_url(&url) {
-            Ok(()) => self.set_status(format!("Opened {shown}"), false),
-            Err(reason) => self.set_status(format!("Link not opened: {reason}"), true),
-        }
+        let question = Question::new("a link", "Open this link?", "It opens in the program that your computer has for it.", ["Open", "Cancel"]);
+        self.ask_if(question.with_code(url.clone()), move |app| match open_external_url(&url) {
+            Ok(()) => app.set_status(format!("Opened {url}"), false),
+            Err(reason) => app.set_status(format!("Link not opened: {reason}"), true),
+        });
     }
 
     // ------------------------------------------------------------------

@@ -40,7 +40,7 @@ use horizon_tooling::CustomError;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
+use super::ask::Question;
 use horizon::ui::{Ui, WidgetId};
 
 use crate::bridge::{AppAction, CommandDescriptor};
@@ -896,20 +896,17 @@ impl super::HexApp {
             .editor
             .tab_by_id(id)
             .map_or_else(String::new, |(_, tab)| tab.name().to_owned());
-        let request = ConfirmAlertRequest::new(
-            "Run this layout's code?",
-            format!(
-                "The preview will build {name} with the engine, which runs the code in it (scripts, includes from its folder). \
-                 Nothing is clicked or typed into the preview.\n\nRun it?"
-            ),
-        )
-        .with_labels("Run", "Keep as data");
-        if !PlatformDialogs::confirm_alert(&request) {
-            self.set_status("The layout stays shown as data", false);
-            return;
-        }
-        self.designer_set_trust(id, Trust::Trusted);
-        self.set_status(format!("Running the code of {name} in the preview"), false);
+        let question = Question::careful(
+            format!("the code of {id:?}"),
+            format!("Run the code of {name}?"),
+            "The preview builds the layout with the engine, which runs the scripts in it and what they include from its folder. \
+             Nothing is clicked or typed into the preview.",
+            ["Run It", "Keep It as Data"],
+        );
+        self.ask_if(question, move |app| {
+            app.designer_set_trust(id, Trust::Trusted);
+            app.set_status(format!("Running the code of {name} in the preview"), false);
+        });
     }
 
     fn designer_set_trust(&mut self, id: TabId, trust: Trust) {

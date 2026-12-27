@@ -21,9 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::ui::platform::{PlatformDialogs, SaveChoice};
+
 
 use super::HexApp;
+use super::ask::{self, Question};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
 use crate::multibuffer::{Disk, Multibuffer, SaveOutcome};
@@ -96,7 +97,10 @@ impl HexApp {
             }
             "multibuffer.open_source" => self.multibuffer_open_source(),
             "multibuffer.close" => {
-                if self.multibuffer_may_leave() {
+                let again = |app: &mut Self| {
+                    app.multibuffer_run_command("multibuffer.close");
+                };
+                if self.from_the_beginning(again, Self::multibuffer_may_leave) {
                     self.multibuffer_close();
                 }
             }
@@ -118,7 +122,8 @@ impl HexApp {
     /// Opens `matches` (a file and a 0-based line each), titled `title`, as one editable
     /// document; the text of a file open in the editor is the buffer's and not the disk's.
     pub(super) fn multibuffer_open_search(&mut self, title: &str, matches: &[(PathBuf, usize)]) {
-        if !self.multibuffer_may_leave() {
+        let (named, found) = (title.to_owned(), matches.to_vec());
+        if !self.from_the_beginning(move |app| app.multibuffer_open_search(&named, &found), Self::multibuffer_may_leave) {
             return;
         }
         self.multibuffer_close();
@@ -229,10 +234,9 @@ impl HexApp {
         if !open.buffer.is_dirty() && open.complaint.is_none() {
             return true;
         }
-        match PlatformDialogs::ask_save_changes("Close Unsaved Excerpts", "Save the changes to the excerpts before they close?") {
-            SaveChoice::Save => self.multibuffer_save_all().is_some(),
-            SaveChoice::Discard => true,
-            SaveChoice::Cancel => false,
+        match self.answer_to(Question::save("excerpts", "Save the changes of the excerpts before they close?", "", "Save")) {
+            Some(ask::SAVE) => self.multibuffer_save_all().is_some(),
+            answer => answer == Some(ask::DONT_SAVE),
         }
     }
 

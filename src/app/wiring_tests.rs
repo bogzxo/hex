@@ -2,9 +2,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use horizon::ui::platform::{AppearancePreferences, InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::AppearancePreferences;
 
 use crate::HexApp;
 use crate::app::args::{FileArg, LaunchOptions};
@@ -118,18 +117,18 @@ fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
     let file = folder.path().join("note.txt");
     fs::write(&file, "old\n").expect("a file to edit");
 
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut app = started(&folder.path().join("data"));
     app.open_file_at(file.clone(), None, None);
     app.with_editor(|editor| editor.insert_text("new "));
 
-    // Nothing queued answers as `Escape` does.
     assert!(!app.confirm_and_shutdown());
+    app.answer("Cancel");
+    assert!(!app.should_quit);
     assert!(app.editor.active_tab().expect("still open").is_dirty());
 
-    dialogs.push_save_choice(SaveChoice::Save);
-    assert!(app.confirm_and_shutdown());
+    assert!(!app.confirm_and_shutdown());
+    app.answer("Save");
+    assert!(app.should_quit);
     let saved = fs::read_to_string(&file).expect("saved");
     assert!(saved.starts_with("new old"));
     assert!(folder.path().join("data/palette-recents.json").is_file());
@@ -292,9 +291,6 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     let bytes = [0x4d, 0x5a, 0x00, 0x80, 0xff, 0x0a];
     fs::write(&blob, bytes).expect("a binary file");
 
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-    dialogs.push_confirm(true);
     let mut app = HexApp::new(LaunchOptions {
         files: vec![FileArg {
             path: blob.clone(),
@@ -316,6 +312,9 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     for action in asked {
         app.dispatch(action);
     }
+    let asked = app.asked().expect("a question");
+    assert!(asked.starts_with("blob.dat isn't a text file"), "{asked}");
+    app.answer("Open as Text");
     assert_eq!(app.editor.active_path(), Some(blob.as_path()));
 
     // The text does not hold the file's bytes, so saving must leave them alone.
@@ -331,13 +330,11 @@ fn a_model_in_the_explorer_opens_no_box() {
     let folder = Folder::new("model-click");
     let model = folder.path().join("chair.glb");
     fs::write(&model, [0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00, 0xff]).expect("a model");
-    let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-    dialogs.push_confirm(true);
     let mut app = HexApp::new(LaunchOptions::default());
     app.test_data_dir = Some(folder.path().join("data"));
     app.build_ui();
     app.dispatch(AppAction::OpenFile(model));
+    assert_eq!(app.asked(), None);
     assert!(app.editor.active_path().is_none(), "it is no text");
     assert!(app.status.message.starts_with("chair.glb is a model"), "{}", app.status.message);
 }
@@ -374,8 +371,6 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
         let blob = folder.path().join(name);
         fs::write(&blob, bytes).expect("a binary file");
 
-        let dialogs = Arc::new(InjectableDialogs::default());
-        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
         let run = || {
             let mut app = HexApp::new(LaunchOptions::default());
             app.test_data_dir = Some(data.clone());
@@ -383,15 +378,14 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
             app
         };
 
-        dialogs.push_confirm(true);
         let mut app = run();
         app.dispatch(AppAction::OpenFile(blob.clone()));
+        app.answer("Open as Text");
         let (_, _, text, dirty) = front_tab(&mut app);
         assert!(!dirty, "{name} counts as changed at once");
         drop(app.session_shutdown());
         drop(app);
 
-        // Nothing is queued, so any question now is answered "no".
         let mut again = run();
         assert!(again.ask_once_shown.is_empty(), "{name} is asked about");
         let (names, path, restored, dirty) = front_tab(&mut again);

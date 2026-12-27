@@ -3,6 +3,7 @@
 
 pub mod agentic;
 mod ai_edit;
+mod ask;
 mod at_work;
 mod auto_save;
 pub mod args;
@@ -118,7 +119,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::panels::{StatusBar, TitleBar, window_action};
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{PlatformAppearance, PlatformDialogs};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
 use horizon_input::{InputEvent, InputState, Phase};
@@ -259,6 +260,7 @@ pub struct HexApp {
     test_clock: Option<u64>,
     extensions_state: extensions::ExtensionsState,
     vcs_state: vcs::VcsState,
+    ask_state: ask::AskState,
     tools_state: tools::ToolsState,
     snippets: snippets::SnippetsState,
     workspace_state: workspace::WorkspaceState,
@@ -480,6 +482,7 @@ impl HexApp {
             test_clock: None,
             extensions_state: extensions::ExtensionsState::default(),
             vcs_state: vcs::VcsState::default(),
+            ask_state: ask::AskState::default(),
             tools_state: tools::ToolsState::default(),
             snippets: snippets::SnippetsState::default(),
             workspace_state: workspace::WorkspaceState::default(),
@@ -1647,9 +1650,10 @@ impl HexApp {
         self.start_take_keyboard();
     }
 
-    fn open_folder(&mut self, folder: PathBuf) {
+    /// Whether it is open then. It isn't while somebody is asked about unsaved files.
+    fn open_folder(&mut self, folder: PathBuf) -> bool {
         if self.recent_is_gone(&folder) {
-            return;
+            return false;
         }
         // Prompting about unsaved merge choices, the switch itself and everything that follows it
         // (merge teardown, navigation index, welcome recents, terminal root) happen in the
@@ -1859,44 +1863,41 @@ impl HexApp {
                 self.set_status(format!("Opened {}", path.display()), false);
             }
             Ok(OpenOutcome::BinaryPrompt { path, .. }) => {
-                let req = ConfirmAlertRequest::new(
-                    "Binary File",
-                    format!(
-                        "{} isn't a text file. Open it as text anyway? It can't be saved then.",
-                        path.display()
-                    ),
-                )
-                .with_labels("Open as Text", "Cancel");
-                if PlatformDialogs::confirm_alert(&req) {
-                    let res = self.with_editor(|ed| ed.open_binary_as_text(&path));
-                    match res {
-                        Ok(_) => {
-                            if let Some(l) = line {
-                                self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
-                            }
-                            self.session_on_file_opened(&path);
-                            self.refresh_welcome_recents();
-                            self.tools_on_document_opened(&path);
-                            self.notify_extension_open(&path);
-                            self.vcs.borrow_mut().set_open_file(Some(path.clone()));
-                            self.sync_editor_visibility();
-                            self.mount_active_editor();
-                            self.focus_editor_slot();
-                            self.tabs_dirty = true;
-                            self.layout_dirty = true;
-                            self.set_status(format!("Opened {} as text", path.display()), false);
-                        }
-                        Err(err) => {
-                            self.set_status(format!("Cannot open {}: {err}", path.display()), true);
-                        }
-                    }
-                }
+                let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+                let question = ask::Question::new(
+                    format!("binary {}", path.display()),
+                    format!("{name} isn't a text file"),
+                    "Hex can show it as text. It can't be saved then.",
+                    ["Open as Text", "Cancel"],
+                );
+                self.ask_if(question, move |app| app.open_binary_as_text(&path, line, column));
             }
             Err(_) if self.recent_is_gone(&path) => {}
             Err(err) => {
                 self.set_status(format!("Cannot open {}: {err}", path.display()), true);
             }
         }
+    }
+
+    /// Shows a file that is no text as if it was one, after somebody asked for that.
+    fn open_binary_as_text(&mut self, path: &Path, line: Option<usize>, column: Option<usize>) {
+        if let Err(err) = self.with_editor(|ed| ed.open_binary_as_text(path)) {
+            return self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+        }
+        if let Some(l) = line {
+            self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
+        }
+        self.session_on_file_opened(path);
+        self.refresh_welcome_recents();
+        self.tools_on_document_opened(path);
+        self.notify_extension_open(path);
+        self.vcs.borrow_mut().set_open_file(Some(path.to_path_buf()));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.focus_editor_slot();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        self.set_status(format!("Opened {} as text", path.display()), false);
     }
 
     fn select_tab(&mut self, index: usize) {
@@ -1928,26 +1929,29 @@ impl HexApp {
         self.tabs_dirty = true;
     }
 
-    fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt) -> bool {
-        let title = if prompt.closing_all {
-            "Unsaved Changes"
+    /// Whether the tabs of `prompt` are closed now. If somebody has to say first what becomes of their changes, `again` is done
+    /// after the answer.
+    fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt, again: impl Fn(&mut Self) + 'static) -> bool {
+        self.from_the_beginning(again, |app| app.resolve_dirty_prompt_now(&prompt))
+    }
+
+    fn resolve_dirty_prompt_now(&mut self, prompt: &PendingClosePrompt) -> bool {
+        let answer = if self.auto_save_to_close(&prompt.tab_ids) {
+            Some(ask::SAVE)
         } else {
-            "Close Unsaved File"
+            let question = self.documents_ask_to_save(prompt);
+            self.answer_to(question)
         };
-        let list = prompt.names.join(", ");
-        let question = format!("Save changes to {list} before closing?");
-        let saved = self.auto_save_to_close(&prompt.tab_ids);
-        let answer = if saved { SaveChoice::Save } else { PlatformDialogs::ask_save_changes(title, &question) };
         let choice = match answer {
             // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
-            SaveChoice::Save
+            Some(ask::SAVE)
                 if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>
             {
                 ClosePromptChoice::Cancel
             }
-            SaveChoice::Save => ClosePromptChoice::Save,
-            SaveChoice::Discard => ClosePromptChoice::DontSave,
-            SaveChoice::Cancel => ClosePromptChoice::Cancel,
+            Some(ask::SAVE) => ClosePromptChoice::Save,
+            Some(ask::DONT_SAVE) => ClosePromptChoice::DontSave,
+            _ => ClosePromptChoice::Cancel,
         };
         match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
             Ok(closed) => closed,
@@ -1987,12 +1991,20 @@ impl HexApp {
         self.session_on_document_closed(path.as_deref(), &name);
     }
 
+    /// Closes a tab wherever it is by now.
+    fn close_tab_of(&mut self, id: Option<TabId>) {
+        if let Some((index, _)) = id.and_then(|id| self.editor.tab_by_id(id)) {
+            self.close_tab(index);
+        }
+    }
+
     fn close_tab(&mut self, index: usize) {
+        let id = self.editor.tab(index).map(EditorTab::id);
         let closing = self.tab_identity(Some(index));
         let prompt = self.with_editor(|ed| ed.request_close_tab(index));
         let closed = match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, move |app| app.close_tab_of(id)),
         };
         if closed {
             self.notify_tab_closed(closing);
@@ -2020,7 +2032,7 @@ impl HexApp {
         let prompt = self.with_editor(|ed| ed.request_close_active());
         let closed = match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, move |app| app.close_tab_of(front)),
         };
         if closed {
             self.notify_tab_closed(closing);
@@ -2040,34 +2052,35 @@ impl HexApp {
     /// Asks before writing a merge result that still has conflict markers (the VCS host pauses
     /// such a save). Cancel leaves the file and the merge editor state untouched.
     fn resolve_pending_merge_save(&mut self) {
+        const KEY: &str = "a merge that isn't decided";
         let Some((path, unresolved)) = self
             .vcs_pending_merge_save()
             .map(|req| (req.path.clone(), req.unresolved_count))
         else {
             return;
         };
+        if self.is_asked(KEY) {
+            return;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        let req = ConfirmAlertRequest::new(
-            "Not Everything Is Decided",
-            format!(
-                "{name} has {} that nobody has decided yet. Your own lines stand there for now. Save it like that?",
-                counted(unresolved, "conflict")
-            ),
-        )
-        .with_labels("Save Anyway", "Cancel");
-        let proceed = PlatformDialogs::confirm_alert(&req);
-        self.vcs_confirm_pending_merge_save(proceed);
+        let question = ask::Question::careful(
+            KEY,
+            format!("Save {name} with {}?", counted(unresolved, "open conflict")),
+            "Nobody has decided them yet. Your own lines stand there for now.",
+            ["Save It", "Not Yet"],
+        );
+        self.ask(question, |app, answer| app.vcs_confirm_pending_merge_save(answer == Some(0)));
     }
 
     /// Guards unsaved merge-editor choices before something that drops them: quitting (the
     /// process ends, so a kept draft would vanish) or a workspace change (the session is closed
-    /// and only an in-memory draft survives). Returns `false` when the user cancels; the merge
-    /// editor is then brought back so the choices can be saved. Continuing on quit
+    /// and only an in-memory draft survives). Returns `false` until somebody has decided; the merge
+    /// editor comes to the front with the question, so that the choices can be seen and saved. Continuing on quit
     /// is the explicit decision to discard them (the caller tears the session down); on a
-    /// workspace change they stay as an in-memory draft.
+    /// workspace change they stay as an in-memory draft. The caller says with `from_the_beginning` what follows.
     fn confirm_merge_choices_loss(&mut self, quitting: bool) -> bool {
         // Quitting loses the loaded session and every stashed draft (all repositories); a
         // workspace switch only closes the loaded session, whose choices stay as a draft.
@@ -2099,30 +2112,29 @@ impl HexApp {
         } else {
             names
         };
-        let (body, ok) = if quitting {
-            (
-                format!(
-                    "These merge results are not saved: {list}. Quitting now discards them. Quit and discard them?"
-                ),
-                "Discard and Quit",
+        let question = if quitting {
+            ask::Question::careful(
+                "the merge results at the end",
+                "Quit without the merge results?",
+                format!("What you decided in {list} isn't saved. It is lost when Hex quits."),
+                ["Quit without Them", "Keep Working"],
             )
         } else {
-            (
-                format!(
-                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until Hex quits. Switch workspace?"
-                ),
-                "Switch Workspace",
+            ask::Question::new(
+                "the merge results of the workspace",
+                "Leave the merge?",
+                format!("What you decided in {list} isn't saved. It stays as a draft until Hex quits."),
+                ["Leave It", "Cancel"],
             )
         };
-        let req = ConfirmAlertRequest::new("Unsaved Merge Result", body).with_labels(ok, "Cancel");
-        if !PlatformDialogs::confirm_alert(&req) {
-            if self.vcs_has_active_merge() {
-                self.vcs_show_merge();
-            }
-            self.sync_editor_visibility();
-            return false;
+        if self.answer_to(question).is_some() {
+            return true;
         }
-        true
+        if self.vcs_has_active_merge() {
+            self.vcs_show_merge();
+        }
+        self.sync_editor_visibility();
+        false
     }
 
     /// Exit sequence shared by Quit, the title-bar close button and window close requests.
@@ -2131,7 +2143,13 @@ impl HexApp {
     /// document is still open, because closing all tabs below discards clean ones. If the user
     /// cancels, the session host is re-armed. After a confirmed close, backups of the tabs that
     /// were just saved or discarded are dropped so they are not "recovered" next launch.
+    ///
+    /// `false` also means that a question is up. After its answer Hex quits by itself.
     fn confirm_and_shutdown(&mut self) -> bool {
+        self.from_the_beginning(|app| app.dispatch(AppAction::Quit), Self::confirm_and_shutdown_now)
+    }
+
+    fn confirm_and_shutdown_now(&mut self) -> bool {
         // Unsaved merge choices are asked about first: nothing below can keep them past exit.
         if !self.confirm_merge_choices_loss(true) {
             return false;
@@ -2175,7 +2193,7 @@ impl HexApp {
         let prompt = self.with_editor(|ed| ed.request_close_all(false));
         match prompt {
             None => true,
-            Some(p) => self.resolve_dirty_prompt(p),
+            Some(p) => self.resolve_dirty_prompt(p, |app| app.dispatch(AppAction::Quit)),
         }
     }
 
@@ -3453,6 +3471,7 @@ impl HexApp {
             if self.engine_handle_action(widget, &action)
                 || self.workspace_handle_quicklook_action(widget, &action)
                 || self.vcs_handle_rebase_action(widget, &action)
+                || self.ask_answered(widget, &action)
                 || self.vcs_question_answered(widget, &action)
                 || self.vcs_offer_answered(widget, &action)
             {
