@@ -293,6 +293,31 @@ mod tests {
         assert_eq!(title(&CardFix::default()), None);
     }
 
+    /// The key for the next problem goes there and says on the spot what is wrong.
+    #[test]
+    fn the_next_problem_comes_with_its_card() {
+        let (mut window, folder) = with_a_file("next-problem");
+        let mut item = wrong("mismatched types (E0308)");
+        (item.path, item.column) = (folder.join("project/main.rs"), 4);
+        window.comes_to_rest();
+        app(&mut window).terminal_problems = vec![item.clone()];
+        app(&mut window).guidance_set_problems(vec![item].into());
+        app(&mut window).dispatch(crate::bridge::AppAction::RunCommand("dawn.next_problem".to_owned()));
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            window.frame();
+            let shown = app(&mut window).with_mounted_editor(|ed| (ed.document().caret(), ed.services().hover().cloned()));
+            let (caret, card) = shown.expect("the editor");
+            if let Some(problem) = card.and_then(|card| card.problem) {
+                assert_eq!((problem.title.as_str(), caret), ("mismatched types", TextPosition::new(1, 4)));
+                break;
+            }
+            assert!(Instant::now() < end, "no card");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// Over the number in `one(1);` of the second line.
     #[test]
     fn the_card_of_a_problem_mends_it_and_its_keys_are_for_the_name_there() {

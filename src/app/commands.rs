@@ -1045,7 +1045,7 @@ impl CommandRouter {
                 return CommandOutcome::Action(action);
             }
             let text = format!(
-                "{} {} is not a command",
+                "{} {} does nothing here",
                 format_key_stroke(first),
                 format_key_stroke(stroke)
             );

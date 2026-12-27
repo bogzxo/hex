@@ -377,13 +377,9 @@ impl HexApp {
             None => problems.first(),
         };
         if let Some(problem) = pick {
-            let message = problem.message.clone();
-            self.queue.push(AppAction::OpenFileAt {
-                path: problem.path.clone(),
-                line: problem.line,
-                column: problem.column,
-            });
-            self.set_status(message, problem.is_error());
+            let (path, line, column) = (problem.path.clone(), problem.line, problem.column);
+            self.queue.push(AppAction::OpenFileAt { path: path.clone(), line, column });
+            self.intelligence_show_problem(path, line);
         }
     }
 }

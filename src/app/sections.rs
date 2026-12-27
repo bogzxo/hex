@@ -188,7 +188,7 @@ impl Widget for Head {
         if ctx.hovered {
             parts::row(ctx.canvas, t, place, false, 1.0);
         }
-        if ctx.focused {
+        if ctx.focus_visible() {
             parts::ring(ctx.canvas, t, place, corner::FIELD);
         }
         let words = Rect::new(area.x + space::EDGE, place.y, (area.width - space::EDGE * 2.0).max(0.0), place.height);

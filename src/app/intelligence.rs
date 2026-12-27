@@ -184,6 +184,8 @@ pub(super) struct IntelligenceState {
     late_import: Option<(RequestId, TabId, u64, usize)>,
     hover_pending: Option<(RequestId, String, u64)>,
     hover_shown: Option<(TabId, u64, TextPosition)>,
+    /// The line of a problem that the caret is on its way to, whose card comes up there, and since when.
+    problem_card: Option<(PathBuf, usize, u64)>,
     /// The problem the button on the hover that is up would fix.
     pub(super) hover_fix: Option<DiagnosticItem>,
     pub(super) card_fix: CardFix,
@@ -772,7 +774,29 @@ impl super::HexApp {
         }
     }
 
+    /// Shows the card of the problem in `line` as soon as the caret is there.
+    pub(super) fn intelligence_show_problem(&mut self, path: PathBuf, line: usize) {
+        self.intelligence_state.problem_card = Some((path, line, self.now_ms()));
+    }
+
+    fn intelligence_sync_problem(&mut self, snap: &Snap) {
+        /// A file that takes longer to open shows no card, somebody may be somewhere else by then.
+        const PATIENCE_MS: u64 = 3000;
+        let Some((path, line, since)) = &self.intelligence_state.problem_card else {
+            return;
+        };
+        let is_there = *path == snap.path && *line == snap.caret.line;
+        if !is_there && self.now_ms().saturating_sub(*since) < PATIENCE_MS {
+            return;
+        }
+        self.intelligence_state.problem_card = None;
+        if is_there && let Some(mark) = self.tools_request_origin(None) {
+            self.tools_state.intelligence.hover = Some(HoverSession { mark, text: String::new() });
+        }
+    }
+
     fn intelligence_sync_hover(&mut self, snap: &Snap) {
+        self.intelligence_sync_problem(snap);
         if let Some((tab, version, caret)) = self.intelligence_state.hover_shown {
             let here = snap.tab == tab && snap.version == version && snap.caret == caret;
             if !here || !snap.hover_open {

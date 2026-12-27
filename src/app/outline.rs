@@ -31,7 +31,7 @@ use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabI
 use crate::look::files::kind_of;
 use crate::bridge::SidebarView;
 use crate::look::parts::Weight;
-use crate::look::{Button, Tone, height, space};
+use crate::look::{Button, Look, Tone, height, space};
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
 use crate::search::{SymbolKind, first_document_symbols};
@@ -198,7 +198,9 @@ impl Widget for OutlineKeys {
         Vec2::ZERO
     }
 
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
+    }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &horizon_input::Event) {
         let InputEvent::Key { key, down: true, .. } = &event.event else { return };

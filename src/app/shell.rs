@@ -633,7 +633,7 @@ impl HexApp {
         match (&self.shell_state.shown_hint, &hint) {
             (_, Some(text)) => {
                 self.status.message = text.clone();
-                self.status.message_is_error = text.ends_with("is not a command");
+                self.status.message_is_error = text.ends_with("does nothing here");
             }
             (Some(old), None) => {
                 if self.status.message == *old {
