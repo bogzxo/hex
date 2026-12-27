@@ -141,7 +141,7 @@ use crate::terminal::Terminal;
 use crate::theme::{Theme as HexTheme, WelcomeView};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
-use crate::tools::{DebugPanel, ProblemsPanel, Tools};
+use crate::tools::{DebugPanel, Problems, ProblemsPanel, Tools};
 use crate::vcs::{SourceControl, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
@@ -921,10 +921,10 @@ impl HexApp {
             crate::tools::output::count_diagnostics(&combined);
         let problems_id = self.problems_panel;
         let (explanations, raw_first) = self.guidance_set_problems(Arc::clone(&combined));
+        let problems = Problems { items: combined, explanations, raw_first, root: self.primary_root() };
         self.with_bottom_ui(|pane_ui| {
             if let Some(panel) = problems_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
-                panel.set_diagnostics(combined);
-                panel.set_explanations(explanations, raw_first);
+                panel.show(problems);
             }
         });
         self.diagnostics_dirty = false;

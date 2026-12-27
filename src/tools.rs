@@ -14,7 +14,7 @@
 //! - [`output`]: bounded Build / Tasks / Language Servers / Debug output channels and compiler
 //!   problem extraction (rustc, dotnet/msbuild, gcc/clang, python) feeding the Problems panel.
 //! - [`debug_panel`]: the view Run and Debug of the side panel ([`DebugPanel`]).
-//! - [`views`]: the list of problems ([`ProblemsPanel`]).
+//! - [`problems_panel`]: the list of problems ([`ProblemsPanel`]).
 //!
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
@@ -36,6 +36,7 @@ pub mod lsp;
 pub mod lsp_results;
 pub mod output;
 pub mod problems;
+pub mod problems_panel;
 pub mod programs;
 pub mod ribbon;
 pub mod setup_flow;
@@ -44,7 +45,6 @@ pub mod task_picker;
 pub mod tasks;
 pub mod time_travel;
 pub mod timeline;
-pub mod views;
 pub mod why_card;
 
 use horizon::core::diagnostics::SlowRender;
@@ -129,7 +129,7 @@ pub use tasks::{
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
 pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
-pub use views::ProblemsPanel;
+pub use problems_panel::{Problems, ProblemsPanel};
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
 #[derive(Debug, Default)]
