@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3};
 use horizon::Frame;
 use horizon::components3d::Quality3D;
 use horizon::graphics::Card;
-use horizon::render3d::{Camera, DebugView, GpuLayer, PickTicket};
+use horizon::render3d::{Camera, DebugView, GpuLayer, PickTicket, Settings3D};
 use horizon::scene::{EntityId, World};
 use horizon::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
 use horizon_core::Rect;
@@ -120,6 +120,10 @@ pub(super) struct Stage3D {
     pub debug: DebugView,
     /// What is culled stays as it is while the camera moves on.
     pub frozen: bool,
+    /// Frustum and occlusion culling. Off is for looking at what they save.
+    pub culls: [bool; 2],
+    /// Counts what is culled and why.
+    pub counts: bool,
     /// Goes before the quality that the world asks for.
     pub detail: Option<Detail3D>,
 }
@@ -162,6 +166,8 @@ impl Stage3D {
             wind: Wind::default(),
             debug: DebugView::Lit,
             frozen: false,
+            culls: [true; 2],
+            counts: false,
             detail: None,
         }
     }
@@ -171,6 +177,7 @@ impl Stage3D {
     pub fn take_over(&mut self, before: &mut Self) {
         std::mem::swap(&mut self.wind, &mut before.wind);
         (self.debug, self.frozen, self.detail) = (before.debug, before.frozen, before.detail);
+        (self.culls, self.counts) = (before.culls, before.counts);
         before.let_go();
         self.let_go();
         self.extractor.cut();
@@ -193,6 +200,8 @@ impl Stage3D {
             detail: self.detail,
             debug: self.debug,
             freeze_culling: self.frozen,
+            count_culling: self.counts,
+            settings: Settings3D { view_culling: self.culls[0], occlusion_culling: self.culls[1], ..Settings3D::default() },
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
         };
@@ -204,6 +213,8 @@ impl Stage3D {
             quality: inset.quality,
             debug: DebugView::Lit,
             freeze_culling: false,
+            count_culling: false,
+            settings: Settings3D::default(),
             outline: None,
             ..own.clone()
         });
@@ -731,10 +742,12 @@ mod tests {
     fn another_one_on_the_same_layer_goes_on_with_what_was_chosen() {
         let (mut first, mut second) = (stage(SCENE), stage(SCENE));
         (first.debug, first.frozen, first.wind.on) = (DebugView::Normals, true, false);
+        (first.culls, first.counts) = ([false, true], true);
         first.hold();
         second.eye.at = Vec3::splat(9.0);
         second.take_over(&mut first);
         assert!(second.debug == DebugView::Normals && second.frozen && !second.wind.on);
+        assert!(second.culls == [false, true] && second.counts);
         assert_eq!(second.eye.at, Vec3::splat(9.0), "where one stands belongs to what is seen");
         assert!(!first.is_held());
     }

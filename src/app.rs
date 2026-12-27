@@ -105,6 +105,7 @@ use std::sync::Arc;
 use horizon::desktop::DesktopCommandQueue;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
+use horizon::scene3d::Pipeline3D;
 use horizon::ui::choices::{TabItem, TabStrip};
 use horizon::ui::controls::Button;
 use horizon::ui::editor::CodeEditor;
@@ -4084,7 +4085,11 @@ impl Scene for HexApp {
             self.ui.theme.ground()
         };
         f.draw_ui(&mut self.ui);
-        self.engine_draw_3d(c.resources.get(), f);
+        let timed = self.engine_draw_3d(c.resources.get(), f);
+        // Each step of a frame ends before the next one starts while it is timed, so it is only on while somebody reads the times.
+        if c.resources.get::<Pipeline3D>().is_some_and(|pipeline| pipeline.time_steps) != timed {
+            c.resources.insert(Pipeline3D { time_steps: timed, ..Pipeline3D::default() });
+        }
     }
 
     /// As when another Hex hands over what it was started with.

@@ -2,6 +2,18 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 17
+
+### New
+
+- **View mode Culling** shows in the viewport what the renderer leaves out and why, in a color and a line pattern for each reason: outside the view frustum, occluded, backfacing, or smaller than a pixel. A legend says what they mean and how many clusters each reason took. The same menu turns frustum culling and occlusion culling off and on.
+- **Stats** also says how many objects and clusters were tested, culled and drawn, for the camera and for shadows, and what culling takes of the GPU.
+
+### Better
+
+- **Freeze culling works.** What is rendered stays that of the camera at that moment, whose view frustum is drawn as an outline, so you can fly away and look at it from outside. Until now the entry did nothing.
+- **The view modes LOD, Overdraw, Normals, Roughness and metallic, and Lighting only** show what they say, with a legend where colors mean something. Until now they all drew the same as Clusters.
+
 ## Release 16, 27 December 2026
 
 ### What to know first

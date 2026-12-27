@@ -17,7 +17,7 @@ use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D,
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::Frame;
-use horizon::render3d::{DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
+use horizon::render3d::{Culled3D, CullingCounts, DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene3d::Detail3D;
 use horizon_core::{Color, Rect};
@@ -61,12 +61,16 @@ const VIEWS: &[(DebugView, &str)] = &[
     (DebugView::Lit, "Lit"),
     (DebugView::Triangles, "Wireframe"),
     (DebugView::Clusters, "Clusters"),
+    (DebugView::Culling, "Culling"),
     (DebugView::Lod, "LOD"),
     (DebugView::Overdraw, "Overdraw"),
     (DebugView::Normals, "Normals"),
     (DebugView::RoughnessMetallic, "Roughness and metallic"),
     (DebugView::Lighting, "Lighting only"),
 ];
+
+/// The ways of culling that can be turned off, in the order of `Stage3D::culls`.
+const CULLS: [&str; 2] = ["Frustum culling", "Occlusion culling"];
 
 /// The buttons over the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +81,8 @@ pub(super) enum Chip {
     View(DebugView),
     /// What is culled stays as it is while the camera moves on.
     Freeze,
+    /// Turns frustum culling or occlusion culling, the first or second of [`CULLS`], off and on.
+    Culls(usize),
     Counts,
     Wind,
     Detail,
@@ -157,6 +163,66 @@ fn short(count: u32) -> String {
         n if n >= 1e6 => format!("{:.1} M", n / 1e6),
         n if n >= 1e4 => format!("{:.0} k", n / 1e3),
         _ => count.to_string(),
+    }
+}
+
+/// The height of a line of text over the viewport.
+const LINE: f32 = 18.0;
+
+/// What culling did with the objects and with their clusters, in words.
+fn culling_lines(left_out: &Culled3D) -> Vec<String> {
+    let line = |name: &str, counts: &CullingCounts| {
+        format!(
+            "{name}    {} tested    {} drawn    {} outside the view    {} occluded    {} backfacing    {} too small",
+            short(counts.tested()),
+            short(counts.drawn),
+            short(counts.outside),
+            short(counts.occluded),
+            short(counts.backfacing),
+            short(counts.too_small)
+        )
+    };
+    let objects = &left_out.objects;
+    let objects = format!(
+        "Objects    {} tested    {} drawn    {} outside the view    {} occluded",
+        short(objects.tested()),
+        short(objects.drawn),
+        short(objects.outside),
+        short(objects.occluded)
+    );
+    let shadows = &left_out.shadows;
+    let shadows = format!(
+        "Shadows    {} objects drawn    {} clusters tested    {} clusters drawn",
+        short(shadows.objects_drawn),
+        short(shadows.clusters_tested),
+        short(shadows.clusters_drawn)
+    );
+    vec![objects, line("Clusters", &left_out.clusters), shadows]
+}
+
+/// What the colors of a view mean, at the lower right of it. The reasons of culling come with how many clusters each one left out.
+fn paint_legend(ctx: &mut Paint<'_>, area: Rect, shown: DebugView, stats: &Stats3D, counts: bool) {
+    let legend = shown.legend();
+    if legend.is_empty() {
+        return;
+    }
+    let left_out = stats.left_out.filter(|_| shown == DebugView::Culling).map(|left_out| left_out.clusters);
+    let numbers = left_out.map(|of| [of.outside, of.occluded, of.backfacing, of.too_small]);
+    let text = |at: usize, words: &str| match numbers.and_then(|numbers| numbers.get(at).copied()) {
+        Some(number) => format!("{words}, {} clusters", short(number)),
+        None => words.to_owned(),
+    };
+    let lines: Vec<_> = legend.iter().enumerate().map(|(at, (color, words))| (*color, text(at, words))).collect();
+    let width = lines.iter().map(|(_, line)| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 42.0;
+    let height = lines.len() as f32 * LINE + 8.0;
+    // The line of the statistics may reach over here.
+    let below = if counts { 38.0 } else { 0.0 };
+    let rect = Rect::new((area.right() - width - 8.0).max(area.x), area.bottom() - height - 8.0 - below, width, height);
+    ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
+    for (at, ([r, g, b], line)) in lines.iter().enumerate() {
+        let y = rect.y + 4.0 + at as f32 * LINE;
+        ctx.canvas.rounded_rect(Rect::new(rect.x + 9.0, y + 2.0, 14.0, 14.0), 3.0, Color::rgba(*r, *g, *b, 1.0));
+        label(ctx.canvas, ctx.font, line, rect.x + 32.0, y, Color::WHITE);
     }
 }
 
@@ -1175,7 +1241,7 @@ impl EngineWorkspaceView {
             (axes, Chip::Axes, view.own_axes, "Gizmo orientation, local or world (X)"),
             ("Arrange", Chip::Arrange, false, "Align, distribute, group or duplicate the selection"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "Viewport lighting: the scene's own, a day or an evening to work in"),
-            (shown, Chip::Views, view.stage.debug != DebugView::Lit || view.stage.frozen, "View mode, what the viewport shows in place of the lit scene"),
+            (shown, Chip::Views, view.stage.debug != DebugView::Lit || view.stage.frozen || view.stage.culls != [true; 2], "View mode, what the viewport shows in place of the lit scene"),
             ("Realtime", Chip::Wind, view.stage.wind.on, WIND_HINT),
             ("Stats", Chip::Counts, view.counts, "Rendering statistics"),
         ] {
@@ -1352,8 +1418,11 @@ impl EngineWorkspaceView {
                 hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Reset to the quality of the scene's environment, which the game uses too"));
             }
         }
-        if view.counts {
+        if view.counts || view.stage.debug == DebugView::Culling {
             view.stage.extractor.read_stats(&mut view.stats);
+        }
+        paint_legend(ctx, area, view.stage.debug, &view.stats, view.counts);
+        if view.counts {
             let stats = &view.stats;
             let clusters = stats.clusters_hardware + stats.clusters_software;
             let text = format!(
@@ -1368,7 +1437,25 @@ impl EngineWorkspaceView {
             let rect = Rect::new(area.x + 8.0, area.bottom() - 34.0, width, 26.0);
             ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
             label(ctx.canvas, ctx.font, &text, rect.x + 10.0, rect.y + 5.0, Color::WHITE);
+            if let Some(left_out) = &stats.left_out {
+                let mut lines = culling_lines(left_out);
+                if !stats.gpu_ms.is_empty() {
+                    lines.push(format!("Culling takes {:.2} ms of the GPU", stats.culling_ms()));
+                }
+                let width = lines.iter().map(|line| ctx.font.measure(line, 13.0).x).fold(0.0, f32::max) + 20.0;
+                let height = lines.len() as f32 * LINE + 8.0;
+                let rect = Rect::new(area.x + 8.0, rect.y - height - 4.0, width, height);
+                ctx.canvas.rounded_rect(rect, 5.0, Color::rgba(0.0, 0.0, 0.0, 0.62));
+                for (at, line) in lines.iter().enumerate() {
+                    label(ctx.canvas, ctx.font, line, rect.x + 10.0, rect.y + 4.0 + at as f32 * LINE, Color::WHITE);
+                }
+            }
         }
+    }
+
+    /// Whether the rendering statistics are open.
+    pub(crate) fn shows_counts_3d(&self) -> bool {
+        self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.counts)
     }
 
     /// A button over the picture was clicked.
@@ -1394,7 +1481,14 @@ impl EngineWorkspaceView {
                 view.stage.frozen = !view.stage.frozen;
                 self.popup = None;
             }
-            Chip::Counts => view.counts = !view.counts,
+            Chip::Culls(which) => {
+                view.stage.culls[which] = !view.stage.culls[which];
+                self.popup = None;
+            }
+            Chip::Counts => {
+                view.counts = !view.counts;
+                view.stage.counts = view.counts;
+            }
             Chip::Wind => view.stage.wind.on = !view.stage.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
             Chip::AsTheScene => view.own_detail = false,
@@ -1722,10 +1816,13 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
-        let frozen = self.view3d.borrow().as_ref().is_some_and(|view| view.stage.frozen);
+        let (frozen, culls) = self.view3d.borrow().as_ref().map_or((false, [true; 2]), |view| (view.stage.frozen, view.stage.culls));
         let freeze = if frozen { "Unfreeze culling" } else { "Freeze culling" };
+        let culls = CULLS.iter().zip(culls).enumerate().map(|(which, (name, on))| {
+            (format!("{name} {}", if on { "off" } else { "on" }), Hit::View3D(Chip::Culls(which)))
+        });
         let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
-        views.chain([(freeze.to_owned(), Hit::View3D(Chip::Freeze))]).collect()
+        views.chain([super::heading("Culling"), (freeze.to_owned(), Hit::View3D(Chip::Freeze))]).chain(culls).collect()
     }
 
     /// Whether a handle is held, or a brush is painting.
@@ -2547,6 +2644,38 @@ mod tests {
     fn send(view: &mut EngineWorkspaceView, event: InputEvent, mouse: Vec2) {
         let event = Event { time: 0.0, event, modifiers: Modifiers::default(), mouse };
         Widget::event(view, &mut context(), &event);
+    }
+
+    #[test]
+    fn every_view_of_the_renderer_is_in_the_menu() {
+        for shown in DebugView::ALL {
+            assert_eq!(VIEWS.iter().filter(|(view, _)| *view == shown).count(), 1, "{shown:?}");
+        }
+        assert_eq!(VIEWS.len(), DebugView::ALL.len());
+    }
+
+    #[test]
+    fn culling_is_turned_off_and_on_in_the_menu() {
+        let mut view = view();
+        for (which, name) in CULLS.into_iter().enumerate() {
+            let has = |view: &EngineWorkspaceView, word: &str| view.view_menu().iter().any(|(entry, _)| *entry == format!("{name} {word}"));
+            assert!(has(&view, "off"));
+            view.press_3d(Chip::Culls(which));
+            assert!(has(&view, "on") && !has(&view, "off"));
+            assert!(!view.view3d.get_mut().as_ref().unwrap().stage.culls[which]);
+            view.press_3d(Chip::Culls(which));
+            assert!(has(&view, "off"));
+        }
+    }
+
+    #[test]
+    fn what_culling_did_is_said_in_words() {
+        let clusters = CullingCounts { drawn: 1200, outside: 5, occluded: 6, backfacing: 7, too_small: 8 };
+        let left_out = Culled3D { objects: CullingCounts { drawn: 3, outside: 4, ..CullingCounts::default() }, clusters, ..Culled3D::default() };
+        let lines = culling_lines(&left_out);
+        assert!(lines[0].contains("7 tested") && lines[0].contains("4 outside the view"), "{lines:?}");
+        assert!(["5 outside the view", "6 occluded", "7 backfacing", "8 too small"].iter().all(|words| lines[1].contains(words)), "{lines:?}");
+        assert!(lines[2].starts_with("Shadows"));
     }
 
     #[test]
