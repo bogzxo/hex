@@ -9,7 +9,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_ui::Paint;
 use horizon_ui::lists::middle_cut;
 
-use super::super::thumbs::{self, Shot, Thumb, kind_of};
+use super::super::thumbs::{self, Shot, Thumb, ThumbCache, kind_of};
 use super::super::{Hint, Hit, Region};
 use super::{Around, AssetsDock, Card, Category, Clips, MAP_ENDINGS};
 use crate::look::files::Kind;
@@ -25,6 +25,8 @@ pub(super) const USUAL: f32 = 0.5;
 const SLIDER: f32 = 84.0;
 /// How much larger than chosen cards get at most where there are only a few.
 const FEW: f32 = 1.4;
+/// How many models that aren't on show get their thumbnails at a time.
+const AHEAD: usize = 8;
 /// The search takes no more room than this, and gives way down to that.
 const SEARCH: [f32; 2] = [120.0, 300.0];
 /// The least that is left for the names of the folders.
@@ -170,6 +172,7 @@ impl AssetsDock {
         }
         let offset = self.offset.min(grid.overflow(shown.len(), body.height));
         let mut again = false;
+        self.bare.borrow_mut().clear();
         // A line around a chosen card reaches over it.
         let inside = Rect::new(body.x - line::MARK, body.y, body.width + line::MARK * 2.0, body.height);
         ctx.canvas.clipped(inside, |canvas| {
@@ -204,7 +207,8 @@ impl AssetsDock {
                 }
             }
         });
-        if again {
+        self.look_ahead(around.thumbs, &shown);
+        if again || !self.bare.borrow().is_empty() {
             ctx.redraw_after(0.05);
         }
         // Frames are asked for only while a card acts.
@@ -213,19 +217,29 @@ impl AssetsDock {
         }
     }
 
+    /// When all models on show have their thumbnails, the others of the folder get theirs, a few at a time.
+    fn look_ahead(&self, thumbs: &ThumbCache, shown: &[Card]) {
+        let (mut bare, list) = (self.bare.borrow_mut(), self.shown.borrow());
+        let Some(list) = list.as_ref().filter(|list| !list.is_full.get() && bare.is_empty() && !self.clips.is_looking()) else { return };
+        let files = shown.iter().filter_map(|card| match card {
+            Card::File { file, .. } if self.rows[*file].category == Some(Category::Models) => Some(&self.files[*file]),
+            _ => None,
+        });
+        let without = files.filter(|path| !self.notes.contains_key(*path) && matches!(thumbs.of(path), Thumb::Icon));
+        bare.extend(without.take(AHEAD).cloned());
+        list.is_full.set(bare.is_empty());
+    }
+
     /// The card or the row of a file. Answers whether another frame is wanted, for a model whose thumbnail is still to be made.
     fn paint_file(&self, brush: &mut Brush<'_, '_>, place: Rect, is_list: bool, file: usize, is_below: bool, hits: &mut Vec<Region>) -> bool {
         let (row, path) = (&self.rows[file], &self.files[file]);
         let thumb = brush.around.thumbs.of(path);
         let mut again = false;
-        if matches!(thumb, Thumb::Icon) && row.category == Some(Category::Models) {
-            let mut bare = self.bare.borrow_mut();
-            // One of animations has no thumbnail, and would be prepared for nothing.
-            if self.clips.is_looking() {
-                again = true;
-            } else if !bare.contains(path) {
-                bare.push(path.clone());
-                again = true;
+        if matches!(thumb, Thumb::Icon) && row.category == Some(Category::Models) && !self.notes.contains_key(path) {
+            again = true;
+            // One of animations has no thumbnail, and would be read for nothing.
+            if !self.clips.is_looking() {
+                self.bare.borrow_mut().push(path.clone());
             }
         }
         let is_chosen = self.selected == Some(file);

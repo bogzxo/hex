@@ -22,6 +22,7 @@ mod grass3d;
 mod ground3d;
 mod grounds3d;
 mod model_picture;
+mod model_thumbs;
 mod prefab_picture;
 mod models;
 pub(crate) mod incoming;
@@ -61,6 +62,7 @@ mod snap3d;
 mod stage3d;
 pub(crate) mod states;
 mod tags;
+mod thumb_store;
 pub(crate) mod thumbs;
 mod together;
 mod tools;
@@ -3427,6 +3429,7 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        self.tick_cards(ctx);
         if self.editors.is_in_front() {
             self.tick_in_front(ctx, dt);
         } else if self.is_3d() {

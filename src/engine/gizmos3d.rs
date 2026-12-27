@@ -96,7 +96,10 @@ impl Hole {
 /// Where the handles stand.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Stand {
+    /// Where the handles are.
     pub at: Vec3,
+    /// Where the entity is. A river has its handles at the water, wherever its points are counted from.
+    pub origin: Vec3,
     /// The entity's own axes, which scaling and faces follow.
     pub own: Quat,
     /// The axes that moving and turning follow: the world's, or the entity's.
@@ -378,7 +381,7 @@ pub(super) fn snapped(value: f32, step: Option<f32>) -> f32 {
 impl Pull {
     /// What the drag asks for when all of it has gone by so much.
     pub fn carried(&self, by: Vec3) -> Pulled {
-        let position = self.parent.inverse().transform_point3(self.stand.at + by);
+        let position = self.parent.inverse().transform_point3(self.stand.origin + by);
         let says = format!("{:+.2}, {:+.2}, {:+.2} m", by.x, by.y, by.z);
         Pulled { place: Place3 { position, ..self.place }, size: self.size, opening: None, says, met: vec![] }
     }
@@ -440,7 +443,7 @@ impl Pull {
     /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too. Neighbours pull it to
     /// their sides from as many metres as stand beside them, unless the grid has a line that is nearer.
     pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, near: Option<(&Neighbours, f32)>, both: bool) -> Option<Pulled> {
-        let Stand { at, own, axes, .. } = self.stand;
+        let Stand { at, origin, own, axes, .. } = self.stand;
         let mut pulled = Pulled { place: self.place, size: self.size, opening: None, says: String::new(), met: vec![] };
         let moved = |way: Vec3| Some(along(ray, at, way)? - along(self.ray, at, way)?);
         // Along the world's axes a thing lands on the grid itself, along others it moves by whole steps of it.
@@ -465,7 +468,7 @@ impl Pull {
         match self.grip {
             Grip::Move(axis) => {
                 let by = settle(unit(axis) * moved(axes * unit(axis))?, axis);
-                pulled.place.position = inverse().transform_point3(at + axes * unit(axis) * by);
+                pulled.place.position = inverse().transform_point3(origin + axes * unit(axis) * by);
                 pulled.says = format!("{by:+.2} m");
             }
             Grip::Plane(normal) => {
@@ -473,7 +476,7 @@ impl Pull {
                 let by = axes.inverse() * (meets(ray, at, up)? - meets(self.ray, at, up)?);
                 let (a, b) = ((normal + 1) % 3, (normal + 2) % 3);
                 let by = unit(a) * settle(by, a) + unit(b) * settle(by, b);
-                pulled.place.position = inverse().transform_point3(at + axes * by);
+                pulled.place.position = inverse().transform_point3(origin + axes * by);
                 pulled.says = format!("{:+.2}, {:+.2} m", by[a.min(b)], by[a.max(b)]);
             }
             Grip::Turn(axis) => {
@@ -484,6 +487,10 @@ impl Pull {
                 let turn = Quat::from_axis_angle(way, angle.to_radians());
                 let (_, above, _) = self.parent.to_scale_rotation_translation();
                 pulled.place.rotation = Place3::angles(above.inverse() * turn * above * self.place.turn());
+                // It turns about its handles.
+                if at != origin {
+                    pulled.place.position = inverse().transform_point3(at + turn * (origin - at));
+                }
                 pulled.says = format!("{angle:.0}°");
             }
             Grip::Scale(axis) => {
@@ -492,6 +499,11 @@ impl Pull {
                 let factor = if from.abs() > 1e-4 { (to / from).max(0.01) } else { 1.0 };
                 let factor = snapped(factor, grid.map(|_| 0.1)).max(0.01);
                 pulled.place.scale[axis] = self.place.scale[axis] * factor;
+                if at != origin {
+                    let away = own.inverse() * (origin - at);
+                    let away = own * (away + unit(axis) * away[axis] * (factor - 1.0));
+                    pulled.place.position = inverse().transform_point3(at + away);
+                }
                 pulled.says = format!("× {factor:.2}");
             }
             Grip::ScaleAll => {
@@ -500,6 +512,9 @@ impl Pull {
                 let by = self.view.inverse() * (meets(ray, at, ahead)? - meets(self.ray, at, ahead)?);
                 let factor = snapped(((by.x + by.y) / self.arrow).exp2(), grid.map(|_| 0.1)).max(0.01);
                 pulled.place.scale = self.place.scale * factor;
+                if at != origin {
+                    pulled.place.position = inverse().transform_point3(at + (origin - at) * factor);
+                }
                 pulled.says = format!("× {factor:.2}");
             }
             Grip::Face(axis, side) => {
@@ -570,7 +585,7 @@ mod tests {
         let eye = eye();
         let own = place.turn();
         let block = Some((place.matrix(), size * 0.5));
-        let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block, middle: Vec3::ZERO, hole: None };
+        let stand = Stand { at: place.position, origin: place.position, own, axes: Quat::IDENTITY, block, middle: Vec3::ZERO, hole: None };
         let ray = eye.ray(eye.on_screen(from, SIZE).unwrap(), SIZE);
         let (view, arrow) = (eye.rotation(), arrow(&eye, SIZE, place.position));
         (eye, Pull { grip, stand, ray, view, arrow, place, parent: Affine3A::IDENTITY, size })
@@ -578,6 +593,25 @@ mod tests {
 
     fn drag(eye: &Eye, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
         pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, None, both).unwrap()
+    }
+
+    #[test]
+    fn what_has_its_handles_away_from_it_turns_and_grows_about_them() {
+        // A river whose points are counted from the middle of the world has them at its water.
+        let position = |grip: Grip, amount: f32| {
+            let (_, mut pull) = pull(grip, Place3::default(), Vec3::ONE, Vec3::new(3.0, 0.0, 0.0));
+            pull.stand.at = Vec3::X * 2.0;
+            pull.by(amount, false).unwrap().place.position
+        };
+        for (grip, amount, wanted) in [
+            (Grip::Move(1), 1.5, Vec3::new(0.0, 1.5, 0.0)),
+            (Grip::Turn(1), 90.0, Vec3::new(2.0, 0.0, 2.0)),
+            (Grip::Scale(0), 2.0, Vec3::new(-2.0, 0.0, 0.0)),
+            (Grip::ScaleAll, 2.0, Vec3::new(-2.0, 0.0, 0.0)),
+        ] {
+            let is = position(grip, amount);
+            assert!(is.distance(wanted) < 0.02, "{grip:?} puts it at {is}");
+        }
     }
 
     #[test]
@@ -760,6 +794,7 @@ mod tests {
         let eye = eye();
         let stand = Stand {
             at: Vec3::ZERO,
+            origin: Vec3::ZERO,
             own: Quat::IDENTITY,
             axes: Quat::IDENTITY,
             block: Some((Affine3A::IDENTITY, Vec3::ONE)),

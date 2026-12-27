@@ -16,7 +16,9 @@ use self::cards::Grid;
 use self::clip_files::{ClipFiles, Clips};
 use super::anim_editor::AnimEditor;
 use super::listing::{Stamp, stamp};
+use super::model_thumbs::{About, ModelThumbs};
 use super::runtime::WorkerTaskSpan;
+use super::thumb_store::ThumbStore;
 use super::thumbs::{self, Performer, ThumbCache};
 use super::{Hit, Region};
 use crate::look::files::{self, Kind};
@@ -296,6 +298,8 @@ struct Shown {
     folder: String,
     is_deep: bool,
     cards: Rc<[Card]>,
+    /// Whether every model among them has its thumbnail.
+    is_full: Cell<bool>,
 }
 
 /// What is on show.
@@ -348,8 +352,10 @@ pub(super) struct AssetsDock {
     /// Why a file can't be shown.
     reasons: HashMap<PathBuf, Rc<str>>,
     clips: ClipFiles,
-    /// The models whose cards were on show without a picture.
-    pub bare: RefCell<Vec<PathBuf>>,
+    /// The thumbnails of the models of the project, from its folder on.
+    models: Option<(PathBuf, ModelThumbs)>,
+    /// The models without a thumbnail that are on show, or if all of those have one, the next ones of the folder.
+    bare: RefCell<Vec<PathBuf>>,
     /// How far the list of markers can be scrolled.
     pub over: Cell<f32>,
 }
@@ -386,6 +392,7 @@ impl Default for AssetsDock {
             notes: HashMap::new(),
             reasons: HashMap::new(),
             clips: ClipFiles::default(),
+            models: None,
             bare: RefCell::default(),
             over: Cell::default(),
         }
@@ -422,6 +429,33 @@ impl AssetsDock {
             self.sort_clips();
         }
         (is_new, self.clips.is_looking())
+    }
+
+    /// Gives `thumbs` those of models that are new, and writes on the cards what there is to say about them. Whether anything is new, and
+    /// whether more is on its way.
+    pub fn poll_models(&mut self, thumbs: &mut ThumbCache) -> (bool, bool) {
+        let Some((_, models)) = &mut self.models else { return (false, false) };
+        let mut news = Vec::new();
+        let more = models.show(self.bare.get_mut(), &mut news);
+        let is_new = !news.is_empty();
+        for (file, about) in news {
+            match about {
+                About::Picture(picture, says) => {
+                    self.say(file.clone(), &says);
+                    thumbs.give(file, picture);
+                }
+                About::Says(says) => self.say(file, &says),
+                About::Broken(why) => self.cannot_show(file, &why),
+            }
+        }
+        (is_new, more)
+    }
+
+    /// These files of the project are others now, or any of them if there are none.
+    pub fn models_changed(&mut self, files: &[PathBuf]) {
+        if let Some((_, models)) = &mut self.models {
+            models.look_again(files);
+        }
     }
 
     fn sort_clips(&mut self) {
@@ -545,6 +579,11 @@ impl AssetsDock {
         }
         self.chosen_folder = None;
         self.files = files;
+        if self.models.as_ref().map(|(of, _)| of.as_path()) != root {
+            self.models = root.map(|root| (root.to_owned(), ModelThumbs::new(root, ThumbStore::of_hex())));
+            self.notes.clear();
+            self.reasons.clear();
+        }
         self.clips.look(&self.files);
         self.sort_clips();
     }
@@ -604,6 +643,7 @@ impl AssetsDock {
             folder: self.folder.clone(),
             is_deep: self.is_deep,
             cards: Rc::clone(&cards),
+            is_full: Cell::default(),
         });
         cards
     }

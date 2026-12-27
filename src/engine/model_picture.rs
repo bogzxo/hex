@@ -1,12 +1,16 @@
-//! The thumbnail of a model on its card among the assets, drawn by the processor. It is made from the coarse level
-//! that the renderer has of the mesh, and from small levels of its textures, so it needs no renderer and no window.
+//! The thumbnail of a model on its card among the assets, drawn by the processor, so it needs no renderer and no window. It is
+//! made from the file as it is, which waits for no cooking, or from the coarse level that the renderer has of a mesh that is cooked
+//! anyway, with small levels of its textures.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use glam::{Affine3, Vec2, Vec3};
-use horizon::assets3d::{CookedMesh, TextureFile};
+use horizon::assets3d::{CookedMesh, TextureFile, flatten};
 use horizon::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
-use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
+use horizon::render3d::nanite::mesh3d::import::{FolderFiles, ImportFiles, ImportedImage, ImportedMaterial, import};
 use horizon::render3d::nanite::payload::ClusterReader;
 use horizon_graphics::{Filter, Image};
 
@@ -15,8 +19,10 @@ const SIDE: usize = super::thumbs::LARGE as usize;
 const SAMPLES: usize = 3;
 /// The empty rim, in pixels.
 const RIM: f32 = 2.0;
-/// The largest level of a texture that is read for it.
+/// The largest level of a texture that is read for it, and how large one out of a file may stay. Thin leaves would go under in a
+/// smaller one.
 const TEXTURE: u32 = 256;
+const OWN_TEXTURE: u32 = 512;
 
 /// What a model without a colour gets.
 pub(super) const GREY: [f32; 3] = [0.86, 0.87, 0.9];
@@ -28,7 +34,8 @@ pub(super) fn shown(color: [f32; 4]) -> [f32; 3] {
 
 /// A small level of a texture, as a screen shows it.
 struct Texels {
-    side: usize,
+    wide: usize,
+    high: usize,
     rgba: Vec<u8>,
 }
 
@@ -36,15 +43,21 @@ impl Texels {
     fn read(file: &TextureFile) -> Option<Self> {
         let mut read = file.load_from(TEXTURE).ok()?;
         let (side, rgba) = (read.size as usize, read.mips.drain(..).next()?);
-        (side > 0 && rgba.len() == side * side * 4).then_some(Self { side, rgba })
+        (side > 0 && rgba.len() == side * side * 4).then_some(Self { wide: side, high: side, rgba })
+    }
+
+    fn of(image: ImportedImage) -> Option<Self> {
+        let image = Image::from_rgba(image.width, image.height, image.pixels, Filter::Linear).ok()?;
+        let small = super::thumbs::shrink(&image, OWN_TEXTURE);
+        Some(Self { wide: small.width() as usize, high: small.height() as usize, rgba: small.rgba() })
     }
 
     /// The colour at a place, and how much of the surface is there.
     fn at(&self, uv: Vec2) -> (Vec3, f32) {
         // The texture goes on beside itself.
-        let place = (uv - uv.floor()) * self.side as f32;
-        let [x, y] = place.to_array().map(|at| (at as usize).min(self.side - 1));
-        self.texel(y * self.side + x)
+        let place = uv - uv.floor();
+        let along = |at: f32, count: usize| ((at * count as f32) as usize).min(count - 1);
+        self.texel(along(place.y, self.high) * self.wide + along(place.x, self.wide))
     }
 
     fn texel(&self, number: usize) -> (Vec3, f32) {
@@ -54,7 +67,7 @@ impl Texels {
 
     /// The colour of all that isn't cut out.
     fn mean(&self, cutout: f32) -> Option<Vec3> {
-        let there = (0..self.side * self.side).map(|at| self.texel(at)).filter(|(_, alpha)| *alpha >= cutout);
+        let there = (0..self.wide * self.high).map(|at| self.texel(at)).filter(|(_, alpha)| *alpha >= cutout);
         let (sum, count) = there.fold((Vec3::ZERO, 0), |(sum, count), (color, _)| (sum + color, count + 1));
         (count > 0).then(|| sum / count as f32)
     }
@@ -78,7 +91,63 @@ pub(super) struct Shape {
     textures: Vec<Texels>,
 }
 
+/// The files of a project, and which of them a model named.
+struct Reader {
+    files: FolderFiles,
+    root: PathBuf,
+    named: RefCell<Vec<PathBuf>>,
+}
+
+impl ImportFiles for Reader {
+    fn folder(&self) -> &str {
+        self.files.folder()
+    }
+
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        // Also one that isn't there, because it changes the picture when it comes.
+        self.named.borrow_mut().push(self.root.join(path));
+        self.files.read(path)
+    }
+}
+
 impl Shape {
+    /// A model as it is in its file, `name` from the folder of the project. It isn't cooked for that. With it come the files it was
+    /// read from.
+    pub(super) fn of_file(root: &Path, name: &str) -> Result<(Self, Vec<PathBuf>), String> {
+        let files = FolderFiles::in_project(root, name).map_err(|error| format!("{name}: {error}"))?;
+        let reader = Reader { files, root: root.to_owned(), named: RefCell::default() };
+        let bytes = reader.read(name).map_err(|error| format!("{name}: {error}"))?;
+        let mut model = import(name, &bytes, &reader).map_err(|error| error.to_string())?;
+        drop(bytes);
+        let mut images: Vec<_> = std::mem::take(&mut model.images).into_iter().map(Some).collect();
+        let (mesh, slots) = flatten(&model).map_err(|error| format!("{name}: {error}"))?;
+
+        let mut shape = Self::default();
+        let mut numbers = HashMap::new();
+        let mut look = |slot: &Option<usize>| {
+            let material = model.materials.get((*slot)?)?;
+            let texture = material.base_color_map.and_then(|map| {
+                *numbers.entry(map).or_insert_with(|| {
+                    shape.textures.push(Texels::of(images.get_mut(map)?.take()?)?);
+                    Some(shape.textures.len() - 1)
+                })
+            });
+            Some((material, texture))
+        };
+        let looks: Vec<_> = slots.iter().map(&mut look).collect();
+        shape.positions = mesh.positions.iter().map(|at| at.to_array()).collect();
+        for (number, triangle) in mesh.indices.iter().enumerate() {
+            let corners = triangle.map(|at| at as usize);
+            let slot = mesh.triangle_slots.get(number).map_or(0, |slot| usize::from(*slot));
+            let (material, texture) = looks.get(slot).copied().flatten().unzip();
+            let uvs = corners.map(|at| mesh.uvs.get(at).copied().unwrap_or_default());
+            let own = corners.map(|at| mesh.colors.as_ref()?.get(at).copied());
+            shape.paints.push(painted(material, texture.flatten(), uvs, own));
+        }
+        shape.triangles = mesh.indices;
+        Ok((shape, reader.named.into_inner()))
+    }
+
     pub(super) fn triangle_count(&self) -> usize {
         self.triangles.len()
     }
@@ -307,13 +376,42 @@ mod tests {
     #[test]
     fn a_texture_goes_on_beside_itself_and_its_holes_have_no_colour() {
         let rgba = [[255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 0], [0, 255, 0, 0]].concat();
-        let texels = Texels { side: 2, rgba };
+        let texels = Texels { wide: 2, high: 2, rgba };
         for (x, color) in [(0.1, Vec3::X), (0.6, Vec3::Z), (1.1, Vec3::X), (-0.4, Vec3::Z)] {
             assert_eq!(texels.at(Vec2::new(x, 0.2)), (color, 1.0), "{x}");
         }
         assert_eq!(texels.at(Vec2::new(0.1, 0.9)).1, 0.0);
         assert_eq!(texels.mean(0.5), Some(Vec3::new(0.5, 0.0, 0.5)));
         assert_eq!(texels.mean(2.0), None);
+    }
+
+    /// The left half of a board is red and the right one blue, by a texture that lies beside it.
+    #[test]
+    fn a_model_is_drawn_from_its_file_and_says_which_files_it_needs() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let half = |x: usize| if x < 32 { [230, 20, 20, 255] } else { [20, 20, 230, 255] };
+        let pixels: Vec<[u8; 4]> = (0..64 * 16).map(|at| half(at % 64)).collect();
+        std::fs::write(root.join("models/paint.png"), super::super::thumbs::tests::png(64, 16, &pixels)).unwrap();
+        std::fs::write(root.join("models/board.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd paint.png\n").unwrap();
+        let board = "mtllib board.mtl\nusemtl paint\nv -1 0 0\nv 1 0 0\nv 1 2 0\nv -1 2 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+                     f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+        std::fs::write(root.join("models/board.obj"), board).unwrap();
+        let (shape, mut files) = Shape::of_file(root, "models/board.obj").unwrap();
+        files.sort();
+        assert_eq!(files, ["models/board.mtl", "models/board.obj", "models/paint.png"].map(|name| root.join(name)));
+        assert_eq!(shape.triangle_count(), 2);
+        let picture = shape.draw().unwrap().rgba();
+        let row = &picture.as_chunks::<4>().0[SIDE * SIDE / 2..][..SIDE];
+        let there: Vec<_> = row.iter().filter(|pixel| pixel[3] == 255).collect();
+        let (left, right) = (there[there.len() / 4], there[there.len() * 3 / 4]);
+        assert!(left[0] > left[2] + 60 && right[2] > right[0] + 60, "{left:?} {right:?}");
+
+        std::fs::write(root.join("models/broken.gltf"), "nothing").unwrap();
+        for name in ["models/broken.gltf", "models/missing.glb"] {
+            assert!(Shape::of_file(root, name).err().is_some_and(|why| why.contains(name)), "{name}");
+        }
     }
 
     #[test]

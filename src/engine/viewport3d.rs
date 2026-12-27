@@ -1014,7 +1014,10 @@ impl Viewport3D {
             Some(gizmos3d::Hole { opening, sill })
         });
         let axes = if self.own_axes { own } else { glam::Quat::IDENTITY };
-        Stand { at: world.translation.into(), own, axes, block, middle, hole }
+        let origin = world.translation.into();
+        // Many paths have their entity in the middle of the world, far from where they go.
+        let at = path3d::Path::of(document, index).and_then(|path| path.at(world).grip()).unwrap_or(origin);
+        Stand { at, origin, own, axes, block, middle, hole }
     }
 
     /// Whether a button is held in it.
@@ -1652,21 +1655,25 @@ impl EngineWorkspaceView {
         held.insert(Library3D::new(root)).clone()
     }
 
-    /// Goes on with the models of the project, tells the cards what is new about them, and returns why some can't be shown.
+    /// Goes on with what the cards among the assets say and show: which models hold only animations, and how the others look.
+    pub(super) fn tick_cards(&mut self, ctx: &mut EventCtx) {
+        let (is_sorted, more_clips) = self.dock.poll_clips();
+        let (is_drawn, more_models) = self.dock.poll_models(&mut self.thumbs);
+        if is_sorted || is_drawn {
+            ctx.redraw();
+        }
+        if more_clips || more_models {
+            ctx.redraw_after(LOADING);
+        }
+    }
+
+    /// Goes on with the models of the scene, tells their cards what is new about them, and returns why some can't be shown.
     /// Whichever editor is in front calls it in its tick.
     pub(super) fn tick_models(&mut self, ctx: &mut EventCtx) -> Vec<String> {
         let mut problems = Vec::new();
-        let (is_new, more) = self.dock.poll_clips();
-        if is_new {
-            ctx.redraw();
-        }
-        if more {
-            ctx.redraw_after(LOADING);
-        }
         let Some(library) = self.library3d.get_mut() else { return problems };
         let mut news = Vec::new();
         let mut models = library.models.borrow_mut();
-        models.show(self.dock.bare.get_mut(), &mut news);
         if models.poll(&mut news) {
             ctx.redraw_after(LOADING);
         }
@@ -1890,6 +1897,7 @@ impl EngineWorkspaceView {
         if !files.is_empty() {
             self.dock.look_for_clips();
         }
+        self.dock.models_changed(files);
         if let Some(library) = self.library3d.get_mut() {
             library.models.borrow_mut().changed(files);
         }
@@ -2424,7 +2432,7 @@ impl EngineWorkspaceView {
                 view.scene.read_again();
             }
             if keep && dragged.copy && dragged.index < document.entities.len() {
-                view.copied = Some(Vec3::from(document.world3(dragged.index).translation) - dragged.pull.stand.at);
+                view.copied = Some(Vec3::from(document.world3(dragged.index).translation) - dragged.pull.stand.origin);
             }
             if keep {
                 document.finish_edit(dragged.before);
@@ -3260,7 +3268,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_shows_a_model_that_no_scene_has() {
+    fn the_card_of_a_large_model_has_its_thumbnail_from_the_scene() {
         let root = std::env::temp_dir().join(format!("hex-cards-{}", std::process::id()));
         std::fs::create_dir_all(root.join("models")).unwrap();
         let bytes: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
@@ -3269,37 +3277,30 @@ mod tests {
             "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36,"uri":"leaf.bin"}],
             "bufferViews":[{"buffer":0,"byteLength":36}],
             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,2,0]}]}"#;
-        let files = [root.join("models/broken.gltf"), root.join("models/leaf.gltf")];
-        std::fs::write(&files[0], "nothing").unwrap();
-        std::fs::write(&files[1], text).unwrap();
-        // One that takes long is left until a scene has it.
-        let large = root.join("models/large.glb");
-        std::fs::File::create(&large).unwrap().set_len(40 << 20).unwrap();
-        let files = [files.as_slice(), &[large.clone()]].concat();
+        std::fs::write(root.join("models/leaf.gltf"), text).unwrap();
+        std::fs::write(root.join("models/broken.gltf"), "nothing").unwrap();
+        let large = root.join("models/large.gltf");
+        std::fs::write(&large, text).unwrap();
+        std::fs::File::create(root.join("models/large.bin")).unwrap().set_len(40 << 20).unwrap();
 
         let seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
+        let entity = |name: &str| format!("entity {name} {{ Mesh3D mesh {{ asset: \"models/{name}.gltf\" }} }}\n");
+        let source = format!("scene 3d\n{}{}{}", entity("leaf"), entity("broken"), entity("large"));
+        let document = Document::parse(root.join("Test.scene.hor"), source).unwrap();
         let mut news = Vec::new();
         let started = std::time::Instant::now();
-        loop {
-            seen.library.models.borrow_mut().show(&files, &mut news);
-            if !seen.library.models.borrow_mut().poll(&mut news) {
-                break;
-            }
+        seen.library.models.borrow_mut().read(stage3d::SCENE, &document);
+        while seen.library.models.borrow_mut().poll(&mut news) {
             assert!(started.elapsed().as_secs() < 20, "{news:?}");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let says = |wanted: &Path, text: &str| {
-            news.iter().any(|news| matches!(news, News::Says(file, said) if file == wanted && said == text))
-        };
-        assert!(says(&files[1], "1 triangle") && says(&large, "40 MB"), "{news:?}");
-        let why = news.iter().find_map(|news| match news {
-            News::CannotShow(file, why) if *file == files[0] => Some(why.as_str()),
-            _ => None,
-        });
-        assert!(why.is_some_and(|why| why.contains("broken.gltf")), "{news:?}");
-        assert!(news.iter().any(|news| matches!(news, News::Picture(file, _) if *file == files[1])), "{news:?}");
-        // Nothing in the scene is wrong, so there is nothing to complain about.
-        assert!(!news.iter().any(|news| matches!(news, News::Problem(_))), "{news:?}");
+        // That of a small one has its thumbnail from the file, without a scene.
+        let drawn: Vec<_> = news.iter().filter_map(|news| if let News::Picture(file, _) = news { Some(file) } else { None }).collect();
+        assert_eq!(drawn, [&large], "{news:?}");
+        assert!(news.iter().any(|news| matches!(news, News::Says(file, said) if *file == large && said == "1 triangle")), "{news:?}");
+        let broken = root.join("models/broken.gltf");
+        assert!(news.iter().any(|news| matches!(news, News::CannotShow(file, why) if *file == broken && why.contains("broken.gltf"))));
+        assert!(news.iter().any(|news| matches!(news, News::Problem(why) if why.contains("models/broken.gltf"))), "{news:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

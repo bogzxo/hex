@@ -169,6 +169,22 @@ impl Path {
         between.chain(sides).chain(points).collect()
     }
 
+    /// The same path with its entity somewhere else.
+    pub fn at(self, world: glam::Affine3A) -> Self {
+        Self { place: world.into(), ..self }
+    }
+
+    /// Where the handles of its entity stand: in the middle of its way, and neither on a point nor halfway between two, because
+    /// these have handles of their own.
+    pub fn grip(&self) -> Option<Vec3> {
+        let line = self.line()?;
+        let (cuts, stations) = (line.cuts(), self.stations(&line));
+        let first = stations.len().checked_sub(2)? / 2;
+        let (from, to) = (stations[first].1.gone, stations[first + 1].1.gone);
+        let wanted = from + (to - from) * 0.25;
+        Some(cuts[cuts.partition_point(|cut| cut.gone < wanted).min(cuts.len() - 1)].at)
+    }
+
     pub fn pick(&self, eye: &Eye, size: Vec2, point: Vec2) -> Option<Held> {
         let handles = self.handles(&self.line()?);
         let near = |(held, at): (Held, Vec3)| (eye.on_screen(at, size)?.distance(point) < NEAR).then_some(held);
@@ -443,6 +459,16 @@ mod tests {
         let path = Path::of(&Document::parse("Test.scene.hor".into(), source.into()).unwrap(), 0).unwrap();
         let handles = path.handles(&path.line().unwrap());
         assert!(handles.iter().all(|(held, _)| !matches!(held, Held::Side(..))) && handles.len() == 3);
+    }
+
+    #[test]
+    fn the_handles_of_the_entity_are_on_its_way_and_beside_those_of_the_points() {
+        let river = document("        points: [(40, 1, 0), (50, 1, 0), (60, 1, 0), (70, 1, 0)],\n");
+        let path = Path::of(&river, 0).unwrap();
+        let grip = path.grip().unwrap();
+        assert!((grip - Vec3::new(52.5, 1.0, 0.0)).length() < 1.0, "{grip}");
+        let nearest = path.handles(&path.line().unwrap()).into_iter().map(|(_, at)| at.distance(grip)).fold(f32::MAX, f32::min);
+        assert!(nearest > 1.0, "one of the path's own handles is {nearest} m from it");
     }
 
     #[test]

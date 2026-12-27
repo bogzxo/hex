@@ -783,7 +783,7 @@ fn load_file(path: &Path) -> Result<Image, String> {
 }
 
 /// A picture as it is if it fits, else averaged down to `side` with its aspect kept.
-fn shrink(image: &Image, side: u32) -> Image {
+pub(super) fn shrink(image: &Image, side: u32) -> Image {
     let (width, height) = (image.width(), image.height());
     if width <= side && height <= side {
         return image.clone();

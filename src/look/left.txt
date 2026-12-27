@@ -14,7 +14,6 @@
 1 app/rooms.rs
 1 app/rooms/calls.rs
 2 app/shell/frame.rs
-1 app/shell/status.rs
 2 app/subwindows.rs
 1 app/terminal.rs
 6 app/tools/setup.rs

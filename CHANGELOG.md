@@ -10,6 +10,15 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **Your settings come along by themselves.** At its first start HexRS copies what Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in HexRS** and shows this page.
 
+### Better
+
+- **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. HexRS keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
+- **The numbers of a 3D scene have their units,** such as m, m/s, degrees and percent, and most of them a slider that goes over the range that makes sense. A value can be typed beyond it, and in another unit of the same kind, such as `40 cm`. The time of day is a clock.
+- **The viewport says what a scene is waiting for:** meshes, textures or shaders, how many are left and about how long it takes.
+- **The handles of a river, a road or a path stand on it,** and no longer at the origin of the entity, which can lie far away.
+- **The status bar says things in words:** "2 errors", "Line 64, column 33", "main, 3 changes", what is selected and how many entities the scene has. The bell is there once a notification went away without being read.
+- The Engine workspace reaches the edges of the window.
+
 ## Release 17
 
 ### New
