@@ -986,7 +986,8 @@ fn the_inspector_opens_the_rig_in_place_of_the_scene() {
     view.project = Some(folder.0.clone());
     for _ in 0..2 {
         view.activate(Hit::EditRig(MODEL.into()), Vec2::ZERO, WINDOW, &mut event_ctx(), 0.0);
-        assert_eq!(view.editors.title(), Some(("giant.glb".into(), false)));
+        assert_eq!(view.editors.open(), [(folder.0.join(MODEL), false)]);
     }
-    assert!(view.editors.close(&folder.0.join(MODEL)) && !view.editors.is_in_front(), "it was opened twice");
+    view.editors.close(&folder.0.join(MODEL));
+    assert!(!view.editors.is_in_front(), "it was opened twice");
 }

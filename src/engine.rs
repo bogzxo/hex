@@ -4,6 +4,7 @@
 mod add_tests;
 mod anim_editor;
 mod assets_dock;
+pub(crate) mod bar;
 mod beside;
 mod biomes3d;
 mod camera3d;
@@ -63,7 +64,6 @@ mod tools;
 mod trails;
 mod viewport;
 mod viewport3d;
-pub(crate) mod window_bar;
 mod world3d;
 
 use std::cell::{Cell, RefCell};
@@ -96,7 +96,6 @@ use viewport::{Ghost, Overlay, Viewport};
 /// The smallest an entity can be on screen for the travelling picture to land on it.
 const ICON_MIN: f32 = 16.0;
 
-const TOOLBAR: f32 = 40.0;
 const DETAIL_HINT: &str = "How fine the 3D view is: pixel error, triangle budget and distance of full detail";
 const PIPELINE_HINT: &str = "How the scene is rendered: lighting, path tracing, bloom. The preview follows";
 /// How often the files of the open documents are looked at.
@@ -127,7 +126,12 @@ enum Hit {
     /// The states of the running game that can be loaded.
     StatesMenu,
     State(usize, states::StateDo),
-    SamplesMenu,
+    /// What else can be done with the game, beside Play.
+    PlayMenu,
+    FileTab(PathBuf),
+    CloseFile(PathBuf),
+    /// Closes a file, with `true` after its changes are written.
+    CloseNow(PathBuf, bool),
     OpenSample(&'static str),
     PipelineMenu,
     /// The render preset with this word.
@@ -144,6 +148,7 @@ enum Hit {
     Visibility(usize),
     Lock(usize),
     FilterTree,
+    EndTreeSearch,
     Remote(bool),
     OpenPrefab,
     ApplyPrefab,
@@ -522,8 +527,10 @@ impl Editor {
 enum Popup {
     Scenes,
     Pipeline,
-    Samples,
+    Play,
     States,
+    /// What becomes of the changes of a file that is to be closed.
+    Closing(PathBuf),
     Create,
     Components,
     Options(Property, Vec<(String, String)>),
@@ -575,8 +582,8 @@ impl Popup {
     fn opened_by(&self) -> Option<Hit> {
         match self {
             Self::Scenes => Some(Hit::SceneMenu),
-            Self::Samples => Some(Hit::SamplesMenu),
-            Self::States => Some(Hit::StatesMenu),
+            Self::Play | Self::States => Some(Hit::PlayMenu),
+            Self::Closing(path) => Some(Hit::FileTab(path.clone())),
             Self::Pipeline => Some(Hit::PipelineMenu),
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
@@ -661,7 +668,10 @@ pub(crate) struct FolderNews {
 
 pub(crate) struct EngineWorkspaceView {
     /// The row at the top while the workspace has a window of its own.
-    own_window: Option<window_bar::WindowBar>,
+    own_window: Option<bar::WindowBar>,
+    told: bar::Told,
+    /// The open files as their tabs stand.
+    order: RefCell<Vec<PathBuf>>,
     root: Option<PathBuf>,
     document: Option<Document>,
     open_documents: HashMap<PathBuf, Document>,
@@ -766,6 +776,8 @@ impl EngineWorkspaceView {
     pub(crate) fn new() -> Self {
         Self {
             own_window: None,
+            told: bar::Told::default(),
+            order: RefCell::default(),
             root: None,
             document: None,
             open_documents: HashMap::new(),
@@ -1715,195 +1727,6 @@ impl EngineWorkspaceView {
     }
 
     /// What the button says that opens the list of scenes.
-    fn scene_title(&self) -> String {
-        let shown = self.editors.title().or_else(|| {
-            let document = self.document.as_ref()?;
-            Some((document.path.file_name()?.to_string_lossy().into_owned(), document.dirty()))
-        });
-        let (name, dirty) = shown.unwrap_or_else(|| ("Scene / Prefab".into(), false));
-        format!("{name}{} ⌄", if dirty { " *" } else { "" })
-    }
-
-    fn paint_toolbar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
-        ctx.canvas.fill_rect(
-            Rect::new(bounds.x, bounds.y, bounds.width, TOOLBAR),
-            ctx.theme.surface,
-        );
-        let mut x = bounds.x + 7.0;
-        let title = self.scene_title();
-        // Wide enough for the name with room around it, within reason.
-        let wide = (ctx.font.measure(&title, 13.0).x + 28.0)
-            .clamp(140.0, 250.0)
-            .min(bounds.width * 0.3);
-        let scene = Rect::new(x, bounds.y + 5.0, wide, 29.0);
-        let own_menu = matches!(self.popup, Some(Popup::Samples | Popup::Pipeline | Popup::States));
-        let hover = self.hover;
-        let over = |rect: Rect| hover.is_some_and(|point| rect.contains(point));
-        let toggle = |on: bool| if on { Button::On } else { Button::Plain };
-        tool_button(
-            ctx,
-            scene,
-            &title,
-            toggle(self.popup.is_some() && !own_menu),
-            over(scene),
-        );
-        hits.push(Region::new(scene, Hit::SceneMenu, "Switch scene or prefab"));
-        x = scene.right() + 6.0;
-        let samples_btn = Rect::new(x, scene.y, 90.0, scene.height);
-        if samples_btn.right() <= bounds.right() - 108.0 {
-            tool_button(
-                ctx,
-                samples_btn,
-                "Samples ⌄",
-                toggle(matches!(self.popup, Some(Popup::Samples))),
-                over(samples_btn),
-            );
-            hits.push(Region::new(
-                samples_btn,
-                Hit::SamplesMenu,
-                "Open a bundled sample game",
-            ));
-            x = samples_btn.right() + 7.0;
-        } else {
-            x = scene.right() + 7.0;
-        }
-        let first = self.play_first_label();
-        let first = first.as_deref().unwrap_or_default();
-        let play = [
-            (
-                if self.running { "Stop" } else { "Play" },
-                if self.running {
-                    "engine:stop"
-                } else {
-                    "engine:run"
-                },
-                if self.running { "Stop the game (F5)" } else { "Play the scene that is open (F5)" },
-                "",
-                74.0,
-            ),
-            (
-                first,
-                "engine:run_game",
-                "Play the game from the scene it starts with",
-                "",
-                ctx.font.measure(first, 13.0).x + 24.0,
-            ),
-            ("", "engine:script_runs", "How scripts run, and how far back in time the game can go", "", 28.0),
-            (
-                if self.paused { "Resume" } else { "Pause" },
-                "engine:pause",
-                "Pause / resume (F8)",
-                "Pause (F8): start the game first",
-                62.0,
-            ),
-            (
-                "Step",
-                "engine:step",
-                "Step one tick (.)",
-                "Step one tick (.): start the game first",
-                46.0,
-            ),
-            (
-                "Back",
-                "engine:back",
-                "Step back (,)",
-                "Step back (,): start the game first",
-                46.0,
-            ),
-            ("Save Snapshot", "engine:save_state", "Keep the game as it is now, to load it again later", "", 108.0),
-            ("Load Snapshot", "states", "The snapshots of the game that were saved", "", 108.0),
-            (
-                "Eject",
-                "eject",
-                "Eject or return to the editor camera",
-                "Eject from the game camera: start the game first",
-                48.0,
-            ),
-            (
-                "Keep Changes",
-                "keep",
-                "Keep authored changes made during preview",
-                "",
-                103.0,
-            ),
-        ];
-        for (name, action, hint, stopped, width) in play {
-            let only_playing = matches!(action, "keep" | "states" | "engine:save_state");
-            if (only_playing && !self.running) || (name.is_empty() && action != "engine:script_runs") {
-                continue;
-            }
-            if x + width > bounds.right() - 100.0 {
-                break;
-            }
-            let rect = Rect::new(x, scene.y, width, scene.height);
-            let off = !self.running && !stopped.is_empty();
-            let look = match action {
-                "engine:run" => Button::Go,
-                "engine:stop" => Button::Stop,
-                _ if off => Button::Off,
-                "eject" => toggle(self.eject),
-                "keep" => toggle(self.play_keep),
-                "states" => toggle(matches!(self.popup, Some(Popup::States))),
-                _ => Button::Plain,
-            };
-            let glyph = match action {
-                "engine:run" => Some(("debug-start", "\u{25b6}")),
-                "engine:stop" => Some(("debug-stop", "\u{25a0}")),
-                "engine:script_runs" => Some(("settings-gear", "\u{2699}")),
-                _ => None,
-            };
-            icon_button(ctx, rect, glyph, name, look, over(rect) && !off);
-            let hit = if action == "states" { Hit::StatesMenu } else { Hit::Toolbar(action) };
-            hits.push(Region::new(rect, hit, if off { stopped } else { hint }));
-            x += width + 4.0;
-        }
-        let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
-        if self.document.is_some() && !self.editors.is_in_front() && render.right() + 62.0 <= bounds.right() - 96.0 {
-            if self.is_3d() {
-                // The presets of the 2D renderer mean nothing there.
-                tool_button(ctx, render, "3D detail ⌄", toggle(self.shows_detail_3d()), over(render));
-                hits.push(Region::new(
-                    render,
-                    Hit::View3D(viewport3d::Chip::Detail),
-                    DETAIL_HINT,
-                ));
-            } else {
-                let preset = self.document.as_ref().and_then(pipeline::label);
-                tool_button(
-                    ctx,
-                    render,
-                    &format!("{} ⌄", preset.unwrap_or("Rendering")),
-                    toggle(matches!(self.popup, Some(Popup::Pipeline))),
-                    over(render),
-                );
-                hits.push(Region::new(
-                    render,
-                    Hit::PipelineMenu,
-                    PIPELINE_HINT,
-                ));
-            }
-            x = render.right() + 4.0;
-        }
-        let publish = Rect::new(bounds.right() - 96.0, scene.y, 88.0, scene.height);
-        if publish.x > scene.right() + 4.0 {
-            tool_button(ctx, publish, "Publish...", Button::Secondary, over(publish));
-            hits.push(Region::new(
-                publish,
-                Hit::Toolbar("engine:publish_game"),
-                "Publish Game",
-            ));
-        }
-        if x + 62.0 <= publish.x {
-            let save = Rect::new(x + 5.0, scene.y, 51.0, scene.height);
-            tool_button(ctx, save, "Save", Button::Plain, over(save));
-            hits.push(Region::new(
-                save,
-                Hit::Toolbar("save"),
-                "Save scene or prefab",
-            ));
-        }
-    }
-
     fn paint_view_tools(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
         let mut x = view.x + 8.0;
         let y = view.y + 7.0;
@@ -2020,12 +1843,13 @@ impl EngineWorkspaceView {
                         .enumerate()
                         .map(|(i, p)| (self.short_path(p), Hit::Scene(i))),
                 );
+                items.push(heading("Sample games"));
+                let samples = crate::hidl_project::samples::BUNDLED_SAMPLES.iter();
+                items.extend(samples.map(|sample| (sample.title.to_owned(), Hit::OpenSample(sample.slug))));
                 items
             }
-            Popup::Samples => crate::hidl_project::samples::BUNDLED_SAMPLES
-                .iter()
-                .map(|s| (s.title.to_owned(), Hit::OpenSample(s.slug)))
-                .collect(),
+            Popup::Play => self.play_menu(),
+            Popup::Closing(path) => self.closing_menu(path),
             Popup::Pipeline => pipeline::PRESETS
                 .iter()
                 .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
@@ -2757,12 +2581,18 @@ impl EngineWorkspaceView {
                 };
             }
             Hit::State(at, what) => self.press_state(at, what, ctx),
-            Hit::SamplesMenu => {
-                self.popup = if matches!(self.popup, Some(Popup::Samples)) {
-                    None
-                } else {
-                    Some(Popup::Samples)
-                };
+            Hit::PlayMenu => {
+                let is_open = matches!(self.popup, Some(Popup::Play | Popup::States));
+                self.popup = (!is_open).then_some(Popup::Play);
+            }
+            Hit::FileTab(path) => {
+                self.popup = None;
+                self.show_open_file(path);
+            }
+            Hit::CloseFile(path) => self.close_file(path),
+            Hit::CloseNow(path, save) => {
+                self.popup = None;
+                self.close_now(&path, save);
             }
             Hit::PipelineMenu => {
                 self.popup = match self.popup {
@@ -2840,6 +2670,7 @@ impl EngineWorkspaceView {
                 }
             }
             Hit::FilterTree => self.begin_edit(Edit::Tree, self.tree.filter.clone()),
+            Hit::EndTreeSearch => self.tree.filter.clear(),
             Hit::Remote(remote) => self.tree.remote = remote,
             Hit::OpenPrefab => self.prefab_command("open"),
             Hit::ApplyPrefab => self.prefab_command("apply"),
@@ -3675,19 +3506,19 @@ impl EngineWorkspaceView {
         let selected = self.selected();
         let doc = self.document.as_ref();
         let pictures = self.tree_pictures();
-        self.tree.paint(
-            ctx,
-            layout.tree,
+        let shown = scene_tree::Shown {
             doc,
-            &pictures,
-            &self.thumbs,
+            pictures: &pictures,
+            thumbs: &self.thumbs,
             selected,
-            &self.also(),
-            self.running,
+            also: &self.also(),
+            playing: self.running,
+            searching: self.edit.as_ref().is_some_and(|editor| matches!(editor.kind, Edit::Tree)),
+            pointer: self.hover,
             drag,
-            dragged,
-            hits,
-        );
+            drop: dragged,
+        };
+        self.tree.paint(ctx, layout.tree, &shown, hits);
         let arc = self.predicted_arc();
         let tuning = self.tuning();
         let overlay = Overlay {
@@ -3791,17 +3622,14 @@ impl Widget for EngineWorkspaceView {
         let dragged = self.hover.filter(|_| self.ghost.is_some());
         self.view_area.set(layout.view);
         self.tree_area.set(layout.tree);
-        match &self.own_window {
-            Some(bar) => self.paint_window_bar(ctx, area, bar, &mut hits),
-            None => self.paint_toolbar(ctx, area, &mut hits),
-        }
+        self.paint_bar(ctx, area, &mut hits);
         let in_front = self.editors.is_in_front();
         if in_front {
             self.editors.paint(ctx, Self::room_in_front(&layout));
         } else {
             self.paint_document(ctx, &layout, drag, dragged, &mut hits);
         }
-        self.paint_stopped(ctx, layout.view, &mut hits);
+        self.paint_edge(ctx, layout.view);
         self.dock
             .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
         if self.dock.tab == Tab::Markers {
@@ -3929,11 +3757,6 @@ impl Widget for EngineWorkspaceView {
                 Some(Hit::FilterTree | Hit::AssetSearch | Hit::PopoverText) => Some(Cursor::Text),
                 Some(Hit::Popover(_)) => Some(Cursor::Crosshair),
                 Some(Hit::PopoverBody) => Some(Cursor::Default),
-                Some(Hit::Toolbar("engine:pause" | "engine:step" | "engine:back" | "eject"))
-                    if !self.running =>
-                {
-                    Some(Cursor::NotAllowed)
-                }
                 Some(_) => Some(Cursor::Pointer),
                 None => None,
             },
@@ -4192,6 +4015,14 @@ impl Widget for EngineWorkspaceView {
                 ctx.release();
             }
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
+                if p.button == MouseButton::Middle
+                    && let Some(Hit::FileTab(path) | Hit::CloseFile(path)) = self.hit(p.position)
+                {
+                    self.close_file(path);
+                    ctx.redraw();
+                    ctx.consume();
+                    return;
+                }
                 if p.button == MouseButton::Right {
                     // The menu that opens is about what is under the pointer, or about all that is chosen with it.
                     if self.is_bare(layout.view, p.position)

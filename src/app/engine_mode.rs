@@ -2182,6 +2182,9 @@ impl super::HexApp {
         self.engine_side_sync();
         // A window of its own looks after the workspace itself, for as long as it draws.
         if !self.engine_window_draws() {
+            if self.engine_on_show() {
+                self.engine_tell_bar();
+            }
             self.engine_tick_workspace();
         }
     }

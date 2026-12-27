@@ -98,26 +98,29 @@ impl FileEditors {
         Ok(())
     }
 
-    /// Closes the editor of a file, unless it has changes that aren't saved.
-    #[allow(dead_code)] // for the Rig Editor
-    pub fn close(&mut self, path: &Path) -> bool {
-        if self.all().any(|editor| editor.path() == path && editor.is_unsaved()) {
-            return false;
-        }
+    /// Closes the editor of a file with the changes that its file doesn't have.
+    pub fn close(&mut self, path: &Path) {
         self.front.get_mut().take_if(|front| front.path() == path);
         self.behind.retain(|editor| editor.path() != path);
-        true
     }
 
     fn all(&mut self) -> impl Iterator<Item = &mut Box<dyn FileEditor>> {
         self.front.get_mut().iter_mut().chain(&mut self.behind)
     }
 
-    /// The name of the file in front, and whether it has changes that aren't saved.
-    pub fn title(&self) -> Option<(String, bool)> {
+    /// The file of the one in front.
+    pub fn front_path(&self) -> Option<PathBuf> {
+        self.front.borrow().as_ref().map(|front| front.path().to_owned())
+    }
+
+    /// The files of all of them, and whether they have changes that aren't saved.
+    pub fn open(&self) -> Vec<(PathBuf, bool)> {
         let front = self.front.borrow();
-        let front = front.as_ref()?;
-        Some((front.path().file_name()?.to_string_lossy().into_owned(), front.is_unsaved()))
+        front.iter().chain(&self.behind).map(|editor| (editor.path().to_owned(), editor.is_unsaved())).collect()
+    }
+
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.front.borrow().iter().chain(&self.behind).any(|editor| editor.path() == path)
     }
 
     /// The files with changes that aren't saved.
@@ -147,6 +150,11 @@ impl FileEditors {
     /// Saves the one in front. `None` when the scene is.
     pub fn save(&mut self) -> Option<Result<(), String>> {
         self.front.get_mut().as_mut().map(|front| front.save())
+    }
+
+    /// Saves the one of `path`. `None` when there is none.
+    pub fn save_one(&mut self, path: &Path) -> Option<Result<(), String>> {
+        self.all().find(|editor| editor.path() == path).map(|editor| editor.save())
     }
 
     /// Saves all that have changes.
@@ -391,7 +399,10 @@ mod tests {
         let place = view.layout(BOUNDS).view.center();
         send(&mut view, InputEvent::mouse(MouseButton::Left, true, place), place);
         assert_eq!(view.unsaved_documents(), ["fox.glb"]);
-        assert!(view.is_unsaved(Path::new("fox.glb")) && !view.editors.close(Path::new("fox.glb")));
+        assert!(view.is_unsaved(Path::new("fox.glb")));
+        view.close_file("fox.glb".into());
+        assert!(view.editors.is_in_front(), "it was closed with changes and nobody was asked");
+        view.popup = None;
         view.history(false);
         view.history(true);
         assert!(view.save() && view.unsaved_documents().is_empty());
@@ -404,7 +415,8 @@ mod tests {
         let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::default());
         Widget::tick(&mut view, &mut ctx, 0.1);
         assert!(view.dock.console.iter().any(|line| line.text.contains("a bone is missing")));
-        assert!(view.editors.close(Path::new("fox.glb")) && view.is_3d());
+        view.close_file("fox.glb".into());
+        assert!(!view.editors.is_open(Path::new("fox.glb")) && view.is_3d());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -15,7 +15,9 @@ use horizon_ui::motion::ScrollEase;
 use super::document::{Document, Entity, is_place};
 use super::tags;
 use super::thumbs::{self, Thumb, ThumbCache};
-use super::{Hint, Hit, Region, icon, label, pill};
+use super::{Hint, Hit, Region};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Density, Icon, Look, OFF, State, height, icon, line, space, text};
 
 static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
@@ -25,6 +27,7 @@ static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     )
 });
 
+/// What the wheel counts by in all panes of the workspace. A row of the tree is as high as the theme says.
 pub(super) const ROW: f32 = 24.0;
 /// Siblings whose names differ only in a trailing number fold into one row from this many.
 const GROUP: usize = 4;
@@ -39,7 +42,7 @@ enum Row {
     Group {
         key: u64,
         depth: usize,
-        label: Rc<str>,
+        name: Rc<str>,
         members: Rc<[usize]>,
         open: bool,
     },
@@ -56,43 +59,43 @@ struct Rows {
 
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
-const SIGNS: &[(&str, &str, &str)] = &[
-    ("Camera3D", "device-camera-video", "▱"),
-    ("Camera2D", "device-camera", "▱"),
-    ("DirectionalLight3D", "color-mode", "☼"),
-    ("Environment3D", "cloud", "☁"),
-    ("EnvironmentVolume3D", "cloud", "☁"),
-    ("Water3D", "beaker", "≈"),
-    ("River3D", "beaker", "≈"),
-    ("Path3D", "git-commit", "~"),
-    ("OmniLight3D", "lightbulb", "✦"),
-    ("SpotLight3D", "lightbulb", "✦"),
-    ("Light2D", "lightbulb", "✦"),
-    ("LightProbeVolume3D", "sparkle", "✧"),
-    ("ReflectionProbe3D", "mirror", "✧"),
-    ("CharacterBody3D", "person", "◎"),
-    ("CharacterBody2D", "symbol-class", "◎"),
-    ("PlantField3D", "graph", "≋"),
-    ("ParticleEmitter3D", "sparkle", "⁂"),
-    ("Mesh3D", "ruby", "◆"),
-    ("Terrain3D", "globe", "▲"),
-    ("PrototypeBlock3D", "symbol-method", "■"),
-    ("Sprite2D", "file-media", "▣"),
-    ("SpriteRenderer", "file-media", "▣"),
-    ("Tilemap2D", "layout", "▤"),
-    ("CanvasLayer", "layers", "▱"),
-    ("AudioSource3D", "unmute", "♫"),
-    ("AudioSource2D", "unmute", "♫"),
-    ("AudioListener3D", "mic", "♫"),
-    ("Footsteps3D", "unmute", "♫"),
-    ("FootstepSound3D", "unmute", "♫"),
-    ("RigidBody3D", "symbol-class", "◎"),
-    ("RigidBody2D", "symbol-class", "◎"),
-    ("SpringArm3D", "link", "◇"),
-    ("Joint3D", "link", "◇"),
-    ("Ragdoll3D", "person", "◎"),
-    ("BoneAttachment3D", "plug", "◇"),
-    ("Collider3D", "shield", "▢"),
+const SIGNS: &[(&str, Icon)] = &[
+    ("Camera3D", Icon::Camera),
+    ("Camera2D", Icon::Camera),
+    ("DirectionalLight3D", Icon::Sun),
+    ("Environment3D", Icon::Sky),
+    ("EnvironmentVolume3D", Icon::Cloud),
+    ("Water3D", Icon::Water),
+    ("River3D", Icon::Water),
+    ("Path3D", Icon::Path),
+    ("OmniLight3D", Icon::Light),
+    ("SpotLight3D", Icon::Light),
+    ("Light2D", Icon::Light),
+    ("LightProbeVolume3D", Icon::Probe),
+    ("ReflectionProbe3D", Icon::Probe),
+    ("CharacterBody3D", Icon::Person),
+    ("CharacterBody2D", Icon::Person),
+    ("PlantField3D", Icon::Plants),
+    ("ParticleEmitter3D", Icon::Particles),
+    ("Mesh3D", Icon::Mesh),
+    ("Terrain3D", Icon::Terrain),
+    ("PrototypeBlock3D", Icon::Block),
+    ("Sprite2D", Icon::Sprite),
+    ("SpriteRenderer", Icon::Sprite),
+    ("Tilemap2D", Icon::Layout),
+    ("CanvasLayer", Icon::Layers),
+    ("AudioSource3D", Icon::Sound),
+    ("AudioSource2D", Icon::Sound),
+    ("AudioListener3D", Icon::Sound),
+    ("Footsteps3D", Icon::Sound),
+    ("FootstepSound3D", Icon::Sound),
+    ("RigidBody3D", Icon::Body),
+    ("RigidBody2D", Icon::Body),
+    ("SpringArm3D", Icon::Joint),
+    ("Joint3D", Icon::Joint),
+    ("Ragdoll3D", Icon::Person),
+    ("BoneAttachment3D", Icon::Joint),
+    ("Collider3D", Icon::Collider),
 ];
 
 /// Whether a copy of a prefab says something else than the prefab. Where it stands, its name and its lock are its own anyway.
@@ -100,17 +103,17 @@ fn differs(node: &Entity) -> bool {
     node.base.is_some() && (!node.components.is_empty() || node.fields.iter().any(|field| !is_place(&field.name)))
 }
 
-/// The icon for a row, and what stands for it without the font of icons.
-fn sign(node: &Entity, is_parent: bool) -> (&'static str, &'static str) {
+/// The icon of an entity, in the tree and at the head of the Inspector.
+pub(super) fn sign(node: &Entity, is_parent: bool) -> Icon {
     if node.base.is_some() {
-        return ("package", "◇");
+        return Icon::Prefab;
     }
     let has = |wanted: &str| node.components.iter().any(|part| part.kind.rsplit('.').next() == Some(wanted));
-    match SIGNS.iter().find(|(kind, _, _)| has(kind)) {
-        Some((_, glyph, fallback)) => (glyph, fallback),
+    match SIGNS.iter().find(|(kind, _)| has(kind)) {
+        Some((_, icon)) => *icon,
         // Only there to hold the others together.
-        None if is_parent && node.components.is_empty() => ("folder", "▸"),
-        None => ("symbol-object", "◇"),
+        None if is_parent && node.components.is_empty() => Icon::Group,
+        None => Icon::Entity,
     }
 }
 
@@ -152,16 +155,36 @@ pub(super) struct SceneTree {
     pub remote_rows: Vec<(usize, String, bool)>,
     hovered: Option<usize>,
     glow: f32,
+    /// How high a row was when it was painted last.
+    row: Cell<Option<f32>>,
+}
+
+/// What the tree shows besides itself.
+pub(super) struct Shown<'a> {
+    pub doc: Option<&'a Document>,
+    /// The picture of each entity of `doc` that has one, by its index.
+    pub pictures: &'a [Option<Rc<Path>>],
+    pub thumbs: &'a ThumbCache,
+    pub selected: Option<usize>,
+    /// Others that are chosen with it.
+    pub also: &'a [usize],
+    pub playing: bool,
+    /// The search is being typed.
+    pub searching: bool,
+    pub pointer: Option<Vec2>,
+    pub drag: Option<Vec2>,
+    /// Where an asset is dragged over the tree, to become a child of the row under it.
+    pub drop: Option<Vec2>,
 }
 
 impl SceneTree {
     pub fn list(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x,
-            bounds.y + 69.0,
-            bounds.width,
-            (bounds.height - 69.0).max(0.0),
-        )
+        let head = height::HEAD + space::HAIR;
+        Rect::new(bounds.x, bounds.y + head, bounds.width, (bounds.height - head).max(0.0))
+    }
+
+    fn row(&self) -> f32 {
+        self.row.get().unwrap_or(Density::Comfortable.row() - line::THIN)
     }
 
     fn matching(&self, doc: &Document, id: usize) -> bool {
@@ -274,7 +297,7 @@ impl SceneTree {
                 rows.push(Row::Group {
                     key,
                     depth,
-                    label: format!("{title} ({run})").into(),
+                    name: title.into(),
                     members: members.into(),
                     open,
                 });
@@ -325,10 +348,11 @@ impl SceneTree {
             .iter()
             .position(|row| matches!(row, Row::Entity { id: at, .. } if *at == id));
         if let Some(found) = found {
-            let top = found as f32 * ROW;
+            let row = self.row();
+            let top = found as f32 * row;
             self.ease.stop();
             // Not `clamp`: a list lower than one row would have the bounds the wrong way round.
-            self.offset = self.offset.max(top + ROW - height).min(top).max(0.0);
+            self.offset = self.offset.max(top + row - height).min(top).max(0.0);
         }
     }
 
@@ -342,7 +366,7 @@ impl SceneTree {
         } else {
             doc.map_or(0, |doc| self.rows(doc).len())
         };
-        (count as f32 * ROW - Self::list(bounds).height).max(0.0)
+        (count as f32 * self.row() - Self::list(bounds).height).max(0.0)
     }
 
     pub fn tick(&mut self, hovered: Option<usize>, dt: f32) -> bool {
@@ -360,337 +384,190 @@ impl SceneTree {
         true
     }
 
-    pub fn paint(
-        &self,
-        ctx: &mut Paint<'_>,
-        bounds: Rect,
-        doc: Option<&Document>,
-        // What each entity of `doc` shows, by its index: a prefab or a picture.
-        pictures: &[Option<Rc<Path>>],
-        thumbs: &ThumbCache,
-        selected: Option<usize>,
-        // Others that are chosen with it.
-        also: &[usize],
-        playing: bool,
-        drag: Option<Vec2>,
-        // Where an asset is dragged over the tree, to become a child of the row under it.
-        drop: Option<Vec2>,
-        hits: &mut Vec<Region>,
-    ) {
-        let t = ctx.theme;
-        ctx.canvas.fill_rect(bounds, t.surface);
-        // As wide as their words, which a larger font makes longer than any fixed width.
-        let switch = ["Local", "Remote"].map(|text| (ctx.font.measure(text, 13.0).x + 16.0).max(51.0).ceil());
-        label(
-            ctx.canvas,
-            ctx.font,
-            if playing && bounds.width < 130.0 + switch.iter().sum::<f32>() {
-                "Tree"
-            } else {
-                "Scene Tree"
-            },
-            bounds.x + 12.0,
-            bounds.y + 9.0,
-            t.text,
-        );
-        let add = Rect::new(bounds.right() - 32.0, bounds.y + 3.0, 28.0, 27.0);
-        pill(ctx, add, "+", false);
-        hits.push(Region::new(add, Hit::AddEntity, "Create entity"));
-        if playing {
-            let mut right = add.x - 6.0;
-            for remote in [true, false] {
-                let width = switch[usize::from(remote)];
-                let area = Rect::new(right - width, add.y, width, add.height);
-                right = area.x - 2.0;
-                pill(
-                    ctx,
-                    area,
-                    if remote { "Remote" } else { "Local" },
-                    self.remote == remote,
-                );
-                hits.push(Region::new(
-                    area,
-                    Hit::Remote(remote),
-                    if remote {
-                        "Remote scene"
-                    } else {
-                        "Local scene"
-                    },
-                ));
-            }
+    pub fn paint(&self, ctx: &mut Paint<'_>, bounds: Rect, shown: &Shown<'_>, hits: &mut Vec<Region>) {
+        self.row.set(Some(ctx.theme.rows().list));
+        ctx.canvas.fill_rect(bounds, ctx.theme.panel());
+        self.paint_head(ctx, bounds, shown, hits);
+        let list = Self::list(bounds);
+        match shown.doc {
+            _ if self.remote && shown.playing => self.paint_remote(ctx, bounds, list),
+            Some(doc) => self.paint_rows(ctx, list, doc, shown, hits),
+            None => {}
         }
-        let filter = Rect::new(bounds.x + 8.0, bounds.y + 36.0, bounds.width - 16.0, 27.0);
-        ctx.canvas.rounded_rect(filter, 5.0, t.sunken());
-        ctx.canvas.clipped(filter, |canvas| {
-            label(
-                canvas,
-                ctx.font,
-                if self.filter.is_empty() {
-                    "Filter entities"
-                } else {
-                    &self.filter
-                },
-                filter.x + 7.0,
-                filter.y + 5.0,
-                if self.filter.is_empty() {
-                    t.readable_muted()
-                } else {
-                    t.text
-                },
-            )
-        });
-        hits.push(Region::new(
-            filter,
-            Hit::FilterTree,
-            "Filter by name, t:Component or tag:value",
-        ));
-        if self.remote && playing {
-            let list = Self::list(bounds);
-            let offset = self.offset.min(self.max_scroll(None, bounds));
-            ctx.canvas.clipped(list, |canvas| {
-                if self.remote_rows.is_empty() {
-                    label(
-                        canvas,
-                        ctx.font,
-                        "Waiting for the game",
-                        bounds.x + 10.0,
-                        bounds.y + 78.0,
-                        t.readable_muted(),
-                    );
-                }
-                let filter = self.filter.to_lowercase();
-                for (row, (depth, name, enabled)) in self
-                    .remote_rows
-                    .iter()
-                    .filter(|(_, name, _)| {
-                        filter.is_empty() || name.to_lowercase().contains(&filter)
-                    })
-                    .enumerate()
-                {
-                    let y = list.y + row as f32 * ROW - offset;
-                    if y > list.bottom() {
-                        break;
-                    }
-                    if y + ROW < list.y {
-                        continue;
-                    }
-                    label(
-                        canvas,
-                        ctx.font,
-                        name,
-                        list.x + 10.0 + (*depth as f32 * 14.0).min(list.width * 0.45),
-                        y + 4.0,
-                        if *enabled { t.text } else { t.readable_muted() },
-                    );
-                }
-            });
+    }
+
+    /// The title, or the search in its place while there is one.
+    fn paint_head(&self, ctx: &mut Paint<'_>, bounds: Rect, shown: &Shown<'_>, hits: &mut Vec<Region>) {
+        let t = ctx.theme;
+        let head = Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD);
+        let button = |right: f32| Rect::new(right - height::BUTTON, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
+        let over = |area: Rect| State::over(shown.pointer.is_some_and(|point| area.contains(point)));
+        let add = button(head.right() - space::NEAR);
+        parts::button(ctx.canvas, ctx.font, t, add, Face::icon(Icon::Add), Weight::Plain, over(add));
+        hits.push(Region::new(add, Hit::AddEntity, "Add an entity"));
+        const FILTER: &str = "Search by name, t:Component or tag:value";
+        if shown.searching || !self.filter.is_empty() {
+            let field = Rect::new(head.x + space::INNER, add.y + line::THIN, add.x - head.x - space::INNER - space::TIGHT, height::BUTTON - line::MARK);
+            parts::field(ctx.canvas, t, field, true, over(field));
+            let find = Rect::new(field.x + space::NEAR, field.y, icon::USUAL, field.height);
+            parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
+            let close = Rect::new(field.right() - field.height, field.y, field.height, field.height);
+            let room = Rect::new(find.right() + space::NEAR, field.y, (close.x - find.right() - space::NEAR).max(0.0), field.height);
+            parts::word(ctx.canvas, ctx.font, room, &self.filter, text::NAME, t.ink());
+            hits.push(Region::new(Rect::new(field.x, field.y, close.x - field.x, field.height), Hit::FilterTree, FILTER));
+            let ink = if over(close) == State::Over { t.ink() } else { t.quiet() };
+            parts::sign(ctx.canvas, close, Icon::Close, icon::USUAL, ink);
+            hits.push(Region::new(close, Hit::EndTreeSearch, "End the search"));
             return;
         }
-        let Some(doc) = doc else { return };
-        let list = Self::list(bounds);
+        let find = button(add.x);
+        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::Search), Weight::Plain, over(find));
+        hits.push(Region::new(find, Hit::FilterTree, FILTER));
+        let mut right = find.x - space::TIGHT;
+        if shown.playing {
+            let choices = [
+                (true, "Remote", "The entities of the running game"),
+                (false, "Local", "The entities of the scene file"),
+            ];
+            for (remote, name, hint) in choices {
+                let wide = parts::button_width(ctx.font, Face::text(name), Weight::Plain);
+                let area = Rect::new(right - wide, head.center().y - height::CHIP * 0.5, wide, height::CHIP);
+                right = area.x - space::HAIR;
+                let weight = if self.remote == remote { Weight::Chosen } else { Weight::Plain };
+                parts::button(ctx.canvas, ctx.font, t, area, Face::text(name), weight, over(area));
+                hits.push(Region::new(area, Hit::Remote(remote), hint));
+            }
+        }
+        let title = Rect::new(head.x + space::EDGE, head.y, (right - head.x - space::EDGE).max(0.0), head.height);
+        // Without room for all of it the title says nothing that the rows don't.
+        if parts::bold().measure("Scene Tree", text::NAME).x <= title.width {
+            parts::word(ctx.canvas, parts::bold(), title, "Scene Tree", text::NAME, t.ink());
+        }
+    }
+
+    /// What the running game has, which nothing can be done with from here.
+    fn paint_remote(&self, ctx: &mut Paint<'_>, bounds: Rect, list: Rect) {
+        let (t, high) = (ctx.theme, self.row());
+        let offset = self.offset.min(self.max_scroll(None, bounds));
+        let filter = self.filter.to_lowercase();
+        ctx.canvas.clipped(list, |canvas| {
+            if self.remote_rows.is_empty() {
+                let area = Rect::new(list.x + space::EDGE, list.y, (list.width - space::EDGE * 2.0).max(0.0), high);
+                parts::word(canvas, ctx.font, area, "Waiting for the game", text::NAME, t.quiet());
+            }
+            let rows = self.remote_rows.iter().filter(|(_, name, _)| filter.is_empty() || name.to_lowercase().contains(&filter));
+            for (at, (depth, name, enabled)) in rows.enumerate().skip((offset / high) as usize) {
+                let y = list.y + at as f32 * high - offset;
+                if y > list.bottom() {
+                    break;
+                }
+                let x = list.x + space::EDGE + (*depth as f32 * space::STEP).min(list.width * 0.45);
+                let area = Rect::new(x, y, (list.right() - space::EDGE - x).max(0.0), high);
+                parts::word(canvas, ctx.font, area, name, text::NAME, if *enabled { t.ink() } else { t.quiet() });
+            }
+        });
+    }
+
+    fn paint_rows(&self, ctx: &mut Paint<'_>, list: Rect, doc: &Document, shown: &Shown<'_>, hits: &mut Vec<Region>) {
+        let (t, font, high) = (ctx.theme, ctx.font, self.row());
         let rows = self.rows(doc);
         if rows.is_empty() && self.filter.is_empty() {
-            NO_ENTITIES.paint_at(ctx.canvas, ctx.font, t, list, false, ctx.scale);
+            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, false, ctx.scale);
         }
-        let offset = self
-            .offset
-            .min((rows.len() as f32 * ROW - list.height).max(0.0));
+        let offset = self.offset.min((rows.len() as f32 * high - list.height).max(0.0));
+        let is_chosen = |id: usize| shown.selected == Some(id) || shown.also.contains(&id);
         ctx.canvas.clipped(list, |canvas| {
-            for (ordinal, entry) in rows.iter().enumerate().skip((offset / ROW) as usize) {
-                let row = Rect::new(
-                    list.x + 4.0,
-                    list.y + ROW * ordinal as f32 - offset,
-                    list.width - 8.0,
-                    ROW,
-                );
+            for (at, entry) in rows.iter().enumerate().skip((offset / high) as usize) {
+                let row = Rect::new(list.x + space::NEAR, list.y + high * at as f32 - offset, list.width - space::NEAR * 2.0, high);
                 if row.y >= list.bottom() {
                     break;
                 }
-                if drop.is_some_and(|point| row.contains(point) && list.contains(point)) {
-                    canvas.rounded_rect(row, 4.0, t.accent.with_alpha(0.18));
-                    canvas.stroke_rect(row, 4.0, 1.0, t.accent);
+                let (Row::Entity { depth, .. } | Row::Group { depth, .. }) = entry;
+                let x = row.x + space::INNER + (*depth as f32 * space::STEP).min(row.width * 0.32);
+                let arrow = Rect::new(x, row.y, icon::ARROW, high);
+                let picture = Rect::new(arrow.right() + space::INNER, row.y, icon::USUAL, high);
+                let name_at = picture.right() + space::INNER;
+                if shown.drop.is_some_and(|point| row.contains(point) && list.contains(point)) {
+                    parts::row(canvas, t, row, true, 1.0);
+                    canvas.stroke_rect(row, crate::look::corner::FIELD, line::THIN, t.ring());
                 }
-                let (id, depth, name) = match entry {
-                    Row::Entity { id, depth, name } => (*id, *depth, name),
-                    Row::Group {
-                        key,
-                        depth,
-                        label: title,
-                        members,
-                        open,
-                    } => {
-                        if !*open && selected.is_some_and(|id| members.contains(&id)) {
-                            canvas.stroke_rect(row, 4.0, 1.0, t.accent.with_alpha(0.45));
-                        }
-                        let x = row.x + 5.0 + (*depth as f32 * 14.0).min(row.width * 0.32);
-                        icon(
-                            canvas,
-                            ctx.font,
-                            Rect::new(x, row.y, 16.0, ROW),
-                            if *open {
-                                "chevron-down"
-                            } else {
-                                "chevron-right"
-                            },
-                            if *open { "⌄" } else { "›" },
-                            t.readable_muted(),
-                        );
-                        icon(
-                            canvas,
-                            ctx.font,
-                            Rect::new(x + 16.0, row.y, 20.0, ROW),
-                            "folder",
-                            "▸",
-                            t.readable_muted(),
-                        );
-                        let bounds =
-                            Rect::new(x + 38.0, row.y, (row.right() - x - 42.0).max(0.0), ROW);
-                        canvas.clipped(bounds, |canvas| {
-                            label(canvas, ctx.font, title, bounds.x, row.y + 4.0, t.text)
-                        });
-                        if let Some(r) = row.intersection(list) {
-                            hits.push(Region::new(r, Hit::Group(*key), Rc::clone(title)));
+                let (id, name) = match entry {
+                    Row::Entity { id, name, .. } => (*id, name),
+                    Row::Group { key, name, members, open, .. } => {
+                        // The name of a closed one says that something in it is chosen.
+                        let holds = !*open && members.iter().any(|id| is_chosen(*id));
+                        let ink = if holds { t.chosen_ink() } else { t.ink() };
+                        parts::fold(canvas, t, arrow, *open);
+                        parts::sign(canvas, picture, Icon::Group, icon::USUAL, if holds { ink } else { t.quiet() });
+                        let room = Rect::new(name_at, row.y, (row.right() - space::INNER - name_at).max(0.0), high);
+                        let end = parts::word(canvas, font, room, name, text::NAME, ink) + space::INNER;
+                        let room = Rect::new(end, row.y, (room.right() - end).max(0.0), high);
+                        parts::word(canvas, font, room, &members.len().to_string(), text::NAME, t.quiet());
+                        if let Some(area) = row.intersection(list) {
+                            hits.push(Region::new(area, Hit::Group(*key), Rc::clone(name)));
                         }
                         continue;
                     }
                 };
                 let node = &doc.entities[id];
-                let active = selected == Some(id) || also.contains(&id);
-                if active || self.hovered == Some(id) {
-                    let color = if active {
-                        t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 })
-                    } else {
-                        t.hover.with_alpha(self.glow)
-                    };
-                    canvas.rounded_rect(row, 4.0, color);
-                    if active {
-                        canvas.stroke_rect(row, 4.0, 1.0, t.accent.with_alpha(0.45));
-                    }
-                }
-                if let Some(point) = drag.filter(|p| row.contains(*p)) {
-                    let y = if point.y < row.y + 5.0 {
-                        row.y
-                    } else {
-                        row.bottom() - 1.0
-                    };
-                    canvas.fill_rect(Rect::new(row.x, y, row.width, 1.0), t.accent);
-                }
-                let x = row.x + 5.0 + (depth as f32 * 14.0).min(row.width * 0.32);
-                let expand = Rect::new(x, row.y, 16.0, ROW);
-                if doc
-                    .entities
-                    .get(id + 1)
-                    .is_some_and(|child| child.parent == Some(id))
-                {
-                    icon(
-                        canvas,
-                        ctx.font,
-                        expand,
-                        if self.collapsed.contains(&id) {
-                            "chevron-right"
-                        } else {
-                            "chevron-down"
-                        },
-                        if self.collapsed.contains(&id) {
-                            "›"
-                        } else {
-                            "⌄"
-                        },
-                        t.readable_muted(),
-                    );
-                    if let Some(r) = expand.intersection(list) {
-                        hits.push(Region::new(r, Hit::Fold(id), "Expand or collapse children"));
-                    }
+                let (is_chosen, is_over) = (is_chosen(id), self.hovered == Some(id));
+                let (is_seen, is_locked) = (node.visible(&doc.source), node.locked(&doc.source));
+                parts::row(canvas, t, row, is_chosen, if is_over { self.glow } else { 0.0 });
+                if let Some(point) = shown.drag.filter(|point| row.contains(*point)) {
+                    let y = if point.y < row.y + space::TIGHT { row.y } else { row.bottom() - line::MARK };
+                    canvas.fill_rect(Rect::new(row.x, y, row.width, line::MARK), t.ring());
                 }
                 let is_parent = doc.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
-                let (glyph, fallback) = sign(node, is_parent);
-                let picture = pictures.get(id).and_then(Option::as_deref);
-                match picture.map(|path| (path, thumbs.of(path))) {
-                    Some((path, thumb @ Thumb::Ready(_))) => thumbs::paint(
-                        canvas,
-                        t,
-                        ctx.font,
-                        Rect::new(x + 18.0, row.center().y - 8.0, 16.0, 16.0),
-                        &thumb,
-                        path,
-                        true,
-                        1.0,
-                    ),
-                    _ => icon(
-                        canvas,
-                        ctx.font,
-                        Rect::new(x + 16.0, row.y, 20.0, ROW),
-                        glyph,
-                        fallback,
-                        t.readable_muted(),
-                    ),
+                if is_parent {
+                    parts::fold(canvas, t, arrow, !self.collapsed.contains(&id));
                 }
-                let eye = Rect::new(row.right() - 42.0, row.y, 20.0, ROW);
-                let lock = Rect::new(row.right() - 21.0, row.y, 20.0, ROW);
-                let ink = if node.visible(&doc.source) {
-                    t.text
-                } else {
-                    t.readable_muted()
-                };
-                let name_bounds = Rect::new(x + 38.0, row.y, (eye.x - x - 42.0).max(0.0), ROW);
-                canvas.clipped(name_bounds, |canvas| {
-                    label(
-                        canvas,
-                        ctx.font,
-                        &node.name,
-                        name_bounds.x,
-                        row.y + 4.0,
-                        ink,
-                    )
-                });
-                if differs(node) {
-                    canvas.circle(Vec2::new(eye.x - 3.0, row.center().y), 2.5, t.accent);
+                let far = |ink: Color| if is_seen { ink } else { ink.with_alpha(ink.a * OFF) };
+                let thumb = shown.pictures.get(id).and_then(Option::as_deref).filter(|_| node.base.is_none());
+                match thumb.map(|path| (path, shown.thumbs.of(path))) {
+                    Some((path, thumb @ Thumb::Ready(_))) => {
+                        let area = Rect::new(picture.x, row.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
+                        thumbs::paint(canvas, t, font, area, &thumb, path, true, if is_seen { 1.0 } else { OFF });
+                    }
+                    _ => {
+                        let ink = if is_chosen { t.chosen_ink() } else { t.quiet() };
+                        parts::sign(canvas, picture, sign(node, is_parent), icon::USUAL, far(ink));
+                    }
                 }
-                icon(
-                    canvas,
-                    ctx.font,
-                    eye,
-                    if node.visible(&doc.source) {
-                        "eye"
-                    } else {
-                        "eye-closed"
-                    },
-                    if node.visible(&doc.source) {
-                        "◉"
-                    } else {
-                        "○"
-                    },
-                    ink,
-                );
-                icon(
-                    canvas,
-                    ctx.font,
-                    lock,
-                    if node.locked(&doc.source) {
-                        "lock"
-                    } else {
-                        "unlock"
-                    },
-                    if node.locked(&doc.source) {
-                        "▣"
-                    } else {
-                        "□"
-                    },
-                    t.readable_muted(),
-                );
-                // Row hits are added before its trailing controls so the controls win.
-                if let Some(r) = Rect::new(expand.right(), row.y, row.right() - expand.right(), ROW)
-                    .intersection(list)
-                {
+                let lock = Rect::new(row.right() - space::TIGHT - space::APART, row.y, space::APART, high);
+                let eye = Rect::new(lock.x - space::APART, row.y, space::APART, high);
+                // Only where somebody looks, or where the state isn't the usual one.
+                let is_near = is_chosen || is_over;
+                let (shows_eye, shows_lock) = (is_near || !is_seen, is_near || is_locked);
+                let quiet = if is_chosen { t.chosen_ink() } else { t.quiet() };
+                if shows_eye {
+                    parts::sign(canvas, eye, if is_seen { Icon::Eye } else { Icon::EyeOff }, icon::USUAL, quiet);
+                }
+                if shows_lock {
+                    parts::sign(canvas, lock, Icon::Lock, icon::USUAL, quiet.with_alpha(quiet.a * if is_locked { 1.0 } else { OFF }));
+                }
+                let end = if shows_eye { eye.x } else if shows_lock { lock.x } else { row.right() - space::INNER };
+                let marks = if differs(node) { space::INNER } else { 0.0 };
+                let room = Rect::new(name_at, row.y, (end - name_at - marks).max(0.0), high);
+                let ink = if is_chosen { t.chosen_ink() } else { t.ink() };
+                let after = parts::word(canvas, font, room, name, text::NAME, far(ink));
+                if marks > 0.0 {
+                    parts::dot(canvas, t, Vec2::new(after + space::NEAR, row.center().y));
+                }
+                if is_parent && let Some(area) = arrow.expand(space::TIGHT).intersection(row).and_then(|area| area.intersection(list)) {
+                    hits.push(Region::new(area, Hit::Fold(id), "Show or hide its children"));
+                }
+                // A row is added before its trailing controls so that the controls win.
+                if let Some(area) = Rect::new(picture.x - space::TIGHT, row.y, row.right() - picture.x + space::TIGHT, high).intersection(list) {
                     // The whole name is only worth a hint where the row cuts it off.
-                    let is_cut = ctx.font.measure(name, 13.0).x > name_bounds.width;
-                    hits.push(Region::new(r, Hit::Entity(id), if is_cut { Hint::Kept(Rc::clone(name)) } else { Hint::Static("") }));
+                    let is_cut = font.measure(name, text::NAME).x > room.width;
+                    hits.push(Region::new(area, Hit::Entity(id), if is_cut { Hint::Kept(Rc::clone(name)) } else { Hint::Static("") }));
                 }
-                if let Some(r) = eye.intersection(list) {
-                    hits.push(Region::new(r, Hit::Visibility(id), "Toggle visibility"));
+                if let Some(area) = eye.intersection(list) {
+                    hits.push(Region::new(area, Hit::Visibility(id), if is_seen { "Hide" } else { "Show" }));
                 }
-                if let Some(r) = lock.intersection(list) {
-                    hits.push(Region::new(r, Hit::Lock(id), "Toggle selection lock"));
+                if let Some(area) = lock.intersection(list) {
+                    let hint = if is_locked { "Unlock" } else { "Lock, so that a click in the view doesn't choose it" };
+                    hits.push(Region::new(area, Hit::Lock(id), hint));
                 }
             }
         });
@@ -723,10 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn every_kind_has_a_sign_of_its_own() {
-        for (kind, glyph, _) in SIGNS {
-            assert!(crate::theme::Theme::codicon(glyph).is_some(), "{kind} has no icon {glyph}");
-        }
+    fn an_entity_shows_what_it_is() {
         let source = "scene 3d\nentity Yard {\n    entity Wall {\n        PrototypeBlock3D block {},\n    },\n}\n\
             entity Lantern {\n    PrototypeBlock3D case {},\n    OmniLight3D light {},\n}\n\
             entity Spot {\n}\nentity Coin: prefabs.coin {\n}\n";
@@ -734,11 +608,11 @@ mod tests {
         let signs: Vec<_> = (0..document.entities.len())
             .map(|id| {
                 let is_parent = document.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
-                (&*document.entities[id].name, sign(&document.entities[id], is_parent).0)
+                (&*document.entities[id].name, sign(&document.entities[id], is_parent))
             })
             .collect();
         let wanted =
-            [("Yard", "folder"), ("Wall", "symbol-method"), ("Lantern", "lightbulb"), ("Spot", "symbol-object"), ("Coin", "package")];
+            [("Yard", Icon::Group), ("Wall", Icon::Block), ("Lantern", Icon::Light), ("Spot", Icon::Entity), ("Coin", Icon::Prefab)];
         assert_eq!(signs, wanted);
     }
 }

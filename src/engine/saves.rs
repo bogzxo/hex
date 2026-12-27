@@ -296,6 +296,19 @@ impl EngineWorkspaceView {
         self.save_document(false)
     }
 
+    /// Saves one of the open files, whichever is shown. Whether its file has all of it now.
+    pub(super) fn save_open_file(&mut self, path: &Path) -> bool {
+        if let Some(saved) = self.editors.save_one(path) {
+            self.end_editors(saved, true);
+        } else {
+            let shown = if self.is_preview() { &self.play_document } else { &self.document };
+            let mut open = shown.iter().chain(self.open_documents.values());
+            let handed_over = open.find(|document| document.path == path).map_or(Ok(()), |document| self.saves.hand_over(document, true));
+            self.end_save(handed_over, true);
+        }
+        !self.is_unsaved(path)
+    }
+
     /// Whether what is shown belongs to a preview that isn't kept.
     pub(super) fn is_preview(&self) -> bool {
         self.running && !self.play_keep

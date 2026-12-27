@@ -34,7 +34,7 @@ use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
 use crate::engine::publish::PublishDialog;
-use crate::engine::window_bar::WindowBar;
+use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
 use crate::theme::{AppIconVariant, Theme};
@@ -830,6 +830,26 @@ impl HexApp {
         }
     }
 
+    /// Tells the row at the top of the workspace its keys and where the debugger holds the game.
+    pub(super) fn engine_tell_bar(&mut self) {
+        let keys = |command: &str| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
+        let stop = self.tools.debug.is_game().then(|| self.tools.debug.active_location()).flatten();
+        let stopped = stop.filter(|_| self.tools.debug.is_stopped()).and_then(|place| {
+            Some(format!("{}, line {}", place.path.file_name()?.to_string_lossy(), place.line + 1))
+        });
+        let told = Told {
+            stopped,
+            play: keys("engine.run"),
+            pause: keys("engine.pause_resume"),
+            save: keys("file.save"),
+            search: keys("file.quick_open"),
+            dock: keys("engine.pop_out"),
+        };
+        if workspace_mut!(self).is_some_and(|view| view.tell(told)) {
+            engine_ui!(self).request_redraw();
+        }
+    }
+
     fn engine_window_frame(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         self.shell_poll_shortcuts(c.input);
         self.engine_refresh_workspace_data();
@@ -842,12 +862,6 @@ impl HexApp {
             (true, true) => "Paused",
             (true, false) => "Playing",
         };
-        let keys = |command: &str| shortcut_for_command_id(command, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
-        let (search, dock) = (keys("file.quick_open"), keys("engine.pop_out"));
-        let stop = self.tools.debug.is_game().then(|| self.tools.debug.active_location()).flatten();
-        let stopped = stop.filter(|_| self.tools.debug.is_stopped()).and_then(|place| {
-            Some(format!("{}, line {}", place.path.file_name()?.to_string_lossy(), place.line + 1))
-        });
         let Some(out) = &mut self.engine_state.out else { return };
         if out.title != title {
             c.commands.set_title(title.as_str());
@@ -861,12 +875,11 @@ impl HexApp {
                 left: 14.0 + MARK + 10.0,
                 right,
                 project: project.unwrap_or_default(),
-                search_keys: search,
-                dock_keys: dock,
-                stopped,
             },
         );
         out.say(problems, &self.status.message, game);
+        self.engine_tell_bar();
+        let Some(out) = &mut self.engine_state.out else { return };
         c.update_ui(&mut out.ui, dt);
         let emitted: Vec<_> = out.ui.drain_actions().collect();
         for (widget, action) in emitted {
