@@ -1585,7 +1585,7 @@ impl SearchPanel {
     }
 
     fn layout_rects(&self, bounds: Rect) -> PanelLayout {
-        let header_h = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+        let header_h = crate::look::height::HEAD;
         let inner_x = bounds.x + Self::PAD;
         let inner_w = (bounds.width - Self::PAD * 2.0).max(80.0);
         let mut y = bounds.y + header_h + Self::PAD;
@@ -1964,7 +1964,7 @@ impl Widget for SearchPanel {
         let bounds = ctx.bounds;
         ctx.canvas.fill_rect(bounds, ctx.theme.background);
         // Unified 36 px PaneHeader: 15 px semibold title + 1 px hairline divider.
-        let header_h = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+        let header_h = crate::look::height::HEAD;
         let header = Rect::new(bounds.x, bounds.y, bounds.width, header_h);
         SidebarHeader::paint_bar(ctx, header, "Search", header.right() - 12.0);
         let layout = self.layout_rects(bounds);

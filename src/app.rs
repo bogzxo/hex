@@ -204,9 +204,12 @@ struct StatusSlots {
     branch: usize,
     message: usize,
     cursor: usize,
+    indent: usize,
     language: usize,
     encoding: usize,
     diagnostics: usize,
+    /// What is chosen in the scene of the Engine workspace, and how many entities there are.
+    scene: [usize; 2],
 }
 
 /// Interactive Hex IDE application scene coordinating all workbench modules.
@@ -517,9 +520,11 @@ impl HexApp {
                 branch: 1,
                 message: 2,
                 cursor: 3,
-                language: 4,
-                encoding: 5,
-                diagnostics: 6,
+                indent: 4,
+                language: 5,
+                encoding: 6,
+                diagnostics: 7,
+                scene: [8, 9],
             },
             palette: None,
 
@@ -1566,23 +1571,27 @@ impl HexApp {
 
         // Status bar
         let mut bar = StatusBar::new();
-        // C# Hex 3: the problems count leads the left cluster, then what is running and what was said.
+        // How much is wrong comes first, then what HexRS works on, the project, its branch and what was said.
         let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
         self.chrome_add_work_item(&mut bar);
         let workspace_slot = bar.add("No Folder", false);
         let branch_slot = bar.add("", false);
         let message_slot = bar.add("", false);
-        let cursor_slot = bar.add("Ln 1, Col 1", true);
-        let language_slot = bar.add("Plain Text", true);
-        let encoding_slot = bar.add("UTF-8 · LF", true);
+        let cursor_slot = bar.add("", true);
+        let indent_slot = bar.add("", true);
+        let encoding_slot = bar.add("", true);
+        let language_slot = bar.add("", true);
+        let scene_slots = [bar.add("", true), bar.add("", true)];
         self.status_slots = StatusSlots {
             workspace: workspace_slot,
             branch: branch_slot,
             message: message_slot,
             cursor: cursor_slot,
+            indent: indent_slot,
             language: language_slot,
             encoding: encoding_slot,
             diagnostics: diagnostics_slot,
+            scene: scene_slots,
         };
         let status_bar = self.ui.add(bar);
         self.ui.set_style(
@@ -3083,13 +3092,9 @@ impl HexApp {
             } else if base.is_empty() {
                 ci
             } else {
-                format!("{base} · {ci}")
+                format!("{base}  {ci}")
             };
-            if raw.is_empty() || raw.contains("$(") {
-                raw
-            } else {
-                format!("$(git-branch) {raw}")
-            }
+            raw
         };
 
         // Read active editor status straight from the mounted slot (never swap_tab_widget every frame).
@@ -3166,8 +3171,8 @@ impl HexApp {
 
         let merging = self.vcs_merge_visible().then(|| self.vcs_merge_mut(|view| view.line_and_column())).flatten();
         let (line, column) = merging.unwrap_or((line, column));
-        let cursor_text = format!("Ln {line}, Col {column}");
-        let encoding_text = format!("{raw_enc} · {line_ending}");
+        let cursor_text = format!("Line {line}, column {column}");
+        let encoding_text = format!("{raw_enc}, {line_ending}");
         let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
         let (cursor_text, language_text) = match self.previews_status_override() {
             Some((cursor, lang)) => (cursor, lang.to_owned()),

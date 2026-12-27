@@ -28,7 +28,7 @@ use horizon_ui::{Action, Ui, WidgetId, WindowStack};
 
 use crate::app::HexApp;
 use crate::app::commands::{canonical_command_id, shortcut_for_command_id};
-use crate::app::shell::WorkspaceMode;
+use crate::app::shell::{WorkspaceMode, status_problems_text, tone_of_problems};
 use crate::app::typed_ahead::TypedAhead;
 use crate::app::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, BottomTab};
@@ -36,7 +36,7 @@ use crate::engine::publish::PublishDialog;
 use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
-use crate::look::Mark;
+use crate::look::{Look, Mark};
 use crate::theme::Theme;
 
 /// The Ui that has the Engine workspace.
@@ -132,6 +132,9 @@ struct StatusRow {
     bar: WidgetId,
     problems: usize,
     message: usize,
+    /// What is chosen, and how many entities there are.
+    scene: [usize; 2],
+    says: [String; 2],
     game: usize,
     shown: (usize, usize, String, &'static str),
 }
@@ -1043,6 +1046,7 @@ impl Out {
         let mut row = StatusBar::new();
         let problems = row.add_item("", false, true, "Show the problems in the window with the code");
         let message = row.add("", false);
+        let scene = [row.add("", true), row.add("", true)];
         let game = row.add("", true);
         let row = ui.add(row);
         ui.set_z(row, 2);
@@ -1061,7 +1065,7 @@ impl Out {
             view,
             has_picker: false,
             bar,
-            status: StatusRow { bar: row, problems, message, game, shown: (usize::MAX, 0, String::new(), "") },
+            status: StatusRow { bar: row, problems, message, scene, game, shown: (usize::MAX, 0, String::new(), ""), says: Default::default() },
             dialogs: WindowStack::new(),
             typed_ahead: TypedAhead::default(),
             id: None,
@@ -1092,13 +1096,26 @@ impl Out {
     }
 
     fn say(&mut self, (errors, warnings): (usize, usize), message: &str, game: &'static str) {
+        let says = self.ui.get::<EngineWorkspaceView>(self.view).map(EngineWorkspaceView::says).unwrap_or_default();
+        if says != self.status.says {
+            if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
+                for (item, text) in self.status.scene.into_iter().zip(&says) {
+                    row.set_text(item, text);
+                }
+            }
+            self.status.says = says;
+        }
         let shown = &self.status.shown;
         if (shown.0, shown.1, shown.2.as_str(), shown.3) == (errors, warnings, message, game) {
             return;
         }
         self.status.shown = (errors, warnings, message.to_owned(), game);
+        let ink = self.ui.theme().of_tone(tone_of_problems(errors, warnings));
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
-            row.set_text(self.status.problems, crate::app::shell::status_problems_text(errors, warnings));
+            row.set_text(self.status.problems, status_problems_text(errors, warnings));
+            if let Some(item) = row.item_mut(self.status.problems) {
+                item.color = Some(ink);
+            }
             row.set_text(self.status.message, message);
             row.set_text(self.status.game, game);
         }

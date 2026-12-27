@@ -188,7 +188,7 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     position: vec2(0.0, 0.0),
                     fill: Fill::Horizontal,
-                    size: vec2(0.0, horizon_ui::theme::ThemeMetrics::PANE_HEADER_H),
+                    size: vec2(0.0, crate::look::height::HEAD),
                     ..Style::default()
                 },
             );

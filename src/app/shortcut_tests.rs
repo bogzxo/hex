@@ -772,14 +772,14 @@ fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {
     press(&mut window, ctrl(Key::Home));
     window.types("größe ");
     window.frame();
-    assert_eq!(app(&mut window).shown_status[3], "Ln 1, Col 7");
+    assert_eq!(app(&mut window).shown_status[3], "Line 1, column 7");
 
     press(&mut window, ctrl(Key::G));
     window.types("1:5");
     window.frame();
     window.key(Key::Enter, None);
     window.frame();
-    assert_eq!(app(&mut window).shown_status[3], "Ln 1, Col 5");
+    assert_eq!(app(&mut window).shown_status[3], "Line 1, column 5");
     window.types("!");
     assert!(window.text().starts_with("größ!e "), "{}", window.text());
     drop(window);

@@ -123,6 +123,18 @@ impl AlongFlat {
 }
 
 impl EngineWorkspaceView {
+    /// What the status bar says of the open scene: what is chosen, and how many entities there are.
+    pub(crate) fn says(&self) -> [String; 2] {
+        let Some(document) = &self.document else { return Default::default() };
+        let chosen = match (self.selected(), self.also().len()) {
+            (None, _) => String::new(),
+            (Some(id), 0) => format!("{} selected", document.entities[id].name),
+            (Some(_), others) => format!("{} selected", others + 1),
+        };
+        let count = document.entities.len();
+        [chosen, if count == 1 { "1 entity".to_owned() } else { format!("{count} entities") }]
+    }
+
     /// Everything that is chosen, with the one that has the handles at the end.
     pub(super) fn chosen(&self) -> Vec<usize> {
         let Some(selected) = self.selected() else { return vec![] };

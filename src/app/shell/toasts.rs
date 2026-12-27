@@ -383,6 +383,11 @@ impl HexApp {
         self.shell_push_notice(notice);
     }
 
+    /// Whether anything was told since the start.
+    pub(super) fn shell_has_history(&self) -> bool {
+        !self.shell_state.toasts.history.is_empty()
+    }
+
     /// Keeps `notice` in the history and makes a card of it when it is a warning or an error, or
     /// has buttons. A plain info stays a status message.
     fn shell_push_notice(&mut self, notice: Notice) {

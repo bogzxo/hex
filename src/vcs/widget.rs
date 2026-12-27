@@ -39,7 +39,7 @@ use super::view::{
 /// Shared controller handle allowing `app.rs` and [`SourceControlView`] to share one `SourceControl`.
 pub type SharedSourceControl = Rc<RefCell<SourceControl>>;
 
-const HEADER_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+const HEADER_HEIGHT: f32 = crate::look::height::HEAD;
 /// The room the header keeps for its title: the inset, "Source Control" at 15px and a gap.
 const HEADER_TITLE_ROOM: f32 = 134.0;
 const MODE_BAR_HEIGHT: f32 = 26.0;

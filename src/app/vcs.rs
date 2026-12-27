@@ -61,6 +61,7 @@ use crate::dock::DockWorkbenchHost;
 use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::permalink::{LinkUse, LinkedPlace};
+use crate::words::counted;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::{
     BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
@@ -370,7 +371,6 @@ impl super::HexApp {
         let label = status
             .map(GitStatus::branch_display)
             .filter(|label| !label.is_empty())
-            .map(|label| format!("git:{label}"))
             .unwrap_or_default();
         let doing = active
             .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
@@ -384,11 +384,15 @@ impl super::HexApp {
         if label.is_empty() {
             return label;
         }
+        let label = match status.map_or(0, GitStatus::changed_files) {
+            0 => label,
+            count => format!("{label}, {}", counted(count, "change")),
+        };
         let sync = vcs.sync_label();
         if sync.is_empty() || sync == "Synced" {
             label
         } else {
-            format!("{label} {sync}")
+            format!("{label}  {sync}")
         }
     }
 

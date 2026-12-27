@@ -27,7 +27,7 @@ use crate::theme::{fit, icon_char};
 pub const ACTION_ID: &str = "test-explorer";
 
 const ROW_H: f32 = ListRow::HEIGHT;
-const HEADER_H: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+const HEADER_H: f32 = crate::look::height::HEAD;
 const FILTER_H: f32 = 28.0;
 const BUTTON: f32 = 28.0;
 const FONT_PX: f32 = 12.5;

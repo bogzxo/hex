@@ -204,7 +204,7 @@ mod tests {
         };
         open(&mut window);
         ask(&mut window, (1, 3), false);
-        assert_eq!(place(&mut window), (project.join("b.lua"), "Ln 2, Col 10".to_owned()));
+        assert_eq!(place(&mut window), (project.join("b.lua"), "Line 2, column 10".to_owned()));
         let said = app(&mut window).status.message.clone();
         assert!(said.starts_with("Found harbour by its name. Go to Definition needs "), "{said}");
 

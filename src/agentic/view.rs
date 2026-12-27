@@ -1143,7 +1143,7 @@ impl AgenticView {
         }
         // the fleet
         if fleet_w >= 96.0 {
-            let hdr_h = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+            let hdr_h = crate::look::height::HEAD;
             let show_actions = fleet_w >= 152.0;
             if show_actions {
                 let by = fleet.y + (hdr_h - 28.0) * 0.5;
@@ -1905,7 +1905,7 @@ impl Widget for AgenticView {
         }
         if frame.fleet.width >= 96.0 {
             let f = frame.fleet;
-            let hdr_h = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+            let hdr_h = crate::look::height::HEAD;
             let show_actions = f.width >= 152.0;
             // Unified 36 px PaneHeader: 15 px semibold elided title + 28×28 16 px-Codicon buttons + hairline.
             ctx.canvas.fill_rect(

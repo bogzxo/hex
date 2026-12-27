@@ -116,6 +116,8 @@ pub struct GitStatus {
     pub files: HashMap<String, (PathBuf, GitFileState)>,
     ignored_folders: Vec<String>,
     folder_changes: HashMap<String, GitChange>,
+    /// How many of the files are changed. The status bar asks for it at every step of the caret.
+    changed: usize,
 }
 
 impl GitStatus {
@@ -132,6 +134,7 @@ impl GitStatus {
             files: HashMap::new(),
             ignored_folders: Vec::new(),
             folder_changes: HashMap::new(),
+            changed: 0,
         }
     }
 
@@ -402,12 +405,20 @@ impl GitStatus {
             .any(|folder| key.starts_with(folder.as_str()))
     }
 
+    /// How many files are changed, staged or not.
+    #[must_use]
+    pub fn changed_files(&self) -> usize {
+        self.changed
+    }
+
     fn compute_folder_changes(&mut self) {
         let root_len = path_key(&self.root).len();
+        self.changed = 0;
         for (path, state) in self.files.values() {
             if matches!(state.change, GitChange::Ignored | GitChange::None) {
                 continue;
             }
+            self.changed += 1;
             let mut folder = if state.is_repository() {
                 Some(path.as_path())
             } else {

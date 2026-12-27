@@ -8,12 +8,15 @@
 //! command palette: `RunCommand("language.set:<id>")` and its kin, run by
 //! [`HexApp::shell_run_status_command`].
 
+use horizon_core::Color;
 use horizon_ui::panels::StatusBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use crate::bridge::{AppAction, BottomTab};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
+use crate::look::{Look, Tone};
+use crate::words::counted;
 use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
 
 use horizon_text::LineEnding;
@@ -31,7 +34,7 @@ const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click 
 const BELL_TIP: &str = "Notifications, click for all of them";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
-const CARET_MIN_WIDTH: f32 = 96.0;
+const CARET_MIN_WIDTH: f32 = 136.0;
 
 /// Per-instance status bar state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
@@ -39,9 +42,10 @@ pub(super) struct StatusState {
     /// The overlay the language, encoding and line ending pickers are rows of.
     picker: PaletteController,
     /// The problem counts the items were last written for.
-    problems_shown: Option<(usize, usize)>,
-    /// The items the shell adds after the host's own: how the file is indented and the bell.
-    indent: Option<usize>,
+    problems_shown: Option<(usize, usize, Color)>,
+    scene_shown: [String; 2],
+    has_told: bool,
+    /// The bell stands at the end once there was something to tell.
     bell: Option<usize>,
     /// Column selection and Tab that leaves the text, which are named only while they are on.
     modes: Option<[usize; 2]>,
@@ -89,11 +93,25 @@ enum Pressed {
     Predictions,
 }
 
-/// `$(error)  0   $(warning)  1`, the text the C# problems item shows. The Codicon tokens are the
-/// bar's own; **use it** in `sync_status_bar` in place of `format!("{}E {}W", ..)`.
+/// How much is wrong, in words.
 #[must_use]
 pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> String {
-    format!("$(error)  {errors}   $(warning)  {warnings}")
+    match (errors, warnings) {
+        (0, 0) => "No problems".to_owned(),
+        (_, 0) => counted(errors, "error"),
+        (0, _) => counted(warnings, "warning"),
+        _ => format!("{}, {}", counted(errors, "error"), counted(warnings, "warning")),
+    }
+}
+
+/// The color of these words.
+#[must_use]
+pub(in crate::app) const fn tone_of_problems(errors: usize, warnings: usize) -> Tone {
+    match (errors, warnings) {
+        (0, 0) => Tone::Go,
+        (0, _) => Tone::Held,
+        _ => Tone::Wrong,
+    }
 }
 
 impl HexApp {
@@ -117,6 +135,7 @@ impl HexApp {
             (self.status_slots.language, LANGUAGE_TIP),
             (self.status_slots.encoding, ENCODING_TIP),
             (self.status_slots.diagnostics, PROBLEMS_TIP),
+            (self.status_slots.indent, INDENT_TIP),
         ];
         let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
             slots
@@ -137,21 +156,37 @@ impl HexApp {
         }
 
         let counts = (self.status.errors, self.status.warnings);
-        if self.shell_state.status.problems_shown != Some(counts) {
-            self.shell_state.status.problems_shown = Some(counts);
-            let tint = (counts.0 > 0).then(|| self.theme.colors().error.with_alpha(0.12));
+        // Another theme has other colors.
+        let ink = self.ui.theme().of_tone(tone_of_problems(counts.0, counts.1));
+        let shown = Some((counts.0, counts.1, ink));
+        if self.shell_state.status.problems_shown != shown {
+            self.shell_state.status.problems_shown = shown;
             let index = self.status_slots.diagnostics;
             if let Some(item) = self
                 .ui
                 .get_mut::<StatusBar>(bar_id)
                 .and_then(|bar| bar.item_mut(index))
             {
-                item.background = tint;
+                item.color = Some(ink);
             }
         }
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
         self.shell_sync_note_item(bar_id);
+        self.shell_sync_scene_items(bar_id);
+    }
+
+    /// What is chosen in the scene and how many entities it has, while the Engine workspace is what one sees.
+    fn shell_sync_scene_items(&mut self, bar_id: WidgetId) {
+        let says = if self.engine_covers_workbench() { self.engine_says() } else { Default::default() };
+        if says != self.shell_state.status.scene_shown
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            for (index, text) in self.status_slots.scene.into_iter().zip(&says) {
+                bar.set_text(index, text);
+            }
+            self.shell_state.status.scene_shown = says;
+        }
     }
 
     /// The item with the notes of extensions (`hex.title_note`). It takes the room the other items on the left leave, so
@@ -173,25 +208,29 @@ impl HexApp {
         self.shell_state.status.note_next = note;
     }
 
-    /// The indent and notification items the shell adds to the bar (C# `indentItem`, the bell),
-    /// made once, the indent text written when it changes.
+    /// The items that the shell adds to the bar, made once, and how the file is indented, written when it changes.
     fn shell_sync_extra_status_items(&mut self, bar_id: WidgetId) {
-        if self.shell_state.status.indent.is_none()
+        if self.shell_state.status.bell.is_none()
             && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
         {
             let mode = |tip| bar.add_item("", true, true, tip);
             self.shell_state.status.modes = Some([COLUMNS_TIP, TAB_TIP].map(mode));
-            self.shell_state.status.indent = Some(bar.add_item("", true, true, INDENT_TIP));
-            self.shell_state.status.bell = Some(bar.add_item("$(bell)", true, true, BELL_TIP));
             self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
             self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
+            self.shell_state.status.bell = Some(bar.add_item("", true, true, BELL_TIP));
+        }
+        let has_told = self.shell_has_history();
+        if let Some(index) = self.shell_state.status.bell
+            && has_told != self.shell_state.status.has_told
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            bar.set_text(index, if has_told { "$(bell)" } else { "" });
+            self.shell_state.status.has_told = has_told;
         }
         self.shell_sync_module_status_items(bar_id);
         self.shell_sync_modes(bar_id);
-        let Some(index) = self.shell_state.status.indent else {
-            return;
-        };
-        // `Spaces: 4` or `Tab Size: 4`, nothing with no document open.
+        let index = self.status_slots.indent;
+        // Nothing with no document open.
         let now = if self.status_shows_document_fields() {
             self.read_active_editor(|_, widget| {
                 let indent = widget.document().indent();
@@ -208,8 +247,8 @@ impl HexApp {
         if self.shell_state.status.indent_shown != Some(now) {
             let text = match now {
                 Indent::None => String::new(),
-                Indent::Tabs(width) => format!("Tab Size: {width}"),
-                Indent::Spaces(width) => format!("Spaces: {width}"),
+                Indent::Tabs(width) => format!("Tabs of {width}"),
+                Indent::Spaces(width) => counted(width, "space"),
             };
             if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
                 bar.set_text(index, &text);
@@ -283,7 +322,7 @@ impl HexApp {
         let slots = &self.status_slots;
         let status = &self.shell_state.status;
         let pressed = [
-            (status.indent.unwrap_or(usize::MAX), Pressed::Indent),
+            (slots.indent, Pressed::Indent),
             (status.modes.map_or(usize::MAX, |modes| modes[0]), Pressed::Columns),
             (status.modes.map_or(usize::MAX, |modes| modes[1]), Pressed::TabMoves),
             (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
@@ -746,9 +785,9 @@ mod indent_tests {
     fn the_status_bar_says_how_the_file_on_screen_is_indented() {
         let (mut window, folder) = with_a_file("indent");
         for (name, text, said) in [
-            ("two.ts", "function a() {\n  if (b) {\n    c();\n  }\n}\n", "Spaces: 2"),
-            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tab Size: 4"),
-            ("four.rs", "fn a() {\n    if b {\n        c();\n    }\n}\n", "Spaces: 4"),
+            ("two.ts", "function a() {\n  if (b) {\n    c();\n  }\n}\n", "2 spaces"),
+            ("tabs.go", "func a() {\n\tif b {\n\t\tc()\n\t}\n}\n", "Tabs of 4"),
+            ("four.rs", "fn a() {\n    if b {\n        c();\n    }\n}\n", "4 spaces"),
         ] {
             let file = folder.join("project").join(name);
             fs::write(&file, text).expect("a file");
@@ -757,7 +796,7 @@ mod indent_tests {
                 window.frame();
                 let app = app(&mut window);
                 let bar = app.status_bar.expect("a status bar");
-                let at = app.shell_state.status.indent.expect("its item");
+                let at = app.status_slots.indent;
                 let bar = app.ui.get::<StatusBar>(bar).expect("a status bar");
                 assert_eq!(bar.text(at), said, "{name}");
             }

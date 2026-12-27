@@ -14,7 +14,7 @@ use std::time::Instant;
 use glam::{Vec2, vec2};
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::apply_lsp_edits;
-use horizon_core::{Insets, Origin, Rect};
+use horizon_core::{Origin, Rect};
 use horizon_text::TextPosition;
 use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, TextEdit};
 use horizon_ui::floating_window::WINDOW_CLOSING;
@@ -67,7 +67,6 @@ use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
 
-const ENGINE_CARD_MARGIN: f32 = 8.0;
 /// How long after files were let go the pointer is asked for its place.
 const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
 /// The largest the live picture beside a scene's text gets.
@@ -460,6 +459,12 @@ impl super::HexApp {
         self.engine_state.active
     }
 
+    /// What the status bar says of the scene in the workspace.
+    pub(super) fn engine_says(&self) -> [String; 2] {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.map(EngineWorkspaceView::says).unwrap_or_default()
+    }
+
     /// Gives the frame the world of the 3D document that is on show, after the interface was painted.
     /// Returns whether the rendering statistics of the viewport are open.
     pub(super) fn engine_draw_3d(&self, card: Option<&horizon::graphics::Card>, frame: &mut horizon::Frame) -> bool {
@@ -500,14 +505,12 @@ impl super::HexApp {
         let id = self.engine_mount();
         self.ui.set_visible(id, true);
         // The widget is a root of the Ui, and a root is placed from its anchor (the middle unless
-        // said): anchored to the top left, `position` is the corner and the toolbar sits at the top
-        // of the body with the card's 8px margin all round.
-        let card = body_rect.inset(Insets::all(ENGINE_CARD_MARGIN));
+        // said): anchored to the top left, `position` is the corner.
         if let Some(style) = self.ui.style_mut(id) {
             style.anchor = Origin::TopLeft;
             style.pivot = Some(Origin::TopLeft);
-            style.position = vec2(card.x, card.y);
-            style.size = vec2(card.width.max(320.0), card.height.max(200.0));
+            style.position = vec2(body_rect.x, body_rect.y);
+            style.size = vec2(body_rect.width.max(320.0), body_rect.height.max(200.0));
         }
     }
 

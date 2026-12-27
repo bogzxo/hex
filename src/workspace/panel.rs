@@ -38,7 +38,7 @@ use crate::words::counted;
 const MAX_KNOWN_GIT_CHANGES: usize = 4096;
 
 const DEFAULT_ROW_HEIGHT: f32 = ListRow::HEIGHT;
-const HEADER_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
+const HEADER_HEIGHT: f32 = crate::look::height::HEAD;
 const FILTER_HEIGHT: f32 = 32.0;
 const CONFIRM_BAR_HEIGHT: f32 = 54.0;
 const INDENT_WIDTH: f32 = 16.0;
