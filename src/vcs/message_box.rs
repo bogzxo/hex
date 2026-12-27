@@ -1,14 +1,13 @@
 //! The field for the commit message. It is a small code editor, so the caret, selecting, Undo and several lines are those of a
 //! file. It grows with its text and scrolls from [`MOST_ROWS`] rows on.
 
-use horizon_ui::look::corner;
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, Phase};
 use horizon_text::TextPosition;
 use horizon_ui::editor::CodeEditor;
-use horizon_ui::theme::TextRole;
+use horizon_ui::look::{State, parts, text};
 use horizon_ui::{ContextMenuEntry, EventCtx, Paint, Theme, Widget};
 
 const MOST_ROWS: usize = 10;
@@ -20,7 +19,6 @@ pub(super) struct MessageBox {
     code: CodeEditor,
     /// Code is written in it too, and how long a line is can be seen.
     font: Font,
-    fill: Color,
     /// The text that the field and the draft of the repository both had last.
     known: String,
 }
@@ -44,8 +42,8 @@ impl MessageBox {
         // Tab goes on to the next field, a message has no indents.
         code.set_tab_moves_focus(true);
         code.document_mut().set_close_pairs(false);
-        code.set_font_size(12.5);
-        Self { code, font: Font::mono(), fill: Color::TRANSPARENT, known: String::new() }
+        code.set_font_size(text::SIDE);
+        Self { code, font: Font::mono(), known: String::new() }
     }
 
     pub(super) fn set_font(&mut self, font: Font) {
@@ -53,9 +51,7 @@ impl MessageBox {
     }
 
     pub(super) fn theme_changed(&mut self, theme: &Theme) {
-        self.fill = theme.field();
-        self.code.background = Some(self.fill);
-        self.code.set_font_size(theme.text_size(12.5, TextRole::Body));
+        self.code.background = Some(theme.field());
         self.code.theme_changed(theme);
     }
 
@@ -223,11 +219,9 @@ impl MessageBox {
 
     pub(super) fn paint(&self, field: Rect, ctx: &mut Paint<'_>, holds: bool, placeholder: &str, fraction: f32) {
         let theme = ctx.theme;
-        let radius = theme.radius(corner::FLOAT);
-        ctx.canvas.rounded_rect(field, radius, self.fill);
-        ctx.canvas.stroke_rect(field, radius, 1.0, if holds { theme.accent } else { theme.border });
-        let (seen, room) = self.rooms(field);
         let focused = ctx.focused && holds;
+        parts::field(ctx.canvas, theme, field, true, if focused { State::Pressed } else { State::Rest });
+        let (seen, room) = self.rooms(field);
         ctx.canvas.clipped(seen, |canvas| {
             let mut child = Paint {
                 canvas,
@@ -244,9 +238,8 @@ impl MessageBox {
             self.code.paint_between(&mut child, fraction);
         });
         if self.known.is_empty() && self.code.document().text().is_empty() {
-            let px = theme.text_size(12.5, TextRole::Body);
-            let text = super::widget::fit_text(ctx.font, placeholder, px, seen.width - 4.0);
-            super::widget::draw_text_centered_y(ctx.canvas, ctx.font, &text, seen.x + 1.0, seen.center().y, px, theme.muted);
+            let line = Rect::new(seen.x + 1.0, seen.y, seen.width - 4.0, self.row_height());
+            parts::word(ctx.canvas, ctx.font, line, placeholder, text::SIDE, theme.quiet());
         }
     }
 }

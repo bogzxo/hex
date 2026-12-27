@@ -1,7 +1,7 @@
 use super::*;
 use crate::vcs::repository::GitRepository;
 use crate::vcs::test_repository::make;
-use crate::vcs::{Answer, RowKind, SourceControl, SourceControlAction, guard};
+use crate::vcs::{Answer, SourceControl, SourceControlAction, guard};
 use horizon_tooling::process::hidden;
 use std::time::{Duration, Instant};
 
@@ -737,7 +737,7 @@ fn wait(vcs: &mut SourceControl, what: &str, done: impl Fn(&SourceControl) -> bo
 }
 
 #[test]
-fn the_panel_asks_in_place_of_the_changes() {
+fn git_waits_for_an_answer_and_asks_again_when_something_changes() {
     let scratch = Scratch::new("panel");
     let root = scratch.repository("a");
     for at in 0..7 {
@@ -746,18 +746,15 @@ fn the_panel_asks_in_place_of_the_changes() {
     let mut vcs = SourceControl::new();
     vcs.attach_workspace(vec![root.clone()]);
     wait(&mut vcs, "question", |vcs| vcs.repositories().first().is_some_and(|repo| repo.asks.is_some()));
-    let rows = vcs.rows();
-    let texts: Vec<&str> = rows.iter().map(|row| row.text.as_str()).collect();
-    assert_eq!(texts.iter().filter(|text| text.starts_with("filter.x")).count(), 5, "{texts:?}");
-    assert!(texts.contains(&"and 2 more"));
+    let asked = vcs.repositories()[0].asks.clone().unwrap();
+    assert_eq!(asked.shown.iter().filter(|said| said.starts_with("filter.x")).count(), 7, "{:?}", asked.shown);
+    assert!(asked.can_be_trusted());
     // It is said once in the panel, and beside it only in the status bar.
     assert!(vcs.last_notice().is_none());
     assert!(vcs.take_news().is_some_and(|news| news.contains("doesn't run git")) && vcs.take_news().is_none());
     vcs.set_amend(true);
     assert!(!vcs.is_amending() && !vcs.can_amend(), "there is no git that could");
-    let yes = rows.iter().find(|row| row.kind == RowKind::Button && row.text == "Trust This Repository").unwrap();
-    assert!(matches!(yes.primary_action, Some(SourceControlAction::TrustRepository { .. })));
-    vcs.dispatch(yes.primary_action.clone().unwrap());
+    vcs.dispatch(SourceControlAction::TrustRepository { repo: root.clone() });
     wait(&mut vcs, "status", |vcs| vcs.repositories()[0].status.is_some());
     assert!(vcs.repositories()[0].asks.is_none());
     vcs.set_amend(true);
@@ -797,19 +794,17 @@ fn the_panel_says_before_a_push_that_submodules_are_left_out() {
     let mut vcs = SourceControl::new();
     vcs.attach_workspace(vec![root.clone()]);
     wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
-    let told_of = |vcs: &SourceControl, part: &str| {
-        let rows = vcs.rows();
-        rows.iter().filter(|row| row.id.ends_with(part)).map(|row| row.text.clone()).collect::<Vec<_>>().join(" ")
-    };
-    let told = |vcs: &SourceControl| told_of(vcs, ":push");
-    assert!(told_of(&vcs, ":switch").is_empty());
+    let told = |vcs: &SourceControl| vcs.repositories()[0].before_push.clone().unwrap_or_default();
+    assert_eq!(vcs.repositories()[0].after_switch, None);
     assert!(told(&vcs).ends_with("git push --recurse-submodules=check"), "{}", told(&vcs));
     git(&root, &["config", "push.recurseSubmodules", "no"]);
     vcs.request_refresh(root.clone());
     wait(&mut vcs, "status without the line", |vcs| told(vcs).is_empty());
     git(&root, &["config", "submodule.recurse", "true"]);
     vcs.request_refresh(root);
-    wait(&mut vcs, "line about a switch", |vcs| told_of(vcs, ":switch").ends_with("git submodule update --recursive"));
+    wait(&mut vcs, "line about a switch", |vcs| {
+        vcs.repositories()[0].after_switch.as_ref().is_some_and(|said| said.ends_with("git submodule update --recursive"))
+    });
 }
 
 #[test]

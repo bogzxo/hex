@@ -22,6 +22,7 @@ pub mod merge;
 mod merge_panes;
 pub mod merge_widget;
 mod message_box;
+mod panel;
 pub mod permalink;
 pub mod process;
 pub mod rebase;
@@ -35,7 +36,6 @@ pub mod stories;
 pub(crate) mod test_repository;
 pub mod trust;
 pub mod view;
-pub mod widget;
 pub mod worker;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -95,12 +95,10 @@ pub use trust::Asked;
 pub use view::{
     BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
     DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice, NoticeKind, RefKind,
-    OpenRequest, PendingConfirm, RemotePlan, RepositoryState, RowAction, RowKind, RowTone,
-    SHORTCUT_COMMIT, SHORTCUT_DISCARD, SHORTCUT_STAGE_TOGGLE, SHORTCUT_VIEW, SectionKind,
-    SidebarMode, SmartCommitMode, SourceControlAction, SourceControlRow, StashState,
-    branch_choices, commit_menu, commit_row_menu, context_menu_for_row, remote_menu, sync_text,
+    OpenRequest, RemotePlan, RepositoryState, SectionKind, SmartCommitMode, SourceControlAction, StashState,
+    branch_choices, commit_menu, commit_row_menu, remote_menu, sync_text,
 };
-pub use widget::{GitGraphWidget, SharedSourceControl, SourceControlView};
+pub use panel::{SharedSourceControl, SourceControlView};
 pub use worker::{FileVersions, VcsEvent, VcsRequest, VcsWorker, WakeCallback};
 
 /// How long after the first look at a repository its first fetch in the background comes.
@@ -123,7 +121,6 @@ pub struct SourceControl {
     no_verify: bool,
     sign_off: bool,
     filter: String,
-    closed_sections: HashSet<String>,
     history: HistoryState,
     diff: DiffState,
     blame: BlameState,
@@ -137,8 +134,10 @@ pub struct SourceControl {
     news: Option<String>,
     open_requests: Vec<OpenRequest>,
     dirty: bool,
-    /// Changes whenever something [`Self::rows`] is built from may have.
+    /// Changes whenever something that the panel lists may have.
     rows_revision: u64,
+    /// Counts whenever something the panel says may have changed.
+    changes: u64,
     /// The commit box's Amend checkbox.
     amend: bool,
     /// Repositories (by key) busy with a slow remote step, and what it is.
@@ -257,7 +256,6 @@ impl Default for SourceControl {
             no_verify: false,
             sign_off: false,
             filter: String::new(),
-            closed_sections: HashSet::new(),
             history: HistoryState::default(),
             diff: DiffState::default(),
             blame: BlameState::default(),
@@ -271,6 +269,7 @@ impl Default for SourceControl {
             open_requests: Vec::new(),
             dirty: false,
             rows_revision: next_rows_revision(),
+            changes: 0,
             amend: false,
             busy: HashMap::new(),
             last_failure: None,
@@ -322,7 +321,7 @@ impl SourceControl {
         self.enabled = enabled;
         self.rows_changed();
         process::set_enabled(enabled);
-        self.dirty = true;
+        self.touched();
         if enabled {
             self.request_discovery();
         }
@@ -349,10 +348,15 @@ impl SourceControl {
     pub fn attach_workspace(&mut self, roots: Vec<PathBuf>) {
         self.workspace_roots = roots;
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
         if self.enabled {
             self.request_discovery();
         }
+    }
+
+    /// The first folder of the workspace, where a new repository would be.
+    pub(crate) fn first_root(&self) -> Option<&Path> {
+        self.workspace_roots.first().map(PathBuf::as_path)
     }
 
     /// Adds a workspace folder root and refreshes discovery.
@@ -363,7 +367,7 @@ impl SourceControl {
         }
         self.workspace_roots.push(root);
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
         if self.enabled {
             self.request_discovery();
         }
@@ -376,7 +380,7 @@ impl SourceControl {
         self.workspace_roots.retain(|r| path_key(r) != key);
         self.rows_changed();
         if self.workspace_roots.len() != before {
-            self.dirty = true;
+            self.touched();
             if self.enabled {
                 self.request_discovery();
             }
@@ -397,7 +401,7 @@ impl SourceControl {
     pub fn set_active_repository(&mut self, repo: Option<PathBuf>) {
         self.active_repo = repo;
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
     }
 
     #[must_use]
@@ -522,7 +526,7 @@ impl SourceControl {
         self.history.repo = Some(repo.clone());
         self.history.revision = revision.clone();
         self.history.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadHistory {
             repo,
@@ -539,7 +543,7 @@ impl SourceControl {
         self.history.repo = Some(repo.clone());
         self.history.file_path = Some(path.clone());
         self.history.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadFileHistory {
             repo,
@@ -557,7 +561,7 @@ impl SourceControl {
         self.diff.path = Some(path.clone());
         self.diff.staged = staged;
         self.diff.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadDiff {
             repo,
@@ -716,7 +720,7 @@ impl SourceControl {
         self.last_switch = Some((repo.clone(), name.clone(), kind));
         // Git may take some seconds over a large folder.
         self.last_notice = Some(Notice { text: format!("Switching to {name}..."), kind: NoticeKind::UnderWay });
-        self.dirty = true;
+        self.touched();
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::SwitchBranch {
             repo,
@@ -783,7 +787,7 @@ impl SourceControl {
         self.blame.repo = Some(repo.clone());
         self.blame.path = Some(path.clone());
         self.blame.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadBlame {
             repo,
@@ -798,10 +802,14 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        if !is_same(&self.graph.repo, &repo) {
+            self.graph.rows.clear();
+            self.rows_changed();
+        }
         self.graph.repo = Some(repo.clone());
         self.graph.revision = revision.clone();
         self.graph.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker.send(VcsRequest::LoadGraph {
             repo,
@@ -809,11 +817,6 @@ impl SourceControl {
             max_count,
             generation,
         });
-    }
-
-    pub fn select_graph_row(&mut self, index: Option<usize>) {
-        self.graph.selected_index = index.filter(|&i| i < self.graph.rows.len());
-        self.dirty = true;
     }
 
     /// Asks for the address of a place on the web pages of the remote, to copy it or to open it.
@@ -839,9 +842,13 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        if !is_same(&self.stashes.repo, &repo) {
+            self.stashes.entries.clear();
+            self.rows_changed();
+        }
         self.stashes.repo = Some(repo.clone());
         self.stashes.loading = true;
-        self.dirty = true;
+        self.touched();
         let generation = self.generation;
         self.worker
             .send(VcsRequest::LoadStashes { repo, generation });
@@ -1054,7 +1061,7 @@ impl SourceControl {
                 text: format!("Still busy: {text}"),
                 kind: NoticeKind::Info,
             });
-            self.dirty = true;
+            self.touched();
             return true;
         }
         false
@@ -1138,7 +1145,7 @@ impl SourceControl {
     pub fn sync(&mut self, repo: PathBuf) {
         if self.enabled && self.confirm_sync && !self.is_busy(&repo) {
             self.open_requests.push(OpenRequest::Sync(repo));
-            self.dirty = true;
+            self.touched();
         } else {
             self.sync_now(repo);
         }
@@ -1296,7 +1303,7 @@ impl SourceControl {
             text: text.to_owned(),
             kind: NoticeKind::Error,
         });
-        self.dirty = true;
+        self.touched();
     }
 
     /// The last thing that went wrong, with its follow-up buttons and all of git's words.
@@ -1319,7 +1326,7 @@ impl SourceControl {
                 body: format!("```text\n{}\n```\n", failure.details),
                 is_patch: false,
             });
-            self.dirty = true;
+            self.touched();
         }
     }
 
@@ -1395,7 +1402,7 @@ impl SourceControl {
             return;
         }
         self.amend = amend;
-        self.dirty = true;
+        self.touched();
         if amend {
             if let Some(repo) = self.active_repository().map(Path::to_path_buf) {
                 if self.commit_draft_for(&repo).trim().is_empty() {
@@ -1481,7 +1488,7 @@ impl SourceControl {
             None => history.original.clone(),
         };
         self.commit_drafts.insert(key, text);
-        self.dirty = true;
+        self.touched();
     }
 
     /* Hunk and line staging from the diff view, single changes from the editor's gutter */
@@ -1773,7 +1780,7 @@ impl SourceControl {
                 text: "Reverted the change.".to_owned(),
                 kind: NoticeKind::Info,
             });
-            self.dirty = true;
+            self.touched();
         }
         reverted
     }
@@ -1899,7 +1906,7 @@ impl SourceControl {
                         text: "Enter a commit message before amending.".to_owned(),
                         kind: NoticeKind::Error,
                     });
-                    self.dirty = true;
+                    self.touched();
                 } else {
                     self.amend(repo, message);
                 }
@@ -1958,9 +1965,6 @@ impl SourceControl {
                 self.abort_operation(repo, operation)
             }
             SourceControlAction::InitRepository { folder } => self.init_repository(folder),
-            SourceControlAction::ToggleSection { repo, section } => {
-                self.toggle_section(&repo, section);
-            }
             SourceControlAction::SelectRepository { repo } => {
                 self.set_active_repository(Some(repo));
             }
@@ -2069,7 +2073,7 @@ impl SourceControl {
                 self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), kind: NoticeKind::Info });
             }
         }
-        self.dirty = true;
+        self.touched();
     }
 
     /// Asks what has to be asked before something writes in `repo` that doesn't go through the worker. Whether it may
@@ -2090,17 +2094,30 @@ impl SourceControl {
             Some(question) => question.requests.extend(request),
             None => self.questions.push_back(Question { repo, asked, requests: request.into_iter().collect() }),
         }
-        self.dirty = true;
+        self.touched();
     }
 
     /// Non-blocking drain of completed background events. Returns `true` if UI state changed.
     pub fn pump(&mut self) -> bool {
-        let mut changed = std::mem::take(&mut self.dirty);
-        let events = self.worker.drain();
-        for event in events {
-            changed |= self.apply_event(event);
+        let mut came = false;
+        for event in self.worker.drain() {
+            came |= self.apply_event(event);
         }
-        changed
+        if came {
+            self.changes += 1;
+        }
+        std::mem::take(&mut self.dirty) | came
+    }
+
+    /// Something else is to be shown.
+    fn touched(&mut self) {
+        self.dirty = true;
+        self.changes += 1;
+    }
+
+    /// While it stays the same, so does everything that the panel says.
+    pub(crate) const fn changes(&self) -> u64 {
+        self.changes
     }
 
     fn apply_event(&mut self, event: VcsEvent) -> bool {
@@ -2314,16 +2331,10 @@ impl SourceControl {
                 if generation < self.generation && !shown {
                     return false;
                 }
-                let selected = self
-                    .graph
-                    .selected_index
-                    .and_then(|i| self.graph.rows.get(i))
-                    .filter(|_| shown)
-                    .and_then(|old| rows.iter().position(|r| r.commit.hash == old.commit.hash));
                 self.graph.repo = Some(repo);
-                self.graph.selected_index = selected.or((!rows.is_empty()).then_some(0));
                 self.graph.rows = rows;
                 self.graph.loading = false;
+                self.rows_changed();
                 true
             }
             VcsEvent::CommitShown {
@@ -2356,6 +2367,7 @@ impl SourceControl {
                 self.stashes.repo = Some(repo);
                 self.stashes.entries = entries;
                 self.stashes.loading = false;
+                self.rows_changed();
                 true
             }
             VcsEvent::StashPatchLoaded {
@@ -2584,14 +2596,14 @@ impl SourceControl {
     pub fn set_commit_message(&mut self, message: String) {
         if let Some(repo) = self.active_repository().map(Path::to_path_buf) {
             self.commit_drafts.insert(path_key(&repo), message);
-            self.dirty = true;
+            self.touched();
         }
     }
 
     /// How long the first line of a message and the others may be before the panel says so.
     pub fn set_message_lengths(&mut self, subject: usize, line: usize) {
         self.message_lengths = [subject, line];
-        self.dirty = true;
+        self.touched();
     }
 
     pub(crate) fn message_lengths(&self) -> [usize; 2] {
@@ -2609,13 +2621,13 @@ impl SourceControl {
     pub fn set_smart_commit(&mut self, mode: SmartCommitMode) {
         self.smart_commit = mode;
         self.rows_changed();
-        self.dirty = true;
+        self.touched();
     }
 
     pub fn set_commit_flags(&mut self, no_verify: bool, sign_off: bool) {
         self.no_verify = no_verify;
         self.sign_off = sign_off;
-        self.dirty = true;
+        self.touched();
     }
 
     /// Sets the Source Control changes filter string.
@@ -2623,38 +2635,13 @@ impl SourceControl {
         if self.filter != filter {
             self.filter = filter;
             self.rows_changed();
-            self.dirty = true;
+            self.touched();
         }
     }
 
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
-    }
-
-    /// Toggles collapsed state for a repository section (`Conflicts`, `Staged`, `Changes`).
-    pub fn toggle_section(&mut self, repo: &Path, section: SectionKind) {
-        let id = view::section_id(repo, section);
-        if !self.closed_sections.remove(&id) {
-            self.closed_sections.insert(id);
-        }
-        self.rows_changed();
-        self.dirty = true;
-    }
-
-    /// Builds the current Source Control sidebar rows for rendering in `horizon_ui::TreeView`.
-    #[must_use]
-    pub fn rows(&self) -> Vec<SourceControlRow> {
-        view::build_rows(
-            self.enabled,
-            self.available,
-            &self.workspace_roots,
-            &self.repos,
-            self.active_repository(),
-            &self.filter,
-            &self.closed_sections,
-            self.smart_commit,
-        )
     }
 
     /// Returns the commit box view model for the active repository.
@@ -2706,13 +2693,6 @@ impl SourceControl {
         &self.stashes
     }
 
-    /// The stashes whose message has what is typed in the filter field.
-    #[must_use]
-    pub fn shown_stashes(&self) -> Vec<&stash::GitStashEntry> {
-        let wanted = self.filter.trim().to_lowercase();
-        self.stashes.entries.iter().filter(|entry| entry.message.to_lowercase().contains(&wanted)).collect()
-    }
-
     /// Drains commit/stash text previews (`git show`, `git stash show -p`) for the host viewer.
     pub fn take_detail_previews(&mut self) -> Vec<DetailPreview> {
         std::mem::take(&mut self.detail_previews)
@@ -2726,6 +2706,26 @@ impl SourceControl {
     #[must_use]
     pub fn last_notice(&self) -> Option<&Notice> {
         self.last_notice.as_ref()
+    }
+
+    /// What went wrong, when the last notice is about it.
+    #[must_use]
+    pub fn failure_told(&self) -> Option<&Failure> {
+        let notice = self.last_notice.as_ref().filter(|notice| notice.is_error())?;
+        self.last_failure.as_ref().filter(|failure| notice.text.ends_with(&failure.sentence()))
+    }
+
+    /// Somebody has read the notice.
+    pub fn close_notice(&mut self) {
+        if self.last_notice.take().is_some() {
+            self.touched();
+        }
+    }
+
+    /// What the slow step of a repository says about itself, such as `Pushing...`.
+    #[must_use]
+    pub fn busy_with(&self, repo: &Path) -> Option<&str> {
+        self.busy.get(&path_key(repo)).map(String::as_str)
     }
 
     /// The comparison that was asked for last gets a tab that stays.
@@ -2742,7 +2742,7 @@ impl SourceControl {
         self.rows_revision = next_rows_revision();
     }
 
-    /// Rows built at the same revision are the same.
+    /// While it stays the same, so do the files, commits and stashes that the panel lists.
     pub(crate) fn rows_revision(&self) -> u64 {
         self.rows_revision
     }
@@ -3020,12 +3020,6 @@ mod tests {
 
         git(&folder, &["commit", "-q", "--allow-empty", "-m", "two"]);
         wait(&mut vcs, "second commit", |v| subjects(v) == ["two", "one"]);
-        assert_eq!(
-            vcs.graph().selected_index,
-            Some(1),
-            "the selection stays on its commit"
-        );
-
         git(&folder, &["checkout", "-q", "HEAD~1"]);
         wait(&mut vcs, "checkout", |v| {
             let rows = &v.graph().rows;
@@ -3037,10 +3031,6 @@ mod tests {
         git(&folder, &["add", "a.txt"]);
         git(&folder, &["stash", "push", "-q", "-m", "later"]);
         wait(&mut vcs, "stash", |v| v.stashes().entries.len() == 1);
-        for (typed, found) in [("LATE", 1), ("never", 0), ("", 1)] {
-            vcs.set_filter(typed.to_owned());
-            assert_eq!(vcs.shown_stashes().len(), found, "{typed}");
-        }
 
         // An explicit refresh loads it again, and an answer overtaken by another request still ends the loading.
         vcs.request_refresh_all();

@@ -29,8 +29,8 @@ use horizon_ui::look::files::kind_of;
 use crate::bridge::SidebarView;
 use horizon_ui::look::parts::Variant;
 use horizon_ui::controls::{Breadcrumbs, Button};
-use horizon_ui::lists::{LineList, ListLine};
-use horizon_ui::look::{Icon, height, space};
+use horizon_ui::lists::{LineList, LineSign, ListLine};
+use horizon_ui::look::{Icon, Ink, height, space};
 use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
@@ -446,7 +446,7 @@ impl HexApp {
                 let is_impl = it.name.starts_with("impl ") || it.name == "impl";
                 let (sign, kind) = if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) };
                 ListLine {
-                    sign: Icon::named(sign).map(|sign| (sign, kind)),
+                    sign: Icon::named(sign).map(|sign| LineSign::Icon(sign, Ink::Code(kind))),
                     name: it.name.clone(),
                     says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Neutral)],
                     depth: if flat { 0 } else { it.depth },

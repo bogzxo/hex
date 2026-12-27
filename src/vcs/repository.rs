@@ -21,7 +21,7 @@ use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
 use super::trust::{self, AtHand};
 use super::view::RefKind;
 use super::status::{
-    GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
+    Compared, GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
     repo_relative,
 };
 use crate::editor::{TextEncoding, decode_bytes, detect_encoding, encode_text, legacy};
@@ -124,12 +124,20 @@ impl GitRepository {
             return Err(res.said());
         }
         let mut status = GitStatus::parse(&self.root, &res.output);
+        let has_two_sides = status.has_two_sides();
         if status.has_changed_lines() {
             // Without it the files are there all the same, only not how much is new in them.
-            let count = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "HEAD", "--"];
-            let counted = process::run(&self.root, &count, None, DEFAULT_TIMEOUT);
-            if counted.ok() {
-                status.count_lines(&counted.output);
+            let mut count = |between: &[&str], compared| {
+                let arguments = [&["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv"][..], between, &["--"]].concat();
+                let counted = process::run(&self.root, &arguments, None, DEFAULT_TIMEOUT);
+                if counted.ok() {
+                    status.count_lines(&counted.output, compared);
+                }
+            };
+            count(&["HEAD"], Compared::CommitAndFiles);
+            if has_two_sides {
+                count(&["--cached"], Compared::CommitAndStaged);
+                count(&[], Compared::StagedAndFiles);
             }
         }
         Ok(status)

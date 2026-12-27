@@ -13,7 +13,6 @@ hex ExplorerPanel, the files of a project with Git, drag and new files
 hex ExtensionContributedView, what an extension draws
 hex ExtensionsManagerView, the extensions and what they may do
 hex FrameDecoration, the frame of the program's own window
-hex GitGraphWidget, the graph of commits
 hex GuidedSetupWindow, the first steps for a tool that is missing
 hex HidlBuildCenterWindow, builds of a HIDL project
 hex HidlProjectConfigWindow, the settings of a HIDL project

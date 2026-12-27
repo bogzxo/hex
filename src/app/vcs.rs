@@ -57,7 +57,7 @@ use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 
 use crate::bridge::AppAction;
-use crate::dock::DockWorkbenchHost;
+use crate::dock::{DockWorkbenchHost, SIDEBAR_ID};
 use crate::editor::{ChangeAction, DiffKind, EditorViewConfig, write_atomic};
 use crate::preview::{file_size_text, is_picture_path};
 use crate::vcs::permalink::{LinkUse, LinkedPlace};
@@ -66,7 +66,7 @@ use crate::vcs::repository::GitRepository;
 use crate::vcs::{
     BinaryVersions, DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
-    MergeWorkResult, Notice, OpenRequest, format_relative_time, merge_draft_key, now_unix_secs,
+    MergeWorkResult, Notice, OpenRequest, SourceControlView, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
 };
 
@@ -433,9 +433,26 @@ impl super::HexApp {
         vcs.repositories().first().map(|r| r.root.clone())
     }
 
-    /// Routes `Action::Custom("vcs:...")` emitted by `SourceControlView`, `GitGraphWidget`, or
-    /// `MergeConflictView`. Returns `true` when the action was handled.
+    /// Find searches in the lists of the panel while that has the keyboard. False where somebody works in something else.
+    pub(super) fn vcs_takes_find(&mut self) -> bool {
+        if self.keyboard_pane().as_deref() != Some(SIDEBAR_ID) {
+            return false;
+        }
+        let panel = self.vcs_panel;
+        let found = self.with_sidebar_ui(|ui| {
+            let panel = panel.filter(|panel| ui.focused() == Some(*panel))?;
+            ui.get_mut::<SourceControlView>(panel).map(SourceControlView::search)
+        });
+        found.flatten().is_some()
+    }
+
+    /// Routes `Action::Custom("vcs:...")` emitted by `SourceControlView` or `MergeConflictView`.
+    /// Returns `true` when the action was handled.
     pub(super) fn vcs_handle_custom_action(&mut self, raw: &str) -> bool {
+        if let Some(command) = raw.strip_prefix("vcs:run:") {
+            self.queue.push(AppAction::RunCommand(command.to_owned()));
+            return true;
+        }
         if let Some(path_str) = raw.strip_prefix("vcs:open_file:") {
             self.queue
                 .push(AppAction::OpenFile(PathBuf::from(path_str)));

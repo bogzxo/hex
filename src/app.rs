@@ -2614,6 +2614,7 @@ impl HexApp {
                 }
                 self.mount_active_editor();
             }
+            AppAction::FindInFile if self.vcs_takes_find() => {}
             AppAction::FindInFile => {
                 self.with_editor(|ed| {
                     if let Some(widget) = ed.active_widget_mut() {
