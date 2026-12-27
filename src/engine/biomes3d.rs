@@ -1344,6 +1344,7 @@ impl Stroke {
         let weights: Vec<_> = under.iter().map(known).collect();
         let gaps: Vec<_> = under.iter().map(|(cell, _)| gap_at(*cell)).collect();
         let trunks: Vec<_> = under.iter().map(|(cell, _)| self.trunks.contains(cell)).collect();
+        let _slow = SlowRender::scope("the kinds of a biome", "sow");
         // Where something may stand, for each way of keeping off.
         let mut free: Vec<(Keeps, Vec<bool>)> = vec![];
         let mut shown = std::mem::take(world.resources.get_or_default::<Plants3D>());
