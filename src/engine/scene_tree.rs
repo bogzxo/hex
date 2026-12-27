@@ -537,7 +537,7 @@ impl SceneTree {
                 match thumb.map(|path| (path, shown.thumbs.of(path))) {
                     Some((path, thumb @ Thumb::Ready(_))) => {
                         let area = Rect::new(picture.x, row.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                        thumbs::paint(canvas, t, font, area, &thumb, path, true, if is_seen { 1.0 } else { OFF });
+                        thumbs::paint(canvas, t, area, &thumb, path, true, if is_seen { 1.0 } else { OFF });
                     }
                     _ => {
                         let ink = if is_chosen { t.chosen_ink() } else { t.quiet() };

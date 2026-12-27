@@ -11,10 +11,10 @@ use horizon::render3d::nanite::payload::ClusterReader;
 use horizon_graphics::{Filter, Image};
 
 /// The side of the thumbnail, and how many samples a pixel has along each axis.
-const SIDE: usize = 64;
+const SIDE: usize = super::thumbs::LARGE as usize;
 const SAMPLES: usize = 3;
 /// The empty rim, in pixels.
-const RIM: f32 = 3.0;
+const RIM: f32 = 2.0;
 /// The largest level of a texture that is read for it.
 const TEXTURE: u32 = 256;
 

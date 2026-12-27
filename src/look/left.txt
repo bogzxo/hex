@@ -29,10 +29,9 @@
 1 editor/diff/meaning.rs
 5 editor/diff/view.rs
 1 editor/split.rs
-7 engine.rs
-8 engine/assets_dock.rs
+6 engine.rs
+1 engine/assets_dock/cards.rs
 12 engine/color_popover.rs
-1 engine/environment3d.rs
 1 engine/gizmos3d.rs
 3 engine/marker_kinds.rs
 3 engine/marker_list.rs
@@ -43,10 +42,10 @@
 1 engine/rig3d/bones.rs
 2 engine/rig3d/colliders.rs
 2 engine/rig3d/view.rs
-3 engine/scene_tree.rs
 1 engine/side_preview.rs
-2 engine/thumbs.rs
+1 engine/thumbs.rs
 1 engine/trails.rs
+1 engine/typing.rs
 16 engine/viewport.rs
 5 engine/viewport3d.rs
 2 engine/world3d.rs

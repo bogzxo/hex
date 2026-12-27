@@ -266,7 +266,7 @@ impl Brush<'_, '_> {
                 }
                 if let Some(path) = picture {
                     let thumb = place(x, control::SWATCH);
-                    thumbs::paint(self.canvas, self.t, self.font, thumb, &self.thumbs.get(path), path, true, 1.0);
+                    thumbs::paint(self.canvas, self.t, thumb, &self.thumbs.get(path), path, true, 1.0);
                     x = thumb.right() + space::INNER;
                 }
                 let said;
@@ -340,7 +340,7 @@ pub(in super::super) fn paint_items(
                     head = Rect::new(row.x, y + space::EDGE, row.width, TILE);
                     let tile = Rect::new(head.x, head.y, TILE, TILE);
                     if let Some(path) = picture {
-                        thumbs::paint(brush.canvas, t, font, tile, &thumbs.get(path), path, true, 1.0);
+                        thumbs::paint(brush.canvas, t, tile, &thumbs.get(path), path, true, 1.0);
                     } else {
                         brush.canvas.rounded_rect(tile, corner::BUTTON, t.chosen());
                         parts::sign(brush.canvas, tile, *icon, icon::USUAL, t.chosen_ink());

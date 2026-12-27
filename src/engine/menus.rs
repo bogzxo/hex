@@ -240,7 +240,7 @@ impl EngineWorkspaceView {
             Sign::File(file) => {
                 let side = icon::USUAL + space::TIGHT;
                 let picture = Rect::new(area.center().x - side * 0.5, area.center().y - side * 0.5, side, side);
-                thumbs::paint(ctx.canvas, t, ctx.font, picture, &self.thumbs.of(&file), &file, false, 1.0);
+                thumbs::paint(ctx.canvas, t, picture, &self.thumbs.of(&file), &file, false, 1.0);
             }
             Sign::Marker(at) => {
                 let Some(kind) = self.names.index.kinds.get(at) else { return };

@@ -392,6 +392,21 @@ pub fn badge(canvas: &mut Canvas, font: &Font, t: &Theme, right: f32, y: f32, sa
     area
 }
 
+/// A stretch of time in a lane, in the color of what takes it, with its name as far as there is room.
+pub fn stretch(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, ink: Color, said: &str) {
+    canvas.rounded_rect(area, corner::FIELD, ink.with_alpha(0.24));
+    canvas.stroke_rect(area, corner::FIELD, line::THIN, ink.with_alpha(0.6));
+    let words = Rect::new(area.x + space::NEAR, area.y, (area.width - space::NEAR * 2.0).max(0.0), area.height);
+    word(canvas, font, words, said, text::SMALL, t.ink());
+}
+
+/// Takes the corners off something that was drawn as a rectangle, with the color of what it lies on.
+pub fn round_off(canvas: &mut Canvas, area: Rect, radius: f32, ground: Color) {
+    // So wide that it reaches into the corner from the round line on.
+    let wide = (radius * 0.5).ceil();
+    canvas.stroke_rect(area.expand(wide), radius + wide, wide, ground);
+}
+
 /// Dots that say somebody has set this and it isn't what holds by itself.
 pub fn dot(canvas: &mut Canvas, t: &Theme, at: Vec2) {
     canvas.circle(at, control::DOT, t.accent);

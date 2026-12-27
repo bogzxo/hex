@@ -71,7 +71,6 @@ impl Widget for MorphPicture {
             thumbs::paint(
                 ctx.canvas,
                 ctx.theme,
-                ctx.font,
                 ctx.bounds,
                 &Thumb::Icon,
                 &self.path,
@@ -83,7 +82,6 @@ impl Widget for MorphPicture {
             thumbs::paint(
                 ctx.canvas,
                 ctx.theme,
-                ctx.font,
                 ctx.bounds,
                 &self.thumb,
                 &self.path,

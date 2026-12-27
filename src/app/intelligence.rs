@@ -636,7 +636,7 @@ impl super::HexApp {
         };
         st.pictures.poll();
         let picture = match st.pictures.of(file) {
-            Thumb::Ready(picture) => Some(picture),
+            Thumb::Ready(shot) => Some(shot.small),
             _ => None,
         };
         let waits = st.pictures.pending();

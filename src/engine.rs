@@ -167,13 +167,23 @@ enum Hit {
     Property(Property),
     Choice(Property, String),
     DockTab(Tab),
+    /// The list of the kinds of files.
+    AssetKinds,
     AssetCategory(Category),
+    /// Whether the files of the folders below stand among the others.
+    AssetDeep,
     AssetSearch,
-    AssetList,
+    EndAssetSearch,
+    AssetSize,
     Asset(usize),
+    /// The card of a folder, by its way from that of the project on.
+    AssetFolder(Rc<str>),
+    /// One of the folders above the one that is shown.
+    AssetWay(Rc<str>),
     /// The textures below the card of a model.
     AssetFold(usize),
     Severity(Option<Severity>),
+    ClearConsole,
     ConsoleLocation(usize),
     ProfilerHint,
     /// A folded run of numbered siblings in the tree.
@@ -521,6 +531,8 @@ enum Popup {
     Tags(Property, Vec<String>),
     /// The kinds of markers.
     Kinds,
+    /// Those of the files of the project.
+    Files,
 }
 
 /// How well a name fits what is typed, which is in lower case: 0 when that is a whole word of it, 1 when a word begins with
@@ -570,6 +582,7 @@ impl Popup {
             Self::Components => Some(Hit::AddComponent),
             Self::Options(property, _) | Self::Tags(property, _) => Some(Hit::Property(property.clone())),
             Self::Kinds => Some(Hit::PlaceMarks),
+            Self::Files => Some(Hit::AssetKinds),
             Self::Prefabs => None,
         }
     }
@@ -589,6 +602,8 @@ enum Drag {
         index: usize,
         start: Vec2,
     },
+    /// The slider with the size of the cards.
+    AssetSize(Rect),
     Gizmo {
         id: usize,
         handle: Handle,
@@ -1798,6 +1813,7 @@ impl EngineWorkspaceView {
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
+            Popup::Files => self.dock.kinds_menu(),
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -2394,18 +2410,35 @@ impl EngineWorkspaceView {
                 self.dock.tab = tab;
                 self.dock.offset = 0.0;
             }
+            Hit::AssetKinds => {
+                self.popup = if matches!(self.popup, Some(Popup::Files)) { None } else { Some(Popup::Files) };
+            }
             Hit::AssetCategory(category) => {
-                self.dock.category = category;
-                self.dock.offset = 0.0;
+                (self.dock.category, self.dock.offset) = (category, 0.0);
+                self.popup = None;
+            }
+            Hit::AssetDeep => {
+                (self.dock.is_deep, self.dock.offset) = (!self.dock.is_deep, 0.0);
+                self.popup = None;
             }
             Hit::AssetSearch => self.begin_edit(Edit::Assets, self.dock.search.clone()),
-            Hit::AssetList => {
-                self.dock.list = !self.dock.list;
+            Hit::EndAssetSearch => {
+                self.dock.search.clear();
                 self.dock.offset = 0.0;
             }
+            Hit::AssetSize => {
+                let area = self.hits.borrow().iter().rfind(|region| region.hit == Hit::AssetSize).map(|region| region.area);
+                if let Some(area) = area {
+                    self.drag = Some(Drag::AssetSize(area));
+                    self.dock.size = parts::share_at(area, point.x);
+                }
+            }
+            Hit::AssetWay(folder) => self.dock.go_to(&folder),
+            Hit::AssetFolder(folder) if double => self.dock.go_to(&folder),
+            Hit::AssetFolder(folder) => (self.dock.chosen_folder, self.dock.selected) = (Some(folder), None),
             Hit::AssetFold(model) => self.dock.fold(model),
             Hit::Asset(index) => {
-                self.dock.selected = Some(index);
+                (self.dock.selected, self.dock.chosen_folder) = (Some(index), None);
                 if double {
                     if let Some(path) = self.dock.files.get(index).cloned() {
                         match Category::path(&path) {
@@ -2428,6 +2461,7 @@ impl EngineWorkspaceView {
                 self.dock.severity = severity;
                 self.dock.offset = 0.0;
             }
+            Hit::ClearConsole => self.dock.clear_console(),
             Hit::ConsoleLocation(index) => {
                 if let Some((mut path, row, col)) = self
                     .dock
@@ -2950,6 +2984,7 @@ impl EngineWorkspaceView {
         match &self.drag {
             Some(Drag::Range { .. }) => return self.slide(at.x),
             Some(Drag::Environment { .. }) => return self.slide_environment(at.x),
+            Some(Drag::AssetSize(area)) => return self.dock.size = parts::share_at(*area, at.x),
             Some(Drag::Popover { part, .. }) => {
                 let part = *part;
                 if self
@@ -3305,8 +3340,8 @@ impl Widget for EngineWorkspaceView {
             self.paint_document(ctx, &layout, drag, dragged, &mut hits);
         }
         self.paint_edge(ctx, layout.view);
-        self.dock
-            .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
+        let around = assets_dock::Around { thumbs: &self.thumbs, frame_ms: self.frame_ms, pointer: self.pointer() };
+        self.dock.paint(ctx, layout.dock, &around, &mut hits);
         if self.dock.tab == Tab::Markers {
             self.paint_markers(ctx, layout.dock, &mut hits);
         }
@@ -3369,9 +3404,7 @@ impl Widget for EngineWorkspaceView {
         {
             let ghost = Rect::new(point.x + 6.0, point.y + 6.0, 56.0, 56.0);
             let thumb = self.thumbs.of(path);
-            thumbs::paint(
-                ctx.canvas, ctx.theme, ctx.font, ghost, &thumb, path, false, 0.7,
-            );
+            thumbs::paint(ctx.canvas, ctx.theme, ghost, &thumb, path, false, 0.7);
         }
         self.paint_kind_dialog(ctx, area, &mut hits);
         *self.hits.borrow_mut() = hits;
@@ -4413,6 +4446,7 @@ mod script_saved_tests {
         let mut shown = Shown::new("scene 3d\nentity A {}\n");
         let view = shown.view_mut();
         view.dock.set_files(Some(&root), files[1..].iter().map(|(file, _)| root.join(file)).collect());
+        view.dock.is_deep = true;
         let started = Instant::now();
         while view.dock.poll_clips().1 {
             assert!(started.elapsed().as_secs() < 20, "the models are never read");

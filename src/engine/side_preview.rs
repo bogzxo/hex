@@ -297,8 +297,8 @@ impl SidePreview {
             self.icons_stale.set(true);
         }
         for &(line, file) in &pictured.places {
-            if let Thumb::Ready(image) = &thumbs[file] {
-                icons.push((line, image.clone()));
+            if let Thumb::Ready(shot) = &thumbs[file] {
+                icons.push((line, shot.small.clone()));
             }
         }
         if self.icons_changed.replace(false) || icons.len() != before {

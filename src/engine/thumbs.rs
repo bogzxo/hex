@@ -4,7 +4,7 @@
 //! no disk: whether a file changed is asked of the worker too.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,18 +14,23 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Vec2};
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Filter, Font, Image};
+use horizon_graphics::{Canvas, Filter, Image};
 use horizon_ui::Theme;
 
 use super::document::Document;
 use super::{prefab_picture, prefabs};
+use crate::look::{Family, Icon, Look, card, icon, parts, space};
 
-/// The longest side of a thumbnail.
-const SIDE: u32 = 64;
+/// The longest side of a thumbnail in a row, a list or the gutter.
+const SMALL: u32 = 64;
+/// That of one on a card, which is as sharp on a display at 200 %.
+pub(super) const LARGE: u32 = card::PICTURE as u32 * 2;
 /// The empty rim around the drawn sprites of a prefab.
 const MARGIN: u32 = 2;
-/// Thumbnails kept, the least recently shown leaving first: at most 4 MiB of pixels.
+/// Thumbnails kept, the least recently shown leaving first: at most 4 MiB of pixels in the small ones.
 const CAPACITY: usize = 256;
+/// Of these as many as may have a large one: at most 21 MiB of pixels.
+const MOST_LARGE: usize = 160;
 /// How long a shown thumbnail is taken as it is before its files are looked at again.
 const RECHECK: Duration = Duration::from_millis(250);
 const MAX_FILE: u64 = 32 * 1024 * 1024;
@@ -42,11 +47,34 @@ const PERFORM_TEXELS: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub(crate) enum Thumb {
     Loading,
-    Ready(Image),
+    Ready(Shot),
     /// There is nothing to draw, as for a prefab without a sprite: show the type's icon.
     Icon,
     /// A file could not be read, and why.
     Missing(Arc<str>),
+}
+
+/// A thumbnail in the two sizes it is drawn in. Drawing the large one as small as a row would leave out most of its pixels.
+#[derive(Clone, Debug)]
+pub(crate) struct Shot {
+    pub small: Image,
+    /// None when the small one is all there is of it.
+    large: Option<Image>,
+    /// How large the file is that it was made of, for one that is an image.
+    pub of: Option<[u32; 2]>,
+}
+
+impl Shot {
+    pub fn new(image: Image) -> Self {
+        let small = shrink(&image, SMALL);
+        let is_all = small.size() == image.size();
+        Self { small, large: (!is_all).then(|| shrink(&image, LARGE)), of: None }
+    }
+
+    /// The one to draw over so many pixels of the screen.
+    pub fn over(&self, pixels: f32) -> &Image {
+        self.large.as_ref().filter(|_| pixels > SMALL as f32).unwrap_or(&self.small)
+    }
 }
 
 /// A file a thumbnail was made from, and when it was last written.
@@ -111,13 +139,26 @@ impl Inner {
         self.pending += usize::from(sent);
         sent
     }
+
+    /// Lets those go that were shown least recently while there are too many large ones.
+    fn drop_large(&mut self) {
+        let has_large = |entry: &&Entry| matches!(&entry.thumb, Thumb::Ready(shot) if shot.large.is_some());
+        let mut large: Vec<_> = self.entries.values().filter(has_large).map(|entry| (entry.used, Arc::clone(&entry.key))).collect();
+        let over = large.len().saturating_sub(MOST_LARGE);
+        large.sort_unstable_by_key(|(used, _)| *used);
+        for (_, key) in large.into_iter().take(over) {
+            self.entries.remove(&key);
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct ThumbCache {
     inner: RefCell<Inner>,
     /// Pictures that were made elsewhere.
-    given: HashMap<PathBuf, Image>,
+    given: HashMap<PathBuf, Shot>,
+    /// Those of them that have a large one, the oldest first.
+    large: VecDeque<PathBuf>,
 }
 
 impl ThumbCache {
@@ -128,6 +169,7 @@ impl ThumbCache {
             inner.root = root.map(Arc::from);
             inner.entries.clear();
             self.given.clear();
+            self.large.clear();
         }
     }
 
@@ -193,7 +235,15 @@ impl ThumbCache {
 
     /// Takes a picture that was made elsewhere, as those of models are, which come from their cooked mesh.
     pub(super) fn give(&mut self, path: PathBuf, picture: Image) {
-        self.given.insert(path, picture);
+        self.large.retain(|other| *other != path);
+        self.large.push_back(path.clone());
+        self.given.insert(path, Shot::new(picture));
+        // The model isn't drawn again, so its small one stays.
+        if self.large.len() > MOST_LARGE
+            && let Some(shot) = self.large.pop_front().and_then(|oldest| self.given.get_mut(&oldest))
+        {
+            shot.large = None;
+        }
     }
 
     /// The thumbnail of a file of any kind; one with no picture to make shows its type.
@@ -222,6 +272,9 @@ impl ThumbCache {
                     changed = true;
                 }
             }
+        }
+        if changed {
+            inner.drop_large();
         }
         changed
     }
@@ -266,53 +319,68 @@ pub(super) fn drawable(path: &Path) -> bool {
         })
 }
 
-/// The icon of a file's type, and the glyph that stands in without the icon font.
-pub(super) fn type_icon(path: &Path) -> (&'static str, &'static str) {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    [
-        (".prefab.hor", "package", "\u{25c7}"),
-        (".scene.hor", "layers", "\u{25b1}"),
-        (".layout.hor", "layout", "\u{25a4}"),
-        (super::presets3d::ENDING, "cloud", "\u{2601}"),
-        (".sheet.hor", "file-media", "\u{25a3}"),
-        (".hor", "file-code", "\u{2039}\u{203a}"),
-        (".png", "file-media", "\u{25a3}"),
-        (".jpg", "file-media", "\u{25a3}"),
-        (".jpeg", "file-media", "\u{25a3}"),
-        (".ase", "file-media", "\u{25a3}"),
-        (".aseprite", "file-media", "\u{25a3}"),
-        (".glb", "symbol-method", "\u{25c8}"),
-        (".gltf", "symbol-method", "\u{25c8}"),
-        (".obj", "symbol-method", "\u{25c8}"),
-        (".ogg", "unmute", "\u{266b}"),
-        (".wav", "unmute", "\u{266b}"),
-        (".mp3", "unmute", "\u{266b}"),
-        (".flac", "unmute", "\u{266b}"),
-    ]
-    .into_iter()
-    .find(|(ending, _, _)| ends_with(name, ending))
-    .map_or(("file", "\u{25a1}"), |(_, icon, glyph)| (icon, glyph))
+/// What a file is, by its ending.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kind {
+    pub icon: Icon,
+    pub family: Family,
+    /// What a card says below its name.
+    pub word: &'static str,
 }
 
-/// How much of its square the icon of a type fills. Beside the thumbnails of other cards a smaller one looks lost.
+/// The endings of the files of a project, the longer ones first.
+const KINDS: [(&str, Icon, Family, &str); 28] = [
+    ("project.hor", Icon::Gear, Family::Other, "project settings"),
+    (".prefab.hor", Icon::Prefab, Family::Model, "prefab"),
+    (".scene.hor", Icon::Scene, Family::Scene, "scene"),
+    (".layout.hor", Icon::Layout, Family::Other, "layout"),
+    (super::presets3d::ENDING, Icon::Cloud, Family::Weather, "environment"),
+    (".sheet.hor", Icon::Sprite, Family::Motion, "sprite sheet"),
+    (".tiles.hor", Icon::Layers, Family::Scene, "tile set"),
+    (".hor", Icon::Script, Family::Script, "script"),
+    (".png", Icon::Sprite, Family::Material, "sprite"),
+    (".jpg", Icon::Sprite, Family::Material, "sprite"),
+    (".jpeg", Icon::Sprite, Family::Material, "sprite"),
+    (".ase", Icon::Sprite, Family::Material, "sprite"),
+    (".aseprite", Icon::Sprite, Family::Material, "sprite"),
+    (".glb", Icon::Mesh, Family::Model, "model"),
+    (".gltf", Icon::Mesh, Family::Model, "model"),
+    (".obj", Icon::Mesh, Family::Model, "model"),
+    (".fbx", Icon::Mesh, Family::Model, "model"),
+    (".ogg", Icon::Sound, Family::Sound, "sound"),
+    (".wav", Icon::Sound, Family::Sound, "sound"),
+    (".mp3", Icon::Sound, Family::Sound, "sound"),
+    (".flac", Icon::Sound, Family::Sound, "sound"),
+    (".tmx", Icon::Layers, Family::Scene, "tilemap"),
+    (".tsx", Icon::Layers, Family::Scene, "tile set"),
+    (".ldtk", Icon::Layers, Family::Scene, "tilemap"),
+    (".ttf", Icon::File, Family::Other, "font"),
+    (".otf", Icon::File, Family::Other, "font"),
+    (".wgsl", Icon::Script, Family::Material, "shader"),
+    (".json", Icon::File, Family::Other, "file"),
+];
+
+/// What the file is, and its name without the ending that says so.
+pub(super) fn kind_of(path: &Path) -> (Kind, &str) {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let is_one = |ending: &str| if ending.starts_with('.') { ends_with(name, ending) } else { name.eq_ignore_ascii_case(ending) };
+    let known = KINDS.iter().find(|(ending, ..)| is_one(ending));
+    let &(ending, icon, family, word) = known.unwrap_or(&("", Icon::File, Family::Other, "file"));
+    let short = &name[..name.len() - ending.len()];
+    // One that is nothing but its ending keeps it.
+    (Kind { icon, family, word }, if short.is_empty() { name } else { short })
+}
+
+/// How much of its square the icon of a type fills. Beside the thumbnails of other files a smaller one looks lost.
 const ICON_SHARE: f32 = 0.7;
 /// While a card grows into the preview of its file, the icon stops growing here.
 const LARGEST_ICON: f32 = 40.0;
 
-/// Draws a codicon, or its fallback glyph, in the middle of `area` and in proportion to it.
-pub(super) fn type_symbol(canvas: &mut Canvas, font: &Font, area: Rect, name: &str, fallback: &str, color: Color) {
-    let px = (area.width.min(area.height) * ICON_SHARE).round().clamp(13.0, LARGEST_ICON);
-    let icons = Font::icons();
-    let mut bytes = [0; 4];
-    let (font, text): (&Font, &str) = match crate::theme::Theme::codicon(name) {
-        Some(sign) => (&icons, sign.encode_utf8(&mut bytes)),
-        None => (font, fallback),
-    };
-    let size = Vec2::new(font.measure(text, px).x, font.line_height(px));
-    canvas.text(font, text, area.min() + (area.size() - size) * 0.5, px, color);
+/// The icon of a file in its color, in proportion to `area`.
+fn paint_kind(canvas: &mut Canvas, theme: &Theme, area: Rect, path: &Path, opacity: f32) {
+    let (kind, _) = kind_of(path);
+    let px = (area.width.min(area.height) * ICON_SHARE).round().clamp(icon::ARROW, LARGEST_ICON);
+    parts::sign(canvas, area, kind.icon, px, theme.kind(kind.family).with_alpha(opacity));
 }
 
 /// A checkerboard behind pictures, so that clear and dark texels are told apart.
@@ -343,47 +411,32 @@ pub(super) fn fit(area: Rect, size: Vec2) -> Rect {
     Rect::from_min_size((area.center() - size * 0.5).round(), size)
 }
 
+/// The image of a thumbnail as large as fits into `area`.
+pub(super) fn paint_shot(canvas: &mut Canvas, area: Rect, shot: &Shot, opacity: f32) {
+    let image = shot.over(area.width.max(area.height) * canvas.pixel_scale());
+    // What is as many pixels as the screen has isn't pixel art, and fills the area.
+    let size = if image.size().max_element() > SMALL as f32 {
+        image.size() * (area.width / image.size().x).min(area.height / image.size().y)
+    } else {
+        fit(area, image.size()).size()
+    };
+    canvas.image(image, Rect::from_min_size(area.center() - size * 0.5, size), Color::WHITE.with_alpha(opacity));
+}
+
 /// Draws a thumbnail into `area`, or the icon of the type of `path` while there is none.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint(
-    canvas: &mut Canvas,
-    theme: &Theme,
-    font: &Font,
-    area: Rect,
-    thumb: &Thumb,
-    path: &Path,
-    backed: bool,
-    opacity: f32,
-) {
-    let (name, glyph) = type_icon(path);
-    let muted = theme.readable_muted();
+pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, area: Rect, thumb: &Thumb, path: &Path, backed: bool, opacity: f32) {
     match thumb {
-        Thumb::Ready(image) => {
+        Thumb::Ready(shot) => {
             if backed {
                 checkerboard(canvas, theme, area);
             }
-            canvas.image(
-                image,
-                fit(area, image.size()),
-                Color::WHITE.with_alpha(opacity),
-            );
+            paint_shot(canvas, area, shot, opacity);
         }
-        Thumb::Loading => type_symbol(
-            canvas,
-            font,
-            area,
-            name,
-            glyph,
-            muted.with_alpha(0.4 * opacity),
-        ),
-        Thumb::Icon => type_symbol(canvas, font, area, name, glyph, muted.with_alpha(opacity)),
+        Thumb::Loading => paint_kind(canvas, theme, area, path, 0.4 * opacity),
+        Thumb::Icon => paint_kind(canvas, theme, area, path, opacity),
         Thumb::Missing(_) => {
-            type_symbol(canvas, font, area, name, glyph, muted.with_alpha(opacity));
-            canvas.circle(
-                Vec2::new(area.right() - 3.0, area.bottom() - 3.0),
-                3.0,
-                theme.warning(),
-            );
+            paint_kind(canvas, theme, area, path, opacity);
+            canvas.circle(area.max() - Vec2::splat(space::HAIR * 1.5), space::HAIR * 1.5, theme.held());
         }
     }
 }
@@ -402,7 +455,7 @@ fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
             prefab_picture::draw(root, &job.path, &mut files)
         }));
         let thumb = match drawn {
-            Ok(Ok(Some(picture))) => Thumb::Ready(picture),
+            Ok(Ok(Some(picture))) => Thumb::Ready(Shot::new(picture)),
             Ok(Ok(None)) => Thumb::Icon,
             Ok(Err(why)) => missing(why),
             Err(_) => missing("The prefab could not be drawn"),
@@ -482,7 +535,10 @@ fn build(path: &Path, root: Option<&Path>) -> (Thumb, Arc<[Stamp]>) {
         // A level in 2D is far too large for a card.
         Ok(Thumb::Icon)
     } else {
-        load_picture(path).map(|image| Thumb::Ready(shrink(image)))
+        load_picture(path).map(|image| {
+            let of = Some([image.width(), image.height()]);
+            Thumb::Ready(Shot { of, ..Shot::new(image) })
+        })
     };
     (thumb.unwrap_or_else(missing), stamps.into())
 }
@@ -655,10 +711,9 @@ impl Performer {
         })
     }
 
-    pub fn paint(&self, canvas: &mut Canvas, theme: &Theme, area: Rect) {
+    pub fn paint(&self, canvas: &mut Canvas, area: Rect) {
         let at = (self.started.elapsed().as_secs_f32() * PERFORM_FPS) as usize % self.frames.len();
         let (image, source) = &self.frames[at];
-        checkerboard(canvas, theme, area);
         canvas.sprite(image, *source, fit(area, source.size()), Color::WHITE);
     }
 
@@ -778,15 +833,15 @@ fn load_file(path: &Path) -> Result<Image, String> {
     Image::load(path, Filter::Nearest).map_err(|error| format!("{name}: {error}"))
 }
 
-/// A picture as it is if it fits, else averaged down with its aspect kept.
-fn shrink(image: Image) -> Image {
+/// A picture as it is if it fits, else averaged down to `side` with its aspect kept.
+fn shrink(image: &Image, side: u32) -> Image {
     let (width, height) = (image.width(), image.height());
-    if width <= SIDE && height <= SIDE {
-        return image;
+    if width <= side && height <= side {
+        return image.clone();
     }
-    let scale = SIDE as f32 / width.max(height) as f32;
-    let new_width = ((width as f32 * scale).round() as u32).clamp(1, SIDE);
-    let new_height = ((height as f32 * scale).round() as u32).clamp(1, SIDE);
+    let scale = side as f32 / width.max(height) as f32;
+    let new_width = ((width as f32 * scale).round() as u32).clamp(1, side);
+    let new_height = ((height as f32 * scale).round() as u32).clamp(1, side);
     let pixels = image.rgba();
     let mut out = vec![0u8; (new_width * new_height * 4) as usize];
     // The source texels of one destination texel along an axis.
@@ -820,7 +875,7 @@ fn shrink(image: Image) -> Image {
             }
         }
     }
-    Image::from_rgba(new_width, new_height, out, Filter::Nearest).unwrap_or(image)
+    Image::from_rgba(new_width, new_height, out, Filter::Linear).unwrap_or_else(|_| image.clone())
 }
 
 struct Sprite {
@@ -967,10 +1022,10 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             None => Ok(Thumb::Icon),
         };
     }
-    let room = (SIDE - MARGIN * 2) as f32;
+    let room = (LARGE - MARGIN * 2) as f32;
     let scale = (room / extent.x.max(extent.y)).min(1.0);
-    let width = ((extent.x * scale).ceil() as u32).clamp(1, SIDE - MARGIN * 2) + MARGIN * 2;
-    let height = ((extent.y * scale).ceil() as u32).clamp(1, SIDE - MARGIN * 2) + MARGIN * 2;
+    let width = ((extent.x * scale).ceil() as u32).clamp(1, LARGE - MARGIN * 2) + MARGIN * 2;
+    let height = ((extent.y * scale).ceil() as u32).clamp(1, LARGE - MARGIN * 2) + MARGIN * 2;
     let mut out = vec![0u8; (width * height * 4) as usize];
     for sprite in &sprites {
         let Ok((image, pixels)) = &pictures[&sprite.asset] else {
@@ -1018,7 +1073,7 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
         }
     }
     Image::from_rgba(width, height, out, Filter::Nearest)
-        .map(Thumb::Ready)
+        .map(|image| Thumb::Ready(Shot::new(image)))
         .map_err(|error| error.to_string())
 }
 
@@ -1119,7 +1174,7 @@ pub(super) mod tests {
 
     fn ready(thumb: Thumb) -> Image {
         match thumb {
-            Thumb::Ready(image) => image,
+            Thumb::Ready(shot) => shot.small,
             other => panic!("not drawn: {other:?}"),
         }
     }
@@ -1187,7 +1242,7 @@ pub(super) mod tests {
             let area = Rect::new(10.0, 30.0, side, side);
             for name in ["step.wav", "Coin.hor", "hud.layout.hor", "storm.environment.hor"] {
                 let mut canvas = Canvas::new();
-                paint(&mut canvas, &Theme::default(), &Font::default(), area, &Thumb::Icon, Path::new(name), true, 1.0);
+                paint(&mut canvas, &Theme::default(), area, &Thumb::Icon, Path::new(name), true, 1.0);
                 let ink = canvas.quad_geometry().map(|(_, quad)| quad).reduce(|all, quad| all.union(quad)).expect("an icon");
                 let share = ink.width.max(ink.height) / side;
                 assert!((0.55..0.85).contains(&share), "{name} fills {share} of {side}");
@@ -1203,10 +1258,60 @@ pub(super) mod tests {
         let large = folder.write("large.png", &png(128, 64, &vec![RED; 128 * 64]));
         let broken = folder.write("broken.png", b"not a picture");
         let cache = ThumbCache::default();
-        let image = ready(wait(&cache, &large));
+        let Thumb::Ready(shot) = wait(&cache, &large) else { panic!("not drawn") };
+        assert_eq!(shot.of, Some([128, 64]));
+        // The large one is the file as it is, which is smaller than a card may be.
+        assert_eq!((shot.over(40.0).width(), shot.over(150.0).width()), (64, 128));
+        let image = shot.small;
         assert_eq!((image.width(), image.height()), (64, 32));
         assert_eq!(texel(&image, 10, 10), RED);
         assert!(matches!(wait(&cache, &broken), Thumb::Missing(_)));
+    }
+
+    #[test]
+    fn too_many_large_thumbnails_let_the_least_recently_shown_go() {
+        let folder = Folder::new("large");
+        let large = Shot::new(Image::from_rgba(200, 100, RED.repeat(200 * 100), Filter::Linear).unwrap());
+        assert_eq!((large.over(150.0).width(), large.over(40.0).width()), (LARGE, SMALL));
+        let mut cache = ThumbCache::default();
+        let paths: Vec<PathBuf> = (0..=MOST_LARGE).map(|i| folder.0.join(format!("{i}.png"))).collect();
+        for path in &paths {
+            cache.get(path);
+        }
+        let inner = cache.inner.get_mut();
+        for entry in inner.entries.values_mut() {
+            entry.thumb = Thumb::Ready(large.clone());
+        }
+        inner.drop_large();
+        assert_eq!(inner.entries.len(), MOST_LARGE);
+        assert!(!inner.entries.contains_key(paths[0].as_path()));
+
+        // A model isn't drawn a second time, so one of those keeps what is needed in a list.
+        let image = Image::from_rgba(200, 200, RED.repeat(200 * 200), Filter::Linear).unwrap();
+        for path in &paths {
+            cache.give(path.with_extension("glb"), image.clone());
+        }
+        let width = |at: usize| match cache.of(&paths[at].with_extension("glb")) {
+            Thumb::Ready(shot) => shot.over(150.0).width(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((width(0), width(1), width(MOST_LARGE)), (SMALL, LARGE, LARGE));
+    }
+
+    #[test]
+    fn a_file_is_named_without_the_ending_that_says_what_it_is() {
+        for (file, name, word) in [
+            ("scenes/Fall.scene.hor", "Fall", "scene"),
+            ("Gate.hor", "Gate", "script"),
+            ("scripts/new_project.hor", "new_project", "script"),
+            ("cold_morning.environment.hor", "cold_morning", "environment"),
+            ("maps/Moss.PNG", "Moss", "sprite"),
+            ("project.hor", "project.hor", "project settings"),
+            ("LICENSE", "LICENSE", "file"),
+        ] {
+            let (kind, short) = kind_of(Path::new(file));
+            assert_eq!((short, kind.word), (name, word), "{file}");
+        }
     }
 
     #[test]

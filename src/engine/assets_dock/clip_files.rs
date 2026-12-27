@@ -28,7 +28,7 @@ impl Clips {
     /// What a card says, which has no room for more.
     pub fn says(self) -> String {
         match self.count {
-            1 if self.seconds > 0.0 => format!("Animation, {:.1} s", self.seconds),
+            1 if self.seconds > 0.0 => format!("animation, {:.1} s", self.seconds),
             count => counted(count, "animation"),
         }
     }
@@ -219,7 +219,7 @@ mod tests {
         let says = |json: &str| about(json.as_bytes(), Path::new("")).clips.map(Clips::says);
         let one = r#"{"animations":[{"samplers":[{"input":0,"output":2},{"input":1,"output":2}]}],
             "accessors":[{"max":[1.5]},{"max":[3.2999]},{}]}"#;
-        assert_eq!(says(one).as_deref(), Some("Animation, 3.3 s"));
+        assert_eq!(says(one).as_deref(), Some("animation, 3.3 s"));
         let four = r#"{"animations":[{"samplers":[]},{},{},{}],"meshes":[]}"#;
         assert_eq!(says(four).as_deref(), Some("4 animations"));
         // One that doesn't say how long it takes, or names something that isn't there.
