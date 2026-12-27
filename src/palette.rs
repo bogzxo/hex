@@ -496,6 +496,20 @@ impl PaletteController {
         }
     }
 
+    /// Closes the palette without its card fading out.
+    pub fn close_at_once(&mut self, ui: &mut Ui) {
+        self.close(ui);
+        if let Some(old) = self.leaving.take() {
+            ui.remove(old);
+        }
+    }
+
+    /// The palette was open on a [`Ui`] that is gone.
+    pub fn forget(&mut self) {
+        self.end_preview();
+        (self.open_widget, self.leaving, self.previous_focus) = (None, None, None);
+    }
+
     /// Re-sizes the open card to the rows it lists now (it is as tall as its content).
     fn fit_open_height(&self, ui: &mut Ui, widget: WidgetId) {
         let viewport = ui.viewport();

@@ -97,7 +97,18 @@ impl PublishDialog {
     pub(crate) fn new(root: &Path, scene: Option<String>) -> Self {
         let mut options = Options::for_project(root);
         options.scene = scene;
-        let mut dialog = Self {
+        let mut dialog = Self::resting(options);
+        dialog.refresh();
+        dialog
+    }
+
+    /// One that nobody sees, whose place the one in use takes when it goes to another window.
+    pub(crate) fn empty() -> Self {
+        Self::resting(Options::for_project(Path::new("")))
+    }
+
+    fn resting(options: Options) -> Self {
+        Self {
             output: options.output.display().to_string(),
             options,
             editing: false,
@@ -114,9 +125,7 @@ impl PublishDialog {
             hits: RefCell::new(Vec::new()),
             icons: None,
             spin: 0.0,
-        };
-        dialog.refresh();
-        dialog
+        }
     }
 
     pub(crate) fn set_icon_font(&mut self, font: Font) {

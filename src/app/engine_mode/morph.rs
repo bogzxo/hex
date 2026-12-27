@@ -5,6 +5,7 @@ use horizon_core::{Origin, Rect};
 use horizon_layout::Style;
 use horizon_ui::WidgetId;
 
+use super::window::workspace;
 use crate::app::HexApp;
 use crate::dock::DockWorkbenchHost;
 use crate::engine::EngineWorkspaceView;
@@ -28,14 +29,15 @@ impl HexApp {
     /// Sends the picture of the document the Engine holds towards it, or back to its tab.
     pub(in crate::app) fn engine_morph_start(&mut self, to_engine: bool) {
         self.engine_morph_end();
-        if self.ui.appearance().reduce_motion {
+        // Between two windows nothing travels.
+        if self.ui.appearance().reduce_motion || self.engine_state.out.is_some() {
             return;
         }
         let Some(path) = self.engine_state.carried.clone() else {
             return;
         };
         // Until a 3D view is ready there is nothing the picture could become, and it would stand still over nothing.
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         if to_engine && view.is_some_and(EngineWorkspaceView::is_preparing_3d) {
             return;
         }
@@ -102,10 +104,7 @@ impl HexApp {
             (viewport, tab, 1.0 - t)
         };
         let rect = travel(from, to, t);
-        let thumb = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+        let thumb = workspace!(self)
             .and_then(EngineWorkspaceView::morph_picture);
         if let Some(picture) = self.ui.get_mut::<MorphPicture>(widget) {
             picture.set_picture(thumb);

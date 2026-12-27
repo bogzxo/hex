@@ -24,6 +24,8 @@ mod documents;
 mod dropped;
 mod dusk_mode;
 mod engine_mode;
+#[cfg(test)]
+mod engine_window_tests;
 mod extensions;
 mod farewell;
 mod formatting;
@@ -139,6 +141,7 @@ use crate::words::counted;
 use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
+pub use engine_mode::window::{CodeWindow, EngineWindow};
 pub(crate) use session::data_root_dir;
 pub(crate) use previews::open_external_url;
 
@@ -775,7 +778,7 @@ impl HexApp {
             sidebar_visible: self.sidebar_visible,
             bottom_tab: self.bottom_tab,
             bottom_visible: self.bottom_visible,
-            engine_open: self.engine_active(),
+            engine_open: self.engine_has_keys(),
             code_zoom: self.editor.zoom(),
         }
     }
@@ -2444,6 +2447,12 @@ impl HexApp {
             self.set_status("The code is not on show, so nothing was changed in it.", false);
             return;
         }
+        // The keys go by the window they are pressed in, and this one has no tabs.
+        let of_the_tabs = matches!(action, AppAction::CloseActiveTab | AppAction::NextTab | AppAction::PrevTab);
+        if self.engine_state.windows.at_work && (of_the_tabs || commands::changes_the_code(&action)) {
+            self.set_status("The keyboard is in the window of the Engine, so nothing was changed in the code.", false);
+            return;
+        }
         if self.nav_dispatch(&action) {
             return;
         }
@@ -3530,7 +3539,7 @@ impl HexApp {
                 }
             }
 
-            // Activity icons whose view this build does not have yet
+            // Activity icons that show more than a view of the sidebar
             if let Some(&(id, _)) = self.activity_extra.iter().find(|&&(_, w)| w == widget) {
                 if matches!(action, Action::Pressed) {
                     if id == "testing" {
@@ -3545,13 +3554,7 @@ impl HexApp {
                     };
                     if let Some(command) = command {
                         self.queue.push(AppAction::RunCommand(command.to_owned()));
-                        continue;
                     }
-                    let name = crate::theme::ACTIVITY_ENTRIES
-                        .iter()
-                        .find(|entry| entry.id == id)
-                        .map_or(id, |entry| entry.tooltip.split(" (").next().unwrap_or(id));
-                    self.set_status(format!("{name} is not available in Rust Hex yet"), false);
                     continue;
                 }
             }
@@ -3804,6 +3807,7 @@ impl HexApp {
             self.nav_arm_landing(&AppAction::Undo);
         }
         self.forget_press(c.input);
+        self.shell_drag_engine_out(c.input);
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
         self.shell_leave_closed_menu();

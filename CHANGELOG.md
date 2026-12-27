@@ -6,6 +6,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### New
 
+- **The Engine workspace in a window of its own:** Ctrl+F11, the button beside Engine at the top, or dragging Engine out of the window puts the Scene Tree, the viewport, the Inspector and the rest on another display, while you write code in the first window. Both show the same project. A saved script reaches the running game as before, a click on a script or an error opens it in the code window, and at a breakpoint the code window shows the line while the game stays in view. Dock, Ctrl+F11 or closing the window puts everything back, and the project remembers where the window was. The command **Engine: Pop Out Game Window**, which only started the game, is gone.
 - **View mode Culling** shows in the viewport what the renderer leaves out and why, in a color and a line pattern for each reason: outside the view frustum, occluded, backfacing, or smaller than a pixel. A legend says what they mean and how many clusters each reason took. The same menu turns frustum culling and occlusion culling off and on.
 - **Stats** also says how many objects and clusters were tested, culled and drawn, for the camera and for shadows, and what culling takes of the GPU.
 

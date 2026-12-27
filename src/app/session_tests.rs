@@ -33,6 +33,7 @@ use crate::tools::output::OutputChannelId;
 
 mod designs;
 mod rights;
+mod two_windows;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
 /// Where the browser of a test writes the address it was started with.

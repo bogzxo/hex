@@ -42,7 +42,7 @@ fn image() -> String {
 }
 
 /// A game with one entity that has the script [`script`] writes.
-fn game(root: &Path, code: &str) {
+pub(super) fn game(root: &Path, code: &str) {
     let project = format!(
         "project {{\n    name: \"Rights\",\n    namespace: Rights,\n    version: 0.1.0,\n    entry: Rights.Game.main,\n    \
          typing: checked,\n    entry_scene: \"scenes/Main.scene.hor\",\n    run: {{ code: {code} }},\n}}\n"
@@ -59,7 +59,7 @@ fn game(root: &Path, code: &str) {
 }
 
 /// The script of the game, with a statement for its beginning and one for every step.
-fn script(root: &Path, ready: &str, tick: &str) -> PathBuf {
+pub(super) fn script(root: &Path, ready: &str, tick: &str) -> PathBuf {
     let text = format!(
         "namespace Rights.Tries;\n\nbehaviour Tries() {{\n    var ticks: int = 0;\n\n    on ready {{\n        {ready};\n    \
          }}\n\n    on fixed_tick(dt) {{\n        {tick};\n    }}\n}}\n"

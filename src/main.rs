@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use hex_ide::HexApp;
+use hex_ide::{CodeWindow, HexApp};
 use hex_ide::app::args::{HELP_TEXT, parse_args};
 use hex_ide::app::single_instance;
 use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
@@ -154,5 +154,5 @@ fn main() -> Result<(), horizon::RunError> {
         }
     }
 
-    engine.run(HexApp::new(options))
+    engine.run(CodeWindow::new(HexApp::new(options)))
 }

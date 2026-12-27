@@ -16,6 +16,7 @@ use horizon_ui::theme::Tone;
 use horizon_ui::{Action, Paint, Widget, WidgetId};
 
 use super::super::HexApp;
+use super::engine_pill;
 use crate::theme::{AppIconVariant, MainMenuController};
 
 /// The release the build line and the welcome page name (C# `HexIdentity`).
@@ -24,7 +25,7 @@ pub(in crate::app) const RELEASE_NAME: &str = "Adderall";
 pub(in crate::app) const RELEASE_VERSION: &str = "4.0.9";
 
 /// The height of a mode segment, the outer capsule track (`32px` with `3px` inset), and gap.
-const PILL_H: f32 = 26.0;
+pub(super) const PILL_H: f32 = 26.0;
 const CAPSULE_PAD: f32 = 3.0;
 const PILL_GAP: f32 = 2.0;
 const ICON_ONLY_W: f32 = 36.0;
@@ -32,7 +33,7 @@ const ICON_ONLY_BREAKPOINT: f32 = 1280.0;
 /// Room between the capsule and the window buttons.
 const PILLS_TO_BUTTONS: f32 = 14.0;
 /// In front of the title bar and the menu on it.
-const PILL_Z: i32 = 10;
+pub(super) const PILL_Z: i32 = 10;
 
 /// The workspace modes of the pills.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,7 +70,7 @@ impl WorkspaceMode {
         }
     }
 
-    const fn tooltip(self) -> &'static str {
+    pub(super) const fn tooltip(self) -> &'static str {
         match self {
             Self::Dawn => "Code and layouts",
             Self::Engine => "The game engine workspace",
@@ -87,8 +88,9 @@ pub(super) struct ModeState {
     enabled_mask: u8,
     pills_built: bool,
     active: WorkspaceMode,
-    /// What the pills were placed for: `(buttons_room, active_mode, icon_only)`.
-    placed_for: Option<(f32, u32, u32)>,
+    /// What the pills were placed for: the room of the window's buttons, the active mode, the width of the window, and whether
+    /// the Engine workspace is in a window of its own.
+    placed_for: Option<(f32, u32, u32, bool)>,
     /// Segmented mode switcher track (`theme.sunken()`, `radius 8`, `theme.hairline()`).
     track_widget: Option<WidgetId>,
     /// Active thumb widget (`theme.raised()`, `Elevation::E1`).
@@ -217,6 +219,11 @@ impl HexApp {
         self.shell_state.modes.pills_width
     }
 
+    /// The pill of a mode, while its module is there.
+    pub(super) fn shell_mode_pill(&self, mode: WorkspaceMode) -> Option<WidgetId> {
+        self.shell_state.modes.pills.iter().find(|(of, _)| *of == mode).map(|(_, id)| *id)
+    }
+
     /// The workspace mode the pills show as active.
     #[allow(dead_code)] // for the host once Agentic and Dusk are workspaces of their own
     pub(in crate::app) fn shell_workspace_mode(&self) -> WorkspaceMode {
@@ -271,6 +278,7 @@ impl HexApp {
             for &(_, id) in &self.shell_state.modes.pills {
                 self.ui.set_visible(id, false);
             }
+            self.shell_hide_engine_pill();
             if self.shell_state.modes.pills_width != 0.0 {
                 self.shell_state.modes.pills_width = 0.0;
                 self.shell_state.modes.menu_placed_for = None;
@@ -286,7 +294,8 @@ impl HexApp {
             return;
         };
         let active = self.shell_state.modes.active;
-        let key = (room, active as u32, self.last_viewport.x.to_bits());
+        let is_out = self.engine_state.out.is_some();
+        let key = (room, active as u32, self.last_viewport.x.to_bits(), is_out);
         if self.shell_state.modes.placed_for == Some(key) {
             return;
         }
@@ -304,6 +313,8 @@ impl HexApp {
         let y = ((height - PILL_H) * 0.5).max(0.0).round();
         let mut from_right = room + PILLS_TO_BUTTONS + CAPSULE_PAD;
         let mut thumb_at: Option<(f32, f32)> = None;
+        self.shell_hide_engine_pill();
+        let mut engine_at = None;
         for (mode, id) in pills.into_iter().rev() {
             self.ui.set_visible(id, true);
             let icon_only = icon_only || (compact && mode != active);
@@ -312,6 +323,10 @@ impl HexApp {
             } else {
                 pill_button_width(&font, mode.label(), px)
             };
+            if mode == WorkspaceMode::Engine {
+                engine_at = Some((id, from_right, width));
+                from_right += engine_pill::WIDTH;
+            }
             self.ui.set_style(
                 id,
                 Style {
@@ -351,6 +366,9 @@ impl HexApp {
                 thumb_at = Some((width, from_right));
             }
             from_right += width + PILL_GAP;
+        }
+        if let Some((id, from_right, width)) = engine_at {
+            self.shell_place_engine_pill(id, from_right, width, y);
         }
         let capsule_right = room + PILLS_TO_BUTTONS;
         let capsule_w = (from_right - PILL_GAP + CAPSULE_PAD - capsule_right).max(0.0);
@@ -643,6 +661,7 @@ impl HexApp {
             .iter()
             .map(|(mode, _)| pill_button_width(font, mode.label(), px) + PILL_GAP)
             .sum::<f32>()
+            + engine_pill::WIDTH
             + CAPSULE_PAD * 2.0
             + PILLS_TO_BUTTONS;
         menus <= self.last_viewport.x - left - pills - buttons_room - CENTER_GROUP_MIN_W - 32.0
@@ -749,6 +768,11 @@ impl HexApp {
     pub(in crate::app) fn shell_switch_mode(&mut self, mode: WorkspaceMode) {
         if mode == WorkspaceMode::Engine && !self.module_enabled(crate::modules::ModuleId::Engine) {
             self.set_status("Engine module is disabled.", true);
+            return;
+        }
+        if mode == WorkspaceMode::Engine && self.engine_state.out.is_some() {
+            // It is beside this window, whatever this one shows.
+            self.engine_window_to_front();
             return;
         }
         if mode == WorkspaceMode::Agentic && !self.module_enabled(crate::modules::ModuleId::Agentic)
@@ -906,6 +930,9 @@ impl HexApp {
     ///
     /// **Called by** [`HexApp::shell_route_menu_action`], so `drain_ui_actions` needs no new hook.
     pub(super) fn shell_route_mode_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.shell_route_engine_pill(widget, action) {
+            return true;
+        }
         let Some(&(mode, _)) = self
             .shell_state
             .modes

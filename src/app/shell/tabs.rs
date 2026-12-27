@@ -180,6 +180,9 @@ impl HexApp {
                     self.shell_close_tab_menu();
                     // A view that lies over the workbench, like a scene, has menus of its own.
                     let seen = self.workbench_host.is_some() && self.ui.hit_test(at) == self.workbench_host;
+                    if p.button == MouseButton::Right && self.shell_open_engine_menu_at(at) {
+                        continue;
+                    }
                     if p.button == MouseButton::Right && seen && !self.shell_open_tab_menu_at(at) {
                         self.shell_open_editor_menu_at(at);
                     }
@@ -327,7 +330,7 @@ impl HexApp {
         self.shell_state.tabs.of_terminal = true;
     }
 
-    fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
+    pub(super) fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
         let id = self.shell_tab_menu_widget(&model, true);
         let font = self.ui.font.clone();
