@@ -20,7 +20,6 @@ mod icons;
 mod menus;
 mod palette;
 mod typography;
-mod welcome;
 
 pub use catalog::{
     AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY, AERO_LEAST_INTENSITY, AERO_MOST_INTENSITY,
@@ -39,13 +38,10 @@ pub use icons::{
 pub use menus::{
     ComparisonMenu, ComparisonOptions, EditorShows, MainMenuController, MenuState, MergeOptions, TabMenuAction, TabMenuFacts, TerminalMenu,
     build_comparison_menu, build_comparison_options, build_editor_context_menu, build_merge_options, build_tab_context_menu,
-    build_terminal_menu, menu_index,
+    build_terminal_menu, file_icon_for_path, menu_index,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
 pub use typography::{CodeFont, Typography};
-pub use welcome::{
-    WelcomeStep, WelcomeView, file_icon_for_path, has_layouts_near, middle_truncate,
-};
 
 use horizon_ui::look::corner;
 use horizon_core::Color;

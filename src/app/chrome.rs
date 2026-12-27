@@ -6,7 +6,7 @@
 //!   task of the host runs;
 //! * what the engine knows about the window (maximized, bounds) mirrored onto the title bar, the
 //!   operating system's title and the bounds file;
-//! * the welcome page's layout, release line and *Getting started* list;
+//! * the place of the start screen;
 //! * the start-up requests of the command line that need the workbench (`--diff`, `--face`).
 
 use std::path::Path;
@@ -33,7 +33,6 @@ use horizon_ui::lists::TabStripView;
 use horizon_ui::look::{Icon, height, line, space, text};
 use horizon_ui::theme::Tone;
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
-use crate::theme::WelcomeStep;
 use crate::tools::time_travel::TimeTravel;
 
 /// The slim panel strip above the status bar, in the UI's units.
@@ -53,8 +52,6 @@ pub(super) struct ChromeState {
     work_slot: Option<usize>,
     work_text: String,
     taskbar_busy: bool,
-    welcome_laid: Option<[u32; 4]>,
-    welcome_fed: bool,
     steps_poll: f32,
     /// What the taskbar and Alt+Tab say, and the same while it is put together, so that no frame needs new memory for it.
     title_sent: String,
@@ -643,45 +640,19 @@ impl HexApp {
         self.shell_frame_insets().bottom + STATUS_BAR_H + strip
     }
 
-    /// Lays the welcome page out in the centre body: `WelcomeView::layout` sizes the mark and
-    /// places every label and button relative to its root, which then goes where the body is.
+    /// Puts the start screen where the editor would be.
     pub(super) fn chrome_layout_welcome(&mut self, body: Rect) {
-        if self.mode_covers_workbench() {
-            self.welcome.set_visible(&mut self.ui, false);
-            return;
-        }
-        let Some(root) = self.welcome.root() else {
-            return;
-        };
         // Show it again after a mode that covered it: leaving the mode mounts nothing itself.
-        let show = self.welcome_belongs_in_center() && !self.dock.bottom_maximized();
+        let show = !self.mode_covers_workbench() && self.welcome_belongs_in_center() && !self.dock.bottom_maximized();
+        let was_shown = self.welcome.root().is_some_and(|root| self.ui.is_visible(root));
         self.welcome.set_visible(&mut self.ui, show);
-        if body.is_empty() {
-            return;
+        if show && !body.is_empty() && let Some(root) = self.welcome.root() {
+            place(&mut self.ui, root, vec2(body.x, body.y), vec2(body.width, body.height));
         }
-        // `WelcomeView::layout` keeps the root where `bounds` says (its own position when `bounds`
-        // sits at the origin), and `set_*` lay out again in the same `last_bounds`.
-        let key = [
-            body.x.round().to_bits(),
-            body.y.round().to_bits(),
-            body.width.round().to_bits(),
-            body.height.round().to_bits(),
-        ];
-        if self.chrome.welcome_laid != Some(key) {
-            self.welcome.layout(&mut self.ui, body);
-            self.chrome.welcome_laid = Some(key);
+        // The last file was closed. At the start the files of the last session come first.
+        if show && !was_shown && self.deferred_startup_done {
+            self.start_take_keyboard();
         }
-        place(
-            &mut self.ui,
-            root,
-            vec2(body.x, body.y),
-            vec2(body.width, body.height),
-        );
-    }
-
-    /// Forgets the welcome page's size so it is laid out again (theme, scale or text changed).
-    pub(super) fn chrome_welcome_dirty(&mut self) {
-        self.chrome.welcome_laid = None;
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -916,7 +887,7 @@ impl HexApp {
         }
     }
 
-    /// Selection of the rail, the strip's counts, the work indicator and the welcome page's
+    /// Selection of the rail, the strip's counts, the work indicator and the start screen's
     /// checklist.
     pub(super) fn chrome_tick(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // The rail highlight is mutually exclusive across all Activity Bar buttons.
@@ -947,11 +918,11 @@ impl HexApp {
         self.chrome_tick_work(c);
         self.chrome_tick_properties();
 
-        // Getting started is checked a few times a second, it is only laid out when it changed.
+        // The first steps are looked at a few times a second.
         self.chrome.steps_poll -= dt;
         if self.chrome.steps_poll <= 0.0 {
             self.chrome.steps_poll = 0.5;
-            self.chrome_feed_welcome();
+            self.start_feed();
         }
     }
 
@@ -1101,115 +1072,6 @@ impl HexApp {
             return true;
         }
         false
-    }
-
-    /* ---------------------------------------------------------------------------------------- */
-    /* Welcome page                                                                             */
-    /* ---------------------------------------------------------------------------------------- */
-
-    /// C# `GettingSteps`: what is worth setting up, each ticked by the thing itself or by having
-    /// been seen to from the list (`welcome_done` in the settings).
-    fn chrome_welcome_steps(&self) -> Vec<WelcomeStep> {
-        let settings = self.settings.borrow();
-        let marked = |step: &str| settings.welcome_done.split(',').any(|s| s == step);
-        let look_chosen =
-            !settings.preset.is_empty() && settings.preset != crate::theme::USUAL_LOOK;
-        let run = |id: &str| AppAction::RunCommand(format!("welcome.step.{id}"));
-        let on_off = |on: bool| if on { "On" } else { "Off" };
-        let mut steps = vec![
-            WelcomeStep::new(
-                "look",
-                "Choose an appearance preset",
-                if look_chosen {
-                    format!("Using {}", settings.preset)
-                } else {
-                    "Theme, mode and material, each on its own".to_owned()
-                },
-                marked("look") || look_chosen,
-                "Open Appearance",
-                run("look"),
-            ),
-            WelcomeStep::new(
-                "size",
-                "Choose the interface size",
-                format!("{:.0}% now", settings.interface_size * 100.0),
-                marked("size") || (settings.interface_size - 1.0).abs() > f32::EPSILON,
-                "Open Settings",
-                run("size"),
-            ),
-        ];
-        if !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic) {
-            steps.push(WelcomeStep::new(
-                "agents",
-                "Meet the agents",
-                "Start a chat with an agent, or leave them off",
-                marked("agents"),
-                "New Chat",
-                run("agents"),
-            ));
-        }
-        steps.push(WelcomeStep::new(
-            "vs_keys",
-            "Keys from Visual Studio",
-            format!(
-                "{} - coming from VS Code? Run Preferences: Import VS Code Settings",
-                on_off(settings.visual_studio_keys)
-            ),
-            marked("vs_keys") || settings.visual_studio_keys_chosen,
-            if settings.visual_studio_keys {
-                "Turn Off"
-            } else {
-                "Turn On"
-            },
-            run("vs_keys"),
-        ));
-        steps.push(WelcomeStep::new(
-            "persistent",
-            "Keep the background process",
-            format!(
-                "{} - keeps language servers warm between windows",
-                on_off(settings.persistent_process)
-            ),
-            marked("persistent") || settings.persistent_process,
-            if settings.persistent_process {
-                "Turn Off"
-            } else {
-                "Turn On"
-            },
-            run("persistent"),
-        ));
-        steps.push(WelcomeStep::new(
-            "servers",
-            "Set up language servers",
-            "See which servers are ready for your languages",
-            marked("servers"),
-            "Open Tools",
-            run("servers"),
-        ));
-        steps
-    }
-
-    /// Feeds the welcome page its release line once and its checklist whenever it changed.
-    pub(super) fn chrome_feed_welcome(&mut self) {
-        if self.welcome.root().is_none() {
-            return;
-        }
-        if !self.chrome.welcome_fed {
-            self.chrome.welcome_fed = true;
-            self.welcome
-                .set_release_info(&mut self.ui, "", crate::SHORT_VERSION);
-            // Hide or Show on the page is the person's, the setting only says where it started.
-            let hidden = self.settings.borrow().welcome_checklist_hidden;
-            self.welcome
-                .set_checklist_hidden(&mut self.ui, hidden);
-            self.chrome.welcome_laid = None;
-        }
-        let steps = self.chrome_welcome_steps();
-        let agents_visible =
-            !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic);
-        self.welcome
-            .set_agents_visible(&mut self.ui, agents_visible);
-        self.welcome.set_checklist(&mut self.ui, steps, &self.theme);
     }
 
     /* ---------------------------------------------------------------------------------------- */

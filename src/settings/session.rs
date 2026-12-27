@@ -44,7 +44,7 @@ pub const SESSION_SAVE_EVERY: Duration = Duration::from_secs(3);
 
 /// How many files are kept, and as many folders.
 pub const MAX_RECENT: usize = 40;
-/// How many of them the welcome page and the File menu have. The list of the command has them all.
+/// How many of them the File menu has. The list of the command has them all.
 pub const SHOWN_RECENT: usize = 8;
 /// Hex's texts, in the `localisation` folder of the settings folder.
 pub const TEXT_FILE: &str = "en-gb.hor";

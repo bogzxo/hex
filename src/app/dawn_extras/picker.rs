@@ -41,6 +41,8 @@ pub(in crate::app) enum DawnPick {
     Compare(Option<crate::editor::TabId>),
     /// A snippet that is written at the caret.
     Snippet(String),
+    /// A command of Hex.
+    Run(String),
     /// The heading of a group, or a row that only says something.
     Nothing,
 }
@@ -198,6 +200,7 @@ impl HexApp {
             DawnPick::Git(action) => self.vcs_do(action),
             DawnPick::Compare(other) => self.compare_with_tab(other),
             DawnPick::Snippet(body) => self.snippets_insert(&body),
+            DawnPick::Run(command) => self.queue.push(crate::bridge::AppAction::RunCommand(command)),
             DawnPick::Nothing => {}
         }
     }

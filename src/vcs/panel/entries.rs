@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike as _, NaiveDateTime};
+use chrono::NaiveDateTime;
 use horizon_ui::lists::{LineSign, LineTool, ListLine};
 use horizon_ui::look::{Family, Icon, Ink, files};
 use horizon_ui::theme::Tone;
@@ -16,7 +16,7 @@ use crate::vcs::status::{GitChange, GitFileState, inside_of, path_key, repo_rela
 use crate::vcs::stories::CommitStory;
 use crate::vcs::view::{ContextMenuItem, commit_row_menu, count_changes};
 use crate::vcs::{RepositoryState, SectionKind, SourceControl, SourceControlAction};
-use crate::words::counted;
+use crate::words::{counted, local_time, when};
 
 /// The parts of the panel. Each has a head that says how much is in it and folds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -482,33 +482,13 @@ fn history(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
     }));
 }
 
-/// The time of the place where Hex runs.
-fn local(seconds: i64) -> Option<NaiveDateTime> {
-    chrono::DateTime::from_timestamp(seconds, 0).map(|at| at.with_timezone(&chrono::Local).naive_local())
-}
-
 fn when_of(seconds: i64, now: NaiveDateTime) -> String {
-    local(seconds).filter(|_| seconds > 0).map(|at| when(at, now)).unwrap_or_default()
+    local_time(seconds).map(|at| when(at, now)).unwrap_or_default()
 }
 
 /// The day and the time, for a closer look.
 pub(super) fn date(seconds: i64) -> String {
-    local(seconds).map(|at| at.format("%-d %B %Y, %H:%M").to_string()).unwrap_or_default()
-}
-
-/// How long ago it was, as somebody would say it, in a word or two.
-fn when(at: NaiveDateTime, now: NaiveDateTime) -> String {
-    let minutes = (now - at).num_minutes();
-    let days = (now.date() - at.date()).num_days();
-    match (minutes, days) {
-        (..1, _) => "now".to_owned(),
-        (1..60, _) => format!("{minutes} min"),
-        (60..360, _) | (_, 0) => format!("{} h", minutes / 60),
-        (_, 1) => "yesterday".to_owned(),
-        (_, 2..7) => at.format("%A").to_string(),
-        _ if at.year() == now.year() => at.format("%-d %b").to_string(),
-        _ => at.format("%-d %b %Y").to_string(),
-    }
+    local_time(seconds).map(|at| at.format("%-d %B %Y, %H:%M").to_string()).unwrap_or_default()
 }
 
 /// What a press on a line does. Heads fold, which is up to the panel.
@@ -617,29 +597,6 @@ pub(super) fn menu(vcs: &SourceControl, stories: &[CommitStory], made: &Made) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_time_is_said_as_somebody_would() {
-        let at = |said: &str| NaiveDateTime::parse_from_str(said, "%Y-%m-%d %H:%M").unwrap();
-        // A Sunday.
-        let now = at("2026-12-27 18:30");
-        for (then, said) in [
-            ("2026-12-27 18:30", "now"),
-            // The clock of another computer may be ahead.
-            ("2026-12-27 18:40", "now"),
-            ("2026-12-27 18:25", "5 min"),
-            ("2026-12-27 16:10", "2 h"),
-            ("2026-12-27 00:10", "18 h"),
-            ("2026-12-26 23:00", "yesterday"),
-            ("2026-12-25 11:20", "Friday"),
-            ("2026-12-20 18:30", "20 Dec"),
-            ("2025-12-20 18:30", "20 Dec 2025"),
-        ] {
-            assert_eq!(when(at(then), now), said, "{then}");
-        }
-        // What was done before midnight isn't a day ago yet in the small hours.
-        assert_eq!(when(at("2026-12-26 23:00"), at("2026-12-27 01:30")), "2 h");
-    }
 
     #[test]
     fn a_label_says_what_it_is_by_its_color() {

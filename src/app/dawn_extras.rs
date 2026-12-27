@@ -48,12 +48,12 @@ use crate::settings::Settings;
 pub(super) use self::picker::DawnPick;
 
 /// The Rust Hex data folder's `sub` folder (never C# Hex's), `None` without a data folder.
-fn data_folder(sub: &str) -> Option<PathBuf> {
+pub(super) fn data_folder(sub: &str) -> Option<PathBuf> {
     Some(super::session::rust_hex_data_dir()?.join(sub))
 }
 
 /// FNV-1a of a string as 16 hex digits: names the folder of a file's history and a workspace's note.
-fn key_of(text: &str) -> String {
+pub(crate) fn key_of(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.bytes() {
         hash ^= u64::from(byte);

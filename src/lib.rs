@@ -25,6 +25,7 @@ mod profile;
 pub mod script_runs;
 pub mod search;
 pub mod settings;
+pub mod start_screen;
 pub mod terminal;
 #[cfg(test)]
 mod test_parts;

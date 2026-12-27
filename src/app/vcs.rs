@@ -367,6 +367,15 @@ impl super::HexApp {
         used.and_then(|repository| repository.status.as_ref()).map_or(0, GitStatus::changed_files)
     }
 
+    /// The branch of the repository that is in use, without anything else. Empty if there is none.
+    pub(super) fn vcs_branch(&self) -> String {
+        let vcs = self.vcs.borrow();
+        let active = vcs.active_repository();
+        let used = active.and_then(|root| vcs.repositories().iter().find(|repository| repository.root == root));
+        let status = used.or_else(|| vcs.repositories().first()).and_then(|repository| repository.status.as_ref());
+        status.and_then(|status| status.branch.clone()).unwrap_or_default()
+    }
+
     /// Returns the active repository's branch label for the status bar (handles detached HEAD).
     pub(super) fn vcs_branch_label(&self) -> String {
         let vcs = self.vcs.borrow();

@@ -1,5 +1,4 @@
-//! Import VS Code settings (C# `DawnScene.SettingsImport`, the Welcome checklist's "Coming from
-//! VS Code?" line): the user's `settings.json` and `keybindings.json` read and put into Hex's own
+//! Import VS Code settings (C# `DawnScene.SettingsImport`): the user's `settings.json` and `keybindings.json` read and put into Hex's own
 //! settings and `dawn_keys.hor`. Command `preferences.import_vscode`.
 //!
 //! The files are JSON with comments and trailing commas, as VS Code writes and reads them. Each
@@ -7,8 +6,8 @@
 //! cannot take, is counted as left. Keybindings go through the commands Hex has under the same
 //! names ([`command_for`]).
 //!
-//! It also owns the Welcome checklist's steps (`welcome.step.<id>`): each one is marked done in
-//! `welcome_done` and then does its thing, and the switches flip the setting.
+//! It also owns the first steps of the start screen (`welcome.step.<id>`): each one is marked done in
+//! `welcome_done` and then does its thing.
 
 use std::path::PathBuf;
 
@@ -737,43 +736,23 @@ impl HexApp {
         }
     }
 
-    /// Writes the user's settings after a change made from the Welcome page.
-    fn welcome_save(&mut self) {
+    /// Writes the user's settings after a change made on the start screen.
+    pub(super) fn welcome_save(&mut self) {
         self.vscode_import_save(false);
         self.preferences_refresh();
     }
 
-    /// A step of the Getting started list pressed: it is ticked off, then it does its thing.
+    /// One of the first steps was pressed: it counts as done, then it does its thing.
     fn welcome_step(&mut self, step: &str) {
-        if step != "servers" {
-            self.welcome_mark_done(step);
-        }
+        self.welcome_mark_done(step);
         match step {
             "look" => self.subwindows_open_setting("theme_mode"),
-            "size" => self.subwindows_open_setting("interface_size"),
             "agents" => self.queue.push(AppAction::RunCommand("agents.new".to_owned())),
-            "vs_keys" => {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.visual_studio_keys = !s.visual_studio_keys;
-                    s.visual_studio_keys_chosen = true;
-                }
-                self.welcome_save();
-            }
-            "persistent" => {
-                {
-                    let mut s = self.settings.borrow_mut();
-                    s.persistent_process = !s.persistent_process;
-                }
-                self.welcome_save();
-            }
-            "servers" => self.queue.push(AppAction::RevealSidebarView(
-                crate::bridge::SidebarView::Tools,
-            )),
-            "import_vscode" => self.vscode_import(),
+            "servers" => self.queue.push(AppAction::RevealSidebarView(crate::bridge::SidebarView::Tools)),
+            "lesson" => self.queue.push(AppAction::RunCommand("welcome.lesson.jump".to_owned())),
             _ => {}
         }
-        self.chrome_feed_welcome();
+        self.start_feed();
     }
 
     /// Adds `step` to the settings' `welcome_done` list (once) and saves.

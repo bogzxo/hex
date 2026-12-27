@@ -30,6 +30,7 @@ impl HexApp {
             "file.open_recent" => self.recent_pick(),
             "file.clear_recent" => {
                 self.session_state.controller.clear_recent();
+                self.start_forget(None);
                 self.refresh_welcome_recents();
                 self.set_status("The lists of recent files and folders are empty", false);
             }
@@ -88,6 +89,7 @@ impl HexApp {
             return false;
         }
         self.session_state.controller.forget_recent(path);
+        self.start_forget(Some(path));
         self.refresh_welcome_recents();
         self.set_status(format!("{} isn't there any more", path.display()), true);
         true

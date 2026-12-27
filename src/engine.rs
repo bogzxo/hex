@@ -71,6 +71,7 @@ mod world3d;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -463,6 +464,17 @@ fn icon(canvas: &mut Canvas, font: &Font, rect: Rect, name: &str, fallback: &str
         rect.center().y - 8.0,
         color,
     );
+}
+
+/// A scene at which nobody works at the moment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StillScene {
+    /// Changes with everything that is seen of it.
+    pub seen: u64,
+    /// Where it is in the window.
+    pub area: Rect,
+    /// Nothing in it is chosen, so there is no outline.
+    pub is_clear: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1377,6 +1389,29 @@ impl EngineWorkspaceView {
         let (view, scene) = (&self.viewport, self.view_area.get());
         let at = self.document.as_ref().map_or(Vec2::ZERO, |doc| doc.world(id).translation);
         (self.selected(), view.pan, view.zoom_goal, scene, view.to_screen(scene, at))
+    }
+
+    /// The scene as it stands, to take an image of it. None while a part of it is on its way or somebody is at work in it.
+    pub(crate) fn stands_still(&self) -> Option<StillScene> {
+        let document = self.document.as_ref()?;
+        let is_busy = self.editors.is_in_front() || self.popup.is_some() || self.edit.is_some() || self.drag.is_some() || self.running;
+        let glides = (self.viewport.zoom - self.viewport.zoom_goal).abs() > f32::EPSILON;
+        if is_busy || glides || self.is_loading_3d() {
+            return None;
+        }
+        let mut seen = DefaultHasher::new();
+        (&document.path, document.revision()).hash(&mut seen);
+        let mut place = vec![self.viewport.pan.x, self.viewport.pan.y, self.viewport.zoom];
+        if self.is_3d() {
+            let held = self.view3d.borrow();
+            let eye = &held.as_ref()?.stage.eye;
+            if eye.is_moving() {
+                return None;
+            }
+            place.extend([eye.at.x, eye.at.y, eye.at.z, eye.turn.x, eye.turn.y]);
+        }
+        place.iter().for_each(|number| number.to_bits().hash(&mut seen));
+        Some(StillScene { seen: seen.finish(), area: self.view_area.get(), is_clear: self.selected.is_none() })
     }
 
     /// The scene or prefab on show.

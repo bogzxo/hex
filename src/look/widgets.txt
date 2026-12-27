@@ -37,6 +37,7 @@ hex SideBySideDiff, two versions of a file with what can be done to each change
 hex SidePreview, a scene beside its text
 hex SourceControlView, the changes of a repository
 hex TaskPickerPanel, the tasks of a project
+hex StartScreen, what Hex shows while no file is open
 hex Terminal, the tabs and panes around the terminal of Horizon UI
 hex TestExplorerPanel, the tests of a project
 hex TimeTravel, the head over a graph of Horizon UI, with what the debugger knows of the ticks of a game

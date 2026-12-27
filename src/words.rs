@@ -1,5 +1,40 @@
 //! Small helpers for the sentences that Hex says.
 
+use chrono::{Datelike, NaiveDateTime};
+
+/// A moment as the clock of the place says it where Hex runs, from the seconds since 1970. None for one that isn't known.
+pub(crate) fn local_time(seconds: i64) -> Option<NaiveDateTime> {
+    let at = chrono::DateTime::from_timestamp(seconds, 0).filter(|_| seconds > 0)?;
+    Some(at.with_timezone(&chrono::Local).naive_local())
+}
+
+/// How long ago it was, as somebody would say it, in a word or two.
+pub(crate) fn when(at: NaiveDateTime, now: NaiveDateTime) -> String {
+    let minutes = (now - at).num_minutes();
+    let days = (now.date() - at.date()).num_days();
+    match (minutes, days) {
+        (..1, _) => "now".to_owned(),
+        (1..60, _) => format!("{minutes} min"),
+        (60..360, _) | (_, 0) => format!("{} h", minutes / 60),
+        (_, 1) => "yesterday".to_owned(),
+        (_, 2..7) => at.format("%A").to_string(),
+        _ if at.year() == now.year() => at.format("%-d %b").to_string(),
+        _ => at.format("%-d %b %Y").to_string(),
+    }
+}
+
+/// The same within a sentence, such as 5 min ago.
+pub(crate) fn ago(at: NaiveDateTime, now: NaiveDateTime) -> String {
+    let said = when(at, now);
+    if said == "now" {
+        "just now".to_owned()
+    } else if said.ends_with(" min") || said.ends_with(" h") {
+        format!("{said} ago")
+    } else {
+        said
+    }
+}
+
 /// `1 file`, `3 files`.
 pub(crate) fn counted(count: usize, what: &str) -> String {
     let s = if count == 1 { "" } else { "s" };
@@ -46,6 +81,29 @@ mod tests {
         {
             found.push((at.to_owned(), text));
         }
+    }
+
+    #[test]
+    fn it_was_as_long_ago_as_somebody_would_say() {
+        let at = |text: &str| super::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").expect("a time");
+        let now = at("2026-12-27 18:30");
+        for (then, short, long) in [
+            ("2026-12-27 18:30", "now", "just now"),
+            // The clock of another computer may be ahead.
+            ("2026-12-27 18:40", "now", "just now"),
+            ("2026-12-27 18:25", "5 min", "5 min ago"),
+            ("2026-12-27 16:10", "2 h", "2 h ago"),
+            ("2026-12-27 00:10", "18 h", "18 h ago"),
+            ("2026-12-26 23:00", "yesterday", "yesterday"),
+            ("2026-12-25 11:20", "Friday", "Friday"),
+            ("2026-12-20 18:30", "20 Dec", "20 Dec"),
+            ("2025-12-20 18:30", "20 Dec 2025", "20 Dec 2025"),
+        ] {
+            assert_eq!([super::when(at(then), now), super::ago(at(then), now)], [short, long], "{then}");
+        }
+        // What was done before midnight isn't a day ago yet in the small hours.
+        assert_eq!(super::when(at("2026-12-26 23:00"), at("2026-12-27 01:30")), "2 h");
+        assert!(super::local_time(0).is_none());
     }
 
     #[test]
