@@ -105,7 +105,7 @@ impl GitRepository {
         repo_relative(&self.root, path)
     }
 
-    /// Reads repository status via `git status --porcelain=v2 -z --branch`.
+    /// Reads repository status via `git status --porcelain=v2 -z --branch`, and how many lines came and went in each file.
     pub fn status(&self) -> Result<GitStatus, String> {
         let res = process::run(
             &self.root,
@@ -120,11 +120,19 @@ impl GitRepository {
             None,
             DEFAULT_TIMEOUT,
         );
-        if res.ok() {
-            Ok(GitStatus::parse(&self.root, &res.output))
-        } else {
-            Err(res.said())
+        if !res.ok() {
+            return Err(res.said());
         }
+        let mut status = GitStatus::parse(&self.root, &res.output);
+        if status.has_changed_lines() {
+            // Without it the files are there all the same, only not how much is new in them.
+            let count = ["diff", "--numstat", "-z", "-M", "--no-ext-diff", "--no-textconv", "HEAD", "--"];
+            let counted = process::run(&self.root, &count, None, DEFAULT_TIMEOUT);
+            if counted.ok() {
+                status.count_lines(&counted.output);
+            }
+        }
+        Ok(status)
     }
 
     /// Reads the branches, the current one first, then local, then remote, and the tags, all with the newest first.

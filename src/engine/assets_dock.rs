@@ -19,7 +19,7 @@ use super::listing::{Stamp, stamp};
 use super::model_thumbs::{About, ModelThumbs};
 use super::runtime::WorkerTaskSpan;
 use super::thumb_store::ThumbStore;
-use super::thumbs::{self, Performer, ThumbCache};
+use super::thumbs::{Performer, ThumbCache};
 use super::{Hit, Region};
 use crate::look::files::{self, Kind};
 use crate::look::parts;

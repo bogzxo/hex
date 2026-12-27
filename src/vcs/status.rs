@@ -87,6 +87,8 @@ pub struct GitFileState {
     /// Original full path when renamed or copied.
     pub from: Option<PathBuf>,
     pub submodule: GitSubmodule,
+    /// How many lines came and went since the last commit. `None` for a new file and for one that isn't text.
+    pub lines: Option<[usize; 2]>,
 }
 
 impl GitFileState {
@@ -231,6 +233,7 @@ impl GitStatus {
                                 unstaged: true,
                                 from: None,
                                 submodule: parse_submodule(rbytes),
+                                lines: None,
                             };
                             files.insert(path_key(&path), (path, state));
                         }
@@ -285,6 +288,7 @@ impl GitStatus {
                         unstaged: true,
                         from: None,
                         submodule: GitSubmodule::NONE,
+                        lines: None,
                     };
                     files.insert(path_key(&path), (path, state));
                 } else {
@@ -322,6 +326,7 @@ impl GitStatus {
             files,
             ignored_folders,
             folder_changes: HashMap::new(),
+            changed: 0,
         };
         status.compute_folder_changes();
         status
@@ -362,6 +367,7 @@ impl GitStatus {
                 unstaged: false,
                 from: None,
                 submodule: GitSubmodule::NONE,
+                lines: None,
             };
         }
         GitFileState::default()
@@ -384,6 +390,28 @@ impl GitStatus {
             return GitChange::Ignored;
         }
         GitChange::None
+    }
+
+    /// Whether lines that came or went can be counted: a file that the last commit has is another one now.
+    pub(super) fn has_changed_lines(&self) -> bool {
+        let is_known = |state: &GitFileState| !matches!(state.change, GitChange::Untracked | GitChange::Ignored | GitChange::None);
+        self.commit.is_some() && self.files.values().any(|(_, state)| is_known(state))
+    }
+
+    /// Takes the lines from `git diff --numstat -z HEAD`.
+    pub(super) fn count_lines(&mut self, numstat: &str) {
+        let mut records = numstat.split('\0');
+        while let Some(record) = records.next() {
+            let mut parts = record.splitn(3, '\t');
+            let (Some(came), Some(went), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            // One that was renamed has its two names behind it, the old one first.
+            let path = if path.is_empty() { records.nth(1) } else { Some(path) };
+            let (Some(path), Ok(came), Ok(went)) = (path, came.parse(), went.parse()) else { continue };
+            let path = resolve_entry_path(&self.root, path, true);
+            if let Some((_, state)) = self.files.get_mut(&path_key(&path)).filter(|(_, state)| !state.is_repository()) {
+                state.lines = Some([came, went]);
+            }
+        }
     }
 
     /// Display branch label matching C# `HexGit.BranchName`.
@@ -904,6 +932,7 @@ fn add_untracked(
         } else {
             GitSubmodule::NONE
         },
+        lines: None,
     };
     files.insert(path_key(&path), (path, state));
 }
@@ -939,6 +968,7 @@ fn add_ignored(
                     unstaged: false,
                     from: None,
                     submodule: GitSubmodule::NONE,
+                    lines: None,
                 },
             ),
         );
@@ -985,6 +1015,7 @@ fn tracked_state(index: char, tree: char, from: Option<PathBuf>) -> GitFileState
         unstaged: tree != '.',
         from,
         submodule: GitSubmodule::NONE,
+        lines: None,
     }
 }
 
@@ -1094,6 +1125,7 @@ mod tests {
                 unstaged: true,
                 from: None,
                 submodule: GitSubmodule::NONE,
+                lines: None,
             },
         )]);
         assert_eq!(status.state_of(&file).change, GitChange::Modified);
@@ -1102,5 +1134,28 @@ mod tests {
         status.apply_file_deltas([(file.clone(), GitFileState::default())]);
         assert_eq!(status.state_of(&file).change, GitChange::None);
         assert_eq!(status.folder_change(&root.join("src")), GitChange::None);
+    }
+
+    #[test]
+    fn each_changed_file_says_how_many_lines_came_and_went() {
+        let root = PathBuf::from(if cfg!(windows) { r"C:\repo" } else { "/repo" });
+        let entry = |letters: &str, rest: &str| format!("1 {letters} N... 100644 100644 100644 aaaa bbbb {rest}\0");
+        let said = [
+            "# branch.oid 0123456789abcdef\0".to_owned(),
+            entry(".M", "src/main.rs"),
+            entry(".M", "sun.png"),
+            "2 R. N... 100644 100644 100644 aaaa bbbb R90 src/new.rs\0src/old.rs\0".to_owned(),
+            "? notes.txt\0".to_owned(),
+        ];
+        let mut status = GitStatus::parse(&root, &said.concat());
+        assert!(status.has_changed_lines());
+        status.count_lines("4\t1\tsrc/main.rs\0-\t-\tsun.png\06\t2\t\0src/old.rs\0src/new.rs\0");
+        let lines = |name: &str| status.state_of(&root.join(name)).lines;
+        assert_eq!(lines("src/main.rs"), Some([4, 1]));
+        assert_eq!(lines("src/new.rs"), Some([6, 2]));
+        assert_eq!((lines("sun.png"), lines("notes.txt")), (None, None));
+        // Nothing to count where there are only new files.
+        let new = GitStatus::parse(&root, "# branch.oid 0123456789abcdef\0? notes.txt\0");
+        assert!(!new.has_changed_lines());
     }
 }

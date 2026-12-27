@@ -89,6 +89,8 @@ pub struct TreeRow {
     pub tags: FinderTags,
     /// Optional secondary badge text (e.g. package version or target framework).
     pub detail: Option<String>,
+    /// How much is in a folder that is folded.
+    pub count: Option<usize>,
 }
 
 /// Companion / generated file grouping result matching `HexExplorer.NestedFileGroup`.
@@ -278,6 +280,11 @@ pub(crate) fn build_visible_rows(ctx: &TreeBuildContext<'_>) -> Vec<TreeRow> {
 }
 
 fn build_folder_rows(ctx: &TreeBuildContext<'_>, filter_lower: &str, out: &mut Vec<TreeRow>) {
+    // A row for the only folder would say what the title of the window says, and push everything else to the right.
+    if let [only] = ctx.folders {
+        collect_dir_children(only, 0, ctx, filter_lower, None, out);
+        return;
+    }
     for root in ctx.folders {
         let key = path_key(root);
         let is_expanded = !filter_lower.is_empty() || ctx.expanded_paths.contains_key(&key);
@@ -309,6 +316,7 @@ fn build_folder_rows(ctx: &TreeBuildContext<'_>, filter_lower: &str, out: &mut V
             has_children,
             tags,
             detail: None,
+            count: None,
         });
         out.extend(children);
     }
@@ -335,7 +343,7 @@ fn collect_dir_children(
     files.sort_by(|a, b| natural_cmp(&file_name_str(a), &file_name_str(b)));
 
     for sub in dirs {
-        let (target_dir, label, known_has_entries) =
+        let (target_dir, label, known_count) =
             if ctx.compact_folders && filter_lower.is_empty() {
                 compact_folder_chain(&sub, ctx, DEFAULT_COMPACT_DEPTH)
             } else {
@@ -348,7 +356,7 @@ fn collect_dir_children(
             filter_lower.is_empty() || label.to_ascii_lowercase().contains(filter_lower);
 
         let mut child_rows = Vec::new();
-        if expanded && known_has_entries != Some(false) {
+        if expanded && known_count != Some(0) {
             collect_dir_children(
                 &target_dir,
                 depth + 1,
@@ -363,11 +371,8 @@ fn collect_dir_children(
             continue;
         }
 
-        let has_children = if expanded {
-            !child_rows.is_empty()
-        } else {
-            known_has_entries.unwrap_or_else(|| dir_has_visible_entries(&target_dir, ctx))
-        };
+        let count = known_count.unwrap_or_else(|| count_visible_entries(&target_dir, ctx));
+        let has_children = if expanded { !child_rows.is_empty() } else { count > 0 };
 
         out.push(TreeRow {
             key: key.clone(),
@@ -383,6 +388,7 @@ fn collect_dir_children(
             has_children,
             tags: tags_for(ctx, &key),
             detail: None,
+            count: (!expanded).then_some(count),
         });
         out.extend(child_rows);
     }
@@ -412,6 +418,7 @@ fn collect_dir_children(
             has_children: has_nested,
             tags: tags_for(ctx, &parent_key),
             detail: None,
+            count: None,
         });
 
         if expanded {
@@ -431,6 +438,7 @@ fn collect_dir_children(
                     has_children: false,
                     tags: tags_for(ctx, &child_key),
                     detail: None,
+                    count: None,
                 });
             }
         }
@@ -438,25 +446,25 @@ fn collect_dir_children(
 }
 
 /// Collapse single-child directory chains (`src/main/rs` -> `src / main / rs`).
-/// Also reports whether the terminal directory is already known to have visible entries so callers
+/// Also reports how many visible entries the terminal directory has, if that is known already, so callers
 /// avoid a redundant second `fs::read_dir` syscall on unexpanded folders.
 /// Ported from `HexExplorer.CompactFolderChain`.
 fn compact_folder_chain(
     start: &Path,
     ctx: &TreeBuildContext<'_>,
     max_depth: usize,
-) -> (PathBuf, String, Option<bool>) {
+) -> (PathBuf, String, Option<usize>) {
     let mut current = start.to_path_buf();
     let mut label = file_name_str(&current);
-    let mut known_has_entries = None;
+    let mut known_count = None;
 
     for _ in 0..max_depth {
         let (dirs, files) = read_visible_entries(&current, ctx);
         if !files.is_empty() || dirs.len() != 1 {
-            known_has_entries = Some(!files.is_empty() || !dirs.is_empty());
+            known_count = Some(files.len() + dirs.len());
             break;
         }
-        known_has_entries = None;
+        known_count = None;
         let next = &dirs[0];
         let next_name = file_name_str(next);
         label.push_str(" / ");
@@ -464,7 +472,7 @@ fn compact_folder_chain(
         current = next.clone();
     }
 
-    (current, label, known_has_entries)
+    (current, label, known_count)
 }
 
 fn read_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -490,6 +498,11 @@ fn read_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> (Vec<PathBuf>
     }
 
     (dirs, files)
+}
+
+fn count_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> usize {
+    let (dirs, files) = read_visible_entries(dir, ctx);
+    dirs.len() + files.len()
 }
 
 fn dir_has_visible_entries(dir: &Path, ctx: &TreeBuildContext<'_>) -> bool {
@@ -582,6 +595,7 @@ fn collect_solution_folder_rows(
             has_children,
             tags: FinderTags::NONE,
             detail: None,
+            count: None,
         });
         out.extend(child_rows);
     }
@@ -610,6 +624,7 @@ fn collect_solution_folder_rows(
             has_children: false,
             tags: tags_for(ctx, &key),
             detail: None,
+            count: None,
         });
     }
 }
@@ -666,6 +681,7 @@ fn collect_solution_project_rows(
                                 has_children: false,
                                 tags: FinderTags::NONE,
                                 detail: None,
+                                count: None,
                             });
                         }
                     }
@@ -684,6 +700,7 @@ fn collect_solution_project_rows(
                             has_children: true,
                             tags: FinderTags::NONE,
                             detail: Some(project.references.len().to_string()),
+                            count: None,
                         });
                         dep_children.extend(ref_items);
                     }
@@ -716,6 +733,7 @@ fn collect_solution_project_rows(
                                 has_children: false,
                                 tags: FinderTags::NONE,
                                 detail: (!pkg.version.is_empty()).then(|| pkg.version.clone()),
+                                count: None,
                             });
                         }
                     }
@@ -734,6 +752,7 @@ fn collect_solution_project_rows(
                             has_children: true,
                             tags: FinderTags::NONE,
                             detail: Some(project.packages.len().to_string()),
+                            count: None,
                         });
                         dep_children.extend(pkg_items);
                     }
@@ -755,6 +774,7 @@ fn collect_solution_project_rows(
                     has_children: true,
                     tags: FinderTags::NONE,
                     detail: None,
+                    count: None,
                 });
                 child_rows.extend(dep_children);
             }
@@ -813,7 +833,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn compact_folder_chain_reports_known_has_entries() {
+    fn compact_folder_chain_reports_how_much_is_in_it() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
@@ -852,17 +872,31 @@ mod tests {
             is_cut: &|_| false,
         };
 
-        let (dir_chain, label_chain, has_chain) =
+        let (dir_chain, label_chain, count_chain) =
             compact_folder_chain(&root.join("a"), &ctx, DEFAULT_COMPACT_DEPTH);
         assert_eq!(dir_chain, chain);
         assert_eq!(label_chain, "a / b / c");
-        assert_eq!(has_chain, Some(false));
+        assert_eq!(count_chain, Some(0));
 
-        let (_, _, has_empty) = compact_folder_chain(&empty, &ctx, DEFAULT_COMPACT_DEPTH);
-        assert_eq!(has_empty, Some(false));
+        let (_, _, count_empty) = compact_folder_chain(&empty, &ctx, DEFAULT_COMPACT_DEPTH);
+        assert_eq!(count_empty, Some(0));
 
-        let (_, _, has_full) = compact_folder_chain(&non_empty, &ctx, DEFAULT_COMPACT_DEPTH);
-        assert_eq!(has_full, Some(true));
+        let (_, _, count_full) = compact_folder_chain(&non_empty, &ctx, DEFAULT_COMPACT_DEPTH);
+        assert_eq!(count_full, Some(2));
+
+        // The only folder has no row, and a folded one says how much is in it.
+        let rows = |folders: &[PathBuf], open: &[&Path]| {
+            let open = open.iter().map(|folder| (path_key(folder), folder.to_path_buf())).collect();
+            let rows = build_visible_rows(&TreeBuildContext { folders, expanded_paths: &open, ..ctx });
+            rows.into_iter().map(|row| (row.label, row.depth, row.count)).collect::<Vec<_>>()
+        };
+        let row = |label: &str, depth, count| (label.to_owned(), depth, count);
+        let folded = [row("a / b / c", 0, Some(0)), row("empty", 0, Some(0)), row("full", 0, Some(2))];
+        assert_eq!(rows(&roots, &[]), folded);
+        let open = rows(&roots, &[&non_empty]);
+        assert_eq!(open[2..], [row("full", 0, None), row("x.rs", 1, None), row("y.rs", 1, None)]);
+        let two = [root.clone(), empty.clone()];
+        assert_eq!(rows(&two, &[&root])[..2], [row(&folder_name(&root), 0, None), row("a / b / c", 1, Some(0))]);
 
         let _ = fs::remove_dir_all(&root);
     }

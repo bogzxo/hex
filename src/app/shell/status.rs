@@ -157,7 +157,7 @@ impl HexApp {
 
         let counts = (self.status.errors, self.status.warnings);
         // Another theme has other colors.
-        let ink = self.ui.theme().of_tone(tone_of_problems(counts.0, counts.1));
+        let ink = self.ui.theme.of_tone(tone_of_problems(counts.0, counts.1));
         let shown = Some((counts.0, counts.1, ink));
         if self.shell_state.status.problems_shown != shown {
             self.shell_state.status.problems_shown = shown;

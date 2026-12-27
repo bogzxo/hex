@@ -15,16 +15,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use horizon::ui::controls::{ButtonFace, ListRow};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, PointerKind, ScrollUnit};
 use horizon_ui::settings::LineEdit;
-use horizon_ui::theme::TextRole;
 use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
 use crate::bridge::{ActionQueue, AppAction};
-use crate::look::files::{Kind, kind_of};
+use crate::look::files::kind_of;
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Density, FAINT, Icon, Look, OFF, State, control, corner, height, icon, line, space, text};
 use crate::theme::{icon_char, icon_names};
 use crate::vcs::{GitChange, GitStatus};
 use crate::workspace::Workspace;
@@ -37,26 +37,20 @@ use crate::words::counted;
 /// How many paths [`ExplorerPanel`] remembers git's word on before it starts over.
 const MAX_KNOWN_GIT_CHANGES: usize = 4096;
 
-const DEFAULT_ROW_HEIGHT: f32 = ListRow::HEIGHT;
-const HEADER_HEIGHT: f32 = crate::look::height::HEAD;
-const FILTER_HEIGHT: f32 = 32.0;
-const CONFIRM_BAR_HEIGHT: f32 = 54.0;
-const INDENT_WIDTH: f32 = 16.0;
-const BASE_PAD_X: f32 = 10.0;
-const ICON_SIZE: f32 = 16.0;
-const ICON_GAP: f32 = 8.0;
-/// Side inset and corner radius of the hover / selection pill of a tree row.
-const PILL_INSET: f32 = 6.0;
-
-const BUTTON_SIZE: f32 = 28.0;
+const HEADER_HEIGHT: f32 = height::HEAD;
+const FILTER_HEIGHT: f32 = height::BUTTON + space::NEAR;
+const CONFIRM_BAR_HEIGHT: f32 = height::CHIP + height::BUTTON + space::NEAR + space::GAP + space::INNER;
+const CONFIRM_BUTTON: f32 = 92.0;
 /// Room between the last header button and the panel edge.
-const HEADER_PAD_RIGHT: f32 = 8.0;
+const HEADER_PAD_RIGHT: f32 = space::NEAR;
+/// Half of a dot in the color of a tag.
+const TAG: f32 = 3.5;
 const DOUBLE_CLICK_SECS: f64 = 0.5;
-const MENU_WIDTH: f32 = 212.0;
-const MENU_ROW_HEIGHT: f32 = ListRow::HEIGHT;
+const MENU_WIDTH: f32 = 264.0;
+const MENU_ROW_HEIGHT: f32 = height::STATUS;
 const MENU_SEP_HEIGHT: f32 = 9.0;
 const MENU_TAGS_HEIGHT: f32 = 28.0;
-const MENU_PAD_Y: f32 = 4.0;
+const MENU_PAD_Y: f32 = space::NEAR;
 
 /// A request the Explorer cannot carry out by itself: a workspace-root change, a dialog, or
 /// something that belongs to another part of the app. The panel never applies these: the host
@@ -89,12 +83,10 @@ pub enum ExplorerFolderRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HeaderAction {
-    NewFile,
-    NewFolder,
-    ToggleView,
-    CollapseAll,
+    /// Everything about the whole tree. It is there while the pointer is in the head.
+    More,
     ToggleFilter,
-    Refresh,
+    Add,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,6 +183,7 @@ enum MenuCommand {
     Request(ExplorerFolderRequest),
     Refresh,
     CollapseAll,
+    ToggleView,
     OpenFolderDialog,
     Undo,
 }
@@ -317,10 +310,10 @@ const DRAG_THRESHOLD: f32 = 5.0;
 
 /// The parts of the Explorer's empty state, from the top down.
 const EMPTY_ICON: f32 = 32.0;
-const EMPTY_HEADING_H: f32 = 20.0;
-const EMPTY_DESCRIPTION_H: f32 = 18.0;
-const EMPTY_BUTTON_H: f32 = 26.0;
-const EMPTY_BUTTON_GAP: f32 = 6.0;
+const EMPTY_HEADING_H: f32 = height::CHIP;
+const EMPTY_DESCRIPTION_H: f32 = height::CHIP;
+const EMPTY_BUTTON_H: f32 = height::BUTTON;
+const EMPTY_BUTTON_GAP: f32 = space::NEAR;
 
 /// Where the parts of the empty state go: icon, heading, description, then the buttons. Painting
 /// and hit testing both read it, so a button is always pressed where it is seen.
@@ -369,17 +362,23 @@ pub struct ExplorerPanel {
     scroll_ease: horizon_ui::motion::ScrollEase,
     hovered_row: Option<usize>,
     hovered_header: Option<HeaderAction>,
+    is_over_head: bool,
     hovered_clear_filter: bool,
     hovered_empty_btn: Option<usize>,
     hovered_confirm_btn: Option<usize>,
     filter_focused: bool,
+    /// What is typed in the field to search in, with its caret.
+    search: LineEdit,
     /// The filter box was asked for with its header button (it also shows while it has text or the keyboard).
     filter_open: bool,
     /// What git says about the files, for the tints and dots of the rows.
     git: Option<GitStatus>,
     /// What `git` said of the rows painted since it was set, by path. Working it out normalizes the
     /// path and makes a key of it, which is too much for every row of every paint.
-    git_changes: RefCell<HashMap<PathBuf, GitChange>>,
+    git_changes: RefCell<HashMap<PathBuf, (GitChange, Option<[usize; 2]>)>>,
+    /// How many errors each file has that has some, and what that is for the rows painted since.
+    errors: Vec<(PathBuf, usize)>,
+    errors_known: RefCell<HashMap<PathBuf, usize>>,
     edit: Option<InlineEdit>,
     menu: Option<ContextMenu>,
     pending_trash: Option<PathBuf>,
@@ -420,13 +419,17 @@ impl ExplorerPanel {
             scroll_ease: horizon_ui::motion::ScrollEase::new(),
             hovered_row: None,
             hovered_header: None,
+            is_over_head: false,
             hovered_clear_filter: false,
             hovered_empty_btn: None,
             hovered_confirm_btn: None,
             filter_focused: false,
+            search: LineEdit::new(""),
             filter_open: false,
             git: None,
             git_changes: RefCell::default(),
+            errors: Vec::new(),
+            errors_known: RefCell::default(),
             edit: None,
             menu: None,
             pending_trash: None,
@@ -436,7 +439,7 @@ impl ExplorerPanel {
             last_click: None,
             last_bounds: Rect::ZERO,
             show_row: None,
-            row_height: DEFAULT_ROW_HEIGHT,
+            row_height: Density::default().row() - line::THIN,
             status_notice: None,
         }
     }
@@ -614,19 +617,43 @@ impl ExplorerPanel {
         self.git_changes.get_mut().clear();
     }
 
-    /// What git says about the file or folder at `path`.
-    fn git_change(&self, path: &Path, is_folder: bool) -> GitChange {
+    /// The files with errors, each with how many it has.
+    pub fn set_errors(&mut self, errors: Vec<(PathBuf, usize)>) {
+        if self.errors != errors {
+            self.errors = errors;
+            self.errors_known.get_mut().clear();
+        }
+    }
+
+    /// How many errors are in a file, or in all files of a folder.
+    fn errors_in(&self, path: &Path, is_folder: bool) -> usize {
+        if self.errors.is_empty() {
+            return 0;
+        }
+        let mut known = self.errors_known.borrow_mut();
+        if let Some(count) = known.get(path) {
+            return *count;
+        }
+        let here = |file: &Path| if is_folder { file.ancestors().any(|above| paths_same(above, path)) } else { paths_same(file, path) };
+        let count = self.errors.iter().filter(|(file, _)| here(file)).map(|(_, count)| count).sum();
+        known.insert(path.to_path_buf(), count);
+        count
+    }
+
+    /// What git says about the file or folder at `path`, and how many lines came and went in it.
+    fn git_change(&self, path: &Path, is_folder: bool) -> (GitChange, Option<[usize; 2]>) {
         let Some(git) = &self.git else {
-            return GitChange::None;
+            return Default::default();
         };
         let mut known = self.git_changes.borrow_mut();
         if let Some(change) = known.get(path) {
             return *change;
         }
         let change = if is_folder {
-            git.folder_change(path)
+            (git.folder_change(path), None)
         } else {
-            git.state_of(path).change
+            let state = git.state_of(path);
+            (state.change, state.lines)
         };
         if known.len() >= MAX_KNOWN_GIT_CHANGES {
             known.clear();
@@ -662,7 +689,7 @@ impl ExplorerPanel {
     }
 
     pub fn focus_filter(&mut self) {
-        self.filter_focused = true;
+        self.type_search();
         self.menu = None;
     }
 
@@ -678,12 +705,18 @@ impl ExplorerPanel {
                 None,
                 &edit.default_extension,
             );
-            self.edit = Some(edit);
-            self.filter_focused = false;
-            self.menu = None;
+            self.begin_new(edit);
         } else {
             self.actions.push(AppAction::OpenFolderDialog);
         }
+    }
+
+    /// Opens the line for a name in the folder it is for, where it can be seen.
+    fn begin_new(&mut self, edit: InlineEdit) {
+        self.edit = Some(edit);
+        self.filter_focused = false;
+        self.menu = None;
+        self.show_row = self.new_line().map(|(at, _)| at);
     }
 
     /// Start inline creation of a new folder in the active target folder.
@@ -694,9 +727,7 @@ impl ExplorerPanel {
             edit.problem = self
                 .workspace
                 .validate_name(&edit.folder, edit.line.text(), None, "");
-            self.edit = Some(edit);
-            self.filter_focused = false;
-            self.menu = None;
+            self.begin_new(edit);
         } else {
             self.actions.push(AppAction::OpenFolderDialog);
         }
@@ -776,51 +807,40 @@ impl ExplorerPanel {
         Rect::new(bounds.x, top, bounds.width, (bottom - top).max(0.0))
     }
 
-    fn header_buttons(&self, bounds: Rect) -> Vec<(HeaderAction, Rect, &'static str)> {
-        let header = self.header_rect(bounds);
-        // Collapse excess header actions cleanly below 220 px width so "Explorer" never clips.
-        if header.width < 220.0 {
-            return Vec::new();
-        }
-        let mut actions = Vec::new();
+    fn header_buttons(&self, bounds: Rect) -> Vec<(HeaderAction, Rect, Icon)> {
+        let mut line = self.header_rect(bounds);
+        line.width -= HEADER_PAD_RIGHT;
+        let mut place = || {
+            let place = Rect::new(line.right() - height::BUTTON, line.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
+            line.width -= height::BUTTON;
+            place
+        };
+        let mut out = Vec::new();
         if !self.workspace.is_empty() {
-            actions.push((HeaderAction::NewFile, "new-file"));
-            actions.push((HeaderAction::NewFolder, "new-folder"));
-            if self.workspace.solution_tree().is_some() {
-                let icon = match self.workspace.view_mode() {
-                    ExplorerViewMode::Solution => "files",
-                    ExplorerViewMode::Folders => "project",
-                };
-                actions.push((HeaderAction::ToggleView, icon));
+            out.push((HeaderAction::Add, place(), Icon::Add));
+            out.push((HeaderAction::ToggleFilter, place(), Icon::Search));
+            if self.is_over_head {
+                out.push((HeaderAction::More, place(), Icon::More));
             }
-            actions.push((HeaderAction::CollapseAll, "collapse-all"));
-        }
-        actions.push((HeaderAction::ToggleFilter, "filter"));
-        actions.push((HeaderAction::Refresh, icon_names::REFRESH));
-
-        let mut out = Vec::with_capacity(actions.len());
-        let mut x = header.right() - HEADER_PAD_RIGHT;
-        let y = header.y + (header.height - BUTTON_SIZE) * 0.5;
-        for (act, icon) in actions.into_iter().rev() {
-            x -= BUTTON_SIZE;
-            out.push((act, Rect::new(x, y, BUTTON_SIZE, BUTTON_SIZE), icon));
-            x -= 2.0;
         }
         out.reverse();
         out
     }
 
+    /// The field that files are searched in.
+    fn search_field(&self, bounds: Rect) -> Rect {
+        let bar = self.filter_rect(bounds);
+        let high = self.row_height.min(bar.height);
+        Rect::new(bar.x + space::INNER, bar.y, (bar.width - space::INNER * 2.0).max(0.0), high)
+    }
+
+    /// The cross that ends the search.
     fn clear_filter_rect(&self, bounds: Rect) -> Option<Rect> {
-        if self.workspace.filter().is_empty() {
+        if self.filter_height() <= 0.0 {
             return None;
         }
-        let fr = self.filter_rect(bounds);
-        Some(Rect::new(
-            fr.right() - 36.0,
-            fr.y + 6.0,
-            20.0,
-            fr.height - 12.0,
-        ))
+        let field = self.search_field(bounds);
+        Some(Rect::new(field.right() - field.height, field.y, field.height, field.height))
     }
 
     fn empty_state_buttons(&self, bounds: Rect) -> Vec<(Rect, &'static str)> {
@@ -844,21 +864,23 @@ impl ExplorerPanel {
     }
 
     fn confirm_buttons(&self, bar: Rect) -> (Rect, Rect) {
-        let bw = 92.0_f32.min((bar.width - 24.0) * 0.5);
-        let bh = 22.0;
-        let y = bar.bottom() - bh - 6.0;
-        let trash_rect = Rect::new(bar.x + 8.0, y, bw, bh);
-        let cancel_rect = Rect::new(trash_rect.right() + 6.0, y, bw.min(72.0), bh);
-        (trash_rect, cancel_rect)
+        let wide = CONFIRM_BUTTON.min((bar.width - space::EDGE * 2.0 - space::NEAR) * 0.5);
+        let delete = Rect::new(bar.x + space::EDGE, bar.bottom() - space::GAP - height::BUTTON, wide, height::BUTTON);
+        (delete, Rect::new(delete.right() + space::NEAR, delete.y, wide, delete.height))
     }
 
     fn content_height(&self) -> f32 {
-        let extra = usize::from(
-            self.edit
-                .as_ref()
-                .is_some_and(|e| e.kind != InlineEditKind::Rename),
-        );
-        (self.workspace.visible_rows().len() + extra) as f32 * self.row_height
+        (self.workspace.visible_rows().len() + usize::from(self.new_line().is_some())) as f32 * self.row_height
+    }
+
+    /// Before which row the line stands that the name of a new file or folder is typed in, and how deep. It is the first one of its
+    /// folder.
+    fn new_line(&self) -> Option<(usize, usize)> {
+        let edit = self.edit.as_ref().filter(|edit| edit.kind != InlineEditKind::Rename)?;
+        let rows = self.workspace.visible_rows();
+        let of_folder = |row: &TreeRow| row.path.as_deref().is_some_and(|path| paths_same(path, &edit.folder));
+        // The only folder has no row, and its files begin at the top.
+        Some(rows.iter().position(of_folder).map_or((0, 0), |at| (at + 1, rows[at].depth + 1)))
     }
 
     fn clamp_scroll(&mut self, view_height: f32) {
@@ -890,7 +912,12 @@ impl ExplorerPanel {
         if y < 0.0 {
             return None;
         }
-        let idx = (y / self.row_height) as usize;
+        let line = (y / self.row_height) as usize;
+        let idx = match self.new_line() {
+            Some((at, _)) if line == at => return None,
+            Some((at, _)) if line > at => line - 1,
+            _ => line,
+        };
         (idx < self.workspace.visible_rows().len()).then_some(idx)
     }
 
@@ -919,34 +946,28 @@ impl ExplorerPanel {
         });
     }
 
-    fn run_header_action(&mut self, action: HeaderAction) {
+    /// Does what a button of the head is for, which lies at `place`.
+    fn run_header_action(&mut self, action: HeaderAction, place: Rect) {
         match action {
-            HeaderAction::NewFile => self.begin_new_file(),
-            HeaderAction::NewFolder => self.begin_new_folder(),
-            HeaderAction::ToggleView => {
-                let next = match self.workspace.view_mode() {
-                    ExplorerViewMode::Folders => ExplorerViewMode::Solution,
-                    ExplorerViewMode::Solution => ExplorerViewMode::Folders,
-                };
-                self.set_view_mode(next);
-            }
-            HeaderAction::CollapseAll => {
-                self.workspace.collapse_all();
-                self.scroll_y = 0.0;
-            }
+            HeaderAction::More => self.open_empty_menu(Vec2::new(place.x, place.bottom() + space::TIGHT)),
+            HeaderAction::Add => self.open_add_menu(Vec2::new(place.x, place.bottom() + space::TIGHT)),
             HeaderAction::ToggleFilter => {
                 self.filter_open = !self.filter_open;
-                self.filter_focused = self.filter_open;
+                self.filter_focused = false;
+                if self.filter_open {
+                    self.type_search();
+                }
                 if !self.filter_open && !self.workspace.filter().is_empty() {
                     self.workspace.set_filter("");
                 }
                 self.menu = None;
             }
-            HeaderAction::Refresh => {
-                self.refresh();
-                self.actions.push(AppAction::RefreshWorkspace);
-            }
         }
+    }
+
+    fn refresh_all(&mut self) {
+        self.refresh();
+        self.actions.push(AppAction::RefreshWorkspace);
     }
 
     /// A press on a row that could become a drag: what is selected with it, never a workspace
@@ -1576,6 +1597,52 @@ impl ExplorerPanel {
         ));
     }
 
+    /// What the button with the plus offers.
+    fn open_add_menu(&mut self, pos: Vec2) {
+        let Some(folder) = self.target_folder() else { return };
+        let entries = vec![
+            menu_item("New File...", "", "new-file", true, MenuCommand::NewFile(folder.clone())),
+            menu_item("New Folder...", "", "new-folder", true, MenuCommand::NewFolder(folder)),
+            MenuEntry::Separator,
+            menu_item(
+                "Add Folder to Workspace...",
+                "",
+                "root-folder",
+                true,
+                MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog),
+            ),
+        ];
+        self.menu = Some(ContextMenu { position: pos, entries, hovered: None, hovered_tag: None });
+    }
+
+    /// What the row of the only folder would offer, as it has none.
+    fn only_folder_entries(&self) -> Vec<MenuEntry> {
+        let [only] = self.workspace.folders() else { return Vec::new() };
+        let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
+        let find = ExplorerFolderRequest::FindInFolder { scope: self.workspace.scope_of(only), folder: only.clone() };
+        vec![
+            MenuEntry::Separator,
+            menu_item(
+                "Open in Terminal",
+                "",
+                "terminal",
+                true,
+                MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(only.clone())),
+            ),
+            menu_item("Find in Folder...", "", "search", true, MenuCommand::Request(find)),
+            menu_item(
+                reveal,
+                "",
+                "link-external",
+                true,
+                MenuCommand::Request(ExplorerFolderRequest::Reveal(vec![only.clone()])),
+            ),
+            menu_item("Copy Path", "", "link", true, MenuCommand::CopyPath(only.clone())),
+            menu_item("Properties", "Alt+Enter", "info", true, MenuCommand::Properties(only.clone())),
+        ]
+    }
+
+    /// The menu of the whole tree, from the head and from the room below the rows.
     fn open_empty_menu(&mut self, pos: Vec2) {
         let mut entries = Vec::new();
         if let Some(folder) = self.target_folder() {
@@ -1615,6 +1682,14 @@ impl ExplorerPanel {
                 true,
                 MenuCommand::CollapseAll,
             ));
+            if self.workspace.solution_tree().is_some() {
+                let (label, icon) = match self.workspace.view_mode() {
+                    ExplorerViewMode::Solution => ("Show Folders", "files"),
+                    ExplorerViewMode::Folders => ("Show Solution", "project"),
+                };
+                entries.push(menu_item(label, "", icon, true, MenuCommand::ToggleView));
+            }
+            entries.extend(self.only_folder_entries());
         } else {
             entries.push(menu_item(
                 "Open Folder...",
@@ -1661,8 +1736,7 @@ impl ExplorerPanel {
                     None,
                     &edit.default_extension,
                 );
-                self.edit = Some(edit);
-                self.filter_focused = false;
+                self.begin_new(edit);
             }
             MenuCommand::NewFolder(folder) => {
                 self.workspace.expand(&folder);
@@ -1670,8 +1744,7 @@ impl ExplorerPanel {
                 edit.problem = self
                     .workspace
                     .validate_name(&edit.folder, edit.line.text(), None, "");
-                self.edit = Some(edit);
-                self.filter_focused = false;
+                self.begin_new(edit);
             }
             MenuCommand::Cut(paths) => {
                 self.workspace.cut_paths(&paths);
@@ -1728,8 +1801,15 @@ impl ExplorerPanel {
             }
             MenuCommand::Properties(path) => self.show_properties(&path),
             MenuCommand::Request(request) => self.folder_requests.push(request),
-            MenuCommand::Refresh => self.run_header_action(HeaderAction::Refresh),
-            MenuCommand::CollapseAll => self.run_header_action(HeaderAction::CollapseAll),
+            MenuCommand::Refresh => self.refresh_all(),
+            MenuCommand::CollapseAll => {
+                self.workspace.collapse_all();
+                self.scroll_y = 0.0;
+            }
+            MenuCommand::ToggleView => self.set_view_mode(match self.workspace.view_mode() {
+                ExplorerViewMode::Folders => ExplorerViewMode::Solution,
+                ExplorerViewMode::Solution => ExplorerViewMode::Folders,
+            }),
             MenuCommand::OpenFolderDialog => self.actions.push(AppAction::OpenFolderDialog),
             MenuCommand::Undo => self.run_undo(),
         }
@@ -1845,12 +1925,25 @@ impl ExplorerPanel {
         }
     }
 
+    /// The keys go to the search from here on, and what stands there is replaced by the next letter.
+    fn type_search(&mut self) {
+        self.filter_focused = true;
+        self.search = LineEdit::new(self.workspace.filter());
+        self.search.select_all();
+    }
+
+    /// Shows the files that what was typed fits.
+    fn searched(&mut self) {
+        self.workspace.set_filter(self.search.text());
+        self.scroll_y = 0.0;
+    }
+
     fn handle_tree_key(&mut self, ctx: &mut EventCtx, event: &Event, key: Key) {
         let primary = event.modifiers.primary();
         if primary {
             match key {
                 Key::F => {
-                    self.filter_focused = true;
+                    self.type_search();
                     ctx.consume();
                     ctx.redraw();
                     return;
@@ -2036,7 +2129,7 @@ impl ExplorerPanel {
                 }
             }
             Key::F5 => {
-                self.run_header_action(HeaderAction::Refresh);
+                self.refresh_all();
                 ctx.consume();
                 ctx.redraw();
             }
@@ -2111,38 +2204,15 @@ impl ExplorerPanel {
     // Painting helpers
     // -------------------------------------------------------------------------
 
-    fn row_icon(row: &TreeRow) -> &'static str {
+    /// The icon of a row that isn't a file.
+    fn row_icon(row: &TreeRow) -> Icon {
         match row.kind {
-            NodeKind::WorkspaceRoot => "folder-library",
-            NodeKind::Directory => {
-                if row.is_expanded {
-                    "folder-opened"
-                } else {
-                    icon_names::FOLDER
-                }
-            }
-            NodeKind::SolutionRoot => "folder-library",
-            NodeKind::SolutionFolder => {
-                if row.is_expanded {
-                    "folder-opened"
-                } else {
-                    icon_names::FOLDER
-                }
-            }
-            NodeKind::SolutionProject => "project",
-            NodeKind::ProjectDependencies => "library",
-            NodeKind::ProjectReferencesGroup => "references",
-            NodeKind::ProjectPackagesGroup => "package",
-            NodeKind::ProjectReference => "project",
-            NodeKind::PackageReference => "package",
-            NodeKind::File | NodeKind::NestedFile | NodeKind::SolutionItem => icon_names::FILE,
+            NodeKind::SolutionRoot => Icon::Files,
+            NodeKind::ProjectDependencies => Icon::Layers,
+            NodeKind::ProjectReferencesGroup | NodeKind::ProjectReference => Icon::Open,
+            NodeKind::SolutionProject | NodeKind::ProjectPackagesGroup | NodeKind::PackageReference => Icon::Package,
+            _ => Icon::Group,
         }
-    }
-
-    /// What a row with a file is.
-    fn kind_of_file(row: &TreeRow) -> Option<Kind> {
-        let is_file = matches!(row.kind, NodeKind::File | NodeKind::NestedFile | NodeKind::SolutionItem);
-        is_file.then(|| kind_of(row.path.as_deref().unwrap_or_else(|| Path::new(&row.label))).0)
     }
 
     fn draw_codicon_glyph(
@@ -2179,29 +2249,11 @@ impl ExplorerPanel {
         };
 
         let buttons = self.header_buttons(ctx.bounds);
-        let max_title_right = buttons
-            .first()
-            .map(|(_, r, _)| r.x - 8.0)
-            .unwrap_or(header.right() - HEADER_PAD_RIGHT);
+        let max_title_right = buttons.first().map_or(header.right(), |(_, place, _)| place.x) - space::INNER;
         SidebarHeader::paint_bar(ctx, header, title, max_title_right);
-
-        for (action, rect, icon) in buttons {
-            if self.hovered_header == Some(action) {
-                ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.hover);
-            }
-            let icon_px = 16.0;
-            let icon_rect = Rect::new(
-                rect.x + (rect.width - icon_px) * 0.5,
-                rect.y + (rect.height - icon_px) * 0.5,
-                icon_px,
-                icon_px,
-            );
-            let tint = if self.hovered_header == Some(action) {
-                ctx.theme.text
-            } else {
-                ctx.theme.text_dim()
-            };
-            Self::draw_codicon_glyph(ctx.canvas, icon, icon_rect, tint, ctx.scale);
+        for (action, place, icon) in buttons.into_iter().filter(|(action, ..)| *action != HeaderAction::More || ctx.hovered || self.menu.is_some()) {
+            let state = State::over(self.hovered_header == Some(action));
+            parts::button(ctx.canvas, ctx.font, ctx.theme, place, Face::icon(icon), Weight::Plain, state);
         }
     }
 
@@ -2209,71 +2261,19 @@ impl ExplorerPanel {
         if self.filter_height() <= 0.0 {
             return;
         }
-        let bar = self.filter_rect(ctx.bounds);
-        ctx.canvas.fill_rect(bar, ctx.theme.surface);
-        let input_rect = Rect::new(
-            bar.x + 8.0,
-            bar.y + 4.0,
-            (bar.width - 16.0).max(0.0),
-            (bar.height - 8.0).max(0.0),
-        );
-        ctx.canvas
-            .rounded_rect(input_rect, ctx.theme.radius(4.0), ctx.theme.background);
-        let border = if self.filter_focused {
-            ctx.theme.accent
+        ctx.canvas.fill_rect(self.filter_rect(ctx.bounds), ctx.theme.surface);
+        let (t, font, field) = (ctx.theme, ctx.font, self.search_field(ctx.bounds));
+        const HINT: &str = "Search files";
+        if self.filter_focused {
+            // What is typed is drawn below, with its caret.
+            let (typed, _) = parts::search(ctx.canvas, font, t, field, ("", "", true), None);
+            parts::ring(ctx.canvas, t, field, corner::FIELD);
+            let x = field.x + space::NEAR * 2.0 + icon::USUAL;
+            let room = Rect::new(x, typed.y, (typed.right() - x).max(0.0), typed.height);
+            parts::typed(ctx.canvas, font, t, room, &self.search, HINT, 0.0);
         } else {
-            ctx.theme.border
-        };
-        ctx.canvas
-            .stroke_rect(input_rect, ctx.theme.radius(4.0), 1.0, border);
-
-        let icon_rect = Rect::new(
-            input_rect.x + 10.0,
-            input_rect.y + (input_rect.height - 12.0) * 0.5,
-            12.0,
-            12.0,
-        );
-        Self::draw_codicon_glyph(ctx.canvas, "search", icon_rect, ctx.theme.muted, ctx.scale);
-
-        let px = ctx.theme.text_size(12.0, TextRole::Caption);
-        let text_x = icon_rect.right() + 8.0;
-        let text_w = (input_rect.right()
-            - text_x
-            - if self.workspace.filter().is_empty() {
-                10.0
-            } else {
-                32.0
-            })
-        .max(0.0);
-        let text_y = input_rect.y + (input_rect.height - px * 1.15) * 0.5;
-        let clip = Rect::new(text_x, input_rect.y, text_w, input_rect.height);
-        ctx.canvas.clipped(clip, |canvas| {
-            let (shown, color) = if self.workspace.filter().is_empty() {
-                ("Filter files...", ctx.theme.muted)
-            } else {
-                (self.workspace.filter(), ctx.theme.text)
-            };
-            canvas.text(ctx.font, shown, Vec2::new(text_x, text_y), px, color);
-        });
-
-        if let Some(clear_rect) = self.clear_filter_rect(ctx.bounds) {
-            if self.hovered_clear_filter {
-                ctx.canvas
-                    .rounded_rect(clear_rect, ctx.theme.radius(3.0), ctx.theme.hover);
-            }
-            let glyph_rect = Rect::new(
-                clear_rect.x + (clear_rect.width - 12.0) * 0.5,
-                clear_rect.y + (clear_rect.height - 12.0) * 0.5,
-                12.0,
-                12.0,
-            );
-            Self::draw_codicon_glyph(
-                ctx.canvas,
-                icon_names::CLOSE,
-                glyph_rect,
-                ctx.theme.muted,
-                ctx.scale,
-            );
+            let over = self.clear_filter_rect(ctx.bounds).filter(|_| self.hovered_clear_filter).map(|close| close.center());
+            parts::search(ctx.canvas, font, t, field, (self.workspace.filter(), HINT, true), over);
         }
     }
 
@@ -2281,75 +2281,25 @@ impl ExplorerPanel {
         let vp = self.tree_viewport(ctx.bounds);
         ctx.canvas.fill_rect(vp, ctx.theme.surface);
         let rows = self.workspace.visible_rows();
-        let px = ctx.theme.text_size(12.5, TextRole::Body);
-
         if rows.is_empty() {
-            let (icon_name, title, desc) = if self.workspace.is_empty() {
-                (
-                    "folder-opened",
-                    "No folder open",
-                    "Open a folder to browse files and projects.",
-                )
-            } else if !self.workspace.filter().is_empty() {
-                (
-                    "search",
-                    "No matching files",
-                    "Try a different filter term.",
-                )
-            } else {
-                (
-                    "folder",
-                    "Empty folder",
-                    "Create a new file or folder to get started.",
-                )
+            let t = ctx.theme;
+            let is_searching = !self.workspace.filter().is_empty();
+            let (icon, title, says) = match (self.workspace.is_empty(), is_searching) {
+                (true, _) => (Icon::Files, "No folder open", "Open one to see its files here."),
+                (false, true) => (Icon::Search, "No file has that in its name", "Look for text in files with Ctrl+Shift+F."),
+                (false, false) => (Icon::Group, "Nothing in this folder yet", "Begin with a file or a folder."),
             };
-            let cx = vp.center().x;
-            let has_buttons = self.workspace.filter().is_empty();
-            let button_count = match (has_buttons, self.workspace.is_empty()) {
-                (false, _) => 0,
-                (true, true) => 1,
-                (true, false) => 2,
-            };
-            let stack = EmptyStack::new(vp, button_count);
-            Self::draw_codicon_glyph(
-                ctx.canvas,
-                icon_name,
-                Rect::new(
-                    (cx - EMPTY_ICON * 0.5).round(),
-                    stack.icon,
-                    EMPTY_ICON,
-                    EMPTY_ICON,
-                ),
-                ctx.theme.text_faint(),
-                ctx.scale,
-            );
-            let tf = ctx.font.semibold();
-            let tw = tf.measure(title, 15.0).x;
-            ctx.canvas.text(
-                &tf,
-                title,
-                Vec2::new((cx - tw * 0.5).round(), stack.heading),
-                15.0,
-                ctx.theme.text,
-            );
-            let dw = ctx.font.measure(desc, 12.5).x;
-            ctx.canvas.text(
-                ctx.font,
-                desc,
-                Vec2::new((cx - dw * 0.5).max(vp.x + 8.0).round(), stack.description),
-                12.5,
-                ctx.theme.text_dim(),
-            );
-            if has_buttons {
-                for (idx, (rect, label)) in
-                    self.empty_state_buttons(ctx.bounds).into_iter().enumerate()
-                {
-                    let hovered = self.hovered_empty_btn == Some(idx);
-                    ButtonFace::primary_if(label, idx == 0)
-                        .hovered(hovered)
-                        .px(px)
-                        .paint(ctx.canvas, ctx.font, ctx.theme, rect);
-                }
+            let buttons = if is_searching { Vec::new() } else { self.empty_state_buttons(ctx.bounds) };
+            let stack = EmptyStack::new(vp, buttons.len());
+            let line = |y: f32, high: f32| Rect::new(vp.x + space::EDGE, y, (vp.width - space::EDGE * 2.0).max(0.0), high);
+            let place = line(stack.icon, EMPTY_ICON);
+            let sign = Rect::new((place.center().x - EMPTY_ICON * 0.5).round(), place.y, EMPTY_ICON, EMPTY_ICON);
+            parts::sign(ctx.canvas, sign, icon, EMPTY_ICON, t.quiet());
+            parts::word_in_middle(ctx.canvas, parts::bold(), line(stack.heading, EMPTY_HEADING_H), title, text::NAME, t.ink());
+            parts::word_in_middle(ctx.canvas, ctx.font, line(stack.description, EMPTY_DESCRIPTION_H), says, text::SIDE, t.quiet());
+            for (at, (place, name)) in buttons.into_iter().enumerate() {
+                let weight = if at == 0 { Weight::Main } else { Weight::Filled };
+                parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), weight, State::over(self.hovered_empty_btn == Some(at)));
             }
             return;
         }
@@ -2357,188 +2307,41 @@ impl ExplorerPanel {
         ctx.canvas.clipped(vp, |canvas| {
             let first = (self.scroll_y / self.row_height).floor().max(0.0) as usize;
             let visible_count = (vp.height / self.row_height).ceil() as usize + 2;
-            let last = (first + visible_count).min(rows.len());
+            let last = first + visible_count;
 
-            for idx in first..last {
-                let row = &rows[idx];
-                let y = (vp.y + idx as f32 * self.row_height - self.scroll_y).round();
-                let row_rect =
-                    Rect::new(vp.x.round(), y, vp.width.round(), self.row_height.round());
-                let pill = Rect::new(
-                    (row_rect.x + PILL_INSET).round(),
-                    row_rect.y,
-                    (row_rect.width - PILL_INSET * 2.0).max(0.0).round(),
-                    (row_rect.height - 1.0).round(),
-                );
-
-                let hovered = self.hovered_row == Some(idx);
-                ListRow::paint_state(canvas, ctx.theme, pill, row.is_selected, hovered);
-
-                // If renaming this row, render the inline text input instead of label.
-                if let Some(edit) = &self.edit {
-                    if edit.kind == InlineEditKind::Rename
-                        && edit
-                            .target
-                            .as_ref()
-                            .is_some_and(|t| row.path.as_ref() == Some(t))
-                    {
-                        Self::paint_inline_edit(
-                            canvas, ctx.font, ctx.theme, row_rect, row.depth, edit, px,
-                        );
+            let new = self.new_line();
+            let mut typed = None;
+            for line in first..last {
+                let at = Rect::new(vp.x, (vp.y + line as f32 * self.row_height - self.scroll_y).round(), vp.width, self.row_height);
+                let idx = match new {
+                    Some((new, depth)) if line == new => {
+                        typed = self.edit.as_ref().map(|edit| (at, depth, edit));
                         continue;
                     }
-                }
-
-                let indent_x = (row_rect.x + BASE_PAD_X + row.depth as f32 * INDENT_WIDTH).round();
-                let alpha = if row.is_cut { 0.5 } else { 1.0 };
-
-                // Subtle indent guide lines.
-                if row.depth > 0 {
-                    let guide_color = ctx.theme.border.with_alpha(ctx.theme.border.a * 0.7);
-                    for level in 0..row.depth {
-                        let gx =
-                            (row_rect.x + BASE_PAD_X + level as f32 * INDENT_WIDTH + 6.0).round();
-                        canvas.fill_rect(
-                            Rect::new(gx, row_rect.y, 1.0, row_rect.height),
-                            guide_color,
-                        );
-                    }
-                }
-
-                // Disclosure chevron.
-                if row.has_children {
-                    let chev_name = if row.is_expanded {
-                        icon_names::CHEVRON_DOWN
-                    } else {
-                        icon_names::CHEVRON_RIGHT
-                    };
-                    let chev_rect = Rect::new(
-                        indent_x,
-                        (row_rect.y + (row_rect.height - 12.0) * 0.5).round(),
-                        12.0,
-                        12.0,
-                    );
-                    Self::draw_codicon_glyph(
-                        canvas,
-                        chev_name,
-                        chev_rect,
-                        ctx.theme.muted.with_alpha(ctx.theme.muted.a * alpha),
-                        ctx.scale,
-                    );
-                }
-
-                // Node icon.
-                let icon_x = (indent_x + 16.0).round();
-                let icon_rect = Rect::new(
-                    icon_x,
-                    (row_rect.y + (row_rect.height - ICON_SIZE) * 0.5).round(),
-                    ICON_SIZE,
-                    ICON_SIZE,
-                );
-                let icon_color = if row.is_leftover {
-                    ctx.theme.muted.with_alpha(0.6 * alpha)
-                } else if row.kind.is_folder() {
-                    ctx.theme.muted.with_alpha(ctx.theme.muted.a * alpha)
-                } else {
-                    ctx.theme.accent.with_alpha(0.9 * alpha)
+                    Some((new, _)) if line > new => line - 1,
+                    _ => line,
                 };
-                if let Some(kind) = Self::kind_of_file(row) {
-                    let ink = if row.is_leftover { icon_color } else { kind.color(ctx.theme).with_alpha(alpha) };
-                    kind.paint(canvas, icon_rect, ICON_SIZE, ink);
-                } else {
-                    Self::draw_codicon_glyph(canvas, Self::row_icon(row), icon_rect, icon_color, ctx.scale);
+                let Some(row) = rows.get(idx) else { break };
+                match self.edit.as_ref().filter(|edit| edit.kind == InlineEditKind::Rename && edit.target == row.path) {
+                    Some(edit) => typed = Some((at, row.depth, edit)),
+                    None => self.paint_row(canvas, ctx.font, ctx.theme, at, row, self.hovered_row == Some(idx) && ctx.hovered),
                 }
-
-                // What git says: the label takes its colour; only active non-clean states
-                // (`Modified`/`Renamed`/`Added`/`Untracked`/`Deleted`/`Conflicted`) draw a dot.
-                let git_change = row.path.as_deref().map_or(GitChange::None, |path| {
-                    self.git_change(path, row.kind.is_folder())
-                });
-                let git_tint = git_tint(git_change, ctx.theme);
-                let git_dot = git_dot_color(git_change, ctx.theme);
-
-                // Right-aligned status dot, Finder tag dots, and optional detail badge.
-                let mut right_edge = (row_rect.right() - PILL_INSET - 8.0).round();
-                if let Some(dot) = git_dot {
-                    canvas.circle(
-                        Vec2::new(
-                            (right_edge - 3.0).round(),
-                            (row_rect.y + row_rect.height * 0.5).round(),
-                        ),
-                        3.0,
-                        dot.with_alpha(alpha),
-                    );
-                    right_edge -= 12.0;
-                }
-                if !row.tags.is_empty() {
-                    for rgba in row.tags.colors().into_iter().rev() {
-                        let dot_x = (right_edge - 4.0).round();
-                        let dot_y = (row_rect.y + row_rect.height * 0.5).round();
-                        canvas.circle(
-                            Vec2::new(dot_x, dot_y),
-                            3.5,
-                            Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3] * alpha),
-                        );
-                        right_edge -= 9.0;
-                    }
-                    right_edge -= 3.0;
-                }
-                if let Some(detail) = &row.detail {
-                    let dpx = ctx.theme.text_size(11.0, TextRole::Caption);
-                    let dw = ctx.font.measure(detail, dpx).x;
-                    if right_edge - dw > icon_rect.right() + 40.0 {
-                        let dy = (row_rect.y + (row_rect.height - dpx * 1.15) * 0.5).round();
-                        canvas.text(
-                            ctx.font,
-                            detail,
-                            Vec2::new((right_edge - dw).round(), dy),
-                            dpx,
-                            ctx.theme.muted.with_alpha(ctx.theme.muted.a * alpha),
-                        );
-                        right_edge -= dw + 6.0;
-                    }
-                }
-
-                // Label text.
-                let label_x = (icon_rect.right() + ICON_GAP).round();
-                let label_clip = Rect::new(
-                    label_x,
-                    row_rect.y,
-                    (right_edge - label_x).max(0.0).round(),
-                    row_rect.height,
-                );
-                let text_color = if row.is_leftover {
-                    ctx.theme.muted.with_alpha(0.65 * alpha)
-                } else if let Some(tint) = git_tint {
-                    tint.with_alpha(alpha)
-                } else {
-                    ctx.theme.text.with_alpha(ctx.theme.text.a * alpha)
-                };
-                // The root of the workspace or solution is semibold; a name too long ends in `…`.
-                let label_font =
-                    if matches!(row.kind, NodeKind::WorkspaceRoot | NodeKind::SolutionRoot) {
-                        ctx.font.semibold()
-                    } else {
-                        ctx.font.clone()
-                    };
-                let label = crate::theme::fit(&label_font, &row.label, px, label_clip.width);
-                canvas.clipped(label_clip, |c| {
-                    let ly = (row_rect.y + (row_rect.height - px * 1.15) * 0.5).round();
-                    c.text(&label_font, &label, Vec2::new(label_x, ly), px, text_color);
-                });
+            }
+            // What is wrong with the name stands over the row below.
+            if let Some((at, depth, edit)) = typed {
+                Self::paint_inline_edit(canvas, ctx.font, ctx.theme, at, depth, edit);
             }
 
             // Where a drag in progress would drop: its folder's row outlined, the paths named at the pointer.
             let drag = self.drag.as_ref().filter(|d| d.active);
             if let Some(folder) = drag.and_then(|drag| drag.drop.as_ref()).or(self.held_files.as_ref())
-                && let Some(idx) = rows
-                    .iter()
-                    .position(|r| r.path.as_deref().is_some_and(|p| paths_same(p, folder)))
             {
-                let y = vp.y + idx as f32 * self.row_height - self.scroll_y;
-                let target = Rect::new(vp.x + 1.0, y, vp.width - 2.0, self.row_height);
-                canvas.fill_rect(target, ctx.theme.accent.with_alpha(0.18));
-                canvas.stroke_rect(target, 0.0, 1.0, ctx.theme.accent);
+                let row = rows.iter().position(|row| row.path.as_deref().is_some_and(|path| paths_same(path, folder)));
+                // The only folder has no row, and all of the tree is it.
+                let target = row.map_or(vp, |row| Rect::new(vp.x, vp.y + row as f32 * self.row_height - self.scroll_y, vp.width, self.row_height));
+                let target = Rect::new(target.x + space::NEAR, target.y, target.width - space::NEAR * 2.0, target.height);
+                canvas.rounded_rect(target, corner::FIELD, ctx.theme.accent.with_alpha(if row.is_some() { 0.18 } else { 0.05 }));
+                canvas.stroke_rect(target, corner::FIELD, line::THIN, ctx.theme.ring());
             }
             if let Some(drag) = drag {
                 let name = if drag.paths.len() == 1 {
@@ -2551,31 +2354,10 @@ impl ExplorerPanel {
                 } else {
                     name
                 };
-                let lw = ctx.font.measure(&label, px).x;
-                let chip = Rect::new(
-                    drag.pos.x + 12.0,
-                    drag.pos.y + 10.0,
-                    lw + 14.0,
-                    self.row_height,
-                );
-                canvas.rounded_rect(chip, ctx.theme.radius(4.0), ctx.theme.elevated);
-                canvas.stroke_rect(chip, ctx.theme.radius(4.0), 1.0, ctx.theme.border);
-                canvas.text(
-                    ctx.font,
-                    &label,
-                    Vec2::new(chip.x + 7.0, chip.y + (chip.height - px * 1.15) * 0.5),
-                    px,
-                    ctx.theme.text,
-                );
-            }
-
-            // Inline new-file / new-folder prompt pinned below rows.
-            if let Some(edit) = &self.edit {
-                if edit.kind != InlineEditKind::Rename {
-                    let y = vp.y + rows.len() as f32 * self.row_height - self.scroll_y;
-                    let edit_rect = Rect::new(vp.x, y, vp.width, self.row_height);
-                    Self::paint_inline_edit(canvas, ctx.font, ctx.theme, edit_rect, 1, edit, px);
-                }
+                let wide = ctx.font.measure(&label, text::NAME).x + space::NEAR * 2.0;
+                let chip = Rect::new(drag.pos.x + space::EDGE, drag.pos.y + space::GAP, wide, self.row_height);
+                parts::plate(canvas, ctx.theme, chip);
+                parts::word_in_middle(canvas, ctx.font, chip, &label, text::NAME, ctx.theme.ink());
             }
 
             // Subtle scrollbar thumb when content overflows.
@@ -2585,77 +2367,107 @@ impl ExplorerPanel {
                 let thumb_h = vp.height * ratio;
                 let max_scroll = (total - vp.height).max(1.0);
                 let thumb_y = vp.y + (self.scroll_y / max_scroll) * (vp.height - thumb_h);
-                canvas.rounded_rect(
-                    Rect::new(vp.right() - 5.0, thumb_y, 3.0, thumb_h),
-                    1.5,
-                    ctx.theme.muted.with_alpha(0.4),
-                );
+                let thumb = Rect::new(vp.right() - space::NEAR + line::THIN, thumb_y, space::TIGHT - line::THIN, thumb_h);
+                canvas.rounded_rect(thumb, line::MARK, ctx.theme.line());
             }
         });
     }
 
-    fn paint_inline_edit(
-        canvas: &mut horizon_graphics::Canvas,
-        font: &Font,
-        theme: &Theme,
-        row_rect: Rect,
-        depth: usize,
-        edit: &InlineEdit,
-        px: f32,
-    ) {
-        let left = row_rect.x + BASE_PAD_X + depth as f32 * INDENT_WIDTH + 16.0;
-        let box_rect = Rect::new(
-            left,
-            row_rect.y + 1.0,
-            (row_rect.right() - left - 6.0).max(20.0),
-            (row_rect.height - 2.0).max(16.0),
-        );
-        canvas.rounded_rect(box_rect, theme.radius(3.0), theme.background);
-        let border = if edit.problem.is_some() {
-            theme.danger
-        } else {
-            theme.accent
+    /// In a row the places of its arrow and its icon, and where the name begins.
+    fn places(row: Rect, depth: usize) -> [Rect; 3] {
+        let x = row.x + space::NEAR + space::INNER + depth as f32 * space::STEP;
+        let arrow = Rect::new(x, row.y, icon::ARROW, row.height);
+        let sign = Rect::new(arrow.right() + space::INNER, row.y, icon::USUAL, row.height);
+        let end = row.right() - space::NEAR - space::INNER;
+        let name = sign.right() + space::INNER;
+        [arrow, sign, Rect::new(name, row.y, (end - name).max(0.0), row.height)]
+    }
+
+    fn paint_row(&self, canvas: &mut horizon_graphics::Canvas, font: &Font, t: &Theme, at: Rect, row: &TreeRow, is_over: bool) {
+        let ground = Rect::new(at.x + space::NEAR, at.y, (at.width - space::NEAR * 2.0).max(0.0), at.height);
+        parts::row(canvas, t, ground, row.is_selected, if is_over { 1.0 } else { 0.0 });
+        let [arrow, sign, mut room] = Self::places(at, row.depth);
+        let is_folder = row.kind.is_folder();
+        let ((change, lines), errors) = match row.path.as_deref() {
+            Some(path) => (self.git_change(path, is_folder), self.errors_in(path, is_folder)),
+            None => Default::default(),
         };
-        canvas.stroke_rect(box_rect, theme.radius(3.0), 1.0, border);
-        let ly = box_rect.y + (box_rect.height - px * 1.15) * 0.5;
-        canvas.clipped(
-            Rect::new(
-                box_rect.x + 4.0,
-                box_rect.y,
-                (box_rect.width - 8.0).max(0.0),
-                box_rect.height,
-            ),
-            |c| {
-                // What doesn't fit is scrolled away, so that the caret is always there.
-                let caret = edit.line.caret_x(font, px);
-                let left = box_rect.x + 4.0 - (caret + 10.0 - box_rect.width).max(0.0);
-                if let Some((from, to)) = edit.line.selection_span(font, px) {
-                    let chosen = Rect::new(left + from, box_rect.y + 2.0, to - from, box_rect.height - 4.0);
-                    c.fill_rect(chosen, theme.accent.with_alpha(0.35));
+        let strength = match () {
+            () if row.is_cut => OFF,
+            () if row.is_leftover || change == GitChange::Ignored => FAINT,
+            () => 1.0,
+        };
+        let faded = |ink: Color| ink.with_alpha(ink.a * strength);
+        let (ink, quiet) = if row.is_selected { (t.chosen_ink(), t.chosen_ink()) } else { (t.ink(), t.quiet()) };
+        if row.has_children {
+            parts::fold(canvas, t, arrow, row.is_expanded);
+        }
+        if row.kind.is_file() {
+            let kind = kind_of(row.path.as_deref().unwrap_or_else(|| Path::new(&row.label))).0;
+            kind.paint(canvas, sign, icon::USUAL, faded(kind.color(t)));
+        } else {
+            parts::sign(canvas, sign, Self::row_icon(row), icon::USUAL, faded(quiet));
+        }
+
+        let name_font = if row.is_root { parts::bold() } else { font };
+        let name = name_font.measure(&row.label, text::NAME).x;
+        // An open folder shows it in the rows below.
+        let errors = if row.is_expanded { 0 } else { errors };
+        let mut end = room;
+        let mut say = |canvas: &mut horizon_graphics::Canvas, said: &str, ink: Color, gap: f32| {
+            end.width = (parts::word_at_end(canvas, font, end, said, text::SIDE, faded(ink)) - gap - end.x).max(0.0);
+        };
+        // The name is worth more than how much is new, and an error more than the end of the name.
+        let has_room = |said: &str| name + space::GAP + font.measure(said, text::SIDE).x <= room.width;
+        if errors > 0 {
+            say(canvas, &counted(errors, "error"), t.wrong(), space::INNER);
+        } else if let Some([came, went]) = lines.filter(|lines| *lines != [0, 0] && !is_folder) {
+            if has_room(&format!("+{came} \u{2212}{went}")) {
+                for (count, sign, ink) in [(went, '\u{2212}', t.wrong()), (came, '+', t.go())] {
+                    if count > 0 {
+                        say(canvas, &format!("{sign}{count}"), ink, space::TIGHT);
+                    }
                 }
-                c.text(
-                    font,
-                    edit.line.text(),
-                    Vec2::new(left, ly),
-                    px,
-                    theme.text,
-                );
-                c.fill_rect(
-                    Rect::new(left + caret, box_rect.y + 3.0, 1.0, box_rect.height - 6.0),
-                    theme.accent,
-                );
-            },
-        );
+            }
+        } else if let Some((said, ink)) = says_git(change, t).filter(|(said, _)| !is_folder && has_room(said)) {
+            say(canvas, said, ink, space::INNER);
+        } else if is_folder && !row.is_expanded && !matches!(change, GitChange::None | GitChange::Ignored) {
+            // Something in a folded folder is new.
+            canvas.circle(Vec2::new(end.right() - control::DOT, at.center().y), control::DOT, faded(t.held()));
+            end.width = (end.width - space::GAP).max(0.0);
+        }
+        if let Some(detail) = row.detail.as_deref().filter(|detail| has_room(detail)) {
+            end.width = (parts::word_at_end(canvas, font, end, detail, text::SIDE, faded(quiet)) - space::INNER - end.x).max(0.0);
+        }
+        for rgba in row.tags.colors().into_iter().rev() {
+            canvas.circle(Vec2::new(end.right() - TAG, at.center().y), TAG, faded(Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3])));
+            end.width = (end.width - TAG * 2.0 - space::HAIR).max(0.0);
+        }
+        room.width = end.width;
+        let ink = if errors > 0 { t.wrong() } else { ink };
+        let after = parts::word(canvas, name_font, room, &row.label, text::NAME, faded(ink)) + space::INNER;
+        if let Some(count) = row.count.filter(|count| *count > 0) {
+            let rest = Rect::new(after, room.y, (room.right() - after).max(0.0), room.height);
+            let said = count.to_string();
+            if font.measure(&said, text::NAME).x <= rest.width {
+                parts::word(canvas, font, rest, &said, text::NAME, faded(quiet));
+            }
+        }
+    }
+
+    fn paint_inline_edit(canvas: &mut horizon_graphics::Canvas, font: &Font, t: &Theme, row: Rect, depth: usize, edit: &InlineEdit) {
+        let x = Self::places(row, depth)[1].x;
+        let place = Rect::new(x, row.y, (row.right() - x - space::NEAR).max(0.0), row.height);
+        parts::field(canvas, t, place, true, State::Rest);
+        let line = if edit.problem.is_some() { t.wrong() } else { t.accent };
+        canvas.stroke_rect(place, corner::FIELD, line::THIN, line);
+        let room = Rect::new(place.x + space::NEAR, place.y, (place.width - space::NEAR * 2.0).max(0.0), place.height);
+        parts::typed(canvas, font, t, room, &edit.line, "Name", 0.0);
         if let Some(problem) = &edit.problem {
-            let err_rect = Rect::new(box_rect.x, box_rect.bottom() + 1.0, box_rect.width, 18.0);
-            canvas.rounded_rect(err_rect, 2.0, theme.danger);
-            canvas.text(
-                font,
-                problem,
-                Vec2::new(err_rect.x + 4.0, err_rect.y + 2.0),
-                theme.text_size(11.0, TextRole::Caption),
-                theme.on_accent,
-            );
+            let below = Rect::new(place.x, place.bottom() + line::MARK, place.width, place.height);
+            parts::plate(canvas, t, below);
+            let room = Rect::new(below.x + space::NEAR, below.y, (below.width - space::NEAR * 2.0).max(0.0), below.height);
+            parts::word(canvas, font, room, problem, text::SIDE, t.wrong());
         }
     }
 
@@ -2663,78 +2475,21 @@ impl ExplorerPanel {
         let (Some(path), Some(bar)) = (&self.pending_trash, self.confirm_rect(ctx.bounds)) else {
             return;
         };
-        ctx.canvas.fill_rect(bar, ctx.theme.elevated);
-        ctx.canvas.fill_rect(
-            Rect::new(bar.x, bar.y, bar.width, 1.0),
-            ctx.theme.danger.with_alpha(0.7),
-        );
-        let px = ctx.theme.text_size(11.5, TextRole::Caption);
-        let label = format!(
-            "Delete '{}'? It goes in the {}.",
-            file_name_str(path),
-            if self.workspace.system_trash() {
-                "Recycle Bin"
-            } else {
-                "trash"
-            }
-        );
-        ctx.canvas.clipped(
-            Rect::new(bar.x + 8.0, bar.y + 4.0, (bar.width - 16.0).max(0.0), 18.0),
-            |c| {
-                c.text(
-                    ctx.font,
-                    &label,
-                    Vec2::new(bar.x + 8.0, bar.y + 6.0),
-                    px,
-                    ctx.theme.text,
-                );
-            },
-        );
-
-        let (trash_rect, cancel_rect) = self.confirm_buttons(bar);
-        let trash_bg = if self.hovered_confirm_btn == Some(0) {
-            ctx.theme.danger
-        } else {
-            ctx.theme.danger.with_alpha(0.85)
-        };
-        ctx.canvas
-            .rounded_rect(trash_rect, ctx.theme.radius(4.0), trash_bg);
-        let tw = ctx.font.measure("Delete", px).x;
-        ctx.canvas.text(
-            ctx.font,
-            "Delete",
-            Vec2::new(
-                trash_rect.x + (trash_rect.width - tw) * 0.5,
-                trash_rect.y + (trash_rect.height - px * 1.15) * 0.5,
-            ),
-            px,
-            ctx.theme.on_accent,
-        );
-
-        let cancel_bg = if self.hovered_confirm_btn == Some(1) {
-            ctx.theme.hover
-        } else {
-            ctx.theme.surface
-        };
-        ctx.canvas
-            .rounded_rect(cancel_rect, ctx.theme.radius(4.0), cancel_bg);
-        ctx.canvas
-            .stroke_rect(cancel_rect, ctx.theme.radius(4.0), 1.0, ctx.theme.border);
-        let cw = ctx.font.measure("Cancel", px).x;
-        ctx.canvas.text(
-            ctx.font,
-            "Cancel",
-            Vec2::new(
-                cancel_rect.x + (cancel_rect.width - cw) * 0.5,
-                cancel_rect.y + (cancel_rect.height - px * 1.15) * 0.5,
-            ),
-            px,
-            ctx.theme.text,
-        );
+        let t = ctx.theme;
+        ctx.canvas.fill_rect(bar, t.field());
+        parts::rule(ctx.canvas, t, bar.x, bar.y, bar.width);
+        let place = if self.workspace.system_trash() { "Recycle Bin" } else { "trash" };
+        let said = format!("Delete {}? It goes in the {place}.", file_name_str(path));
+        let words = Rect::new(bar.x + space::EDGE, bar.y + space::NEAR, (bar.width - space::EDGE * 2.0).max(0.0), height::CHIP);
+        parts::word(ctx.canvas, ctx.font, words, &said, text::NAME, t.ink());
+        let (delete, cancel) = self.confirm_buttons(bar);
+        for (at, place, name) in [(0, delete, "Delete"), (1, cancel, "Cancel")] {
+            let state = State::over(self.hovered_confirm_btn == Some(at));
+            parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), Weight::Filled, state);
+        }
     }
 }
 
-/// `text` cut to fit `max_w` at `px`, ending in `…` when it had to be cut.
 impl Widget for ExplorerPanel {
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         if self
@@ -2763,23 +2518,14 @@ impl Widget for ExplorerPanel {
 
     fn tooltip(&self) -> Option<&str> {
         Some(match self.hovered_header? {
-            HeaderAction::NewFile => "New File",
-            HeaderAction::NewFolder => "New Folder",
-            HeaderAction::ToggleView => match self.workspace.view_mode() {
-                ExplorerViewMode::Solution => "Show Folders",
-                ExplorerViewMode::Folders => "Show Solution",
-            },
-            HeaderAction::CollapseAll => "Collapse All",
-            HeaderAction::ToggleFilter => "Filter",
-            HeaderAction::Refresh => "Refresh",
+            HeaderAction::More => "Collapse, refresh and what else there is for the whole tree",
+            HeaderAction::ToggleFilter => "Search for a file by its name",
+            HeaderAction::Add => "New file or folder",
         })
     }
 
     fn theme_changed(&mut self, theme: &Theme) {
-        // The Explorer's rows are 24 px whatever row height the skin gives lists and tables (the
-        // Hex skins say 22 to 30), so the theme's `row_height` is deliberately not read here.
-        let _ = theme;
-        self.row_height = DEFAULT_ROW_HEIGHT;
+        self.row_height = theme.rows().list;
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
@@ -2861,12 +2607,8 @@ impl Widget for ExplorerPanel {
                     ctx.consume();
                     ctx.redraw();
                 } else if self.filter_focused {
-                    let mut next = self.workspace.filter().to_string();
-                    for ch in text.chars().filter(|c| !c.is_control()) {
-                        next.push(ch);
-                    }
-                    self.workspace.set_filter(next);
-                    self.scroll_y = 0.0;
+                    self.search.insert(text);
+                    self.searched();
                     ctx.consume();
                     ctx.redraw();
                 }
@@ -2880,10 +2622,8 @@ impl Widget for ExplorerPanel {
                     ctx.consume();
                     ctx.redraw();
                 } else if self.filter_focused {
-                    let mut next = self.workspace.filter().to_string();
-                    next.push_str(text.trim());
-                    self.workspace.set_filter(next);
-                    self.scroll_y = 0.0;
+                    self.search.insert(text.trim());
+                    self.searched();
                     ctx.consume();
                     ctx.redraw();
                 }
@@ -2901,7 +2641,7 @@ impl Widget for ExplorerPanel {
                 } else if self.filter_focused {
                     match key {
                         Key::Escape => {
-                            self.filter_focused = false;
+                            (self.filter_open, self.filter_focused) = (false, false);
                             if !self.workspace.filter().is_empty() {
                                 self.workspace.set_filter("");
                                 ctx.consume();
@@ -2913,11 +2653,10 @@ impl Widget for ExplorerPanel {
                             ctx.consume();
                             ctx.redraw();
                         }
-                        Key::Backspace => {
-                            let mut next = self.workspace.filter().to_string();
-                            next.pop();
-                            self.workspace.set_filter(next);
-                            self.scroll_y = 0.0;
+                        _ if self.search.key(*key, event.modifiers) => {
+                            if self.search.text() != self.workspace.filter() {
+                                self.searched();
+                            }
                             ctx.consume();
                             ctx.redraw();
                         }
@@ -2954,6 +2693,7 @@ impl Widget for ExplorerPanel {
                             ctx.redraw();
                             return;
                         }
+                        self.is_over_head = self.header_rect(ctx.bounds).contains(pos);
                         self.hovered_header = self
                             .header_buttons(ctx.bounds)
                             .into_iter()
@@ -3007,13 +2747,13 @@ impl Widget for ExplorerPanel {
                             }
                         }
 
-                        if let Some((action, _, _)) = self
+                        if let Some((action, place, _)) = self
                             .header_buttons(ctx.bounds)
                             .into_iter()
                             .find(|(_, r, _)| r.contains(pos))
                         {
                             self.filter_focused = false;
-                            self.run_header_action(action);
+                            self.run_header_action(action, place);
                             ctx.consume();
                             ctx.redraw();
                             return;
@@ -3024,6 +2764,7 @@ impl Widget for ExplorerPanel {
                             .is_some_and(|r| r.contains(pos))
                         {
                             self.workspace.set_filter("");
+                            (self.filter_open, self.filter_focused) = (false, false);
                             self.scroll_y = 0.0;
                             ctx.consume();
                             ctx.redraw();
@@ -3031,7 +2772,7 @@ impl Widget for ExplorerPanel {
                         }
 
                         if self.filter_rect(ctx.bounds).contains(pos) {
-                            self.filter_focused = true;
+                            self.type_search();
                             ctx.consume();
                             ctx.redraw();
                             return;
@@ -3147,26 +2888,16 @@ impl Widget for ExplorerPanel {
             return;
         };
         let rect = menu.placed_rect(ctx.viewport);
-        let radius = ctx.theme.popup_radius(6.0);
-        ctx.canvas
-            .shadow(rect, radius, 12.0, Color::rgba(0.0, 0.0, 0.0, 0.35));
-        ctx.canvas.rounded_rect(rect, radius, ctx.theme.floating());
-        ctx.canvas
-            .stroke_rect(rect, radius, 1.0, ctx.theme.hairline_strong());
-
-        let px = ctx.theme.text_size(12.0, TextRole::Body);
-        let spx = ctx.theme.text_size(11.0, TextRole::Caption);
+        let t = ctx.theme;
+        parts::plate(ctx.canvas, t, rect);
         let mut y = rect.y + MENU_PAD_Y;
 
         for (idx, entry) in menu.entries.iter().enumerate() {
             let h = entry.height();
-            let row_rect = Rect::new(rect.x + 4.0, y, rect.width - 8.0, h);
+            let row_rect = Rect::new(rect.x + space::NEAR, y, rect.width - space::NEAR * 2.0, h);
             match entry {
                 MenuEntry::Separator => {
-                    ctx.canvas.fill_rect(
-                        Rect::new(rect.x + 8.0, y + h * 0.5, rect.width - 16.0, 1.0),
-                        ctx.theme.border,
-                    );
+                    parts::rule(ctx.canvas, t, row_rect.x + space::INNER, (y + h * 0.5).floor(), row_rect.width - space::INNER * 2.0);
                 }
                 MenuEntry::Item {
                     label,
@@ -3175,37 +2906,21 @@ impl Widget for ExplorerPanel {
                     enabled,
                     ..
                 } => {
-                    if *enabled && menu.hovered == Some(idx) {
-                        ctx.canvas.rounded_rect(
-                            row_rect,
-                            ctx.theme.radius(4.0),
-                            ctx.theme.accent.with_alpha(0.20),
-                        );
-                    }
-                    let fg = if *enabled {
-                        ctx.theme.text
+                    let is_over = *enabled && menu.hovered == Some(idx);
+                    parts::row(ctx.canvas, t, row_rect, is_over, 0.0);
+                    let strength = if *enabled { 1.0 } else { OFF };
+                    let faded = |ink: Color| if is_over { t.chosen_ink() } else { ink.with_alpha(ink.a * strength) };
+                    let sign = Rect::new(row_rect.x + space::INNER, y, icon::USUAL, h);
+                    let sign = Rect::new(sign.x, sign.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
+                    Self::draw_codicon_glyph(ctx.canvas, icon, sign, faded(t.quiet()), ctx.scale);
+                    let x = sign.right() + space::INNER;
+                    let words = Rect::new(x, y, (row_rect.right() - space::INNER - x).max(0.0), h);
+                    let end = if shortcut.is_empty() {
+                        words.right()
                     } else {
-                        ctx.theme.muted.with_alpha(0.45)
+                        parts::word_at_end(ctx.canvas, ctx.font, words, shortcut, text::SIDE, faded(t.quiet())) - space::INNER
                     };
-                    let icon_rect = Rect::new(row_rect.x + 6.0, y + (h - 13.0) * 0.5, 13.0, 13.0);
-                    Self::draw_codicon_glyph(ctx.canvas, icon, icon_rect, fg, ctx.scale);
-                    ctx.canvas.text(
-                        ctx.font,
-                        label,
-                        Vec2::new(row_rect.x + 24.0, y + (h - px * 1.15) * 0.5),
-                        px,
-                        fg,
-                    );
-                    if !shortcut.is_empty() {
-                        let sw = ctx.font.measure(shortcut, spx).x;
-                        ctx.canvas.text(
-                            ctx.font,
-                            shortcut,
-                            Vec2::new(row_rect.right() - sw - 6.0, y + (h - spx * 1.15) * 0.5),
-                            spx,
-                            ctx.theme.muted,
-                        );
-                    }
+                    parts::word(ctx.canvas, ctx.font, Rect::new(x, y, (end - x).max(0.0), h), label, text::NAME, faded(t.ink()));
                 }
                 MenuEntry::TagSwatches(path) => {
                     let active = self.workspace.tags_of(path);
@@ -3219,11 +2934,7 @@ impl Widget for ExplorerPanel {
                             ctx.canvas.circle(
                                 Vec2::new(cx, cy),
                                 7.5,
-                                if active.contains(*tag) {
-                                    ctx.theme.text
-                                } else {
-                                    ctx.theme.muted
-                                },
+                                if active.contains(*tag) { t.ink() } else { t.quiet() },
                             );
                         }
                         ctx.canvas.circle(
@@ -3236,9 +2947,9 @@ impl Widget for ExplorerPanel {
                     let clear_x = start_x + 7.0 * 20.0;
                     let clear_rect = Rect::new(clear_x - 6.0, cy - 6.0, 12.0, 12.0);
                     let clear_color = if menu.hovered == Some(idx) && menu.hovered_tag == Some(7) {
-                        ctx.theme.danger
+                        t.wrong()
                     } else {
-                        ctx.theme.muted
+                        t.quiet()
                     };
                     Self::draw_codicon_glyph(
                         ctx.canvas,
@@ -3254,24 +2965,14 @@ impl Widget for ExplorerPanel {
     }
 }
 
-/// The colour git gives a row label in the tree, `None` for a clean one.
-fn git_tint(change: GitChange, theme: &Theme) -> Option<Color> {
+/// What the row of a file says about git where no lines can be counted.
+fn says_git(change: GitChange, t: &Theme) -> Option<(&'static str, Color)> {
     match change {
-        GitChange::Modified | GitChange::Renamed => Some(theme.warning()),
-        GitChange::Added | GitChange::Untracked => Some(theme.success),
-        GitChange::Deleted | GitChange::Conflicted => Some(theme.danger),
-        GitChange::Ignored => Some(theme.muted.with_alpha(0.7)),
-        GitChange::None => None,
-    }
-}
-
-/// The colour of the right-side git status dot — `None` for clean and ignored rows so only
-/// active non-clean states render a dot.
-fn git_dot_color(change: GitChange, theme: &Theme) -> Option<Color> {
-    match change {
-        GitChange::Modified | GitChange::Renamed => Some(theme.warning()),
-        GitChange::Added | GitChange::Untracked => Some(theme.success),
-        GitChange::Deleted | GitChange::Conflicted => Some(theme.danger),
+        GitChange::Added | GitChange::Untracked => Some(("new", t.go())),
+        GitChange::Modified => Some(("changed", t.held())),
+        GitChange::Renamed => Some(("renamed", t.held())),
+        GitChange::Deleted => Some(("deleted", t.wrong())),
+        GitChange::Conflicted => Some(("conflict", t.wrong())),
         GitChange::Ignored | GitChange::None => None,
     }
 }

@@ -29,7 +29,7 @@ use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
 use crate::look::files::kind_of;
 use crate::look::parts::{Joins, Weight};
-use crate::look::{Button, Icon, Look, Shape, Tone, choose, height, icon, line, say, space, text};
+use crate::look::{Button, Icon, Look, Shape, Tone, choose, height, line, say, space, text};
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
 use crate::theme::WelcomeStep;
 

@@ -685,11 +685,8 @@ impl Workspace {
             filter: "",
             is_cut: &|p| self.clipboard.is_cut_path(p),
         };
-        let mut all = build_visible_rows(&ctx);
-        if !all.is_empty() {
-            all.remove(0);
-        }
-        all.into_iter().filter(|r| r.depth == 1).collect()
+        // The only folder has no row of its own.
+        build_visible_rows(&ctx).into_iter().filter(|row| row.depth == 0).collect()
     }
 
     /// Rebuild the visible row cache from disk and solution state, preserving expansion and selection.
@@ -795,6 +792,8 @@ impl Workspace {
                     | WorkspaceEvent::FileRemoved { .. }
                     | WorkspaceEvent::PathRenamed { .. }
                     | WorkspaceEvent::ProjectFilesChanged { .. }
+                    // Something came into a folded folder or went from it, and its row says how much is in it.
+                    | WorkspaceEvent::FileChanged { is_dir: true, .. }
             )
         });
         if has_project_change {
@@ -811,7 +810,17 @@ impl Workspace {
     }
 
     fn watched_dirs(&self) -> Vec<PathBuf> {
-        self.expanded_paths.values().cloned().collect()
+        let mut dirs = self.expanded_paths.clone();
+        // The only folder is always open, as it has no row to fold.
+        if let [only] = &*self.folders {
+            dirs.insert(path_key(only), only.clone());
+        }
+        // The folder above the last one of a chain in one row is where a change of that one is seen.
+        let chains = self.rows.iter().filter(|row| row.kind == NodeKind::Directory && row.label.contains(" / "));
+        for above in chains.filter_map(|row| row.path.as_deref()?.parent()) {
+            dirs.insert(path_key(above), above.to_path_buf());
+        }
+        dirs.into_values().collect()
     }
 
     fn watched_manifests(&self) -> Vec<PathBuf> {

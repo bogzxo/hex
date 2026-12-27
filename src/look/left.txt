@@ -65,5 +65,5 @@
 1 vcs/merge_widget.rs
 7 vcs/rebase.rs
 31 vcs/widget.rs
-14 workspace/panel.rs
+2 workspace/panel.rs
 6 workspace/quicklook.rs

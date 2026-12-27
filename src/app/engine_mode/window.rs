@@ -1110,7 +1110,7 @@ impl Out {
             return;
         }
         self.status.shown = (errors, warnings, message.to_owned(), game);
-        let ink = self.ui.theme().of_tone(tone_of_problems(errors, warnings));
+        let ink = self.ui.theme.of_tone(tone_of_problems(errors, warnings));
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
             row.set_text(self.status.problems, status_problems_text(errors, warnings));
             if let Some(item) = row.item_mut(self.status.problems) {

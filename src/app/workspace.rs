@@ -334,6 +334,24 @@ impl super::HexApp {
         }
     }
 
+    /// Tells the Explorer which files have errors, when there is another list of problems.
+    pub(super) fn workspace_push_errors(&mut self) {
+        let problems = self.editor.shared_diagnostics();
+        let mut errors: Vec<(PathBuf, usize)> = Vec::new();
+        for item in problems.iter().filter(|item| item.is_error()) {
+            match errors.iter_mut().find(|(path, _)| *path == item.path) {
+                Some((_, count)) => *count += 1,
+                None => errors.push((item.path.clone(), 1)),
+            }
+        }
+        let panel = self.explorer_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            if let Some(panel) = panel.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
+                panel.set_errors(errors);
+            }
+        });
+    }
+
     pub(super) fn workspace_poll_tick(&mut self) {
         self.workspace_sync_unsaved_guard();
         self.workspace_push_git_status();

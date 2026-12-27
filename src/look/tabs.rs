@@ -6,7 +6,7 @@ use horizon_ui::Theme;
 use horizon_ui::lists::{TabFace, TabShown};
 
 use super::files::kind_of;
-use super::parts::{self, bold};
+use super::parts;
 use super::{Icon, Look, State, corner, height, icon, line, space, text};
 
 /// Tabs of files. The icon of a tab is the name of its file, for its kind.

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use glam::{Vec2, vec2};
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key};
 use horizon_ui::controls::ButtonVariant;

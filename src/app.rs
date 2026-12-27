@@ -895,6 +895,7 @@ impl HexApp {
         }
         let combined: Arc<[DiagnosticItem]> = combined.into();
         self.with_editor(|ed| ed.set_shared_diagnostics(std::sync::Arc::clone(&combined)));
+        self.workspace_push_errors();
         (self.status.errors, self.status.warnings) =
             crate::tools::output::count_diagnostics(&combined);
         let problems_id = self.problems_panel;

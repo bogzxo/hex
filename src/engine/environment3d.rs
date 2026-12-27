@@ -1042,7 +1042,6 @@ mod tests {
     use horizon::hidl::Value;
     use horizon_input::{InputEvent, MouseButton};
 
-    use super::super::inspector::Kind;
     use super::super::script_saved_tests::Shown;
     use super::super::units;
     use super::*;

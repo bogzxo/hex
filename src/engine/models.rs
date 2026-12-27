@@ -197,7 +197,7 @@ impl Models {
             return self.drawing > 0;
         }
         let mut ready = Vec::new();
-        let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         for (path, model) in self.models.iter_mut().filter(|(_, model)| model.waits) {
             let file = self.root.join(AssetPath::new(path).file());
             match library.update(model.ticket).or_else(|| library.state(model.ticket)) {

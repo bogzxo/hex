@@ -1836,7 +1836,7 @@ impl SearchPanel {
     }
 
     /// A file as the Explorer shows it, its folder behind its name.
-    fn paint_file(&self, canvas: &mut Canvas, font: &Font, theme: &horizon_ui::Theme, scale: f32, relative: &str, place: Rect) {
+    fn paint_file(&self, canvas: &mut Canvas, font: &Font, theme: &horizon_ui::Theme, relative: &str, place: Rect) {
         let (name, folder) = name_and_folder(relative);
         let path = Path::new(name);
         let side = Self::CHEVRON_PX;
@@ -2250,7 +2250,7 @@ impl Widget for SearchPanel {
                         Self::ROW_H - 6.0,
                     );
                     let place = Rect::new(tree.x + Self::PAD + arrow_w, header_y, badge_r.x - 6.0 - tree.x - Self::PAD - arrow_w, Self::ROW_H);
-                    self.paint_file(c, ctx.font, ctx.theme, ctx.scale, &group.relative, place);
+                    self.paint_file(c, ctx.font, ctx.theme, &group.relative, place);
                     c.rounded_rect(badge_r, 8.0, ctx.theme.elevated);
                     c.text(
                         ctx.font,
