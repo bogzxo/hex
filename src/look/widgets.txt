@@ -26,14 +26,12 @@ NewHidlProjectWindow, a new HIDL project
 OutlineKeys, the keys of the outline while its field has the keyboard
 PairView, two versions of an image
 PictureView, an image with zoom
-ProblemsPanel, the problems of a project
 PromptWidget, a question with a field or a list
 PublishDialog, a game made ready to be passed on
 QuickLookView, a file from the Explorer without opening it
 RebaseView, the commits of a rebase
 RenameCard, a new name for a symbol with the places that will have it
 ScriptRunsWindow, the scripts of the Command Palette and what they did
-SearchPanel, hits in the files of a project
 SettingsPanel, the settings of Hex
 SetupF5Window, how a program is started
 SideBySideDiff, two versions of a file with what can be done to each change

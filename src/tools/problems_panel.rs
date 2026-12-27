@@ -1,27 +1,30 @@
-//! The Problems panel: what is wrong in the code, by its file, with filters and with what repairs it. It is a bar and a list of
-//! Horizon UI.
+//! The Problems panel: what is wrong in the code, by its file, with filters and with what repairs it, and whether the file on
+//! screen was looked at in the first place.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use glam::Vec2;
-use horizon_core::Rect;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key};
-use horizon_ui::controls::{Tool, Toolbar};
-use horizon_ui::lists::{LineList, LineSign, LineTool, ListLine};
+use horizon_input::{Key, Modifiers};
+use horizon_ui::controls::Tool;
+use horizon_ui::lists::{LineSign, LineSource, LineTool, ListLine};
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::Variant;
-use horizon_ui::look::{Icon, Ink, space};
+use horizon_ui::look::{Icon, Ink};
 use horizon_ui::theme::Tone;
-use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_ui::view::{Asks, Parts, Rows, Said, Spot, View, ViewModel};
+use horizon_ui::EventCtx;
+use horizon_ui::menus::MenuEntries;
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
+use crate::tools::Checked;
 use crate::tools::explain::Explanation;
 
-static WORDS: LazyLock<Font> = LazyLock::new(Font::ui);
+// The parts of the view.
+const FILTERS: &str = "filters";
+const CHECKED: &str = "checked";
+const LIST: &str = "list";
 
 const BY_FILE: &str = "by-file";
 const COPY: &str = "copy";
@@ -29,6 +32,7 @@ const COPY_ALL: &str = "copy-all";
 const FORGET: &str = "forget";
 const FIX: &str = "fix";
 const OTHER_WORDS: &str = "other-words";
+const SET_UP: &str = "set-up";
 
 /// What a problem counts as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,134 +113,79 @@ impl Problems {
     }
 }
 
-pub struct ProblemsPanel {
-    shown: Problems,
+/// The rows, and what their lines are made from.
+struct Listed {
+    shown: Rc<Problems>,
+    rows: Vec<Row>,
     /// The problems that say the other one of their two texts.
+    flipped: HashSet<usize>,
+    hidden: [bool; 3],
+    is_by_file: bool,
+    folded: HashSet<PathBuf>,
+}
+
+/// What the panel shows and does.
+pub struct ProblemsModel {
+    shown: Rc<Problems>,
     flipped: HashSet<usize>,
     counts: [usize; 3],
     hidden: [bool; 3],
     is_by_file: bool,
     folded: HashSet<PathBuf>,
-    rows: Vec<Row>,
-    bar: Toolbar,
-    list: LineList,
-    /// The row the menu was opened for.
-    asked: Cell<Option<usize>>,
+    listed: Rc<Listed>,
+    /// The row that is chosen.
+    chosen: Option<usize>,
+    /// The file on screen and what is known about it.
+    file: Option<PathBuf>,
+    checked: Checked,
+    asks: Asks,
     app_actions: Vec<AppAction>,
     wants_to_forget: bool,
     wants_fix: Option<DiagnosticItem>,
 }
 
-impl Default for ProblemsPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+pub type ProblemsPanel = View<ProblemsModel>;
 
-impl ProblemsPanel {
-    pub fn new() -> Self {
-        let mut panel = Self {
-            shown: Problems::default(),
+impl Default for ProblemsModel {
+    fn default() -> Self {
+        let shown = Rc::<Problems>::default();
+        let mut model = Self {
+            listed: Rc::new(Listed {
+                shown: Rc::clone(&shown),
+                rows: Vec::new(),
+                flipped: HashSet::new(),
+                hidden: [false; 3],
+                is_by_file: true,
+                folded: HashSet::new(),
+            }),
+            shown,
             flipped: HashSet::new(),
             counts: [0; 3],
             hidden: [false; 3],
             is_by_file: true,
             folded: HashSet::new(),
-            rows: Vec::new(),
-            bar: Toolbar::default(),
-            list: LineList::new("").with_heads_apart(),
-            asked: Cell::new(None),
+            chosen: None,
+            file: None,
+            checked: Checked::NoFile,
+            asks: Asks::default(),
             app_actions: Vec::new(),
             wants_to_forget: false,
             wants_fix: None,
         };
-        panel.lay(&Arc::default());
-        panel
+        model.lay(&Arc::default());
+        model
     }
+}
 
-    /// Shows other problems. What was chosen stays so while it is among them.
-    pub fn show(&mut self, problems: Problems) {
-        if self.shown == problems {
-            return;
-        }
-        let before = std::mem::replace(&mut self.shown, problems).items;
-        self.counts = Kind::ALL.map(|kind| self.shown.items.iter().filter(|item| Kind::of(item) == kind).count());
-        if before != self.shown.items {
-            self.flipped.clear();
-        }
-        self.lay(&before);
-    }
-
-    /// Whether something was pressed that [`Self::drain_app_actions`] and the two below it tell.
-    pub const fn has_news(&self) -> bool {
-        !self.app_actions.is_empty() || self.wants_to_forget || self.wants_fix.is_some()
-    }
-
-    pub fn drain_app_actions(&mut self) -> Vec<AppAction> {
-        std::mem::take(&mut self.app_actions)
-    }
-
-    /// The problem that somebody wants repaired.
-    pub const fn take_fix_request(&mut self) -> Option<DiagnosticItem> {
-        self.wants_fix.take()
-    }
-
-    /// Whether what the last build said is to go.
-    pub const fn take_forget_request(&mut self) -> bool {
-        std::mem::replace(&mut self.wants_to_forget, false)
-    }
-
+impl Listed {
     fn shows(&self, item: &DiagnosticItem) -> bool {
         !self.hidden[Kind::of(item) as usize]
     }
 
-    /// Works out the rows again. `before` are the problems the rows of now are about.
-    fn lay(&mut self, before: &Arc<[DiagnosticItem]>) {
-        let now = self.rows_now();
-        let old = std::mem::replace(&mut self.rows, now);
-        let lines = self.rows.iter().map(|row| self.line(row)).collect();
-        let (rows, items) = (&self.rows, &self.shown.items);
-        let find = |is_it: &dyn Fn(&DiagnosticItem) -> bool| {
-            rows.iter().position(|row| matches!(row, Row::Problem(index) if is_it(&items[*index])))
-        };
-        self.list.change_lines(lines, |at| match old.get(at)? {
-            row @ Row::File(_) => rows.iter().position(|now| now == row),
-            Row::Problem(index) => {
-                let was = before.get(*index)?;
-                // A line above it that came or went moves a problem.
-                find(&|item| item == was).or_else(|| find(&|item| (&item.path, &item.message) == (&was.path, &was.message)))
-            }
-        });
-        let is_filtered = !self.shown.items.is_empty();
-        self.list.set_empty(if is_filtered { "What there is isn't shown, see above" } else { "No problems were found" });
-        self.bar.set_tools(self.tools());
-    }
-
-    fn rows_now(&self) -> Vec<Row> {
-        let items = &self.shown.items;
-        let shown = (0..items.len()).filter(|&index| self.shows(&items[index]));
-        if !self.is_by_file {
-            return shown.map(Row::Problem).collect();
-        }
-        let mut files: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
-        for index in shown {
-            files.entry(items[index].path.as_path()).or_default().push(index);
-        }
-        let mut rows = Vec::with_capacity(items.len() + files.len());
-        for (path, mut of_it) in files {
-            rows.push(Row::File(path.to_path_buf()));
-            if !self.folded.contains(path) {
-                of_it.sort_by_key(|&index| (items[index].line, items[index].column));
-                rows.extend(of_it.into_iter().map(Row::Problem));
-            }
-        }
-        rows
-    }
-
-    fn line(&self, row: &Row) -> ListLine {
-        match row {
-            Row::File(path) => self.file_line(path),
-            Row::Problem(index) => self.problem_line(*index),
+    fn problem_at(&self, at: usize) -> Option<usize> {
+        match self.rows.get(at)? {
+            Row::Problem(index) => Some(*index),
+            Row::File(_) => None,
         }
     }
 
@@ -295,6 +244,118 @@ impl ProblemsPanel {
         let other = if self.is_plain(index) { "Show the Compiler's Words" } else { "Say It in Plain Words" };
         fix.into_iter().chain(known.map(|_| (OTHER_WORDS, other.to_owned())))
     }
+}
+
+impl LineSource for Listed {
+    fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn line(&self, at: usize) -> ListLine {
+        match self.rows.get(at) {
+            Some(Row::File(path)) => self.file_line(path),
+            Some(Row::Problem(index)) => self.problem_line(*index),
+            None => ListLine::default(),
+        }
+    }
+
+    fn is_head(&self, at: usize) -> bool {
+        matches!(self.rows.get(at), Some(Row::File(_)))
+    }
+
+    fn parent(&self, at: usize) -> Option<usize> {
+        self.problem_at(at)?;
+        (0..at).rev().find(|&above| self.is_head(above))
+    }
+}
+
+impl ProblemsModel {
+    /// Shows other problems. What was chosen stays so while it is among them.
+    pub fn show(&mut self, problems: Problems) {
+        if *self.shown == problems {
+            return;
+        }
+        let before = std::mem::replace(&mut self.shown, Rc::new(problems)).items.clone();
+        self.counts = Kind::ALL.map(|kind| self.shown.items.iter().filter(|item| Kind::of(item) == kind).count());
+        if before != self.shown.items {
+            self.flipped.clear();
+        }
+        self.lay(&before);
+    }
+
+    /// Says what is known about the file on screen.
+    pub fn show_checked(&mut self, file: Option<PathBuf>, checked: Checked) {
+        (self.file, self.checked) = (file, checked);
+    }
+
+    /// Whether something was pressed that [`Self::drain_app_actions`] and the two below it tell.
+    pub const fn has_news(&self) -> bool {
+        !self.app_actions.is_empty() || self.wants_to_forget || self.wants_fix.is_some()
+    }
+
+    pub fn drain_app_actions(&mut self) -> Vec<AppAction> {
+        std::mem::take(&mut self.app_actions)
+    }
+
+    /// The problem that somebody wants repaired.
+    pub const fn take_fix_request(&mut self) -> Option<DiagnosticItem> {
+        self.wants_fix.take()
+    }
+
+    /// Whether what the last build said is to go.
+    pub const fn take_forget_request(&mut self) -> bool {
+        std::mem::replace(&mut self.wants_to_forget, false)
+    }
+
+    fn shows(&self, item: &DiagnosticItem) -> bool {
+        !self.hidden[Kind::of(item) as usize]
+    }
+
+    /// Works out the rows again. `before` are the problems the rows of now are about.
+    fn lay(&mut self, before: &Arc<[DiagnosticItem]>) {
+        let rows = self.rows_now();
+        let items = &self.shown.items;
+        let find = |is_it: &dyn Fn(&DiagnosticItem) -> bool| {
+            rows.iter().position(|row| matches!(row, Row::Problem(index) if is_it(&items[*index])))
+        };
+        self.chosen = self.chosen.and_then(|at| match self.listed.rows.get(at)? {
+            row @ Row::File(_) => rows.iter().position(|now| now == row),
+            Row::Problem(index) => {
+                let was = before.get(*index)?;
+                // A line above it that came or went moves a problem.
+                find(&|item| item == was).or_else(|| find(&|item| (&item.path, &item.message) == (&was.path, &was.message)))
+            }
+        });
+        self.listed = Rc::new(Listed {
+            shown: Rc::clone(&self.shown),
+            rows,
+            flipped: self.flipped.clone(),
+            hidden: self.hidden,
+            is_by_file: self.is_by_file,
+            folded: self.folded.clone(),
+        });
+    }
+
+    fn rows_now(&self) -> Vec<Row> {
+        let items = &self.shown.items;
+        let shown = (0..items.len()).filter(|&index| self.shows(&items[index]));
+        if !self.is_by_file {
+            return shown.map(Row::Problem).collect();
+        }
+        let mut files: BTreeMap<&Path, Vec<usize>> = BTreeMap::new();
+        for index in shown {
+            files.entry(items[index].path.as_path()).or_default().push(index);
+        }
+        let mut rows = Vec::with_capacity(items.len() + files.len());
+        for (path, mut of_it) in files {
+            rows.push(Row::File(path.to_path_buf()));
+            if !self.folded.contains(path) {
+                of_it.sort_by_key(|&index| (items[index].line, items[index].column));
+                rows.extend(of_it.into_iter().map(Row::Problem));
+            }
+        }
+        rows
+    }
 
     fn tools(&self) -> Vec<Tool> {
         if self.shown.items.is_empty() {
@@ -316,32 +377,32 @@ impl ProblemsPanel {
         filters.chain([by_file, copy, forget]).collect()
     }
 
-    /// Where the bar and the list are.
-    fn places(&self, bounds: Rect) -> [Rect; 2] {
-        if self.bar.tools().is_empty() {
-            return [Rect::ZERO, bounds];
-        }
-        let wide = (bounds.width - space::NEAR * 2.0).max(0.0);
-        let high = self.bar.measure(&WORDS, Vec2::new(wide, bounds.height)).y;
-        let bar = Rect::new(bounds.x + space::NEAR, bounds.y + space::HAIR, wide, high);
-        let top = high + space::HAIR * 2.0;
-        [bar, Rect::new(bounds.x, bounds.y + top, bounds.width, (bounds.height - top).max(0.0))]
-    }
-
-    fn problem_at(&self, at: usize) -> Option<usize> {
-        match self.rows.get(at)? {
-            Row::Problem(index) => Some(*index),
-            Row::File(_) => None,
-        }
+    /// Whether the file on screen was looked at and what helps, for where nobody could tell from the list.
+    fn says(&self) -> (String, Option<Tool>) {
+        let file = self.file.as_deref().map(file_name).unwrap_or_default();
+        let can_set_up = matches!(self.checked, Checked::No { can_set_up: true, .. });
+        let set_up = can_set_up.then(|| Tool::new(SET_UP, "Set Up").with_variant(Variant::Secondary));
+        let is_empty = self.shown.items.is_empty();
+        let says = match &self.checked {
+            // Among the problems of other files only what can be helped is worth a line.
+            Checked::No { why, .. } if is_empty || can_set_up => format!("{file} isn't checked. {why}"),
+            Checked::Soon(why) if is_empty => format!("{file} is being checked. {why}"),
+            Checked::Yes if is_empty => format!("No problems in {file}"),
+            Checked::NoFile if is_empty => "No file is open, and the last build has found nothing".to_owned(),
+            _ if !is_empty && self.listed.count() == 0 => "What there is isn't shown, see above".to_owned(),
+            _ => String::new(),
+        };
+        (says, set_up)
     }
 
     /// Does what a button, an icon of a line or an entry of the menu is for. `row` is the line it is about.
     fn does(&mut self, what: &str, row: Option<usize>, ctx: &mut EventCtx) -> bool {
-        let problem = row.and_then(|row| self.problem_at(row));
+        let problem = row.and_then(|row| self.listed.problem_at(row));
         let items = Arc::clone(&self.shown.items);
         match (what, problem) {
             (BY_FILE, _) => self.is_by_file = !self.is_by_file,
             (FORGET, _) => self.wants_to_forget = true,
+            (SET_UP, _) => self.app_actions.push(AppAction::RunCommand("lsp.set_up".to_owned())),
             (COPY_ALL, _) => {
                 let all: Vec<_> = items.iter().filter(|item| self.shows(item)).map(written).collect();
                 ctx.copy_text(all.join("\n"));
@@ -361,12 +422,11 @@ impl ProblemsPanel {
             }
         }
         self.lay(&items);
-        ctx.redraw();
         true
     }
 
     fn fold(&mut self, at: usize) {
-        if let Some(Row::File(path)) = self.rows.get(at) {
+        if let Some(Row::File(path)) = self.listed.rows.get(at) {
             let path = path.clone();
             if !self.folded.remove(&path) {
                 self.folded.insert(path);
@@ -376,40 +436,9 @@ impl ProblemsPanel {
     }
 
     fn open(&mut self, at: usize) {
-        if let Some(index) = self.problem_at(at) {
+        if let Some(index) = self.listed.problem_at(at) {
             let DiagnosticItem { path, line, column, .. } = &self.shown.items[index];
             self.app_actions.push(AppAction::OpenFileAt { path: path.clone(), line: *line, column: *column });
-        }
-    }
-
-    /// Runs the bar and the list, each with a context of its own, and does what they say.
-    fn run(&mut self, ctx: &mut EventCtx, mut each: impl FnMut(&mut dyn Widget, &mut EventCtx)) {
-        let [bar, list] = self.places(ctx.bounds);
-        for (place, is_bar) in [(bar, true), (list, false)] {
-            let mut child = ctx.nested(place);
-            // The keys are for the list.
-            child.focused &= !is_bar;
-            child.font = WORDS.clone();
-            let widget: &mut dyn Widget = if is_bar { &mut self.bar } else { &mut self.list };
-            each(widget, &mut child);
-            let actions = child.take_actions();
-            ctx.absorb(child);
-            for action in actions {
-                match (&action, LineList::tool(&action)) {
-                    (Action::Custom(id), _) if is_bar => {
-                        self.does(id, None, ctx);
-                    }
-                    (_, Some((at, which))) => {
-                        let offer = self.problem_at(at).and_then(|index| self.offers(index).nth(which));
-                        if let Some((what, _)) = offer {
-                            self.does(what, Some(at), ctx);
-                        }
-                    }
-                    (Action::Selected(at), _) => self.open(*at),
-                    (Action::Command(at), _) => self.fold(*at as usize),
-                    _ => {}
-                }
-            }
         }
     }
 }
@@ -418,90 +447,84 @@ fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
-impl Widget for ProblemsPanel {
-    fn theme_changed(&mut self, theme: &Theme) {
-        self.list.theme_changed(theme);
-    }
+impl ViewModel for ProblemsModel {
+    /// What is to be done, and with which line.
+    type Pick = (&'static str, usize);
 
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn accepts_scroll(&self) -> bool {
-        true
-    }
-
-    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        self.list.can_autoscroll_at(self.places(bounds)[1], point)
-    }
-
-    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
-        let list = self.places(bounds)[1];
-        self.list.autoscroll_at(list, anchor, delta_px)
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        let [bar, list] = self.places(bounds);
-        if bar.contains(point) { self.bar.cursor(bar, point) } else { self.list.cursor(list, point) }
-    }
-
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        let [bar, list] = self.places(bounds);
-        if bar.contains(point) {
-            return self.bar.tooltip_at(bar, point);
+    fn build(&self, parts: &mut Parts) {
+        parts.without_ground();
+        let filters = self.tools();
+        if !filters.is_empty() {
+            parts.tools(FILTERS, filters);
         }
-        let problem = self.list.at(list, point).and_then(|at| self.problem_at(at));
-        let long = problem.map(|index| self.said(index)).filter(|said| said.lines().nth(1).is_some());
-        let of_line = self.list.tooltip_at(list, point);
-        if of_line.is_some() && long.is_none() { of_line } else { long.map(str::to_owned) }
+        let (says, set_up) = self.says();
+        if !says.is_empty() {
+            parts.words_with(CHECKED, says, Tone::Neutral, set_up.into_iter().collect());
+        }
+        let rows: Rc<dyn LineSource> = Rc::<Listed>::clone(&self.listed);
+        parts.list(LIST, Rows::new(rows).chosen(self.chosen).heads_apart());
     }
 
-    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
-        let at = self.list.at(self.places(bounds)[1], point);
-        self.asked.set(at);
-        let Some(index) = at.and_then(|at| self.problem_at(at)) else {
-            return Vec::new();
+    fn heard(&mut self, _part: &'static str, said: Said, ctx: &mut EventCtx) {
+        match said {
+            Said::Pressed(id) => {
+                self.does(&id, None, ctx);
+            }
+            Said::Chose(at) => self.chosen = at,
+            Said::Took(at, _) => self.open(at),
+            Said::Switched(at) => self.fold(at),
+            Said::Tool(at, which) => {
+                let offer = self.listed.problem_at(at).and_then(|index| self.listed.offers(index).nth(which));
+                if let Some((what, _)) = offer {
+                    self.does(what, Some(at), ctx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn asks(&mut self) -> &mut Asks {
+        &mut self.asks
+    }
+
+    fn key(&mut self, _spot: Spot, key: Key, mods: Modifiers, ctx: &mut EventCtx) -> bool {
+        if key != Key::C || !mods.primary() {
+            return false;
+        }
+        let what = if self.chosen.and_then(|at| self.listed.problem_at(at)).is_some() { COPY } else { COPY_ALL };
+        self.does(what, self.chosen, ctx)
+    }
+
+    fn menu(&self, _part: &'static str, line: Option<usize>) -> MenuEntries<Self::Pick> {
+        let mut menu = MenuEntries::new();
+        let Some((line, index)) = line.and_then(|line| Some((line, self.listed.problem_at(line)?))) else {
+            return menu;
         };
         let copies = [(COPY, "Copy"), (COPY_ALL, "Copy All That Is Shown")];
-        let copies = copies.map(|(id, says)| (id, says.to_owned()));
-        self.offers(index).chain(copies).map(|(id, says)| ContextMenuEntry::new(id, says)).collect()
-    }
-
-    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
-        let asked = self.asked.take();
-        self.does(id, asked, ctx)
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        self.run(ctx, |widget, child| widget.tick(child, dt));
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let [bar, list] = self.places(ctx.bounds);
-        self.bar.paint(&mut Paint { canvas: &mut *ctx.canvas, font: &WORDS, bounds: bar, focused: false, ..*ctx });
-        self.list.paint(&mut Paint { canvas: &mut *ctx.canvas, font: &WORDS, bounds: list, ..*ctx });
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let copies = matches!(event.event, InputEvent::Key { key: Key::C, down: true, .. });
-        if copies && ctx.focused && event.modifiers.primary() {
-            let what = if self.list.chosen().and_then(|at| self.problem_at(at)).is_some() { COPY } else { COPY_ALL };
-            self.does(what, self.list.chosen(), ctx);
-            ctx.consume();
-            return;
+        let copies = copies.map(|(what, says)| (what, says.to_owned()));
+        for (what, says) in self.listed.offers(index).chain(copies) {
+            menu.add(says, (what, line));
         }
-        self.run(ctx, |widget, child| widget.event(child, event));
+        menu
+    }
+
+    fn picked(&mut self, (what, line): Self::Pick, ctx: &mut EventCtx) {
+        self.does(what, Some(line), ctx);
+    }
+
+    /// All of a message that has several lines.
+    fn tip(&self, _list: &'static str, line: usize) -> Option<String> {
+        let said = self.listed.said(self.listed.problem_at(line)?);
+        said.lines().nth(1).is_some().then(|| said.to_owned())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use horizon_graphics::Canvas;
-    use horizon_input::{InputState, MouseButton};
+    use glam::Vec2;
+    use horizon_core::Rect;
+    use horizon_graphics::{Canvas, Font};
+    use horizon_input::{InputEvent, InputState, MouseButton};
     use horizon_ui::{Ui, WidgetId};
 
     use super::*;
@@ -557,25 +580,41 @@ mod tests {
             }
         }
 
+        fn lines(&mut self) -> Vec<Rc<ListLine>> {
+            let list = self.panel().list(LIST).expect("the list");
+            (0..list.count()).map(|at| list.line(at)).collect()
+        }
+
         /// Presses a line that begins with these words.
         fn press(&mut self, name: &str) {
+            let at = self.lines().iter().position(|line| line.name.starts_with(name)).expect(name);
             let panel = self.panel();
-            let list = panel.places(BOUNDS)[1];
-            let at = panel.list.lines().iter().position(|line| line.name.starts_with(name)).expect(name);
-            let place = panel.list.place(list, at);
+            let area = panel.place_of(BOUNDS, Spot::List(LIST)).expect("its place");
+            let place = panel.list(LIST).expect("the list").place(area, at);
+            self.click(place.center());
+        }
+
+        fn press_button(&mut self, part: &'static str, id: &str) {
+            let panel = self.panel();
+            let at = panel.buttons(part).iter().position(|tool| tool.id == id).expect(id);
+            let place = panel.button_place(BOUNDS, part, at).expect("its place");
             self.click(place.center());
         }
 
         fn says(&mut self) -> Vec<String> {
-            let of = |line: &ListLine| {
+            let of = |line: &Rc<ListLine>| {
                 let says: Vec<_> = line.says.iter().map(|(says, _)| says.as_str()).collect();
                 format!("{}|{}|{}", line.name, line.note, says.join(" "))
             };
-            self.panel().list.lines().iter().map(of).collect()
+            self.lines().iter().map(of).collect()
         }
 
         fn tools(&mut self) -> Vec<String> {
-            self.panel().bar.tools().iter().map(|tool| tool.text.clone()).filter(|text| !text.is_empty()).collect()
+            self.texts(FILTERS)
+        }
+
+        fn texts(&mut self, part: &str) -> Vec<String> {
+            self.panel().buttons(part).iter().map(|tool| tool.text.clone()).filter(|text| !text.is_empty()).collect()
         }
     }
 
@@ -604,13 +643,7 @@ mod tests {
     #[test]
     fn a_kind_can_be_hidden_and_the_list_says_when_nothing_is_left() {
         let mut shown = Shown::new(problems());
-        let press = |shown: &mut Shown, id: &str| {
-            let place = shown.panel().places(BOUNDS)[0];
-            let at = shown.panel().bar.tools().iter().position(|tool| tool.id == id).expect(id);
-            let wide = |tools: &[Tool]| Toolbar::new(tools.to_vec()).measure(&WORDS, BOUNDS.size()).x;
-            let x = wide(&shown.panel().bar.tools()[..=at]) - 4.0;
-            shown.click(Vec2::new(place.x + x, place.center().y));
-        };
+        let press = |shown: &mut Shown, id: &str| shown.press_button(FILTERS, id);
         press(&mut shown, "2");
         assert_eq!(shown.says().len(), 3, "{:?}", shown.says());
         assert_eq!(shown.tools(), ["Errors 1", "Warnings 1", "Notes 1"], "a hidden kind can be shown again");
@@ -619,7 +652,9 @@ mod tests {
         press(&mut shown, "0");
         press(&mut shown, "1");
         assert!(shown.says().is_empty());
+        assert_eq!(shown.panel().says(CHECKED), "What there is isn't shown, see above");
         shown.panel().show(Problems::default());
+        shown.send(InputEvent::moved(BOUNDS.max()));
         assert!(shown.tools().is_empty(), "without a problem there is nothing to filter");
     }
 
@@ -630,7 +665,10 @@ mod tests {
         for key in [Key::Home, Key::Down, Key::Down, Key::Down] {
             shown.send(InputEvent::key(key, true));
         }
-        let chosen = |shown: &mut Shown| shown.panel().list.chosen().map(|at| shown.panel().list.lines()[at].name.clone());
+        let chosen = |shown: &mut Shown| {
+            let list = shown.panel().list(LIST).expect("the list");
+            list.chosen().map(|at| list.line(at).name.clone())
+        };
         assert_eq!(chosen(&mut shown).as_deref(), Some("unknown name (R001)"));
 
         // Somebody typed two lines above it, and another file has a new fault.
@@ -639,6 +677,7 @@ mod tests {
         items.extend(moved.items.iter().cloned().map(|item| DiagnosticItem { line: item.line + 2, ..item }));
         moved.items = items.into();
         shown.panel().show(moved);
+        shown.send(InputEvent::moved(BOUNDS.max()));
         assert_eq!(chosen(&mut shown).as_deref(), Some("unknown name (R001)"));
         shown.send(InputEvent::key(Key::Enter, true));
         assert!(matches!(&shown.panel().drain_app_actions()[..], [AppAction::OpenFileAt { line: 5, .. }]));
@@ -657,16 +696,44 @@ mod tests {
         known.explanations = vec![None, Some(Explanation { plain: "Nothing here is called that.".into(), fix: Some(fix) }), None];
         let mut shown = Shown::new(known.clone());
         assert_eq!(shown.says()[3], "Nothing here is called that.|hidl|line 4");
-        let tips = |shown: &mut Shown| shown.panel().list.lines()[3].tools.iter().map(|tool| tool.tip.clone()).collect::<Vec<_>>();
+        let tips = |shown: &mut Shown| shown.lines()[3].tools.iter().map(|tool| tool.tip.clone()).collect::<Vec<_>>();
         assert_eq!(tips(&mut shown), ["Write x", "Show the Compiler's Words"]);
         let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::ui());
         assert!(shown.panel().does(OTHER_WORDS, Some(3), &mut ctx));
+        shown.send(InputEvent::moved(BOUNDS.max()));
         assert_eq!(shown.says()[3], "unknown name (R001)|hidl|line 4");
         assert!(shown.panel().does(FIX, Some(3), &mut ctx));
         assert!(shown.panel().has_news());
         assert_eq!(shown.panel().take_fix_request().map(|item| item.line), Some(3));
         known.raw_first = true;
         shown.panel().show(known);
+        shown.send(InputEvent::moved(BOUNDS.max()));
         assert_eq!(tips(&mut shown), ["Write x", "Show the Compiler's Words"], "what was turned over stays so");
+    }
+
+    /// A list without a line doesn't say that a file is clean which nothing has looked at.
+    #[test]
+    fn a_file_that_was_not_looked_at_is_said_with_what_helps() {
+        let mut shown = Shown::new(Problems::default());
+        let say = |shown: &mut Shown, checked: Checked| {
+            shown.panel().show_checked(Some("yard/stats.py".into()), checked);
+            shown.send(InputEvent::moved(BOUNDS.max()));
+            (shown.panel().says(CHECKED).to_owned(), shown.texts(CHECKED).join(" "))
+        };
+        let why = "pyright-langserver waits until this folder is trusted".to_owned();
+        let (said, button) = say(&mut shown, Checked::No { why: why.clone(), can_set_up: true });
+        assert_eq!((said, button.as_str()), (format!("stats.py isn't checked. {why}"), "Set Up"));
+        shown.press_button(CHECKED, SET_UP);
+        assert_eq!(shown.panel().drain_app_actions(), [AppAction::RunCommand("lsp.set_up".to_owned())]);
+        let (said, button) = say(&mut shown, Checked::Soon("pyright-langserver is starting".to_owned()));
+        assert_eq!((said.as_str(), button.as_str()), ("stats.py is being checked. pyright-langserver is starting", ""));
+        let (said, button) = say(&mut shown, Checked::Yes);
+        assert_eq!((said.as_str(), button.as_str()), ("No problems in stats.py", ""));
+
+        // What a build has found stands beside it.
+        shown.panel().show(problems());
+        assert_eq!(say(&mut shown, Checked::No { why, can_set_up: true }).1, "Set Up");
+        assert_eq!(say(&mut shown, Checked::No { why: "nothing".to_owned(), can_set_up: false }).0, "");
+        assert_eq!(shown.says().len(), 5);
     }
 }

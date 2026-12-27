@@ -18,6 +18,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
+- **A search says what it left out.** Files over 4 MB and files that can't be read are counted below the hits, such as "2 files over 4 MB not searched", with a button that searches the large ones too. The question before Replace All says when there are more hits than the 20,000 that are listed. Everything in the panel can be reached with the keyboard: Left and Right close and open a file, and Up from the first line goes back to what you search for.
+- **"No problems" is only said of a file that was checked.** Problems tells whether a language server has looked at the file, is about to, or can't, with the reason and a button that sets one up.
 - **The start screen shows what you worked on last.** The large card is your last project, with its scene or the lines you were at, what was open and how many changes Git had, and Enter goes on with it. The next three stand below it. Hex keeps one small image and a few words for each of the last projects in its own folder, and **Remove from Recent** in the menu of a card takes them away.
 - **The first steps show one at a time,** the next one that isn't done. A right click hides them. Interface size, the keys of Visual Studio and the background process are chosen in the settings. The button **New Layout** did nothing and is gone.
 - **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. Hex keeps them in its own folder, and the next time they are there at once. The project gets no files for it.

@@ -1,5 +1,6 @@
 use horizon_graphics::Canvas;
 use horizon_input::{InputState, Pointer};
+use horizon_ui::lists::ListLine;
 use horizon_ui::{Ui, WidgetId};
 
 use super::*;
@@ -8,6 +9,10 @@ use crate::tools::debug::{
 };
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 340.0, 900.0);
+
+fn lines_of(list: &LineList) -> Vec<std::rc::Rc<ListLine>> {
+    (0..list.count()).map(|at| list.line(at)).collect()
+}
 
 struct Shown {
     ui: Ui,
@@ -64,7 +69,7 @@ impl Shown {
     /// Where the line with this name is.
     fn line(&mut self, name: &str) -> Rect {
         let panel = self.panel();
-        let at = panel.list.lines().iter().position(|line| line.name == name).unwrap_or_else(|| panic!("no line {name}"));
+        let at = lines_of(&panel.list).iter().position(|line| line.name == name).unwrap_or_else(|| panic!("no line {name}"));
         let list = panel.places(BOUNDS).list;
         let middle = |point: &Vec2| panel.list.at(list, *point) == Some(at);
         let points = (0..list.height as usize).map(|y| Vec2::new(list.x, list.y + y as f32));
@@ -73,7 +78,7 @@ impl Shown {
     }
 
     fn names(&mut self) -> Vec<String> {
-        self.panel().list.lines().iter().map(|line| line.name.clone()).collect()
+        lines_of(&self.panel().list).iter().map(|line| line.name.clone()).collect()
     }
 }
 
@@ -128,7 +133,7 @@ fn a_stop_shows_what_changed_the_values_and_where_it_is() {
         "Changed Since the Last Stop", "vy", "Variables", "this", "vy", "Globals", "Watch", "Watch an expression...",
         "Call Stack", "fixed_tick", "Breakpoints", "F9 sets one at the line of the caret",
     ]);
-    let lines = shown.panel().list.lines();
+    let lines = lines_of(&shown.panel().list);
     let change = lines[1].value.as_ref().unwrap();
     assert_eq!((change.before.as_str(), change.now.as_str()), ("0", "7.27"));
     assert_eq!((lines[4].value.as_ref().unwrap().tone, lines[9].note.as_str()), (Some(Tone::Warning), "PlayerController"));
@@ -218,7 +223,7 @@ fn a_breakpoint_is_switched_off_at_its_point_and_opened_at_its_name() {
     let mut spot = stop(30);
     (spot.condition, spot.hits) = (Some("vy > 7".into()), 3);
     let mut shown = Shown::new(Seen { stops: vec![spot], ..Seen::default() });
-    assert_eq!(shown.panel().list.lines().iter().find(|line| line.name == "Gate").unwrap().note, "vy > 7, hit 3 times");
+    assert_eq!(lines_of(&shown.panel().list).iter().find(|line| line.name == "Gate").unwrap().note, "vy > 7, hit 3 times");
     let line = shown.line("Gate");
     let path = PathBuf::from("scripts/Gate.hor");
     let switched = DebugViewAction::ToggleBreakpointEnabled { path: path.clone(), line: 30 };
@@ -238,7 +243,7 @@ fn a_breakpoint_is_listed_at_the_line_that_the_debugger_took() {
     spot.bound_line = 60;
     let said = |spot: &BreakpointSpec| {
         let mut shown = Shown::new(Seen { stops: vec![spot.clone()], ..Seen::default() });
-        let lines = shown.panel().list.lines();
+        let lines = lines_of(&shown.panel().list);
         lines.iter().find(|line| line.name == "Gate").unwrap().says[0].0.clone()
     };
     assert_eq!(said(&spot), "line 60");
@@ -252,7 +257,7 @@ fn a_breakpoint_without_an_answer_yet_is_listed_as_one_that_works() {
     let mut spot = stop(59);
     let works = |spot: &BreakpointSpec| {
         let mut shown = Shown::new(Seen { state: Some(DapState::Running), stops: vec![spot.clone()], ..Seen::default() });
-        let lines = shown.panel().list.lines();
+        let lines = lines_of(&shown.panel().list);
         lines.iter().find(|line| line.name == "Gate").unwrap().point == Some((Tone::Danger, true))
     };
     assert!(works(&spot));

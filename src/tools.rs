@@ -36,6 +36,7 @@ pub mod lsp;
 pub mod lsp_results;
 pub mod output;
 pub mod problems;
+pub mod checked;
 pub mod problems_panel;
 pub mod programs;
 pub mod ribbon;
@@ -48,7 +49,7 @@ pub mod timeline;
 pub mod why_card;
 
 use horizon::core::diagnostics::SlowRender;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use horizon_text::TextStamp;
@@ -129,6 +130,7 @@ pub use tasks::{
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
 pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
+pub use checked::Checked;
 pub use problems_panel::{Problems, ProblemsPanel};
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
@@ -165,6 +167,8 @@ pub struct Tools {
     selected_solution: Option<PathBuf>,
     missing_said: HashSet<String>,
     missing_notices: Vec<MissingServerNotice>,
+    /// The open files that no server has, and why.
+    unserved: HashMap<String, Checked>,
     /// The documents whose server waits for what rustup says about it.
     asked: Vec<Asked>,
 }
@@ -201,6 +205,7 @@ impl Default for Tools {
             selected_solution: None,
             missing_said: HashSet::new(),
             missing_notices: Vec::new(),
+            unserved: HashMap::new(),
             asked: Vec::new(),
         }
     }
@@ -570,6 +575,18 @@ impl Tools {
     ///
     /// `lines` is only asked for the text when a server gets it.
     pub fn on_document_opened(
+        &mut self,
+        path: &Path,
+        lines: impl FnOnce() -> Vec<String>,
+        explicit_language_id: Option<&str>,
+        allow_start: bool,
+    ) -> DocumentLifecycleOutcome {
+        let outcome = self.serve(path, lines, explicit_language_id, allow_start);
+        self.note_opened(path, &outcome);
+        outcome
+    }
+
+    fn serve(
         &mut self,
         path: &Path,
         lines: impl FnOnce() -> Vec<String>,
@@ -1047,6 +1064,7 @@ impl Tools {
 
     pub fn on_document_closed(&mut self, path: &Path) {
         self.lsp.close_document(path);
+        self.unserved.remove(&lsp::doc_key(path));
     }
 
     pub fn on_files_changed(&mut self, changes: &[(PathBuf, FileChange)], now_ms: u64) {

@@ -3,7 +3,7 @@
 //! Run in release mode for strict latency gates:
 //! `cargo test --release --test perf_benchmarks -- --nocapture`
 
-use hex_ide::search::{Excludes, FindOptions, filter_indexed_files, index_files, search_workspace};
+use hex_ide::search::{FindOptions, SearchRequest, filter_indexed_files, index_files, search_workspace};
 use horizon_syntax::{Highlighter, Language};
 use horizon_text::TextPosition;
 use horizon_ui::editor::CodeEditor;
@@ -169,7 +169,6 @@ fn perf_scoreboard_suite() {
     }
     let total_loc = file_count * lines_per_file;
     let total_mb = total_bytes as f64 / (1024.0 * 1024.0);
-    let excludes = Excludes::usual();
     let empty_bufs = HashMap::new();
     let opts = FindOptions {
         match_case: false,
@@ -178,32 +177,19 @@ fn perf_scoreboard_suite() {
         ..FindOptions::default()
     };
 
+    let request = SearchRequest {
+        roots: vec![temp.path.clone()],
+        query: "horizon_worker_dispatch_beacon".to_owned(),
+        options: opts,
+        ..SearchRequest::default()
+    };
+
     // Warm OS page cache before measuring steady-state throughput.
-    let warm = search_workspace(
-        std::slice::from_ref(&temp.path),
-        "horizon_worker_dispatch_beacon",
-        opts,
-        "",
-        "",
-        false,
-        &excludes,
-        &empty_bufs,
-        None,
-    );
+    let warm = search_workspace(&request, &empty_bufs, None);
     assert_eq!(warm.results.len(), 5, "expected 5 corpus matches");
 
     let search_start = Instant::now();
-    let measured = search_workspace(
-        std::slice::from_ref(&temp.path),
-        "horizon_worker_dispatch_beacon",
-        opts,
-        "",
-        "",
-        false,
-        &excludes,
-        &empty_bufs,
-        None,
-    );
+    let measured = search_workspace(&request, &empty_bufs, None);
     let search_elapsed = search_start.elapsed();
     let search_ms = search_elapsed.as_secs_f64() * 1000.0;
     let search_secs = search_elapsed.as_secs_f64().max(1e-6);
