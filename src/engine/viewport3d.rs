@@ -8,13 +8,13 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::components3d::{Animator3D, AssetPath, BoneAttachment3D, Collider3D, Environment3D, EnvironmentPreset3D, EnvironmentPresets3D, GroundPart3D, Plants3D, Terrain3D, TerrainHeights3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, Mesh3D, PrototypeBlock3D, Water3D, block_tree};
-use horizon::graphics::Card;
+use horizon::graphics::{Card, Filter, Image};
 use horizon::Frame;
 use horizon::render3d::{DebugView, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, Transform3D, World};
@@ -25,14 +25,14 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{blockout, clips, environment3d, particles3d};
+use super::{biomes3d, blockout, clips, environment3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
 use super::markers3d::Sight;
 use super::models::News;
 use super::gizmos3d::{self, Grip, Pull, Stand};
-use super::grass3d::{self, Brush, Paints};
+use super::grass3d::{self, Brush, Mode, Paints, Tab};
 use super::play::LivePoses;
 use super::path3d::Bend;
 use super::presets3d::Presets;
@@ -54,6 +54,9 @@ const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
 /// The row of the brush's panel where one chooses what it paints.
 const TABS: f32 = 32.0;
+/// The row with its modes, and one with tiles for the kinds of places.
+const MODES: f32 = 34.0;
+const TILES: f32 = 82.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
@@ -91,6 +94,9 @@ pub(super) enum Chip {
     /// One of the three sliders of the brush, and what it paints.
     Brush(usize),
     Paints(Paints),
+    /// A mode of the brush, and a page of the single plants that it can paint. `None` closes them.
+    Mode(Mode),
+    Kinds(Option<usize>),
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
     /// The panel of a clip that is tried on.
@@ -164,9 +170,127 @@ fn panel(area: Rect) -> Rect {
 }
 
 /// The panel of the brush, under the buttons. It has its sliders above the choice of what it paints, so that they stay
-/// where they are.
-fn brush_panel(area: Rect, rows: usize) -> Rect {
-    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + TABS * rows as f32)
+/// where they are. `more` is how much higher it is than those.
+fn brush_panel(area: Rect, more: f32) -> Rect {
+    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + more)
+}
+
+/// The pictures on the tiles of the biomes.
+fn biome_looks() -> &'static [Option<Image>] {
+    static LOOKS: LazyLock<Vec<Option<Image>>> =
+        LazyLock::new(|| biomes3d::BIOMES.iter().map(|biome| Image::decode(biome.looks, Filter::Linear).ok()).collect());
+    &LOOKS
+}
+
+/// A choice in the panel of the brush. Whoever paints has to see at a glance with what.
+fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
+    let name = crate::theme::fit(ctx.font, name, 13.0, rect.width - 12.0);
+    if !active {
+        return pill(ctx, rect, &name, false);
+    }
+    ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+    ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
+    let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+    label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
+}
+
+/// The panel of the brush: its modes, the sliders for what it paints, and what else there is in this mode.
+fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush, hits: &mut Vec<Region>) {
+    let Some(mode) = brush.mode(rows) else { return };
+    let active = brush.active(rows);
+    let is_in = |row: &[Tab], mode: Mode| row.iter().any(|tab| tab.paints.mode() == mode);
+    let modes: Vec<_> = Mode::ALL.into_iter().filter(|(mode, ..)| rows.iter().any(|row| is_in(row, *mode))).collect();
+    let top = if modes.len() > 1 { MODES } else { 0.0 };
+    let own = rows.iter().filter(|row| is_in(row, mode));
+    let (kinds, others): (Vec<_>, Vec<_>) = own.partition(|row| matches!(row[0].paints, Paints::Kind(_)));
+    // The single plants are closed at first, and a page has as many as there is room for.
+    let left = area.height - 160.0 - top - PANEL.y;
+    let fit = ((left / TABS) as usize).saturating_sub(others.len() + 2).max(2);
+    let is_painted = |row: &&Vec<Tab>| row.iter().any(|tab| Some(tab.paints) == active);
+    let page = brush.kinds.or_else(|| kinds.iter().position(is_painted).map(|row| row / fit)).map(|page| page.min(kinds.len().saturating_sub(1) / fit));
+    let pages = kinds.len().div_ceil(fit);
+    let open: Vec<_> = page.map_or(vec![], |page| kinds.iter().skip(page * fit).take(fit).collect());
+    let mut high = if mode == Mode::Biomes { TILES * others.len() as f32 } else { TABS * others.len() as f32 };
+    if !kinds.is_empty() {
+        high += TABS * (1 + open.len() + usize::from(page.is_some() && pages > 1)) as f32;
+    }
+    let panel = brush_panel(area, top + high);
+    paint_panel(ctx, panel, hits);
+    if modes.len() > 1 {
+        let width = (panel.width - 12.0) / modes.len() as f32;
+        for (number, (one, name, says)) in modes.into_iter().enumerate() {
+            let rect = Rect::new(panel.x + 6.0 + number as f32 * width, panel.y + 4.0, width, 26.0);
+            let color = if one == mode { ctx.theme.text } else { ctx.theme.readable_muted() };
+            let middle = (rect.width - ctx.font.measure(name, 13.0).x) * 0.5;
+            label(ctx.canvas, ctx.font, name, rect.x + middle, rect.y + 5.0, color);
+            if one == mode {
+                ctx.canvas.rounded_rect(Rect::new(rect.x + 6.0, rect.bottom() - 2.0, rect.width - 12.0, 2.0), 1.0, ctx.theme.accent);
+            }
+            hits.push(Region::new(rect, Hit::View3D(Chip::Mode(one)), says));
+        }
+    }
+    let sliders = Rect::new(panel.x, panel.y + top, panel.width, PANEL.y);
+    // As long as no biome is chosen they are those for all of them.
+    paint_sliders(ctx, sliders, &brush.sliders(active.unwrap_or(Paints::Biome(0))), hits, Chip::Brush);
+    let mut y = sliders.bottom();
+    let place = |tabs: usize, number: usize, y: f32, height: f32| {
+        let width = (panel.width - 12.0) / tabs as f32;
+        Rect::new(panel.x + 8.0 + number as f32 * width, y, width - 4.0, height)
+    };
+    if mode == Mode::Biomes {
+        for (at, tab) in others.into_iter().flatten().enumerate() {
+            let rect = place(3, at % 3, y + (at / 3) as f32 * TILES, TILES - 6.0);
+            let is_active = active == Some(tab.paints);
+            if is_active {
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+            }
+            let looks = Rect::new(rect.x + 2.0, rect.y + 2.0, rect.width - 4.0, (rect.width - 4.0) / 1.5);
+            if let Paints::Biome(which) = tab.paints
+                && let Some(Some(image)) = biome_looks().get(which)
+            {
+                ctx.canvas.image(image, looks, Color::WHITE);
+            }
+            let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.hairline()) };
+            ctx.canvas.stroke_rect(rect, 5.0, width, color);
+            let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
+            let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
+            label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
+            hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
+        }
+        return;
+    }
+    let mut row = |ctx: &mut Paint<'_>, tabs: Vec<(&str, &str, bool, Chip)>, hits: &mut Vec<Region>| {
+        let count = tabs.len();
+        for (number, (name, says, active, chip)) in tabs.into_iter().enumerate() {
+            let rect = place(count, number, y, 24.0);
+            paint_choice(ctx, rect, name, active);
+            hits.push(Region::new(rect, Hit::View3D(chip), says.to_owned()));
+        }
+        y += TABS;
+    };
+    fn choices(tabs: &[Tab], active: Option<Paints>) -> Vec<(&str, &str, bool, Chip)> {
+        tabs.iter().map(|tab| (&*tab.name, &*tab.says, active == Some(tab.paints), Chip::Paints(tab.paints))).collect()
+    }
+    for tabs in others {
+        row(ctx, choices(tabs, active), hits);
+    }
+    if kinds.is_empty() {
+        return;
+    }
+    let count = kinds.iter().map(|row| row.len()).sum::<usize>();
+    let name = match page {
+        Some(page) if pages > 1 => format!("Single plants, page {} of {pages}", page + 1),
+        _ => format!("Single plants ({count})"),
+    };
+    let (says, then) = if page.is_some() { ("Close the list", None) } else { ("Paint one kind of plant alone", Some(0)) };
+    row(ctx, vec![(&name, says, false, Chip::Kinds(then))], hits);
+    for tabs in open {
+        row(ctx, choices(tabs, active), hits);
+    }
+    if let Some(page) = page.filter(|_| pages > 1) {
+        let turn = |name, to: usize| (name, "More kinds of plants", false, Chip::Kinds(Some(to % pages)));
+        row(ctx, vec![turn("Previous", page + pages - 1), turn("Next", page + 1)], hits);
+    }
 }
 
 /// The track of a slider in a panel.
@@ -1071,7 +1195,7 @@ impl Viewport3D {
     }
 
     fn slide_brush(&mut self, paints: Paints, which: usize, x: f32, area: Rect) {
-        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0), which), x));
+        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0.0), which), x));
     }
 
     /// Leaves the text as it is, because it isn't the one any more that the drag began with.
@@ -1249,30 +1373,16 @@ impl EngineWorkspaceView {
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
         let paints = view.brush.active(&rows);
-        if let Some(active) = paints
-            && brush_panel(area, 0).right() < area.right()
-        {
-            let panel = brush_panel(area, rows.len());
-            paint_panel(ctx, panel, hits);
-            for (row, tabs) in rows.iter().enumerate() {
-                let width = (panel.width - 12.0) / tabs.len() as f32;
-                for (number, tab) in tabs.iter().enumerate() {
-                    let x = panel.x + 8.0 + number as f32 * width;
-                    let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0);
-                    if active == tab.paints {
-                        // Whoever paints has to see at a glance with what.
-                        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
-                        ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
-                        let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
-                        label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
-                    } else {
-                        pill(ctx, rect, &name, false);
-                    }
-                    hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
-                }
-            }
-            paint_sliders(ctx, panel, &view.brush.sliders(active), hits, Chip::Brush);
+        if brush_panel(area, 0.0).right() < area.right() {
+            paint_brush(ctx, area, &rows, &view.brush, hits);
+        }
+        let says_at_the_foot = |ctx: &mut Paint<'_>, says: &str| {
+            let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(says, 13.0).x + 20.0, 26.0);
+            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+            label(ctx.canvas, ctx.font, says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
+        };
+        if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| area.contains(point)) {
+            says_at_the_foot(ctx, "Choose a biome, and paint the terrain with it.");
         }
         if let Some(point) = self.hover
             && let Some(paints) = paints
@@ -1301,9 +1411,7 @@ impl EngineWorkspaceView {
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
                 };
-                let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(&says, 13.0).x + 20.0, 26.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
-                label(ctx.canvas, ctx.font, &says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
+                says_at_the_foot(ctx, &says);
             }
         }
         if let Some((Hold::Frame(from), to)) = view.hold {
@@ -1383,11 +1491,13 @@ impl EngineWorkspaceView {
             }
             Chip::Axes => view.own_axes = !view.own_axes,
             Chip::Paints(paints) => {
-                view.brush.paints = paints;
+                view.brush.choose(paints);
                 if let Paints::Biome(which) = paints {
                     self.prepare_biome(which);
                 }
             }
+            Chip::Mode(mode) => view.brush.turn_to(mode),
+            Chip::Kinds(page) => view.brush.show_kinds(page),
             Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Clip(press) => {
@@ -2265,7 +2375,7 @@ impl EngineWorkspaceView {
                     && (!event.modifiers.shift || self.sculpts())
                     && self.begin_stroke(p.position, area, event.modifiers.primary(), event.modifiers.shift);
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
-                let paints = slides.then(|| self.paints()).flatten();
+                let paints = slides.then(|| self.paints().unwrap_or(Paints::Biome(0)));
                 let hand = self.space || tool == super::Tool::Hand;
                 if placing {
                     let Some(view) = self.view3d.get_mut() else { return false };
@@ -3613,7 +3723,7 @@ mod tests {
 
         view.viewport.tool = Tool::Rect;
         let dab = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().as_mut().unwrap().brush.paints = Paints::Density;
+            view.view3d.get_mut().as_mut().unwrap().brush.choose(Paints::Density);
             assert_eq!(view.paints(), Some(Paints::Density));
             assert!(view.begin_stroke(area.center(), area, true, false));
             view.end_stroke(true);
@@ -3655,7 +3765,7 @@ mod tests {
         };
         // Full strength, and half as dense.
         for (which, share) in [(1, 1.0), (2, 0.5)] {
-            let track = track(brush_panel(area, 0), which);
+            let track = track(brush_panel(area, 0.0), which);
             let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
             view.hits.borrow_mut().push(hit);
             dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
@@ -3826,12 +3936,16 @@ mod tests {
         view.load(path.clone());
         assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
         see_land(&mut view, &root, &path);
-        assert_eq!(view.paints(), Some(Paints::Land(horizon::terrain::Tool::Raise)), "nobody has chosen a place yet");
+        assert_eq!(view.paints(), None, "nobody has chosen a place yet");
+        let empty = view.document.as_ref().unwrap().source.clone();
+        let middle = view.layout(BOUNDS).view.center();
+        assert!(view.begin_stroke(middle, view.layout(BOUNDS).view, false, false) && !view.end_stroke(true), "and nothing else happens");
+        assert_eq!((view.selected, &view.document.as_ref().unwrap().source), (Some(0), &empty));
 
         let area = view.layout(BOUNDS).view;
         let brush = |view: &mut EngineWorkspaceView, paints: Paints, radius: f32| {
             let brush = &mut view.view3d.get_mut().as_mut().unwrap().brush;
-            brush.paints = paints;
+            brush.choose(paints);
             // From half a metre to a hundred times that.
             brush.slide(paints, 0, (radius / 0.5).ln() / 100.0_f32.ln());
             brush.slide(paints, 1, 1.0);
@@ -3911,6 +4025,7 @@ mod tests {
         assert!(fresh.contains("TerrainLayer3D earth") && !fresh.contains("Mesh3D"), "{fresh}");
         assert_eq!((view.selected, view.viewport.tool), (Some(0), Tool::Rect), "the brush is in the hand");
         look(&mut view);
+        view.press_3d(Chip::Mode(Mode::Sculpt));
         assert_eq!(view.paints(), Some(Paints::Land(horizon::terrain::Tool::Raise)));
 
         let height = |view: &EngineWorkspaceView| {

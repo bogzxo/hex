@@ -20,13 +20,16 @@ use super::sculpt3d::Lies;
 /// A kind of place.
 pub(super) struct Biome {
     pub name: &'static str,
+    /// A picture of such a place, for its tile.
+    pub looks: &'static [u8],
     says: &'static str,
     /// What lies on the ground, by its place among [`GROUNDS`]. `None` for the base.
     ground: Option<usize>,
     /// How many blades there are and how tall they get, from 0 to 1.
     blades: [f32; 2],
-    /// The share of the brush that its ground lies in.
-    floor: f32,
+    /// Where in the place its ground lies, and its blades.
+    floor: Zone,
+    grass: Zone,
     /// The names of its [`PLANTS`], how much there is of each, from 0 to 1, and in which part of the place.
     plants: &'static [(&'static str, f32, Zone)],
 }
@@ -39,6 +42,8 @@ enum Zone {
     Inside(f32, f32),
     /// Most of it where the weight is a half, and little further in.
     Edge,
+    /// Most of it close to the outside, so that a place runs into the one beside it, and what the place has itself further in.
+    Rim,
 }
 
 const ALL: Zone = Zone::Inside(0.1, 0.6);
@@ -46,8 +51,9 @@ const ALL: Zone = Zone::Inside(0.1, 0.6);
 const GOES: Zone = Zone::Inside(0.25, 0.6);
 const TREES: Zone = Zone::Inside(0.55, 0.8);
 const BELOW: Zone = Zone::Inside(0.45, 0.65);
-/// How much of an edge there is in the middle of a place.
+/// How much of an edge there is in the middle of a place, and how much grass grows at its rim.
 const FEW: f32 = 0.15;
+const RIM: f32 = 0.85;
 
 fn smooth(from: f32, to: f32, at: f32) -> f32 {
     let part = ((at - from) / (to - from)).clamp(0.0, 1.0);
@@ -64,6 +70,7 @@ impl Zone {
                 let rises = old.max(share * smooth(0.12, 0.5, weight));
                 mix(rises, share * mix(1.0, FEW, smooth(0.6, 0.98, weight)), smooth(0.5, 0.8, weight))
             }
+            Self::Rim => mix(old.max(RIM * smooth(0.0, 0.25, weight)), share, smooth(0.4, 0.75, weight)),
         }
     }
 }
@@ -76,12 +83,14 @@ fn weight_at(part: f32) -> f32 {
 pub(super) const BIOMES: [Biome; 3] = [
     Biome {
         name: "Meadow",
+        looks: include_bytes!("../../assets/biomes/meadow.png"),
         says: "Tall grass with flowers, and a bush or a tree here and there. Paths, bridges and water stay free",
         ground: None,
         blades: [1.0, 1.0],
-        floor: 1.0,
+        floor: ALL,
+        grass: ALL,
         plants: &[
-            ("shrubs", 0.1, ALL),
+            ("shrubs", 0.07, ALL),
             ("hedges", 1.0, ALL),
             ("undergrowth", 0.33, ALL),
             ("dandelions", 1.0, ALL),
@@ -94,16 +103,18 @@ pub(super) const BIOMES: [Biome; 3] = [
     },
     Biome {
         name: "Fir wood",
+        looks: include_bytes!("../../assets/biomes/fir_wood.png"),
         says: "Firs of all ages on needles, with ferns and dead wood below them. Paths, bridges and water stay free",
         ground: Some(0),
         blades: [0.2, 0.5],
-        floor: 0.7,
+        floor: Zone::Inside(0.4, 0.75),
+        grass: Zone::Rim,
         plants: &[
             ("firs", 1.0, TREES),
             ("young_firs", 1.0, Zone::Edge),
             ("saplings", 1.0, BELOW),
             ("ferns", 0.75, BELOW),
-            ("shrubs", 0.3, Zone::Edge),
+            ("shrubs", 1.0, Zone::Edge),
             ("undergrowth", 1.0, BELOW),
             ("boulders", 0.4, BELOW),
             ("dead_wood", 1.0, TREES),
@@ -112,13 +123,15 @@ pub(super) const BIOMES: [Biome; 3] = [
     },
     Biome {
         name: "Shore",
+        looks: include_bytes!("../../assets/biomes/shore.png"),
         says: "Pebbles and stones down into the water, with reeds along it. Paths and bridges stay free",
         ground: Some(1),
         blades: [0.35, 0.7],
-        floor: 1.0,
+        floor: ALL,
+        grass: ALL,
         plants: &[
             ("ferns", 0.35, ALL),
-            ("shrubs", 0.7, ALL),
+            ("shrubs", 0.2, ALL),
             ("tall_grass", 0.5, ALL),
             ("boulders", 1.0, ALL),
             ("branches", 0.3, ALL),
@@ -234,8 +247,8 @@ const PLANTS: [Plant; 18] = [
             ("fir_young3", "fir_young.gltf#Young3", &[]),
         ],
         all: &[
-            ("spacing", "6.5"),
-            ("weight", "0.2"),
+            ("spacing", "5"),
+            ("weight", "0.28"),
             ("scale_spread", "0.2"),
             ("draw_distance", "600"),
             ("wind", "tree"),
@@ -285,8 +298,8 @@ const PLANTS: [Plant; 18] = [
         fields: &[("spacing", "3"), ("weight", "0.5"), ("scale", "1.1"), ("draw_distance", "120"), ("wind", "bush")],
         set: &[("shrub1", "hedge.gltf#Hedge3", &[]), ("shrub2", "hedge.gltf#Hedge5", &[])],
         all: &[
-            ("spacing", "8"),
-            ("weight", "0.2"),
+            ("spacing", "4.5"),
+            ("weight", "0.3"),
             ("scale_spread", "0.3"),
             ("draw_distance", "200"),
             ("wind", "bush"),
@@ -823,9 +836,9 @@ pub(super) struct Stroke {
     kept: [bool; 3],
     rules: Rules,
     is_base: bool,
-    /// How much of its ground there is in the end, and the share of the brush that it lies in.
+    /// How much of its ground there is in the end, and where.
     amount: f32,
-    floor: f32,
+    floor: Zone,
     /// The weight that the stroke has given to each cell so far.
     weights: HashMap<IVec2, f32>,
     /// The trees that stood in the middle of such a place before the stroke, and how dense they are where nobody has painted. A stroke
@@ -875,8 +888,8 @@ pub(super) fn begin(
         let before = paint.clone();
         Ok::<_, String>(Sown { components, paint, before, zone, usual, density: own * density, tall, keeps, is_new: false })
     };
-    let goes = if biome.floor < 1.0 { GOES } else { ALL };
-    let mut sown = vec![read(vec![field], (biome.blades[0], goes), Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
+    let goes = if biome.grass == Zone::Rim { GOES } else { ALL };
+    let mut sown = vec![read(vec![field], (biome.blades[0], biome.grass), Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
     for plant in &PLANTS {
         // One that the biome doesn't have goes away, as this place was another one before.
         let own = biome.plants.iter().find(|(name, ..)| *name == plant.name).map_or((0.0, goes), |(_, share, zone)| (*share, *zone));
@@ -939,7 +952,9 @@ impl Stroke {
     ) -> Result<(), String> {
         let kept = self.kept;
         if let Some(ground) = &mut self.ground {
-            ground.dab_beside(document, places, radius * self.floor, self.amount, strength, erase || self.is_base, kept);
+            let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
+            let lies = |part: f32| amount * zone.grows(0.0, 1.0, weight_at(part));
+            ground.lay_around(document, places, (radius, strength), lies, erase || self.is_base, kept);
         }
         let middle = self.middle;
         let own: Vec<_> = places.iter().map(|place| Vec2::new(place.x - middle.x, place.z - middle.z)).collect();
@@ -1124,6 +1139,9 @@ mod tests {
         // One beside it leaves the young trees that stand there.
         assert_eq!(Zone::Edge.grows(1.0, 1.0, 0.2), 1.0);
         assert!(GOES.grows(1.0, 0.0, 0.2) > 0.99 && GOES.grows(1.0, 0.0, 0.7) == 0.0, "the meadow ends below the young trees");
+        let grass = |old, weight| Zone::Rim.grows(old, 0.2, weight);
+        assert!(grass(0.0, 0.3) > 0.8 && grass(1.0, 0.3) == 1.0, "grass grows around it, whatever was there before");
+        assert!((grass(0.0, 1.0) - 0.2).abs() < 1e-6 && (grass(1.0, 1.0) - 0.2).abs() < 1e-6, "and little of it below the trees");
         assert!(weight_at(0.0) == 1.0 && weight_at(1.0) == 0.0 && (weight_at(0.7) - 0.5).abs() < 1e-3);
     }
 
