@@ -3866,7 +3866,8 @@ mod tests {
             let painted = document::field_value(&component.fields, &document.source, &["painted"]).map(document::unquote);
             horizon::components3d::PlantPaint::read(&painted.unwrap_or_default()).unwrap().at(Vec2::new(x, 0.1)).unwrap_or(0.0)
         };
-        assert!(laid(&view, 0.0)[1] > 0.9 && laid(&view, 4.0)[2] > 0.6, "{:?} {:?}", laid(&view, 0.0), laid(&view, 4.0));
+        assert!(laid(&view, 0.0)[1] > 0.9 && laid(&view, 3.0)[2] > 0.6, "{:?} {:?}", laid(&view, 0.0), laid(&view, 3.0));
+        assert_eq!(laid(&view, 6.0)[2], 0.0, "the needles end below the trees, and not where the brush does");
         for plant in ["plants", "firs", "ferns"] {
             assert_eq!(grows(&view, plant, 0.1), 0.0, "{plant} on the path");
         }
@@ -3876,7 +3877,7 @@ mod tests {
         let document = view.document.as_mut().unwrap();
         document.undo();
         assert_eq!(document.source, ready);
-        assert_eq!(laid(&view, 4.0)[2], 0.0);
+        assert_eq!(laid(&view, 3.0)[2], 0.0);
         view.document.as_mut().unwrap().redo();
         see_land(&mut view, &root, &path);
         stroke(&mut view, true);

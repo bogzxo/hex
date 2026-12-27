@@ -25,8 +25,52 @@ pub(super) struct Biome {
     ground: Option<usize>,
     /// How many blades there are and how tall they get, from 0 to 1.
     blades: [f32; 2],
-    /// The names of its [`PLANTS`], and how much there is of each, from 0 to 1.
-    plants: &'static [(&'static str, f32)],
+    /// The share of the brush that its ground lies in.
+    floor: f32,
+    /// The names of its [`PLANTS`], how much there is of each, from 0 to 1, and in which part of the place.
+    plants: &'static [(&'static str, f32, Zone)],
+}
+
+/// Where in a place something grows. A stroke makes a weight from 0 outside to 1 in the middle, and each plant takes what it needs from
+/// that, so that one stroke makes a wood with its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Zone {
+    /// From the first weight on, and all of it from the second one on.
+    Inside(f32, f32),
+    /// Most of it where the weight is a half, and little further in.
+    Edge,
+}
+
+const ALL: Zone = Zone::Inside(0.1, 0.6);
+/// What was there before goes away a little further in than the first young trees stand.
+const GOES: Zone = Zone::Inside(0.25, 0.6);
+const TREES: Zone = Zone::Inside(0.55, 0.8);
+const BELOW: Zone = Zone::Inside(0.45, 0.65);
+/// How much of an edge there is in the middle of a place.
+const FEW: f32 = 0.15;
+
+fn smooth(from: f32, to: f32, at: f32) -> f32 {
+    let part = ((at - from) / (to - from)).clamp(0.0, 1.0);
+    part * part * (3.0 - 2.0 * part)
+}
+
+impl Zone {
+    /// How much there is of something that is to get `share`, where there was `old` of it before the stroke.
+    fn grows(self, old: f32, share: f32, weight: f32) -> f32 {
+        let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
+        match self {
+            Self::Inside(from, to) => mix(old, share, smooth(from, to, weight)),
+            Self::Edge => {
+                let rises = old.max(share * smooth(0.12, 0.5, weight));
+                mix(rises, share * mix(1.0, FEW, smooth(0.6, 0.98, weight)), smooth(0.5, 0.8, weight))
+            }
+        }
+    }
+}
+
+/// The weight of a place at `part` of the brush's size from its middle.
+fn weight_at(part: f32) -> f32 {
+    1.0 - smooth(0.4, 1.0, part)
 }
 
 pub(super) const BIOMES: [Biome; 3] = [
@@ -35,16 +79,17 @@ pub(super) const BIOMES: [Biome; 3] = [
         says: "Tall grass with flowers, and a bush or a tree here and there. Paths, bridges and water stay free",
         ground: None,
         blades: [1.0, 1.0],
+        floor: 1.0,
         plants: &[
-            ("shrubs", 0.1),
-            ("hedges", 1.0),
-            ("undergrowth", 0.33),
-            ("dandelions", 1.0),
-            ("periwinkles", 1.0),
-            ("tall_grass", 1.0),
-            ("weeds", 1.0),
-            ("broadleaves", 1.0),
-            ("boulders", 0.1),
+            ("shrubs", 0.1, ALL),
+            ("hedges", 1.0, ALL),
+            ("undergrowth", 0.33, ALL),
+            ("dandelions", 1.0, ALL),
+            ("periwinkles", 1.0, ALL),
+            ("tall_grass", 1.0, ALL),
+            ("weeds", 1.0, ALL),
+            ("broadleaves", 1.0, ALL),
+            ("boulders", 0.1, ALL),
         ],
     },
     Biome {
@@ -52,16 +97,17 @@ pub(super) const BIOMES: [Biome; 3] = [
         says: "Firs of all ages on needles, with ferns and dead wood below them. Paths, bridges and water stay free",
         ground: Some(0),
         blades: [0.2, 0.5],
+        floor: 0.7,
         plants: &[
-            ("firs", 1.0),
-            ("young_firs", 1.0),
-            ("saplings", 1.0),
-            ("ferns", 0.75),
-            ("shrubs", 0.3),
-            ("undergrowth", 1.0),
-            ("boulders", 0.4),
-            ("dead_wood", 1.0),
-            ("branches", 1.0),
+            ("firs", 1.0, TREES),
+            ("young_firs", 1.0, Zone::Edge),
+            ("saplings", 1.0, BELOW),
+            ("ferns", 0.75, BELOW),
+            ("shrubs", 0.3, Zone::Edge),
+            ("undergrowth", 1.0, BELOW),
+            ("boulders", 0.4, BELOW),
+            ("dead_wood", 1.0, TREES),
+            ("branches", 1.0, BELOW),
         ],
     },
     Biome {
@@ -69,15 +115,16 @@ pub(super) const BIOMES: [Biome; 3] = [
         says: "Pebbles and stones down into the water, with reeds along it. Paths and bridges stay free",
         ground: Some(1),
         blades: [0.35, 0.7],
+        floor: 1.0,
         plants: &[
-            ("ferns", 0.35),
-            ("shrubs", 0.7),
-            ("tall_grass", 0.5),
-            ("boulders", 1.0),
-            ("branches", 0.3),
-            ("reeds", 1.0),
-            ("pebbles", 1.0),
-            ("stones", 1.0),
+            ("ferns", 0.35, ALL),
+            ("shrubs", 0.7, ALL),
+            ("tall_grass", 0.5, ALL),
+            ("boulders", 1.0, ALL),
+            ("branches", 0.3, ALL),
+            ("reeds", 1.0, ALL),
+            ("pebbles", 1.0, ALL),
+            ("stones", 1.0, ALL),
         ],
     },
 ];
@@ -596,7 +643,7 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
         let own = quoted(asset);
         parts.push(block_text(&format!("{KIND} {name}"), &written(&[&[("asset", &*own), ("density", "0")], &*fields.concat()].concat())));
     };
-    for (name, _) in biome.plants {
+    for (name, ..) in biome.plants {
         let plant = PLANTS.iter().find(|plant| plant.name == *name).expect("a biome has plants that there are");
         if !stands_in(document, index, plant).is_empty() {
             continue;
@@ -776,8 +823,14 @@ pub(super) struct Stroke {
     kept: [bool; 3],
     rules: Rules,
     is_base: bool,
-    /// How much of its ground there is in the end.
+    /// How much of its ground there is in the end, and the share of the brush that it lies in.
     amount: f32,
+    floor: f32,
+    /// The weight that the stroke has given to each cell so far.
+    weights: HashMap<IVec2, f32>,
+    /// The trees that stood in the middle of such a place before the stroke, and how dense they are where nobody has painted. A stroke
+    /// that begins at the edge of a wood and goes along inside of it makes no second edge there.
+    stood: Option<(PlantPaint, f32)>,
     /// When the scene last got what was painted, and what it hasn't got yet.
     shown: Option<Instant>,
 }
@@ -789,6 +842,9 @@ const LOOKS: f32 = 0.12;
 struct Sown {
     components: Vec<usize>,
     paint: PlantPaint,
+    /// What was painted before the stroke.
+    before: PlantPaint,
+    zone: Zone,
     /// How dense it is where nobody has painted.
     usual: f32,
     /// How dense it gets, and how tall if they are blades.
@@ -813,19 +869,21 @@ pub(super) fn begin(
         let usual = text(document, (index, component), "density").and_then(|text| document::number(&text)).unwrap_or(1.0);
         (text(document, (index, component), "painted").unwrap_or_default(), usual)
     };
-    let read = |components: Vec<usize>, own: f32, tall, keeps| {
+    let read = |components: Vec<usize>, (own, zone): (f32, Zone), tall, keeps| {
         let (painted, usual) = painted(components[0]);
         let paint = PlantPaint::read(&painted).ok_or("What was painted in this field can't be read, so it isn't painted over")?;
-        Ok::<_, String>(Sown { components, paint, usual, density: own * density, tall, keeps, is_new: false })
+        let before = paint.clone();
+        Ok::<_, String>(Sown { components, paint, before, zone, usual, density: own * density, tall, keeps, is_new: false })
     };
-    let mut sown = vec![read(vec![field], biome.blades[0], Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
+    let goes = if biome.floor < 1.0 { GOES } else { ALL };
+    let mut sown = vec![read(vec![field], (biome.blades[0], goes), Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
     for plant in &PLANTS {
         // One that the biome doesn't have goes away, as this place was another one before.
-        let share = biome.plants.iter().find(|(name, _)| *name == plant.name).map_or(0.0, |(_, share)| *share);
+        let own = biome.plants.iter().find(|(name, ..)| *name == plant.name).map_or((0.0, goes), |(_, share, zone)| (*share, *zone));
         let mut kinds = stands_in(document, index, plant);
         while let Some(first) = kinds.first().map(|kind| painted(*kind)) {
             let (alike, others) = kinds.into_iter().partition(|kind| painted(*kind) == first);
-            sown.push(read(alike, share, None, plant.keeps)?);
+            sown.push(read(alike, own, None, plant.keeps)?);
             kinds = others;
         }
     }
@@ -851,7 +909,22 @@ pub(super) fn begin(
     };
     let kept = [GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue].map(|part| !own.contains(&part));
     let is_base = part == Some(GroundPart3D::Base);
-    Ok(Stroke { index, size, middle: place.translation.into(), sown, ground, kept, rules: Rules::of(world), is_base, amount, shown: None })
+    let stood = sown.iter().find(|sown| sown.zone == TREES).map(|sown| (sown.before.clone(), sown.usual));
+    Ok(Stroke {
+        index,
+        size,
+        middle: place.translation.into(),
+        sown,
+        ground,
+        kept,
+        rules: Rules::of(world),
+        is_base,
+        amount,
+        floor: biome.floor,
+        weights: HashMap::new(),
+        stood,
+        shown: None,
+    })
 }
 
 impl Stroke {
@@ -866,7 +939,7 @@ impl Stroke {
     ) -> Result<(), String> {
         let kept = self.kept;
         if let Some(ground) = &mut self.ground {
-            ground.dab_beside(document, places, radius, self.amount, strength, erase || self.is_base, kept);
+            ground.dab_beside(document, places, radius * self.floor, self.amount, strength, erase || self.is_base, kept);
         }
         let middle = self.middle;
         let own: Vec<_> = places.iter().map(|place| Vec2::new(place.x - middle.x, place.z - middle.z)).collect();
@@ -879,7 +952,17 @@ impl Stroke {
             }
             cells
         };
+        // What has got more weight now. Going over a place again doesn't widen it, so its edge stays soft.
         let mut under = vec![];
+        for cell in around(radius) {
+            let far = own.iter().map(|place| ((cell.as_vec2() + 0.5) * CELL).distance(*place)).fold(f32::INFINITY, f32::min);
+            let weight = self.weights.entry(cell).or_default();
+            let more = (weight_at(far / radius) - *weight).max(0.0) * strength.clamp(0.0, 1.0);
+            *weight += more;
+            if more > 0.002 {
+                under.push((cell, *weight));
+            }
+        }
         if !erase {
             let furthest = PLANTS.iter().flat_map(|plant| [plant.keeps.off[0], plant.keeps.off[1], plant.keeps.beside.unwrap_or(0.0)]);
             let furthest = furthest.fold(0.0, f32::max);
@@ -889,29 +972,34 @@ impl Stroke {
                 (0..3).filter(|at| kept[*at]).map(|at| lies[at + 1]).sum::<f32>()
             };
             self.rules.look(&around(radius + furthest + CELL), middle, world, canvas.land.as_ref(), path);
-            under = around(radius).into_iter().collect();
         }
-        // Where nothing may stand, for each way of keeping off.
-        let mut bare: Vec<(Keeps, Vec<IVec2>)> = vec![];
-        for Sown { paint, usual, density, tall, keeps, is_new, .. } in &mut self.sown {
-            let density = if erase { 0.0 } else { *density };
-            let mut changed = false;
-            for place in &own {
-                changed |= paint.dab(self.size, *usual, *place, radius, density, strength);
+        let stood = self.stood.as_ref().filter(|_| !erase);
+        let known = |(cell, weight): &(IVec2, f32)| {
+            let trees = stood.map(|(trees, usual)| trees.at((cell.as_vec2() + 0.5) * CELL).unwrap_or(*usual));
+            weight.max(trees.filter(|trees| *trees > 0.0).map_or(0.0, |trees| 0.6 + 0.4 * trees))
+        };
+        let weights: Vec<_> = under.iter().map(known).collect();
+        // Where something may stand, for each way of keeping off.
+        let mut free: Vec<(Keeps, Vec<bool>)> = vec![];
+        for Sown { paint, before, zone, usual, density, tall, keeps, is_new, .. } in &mut self.sown {
+            let (zone, density) = if erase { (ALL, 0.0) } else { (*zone, *density) };
+            // What goes away goes everywhere.
+            let known = (density > 0.0).then(|| {
+                free.iter().position(|(own, _)| own == keeps).unwrap_or_else(|| {
+                    free.push((*keeps, under.iter().map(|(cell, _)| self.rules.allow(*cell, keeps)).collect()));
+                    free.len() - 1
+                })
+            });
+            for (at, (cell, own)) in under.iter().enumerate() {
+                let place = (cell.as_vec2() + 0.5) * CELL;
+                let old = before.at(place).unwrap_or(*usual);
+                let weight = if zone == Zone::Edge { weights[at] } else { *own };
+                let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight) } else { 0.0 };
+                *is_new |= paint.dab(self.size, *usual, place, SPOT, new, 1.0);
                 if let Some(tall) = tall.filter(|_| !erase) {
-                    changed |= paint.trim(self.size, *place, radius, tall, strength);
+                    *is_new |= paint.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight), 1.0);
                 }
             }
-            if density > 0.0 {
-                let known = bare.iter().position(|(own, _)| own == keeps).unwrap_or_else(|| {
-                    bare.push((*keeps, under.iter().copied().filter(|cell| !self.rules.allow(*cell, keeps)).collect()));
-                    bare.len() - 1
-                });
-                for cell in &bare[known].1 {
-                    changed |= paint.dab(self.size, *usual, (cell.as_vec2() + 0.5) * CELL, SPOT, 0.0, 1.0);
-                }
-            }
-            *is_new |= changed;
         }
         if self.shown.is_none_or(|shown| shown.elapsed().as_secs_f32() >= LOOKS) { self.show(document) } else { Ok(()) }
     }
@@ -955,7 +1043,7 @@ mod tests {
     #[test]
     fn the_plants_of_a_biome_are_there_and_no_name_is_taken_twice() {
         let known: Vec<_> = PLANTS.iter().map(|plant| plant.name).collect();
-        assert!(BIOMES.iter().flat_map(|biome| biome.plants).all(|(name, share)| known.contains(name) && *share > 0.0));
+        assert!(BIOMES.iter().flat_map(|biome| biome.plants).all(|(name, share, _)| known.contains(name) && *share > 0.0));
         let mut names: Vec<_> = PLANTS.iter().flat_map(|plant| plant.set).map(|(name, ..)| *name).chain(known).collect();
         let many = names.len();
         names.sort_unstable();
@@ -1023,6 +1111,22 @@ mod tests {
     }
 
     /// Reeds leave free beach between them, and stand in the same places whoever paints.
+    #[test]
+    fn a_wood_has_its_edge_around_it() {
+        let (trees, young) = (|weight| TREES.grows(0.0, 1.0, weight), |weight| Zone::Edge.grows(0.0, 1.0, weight));
+        assert_eq!([trees(0.5), trees(0.9)], [0.0, 1.0], "old trees stand in the middle alone");
+        assert!(young(0.5) > 0.99 && young(1.0) < 0.2, "young ones stand around them, {} and {}", young(0.5), young(1.0));
+        assert!((1..100).all(|at| (young(at as f32 / 100.0) - young((at - 1) as f32 / 100.0)).abs() < 0.1), "without a line where it ends");
+        assert_eq!(young(0.0), 0.0);
+        // Another stroke that ends inside of the wood finds what the first one has left, and brings no second edge.
+        let inside = young(1.0);
+        assert!((Zone::Edge.grows(inside, 1.0, 1.0) - inside).abs() < 1e-6);
+        // One beside it leaves the young trees that stand there.
+        assert_eq!(Zone::Edge.grows(1.0, 1.0, 0.2), 1.0);
+        assert!(GOES.grows(1.0, 0.0, 0.2) > 0.99 && GOES.grows(1.0, 0.0, 0.7) == 0.0, "the meadow ends below the young trees");
+        assert!(weight_at(0.0) == 1.0 && weight_at(1.0) == 0.0 && (weight_at(0.7) - 0.5).abs() < 1e-3);
+    }
+
     #[test]
     fn about_half_of_a_shore_has_reeds() {
         let cells = (-300..300).flat_map(|x| (-300..300).map(move |z| IVec2::new(x, z)));
