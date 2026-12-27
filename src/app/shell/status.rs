@@ -613,7 +613,7 @@ impl HexApp {
     ) {
         self.shell_close_command_palette();
         self.nav_close_picker();
-        self.shell_state.menus.dismiss(&mut self.ui);
+        self.shell_state.menus.close(&mut self.ui);
         let ctx = self.shell_palette_context();
         let top = self.shell_frame_insets().top + super::PALETTE_GAP;
         let picker = &mut self.shell_state.status.picker;

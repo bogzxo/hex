@@ -227,6 +227,19 @@ impl super::HexApp {
         self.agentic_state.active
     }
 
+    /// How things stand with the agents, for their menu.
+    pub(super) fn agentic_menu_state(&self) -> crate::menus::AgentState {
+        let state = &self.agentic_state;
+        crate::menus::AgentState {
+            is_off: self.options.no_ai,
+            // Before the first look nobody knows, and the menu doesn't say that there is none.
+            is_set_up: !state.looked || state.providers.iter().any(|provider| provider.status.is_ready()),
+            is_running: state.fleet.running() > 0,
+            has_chats: !state.fleet.chats.is_empty(),
+            stage: state.stage,
+        }
+    }
+
     /// The widget when it was mounted.
     pub(super) fn agentic_state_widget(&self) -> Option<WidgetId> {
         self.agentic_state.widget

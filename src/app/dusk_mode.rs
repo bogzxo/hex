@@ -21,8 +21,8 @@
 //!   `self.dusk_rail_width()` (0 in Dusk), the bottom tab strip row is `self.dusk_hides_bottom_tabs()`.
 //! - `shell/modes.rs`: the pills call `dusk_enter` (Dusk) and `dusk_leave` (Dawn);
 //!   `shell_sync_title` uses `dusk_title()` when it is `Some`; add the Engine pill.
-//! - menus: `self.dusk_active()` swaps the menu bar's model for `crate::dusk_mode::menus()`,
-//!   an entry runs `self.dusk_run_command(command)`.
+//! - menus: `self.dusk_active()` gives the menu bar the menus of the terminal workspace, whose
+//!   rows run `self.dusk_run_command(command)`.
 
 use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key};

@@ -17,7 +17,6 @@
 mod catalog;
 mod frame;
 mod icons;
-mod menus;
 mod palette;
 mod typography;
 
@@ -33,12 +32,7 @@ pub use frame::{
     caption_look, glass_caption, solid_caption,
 };
 pub use icons::{
-    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, icon_char, names as icon_names,
-};
-pub use menus::{
-    ComparisonMenu, ComparisonOptions, EditorShows, MainMenuController, MenuState, MergeOptions, TabMenuAction, TabMenuFacts, TerminalMenu,
-    build_comparison_menu, build_comparison_options, build_editor_context_menu, build_merge_options, build_tab_context_menu,
-    build_terminal_menu, file_icon_for_path, menu_index,
+    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
 pub use typography::{CodeFont, Typography};

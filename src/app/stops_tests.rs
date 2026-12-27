@@ -73,8 +73,8 @@ fn a_right_click_beside_a_line_has_the_menu_of_its_breakpoint() {
     assert!(app.stop_menu_at(code).is_none(), "the code has its own menu");
     let at = strip(app, 1) + Vec2::new(2.0, 0.0);
     let run = |app: &mut HexApp, does: &str| {
-        let (_, actions) = app.stop_menu_at(at).expect("the menu");
-        let action = actions.into_values().find(|action| match action {
+        let (_, actions) = app.stop_menu_at(at).expect("the menu").into_parts();
+        let action = actions.into_iter().find(|action| match action {
             AppAction::RunCommand(id) => id.contains(does),
             _ => false,
         });

@@ -2829,6 +2829,10 @@ impl HexApp {
                 self.terminal_choose_shell();
                 return true;
             }
+            _ if cmd.starts_with("terminal.new_with_profile:") => {
+                self.terminal_new_tab(cmd.split_once(':').map(|(_, shell)| shell.to_owned()));
+                return true;
+            }
             "hex.lightness" => {
                 self.guidance_open_card();
                 return true;
@@ -3023,7 +3027,6 @@ impl HexApp {
         }
         self.tabs_dirty = false;
         self.status_cache = None;
-        self.shell_invalidate_probe();
     }
 
     fn sync_status_bar(&mut self) {

@@ -57,7 +57,7 @@ pub(super) struct ChromeState {
     title_sent: String,
     title_next: String,
     maximized: bool,
-    full_screen: bool,
+    pub(super) full_screen: bool,
     /// What the window is to be told.
     full_screen_wanted: Option<bool>,
     bounds_seen: Option<(WindowBounds, bool)>,

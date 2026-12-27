@@ -17,6 +17,12 @@ pub struct ActivityEntry {
     pub view: Option<SidebarView>,
 }
 
+/// The icon of a path in a list. A list of the palette shows a file by its kind.
+#[must_use]
+pub fn file_icon_for_path(path: &std::path::Path) -> &'static str {
+    if path.is_dir() { "folder" } else { "file" }
+}
+
 /// The views in the order of the activity bar, from top to bottom.
 pub const ACTIVITY_ENTRIES: [ActivityEntry; 5] = [
     ActivityEntry {

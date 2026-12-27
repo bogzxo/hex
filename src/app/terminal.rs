@@ -61,13 +61,14 @@ use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
+use crate::menus::{TerminalMenu, of_terminal};
 use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
+use crate::settings::keys_shown;
 use crate::testing::format_duration;
 use crate::terminal::{
     ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
 };
-use crate::theme::{TerminalMenu, build_terminal_menu};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
@@ -648,26 +649,26 @@ impl super::HexApp {
     }
 
     fn terminal_open_menu(&mut self, at: Vec2, of_tab: bool) {
-        let keybindings = std::rc::Rc::clone(&self.keybindings);
+        let keys = self.shell_menu_keys();
         let menu = self.terminal_with(|term| {
             let pane = (!of_tab).then(|| TerminalMenu {
                 has_selection: term.active_pane().is_some_and(|pane| pane.has_selection()),
                 is_split: term.active_tab().is_some_and(|tab| tab.pane_count() > 1),
             });
-            let keybindings = keybindings.borrow();
-            build_terminal_menu(pane, &|id| {
+            of_terminal(pane, &|action| {
                 // The terminal has the first word on a key while the keyboard is in it.
-                let own = match id {
-                    "terminal.paste" => "Ctrl+Shift+V",
-                    "terminal.split" => term.key_of("split_right"),
-                    "terminal.new" => term.key_of("new_tab"),
-                    _ => term.key_of(id.trim_start_matches("terminal.")),
+                let own = match action {
+                    AppAction::RunCommand(id) if id == "terminal.paste" => "Ctrl+Shift+V",
+                    AppAction::RunCommand(id) if id == "terminal.split" => term.key_of("split_right"),
+                    AppAction::RunCommand(id) if id == "terminal.new" => term.key_of("new_tab"),
+                    AppAction::RunCommand(id) => term.key_of(id.trim_start_matches("terminal.")),
+                    _ => "",
                 };
-                if own.is_empty() { keybindings.shortcut_of(id).unwrap_or_default().to_owned() } else { own.to_owned() }
+                if own.is_empty() { keys(action) } else { Some(keys_shown(own)) }
             })
         });
-        if let Some((model, actions)) = menu {
-            self.shell_open_terminal_menu_at(at, model, actions);
+        if let Some(menu) = menu {
+            self.shell_open_terminal_menu_at(at, menu);
         }
     }
 
@@ -1529,6 +1530,7 @@ pub(super) struct ProgramRun {
 }
 
 /// What runs the commands of a task.
+#[derive(Debug, Clone)]
 enum Runner {
     /// The shell of the usual profile, for what a user or a workspace wrote.
     Usual,
@@ -2078,7 +2080,7 @@ mod tests {
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::tab_tests::tap;
     use crate::terminal::TerminalEvent;
-    use crate::theme::{TerminalMenu, build_terminal_menu};
+    use crate::menus::{TerminalMenu, of_terminal};
 
     #[test]
     fn a_link_in_the_terminal_leads_to_the_web_only() {
@@ -2134,7 +2136,7 @@ mod tests {
     #[test]
     fn the_menu_of_the_terminal_has_what_can_be_done_there() {
         let rows = |pane| {
-            let (menu, actions) = build_terminal_menu(pane, &|_| String::new());
+            let (menu, actions) = of_terminal(pane, &|_| None).into_parts();
             let rows: Vec<_> = menu.items.iter().filter(|row| !row.label.is_empty()).map(|row| (row.label.clone(), row.enabled)).collect();
             assert_eq!(rows.len(), actions.len(), "each does something");
             rows
