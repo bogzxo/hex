@@ -14,6 +14,8 @@
 //! move 300 200 [400]       put the pointer somewhere, or let it glide there in so many milliseconds
 //! click 300 200 [2]        press the left button there, twice if said so; `rightclick` the right one
 //! drag 300 200 400 250 [900]  press, move and let go, in so many milliseconds
+//! fly 600 300 760 280 3000 w e  hold the right button and move from one place to the other in so many milliseconds, with
+//!                          these keys down, which flies the camera of a 3D view
 //! hold alt                 keys held for the pointer steps after it; without a name none
 //! scroll -3                turn the wheel over the pointer by lines
 //! wait 500                 milliseconds, in which nothing is drawn
@@ -404,6 +406,25 @@ impl Hex {
                     None => (1..=8).for_each(|part| self.pointer(Phase::Move, from.lerp(to, part as f32 / 8.0), left)),
                 }
                 self.pointer(Phase::Up, to, left);
+            }
+            "fly" => {
+                let (from, to, time) = (at(0), at(2), number(4) / 1000.0);
+                let keys: Vec<Key> = words[5..].iter().map(|key| Key::parse(key).unwrap_or_else(|| panic!("no key {key}"))).collect();
+                let right = MouseButton::Right;
+                self.pointer(Phase::Move, from, right);
+                self.pointer(Phase::Down, from, right);
+                keys.iter().for_each(|key| self.push(InputEvent::key(*key, true)));
+                // By the clock, since a frame of a 3D scene on film can take longer than one on a display.
+                let began = Instant::now();
+                loop {
+                    let part = (began.elapsed().as_secs_f32() / time).min(1.0);
+                    self.pointer(Phase::Move, from.lerp(to, part * part * (3.0 - 2.0 * part)), right);
+                    if part >= 1.0 {
+                        break;
+                    }
+                }
+                keys.iter().for_each(|key| self.push(InputEvent::key(*key, false)));
+                self.pointer(Phase::Up, to, right);
             }
             "hold" => {
                 let mut held = Modifiers::default();
