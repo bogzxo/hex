@@ -120,6 +120,9 @@ const NEED_MESS: &[&str] = &[
 ];
 const MESS: &str = "fn Main_One() {\n\tone(1);  \n\tone(1);  \n}\u{200b}\n";
 
+/// These open the settings of the project as text, and make the file they open where there is none.
+const MAKE_A_FILE: &[&str] = &["settings.open_project_file"];
+
 /// The keys the text itself changes something for.
 fn writes(stroke: KeyStroke) -> bool {
     let KeyStroke {
@@ -234,7 +237,7 @@ fn commands_on_the_text(part: Part) {
             set(&mut window, TEXT);
         }
         let disk: Vec<_> = on_disk(&folder).into_values().collect();
-        if disk != before {
+        if disk != before && !MAKE_A_FILE.contains(&id) {
             wrong.push(format!("{id} changes the files"));
         }
         for _ in 0..2 {
