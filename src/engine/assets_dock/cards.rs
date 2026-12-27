@@ -96,25 +96,20 @@ impl AssetsDock {
     /// The folders, the search, the kinds and the slider, in what the tabs leave of their line.
     pub(super) fn paint_asset_tools(&self, ctx: &mut Paint<'_>, mut area: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
         let (t, font) = (ctx.theme, ctx.font);
-        let middle = area.center().y;
         let over = |place: Rect| State::over(around.is_over(place));
-        let mut at_end = |wide: f32| {
-            let place = Rect::new(area.right() - wide, middle - height::BUTTON * 0.5, wide, height::BUTTON);
-            area.width = (place.x - space::GAP - area.x).max(0.0);
-            place
-        };
-        if at_end(0.0).x - area.x > SLIDER + SEARCH[0] + FOLDERS * 2.0 {
-            let slider = at_end(SLIDER);
+        if area.width > SLIDER + SEARCH[0] + FOLDERS * 2.0 {
+            let slider = parts::at_end(&mut area, SLIDER);
             parts::slider(ctx.canvas, t, slider, Some(self.size), over(slider));
             hits.push(Region::new(slider, Hit::AssetSize, "The size of the cards. At its left end they are a list"));
         }
         let kinds = Face::text(self.category.title()).that_opens();
         let weight = if self.category == Category::All { Weight::Plain } else { Weight::Chosen };
-        let button = at_end(parts::button_width(font, kinds, weight));
+        let button = parts::at_end(&mut area, parts::button_width(font, kinds, weight));
         parts::button(ctx.canvas, font, t, button, kinds, weight, over(button));
         hits.push(Region::new(button, Hit::AssetKinds, "Which kind of files is shown"));
 
-        let field = at_end((area.width - FOLDERS).clamp(SEARCH[0], SEARCH[1]));
+        let wide = (area.width - FOLDERS).clamp(SEARCH[0], SEARCH[1]);
+        let field = parts::at_end(&mut area, wide);
         let folder = self.folder.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("assets");
         self.paint_search(ctx, field, folder, over(field), around, hits);
         self.paint_way(ctx, area, around, hits);

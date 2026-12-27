@@ -11,14 +11,13 @@ use super::document::{Document, Entity, FileChange, Write, field_value, quoted};
 use super::inspector::{self, Property};
 use super::project_names::{why_no_name, with_tag};
 use super::together::{self, Bases, Other};
-use super::{Edit, EngineWorkspaceView, Hit, Popup, label};
-use crate::look::{Icon, Look, icon, line, parts, space, text};
+use super::{Edit, EngineWorkspaceView, Hit, Popup};
+use crate::look::{Icon, Look, height, icon, line, parts, space, text};
 
 /// The field of an entity that lists them.
 pub(super) const TAGS: &str = "tags";
 /// Stands before a tag that only some of the chosen have, in what the inspector shows for all of them.
 const SOME: char = '~';
-const CHIP: f32 = 20.0;
 
 /// The tags that an entity itself writes.
 pub(super) fn of<'a>(entity: &'a Entity, source: &'a str) -> impl Iterator<Item = &'a str> {
@@ -278,11 +277,11 @@ impl EngineWorkspaceView {
 }
 
 /// The name of a tag that is painted alone, as in the list of markers.
-pub(super) fn chip(canvas: &mut Canvas, font: &Font, t: &Theme, at: Vec2, name: &str) -> f32 {
-    let wide = font.measure(name, 13.0).x + 12.0;
-    let rect = Rect::new(at.x, at.y, wide, CHIP);
-    canvas.rounded_rect(rect, 4.0, t.raised());
-    label(canvas, font, name, rect.x + 6.0, rect.y + 2.0, t.text);
+pub(super) fn chip(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, name: &str) -> f32 {
+    let wide = (font.measure(name, text::SMALL).x + space::INNER * 2.0).min(area.width);
+    let chip = Rect::new(area.x, area.center().y - height::BADGE * 0.5, wide, height::BADGE);
+    canvas.rounded_rect(chip, height::BADGE * 0.5, t.filled());
+    parts::word_in_middle(canvas, font, chip, name, text::SMALL, t.ink());
     wide
 }
 

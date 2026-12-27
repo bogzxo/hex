@@ -12,20 +12,35 @@ use glam::Vec2;
 use hidl_compiler::markers::{self, ICONS, Shape};
 use hidl_syntax::{Ast, NodeId, NodeKind};
 use horizon_core::Rect;
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::{EventCtx, Paint, Theme};
 
 use super::document::{FileChange, instance_name, script_enums};
-use super::markers3d::{COLORS, color_of, paint_disc};
+use super::markers3d::{COLORS, color_of, paint_disc, paint_glyph};
 use super::project_names::{What, why_no_name, with_tag};
-use super::{Button, EngineWorkspaceView, Hit, Region, icon, icon_button, label, pill};
+use super::typing::{Field, Looks, Typed};
+use super::{EngineWorkspaceView, Hint, Hit, Region};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Icon, Look, State, control, corner, height, icon, line, space, text};
 
 /// The script that new kinds go into.
 const FILE: &str = "scripts/Markers.hor";
-const PANEL: Vec2 = Vec2::new(880.0, 640.0);
-const LINE: f32 = 27.0;
-/// How high a line of the script is in the dialog.
-const CODE: f32 = 17.0;
+const PANEL: Vec2 = Vec2::new(920.0, 680.0);
+/// How far a step of the wheel goes.
+const WHEEL: f32 = 28.0;
+/// How high a line of the script is in the dialog, and the most of the room below the icons that the script takes.
+const CODE: f32 = 18.0;
+const CODE_SHARE: f32 = 0.45;
+/// The names of the fields above, and the field with the name of the kind.
+const WORDS: f32 = 84.0;
+const NAME: f32 = 230.0;
+/// The place of an icon or a color to choose, and how many icons stand in a line.
+const CELL: f32 = 30.0;
+const IN_A_LINE: usize = 16;
+/// Where the columns of the values begin, as a share of the width. What is behind them is for the buttons of a line.
+const COLUMNS: [f32; 5] = [0.0, 0.17, 0.315, 0.45, 0.65];
+const BUTTONS: f32 = 68.0;
 
 /// What makes the ready kinds work. A name in double braces is what the dialog calls the kind or one of its values.
 const RULES: [&str; 4] = [
@@ -56,13 +71,13 @@ pub(super) enum Type {
 
 const TYPES: [(Type, &str); 10] = [
     (Type::Number, "Number"),
-    (Type::Whole, "Whole number"),
-    (Type::YesNo, "Yes or no"),
+    (Type::Whole, "Integer"),
+    (Type::YesNo, "Boolean"),
     (Type::Text, "Text"),
-    (Type::OneOf, "One of several"),
+    (Type::OneOf, "Choice"),
     (Type::Color, "Color"),
     (Type::File("model"), "Model"),
-    (Type::File("texture"), "Image"),
+    (Type::File("texture"), "Texture"),
     (Type::File("sound"), "Sound"),
     (Type::File("prefab"), "Prefab"),
 ];
@@ -556,15 +571,15 @@ pub(super) struct KindDialog {
     enums: BTreeMap<String, Vec<String>>,
     /// The ready kind it began with, and whether the script of that one goes along.
     ready: Option<(usize, bool)>,
+    /// The field that is typed in, what is in it, and where it was drawn.
     typing: Option<Spot>,
-    /// The first letter takes the place of all that is there.
-    all: bool,
+    field: Field,
+    typed: Cell<Option<Typed>>,
     types: Option<usize>,
     fault: Option<String>,
     scroll: f32,
     over: Cell<f32>,
-    list: Cell<Rect>,
-    /// The same three for the script that is shown.
+    /// The same two for the script that is shown, and where it is.
     code_scroll: f32,
     code_over: Cell<f32>,
     code: Cell<Rect>,
@@ -574,16 +589,16 @@ impl KindDialog {
     fn new(kind: Kind, old: Option<(Kind, PathBuf, String)>, enums: BTreeMap<String, Vec<String>>) -> Self {
         Self {
             old,
+            field: Field::new(kind.name.clone()),
             kind,
             enums,
             ready: None,
             typing: Some(Spot::Name),
-            all: true,
+            typed: Cell::new(None),
             types: None,
             fault: None,
             scroll: 0.0,
             over: Cell::new(0.0),
-            list: Cell::new(Rect::ZERO),
             code_scroll: 0.0,
             code_over: Cell::new(0.0),
             code: Cell::new(Rect::ZERO),
@@ -594,8 +609,17 @@ impl KindDialog {
     fn begin_with(&mut self, which: usize) {
         self.kind = Kind::ready(which);
         self.ready = Some((which, true));
-        (self.typing, self.all, self.fault) = (Some(Spot::Name), true, None);
+        self.fault = None;
+        self.type_in(Some(Spot::Name));
         self.name_enums();
+    }
+
+    /// Goes to another field, or out of all of them.
+    fn type_in(&mut self, spot: Option<Spot>) {
+        let text = spot.and_then(|spot| self.text(spot)).map(|text| text.clone());
+        self.typing = spot.filter(|_| text.is_some());
+        self.field = Field::new(text.unwrap_or_default());
+        self.typed.set(None);
     }
 
     /// The behaviour that goes along, with the names that the kind and its values have by now. There is none if a value
@@ -771,38 +795,33 @@ impl KindDialog {
         new.declared(&BTreeMap::new())
     }
 
-    fn event(&mut self, event: &InputEvent) -> bool {
-        let Some(spot) = self.typing else { return false };
-        match event {
+    /// Something typed or pasted, or a key in the field that is typed in.
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let Some(spot) = self.typing else { return };
+        let is_changed = match &event.event {
             InputEvent::Text(text) | InputEvent::Paste(text) => {
-                let all = std::mem::take(&mut self.all);
                 let mut typed: String = text.chars().filter(|letter| !letter.is_control()).take(400).collect();
                 if matches!(spot, Spot::Name | Spot::Value(_, Part::Name)) {
                     typed.retain(|letter| letter.is_ascii_alphanumeric() || letter == '_');
                 }
-                let Some(held) = self.text(spot) else { return false };
-                if all {
-                    held.clear();
-                }
-                if spot == Spot::Name && held.is_empty() {
+                if spot == Spot::Name && self.field.is_at_start() {
                     typed = typed.char_indices().map(|(at, letter)| if at == 0 { letter.to_ascii_uppercase() } else { letter }).collect();
                 }
-                held.push_str(&typed);
+                self.field.insert(&typed)
             }
-            InputEvent::Key { key: Key::Backspace | Key::Delete, down: true, .. } => {
-                let all = std::mem::take(&mut self.all);
-                let Some(held) = self.text(spot) else { return false };
-                if all {
-                    held.clear();
-                } else {
-                    held.pop();
-                }
-            }
-            _ => return false,
+            InputEvent::Key { key: Key::Z, down: true, .. } if event.modifiers.primary() => self.field.take_back(),
+            InputEvent::Key { key, down: true, .. } => self.field.key(ctx, *key, event.modifiers),
+            _ => false,
+        };
+        if !is_changed {
+            return;
+        }
+        let typed = self.field.text().to_owned();
+        if let Some(held) = self.text(spot) {
+            *held = typed;
         }
         self.fault = None;
         self.name_enums();
-        true
     }
 
     fn next_spot(&mut self, back: bool) {
@@ -813,7 +832,7 @@ impl KindDialog {
             (Some(at), false) => (at + 1) % spots.len(),
             (Some(at), true) => (at + spots.len() - 1) % spots.len(),
         };
-        (self.typing, self.all) = (spots.get(next).copied(), true);
+        self.type_in(spots.get(next).copied());
     }
 }
 
@@ -849,20 +868,27 @@ impl EngineWorkspaceView {
     pub(super) fn kind_event(&mut self, ctx: &mut EventCtx, event: &Event) {
         match &event.event {
             InputEvent::MouseMotion(at) => self.hover = Some(*at),
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => self.hover = Some(pointer.position),
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down => {
-                if pointer.button == MouseButton::Left {
+            InputEvent::Pointer(pointer) => {
+                let press = match self.hit(pointer.position) {
+                    Some(Hit::KindDialog(press)) => press,
+                    _ => Press::Nothing,
+                };
+                let Some(dialog) = &mut self.kind_dialog else { return };
+                if pointer.phase == Phase::Move {
+                    self.hover = Some(pointer.position);
+                }
+                // A press in the field that is typed in already puts the caret somewhere.
+                let is_in_field = pointer.phase != Phase::Down || dialog.typing.is_some_and(|spot| press == Press::Type(spot));
+                if is_in_field && dialog.typed.get().is_some_and(|typed| dialog.field.point(ctx, event, typed)) {
+                    dialog.types = None;
+                } else if pointer.phase == Phase::Down && pointer.button == MouseButton::Left {
                     ctx.focus();
-                    let press = match self.hit(pointer.position) {
-                        Some(Hit::KindDialog(press)) => press,
-                        _ => Press::Nothing,
-                    };
                     self.press_kind(press);
                 }
             }
             InputEvent::Scroll(scroll) => {
                 if let Some(dialog) = &mut self.kind_dialog {
-                    let by = if scroll.unit == horizon_input::ScrollUnit::Lines { scroll.delta.y * LINE } else { scroll.delta.y };
+                    let by = if scroll.unit == horizon_input::ScrollUnit::Lines { scroll.delta.y * WHEEL } else { scroll.delta.y };
                     if self.hover.is_some_and(|at| dialog.code.get().contains(at)) {
                         dialog.code_scroll = (dialog.code_scroll - by).clamp(0.0, dialog.code_over.get());
                     } else {
@@ -880,17 +906,13 @@ impl EngineWorkspaceView {
             InputEvent::Key { key: Key::Enter | Key::KeypadEnter, down: true, .. } => self.write_kind(),
             InputEvent::Key { key: Key::Tab, down: true, .. } => {
                 if let Some(dialog) = &mut self.kind_dialog {
+                    dialog.types = None;
                     dialog.next_spot(event.modifiers.shift);
                 }
             }
-            InputEvent::Key { key: Key::A, down: true, .. } if event.modifiers.primary() => {
+            _ => {
                 if let Some(dialog) = &mut self.kind_dialog {
-                    dialog.all = true;
-                }
-            }
-            other => {
-                if let Some(dialog) = &mut self.kind_dialog {
-                    dialog.event(other);
+                    dialog.event(ctx, event);
                 }
             }
         }
@@ -902,11 +924,11 @@ impl EngineWorkspaceView {
         let Some(dialog) = &mut self.kind_dialog else { return };
         let types = dialog.types.take();
         match press {
-            Press::Nothing => dialog.typing = None,
+            Press::Nothing => dialog.type_in(None),
             Press::Close => self.kind_dialog = None,
             Press::Ready(which) => dialog.begin_with(which),
             Press::Rule => dialog.ready = dialog.ready.map(|(which, goes_along)| (which, !goes_along)),
-            Press::Type(spot) => (dialog.typing, dialog.all) = (Some(spot), dialog.typing != Some(spot)),
+            Press::Type(spot) => dialog.type_in(Some(spot)),
             Press::Icon(at) => dialog.kind.icon = at,
             Press::Color(at) => dialog.kind.color = COLORS[at].1,
             Press::Shape(shape) => dialog.kind.shape = shape,
@@ -922,9 +944,9 @@ impl EngineWorkspaceView {
                         value.role = "";
                     }
                     value.ty = ty;
-                    if value.ty == Type::OneOf && value.choices.is_empty() {
-                        dialog.typing = Some(Spot::Value(at, Part::Choices));
-                    }
+                    let asks = value.ty == Type::OneOf && value.choices.is_empty();
+                    // What was typed in may have another value now, or not be there any more.
+                    dialog.type_in(asks.then_some(Spot::Value(at, Part::Choices)));
                     if dialog.kind.each == Some(at) && !can_be_each(&dialog.kind.values[at]) {
                         dialog.kind.each = None;
                     }
@@ -949,7 +971,7 @@ impl EngineWorkspaceView {
                     return;
                 }
                 dialog.kind.values.remove(at);
-                dialog.typing = None;
+                dialog.type_in(None);
                 dialog.kind.each = match dialog.kind.each {
                     Some(each) if each == at => None,
                     Some(each) if each > at => Some(each - 1),
@@ -959,7 +981,7 @@ impl EngineWorkspaceView {
             Press::Add => {
                 let at = dialog.kind.values.len();
                 dialog.kind.values.push(Value::new("", Type::Number, "0", ""));
-                (dialog.typing, dialog.all) = (Some(Spot::Value(at, Part::Name)), true);
+                dialog.type_in(Some(Spot::Value(at, Part::Name)));
                 dialog.scroll = f32::MAX;
             }
             Press::Write => self.write_kind(),
@@ -1053,221 +1075,328 @@ impl EngineWorkspaceView {
 
     pub(super) fn paint_kind_dialog(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         let Some(dialog) = &self.kind_dialog else { return };
-        let t = ctx.theme;
-        let muted = t.readable_muted();
-        let press = |hits: &mut Vec<Region>, rect: Rect, press: Press, hint: String| hits.push(Region::new(rect, Hit::KindDialog(press), hint));
-        ctx.canvas.fill_rect(area, horizon_core::Color::BLACK.with_alpha(0.45));
-        press(hits, area, Press::Nothing, String::new());
-        let size = PANEL.min(area.size() - Vec2::splat(16.0));
-        let panel = Rect::from_min_size((area.center() - size * 0.5).round(), size);
-        ctx.canvas.rounded_rect(panel, 9.0, t.surface);
-        ctx.canvas.stroke_rect(panel, 9.0, 1.0, t.hairline_strong());
-        let over = |rect: Rect| self.hover.is_some_and(|point| rect.contains(point));
-        let font = ctx.font;
-        let boxed = |ctx: &mut Paint<'_>, hits: &mut Vec<Region>, rect: Rect, spot: Spot, text: &str, empty: &str, hint: &str| {
-            let is_typed = dialog.typing == Some(spot);
-            ctx.canvas.rounded_rect(rect, 4.0, if is_typed && dialog.all && !text.is_empty() { t.accent_tint() } else { t.sunken() });
-            ctx.canvas.stroke_rect(rect, 4.0, 1.0, if is_typed { t.accent } else { t.hairline() });
-            let wide = font.measure(text, 13.0).x;
-            let shift = if is_typed { (wide - rect.width + 14.0).max(0.0) } else { 0.0 };
-            ctx.canvas.clipped(rect, |canvas| {
-                let y = rect.center().y - 8.0;
-                if text.is_empty() {
-                    label(canvas, font, empty, rect.x + 6.0, y, muted.with_alpha(0.7));
-                } else {
-                    label(canvas, font, text, rect.x + 6.0 - shift, y, t.text);
-                }
-                if is_typed {
-                    canvas.fill_rect(Rect::new(rect.x + 7.0 + wide - shift, rect.y + 5.0, 1.0, rect.height - 10.0), t.text);
-                }
-            });
-            hits.push(Region::new(rect, Hit::KindDialog(Press::Type(spot)), hint.to_owned()));
-        };
-        let (x, right) = (panel.x + 20.0, panel.right() - 20.0);
-        let title = dialog.old.as_ref().map_or("New kind of marker".to_owned(), |(old, ..)| format!("Change {}", old.name));
-        label(ctx.canvas, font, &title, x, panel.y + 16.0, t.text);
-        let close = Rect::new(right - 20.0, panel.y + 12.0, 24.0, 24.0);
-        icon(ctx.canvas, font, close, "close", "\u{d7}", if over(close) { t.text } else { muted });
-        press(hits, close, Press::Close, "Close without writing (Esc)".into());
-        if dialog.old.is_none() {
-            let mut at = x + font.measure(&title, 13.0).x + 24.0;
-            label(ctx.canvas, font, "Begin with", at, panel.y + 16.0, muted);
-            at += font.measure("Begin with", 13.0).x + 8.0;
-            for (which, name) in ["Player start", "Kill zone", "Sound place", "Checkpoint"].into_iter().enumerate() {
-                let rect = Rect::new(at, panel.y + 12.0, font.measure(name, 13.0).x + 16.0, 24.0);
-                pill(ctx, rect, name, over(rect));
-                press(hits, rect, Press::Ready(which), format!("Fills everything in for a {}", name.to_lowercase()));
-                at = rect.right() + 4.0;
-            }
-        }
-        let mut y = panel.y + 50.0;
-        label(ctx.canvas, font, "Name", x, y + 5.0, muted);
-        boxed(ctx, hits, Rect::new(x + 84.0, y, 230.0, 26.0), Spot::Name, &dialog.kind.name, "SpawnPoint", "What scripts call it, with a capital letter");
-        label(ctx.canvas, font, "What it is", x + 336.0, y + 5.0, muted);
-        let about = Rect::new(x + 408.0, y, right - x - 408.0, 26.0);
-        boxed(ctx, hits, about, Spot::About, &dialog.kind.about, "Where a team begins", "Shown wherever somebody can choose it");
-        y += 38.0;
-        label(ctx.canvas, font, "Icon", x, y + 5.0, muted);
-        let color = color_of(dialog.kind.color);
-        for (at, name) in ICONS.iter().enumerate() {
-            let cell = Rect::new(x + 84.0 + (at % 16) as f32 * 30.0, y + (at / 16) as f32 * 30.0, 28.0, 28.0);
-            let is_chosen = dialog.kind.icon == at;
-            if is_chosen || over(cell) {
-                ctx.canvas.rounded_rect(cell, 5.0, if is_chosen { t.accent_tint() } else { t.hover });
-            }
-            paint_disc(ctx.canvas, font, cell.expand(-4.0), Some(name), if is_chosen { color } else { t.readable_muted() }, is_chosen);
-            press(hits, cell, Press::Icon(at), (*name).into());
-        }
-        let look = x + 84.0 + 16.0 * 30.0 + 22.0;
-        for (at, (name, rgb)) in COLORS.iter().enumerate() {
-            let cell = Rect::new(look + (at % 4) as f32 * 30.0, y + (at / 4) as f32 * 30.0, 28.0, 28.0);
-            if dialog.kind.color == *rgb {
-                ctx.canvas.stroke_rect(cell, 6.0, 1.5, t.text);
-            }
-            ctx.canvas.rounded_rect(cell.expand(-4.0), 4.0, color_of(*rgb));
-            press(hits, cell, Press::Color(at), (*name).into());
-        }
-        let mut at = look;
-        for (shape, name, hint) in [
-            (Shape::Point, "Place", "Only the icon"),
-            (Shape::Figure, "Somebody", "A figure of 1.8 m stands there and shows which way it looks"),
-            (Shape::Volume, "Room", "A box that notices who comes in"),
-        ] {
-            let rect = Rect::new(at, y + 63.0, font.measure(name, 13.0).x + 14.0, 24.0);
-            pill(ctx, rect, name, dialog.kind.shape == shape);
-            press(hits, rect, Press::Shape(shape), hint.into());
-            at = rect.right() + 3.0;
-        }
-        y += 102.0;
-        // The values, each in a line of its own.
-        let foot = panel.bottom() - 52.0;
-        let shown = dialog.shown();
-        let wide = right - x;
-        let code_height = (shown.lines().count() as f32 * CODE + 34.0).min((foot - y) * 0.45);
-        let list = Rect::new(x, y + 22.0, wide, (foot - code_height - y - 30.0).max(LINE));
-        let columns = [0.0, 0.17, 0.315, 0.45, 0.65].map(|share| x + share * wide);
-        for (title, at) in ["Value", "What it is", "Usually", "From, to or words", "Says"].into_iter().zip(columns) {
-            label(ctx.canvas, font, title, at + 2.0, y, muted);
-        }
-        let tall = (dialog.kind.values.len() + 1) as f32 * (LINE + 3.0);
-        dialog.over.set((tall - list.height).max(0.0));
-        dialog.list.set(list);
-        let scroll = dialog.scroll.min(dialog.over.get());
-        for (number, value) in dialog.kind.values.iter().enumerate() {
-            let row = Rect::new(x, list.y + number as f32 * (LINE + 3.0) - scroll, wide, LINE);
-            // Half a line would be painted over what is around the list.
-            if row.y < list.y - 1.0 || row.bottom() > list.bottom() + 1.0 {
-                continue;
-            }
-            let cell = |column: usize| {
-                let end = columns.get(column + 1).copied().unwrap_or(right - 58.0);
-                Rect::new(columns[column], row.y, end - columns[column] - 6.0, 25.0)
-            };
-            let spot = |part| Spot::Value(number, part);
-            boxed(ctx, hits, cell(0), spot(Part::Name), &value.name, "team", "What scripts call it");
-            let ty = cell(1);
-            ctx.canvas.rounded_rect(ty, 4.0, if over(ty) { t.hover } else { t.raised() });
-            ctx.canvas.clipped(ty, |canvas| label(canvas, font, value.ty.is_called(), ty.x + 7.0, ty.y + 4.0, t.text));
-            if let Type::Other(_) = value.ty {
-                hits.push(Region::new(ty, Hit::KindDialog(Press::Nothing), "Only the text of the script changes this one"));
-            } else {
-                press(hits, ty, Press::Types(number), "Choose what it is".into());
-            }
-            let usual = cell(2);
-            if value.ty == Type::YesNo {
-                let is_on = value.usual == "true";
-                pill(ctx, usual, if is_on { "Yes" } else { "No" }, is_on);
-                press(hits, usual, Press::YesNo(number), "What it is where nobody says otherwise".into());
-            } else {
-                let empty = match value.ty {
-                    Type::OneOf => value.words().first().cloned().unwrap_or_default(),
-                    _ => value.ty.begins().to_owned(),
-                };
-                boxed(ctx, hits, usual, spot(Part::Usual), &value.usual, &empty, "What it is where nobody says otherwise");
-            }
-            let range = cell(3);
-            match value.ty {
-                Type::Number | Type::Whole => {
-                    let half = Rect::new(range.x, range.y, range.width * 0.5 - 3.0, range.height);
-                    boxed(ctx, hits, half, spot(Part::Low), &value.low, "any", "The smallest that it may be");
-                    let half = Rect::new(half.right() + 6.0, range.y, half.width, range.height);
-                    boxed(ctx, hits, half, spot(Part::High), &value.high, "any", "The largest that it may be");
-                }
-                Type::OneOf => boxed(ctx, hits, range, spot(Part::Choices), &value.choices, "red, blue", "The words to choose from"),
-                _ => {}
-            }
-            boxed(ctx, hits, cell(4), spot(Part::Hint), &value.hint, "Shown beside it", "What the inspector says about it");
-            if can_be_each(value) {
-                let rect = Rect::new(right - 56.0, row.y, 26.0, 25.0);
-                let is_on = dialog.kind.each == Some(number);
-                pill(ctx, rect, "1\u{d7}", is_on);
-                press(hits, rect, Press::Each(number), "A scene needs one place for each that it can be".into());
-            }
-            let gone = Rect::new(right - 24.0, row.y, 24.0, 25.0);
-            icon(ctx.canvas, font, gone, "trash", "\u{d7}", if over(gone) { t.text } else { muted });
-            press(hits, gone, Press::Remove(number), format!("Take {} away", if value.name.is_empty() { "it" } else { &value.name }));
-        }
-        let add = Rect::new(x, list.y + dialog.kind.values.len() as f32 * (LINE + 3.0) - scroll, 110.0, 25.0);
-        if add.bottom() <= list.bottom() + 1.0 {
-            icon_button(ctx, add, Some(("add", "+")), "Add a value", Button::Secondary, over(add));
-            press(hits, add, Press::Add, "Something that each place can have its own of".into());
-        }
-        let code = Rect::new(x, foot - code_height, wide, code_height - 6.0);
-        ctx.canvas.rounded_rect(code, 6.0, t.sunken());
+        ctx.canvas.fill_rect(area, ctx.theme.shade());
+        hits.push(Region::new(area, Hit::KindDialog(Press::Nothing), ""));
+        let size = PANEL.min(area.size() - Vec2::splat(space::STEP));
+        let plate = Rect::from_min_size((area.center() - size * 0.5).round(), size);
+        parts::plate(ctx.canvas, ctx.theme, plate);
+
         let file = dialog.old.as_ref().map_or(FILE.to_owned(), |(_, path, _)| self.short_path(path));
-        label(ctx.canvas, font, &format!("What Hex writes into {file}"), code.x + 10.0, code.y + 5.0, muted);
-        if let Some((_, goes_along)) = dialog.ready {
-            let says = "With what it does";
-            let wide = font.measure(says, 13.0).x + 16.0;
-            let rect = Rect::new(code.right() - wide - 5.0, code.y + 3.0, wide, 21.0);
-            pill(ctx, rect, says, goes_along);
-            press(hits, rect, Press::Rule, "A behaviour that makes it work goes along with every one that is placed".into());
+        let mut page = Page { dialog, canvas: ctx.canvas, font: ctx.font, t: ctx.theme, pointer: self.hover, hits };
+        let mut rest = Rect::new(plate.x + space::STEP, plate.y + space::INNER, plate.width - space::STEP * 2.0, plate.height - space::INNER * 2.0);
+        page.head(cut(&mut rest, height::HEAD, space::NEAR));
+        page.names(cut(&mut rest, height::BUTTON, space::GAP));
+        let lines = ICONS.len().div_ceil(IN_A_LINE) as f32;
+        page.looks(cut(&mut rest, lines * CELL, space::GAP));
+        let foot = Rect::new(rest.x, rest.bottom() - height::HEAD, rest.width, height::HEAD);
+        rest.height -= foot.height + space::INNER;
+        page.foot(foot);
+        let shown = dialog.shown();
+        let high = (shown.lines().count() as f32 * CODE + height::BUTTON + space::INNER).min(rest.height * CODE_SHARE);
+        let code = Rect::new(rest.x, rest.bottom() - high, rest.width, high);
+        page.script(code, &file, &shown);
+        rest.height -= high + space::INNER;
+        page.values(rest, plate);
+    }
+}
+
+/// A line from the top of what is left, which begins below it after that.
+fn cut(rest: &mut Rect, high: f32, gap: f32) -> Rect {
+    let line = Rect::new(rest.x, rest.y, rest.width, high);
+    (rest.y, rest.height) = (rest.y + high + gap, (rest.height - high - gap).max(0.0));
+    line
+}
+
+/// The dialog while it is drawn.
+struct Page<'a> {
+    dialog: &'a KindDialog,
+    canvas: &'a mut Canvas,
+    font: &'a Font,
+    t: &'a Theme,
+    pointer: Option<Vec2>,
+    hits: &'a mut Vec<Region>,
+}
+
+impl Page<'_> {
+    /// An open list of types takes the pointer for itself.
+    fn over(&self, place: Rect) -> State {
+        State::over(self.dialog.types.is_none() && self.pointer.is_some_and(|point| place.contains(point)))
+    }
+
+    fn press(&mut self, place: Rect, press: Press, hint: impl Into<Hint>) {
+        self.hits.push(Region::new(place, Hit::KindDialog(press), hint));
+    }
+
+    fn quiet(&mut self, place: Rect, said: &str) {
+        parts::word(self.canvas, self.font, place, said, text::SIDE, self.t.quiet());
+    }
+
+    fn button(&mut self, place: Rect, face: Face<'_>, weight: Weight, press: Press, hint: impl Into<Hint>) {
+        let state = self.over(place);
+        parts::button(self.canvas, self.font, self.t, place, face, weight, state);
+        self.press(place, press, hint);
+    }
+
+    /// A field with a text of the kind in it, or `empty` while there is none.
+    fn field(&mut self, place: Rect, spot: Spot, said: &str, empty: &str, hint: &'static str) {
+        if self.dialog.typing == Some(spot) {
+            let looks = Looks { hint: empty, ..Looks::default() };
+            let typed = self.dialog.field.paint((&mut *self.canvas, self.font, self.t), place, looks, self.dialog.typed.get());
+            self.dialog.typed.set(Some(typed));
+        } else {
+            parts::field(self.canvas, self.t, place, true, self.over(place));
+            let room = Rect::new(place.x + space::NEAR, place.y, (place.width - space::NEAR * 2.0).max(0.0), place.height);
+            let (said, ink) = if said.is_empty() { (empty, self.t.quiet()) } else { (said, self.t.ink()) };
+            parts::word(self.canvas, self.font, room, said, text::NAME, ink);
         }
-        let lines = Rect::new(code.x, code.y + 26.0, code.width, code.height - 29.0);
-        dialog.code.set(code);
+        self.press(place, Press::Type(spot), hint);
+    }
+
+    /// What the dialog is for, and the ready kinds.
+    fn head(&mut self, line: Rect) {
+        let title = self.dialog.old.as_ref().map_or("New Marker Kind".to_owned(), |(old, ..)| format!("Edit {}", old.name));
+        let close = Rect::new(line.right() - height::BUTTON, line.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
+        let room = Rect::new(line.x, line.y, close.x - line.x, line.height);
+        let mut x = parts::word(self.canvas, parts::bold(), room, &title, text::HEAD, self.t.ink()) + space::APART;
+        self.button(close, Face::icon(Icon::Close), Weight::Plain, Press::Close, "Close without writing (Esc)");
+        if self.dialog.old.is_some() {
+            return;
+        }
+        let said = Rect::new(x, line.y, (close.x - x).max(0.0), line.height);
+        x = parts::word(self.canvas, self.font, said, "Start from", text::SIDE, self.t.quiet()) + space::INNER;
+        for (which, name) in ["Player start", "Kill zone", "Sound place", "Checkpoint"].into_iter().enumerate() {
+            let face = Face::text(name);
+            let weight = if self.dialog.ready.is_some_and(|(ready, _)| ready == which) { Weight::Chosen } else { Weight::Filled };
+            let place = Rect::new(x, close.y, parts::button_width(self.font, face, weight), height::BUTTON);
+            if place.right() > close.x - space::INNER {
+                break;
+            }
+            self.button(place, face, weight, Press::Ready(which), format!("Fills everything in for a {}", name.to_lowercase()));
+            x = place.right() + space::NEAR;
+        }
+    }
+
+    fn names(&mut self, line: Rect) {
+        let kind = &self.dialog.kind;
+        self.quiet(Rect::new(line.x, line.y, WORDS, line.height), "Name");
+        let name = Rect::new(line.x + WORDS, line.y, NAME, line.height);
+        self.field(name, Spot::Name, &kind.name, "SpawnPoint", "What scripts call it, with a capital letter");
+        let said = Rect::new(name.right() + space::APART, line.y, WORDS, line.height);
+        self.quiet(said, "Description");
+        let about = Rect::new(said.right(), line.y, (line.right() - said.right()).max(0.0), line.height);
+        self.field(about, Spot::About, &kind.about, "Where a team begins", "Shown wherever somebody can choose it");
+    }
+
+    /// The icon, the color and the shape.
+    fn looks(&mut self, area: Rect) {
+        let kind = &self.dialog.kind;
+        self.quiet(Rect::new(area.x, area.y, WORDS, CELL), "Icon");
+        let cell = |x: f32, at: usize, in_a_line: usize| {
+            let [column, line] = [at % in_a_line, at / in_a_line].map(|at| at as f32 * CELL);
+            Rect::new(x + column, area.y + line, CELL - space::HAIR, CELL - space::HAIR)
+        };
+        let color = color_of(kind.color);
+        for (at, name) in ICONS.iter().enumerate() {
+            let place = cell(area.x + WORDS, at, IN_A_LINE);
+            if kind.icon == at {
+                self.canvas.rounded_rect(place, corner::BUTTON, self.t.chosen());
+                paint_disc(self.canvas, self.font, place.expand(-space::TIGHT), Some(name), color, false);
+            } else {
+                let is_over = self.over(place) == State::Over;
+                if is_over {
+                    self.canvas.rounded_rect(place, corner::BUTTON, self.t.filled());
+                }
+                paint_glyph(self.canvas, self.font, place, name, if is_over { self.t.ink() } else { self.t.quiet() });
+            }
+            self.press(place, Press::Icon(at), *name);
+        }
+
+        let from = area.x + WORDS + IN_A_LINE as f32 * CELL + space::APART;
+        let in_a_line = COLORS.len();
+        for (at, (name, rgb)) in COLORS.iter().enumerate() {
+            let place = cell(from, at, in_a_line);
+            if kind.color == *rgb {
+                parts::ring(self.canvas, self.t, place, corner::BUTTON);
+            } else if self.over(place) == State::Over {
+                self.canvas.rounded_rect(place, corner::BUTTON, self.t.filled());
+            }
+            self.canvas.rounded_rect(place.expand(-space::NEAR), corner::FIELD, color_of(*rgb));
+            self.press(place, Press::Color(at), *name);
+        }
+        let shapes = [
+            (Shape::Point, "Point", "Only the icon"),
+            (Shape::Figure, "Figure", "A figure of 1.8 m stands there and shows which way it looks"),
+            (Shape::Volume, "Volume", "A box that notices who comes in"),
+        ];
+        let wide = in_a_line as f32 * CELL - space::HAIR;
+        let sides = Rect::new(from, area.y + CELL + space::NEAR, wide.min(area.right() - from).max(0.0), height::BUTTON);
+        let chosen = shapes.iter().position(|(shape, ..)| kind.shape == *shape);
+        let pointer = self.pointer.filter(|_| self.dialog.types.is_none());
+        parts::segments(self.canvas, self.font, self.t, sides, &shapes.map(|(_, name, _)| name), chosen.map(|at| at as f32), pointer);
+        let wide = sides.width / shapes.len() as f32;
+        for (at, (shape, _, hint)) in shapes.into_iter().enumerate() {
+            self.press(Rect::new(sides.x + at as f32 * wide, sides.y, wide, sides.height), Press::Shape(shape), hint);
+        }
+    }
+
+    /// The values, each in a line of its own, and the list of what one can be.
+    fn values(&mut self, area: Rect, plate: Rect) {
+        let dialog = self.dialog;
+        let rows = self.t.rows();
+        let columns = COLUMNS.map(|share| area.x + share * area.width);
+        for (title, x) in ["Value", "Type", "Default", "Range or choices", "Description"].into_iter().zip(columns) {
+            self.quiet(Rect::new(x, area.y, area.width * 0.2, rows.field), title);
+        }
+        let list = Rect::new(area.x, area.y + rows.field, area.width, (area.height - rows.field).max(rows.line));
+        let pitch = height::BUTTON + space::TIGHT;
+        let tall = (dialog.kind.values.len() + 1) as f32 * pitch;
+        dialog.over.set((tall - list.height).max(0.0));
+        let scroll = dialog.scroll.min(dialog.over.get());
+        // Only whole lines are drawn, so a field is never cut through.
+        let line = |at: usize| Rect::new(list.x, list.y + at as f32 * pitch - scroll, list.width, height::BUTTON);
+        let is_shown = |line: Rect| line.y >= list.y - line::THIN && line.bottom() <= list.bottom() + line::THIN;
+        for (number, value) in dialog.kind.values.iter().enumerate().filter(|(number, _)| is_shown(line(*number))) {
+            let row = line(number);
+            let cell = |column: usize| {
+                let end = columns.get(column + 1).copied().unwrap_or(row.right() - BUTTONS);
+                Rect::new(columns[column], row.y, (end - columns[column] - space::NEAR).max(0.0), row.height)
+            };
+            self.value(number, value, [cell(0), cell(1), cell(2), cell(3), cell(4)]);
+            let gone = Rect::new(row.right() - height::BUTTON, row.y, height::BUTTON, row.height);
+            let name = if value.name.is_empty() { "it" } else { &value.name };
+            self.button(gone, Face::icon(Icon::Trash), Weight::Plain, Press::Remove(number), format!("Remove {name}"));
+            if can_be_each(value) {
+                let place = Rect::new(gone.x - gone.width - space::HAIR, row.y, gone.width, row.height);
+                let weight = if dialog.kind.each == Some(number) { Weight::Chosen } else { Weight::Plain };
+                self.button(place, Face::text("1\u{d7}"), weight, Press::Each(number), "A scene needs one place for each that it can be");
+            }
+        }
+        let add = line(dialog.kind.values.len());
+        if is_shown(add) {
+            let face = Face::text("Add Value").with_icon(Icon::Add);
+            let place = Rect::new(add.x, add.y, parts::button_width(self.font, face, Weight::Filled), add.height);
+            self.button(place, face, Weight::Filled, Press::Add, "Something that each place can have its own of");
+        }
+        if let Some(number) = dialog.types {
+            let button = line(number);
+            self.types(number, Rect::new(columns[1], button.y, columns[2] - columns[1] - space::NEAR, button.height), plate);
+        }
+    }
+
+    fn value(&mut self, number: usize, value: &Value, [name, ty, usual, range, says]: [Rect; 5]) {
+        const USUAL: &str = "What it is where nobody says otherwise";
+        let spot = |part| Spot::Value(number, part);
+        self.field(name, spot(Part::Name), &value.name, "team", "What scripts call it");
+
+        parts::field(self.canvas, self.t, ty, true, self.over(ty));
+        let mut room = Rect::new(ty.x + space::NEAR, ty.y, (ty.width - space::NEAR * 2.0).max(0.0), ty.height);
+        if let Type::Other(_) = value.ty {
+            self.hits.push(Region::new(ty, Hit::KindDialog(Press::Nothing), "Only the text of the script changes this one"));
+        } else {
+            let arrow = Rect::new(room.right() - icon::ARROW, ty.y, icon::ARROW, ty.height);
+            parts::sign(self.canvas, arrow, Icon::Down, icon::ARROW, self.t.quiet());
+            room.width = (room.width - icon::ARROW - space::TIGHT).max(0.0);
+            self.press(ty, Press::Types(number), "Choose its type");
+        }
+        parts::word(self.canvas, self.font, room, value.ty.is_called(), text::NAME, self.t.ink());
+
+        if value.ty == Type::YesNo {
+            let state = self.over(usual);
+            let place = Rect::new(usual.x, usual.y, control::SWITCH[0], usual.height);
+            parts::switch(self.canvas, self.t, place, Some(value.usual == "true"), state);
+            self.press(usual, Press::YesNo(number), USUAL);
+        } else {
+            let empty = match value.ty {
+                Type::OneOf => value.words().first().cloned().unwrap_or_default(),
+                _ => value.ty.begins().to_owned(),
+            };
+            self.field(usual, spot(Part::Usual), &value.usual, &empty, USUAL);
+        }
+        match value.ty {
+            Type::Number | Type::Whole => {
+                let wide = (range.width - space::NEAR) * 0.5;
+                let low = Rect::new(range.x, range.y, wide, range.height);
+                self.field(low, spot(Part::Low), &value.low, "min", "The smallest that it may be");
+                let high = Rect::new(range.right() - wide, range.y, wide, range.height);
+                self.field(high, spot(Part::High), &value.high, "max", "The largest that it may be");
+            }
+            Type::OneOf => self.field(range, spot(Part::Choices), &value.choices, "red, blue", "The words to choose from"),
+            _ => {}
+        }
+        self.field(says, spot(Part::Hint), &value.hint, "Shown beside it", "What the Inspector says about it");
+    }
+
+    /// The list of types, below the one that is changed or above it.
+    fn types(&mut self, number: usize, button: Rect, plate: Rect) {
+        let high = self.t.rows().list;
+        let size = Vec2::new(button.width.max(WORDS * 2.0), TYPES.len() as f32 * high + space::TIGHT * 2.0);
+        let below = button.bottom() + space::TIGHT;
+        let y = if below + size.y > plate.bottom() { (button.y - space::TIGHT - size.y).max(plate.y) } else { below };
+        let menu = Rect::new(button.x, y, size.x, size.y);
+        parts::plate(self.canvas, self.t, menu);
+        self.press(menu, Press::Types(number), "");
+        let ty = self.dialog.kind.values.get(number).map(|value| &value.ty);
+        for (which, (one, name)) in TYPES.iter().enumerate() {
+            let row = Rect::new(menu.x + space::TIGHT, menu.y + space::TIGHT + which as f32 * high, menu.width - space::TIGHT * 2.0, high);
+            if self.pointer.is_some_and(|point| row.contains(point)) {
+                self.canvas.rounded_rect(row, corner::FIELD, self.t.filled());
+            }
+            let tick = Rect::new(row.x + space::TIGHT, row.y, icon::USUAL, row.height);
+            if ty == Some(one) {
+                parts::sign(self.canvas, tick, Icon::Check, icon::USUAL, self.t.chosen_ink());
+            }
+            let words = Rect::new(tick.right() + space::NEAR, row.y, (row.right() - tick.right() - space::NEAR).max(0.0), row.height);
+            parts::word(self.canvas, self.font, words, name, text::NAME, self.t.ink());
+            self.press(row, Press::Is(number, which), "");
+        }
+    }
+
+    /// What is written, and into which file.
+    fn script(&mut self, area: Rect, file: &str, shown: &str) {
+        let dialog = self.dialog;
+        self.canvas.rounded_rect(area, corner::BUTTON, self.t.field());
+        let mut head = Rect::new(area.x + space::GAP, area.y + space::HAIR, area.width - space::GAP * 2.0, height::BUTTON);
+        if let Some((_, goes_along)) = dialog.ready {
+            let said = "Add its behaviour";
+            let wide = self.font.measure(said, text::SIDE).x + space::INNER + control::SWITCH[0];
+            let place = parts::at_end(&mut head, wide);
+            let state = self.over(place);
+            parts::switch(self.canvas, self.t, place, Some(goes_along), state);
+            self.quiet(place, said);
+            self.press(place, Press::Rule, "A script that makes it work goes along with every one that is placed");
+        }
+        self.quiet(head, &format!("Goes into {file}"));
+        let lines = Rect::new(area.x, area.y + height::BUTTON + space::HAIR, area.width, (area.height - height::BUTTON - space::NEAR).max(0.0));
+        dialog.code.set(area);
         dialog.code_over.set((shown.lines().count() as f32 * CODE - lines.height).max(0.0));
         let from = dialog.code_scroll.min(dialog.code_over.get());
-        ctx.canvas.clipped(lines, |canvas| {
-            for (at, line) in shown.lines().enumerate() {
-                let y = lines.y + at as f32 * CODE - from;
-                if y + CODE < lines.y || y > lines.bottom() {
-                    continue;
-                }
-                let line = line.replace("    ", "      ");
-                label(canvas, font, &line, lines.x + 10.0, y, t.text.with_alpha(0.85));
+        let mono = Font::mono();
+        let ink = self.t.ink();
+        self.canvas.clipped(lines, |canvas| {
+            let first = (from / CODE) as usize;
+            let count = (lines.height / CODE) as usize + 2;
+            for (at, line) in shown.lines().enumerate().skip(first).take(count) {
+                let place = Rect::new(lines.x + space::GAP, lines.y + at as f32 * CODE - from, lines.width - space::GAP * 2.0, CODE);
+                parts::word(canvas, &mono, place, line, text::SIDE, ink);
             }
         });
-        // The foot: what is wrong, and the two buttons.
-        let title = if dialog.old.is_some() { "Change it" } else { "Make it" };
-        let write = Rect::new(right - 110.0, panel.bottom() - 40.0, 110.0, 27.0);
-        icon_button(ctx, write, None, title, Button::Go, over(write));
-        press(hits, write, Press::Write, "Writes the script (Enter). One undo takes it back".into());
-        let leave = Rect::new(write.x - 92.0, write.y, 84.0, 27.0);
-        icon_button(ctx, leave, None, "Cancel", Button::Secondary, over(leave));
-        press(hits, leave, Press::Close, "Close without writing (Esc)".into());
-        let says = Rect::new(x, write.y, leave.x - x - 10.0, 27.0);
-        ctx.canvas.clipped(says, |canvas| {
-            if let Some(fault) = &dialog.fault {
-                label(canvas, font, fault, says.x, says.y + 5.0, t.danger);
-            } else if !dialog.renamed().is_empty() {
-                label(canvas, font, "Every file that says an old name is shown before anything is written", says.x, says.y + 5.0, muted);
-            }
-        });
-        if let Some(number) = dialog.types {
-            let top = list.y + number as f32 * (LINE + 3.0) - scroll + 27.0;
-            let height = TYPES.len() as f32 * 24.0 + 8.0;
-            let menu = Rect::new(columns[1], top.min(panel.bottom() - height - 8.0), 150.0, height);
-            ctx.canvas.rounded_rect(menu, 6.0, t.floating());
-            ctx.canvas.stroke_rect(menu, 6.0, 1.0, t.hairline_strong());
-            for (which, (_, name)) in TYPES.iter().enumerate() {
-                let row = Rect::new(menu.x + 3.0, menu.y + 4.0 + which as f32 * 24.0, menu.width - 6.0, 23.0);
-                if over(row) {
-                    ctx.canvas.rounded_rect(row, 4.0, t.hover);
-                }
-                label(ctx.canvas, font, name, row.x + 7.0, row.y + 3.0, t.text);
-                press(hits, row, Press::Is(number, which), String::new());
-            }
-        }
+    }
+
+    /// What is wrong, and the two buttons.
+    fn foot(&mut self, mut line: Rect) {
+        let dialog = self.dialog;
+        let face = Face::text(if dialog.old.is_some() { "Save" } else { "Create" }).with_keys("Enter");
+        let write = parts::at_end(&mut line, parts::button_width(self.font, face, Weight::Main));
+        self.button(write, face, Weight::Main, Press::Write, "Writes the script. One undo takes it back");
+        let face = Face::text("Cancel");
+        let leave = parts::at_end(&mut line, parts::button_width(self.font, face, Weight::Filled));
+        self.button(leave, face, Weight::Filled, Press::Close, "Close without writing (Esc)");
+        let (said, ink) = match &dialog.fault {
+            Some(fault) => (&**fault, self.t.wrong()),
+            None if dialog.renamed().is_empty() => return,
+            None => ("Every file that says an old name is shown before anything is written", self.t.quiet()),
+        };
+        parts::word(self.canvas, self.font, line, said, text::NAME, ink);
     }
 }
 
@@ -1345,6 +1474,48 @@ mod tests {
     fn the_engine_plays_what_is_written_here() {
         let played = include_str!("../../../horizon/rust/tests/markers3d_fixture/scripts/Markers.hor");
         assert_eq!(all_ready(), played, "copy the left side into that file");
+    }
+
+    #[test]
+    fn the_fields_of_the_dialog_are_typed_in_like_any_other() {
+        use crate::engine::script_saved_tests::Shown;
+
+        let mut shown = Shown::new("scene 3d\n");
+        shown.view_mut().kind_dialog = Some(KindDialog::new(Kind::empty(), None, BTreeMap::new()));
+        shown.frame();
+        let key = |shown: &mut Shown, key: Key| [true, false].into_iter().for_each(|down| shown.send(InputEvent::key(key, down)));
+        let kind = |shown: &Shown| shown.view().kind_dialog.as_ref().expect("the dialog is open").kind.clone();
+        let of = |press: Press| move |hit: &Hit| *hit == Hit::KindDialog(press.clone());
+
+        shown.type_in("gate 2");
+        assert_eq!(kind(&shown).name, "Gate2", "it begins with the name, which has a capital letter and no spaces");
+        key(&mut shown, Key::Left);
+        shown.type_in("Way");
+        assert_eq!(kind(&shown).name, "GateWay2", "a letter comes where the caret is");
+        key(&mut shown, Key::Home);
+        key(&mut shown, Key::Delete);
+        shown.type_in("l");
+        assert_eq!(kind(&shown).name, "LateWay2");
+
+        // A press in the field puts the caret there, and one in another field goes on in that one.
+        let name = shown.area(of(Press::Type(Spot::Name)));
+        shown.click(Vec2::new(name.right() - 4.0, name.center().y));
+        key(&mut shown, Key::Backspace);
+        assert_eq!(kind(&shown).name, "LateWay");
+        shown.click(shown.area(of(Press::Type(Spot::About))).center());
+        shown.type_in("Where a team begins");
+        assert_eq!((&*kind(&shown).name, &*kind(&shown).about), ("LateWay", "Where a team begins"));
+
+        // A value goes from a number to a choice, and its words are asked for at once.
+        shown.click(shown.area(of(Press::Add)).center());
+        shown.type_in("side");
+        let at = kind(&shown).values.len() - 1;
+        shown.click(shown.area(of(Press::Types(at))).center());
+        let choice = TYPES.iter().position(|(ty, _)| *ty == Type::OneOf).unwrap();
+        shown.click(shown.area(of(Press::Is(at, choice))).center());
+        shown.type_in("red, blue");
+        let value = kind(&shown).values.pop().unwrap();
+        assert_eq!((&*value.name, value.ty, &*value.choices), ("side", Type::OneOf, "red, blue"));
     }
 
     #[test]

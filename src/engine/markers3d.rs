@@ -376,7 +376,12 @@ pub(super) fn paint_disc(
     };
     canvas.circle(middle, half, color);
     let ink = Color::rgb8(24, 22, 34).with_alpha(color.a);
-    icon(canvas, font, disc, icon_of(name), "?", ink);
+    paint_glyph(canvas, font, disc, name, ink);
+}
+
+/// The icon of a kind without its disc.
+pub(super) fn paint_glyph(canvas: &mut Canvas, font: &horizon_graphics::Font, area: Rect, name: &str, ink: Color) {
+    icon(canvas, font, area, icon_of(name), "?", ink);
 }
 
 /// Somebody of [`TALL`] metres who stands there, for whether there is room for one.

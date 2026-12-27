@@ -10,18 +10,26 @@ use glam::Vec2;
 use horizon::hidl::{Value, write_value};
 use horizon::scene::EntityId;
 use horizon_core::{Color, Rect};
+use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::assets_dock::{AssetsDock, Category};
 use super::document::{Document, FileChange, unquote};
 use super::markers3d::{color_of, paint_disc};
 use super::project_names::{Listed, Renaming, What, why_no_name, with_tag, without_tag};
-use super::{Button, Edit, EngineWorkspaceView, Hit, Region, icon, icon_button, label, pill, same_file, tags};
+use super::{Edit, EngineWorkspaceView, Hit, Region, same_file, tags};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Icon, Look, State, height, icon, line, space, text};
+use crate::words::counted;
 
-const ROW: f32 = 23.0;
-const LEFT: f32 = 244.0;
-const HEAD: f32 = 28.0;
-const TITLES: f32 = 20.0;
+/// The kinds and tags at the left, which never take more than this share of a narrow window.
+const LEFT: f32 = 252.0;
+const LEFT_SHARE: f32 = 0.4;
+/// The columns of the table, and the search above it.
+const COLUMNS: [f32; 5] = [0.24, 0.2, 0.15, 0.17, 0.24];
+const SEARCH: [f32; 2] = [100.0, 260.0];
+/// How wide each side of the switch between the scene and the project is.
+const SIDE: f32 = 104.0;
 
 /// Which places the list has.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -103,6 +111,22 @@ pub(super) struct MarkerList {
     pub is_looking: bool,
     /// Where a choice with Shift begins.
     from: Option<usize>,
+}
+
+/// A line at the left: what it shows, what stands in it, and its buttons from the right on, each with whether it is set.
+struct Line<'a> {
+    show: Show,
+    name: &'a str,
+    count: usize,
+    ink: Color,
+    hint: String,
+    buttons: Vec<(Icon, bool, Press, String)>,
+}
+
+impl<'a> Line<'a> {
+    fn new(show: Show, name: &'a str, count: usize, hint: impl Into<String>) -> Self {
+        Self { show, name, count, ink: Color::WHITE, hint: hint.into(), buttons: vec![] }
+    }
 }
 
 fn shown_value(value: &Value) -> String {
@@ -261,108 +285,80 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn paint_markers(&self, ctx: &mut Paint<'_>, dock: Rect, hits: &mut Vec<Region>) {
-        let body = AssetsDock::body(dock).expand(-4.0);
-        let left = Rect::new(body.x + 4.0, body.y, LEFT.min(body.width * 0.4), body.height);
-        let right = Rect::new(left.right() + 12.0, body.y, (body.right() - left.right() - 16.0).max(0.0), body.height);
+        let t = ctx.theme;
+        let body = AssetsDock::inside(dock);
+        let left = Rect::new(body.x - space::INNER, body.y, LEFT.min(body.width * LEFT_SHARE), body.height);
+        let right = Rect::new(left.right() + space::STEP, body.y, (body.right() - left.right() - space::STEP).max(0.0), body.height);
         let listing = self.listing();
         self.paint_kinds(ctx, left, &listing, hits);
-        ctx.canvas.fill_rect(Rect::new(left.right() + 5.0, body.y, 1.0, body.height), ctx.theme.hairline());
+        ctx.canvas.fill_rect(Rect::new(left.right() + space::INNER, body.y, line::THIN, body.height), t.line());
         if self.list.asked.is_some() || self.list.is_looking {
             self.paint_new_name(ctx, right, hits);
         } else {
-            self.paint_places(ctx, right, &listing, hits);
+            let picked = self.picked_rows(&listing);
+            self.paint_marker_tools(ctx, AssetsDock::tools(dock), &listing, &picked, hits);
+            self.paint_places(ctx, right, &listing, &picked, hits);
         }
     }
 
     /// The left side: everything, what is wrong, the kinds and the tags.
     fn paint_kinds(&self, ctx: &mut Paint<'_>, area: Rect, listing: &Listing, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
+        let (t, font) = (ctx.theme, ctx.font);
+        let high = t.rows().list;
         let index = &self.names.index;
         let keeps = &self.marks.borrow().keeps;
         let wrong = if self.list.of_project { 0 } else { self.checks.count() };
-        let tall = (6 + index.kinds.len() + index.tags.len()) as f32 * ROW;
-        self.list.left_over.set((tall - area.height).max(0.0));
+        let count = 4 + index.kinds.len() + index.tags.len();
+        self.list.left_over.set((count as f32 * high - area.height).max(0.0));
         let top = area.y - self.list.left.min(self.list.left_over.get());
-        let small = |ctx: &mut Paint<'_>, rect: Rect, seen: Rect, at: f32, name: &str, ink: Color, press: Press, hint: String, hits: &mut Vec<Region>| {
-            let spot = Rect::new(rect.right() - 20.0 * (at + 1.0), rect.y, 20.0, rect.height - 1.0);
-            let Some(seen) = spot.intersection(seen) else { return };
-            let over = self.hover.is_some_and(|point| seen.contains(point));
-            ctx.canvas.clipped(seen, |canvas| {
-                icon(canvas, ctx.font, spot, name, "?", if over { t.text } else { ink });
-            });
-            hits.push(Region::new(seen, Hit::Listed(press), hint));
+        let mut rows = 0;
+        let mut next = || {
+            rows += 1;
+            Rect::new(area.x, top + (rows - 1) as f32 * high, area.width, high)
         };
         let (ink, hint) = match (wrong, self.checks.is_done()) {
-            _ if self.list.of_project => (t.readable_muted(), "Only the open scene is checked"),
-            (_, false) => (t.readable_muted(), "The scene is being looked through"),
-            (0, _) => (t.readable_muted(), "Nothing is wrong with the markers of this scene"),
-            _ => (t.warning(), "What is in a wall, below the ground, in the air or there twice"),
+            _ if self.list.of_project => (t.quiet(), "Only the open scene is checked"),
+            (_, false) => (t.quiet(), "The scene is being looked through"),
+            (0, _) => (t.quiet(), "Nothing is wrong with the markers of this scene"),
+            _ => (t.held(), "What is in a wall, below the ground, in the air or there twice"),
         };
-        for (at, show, name, count, ink, hint) in [
-            (0.0, Show::All, "Everything", listing.rows.len(), t.text, "Every place with a kind or a tag"),
-            (1.0, Show::Wrong, "Something is wrong", wrong, ink, hint),
-        ] {
-            let rect = Rect::new(area.x, top + at * ROW, area.width, ROW);
-            if let Some(seen) = rect.intersection(area) {
-                self.paint_line(ctx, (rect, seen), show, name, count, ink, hint.into(), 0.0, 8.0, hits);
-            }
-        }
-        let muted = t.readable_muted();
-        let heading = |ctx: &mut Paint<'_>, (rect, seen): (Rect, Option<Rect>), text: &str, hit: Hit, hint: &'static str, hits: &mut Vec<Region>| {
-            let Some(seen) = seen else { return };
-            ctx.canvas.clipped(seen, |canvas| {
-                label(canvas, ctx.font, text, rect.x + 8.0, rect.y + 4.0, muted);
-            });
-            let plus = Rect::new(rect.right() - 20.0, rect.y, 20.0, rect.height - 1.0);
-            let Some(seen) = plus.intersection(seen) else { return };
-            let over = self.hover.is_some_and(|point| seen.contains(point));
-            ctx.canvas.clipped(seen, |canvas| {
-                icon(canvas, ctx.font, plus, "add", "+", if over { t.text } else { muted });
-            });
-            hits.push(Region::new(seen, hit, hint));
-        };
-        let first = Rect::new(area.x, top + 2.0 * ROW, area.width, ROW);
-        heading(ctx, (first, first.intersection(area)), "Kinds", Hit::NewKind, "Make a new kind of marker", hits);
-        let mut at = first.y + ROW;
+        let all = Line { ink: t.ink(), ..Line::new(Show::All, "All markers and tags", listing.rows.len(), "Every place with a kind or a tag") };
+        self.paint_line(ctx, (next(), area), all, |canvas, spot| parts::sign(canvas, spot, Icon::List, icon::USUAL, t.quiet()), hits);
+        let faulty = Line { ink, ..Line::new(Show::Wrong, "Problems", wrong, hint) };
+        self.paint_line(ctx, (next(), area), faulty, |canvas, spot| parts::sign(canvas, spot, Icon::Warning, icon::USUAL, ink), hits);
+
+        self.paint_heading(ctx, (next(), area), "Kinds", Hit::NewKind, "Make a new kind of marker", hits);
         for kind in &index.kinds {
-            let rect = Rect::new(area.x, at, area.width, ROW);
-            at += ROW;
-            let Some(seen) = rect.intersection(area) else { continue };
             let name = &kind.kind.name;
             let marker = &kind.kind.marker;
-            let count = listing.of_kind.get(name).copied().unwrap_or(0);
             let lacks = listing.lacks.get(name);
             let is_asked = index.asks_kind(name);
             let (is_hidden, is_locked) = (keeps.hidden.contains(name), keeps.locked.contains(name));
-            let ink = if lacks.is_some() { t.warning() } else if is_hidden || !is_asked { muted } else { t.text };
+            let ink = if lacks.is_some() { t.held() } else if is_hidden || !is_asked { t.quiet() } else { t.ink() };
             let hint = match lacks {
                 Some(lacks) => format!("{lacks}. Twice opens the kind"),
                 None if !is_asked => format!("No script asks for {name}. Twice opens the kind"),
                 None => format!("{name}. Twice opens the kind"),
             };
-            self.paint_line(ctx, (rect, seen), Show::Kind(name.clone()), name, count, ink, hint, 60.0, 28.0, hits);
-            ctx.canvas.clipped(seen, |canvas| {
-                let disc = Rect::new(rect.x + 7.0, rect.y + 3.0, 16.0, 16.0);
-                paint_disc(canvas, ctx.font, disc, Some(marker.icon), color_of(marker.color), false);
-            });
-            let soft = muted.with_alpha(0.55);
-            let eye = if is_hidden { "eye-closed" } else { "eye" };
-            let hint = if is_hidden { "Show them in the viewport" } else { "Hide them in the viewport" };
-            let ink = if is_hidden { t.text } else { soft };
-            small(ctx, rect, seen, 1.0, eye, ink, Press::Eye(name.clone()), hint.into(), hits);
-            let hint = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
-            let ink = if is_locked { t.text } else { soft };
-            let lock = if is_locked { "lock" } else { "unlock" };
-            small(ctx, rect, seen, 0.0, lock, ink, Press::Lock(name.clone()), hint.into(), hits);
-            small(ctx, rect, seen, 2.0, "edit", soft, Press::EditKind(name.clone()), format!("Change {name}"), hits);
+            let eye = if is_hidden { (Icon::EyeOff, "Show them in the viewport") } else { (Icon::Eye, "Hide them in the viewport") };
+            let lock = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
+            let buttons = vec![
+                (Icon::Lock, is_locked, Press::Lock(name.clone()), lock.to_owned()),
+                (eye.0, is_hidden, Press::Eye(name.clone()), eye.1.to_owned()),
+                (Icon::Edit, false, Press::EditKind(name.clone()), format!("Change {name}")),
+            ];
+            let count = listing.of_kind.get(name).copied().unwrap_or(0);
+            let one = Line { ink, buttons, ..Line::new(Show::Kind(name.clone()), name, count, hint) };
+            self.paint_line(
+                ctx,
+                (next(), area),
+                one,
+                |canvas, spot| paint_disc(canvas, font, spot, Some(marker.icon), color_of(marker.color), false),
+                hits,
+            );
         }
-        let head = Rect::new(area.x, at, area.width, ROW);
-        heading(ctx, (head, head.intersection(area)), "Tags", Hit::Listed(Press::DeclareTag), "Make a new tag", hits);
-        at += ROW;
+        self.paint_heading(ctx, (next(), area), "Tags", Hit::Listed(Press::DeclareTag), "Make a new tag", hits);
         for tag in &index.tags {
-            let rect = Rect::new(area.x, at, area.width, ROW);
-            at += ROW;
-            let Some(seen) = rect.intersection(area) else { continue };
             let (places, scripts) = index.uses(tag);
             let count = listing.of_tag.get(tag).copied().unwrap_or(0);
             let is_asked = index.asks_tag(tag);
@@ -371,107 +367,134 @@ impl EngineWorkspaceView {
             } else {
                 format!("No script asks for {tag}. {places} in scenes and prefabs")
             };
-            let ink = if is_asked { t.text } else { muted };
-            self.paint_line(ctx, (rect, seen), Show::Tag(tag.clone()), tag, count, ink, hint, 40.0, 8.0, hits);
-            let soft = muted.with_alpha(0.55);
-            let hint = format!("Rename {tag} in every file");
-            small(ctx, rect, seen, 1.0, "edit", soft, Press::RenameTag(tag.clone()), hint, hits);
+            let mut buttons = vec![(Icon::Edit, false, Press::RenameTag(tag.clone()), format!("Rename {tag} in every file"))];
             if places + scripts + count == 0 {
-                let hint = format!("Take {tag} out of the project. Nothing has it");
-                small(ctx, rect, seen, 0.0, "trash", soft, Press::DropTag(tag.clone()), hint, hits);
+                buttons.insert(0, (Icon::Trash, false, Press::DropTag(tag.clone()), format!("Take {tag} out of the project. Nothing has it")));
             }
+            let ink = if is_asked { t.ink() } else { t.quiet() };
+            let one = Line { ink, buttons, ..Line::new(Show::Tag(tag.clone()), tag, count, hint) };
+            self.paint_line(ctx, (next(), area), one, |_, _| {}, hits);
         }
     }
 
-    /// A line of the left side with its count. `room` is kept free at its end.
-    #[allow(clippy::too_many_arguments)]
+    /// The name of a group at the left with its plus.
+    fn paint_heading(&self, ctx: &mut Paint<'_>, (row, area): (Rect, Rect), said: &str, hit: Hit, hint: &'static str, hits: &mut Vec<Region>) {
+        let Some(seen) = row.intersection(area) else { return };
+        let t = ctx.theme;
+        let plus = Rect::new(row.right() - row.height, row.y, row.height, row.height);
+        let is_over = self.pointer().is_some_and(|point| plus.contains(point) && seen.contains(point));
+        ctx.canvas.clipped(seen, |canvas| {
+            let words = Rect::new(row.x + space::INNER, row.y, (plus.x - row.x - space::INNER).max(0.0), row.height);
+            parts::word(canvas, parts::bold(), words, said, text::NAME, t.ink());
+            parts::button(canvas, ctx.font, t, plus, Face::icon(Icon::Add), Weight::Plain, State::over(is_over));
+        });
+        if let Some(seen) = plus.intersection(area) {
+            hits.push(Region::new(seen, hit, hint));
+        }
+    }
+
+    /// A line of the left side with its count. Its buttons come with the pointer, unless they say something that is set.
     fn paint_line(
         &self,
         ctx: &mut Paint<'_>,
-        (rect, seen): (Rect, Rect),
-        show: Show,
-        name: &str,
-        count: usize,
-        ink: Color,
-        hint: String,
-        room: f32,
-        indent: f32,
+        (row, area): (Rect, Rect),
+        what: Line<'_>,
+        sign: impl FnOnce(&mut Canvas, Rect),
         hits: &mut Vec<Region>,
     ) {
-        let t = ctx.theme;
-        let over = self.hover.is_some_and(|point| seen.contains(point));
+        let Some(seen) = row.intersection(area) else { return };
+        let (t, font) = (ctx.theme, ctx.font);
+        let is_over = |place: Rect| self.pointer().is_some_and(|point| place.contains(point) && seen.contains(point));
+        let is_chosen = self.list.show == what.show;
+        hits.push(Region::new(seen, Hit::Listed(Press::Show(what.show)), what.hint));
         ctx.canvas.clipped(seen, |canvas| {
-            let back = Rect::new(rect.x, rect.y, rect.width, rect.height - 1.0);
-            if self.list.show == show {
-                canvas.rounded_rect(back, 4.0, t.accent_tint());
-            } else if over {
-                canvas.rounded_rect(back, 4.0, t.hover);
+            parts::row(canvas, t, row, is_chosen, if is_over(row) { 1.0 } else { 0.0 });
+            let mut end = row.right() - space::TIGHT;
+            for (icon, is_set, press, hint) in what.buttons {
+                let place = Rect::new(end - row.height, row.y, row.height, row.height);
+                end = place.x;
+                if !is_set && !is_over(row) {
+                    continue;
+                }
+                parts::sign(canvas, place, icon, icon::USUAL, if is_set || is_over(place) { t.ink() } else { t.quiet() });
+                if let Some(seen) = place.intersection(area) {
+                    hits.push(Region::new(seen, Hit::Listed(press), hint));
+                }
             }
-            let count = count.to_string();
-            let end = rect.right() - room - ctx.font.measure(&count, 13.0).x - 6.0;
-            label(canvas, ctx.font, &count, end, rect.y + 3.0, t.readable_muted());
-            let name_area = Rect::new(rect.x + indent, rect.y, (end - rect.x - indent - 6.0).max(0.0), rect.height);
-            canvas.clipped(name_area, |canvas| label(canvas, ctx.font, name, name_area.x, rect.y + 3.0, ink));
+            let spot = Rect::new(row.x + space::INNER, row.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
+            sign(canvas, spot);
+            let from = spot.right() + space::INNER;
+            let count = if what.count == 0 { String::new() } else { what.count.to_string() };
+            let wide = font.measure(&count, text::SIDE).x;
+            let words = Rect::new(from, row.y, (end - space::INNER - wide - from).max(0.0), row.height);
+            let ink = if is_chosen { t.chosen_ink() } else { what.ink };
+            let at = parts::word(canvas, font, words, what.name, text::NAME, ink) + space::INNER;
+            parts::word(canvas, font, Rect::new(at, row.y, wide, row.height), &count, text::SIDE, t.quiet());
         });
-        hits.push(Region::new(seen, Hit::Listed(Press::Show(show)), hint));
     }
 
-    /// The table with its search and buttons.
-    fn paint_places(&self, ctx: &mut Paint<'_>, area: Rect, listing: &Listing, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        let picked = self.picked_rows(listing);
-        let muted = t.readable_muted();
-        let search = Rect::new(area.x, area.y, (area.width * 0.28).clamp(80.0, 260.0), 23.0);
-        ctx.canvas.rounded_rect(search, 4.0, t.sunken());
-        ctx.canvas.clipped(search, |canvas| {
-            let (text, ink) =
-                if self.list.search.is_empty() { ("Search places", muted) } else { (&*self.list.search, t.text) };
-            label(canvas, ctx.font, text, search.x + 7.0, search.y + 3.0, ink);
-        });
-        hits.push(Region::new(search, Hit::Listed(Press::Search), "Search names, kinds, tags and values"));
-        let mut x = search.right() + 8.0;
-        for (of_project, title, hint) in [
-            (false, "This scene", "The places of the open scene, with those that its prefabs bring"),
-            (true, "Whole project", "The places of every scene and prefab"),
-        ] {
-            let rect = Rect::new(x, area.y, ctx.font.measure(title, 13.0).x + 16.0, 23.0);
-            pill(ctx, rect, title, self.list.of_project == of_project);
-            hits.push(Region::new(rect, Hit::Listed(Press::OfProject(of_project)), hint));
-            x = rect.right() + 3.0;
+    /// The search, the scene or the project, and what can be done with all that are shown, in the line of the tabs.
+    fn paint_marker_tools(&self, ctx: &mut Paint<'_>, mut area: Rect, listing: &Listing, picked: &[usize], hits: &mut Vec<Region>) {
+        let (t, font) = (ctx.theme, ctx.font);
+        let pointer = self.pointer();
+        let over = |place: Rect| State::over(pointer.is_some_and(|point| place.contains(point)));
+        if self.is_3d() {
+            let face = Face::text("Place").with_icon(Icon::Marker).with_keys("M");
+            let weight = if self.places_marks() { Weight::Chosen } else { Weight::Filled };
+            let button = parts::at_end(&mut area, parts::button_width(font, face, weight));
+            parts::button(ctx.canvas, font, t, button, face, weight, over(button));
+            hits.push(Region::new(button, Hit::PlaceMarks, "Put down markers in the viewport (M)"));
         }
-        x += 6.0;
         let fixable = |row: &Row| row.id.is_some_and(|id| self.checks.of(id).iter().any(|fault| fault.fix().is_some()));
         let wrong = picked.iter().filter(|at| self.checks.count() > 0 && fixable(&listing.rows[**at])).count();
-        let choose = format!("Choose all {}", picked.len());
-        let buttons = [
-            (Press::ChooseAll, choose, "Choose every place on show, to change them together", !self.list.of_project && !picked.is_empty()),
-            (Press::MendAll, format!("Fix {wrong}"), "Set them on the ground, move them out of walls and apart", wrong > 0),
-        ];
-        for (press, title, hint, _) in buttons.into_iter().filter(|button| button.3) {
-            let rect = Rect::new(x, area.y, ctx.font.measure(&title, 13.0).x + 18.0, 23.0);
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            icon_button(ctx, rect, None, &title, Button::Secondary, over);
-            hits.push(Region::new(rect, Hit::Listed(press), hint));
-            x = rect.right() + 5.0;
+        let fix = format!("Fix {wrong}");
+        let choose = format!("Select {}", picked.len());
+        for (press, said, hint, is_shown) in [
+            (Press::MendAll, fix, "Set them on the ground, move them out of walls and apart", wrong > 0),
+            (Press::ChooseAll, choose, "Select every place on show, to change them together", !self.list.of_project && !picked.is_empty()),
+        ] {
+            if is_shown {
+                let face = Face::text(&said);
+                let button = parts::at_end(&mut area, parts::button_width(font, face, Weight::Plain));
+                parts::button(ctx.canvas, font, t, button, face, Weight::Plain, over(button));
+                hits.push(Region::new(button, Hit::Listed(press), hint));
+            }
         }
-        if self.is_3d() {
-            let title = "Place";
-            let rect = Rect::new(x, area.y, ctx.font.measure(title, 13.0).x + 37.0, 23.0);
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            let look = if self.places_marks() { Button::On } else { Button::Secondary };
-            icon_button(ctx, rect, Some(("location", "M")), title, look, over);
-            hits.push(Region::new(rect, Hit::PlaceMarks, "Put down markers in the viewport (M)"));
+        let sides = parts::at_end(&mut area, SIDE * 2.0);
+        let at = if self.list.of_project { 1.0 } else { 0.0 };
+        parts::segments(ctx.canvas, font, t, sides, &["Scene", "Project"], Some(at), pointer);
+        for (at, hint) in
+            ["The places of the open scene, with those that its prefabs bring", "The places of every scene and prefab"].into_iter().enumerate()
+        {
+            let place = Rect::new(sides.x + at as f32 * SIDE, sides.y, SIDE, sides.height);
+            hits.push(Region::new(place, Hit::Listed(Press::OfProject(at == 1)), hint));
         }
+        let wide = area.width.clamp(SEARCH[0], SEARCH[1]);
+        let field = parts::at_end(&mut area, wide);
+        parts::field(ctx.canvas, t, field, true, over(field));
+        let find = Rect::new(field.x + space::NEAR, field.y, icon::USUAL, field.height);
+        parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
+        let words = Rect::new(find.right() + space::NEAR, field.y, (field.right() - find.right() - space::NEAR * 2.0).max(0.0), field.height);
+        let (said, ink) = if self.list.search.is_empty() { ("Search markers", t.quiet()) } else { (&*self.list.search, t.ink()) };
+        parts::word(ctx.canvas, font, words, said, text::NAME, ink);
+        hits.push(Region::new(field, Hit::Listed(Press::Search), "Search names, kinds, tags and values"));
+    }
 
-        let widths = [0.24, 0.2, 0.15, 0.17, 0.24].map(|share| share * area.width);
-        let titles = ["Name", if self.list.of_project { "File" } else { "Check" }, "Kind", "Tags", "Values"];
-        let mut x = area.x;
-        for (title, width) in titles.into_iter().zip(widths) {
-            label(ctx.canvas, ctx.font, title, x + 7.0, area.y + HEAD, muted);
-            x += width;
+    /// The table of the places.
+    fn paint_places(&self, ctx: &mut Paint<'_>, area: Rect, listing: &Listing, picked: &[usize], hits: &mut Vec<Region>) {
+        let (t, font) = (ctx.theme, ctx.font);
+        let high = t.rows().list;
+        let widths = COLUMNS.map(|share| share * area.width);
+        let cell = |row: Rect, column: usize| {
+            let x = row.x + widths[..column].iter().sum::<f32>() + space::INNER;
+            Rect::new(x, row.y, (widths[column] - space::INNER * 2.0).max(0.0), row.height)
+        };
+        let titles = Rect::new(area.x, area.y, area.width, high);
+        for (column, title) in ["Name", if self.list.of_project { "File" } else { "Problem" }, "Kind", "Tags", "Values"].into_iter().enumerate() {
+            parts::word(ctx.canvas, font, cell(titles, column), title, text::SIDE, t.quiet());
         }
-        let table = Rect::new(area.x, area.y + HEAD + TITLES, area.width, (area.height - HEAD - TITLES).max(0.0));
-        self.dock.over.set((picked.len() as f32 * ROW - table.height).max(0.0));
+        let table = Rect::new(area.x, titles.bottom(), area.width, (area.height - high).max(0.0));
+        self.dock.over.set((picked.len() as f32 * high - table.height).max(0.0));
         if picked.is_empty() {
             let says = match &self.list.show {
                 _ if !self.list.search.is_empty() => "Nothing has that name, kind, tag or value",
@@ -481,115 +504,104 @@ impl EngineWorkspaceView {
                 }
                 _ => "Nothing here yet. Press M in the viewport and click where one belongs",
             };
-            ctx.canvas.clipped(table, |canvas| label(canvas, ctx.font, says, table.x + 7.0, table.y + 8.0, muted));
+            let words = Rect::new(table.x + space::INNER, table.y, table.width - space::INNER, high);
+            parts::word(ctx.canvas, font, words, says, text::NAME, t.quiet());
             return;
         }
         let offset = self.dock.offset.min(self.dock.over.get());
         let chosen: std::collections::HashSet<usize> = self.chosen().into_iter().collect();
-        let first = (offset / ROW) as usize;
-        for (line, &at) in picked.iter().enumerate().skip(first) {
-            let rect = Rect::new(table.x, table.y + line as f32 * ROW - offset, table.width, ROW);
-            if rect.y > table.bottom() {
+        let first = (offset / high) as usize;
+        for (number, &at) in picked.iter().enumerate().skip(first) {
+            let place = Rect::new(table.x, table.y + number as f32 * high - offset, table.width, high);
+            if place.y > table.bottom() {
                 break;
             }
-            let Some(seen) = rect.intersection(table) else { continue };
+            let Some(seen) = place.intersection(table) else { continue };
             let row = &listing.rows[at];
-            let over = self.hover.is_some_and(|point| seen.contains(point));
+            let is_over = self.pointer().is_some_and(|point| seen.contains(point));
             let is_chosen = row.index.is_some_and(|index| chosen.contains(&index));
             let faults = row.id.map(|id| self.checks.of(id)).unwrap_or_default();
             hits.push(Region::new(seen, Hit::Listed(Press::Row(at)), "Twice goes there"));
             ctx.canvas.clipped(seen, |canvas| {
-                let back = Rect::new(rect.x, rect.y, rect.width, rect.height - 1.0);
-                if is_chosen {
-                    canvas.rounded_rect(back, 4.0, t.accent.with_alpha(0.28));
-                } else if over {
-                    canvas.rounded_rect(back, 4.0, t.hover);
+                parts::row(canvas, t, place, is_chosen, if is_over { 1.0 } else { 0.0 });
+                let mut name = cell(place, 0);
+                if let Some(kind) = row.kind.as_ref().and_then(|kind| self.names.index.kind(kind)) {
+                    let disc = Rect::new(name.x, name.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
+                    paint_disc(canvas, font, disc, Some(kind.kind.marker.icon), color_of(kind.kind.marker.color), false);
                 }
-                let kind = row.kind.as_ref().and_then(|kind| self.names.index.kind(kind));
-                let mut x = rect.x;
-                let mut text = |canvas: &mut horizon_graphics::Canvas, column: usize, indent: f32, text: &str, ink: Color| {
-                    let cell = Rect::new(x, rect.y, widths[column] - 6.0, rect.height);
-                    canvas.clipped(cell, |canvas| label(canvas, ctx.font, text, cell.x + 7.0 + indent, rect.y + 3.0, ink));
-                    x += widths[column];
+                let indent = icon::USUAL + space::INNER;
+                (name.x, name.width) = (name.x + indent, (name.width - indent).max(0.0));
+                parts::word(canvas, font, name, &row.name, text::NAME, if is_chosen { t.chosen_ink() } else { t.ink() });
+                let (second, ink) = match (&row.place, faults) {
+                    (Some((path, _)), _) => (self.short_path(path), t.quiet()),
+                    (None, []) => (String::new(), t.quiet()),
+                    (None, [fault]) => (fault.short(), t.held()),
+                    (None, [fault, rest @ ..]) => (format!("{}, and {} more", fault.short(), rest.len()), t.held()),
                 };
-                if let Some(kind) = kind {
-                    let disc = Rect::new(rect.x + 5.0, rect.y + 3.0, 16.0, 16.0);
-                    paint_disc(canvas, ctx.font, disc, Some(kind.kind.marker.icon), color_of(kind.kind.marker.color), false);
-                }
-                text(canvas, 0, 20.0, &row.name, t.text);
-                match (&row.place, faults) {
-                    (Some((path, _)), _) => text(canvas, 1, 0.0, &self.short_path(path), muted),
-                    (None, []) => text(canvas, 1, 0.0, "", muted),
-                    (None, [fault]) => text(canvas, 1, 0.0, &fault.short(), t.warning()),
-                    (None, [fault, rest @ ..]) => {
-                        text(canvas, 1, 0.0, &format!("{}, and {} more", fault.short(), rest.len()), t.warning());
+                parts::word(canvas, font, cell(place, 1), &second, text::SIDE, ink);
+                parts::word(canvas, font, cell(place, 2), row.kind.as_deref().unwrap_or_default(), text::SIDE, t.ink());
+                let mut rest = cell(place, 3);
+                for tag in &row.tags {
+                    let wide = tags::chip(canvas, font, t, rest, tag) + space::TIGHT;
+                    (rest.x, rest.width) = (rest.x + wide, rest.width - wide);
+                    if rest.width <= space::APART {
+                        break;
                     }
                 }
-                text(canvas, 2, 0.0, row.kind.as_deref().unwrap_or_default(), t.text);
-                let mut at = Vec2::new(rect.x + widths[0] + widths[1] + widths[2] + 5.0, rect.y + 1.0);
-                let end = at.x + widths[3] - 8.0;
-                let cell = Rect::new(at.x, rect.y, (end - at.x).max(0.0), rect.height);
-                canvas.clipped(cell, |canvas| {
-                    for tag in &row.tags {
-                        at.x += tags::chip(canvas, ctx.font, t, at, tag) + 3.0;
-                    }
-                });
-                text(canvas, 3, 0.0, "", muted);
                 let values: Vec<_> = row.fields.iter().map(|(name, value)| format!("{name} {value}")).collect();
-                text(canvas, 4, 0.0, &values.join(",  "), muted);
+                parts::word(canvas, font, cell(place, 4), &values.join(",  "), text::SIDE, t.quiet());
             });
-            if let Some(fault) = faults.first() {
-                let cell = Rect::new(rect.x + widths[0], rect.y, widths[1], rect.height);
-                if let Some(seen) = cell.intersection(table) {
-                    let press = if fault.fix().is_some() { Press::Mend(at) } else { Press::Row(at) };
-                    hits.push(Region::new(seen, Hit::Listed(press), fault.says()));
-                }
+            if let Some(fault) = faults.first()
+                && let Some(seen) = cell(place, 1).intersection(table)
+            {
+                let press = if fault.fix().is_some() { Press::Mend(at) } else { Press::Row(at) };
+                hits.push(Region::new(seen, Hit::Listed(press), fault.says()));
             }
         }
     }
 
     /// What a new name would change, before anything is written.
     fn paint_new_name(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        let muted = t.readable_muted();
+        let (t, font) = (ctx.theme, ctx.font);
+        let high = t.rows().list;
+        let head = Rect::new(area.x + space::INNER, area.y, (area.width - space::INNER).max(0.0), height::BUTTON);
         let Some(asked) = &self.list.asked else {
-            label(ctx.canvas, ctx.font, "The files of the project are being looked through\u{2026}", area.x + 7.0, area.y + 4.0, muted);
+            parts::word(ctx.canvas, font, head, "Looking through the files of the project\u{2026}", text::NAME, t.quiet());
             return;
         };
-        let title = asked.title();
-        label(ctx.canvas, ctx.font, &title, area.x + 7.0, area.y + 4.0, t.text);
-        let mut x = area.x + ctx.font.measure(&title, 13.0).x + 20.0;
-        let says = asked.says();
-        label(ctx.canvas, ctx.font, &says, x, area.y + 4.0, muted);
-        x += ctx.font.measure(&says, 13.0).x + 16.0;
-        for (press, title, look, hint) in [
-            (Press::Rename, "Rename", Button::Go, "Writes all these files. One undo takes it back"),
-            (Press::Dismiss, "Leave it", Button::Secondary, "Nothing is changed"),
-        ] {
-            let rect = Rect::new(x, area.y, ctx.font.measure(title, 13.0).x + 22.0, 24.0);
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            icon_button(ctx, rect, None, title, look, over);
-            hits.push(Region::new(rect, Hit::Listed(press), hint));
-            x = rect.right() + 6.0;
+        let mut right = head.right();
+        // It writes many files, so neither of the two is the one to press without reading.
+        for (press, said, hint) in
+            [(Press::Rename, "Rename", "Writes all these files. One undo takes it back"), (Press::Dismiss, "Cancel", "Nothing is changed")]
+        {
+            let face = Face::text(said);
+            let wide = parts::button_width(font, face, Weight::Filled);
+            let button = Rect::new(right - wide, head.y, wide, head.height);
+            let is_over = self.pointer().is_some_and(|point| button.contains(point));
+            parts::button(ctx.canvas, font, t, button, face, Weight::Filled, State::over(is_over));
+            hits.push(Region::new(button, Hit::Listed(press), hint));
+            right = button.x - space::NEAR;
         }
-        let table = Rect::new(area.x, area.y + HEAD + 4.0, area.width, (area.height - HEAD - 4.0).max(0.0));
-        let places = asked.places.iter().map(|(path, count)| {
-            (self.short_path(path), format!("{count} place{}", if *count == 1 { "" } else { "s" }), t.text)
-        });
+        let title = Rect::new(head.x, head.y, (right - head.x).max(0.0), head.height);
+        let from = parts::word(ctx.canvas, parts::bold(), title, &asked.title(), text::NAME, t.ink()) + space::GAP;
+        parts::word(ctx.canvas, font, Rect::new(from, head.y, (right - from).max(0.0), head.height), &asked.says(), text::NAME, t.quiet());
+
+        let table = Rect::new(area.x, head.bottom() + space::NEAR, area.width, (area.bottom() - head.bottom() - space::NEAR).max(0.0));
+        let places = asked.places.iter().map(|(path, count)| (self.short_path(path), counted(*count, "place"), t.ink()));
         let left = asked.left.iter().map(|path| {
-            (self.short_path(path), "stays as it is, since it may mean something else there".to_owned(), t.warning())
+            (self.short_path(path), "stays as it is, since it may mean something else there".to_owned(), t.held())
         });
         let lines: Vec<_> = left.chain(places).collect();
-        self.dock.over.set((lines.len() as f32 * ROW - table.height).max(0.0));
+        self.dock.over.set((lines.len() as f32 * high - table.height).max(0.0));
         let offset = self.dock.offset.min(self.dock.over.get());
         ctx.canvas.clipped(table, |canvas| {
-            for (line, (path, says, ink)) in lines.iter().enumerate() {
-                let y = table.y + line as f32 * ROW - offset;
-                if y + ROW < table.y || y > table.bottom() {
+            for (number, (path, says, ink)) in lines.iter().enumerate() {
+                let row = Rect::new(table.x + space::INNER, table.y + number as f32 * high - offset, table.width - space::INNER, high);
+                if row.intersection(table).is_none() {
                     continue;
                 }
-                label(canvas, ctx.font, path, table.x + 7.0, y + 3.0, *ink);
-                label(canvas, ctx.font, says, table.x + 7.0 + (table.width * 0.45).min(360.0), y + 3.0, muted);
+                let end = parts::word(canvas, font, row, path, text::NAME, *ink) + space::GAP;
+                parts::word(canvas, font, Rect::new(end, row.y, (row.right() - end).max(0.0), high), says, text::SIDE, t.quiet());
             }
         });
     }
@@ -839,7 +851,7 @@ impl EngineWorkspaceView {
 
     /// The scroll wheel over the left side of the tab. Whether it was there.
     pub(super) fn scroll_kinds(&mut self, dock: Rect, at: Vec2, delta: f32) -> bool {
-        if self.dock.tab != super::Tab::Markers || at.x > dock.x + LEFT.min(dock.width * 0.4) + 8.0 {
+        if self.dock.tab != super::Tab::Markers || at.x > dock.x + LEFT.min(dock.width * LEFT_SHARE) + space::STEP {
             return false;
         }
         let over = self.list.left_over.get();

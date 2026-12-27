@@ -166,6 +166,13 @@ impl<'a> Face<'a> {
     }
 }
 
+/// The place for a button at the right end of a line, which is that much shorter after it.
+pub fn at_end(line: &mut Rect, wide: f32) -> Rect {
+    let place = Rect::new(line.right() - wide, line.center().y - height::BUTTON * 0.5, wide, height::BUTTON);
+    line.width = (place.x - space::GAP - line.x).max(0.0);
+    place
+}
+
 /// How wide a button is that has `face` on it and says it as `weight` does.
 #[must_use]
 pub fn button_width(font: &Font, face: Face<'_>, weight: Weight) -> f32 {

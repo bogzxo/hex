@@ -4,10 +4,10 @@
 //! it is typed for (`menus.rs`).
 
 use horizon_core::Rect;
-use horizon_graphics::Font;
+use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_ui::settings::LineEdit;
-use horizon_ui::{EventCtx, Paint};
+use horizon_ui::{EventCtx, Paint, Theme};
 
 use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector, marker_list};
 use crate::look::parts;
@@ -16,11 +16,20 @@ use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
 /// Two presses closer together than this are one that picks a word.
 const AGAIN: f64 = 0.36;
 
-pub(super) struct Editor {
-    pub kind: Edit,
-    pub line: LineEdit,
+/// A line of text that somebody types in, with what the pointer and the keys do in it.
+pub(super) struct Field {
+    line: LineEdit,
     /// What stood there when it was opened.
     before: String,
+    /// The pointer was pressed on the text and is still down.
+    is_held: bool,
+    /// When the last press on the text was, and how many there were in a row.
+    pressed: (f64, u8),
+}
+
+pub(super) struct Editor {
+    pub kind: Edit,
+    field: Field,
     /// Something was typed or deleted. Without it nothing is written.
     pub is_touched: bool,
     /// Which number of a field with several is typed, and all of them as they were.
@@ -29,10 +38,6 @@ pub(super) struct Editor {
     pub fault: Option<String>,
     /// Those that are chosen have different values there. Nothing is written until somebody types one.
     pub differs: bool,
-    /// The pointer was pressed on the text and is still down.
-    is_held: bool,
-    /// When the last press on the text was, and how many there were in a row.
-    pressed: (f64, u8),
 }
 
 /// Where the text that is typed was drawn: the field, the room for the text in it, and how far that is scrolled.
@@ -43,25 +48,143 @@ pub(super) struct Typed {
     scroll: f32,
 }
 
-impl Editor {
-    pub fn new(kind: Edit, current: String) -> Self {
-        let mut line = LineEdit::new(current.clone());
+impl Field {
+    /// All of it is marked, so that the first letter takes its place.
+    pub fn new(text: String) -> Self {
+        let mut line = LineEdit::new(text.clone());
         line.select_all();
-        Self {
-            kind,
-            line,
-            before: current,
-            is_touched: false,
-            axis: None,
-            fault: None,
-            differs: false,
-            is_held: false,
-            pressed: (f64::NEG_INFINITY, 0),
-        }
+        Self { line, before: text, is_held: false, pressed: (f64::NEG_INFINITY, 0) }
     }
 
     pub fn text(&self) -> &str {
         self.line.text()
+    }
+
+    /// Whether what is typed next stands before everything else.
+    pub fn is_at_start(&self) -> bool {
+        self.line.selection().map_or(self.line.caret(), |(from, _)| from) == 0
+    }
+
+    /// Answers whether there was something to put in.
+    pub fn insert(&mut self, typed: &str) -> bool {
+        self.line.insert(typed)
+    }
+
+    /// What stood there when it was opened. Answers whether that is something else.
+    pub fn take_back(&mut self) -> bool {
+        if self.text() == self.before {
+            return false;
+        }
+        self.line.set_text(self.before.clone());
+        self.line.select_all();
+        true
+    }
+
+    /// A key that edits the text or moves about in it. Answers whether the text is another one after it.
+    pub fn key(&mut self, ctx: &mut EventCtx, key: Key, modifiers: Modifiers) -> bool {
+        let before = self.line.len();
+        if matches!(key, Key::C | Key::X) && modifiers.primary() {
+            if self.line.selection().is_some() {
+                ctx.copy_text(self.line.selected_text().to_owned());
+                if key == Key::X {
+                    self.line.insert("");
+                }
+            }
+        } else {
+            self.line.key(key, modifiers);
+        }
+        // Moving about in it changes nothing. A key that deletes always leaves less.
+        self.line.len() != before
+    }
+
+    /// The pointer on the text: it puts the caret somewhere, marks a part, and twice in a row a word. Answers whether the
+    /// event was for it.
+    pub fn point(&mut self, ctx: &mut EventCtx, event: &Event, typed: Typed) -> bool {
+        let InputEvent::Pointer(pointer) = &event.event else { return false };
+        self.line.scroll = typed.scroll;
+        let place = |line: &LineEdit| line.place_at(&Font::ui(), text::NAME, pointer.position.x - typed.room.x);
+        match pointer.phase {
+            Phase::Down if pointer.button == MouseButton::Left && typed.field.contains(pointer.position) => {
+                let at = place(&self.line);
+                let is_again = (0.0..AGAIN).contains(&(event.time - self.pressed.0));
+                self.pressed = (event.time, if is_again { self.pressed.1 % 3 + 1 } else { 1 });
+                match self.pressed.1 {
+                    1 => self.line.move_to(at, event.modifiers.shift),
+                    2 => self.mark_word(at),
+                    _ => self.line.select_all(),
+                }
+                self.is_held = true;
+                ctx.focus();
+                ctx.capture();
+            }
+            Phase::Move if self.is_held => {
+                // A word or the whole that was picked stays as it is.
+                if self.pressed.1 == 1 {
+                    let at = place(&self.line);
+                    self.line.move_to(at, true);
+                }
+            }
+            Phase::Up | Phase::Cancel if self.is_held => {
+                self.is_held = false;
+                ctx.release();
+            }
+            _ => return false,
+        }
+        ctx.consume();
+        ctx.redraw();
+        true
+    }
+
+    /// The word at a place of the text, or what stands there alone.
+    fn mark_word(&mut self, at: usize) {
+        let letters: Vec<char> = self.text().chars().collect();
+        let is_word = |at: usize| letters.get(at).is_some_and(|letter| letter.is_alphanumeric() || matches!(letter, '_' | '.'));
+        let (mut from, mut to) = (at.min(letters.len()), at.min(letters.len()));
+        while from > 0 && is_word(from - 1) {
+            from -= 1;
+        }
+        while is_word(to) {
+            to += 1;
+        }
+        self.line.move_to(from, false);
+        self.line.move_to(to, true);
+    }
+
+    /// Draws it into `area`, over what is there. `before` is where it was drawn the last time.
+    pub fn paint(&self, (canvas, font, t): (&mut Canvas, &Font, &Theme), area: Rect, looks: Looks<'_>, before: Option<Typed>) -> Typed {
+        // What was there doesn't shine through.
+        canvas.rounded_rect(area, corner::FIELD, t.panel().with_alpha(1.0));
+        parts::field(canvas, t, area, true, State::Pressed);
+        if looks.is_wrong {
+            canvas.stroke_rect(area, corner::FIELD, line::THIN, t.wrong());
+        }
+        let mut x = area.x + space::NEAR;
+        if looks.searches {
+            parts::sign(canvas, Rect::new(x, area.y, icon::USUAL, area.height), Icon::Search, icon::USUAL, t.quiet());
+            x += icon::USUAL + space::NEAR;
+        }
+        let room = Rect::new(x, area.y, (area.right() - space::NEAR - x).max(0.0), area.height);
+        let scroll = parts::typed(canvas, font, t, room, &self.line, looks.hint, before.map_or(0.0, |typed| typed.scroll));
+        Typed { field: area, room, scroll }
+    }
+}
+
+/// What a field shows beside its text.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Looks<'a> {
+    /// While nothing is in it.
+    pub hint: &'a str,
+    pub searches: bool,
+    pub is_wrong: bool,
+}
+
+impl Editor {
+    pub fn new(kind: Edit, current: String) -> Self {
+        Self { kind, field: Field::new(current), is_touched: false, axis: None, fault: None, differs: false }
+    }
+
+    pub fn text(&self) -> &str {
+        self.field.text()
     }
 
     /// The value of the whole field. Who types all numbers of one at once can do so in any of them.
@@ -112,21 +235,6 @@ impl Editor {
     pub fn searches(&self) -> bool {
         matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
     }
-
-    /// The word at a place of the text, or what stands there alone.
-    fn mark_word(&mut self, at: usize) {
-        let letters: Vec<char> = self.text().chars().collect();
-        let is_word = |at: usize| letters.get(at).is_some_and(|letter| letter.is_alphanumeric() || matches!(letter, '_' | '.'));
-        let (mut from, mut to) = (at.min(letters.len()), at.min(letters.len()));
-        while from > 0 && is_word(from - 1) {
-            from -= 1;
-        }
-        while is_word(to) {
-            to += 1;
-        }
-        self.line.move_to(from, false);
-        self.line.move_to(to, true);
-    }
 }
 
 impl EngineWorkspaceView {
@@ -165,23 +273,9 @@ impl EngineWorkspaceView {
 
     /// The field with what is typed in it.
     pub(super) fn paint_typed(&self, ctx: &mut Paint<'_>, editor: &Editor, field: Rect) {
-        let t = ctx.theme;
-        // What was there doesn't shine through.
-        ctx.canvas.rounded_rect(field, corner::FIELD, t.panel().with_alpha(1.0));
-        parts::field(ctx.canvas, t, field, true, State::Pressed);
-        if editor.fault.is_some() {
-            ctx.canvas.stroke_rect(field, corner::FIELD, line::THIN, t.wrong());
-        }
-        let mut x = field.x + space::NEAR;
-        if editor.searches() {
-            parts::sign(ctx.canvas, Rect::new(x, field.y, icon::USUAL, field.height), Icon::Search, icon::USUAL, t.quiet());
-            x += icon::USUAL + space::NEAR;
-        }
-        let room = Rect::new(x, field.y, (field.right() - space::NEAR - x).max(0.0), field.height);
-        let scroll = self.typed.get().map_or(0.0, |typed| typed.scroll);
         let hint = if editor.differs { "Different" } else { editor.asks() };
-        let scroll = parts::typed(ctx.canvas, ctx.font, t, room, &editor.line, hint, scroll);
-        self.typed.set(Some(Typed { field, room, scroll }));
+        let looks = Looks { hint, searches: editor.searches(), is_wrong: editor.fault.is_some() };
+        self.typed.set(Some(editor.field.paint((&mut *ctx.canvas, ctx.font, ctx.theme), field, looks, self.typed.get())));
     }
 
     /// Why what was typed isn't taken, below its field.
@@ -195,44 +289,9 @@ impl EngineWorkspaceView {
         parts::word(ctx.canvas, ctx.font, room, fault, text::SIDE, ctx.theme.ink());
     }
 
-    /// The pointer on the text that is typed: it puts the caret somewhere, marks a part, and twice in a row a word.
+    /// The pointer on the text that is typed.
     pub(super) fn point_at_text(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let (Some(editor), Some(typed)) = (&mut self.edit, self.typed.get()) else { return false };
-        let InputEvent::Pointer(pointer) = &event.event else { return false };
-        let place = |editor: &mut Editor| {
-            editor.line.scroll = typed.scroll;
-            editor.line.place_at(&Font::ui(), text::NAME, pointer.position.x - typed.room.x)
-        };
-        match pointer.phase {
-            Phase::Down if pointer.button == MouseButton::Left && typed.field.contains(pointer.position) => {
-                let at = place(editor);
-                let is_again = (0.0..AGAIN).contains(&(event.time - editor.pressed.0));
-                editor.pressed = (event.time, if is_again { editor.pressed.1 % 3 + 1 } else { 1 });
-                match editor.pressed.1 {
-                    1 => editor.line.move_to(at, event.modifiers.shift),
-                    2 => editor.mark_word(at),
-                    _ => editor.line.select_all(),
-                }
-                editor.is_held = true;
-                ctx.focus();
-                ctx.capture();
-            }
-            Phase::Move if editor.is_held => {
-                // A word or the whole that was picked stays as it is.
-                if editor.pressed.1 == 1 {
-                    let at = place(editor);
-                    editor.line.move_to(at, true);
-                }
-            }
-            Phase::Up | Phase::Cancel if editor.is_held => {
-                editor.is_held = false;
-                ctx.release();
-            }
-            _ => return false,
-        }
-        ctx.consume();
-        ctx.redraw();
-        true
+        self.edit.as_mut().zip(self.typed.get()).is_some_and(|(editor, typed)| editor.field.point(ctx, event, typed))
     }
 
     /// A key while something is typed.
@@ -243,19 +302,8 @@ impl EngineWorkspaceView {
             Key::Tab if editor.axis.is_some() => self.next_number(modifiers.shift),
             Key::Escape => (self.edit, self.popup) = (None, None),
             Key::Enter | Key::KeypadEnter => self.take_typed(),
-            Key::C | Key::X if primary => {
-                if editor.line.selection().is_some() {
-                    ctx.copy_text(editor.line.selected_text().to_owned());
-                    if key == Key::X {
-                        editor.line.insert("");
-                        self.text_changed();
-                    }
-                }
-            }
             Key::Z if primary => {
-                if editor.text() != editor.before {
-                    editor.line.set_text(editor.before.clone());
-                    editor.line.select_all();
+                if editor.field.take_back() {
                     self.text_changed();
                     if let Some(editor) = &mut self.edit {
                         editor.is_touched = false;
@@ -263,10 +311,7 @@ impl EngineWorkspaceView {
                 }
             }
             _ => {
-                let before = editor.line.len();
-                editor.line.key(key, modifiers);
-                // Moving about in it changes nothing. A key that deletes always leaves less.
-                if editor.line.len() != before {
+                if editor.field.key(ctx, key, modifiers) {
                     self.text_changed();
                 }
             }
@@ -278,7 +323,7 @@ impl EngineWorkspaceView {
         const MOST: usize = 2048;
         let Some(editor) = &mut self.edit else { return false };
         let typed = typed.char_indices().nth(MOST).map_or(typed, |(end, _)| typed.get(..end).unwrap_or(typed));
-        if editor.line.insert(typed) {
+        if editor.field.insert(typed) {
             self.text_changed();
         }
         true
@@ -290,7 +335,7 @@ impl EngineWorkspaceView {
         let Some(editor) = &mut self.edit else { return };
         editor.is_touched = true;
         editor.fault = None;
-        let text = editor.line.text();
+        let text = editor.field.text();
         match editor.kind {
             Edit::Tree => {
                 text.clone_into(&mut self.tree.filter);
@@ -372,10 +417,10 @@ mod tests {
 
     #[test]
     fn two_presses_mark_a_word() {
-        let mut editor = Editor::new(Edit::Tree, "t:Camera3D night_sky".into());
+        let mut field = Field::new("t:Camera3D night_sky".into());
         for (at, wanted) in [(4, "Camera3D"), (2, "Camera3D"), (10, "Camera3D"), (13, "night_sky"), (20, "night_sky"), (0, "t")] {
-            editor.mark_word(at);
-            assert_eq!(editor.line.selected_text(), wanted, "at {at}");
+            field.mark_word(at);
+            assert_eq!(field.line.selected_text(), wanted, "at {at}");
         }
     }
 }

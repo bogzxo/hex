@@ -684,6 +684,13 @@ impl AssetsDock {
         }
     }
 
+    /// What the tabs leave of their line.
+    pub fn tools(bounds: Rect) -> Rect {
+        let tabs = TABS.iter().map(|(_, title)| parts::tab_width(title) + space::STEP).sum::<f32>();
+        let x = bounds.x + space::EDGE + tabs;
+        Rect::new(x, bounds.y, (bounds.right() - space::EDGE - x).max(0.0), height::HEAD)
+    }
+
     pub fn paint(&self, ctx: &mut Paint<'_>, bounds: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
         let t = ctx.theme;
         self.rows_now.set(t.rows());
@@ -696,7 +703,7 @@ impl AssetsDock {
             hits.push(Region::new(press, Hit::DockTab(tab), title));
             x = place.right() + space::STEP;
         }
-        let tools = Rect::new(x, bounds.y, (bounds.right() - space::EDGE - x).max(0.0), height::HEAD);
+        let tools = Self::tools(bounds);
         let body = Self::inside(bounds);
         match self.tab {
             Tab::Markers => {}
