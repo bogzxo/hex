@@ -1,0 +1,335 @@
+//! What is drawn in many places, once: a word on its line, an icon, a button, a field, a tab, the head of a part.
+//!
+//! Each takes the area it has and asks [`Look`] for its colors. None of them knows where it is, or what a click on it does.
+
+use std::sync::LazyLock;
+
+use glam::Vec2;
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Font};
+use horizon_ui::Theme;
+use horizon_ui::theme::towards;
+
+use super::{Icon, Look, OFF, State, control, corner, height, icon, ink_on, line, space, text};
+use crate::theme::fit;
+
+/// The font of a title.
+pub fn bold() -> &'static Font {
+    static BOLD: LazyLock<Font> = LazyLock::new(|| Font::ui().semibold());
+    &BOLD
+}
+
+/// Where a line of text begins that stands in the middle of an area.
+fn top(font: &Font, area: Rect, px: f32) -> f32 {
+    area.center().y - font.line_height(px) * 0.5
+}
+
+/// A text at the left of `area`, cut where it doesn't fit. Answers with where it ends.
+pub fn word(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, ink: Color) -> f32 {
+    let said = fit(font, said, px, area.width);
+    canvas.text(font, &said, Vec2::new(area.x, top(font, area, px)), px, ink);
+    area.x + font.measure(&said, px).x
+}
+
+/// The same at the right. Answers with where it begins.
+pub fn word_at_end(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, ink: Color) -> f32 {
+    let said = fit(font, said, px, area.width);
+    let x = area.right() - font.measure(&said, px).x;
+    canvas.text(font, &said, Vec2::new(x, top(font, area, px)), px, ink);
+    x
+}
+
+/// The same in the middle.
+pub fn word_in_middle(canvas: &mut Canvas, font: &Font, area: Rect, said: &str, px: f32, ink: Color) {
+    let said = fit(font, said, px, area.width);
+    let x = area.center().x - font.measure(&said, px).x * 0.5;
+    canvas.text(font, &said, Vec2::new(x, top(font, area, px)), px, ink);
+}
+
+/// A number at the right with its unit behind it in quiet ink. Without room for both the number stands alone.
+pub fn number(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, value: &str, unit: &str, ink: Color) {
+    let mut room = area;
+    let apart = if matches!(unit, "" | "\u{b0}") { 0.0 } else { space::HAIR * 1.5 };
+    let wide = font.measure(unit, text::NAME).x + apart;
+    if !unit.is_empty() && font.measure(value, text::NAME).x + wide <= area.width {
+        word_at_end(canvas, font, area, unit, text::NAME, t.quiet());
+        room.width -= wide;
+    }
+    word_at_end(canvas, font, room, value, text::NAME, ink);
+}
+
+/// An icon in the middle of an area, at a size of [`icon`].
+pub fn sign(canvas: &mut Canvas, area: Rect, icon: Icon, px: f32, ink: Color) {
+    let (font, glyph) = icon.glyph();
+    let mut bytes = [0; 4];
+    let glyph: &str = glyph.encode_utf8(&mut bytes);
+    let size = Vec2::new(font.measure(glyph, px).x, font.line_height(px));
+    // On whole pixels, or a thin line is spread over two of them.
+    let at = canvas.pixel_scale().max(1.0);
+    let corner = ((area.center() - size * 0.5) * at).round() / at;
+    canvas.text(font, glyph, corner, px, ink);
+}
+
+/// How much a button says of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    /// The one thing to do in this place.
+    Main,
+    /// It makes something run.
+    Go,
+    /// Filled, and beside others that are.
+    Filled,
+    /// A text until the pointer is there.
+    Plain,
+    /// Switched on, or the chosen one of several.
+    Chosen,
+}
+
+/// What a button shows. Without a text the icon stands in its middle.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Face<'a> {
+    pub icon: Option<Icon>,
+    pub text: &'a str,
+    /// The keys that do the same.
+    pub keys: &'a str,
+    /// It opens a list.
+    pub opens: bool,
+}
+
+impl<'a> Face<'a> {
+    #[must_use]
+    pub const fn text(text: &'a str) -> Self {
+        Self { icon: None, text, keys: "", opens: false }
+    }
+
+    #[must_use]
+    pub const fn icon(icon: Icon) -> Self {
+        Self { icon: Some(icon), text: "", keys: "", opens: false }
+    }
+
+    #[must_use]
+    pub const fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    #[must_use]
+    pub const fn with_keys(mut self, keys: &'a str) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    #[must_use]
+    pub const fn that_opens(mut self) -> Self {
+        self.opens = true;
+        self
+    }
+
+    fn keys_width(self, font: &Font) -> f32 {
+        if self.keys.is_empty() { 0.0 } else { font.measure(self.keys, text::SMALL).x + space::NEAR * 2.0 }
+    }
+
+    fn width(self, font: &Font) -> f32 {
+        if self.text.is_empty() && !self.opens {
+            return height::BUTTON;
+        }
+        let parts = [
+            if self.icon.is_some() { icon::USUAL } else { 0.0 },
+            font.measure(self.text, text::NAME).x,
+            self.keys_width(font),
+            if self.opens { icon::ARROW } else { 0.0 },
+        ];
+        let count = parts.iter().filter(|wide| **wide > 0.0).count().max(1) as f32;
+        (parts.iter().sum::<f32>() + (count - 1.0) * space::NEAR + space::GAP * 2.0).ceil()
+    }
+}
+
+/// How wide a button is that has `face` on it and says it as `weight` does.
+#[must_use]
+pub fn button_width(font: &Font, face: Face<'_>, weight: Weight) -> f32 {
+    face.width(weight.font(font))
+}
+
+impl Weight {
+    /// The main button of a place is bold.
+    fn font(self, usual: &Font) -> &Font {
+        if matches!(self, Self::Main | Self::Go) { bold() } else { usual }
+    }
+}
+
+/// The fill of a button and the ink on it.
+fn colors(t: &Theme, weight: Weight, state: State) -> (Option<Color>, Color) {
+    let moved = |fill: Color| match state {
+        State::Over => towards(fill, t.ink().with_alpha(1.0), 0.1),
+        State::Pressed => towards(fill, Color::BLACK, 0.16),
+        State::Rest | State::Off => fill,
+    };
+    let on = |fill: Color| (Some(moved(fill)), ink_on(fill));
+    match weight {
+        Weight::Main => on(t.accent.with_alpha(1.0)),
+        Weight::Go => on(t.go()),
+        Weight::Filled => (Some(moved(t.filled())), t.ink()),
+        Weight::Chosen => (Some(t.chosen()), t.chosen_ink()),
+        Weight::Plain => match state {
+            State::Over => (Some(t.filled()), t.ink()),
+            State::Pressed => (Some(t.card()), t.ink()),
+            State::Rest | State::Off => (None, t.quiet()),
+        },
+    }
+}
+
+pub fn button(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, face: Face<'_>, weight: Weight, state: State) {
+    let (fill, ink) = colors(t, weight, state);
+    let strength = if state == State::Off { OFF } else { 1.0 };
+    let faded = |color: Color| color.with_alpha(color.a * strength);
+    if let Some(fill) = fill {
+        canvas.rounded_rect(area, corner::BUTTON, faded(fill));
+    }
+    let ink = faded(ink);
+    if face.text.is_empty() && !face.opens {
+        if let Some(icon) = face.icon {
+            sign(canvas, area, icon, icon::USUAL, ink);
+        }
+        return;
+    }
+    let font = weight.font(font);
+    let wide = face.width(font) - space::GAP * 2.0;
+    let mut x = area.x + ((area.width - wide) * 0.5).max(space::TIGHT);
+    let end = area.right() - space::TIGHT;
+    if let Some(icon) = face.icon {
+        sign(canvas, Rect::new(x, area.y, icon::USUAL, area.height), icon, icon::USUAL, ink);
+        x += icon::USUAL + space::NEAR;
+    }
+    let behind = face.keys_width(font) + if face.opens { icon::ARROW + space::NEAR } else { 0.0 };
+    let room = Rect::new(x, area.y, (end - x - behind).max(0.0), area.height);
+    x = word(canvas, font, room, face.text, text::NAME, ink) + if face.text.is_empty() { 0.0 } else { space::NEAR };
+    if !face.keys.is_empty() {
+        let keys = Rect::new(x, area.center().y - height::BADGE * 0.5, face.keys_width(font), height::BADGE);
+        canvas.rounded_rect(keys, corner::FIELD, faded(ink.with_alpha(0.14)));
+        word_in_middle(canvas, font, keys, face.keys, text::SMALL, ink);
+        x = keys.right() + space::NEAR;
+    }
+    if face.opens {
+        sign(canvas, Rect::new(x, area.y, icon::ARROW, area.height), Icon::Down, icon::ARROW, faded(ink));
+    }
+}
+
+/// Where something is typed or chosen. One that shows what holds without anybody having set it is only a thin line.
+pub fn field(canvas: &mut Canvas, t: &Theme, area: Rect, is_set: bool, state: State) {
+    if !is_set && state == State::Rest {
+        canvas.stroke_rect(area, corner::FIELD, line::THIN, t.faint_line());
+        return;
+    }
+    let fill = if state == State::Over { towards(t.field(), t.ink().with_alpha(1.0), 0.04) } else { t.field() };
+    canvas.rounded_rect(area, corner::FIELD, fill);
+    if state == State::Pressed {
+        canvas.stroke_rect(area, corner::FIELD, line::THIN, t.accent);
+    }
+}
+
+/// The ring around what has the keyboard.
+pub fn ring(canvas: &mut Canvas, t: &Theme, area: Rect, radius: f32) {
+    canvas.stroke_rect(area.expand(line::MARK), radius + line::MARK, line::MARK, t.ring());
+}
+
+/// A switch at the right of its row. `None` is one of several that differ.
+pub fn switch(canvas: &mut Canvas, t: &Theme, area: Rect, on: Option<bool>, state: State) -> Rect {
+    let [wide, high] = control::SWITCH;
+    let track = Rect::new(area.right() - wide, area.center().y - high * 0.5, wide, high);
+    let fill = if on == Some(true) { t.accent.with_alpha(1.0) } else { t.filled() };
+    let fill = if state == State::Over { towards(fill, t.ink().with_alpha(1.0), 0.1) } else { fill };
+    canvas.rounded_rect(track, high * 0.5, fill.with_alpha(if state == State::Off { OFF } else { 1.0 }));
+    let room = high * 0.5;
+    let x = match on {
+        Some(true) => track.right() - room,
+        Some(false) => track.x + room,
+        None => track.center().x,
+    };
+    let knob = if on == Some(true) { Color::WHITE } else { t.knob() };
+    canvas.circle(Vec2::new(x, track.center().y), room - control::SWITCH_ROOM, knob);
+    track
+}
+
+/// A slider over the width of `area`. `share` is where its knob is, `None` for several that differ.
+pub fn slider(canvas: &mut Canvas, t: &Theme, area: Rect, share: Option<f32>, state: State) {
+    let y = area.center().y;
+    let track = Rect::new(area.x, y - control::TRACK * 0.5, area.width, control::TRACK);
+    canvas.rounded_rect(track, control::TRACK * 0.5, t.field());
+    let Some(share) = share else { return };
+    let x = area.x + control::KNOB + (area.width - control::KNOB * 2.0) * share.clamp(0.0, 1.0);
+    canvas.rounded_rect(Rect::new(track.x, track.y, x - track.x, track.height), control::TRACK * 0.5, t.accent);
+    let grown = if matches!(state, State::Over | State::Pressed) { line::THIN } else { 0.0 };
+    canvas.circle(Vec2::new(x, y + line::THIN), control::KNOB + grown, t.shade());
+    canvas.circle(Vec2::new(x, y), control::KNOB + grown, t.knob());
+}
+
+/// Which share of the slider a point is at, the way [`slider`] draws it.
+#[must_use]
+pub fn share_at(area: Rect, x: f32) -> f32 {
+    ((x - area.x - control::KNOB) / (area.width - control::KNOB * 2.0).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// A tab: its name, and a line below the chosen one. In a group that isn't in use that line is gray.
+pub fn tab(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, name: &str, is_chosen: bool, is_in_use: bool, state: State) {
+    let ink = if is_chosen || state == State::Over { t.ink() } else { t.quiet() };
+    word_in_middle(canvas, if is_chosen { bold() } else { font }, area, name, text::NAME, ink);
+    if is_chosen {
+        let ink = if is_in_use { t.accent.with_alpha(1.0) } else { t.quiet() };
+        canvas.fill_rect(Rect::new(area.x, area.bottom() - line::MARK, area.width, line::MARK), ink);
+    }
+}
+
+/// How wide a tab is. A chosen one is bold and has the same room, so that nothing moves when another is chosen.
+#[must_use]
+pub fn tab_width(name: &str) -> f32 {
+    bold().measure(name, text::NAME).x.ceil()
+}
+
+/// The ground of something that floats over a scene or over a panel.
+pub fn plate(canvas: &mut Canvas, t: &Theme, area: Rect) {
+    canvas.shadow(area, corner::FLOAT, space::APART, t.shade());
+    canvas.rounded_rect(area, corner::FLOAT, t.plate());
+    canvas.stroke_rect(area, corner::FLOAT, line::THIN, t.ink().with_alpha(0.09));
+}
+
+/// The arrow of a part that folds.
+pub fn fold(canvas: &mut Canvas, t: &Theme, area: Rect, is_open: bool) {
+    sign(canvas, area, if is_open { Icon::Down } else { Icon::Right }, icon::ARROW, t.quiet());
+}
+
+/// The line with the name of a part: the arrow, the name in bold, and at the right what holds while it is folded.
+pub fn part(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, name: &str, says: &str, is_open: bool) {
+    fold(canvas, t, Rect::new(area.x, area.y, icon::ARROW, area.height), is_open);
+    let x = area.x + icon::ARROW + space::NEAR + line::THIN;
+    let end = word(canvas, bold(), Rect::new(x, area.y, area.right() - x, area.height), name, text::NAME, t.ink());
+    let from = end + space::GAP;
+    word_at_end(canvas, font, Rect::new(from, area.y, (area.right() - from).max(0.0), area.height), says, text::SIDE, t.quiet());
+}
+
+/// The line between two parts or two panels.
+pub fn rule(canvas: &mut Canvas, t: &Theme, x: f32, y: f32, width: f32) {
+    canvas.fill_rect(Rect::new(x, y, width, line::THIN), t.line());
+}
+
+/// The fill of a row that is chosen or under the pointer. `glow` is how far it has come up, from 0 to 1.
+pub fn row(canvas: &mut Canvas, t: &Theme, area: Rect, is_chosen: bool, glow: f32) {
+    if is_chosen {
+        canvas.rounded_rect(area, corner::FIELD, t.chosen());
+    } else if glow > 0.0 {
+        canvas.rounded_rect(area, corner::FIELD, t.ink().with_alpha(0.045 * glow));
+    }
+}
+
+/// A small text on a ground of its own, such as the number of maps on the thumbnail of a model. Answers with its area.
+pub fn badge(canvas: &mut Canvas, font: &Font, t: &Theme, right: f32, y: f32, said: &str) -> Rect {
+    let wide = font.measure(said, text::SMALL).x + space::NEAR * 2.0;
+    let area = Rect::new(right - wide, y, wide, height::BADGE);
+    canvas.rounded_rect(area, corner::FIELD, t.window().with_alpha(0.8));
+    word_in_middle(canvas, font, area, said, text::SMALL, t.ink());
+    area
+}
+
+/// Dots that say somebody has set this and it isn't what holds by itself.
+pub fn dot(canvas: &mut Canvas, t: &Theme, at: Vec2) {
+    canvas.circle(at, control::DOT, t.accent);
+}

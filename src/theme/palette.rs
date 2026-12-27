@@ -360,23 +360,23 @@ pub fn accent_fill_and_ink(theme: &UiTheme) -> (Color, Color) {
 
 /// Solstice [`UiTheme`] matching `assets/themes/flat/themes/solstice.hor`
 /// and `flat/skin.hor` metrics, available without parsing HIDL.
-/// Surfaces follow the dark plum-slate ramp (`#13121A` ground, `#1E1D28` surface, `#2F2D3E`
+/// Surfaces follow the dark plum-slate ramp (`#15141B` ground, `#201F29` surface, `#33313F`
 /// elevated) with Solstice's warm orange accent and crisp `on_accent` contrast.
 #[must_use]
 pub(super) fn solstice_default_ui_theme() -> UiTheme {
     UiTheme {
-        background: Color::rgba(0.075, 0.071, 0.102, 1.0),
-        surface: Color::rgba(0.118, 0.114, 0.157, 1.0),
-        elevated: Color::rgba(0.184, 0.176, 0.243, 1.0),
-        border: Color::rgba(0.212, 0.200, 0.282, 1.0),
-        text: Color::rgba(0.941, 0.933, 0.973, 1.0),
-        muted: Color::rgba(0.635, 0.616, 0.722, 1.0),
-        accent: Color::rgba(0.784, 0.439, 0.227, 1.0),
+        background: Color::rgb8(0x15, 0x14, 0x1B),
+        surface: Color::rgb8(0x20, 0x1F, 0x29),
+        elevated: Color::rgb8(0x33, 0x31, 0x3F),
+        border: Color::rgb8(0x2F, 0x2D, 0x3A),
+        text: Color::rgb8(0xE8, 0xE6, 0xEF),
+        muted: Color::rgb8(0xA1, 0x9E, 0xB2),
+        accent: Color::rgb8(0xE0, 0x7A, 0x3C),
         on_accent: Color::rgba(1.0, 1.0, 1.0, 1.0),
         danger: Color::rgba(1.0, 0.48, 0.50, 1.0),
-        success: Color::rgba(0.482, 0.831, 0.627, 1.0),
-        hover: Color::rgba(0.220, 0.208, 0.290, 1.0),
-        selection: Color::rgba(0.784, 0.439, 0.227, 0.28),
+        success: Color::rgb8(0x7F, 0xD6, 0xA4),
+        hover: Color::rgb8(0x33, 0x31, 0x3F),
+        selection: Color::rgb8(0xE0, 0x7A, 0x3C).with_alpha(0.28),
         metrics: ThemeMetrics {
             body_scale: Some(0.15),
             caption_scale: Some(0.13),
@@ -400,15 +400,15 @@ pub(super) fn solstice_default_ui_theme() -> UiTheme {
             smooth: None,
             syntax: *SOLSTICE_SYNTAX,
             colors: ThemeColors {
-                control_text: Some(Color::rgba(0.96, 0.95, 0.98, 1.0)),
+                control_text: Some(Color::rgb8(0xE8, 0xE6, 0xEF)),
                 bar_text: Some(Color::rgba(1.0, 1.0, 1.0, 1.0)),
                 text_shadow: Some(Color::rgba(0.0, 0.0, 0.0, 0.0)),
-                highlight: Some(Color::rgba(0.855, 0.522, 0.302, 1.0)),
+                highlight: Some(Color::rgb8(0xF0, 0x93, 0x5A)),
                 disabled_tint: Some(Color::rgba(1.0, 1.0, 1.0, 0.56)),
                 icon_label: Some(Color::rgba(0.925, 0.914, 0.949, 1.0)),
                 track: Some(Color::rgba(0.078, 0.075, 0.102, 1.0)),
-                link: Some(Color::rgba(0.855, 0.522, 0.302, 1.0)),
-                warning: Some(Color::rgba(1.0, 0.80, 0.34, 1.0)),
+                link: Some(Color::rgb8(0xF0, 0x93, 0x5A)),
+                warning: Some(Color::rgb8(0xE9, 0xB4, 0x5C)),
                 info: Some(Color::rgba(0.38, 0.74, 1.0, 1.0)),
             },
         },

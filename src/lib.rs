@@ -15,6 +15,7 @@ pub mod finder_start;
 pub mod hex_link;
 pub mod hidl_build;
 pub mod hidl_project;
+pub mod look;
 pub mod modules;
 pub mod multibuffer;
 pub mod notebooks;

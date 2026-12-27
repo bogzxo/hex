@@ -14,8 +14,8 @@ pub const USUAL_THEME: &str = "solstice";
 pub const USUAL_LOOK: &str = "Solstice";
 
 /// Window clear/boot color before the first frame paints (C# `HexIdentity.LOADING_COLOR`).
-/// Matches Solstice's background (`vec(0.094, 0.090, 0.122, 1.0)`).
-pub const LOADING_COLOR: Color = Color::rgba(0.094, 0.090, 0.122, 1.0);
+/// The ground of Solstice, so that nothing changes its color when the window has begun.
+pub const LOADING_COLOR: Color = Color::rgb8(0x15, 0x14, 0x1B);
 
 /// Base flat skin file path inside the embedded virtual asset tree.
 pub const FLAT_SKIN_PATH: &str = "flat/skin.hor";
