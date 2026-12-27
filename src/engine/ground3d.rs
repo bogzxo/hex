@@ -148,14 +148,14 @@ impl Stroke {
     }
 
     /// Lays the ground of a whole place around each of `places`. `lies` says how much of it there is at a part of the way from the middle
-    /// to the edge. Going over a place again brings no more than that, so the edge stays soft. The parts of the mask that are `kept`, red,
-    /// green and blue, stay as they were when the stroke began. So a path goes on through a wood.
+    /// to the edge, and at an x and z of the world. Going over a place again brings no more than that, so the edge stays soft. The parts of
+    /// the mask that are `kept`, red, green and blue, stay as they were when the stroke began. So a path goes on through a wood.
     pub fn lay_around(
         &mut self,
         document: &mut Document,
         places: &[Vec3],
         (radius, flow): (f32, f32),
-        lies: impl Fn(f32) -> f32,
+        lies: impl Fn(f32, Vec2) -> f32,
         erase: bool,
         kept: [bool; 3],
     ) {
@@ -189,7 +189,8 @@ impl Stroke {
                     }
                     let lay = (0..3).filter(|part| kept[*part]).map(|part| f32::from(was[part])).sum::<f32>() / 255.0;
                     // Between an eighth of it and a half the two run into each other.
-                    let share = lies(far).clamp(0.0, 1.0) * (1.0 - ((lay - 0.125) / 0.375).clamp(0.0, 1.0));
+                    let place = frame.world((at + 0.5 - size * 0.5) / scale);
+                    let share = lies(far, place).clamp(0.0, 1.0) * (1.0 - ((lay - 0.125) / 0.375).clamp(0.0, 1.0));
                     let now: [f32; 3] = std::array::from_fn(|part| f32::from(pixel[part]));
                     let wanted: [f32; 3] = std::array::from_fn(|part| f32::from(was[part]) + (full[part] - f32::from(was[part])) * share);
                     if much(wanted) <= much(now) {

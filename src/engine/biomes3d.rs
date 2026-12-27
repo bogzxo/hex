@@ -32,6 +32,8 @@ pub(super) struct Biome {
     /// Where in the place its ground lies, and its blades.
     floor: Zone,
     grass: Zone,
+    /// The slopes, as metres up on each metre, between which its ground runs out. What is steeper keeps the ground that it has.
+    holds: Option<[f32; 2]>,
     /// The names of its [`PLANTS`], how much there is of each, from 0 to 1, and in which part of the place.
     plants: &'static [(&'static str, f32, Zone)],
 }
@@ -98,6 +100,7 @@ pub(super) const BIOMES: [Biome; 3] = [
         blades: [1.0, 1.0],
         floor: ALL,
         grass: ALL,
+        holds: None,
         plants: &[
             ("daisies", 1.0, ALL),
             ("poppies", 1.0, ALL),
@@ -126,6 +129,8 @@ pub(super) const BIOMES: [Biome; 3] = [
         blades: [0.2, 0.5],
         floor: Zone::Inside(0.4, 0.75),
         grass: Zone::Rim,
+        // 27 and 35 degrees. Firs stand up to 36, and needles without trees above them look like bare red earth.
+        holds: Some([0.51, 0.7]),
         plants: &[
             ("firs", 1.0, Zone::Trees),
             ("cone_firs", 1.0, Zone::Edge(0.45)),
@@ -158,6 +163,7 @@ pub(super) const BIOMES: [Biome; 3] = [
         blades: [0.35, 0.7],
         floor: ALL,
         grass: ALL,
+        holds: None,
         plants: &[
             ("shrubs", 0.2, ALL),
             ("tall_grass", 1.0, ALL),
@@ -1026,11 +1032,47 @@ impl Rules {
     }
 }
 
+/// How much of its ground a biome lays at each cell around some places, because of the slope.
+struct Holds {
+    low: IVec2,
+    size: IVec2,
+    shares: Vec<f32>,
+}
+
+impl Holds {
+    /// Of the cells nearer than `reach` to one of `places`. The rules have looked at all of them and at those beside them.
+    fn new(rules: &Rules, places: &[Vec2], reach: f32, [from, to]: [f32; 2]) -> Self {
+        // A pixel of the mask lies between the middles of four cells.
+        let (low, high) = corners(places, reach);
+        let (low, high) = (low - 1, high + 1);
+        let square = (low.y..=high.y).flat_map(|z| (low.x..=high.x).map(move |x| IVec2::new(x, z)));
+        let share = |cell: IVec2| 1.0 - rules.slope(cell).map_or(0.0, |slope| smooth(from, to, slope));
+        Self { low, size: high - low + 1, shares: square.map(share).collect() }
+    }
+
+    /// `place` is counted from the middle of the field.
+    fn at(&self, place: Vec2) -> f32 {
+        let place = place / CELL - 0.5 - self.low.as_vec2();
+        let (from, part) = (place.floor(), place - place.floor());
+        let share = |x: i32, z: i32| {
+            let cell = (from.as_ivec2() + IVec2::new(x, z)).clamp(IVec2::ZERO, self.size - 1);
+            self.shares[(cell.y * self.size.x + cell.x) as usize]
+        };
+        let row = |z: i32| share(0, z) + (share(1, z) - share(0, z)) * part.x;
+        row(0) + (row(1) - row(0)) * part.y
+    }
+}
+
+/// The first and the last cell of a box around `places` with `reach` metres on each side.
+fn corners(places: &[Vec2], reach: f32) -> (IVec2, IVec2) {
+    let none = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    let (low, high) = places.iter().fold(none, |(low, high), place| (low.min(*place), high.max(*place)));
+    (((low - reach) / CELL).floor().as_ivec2(), ((high + reach) / CELL).floor().as_ivec2())
+}
+
 /// The cells that are nearer than `reach` to one of `places`, and how far away the nearest of these is.
 fn around(places: &[Vec2], reach: f32) -> Vec<(IVec2, f32)> {
-    let corners = (Vec2::INFINITY, Vec2::NEG_INFINITY);
-    let (low, high) = places.iter().fold(corners, |(low, high), place| (low.min(*place), high.max(*place)));
-    let (low, high) = (((low - reach) / CELL).floor().as_ivec2(), ((high + reach) / CELL).floor().as_ivec2());
+    let (low, high) = corners(places, reach);
     let square = (low.y..=high.y).flat_map(|z| (low.x..=high.x).map(move |x| IVec2::new(x, z)));
     let nearest = |cell: IVec2| {
         let middle = (cell.as_vec2() + 0.5) * CELL;
@@ -1087,6 +1129,7 @@ pub(super) struct Stroke {
     /// How much of its ground there is in the end, and where.
     amount: f32,
     floor: Zone,
+    holds: Option<[f32; 2]>,
     /// The weight that the stroke has given to each cell so far.
     weights: HashMap<IVec2, f32>,
     /// The trees that stood in the middle of such a place before the stroke, and how dense they are where nobody has painted. A stroke
@@ -1187,6 +1230,7 @@ pub(super) fn begin(
         is_base,
         amount,
         floor: biome.floor,
+        holds: biome.holds,
         weights: HashMap::new(),
         stood,
         trunks,
@@ -1210,24 +1254,8 @@ impl Stroke {
         let _slow = SlowRender::scope("a stroke with a biome", "paint");
         self.erases = erase;
         let kept = self.kept;
-        if let Some(ground) = &mut self.ground {
-            let _slow = SlowRender::scope("the ground of a biome", "lay");
-            let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
-            let lies = |part: f32| amount * zone.grows(0.0, 1.0, weight_at(part), 0.0);
-            ground.lay_around(document, places, (radius, strength), lies, erase || self.is_base, kept);
-        }
         let middle = self.middle;
         let own: Vec<_> = places.iter().map(|place| Vec2::new(place.x - middle.x, place.z - middle.z)).collect();
-        // What has got more weight now. Going over a place again doesn't widen it, so its edge stays soft.
-        let mut under = vec![];
-        for (cell, far) in around(&own, radius) {
-            let weight = self.weights.entry(cell).or_default();
-            let more = (weight_at(far / radius) - *weight).max(0.0) * strength.clamp(0.0, 1.0);
-            *weight += more;
-            if more > 0.002 {
-                under.push((cell, *weight));
-            }
-        }
         if !erase {
             let furthest = PLANTS.iter().flat_map(|plant| [plant.keeps.off[0], plant.keeps.off[1], plant.keeps.beside.unwrap_or(0.0)]);
             let furthest = furthest.fold(ROLLS, f32::max);
@@ -1238,6 +1266,26 @@ impl Stroke {
             };
             let _slow = SlowRender::scope("where plants may stand", "find out");
             self.rules.look(&around(&own, radius + furthest + CELL), middle, world, canvas.land.as_ref(), path);
+        }
+        if let Some(ground) = &mut self.ground {
+            let _slow = SlowRender::scope("the ground of a biome", "lay");
+            let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
+            let holds = self.holds.filter(|_| !erase).map(|slopes| Holds::new(&self.rules, &own, radius, slopes));
+            let lies = |part: f32, place: Vec2| {
+                let holds = holds.as_ref().map_or(1.0, |holds| holds.at(place - Vec2::new(middle.x, middle.z)));
+                amount * holds * zone.grows(0.0, 1.0, weight_at(part), 0.0)
+            };
+            ground.lay_around(document, places, (radius, strength), lies, erase || self.is_base, kept);
+        }
+        // What has got more weight now. Going over a place again doesn't widen it, so its edge stays soft.
+        let mut under = vec![];
+        for (cell, far) in around(&own, radius) {
+            let weight = self.weights.entry(cell).or_default();
+            let more = (weight_at(far / radius) - *weight).max(0.0) * strength.clamp(0.0, 1.0);
+            *weight += more;
+            if more > 0.002 {
+                under.push((cell, *weight));
+            }
         }
         let stood = self.stood.as_ref().filter(|_| !erase);
         let known = |(cell, weight): &(IVec2, f32)| {
@@ -1440,6 +1488,28 @@ mod tests {
         assert!((0.35..0.65).contains(&(inside as f32 / 360_000.0)), "{inside}");
         let changes = (-300..300).filter(|x| is_in_patch(IVec2::new(*x, 7)) != is_in_patch(IVec2::new(x + 1, 7))).count();
         assert!((6..40).contains(&changes), "{changes} edges in 300 m");
+    }
+
+    /// Needles on a slope that no fir stands on look like bare red earth.
+    #[test]
+    fn the_floor_of_a_wood_runs_out_where_firs_no_longer_stand() {
+        let wood = BIOMES.iter().find(|biome| biome.name == "Fir wood").unwrap();
+        let laid = |degrees: f32| {
+            let mut hill = Rules::new(Vec2::splat(40.0), Waters::default());
+            for (at, cell) in (0..hill.cells.len()).zip(0..) {
+                let x = (cell % (2 * hill.half.x) - hill.half.x) as f32 * CELL;
+                (hill.cells[at], hill.heights[at]) = (Some(Finds::Free), x.max(0.0) * degrees.to_radians().tan());
+            }
+            let holds = Holds::new(&hill, &[Vec2::new(4.0, 1.0)], 8.0, wood.holds.unwrap());
+            assert_eq!(holds.at(Vec2::new(-3.0, 1.0)), 1.0, "level ground beside a slope of {degrees} degrees");
+            let along: Vec<_> = (4..=11).map(|x| holds.at(Vec2::new(x as f32 + 0.3, -2.1))).collect();
+            assert!(along.iter().all(|share| (share - along[0]).abs() < 1.0e-3), "{along:?}");
+            along[0]
+        };
+        let shares = [20.0, 26.0, 31.0, 36.0, 50.0].map(laid);
+        assert!(shares[0] == 1.0 && shares[1] == 1.0 && (0.2..0.8).contains(&shares[2]), "{shares:?}");
+        assert!(shares[3] == 0.0 && shares[4] == 0.0, "{shares:?}");
+        assert!(BIOMES.iter().filter(|biome| biome.name != "Fir wood").all(|biome| biome.holds.is_none()));
     }
 
     /// Nothing stands in the water or on a path, a fir keeps off both, and blades go up to the edge.
