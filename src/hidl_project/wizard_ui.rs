@@ -287,7 +287,7 @@ impl NewHidlProjectWindow {
         let c = &mut *ctx.canvas;
         let f = Font::ui();
         let fs = f.semibold();
-        let hairline = t.hairline();
+        let hairline = t.line();
 
         c.text(
             &fs,

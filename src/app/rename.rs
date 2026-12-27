@@ -13,7 +13,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tooling::{Place, PositionEncodingKind};
 use horizon_ui::theme::TextRole;
-use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, WidgetId, paint_elevation};
+use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, WidgetId};
 
 use super::HexApp;
 use super::rooms::{Reference, ReferenceLines};
@@ -54,14 +54,7 @@ impl Widget for RenameCard {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let theme = ctx.theme;
-        paint_elevation(
-            ctx.canvas,
-            ctx.bounds,
-            10.0,
-            theme.elevated,
-            Elevation::E3,
-            theme,
-        );
+        horizon_ui::look::parts::lifted(ctx.canvas, theme, ctx.bounds, 10.0, theme.elevated, Elevation::E3);
         let px = theme.text_size_for(ctx.font, 12.0, TextRole::Caption);
         let hint = self.hint_rect(ctx.bounds);
         let y = hint.y + (hint.height - ctx.font.line_height(px)) * 0.5;

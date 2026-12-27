@@ -863,13 +863,13 @@ impl Viewport {
         // The kept answers of the disk are for this root before any picture is asked for.
         self.refresh(root);
         let origin = Self::to_screen_with(area, Vec2::ZERO, view_pan, view_zoom);
-        ctx.canvas.fill_rect(area, t.sunken());
+        ctx.canvas.fill_rect(area, t.field());
         ctx.canvas.clipped(area, |canvas| {
             if self.grid {
                 let step = (self.snap.unwrap_or(16.0).max(16.0) * view_zoom).max(12.0);
                 // Light themes get faint ink lines, every fourth one stronger.
                 let (minor, major) = if t.is_dark() {
-                    let ink = t.hairline().with_alpha(0.35);
+                    let ink = t.line().with_alpha(0.35);
                     (ink, ink)
                 } else {
                     (t.text.with_alpha(0.08), t.text.with_alpha(0.16))
@@ -926,7 +926,7 @@ impl Viewport {
                     card_h.round(),
                 );
                 canvas.rounded_rect(card, 10.0, t.surface.with_alpha(0.94));
-                canvas.stroke_rect(card, 10.0, 1.0, t.hairline());
+                canvas.stroke_rect(card, 10.0, 1.0, t.line());
 
                 let fit = |text: &str, size: f32| {
                     let mut text = text.to_owned();
@@ -971,7 +971,7 @@ impl Viewport {
                         card.y + 42.0,
                     ),
                     12.0,
-                    t.readable_muted(),
+                    t.quiet(),
                 );
                 // A scene needs a folder to be in, so without one a whole game is what can be made.
                 let new_scene = |solid| Hit::NewFile { prefab: false, solid };
@@ -1018,8 +1018,8 @@ impl Viewport {
                         sw.round(),
                         26.0,
                     );
-                    canvas.rounded_rect(srect, 5.0, t.raised());
-                    canvas.stroke_rect(srect, 5.0, 1.0, t.hairline());
+                    canvas.rounded_rect(srect, 5.0, t.filled());
+                    canvas.stroke_rect(srect, 5.0, 1.0, t.line());
                     let text_w = ctx.font.measure(sample.short_title, 11.5).x;
                     canvas.clipped(srect, |c| {
                         c.text(
@@ -1079,7 +1079,7 @@ impl Viewport {
                 let ink = if is_selected {
                     t.accent
                 } else {
-                    t.readable_muted()
+                    t.quiet()
                 };
 
                 canvas.transformed(affine, |canvas| {
@@ -1119,7 +1119,7 @@ impl Viewport {
                                 Vec2::new(x, srect.y),
                                 Vec2::new(x, srect.bottom()),
                                 1.0 / view_zoom,
-                                t.hairline(),
+                                t.line(),
                             );
                         }
                         for i in 1..((srect.height / cell.y) as usize).min(128) {
@@ -1128,7 +1128,7 @@ impl Viewport {
                                 Vec2::new(srect.x, y),
                                 Vec2::new(srect.right(), y),
                                 1.0 / view_zoom,
-                                t.hairline(),
+                                t.line(),
                             );
                         }
                     }
@@ -1255,7 +1255,7 @@ impl Viewport {
                 }
             }
             for (arc, ink) in [
-                (overlay.arc_before, t.readable_muted().with_alpha(0.35)),
+                (overlay.arc_before, t.quiet().with_alpha(0.35)),
                 (overlay.arc, t.warning()),
             ] {
                 let Some(arc) = arc else {

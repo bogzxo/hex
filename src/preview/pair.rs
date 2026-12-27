@@ -15,7 +15,7 @@ use super::picture::{HUD_MARGIN, LoadedPicture, SMOOTH_FROM, file_size_text, pai
 /// Two images of more pixels than this together aren't compared pixel by pixel.
 const MOST_COMPARED: u64 = 1 << 26;
 /// The room around an image.
-const PADDING: f32 = 24.0;
+const PADDING: f32 = horizon_ui::look::space::APART;
 /// How near the pointer has to be to the line between two versions to take hold of it.
 const WIPE_REACH: f32 = 10.0;
 /// The space between two versions that stand beside each other.

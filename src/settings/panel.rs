@@ -11,6 +11,7 @@
 //! - Explicit **Save / Cancel / Defaults** workflow bar with dirty tracking, inline reset
 //!   confirmation, and clear status/error/credential-store notices (never echoes secret text).
 
+use horizon_ui::look::corner;
 use super::appearance;
 use super::choices::{host_choices, known_choices};
 use super::keybindings::{KeySource, Keybindings, KeysFilter};
@@ -22,7 +23,8 @@ use super::text::said;
 use super::ui::{BUILT_IN_PARTS, build_settings_page};
 use super::workspace::is_workspace_key;
 use glam::Vec2;
-use horizon::ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{
@@ -1442,9 +1444,9 @@ impl SettingsPanel {
         theme: &Theme,
         rects: &ButtonRects,
     ) {
-        // Filter input well (visibly recessed inside the raised `theme.floating()` modal).
-        let filter_r = theme.radius(6.0);
-        canvas.rounded_rect(rects.keys_filter, filter_r, theme.sunken());
+        // Filter input well (visibly recessed inside the raised `theme.popup()` modal).
+        let filter_r = theme.radius(corner::BUTTON);
+        canvas.rounded_rect(rects.keys_filter, filter_r, theme.field());
         canvas.stroke_rect(
             rects.keys_filter,
             filter_r,
@@ -1452,7 +1454,7 @@ impl SettingsPanel {
             if self.keys_ui.filter_focused {
                 theme.accent
             } else {
-                theme.hairline_strong()
+                theme.line()
             },
         );
         let filter_text = if self.keys_ui.filter_text.is_empty() {
@@ -1775,7 +1777,7 @@ impl SettingsPanel {
             return;
         }
         let hovered = |rect: Rect| self.hover_point.is_some_and(|p| rect.contains(p));
-        canvas.fill_rect(r.preset_bar, theme.floating());
+        canvas.fill_rect(r.preset_bar, theme.popup());
         let ty = r.preset_bar.y + (r.preset_bar.height - font.line_height(12.0)) * 0.5;
         canvas.text(
             font,
@@ -1793,16 +1795,16 @@ impl SettingsPanel {
                 .is_some_and(|name| name.eq_ignore_ascii_case(&preset.name));
             let is_hov = hovered(chip);
             let bg = if selected {
-                theme.accent_tint()
+                theme.chosen()
             } else if is_hov {
                 theme.hover
             } else {
-                theme.raised()
+                theme.filled()
             };
             let border = if selected {
                 theme.accent
             } else {
-                theme.hairline_strong()
+                theme.line()
             };
             canvas.rounded_rect(chip, 6.0, bg);
             canvas.stroke_rect(chip, 6.0, 1.0, border);
@@ -1830,7 +1832,7 @@ impl SettingsPanel {
                 if selected {
                     theme.text
                 } else {
-                    theme.text_dim()
+                    theme.quiet()
                 },
             );
         }
@@ -1889,12 +1891,12 @@ impl SettingsPanel {
         if notices.is_empty() {
             return;
         }
-        canvas.fill_rect(r.os_row, theme.floating());
+        canvas.fill_rect(r.os_row, theme.popup());
         let mut shown = notices.first();
         let mut end = r.os_row.x + PAD;
         for (i, notice) in notices.iter().take(r.os_pill_count).enumerate() {
             let pill = r.os_pills[i];
-            let radius = theme.radius(10.0);
+            let radius = theme.radius(corner::FLOAT);
             canvas.rounded_rect(pill, radius, theme.accent.with_alpha(0.16));
             canvas.stroke_rect(pill, radius, 1.0, theme.accent);
             let label = Self::os_label(notice.kind);
@@ -2189,14 +2191,14 @@ impl Widget for SettingsPanel {
         let font = ctx.font;
 
         // Round bottom corners to match the outer modal frame (14px) with a visibly elevated
-        // `theme.floating()` body while keeping the top edge flush beneath the modal titlebar.
+        // `theme.popup()` body while keeping the top edge flush beneath the modal titlebar.
         let bottom_r = 14.0;
         ctx.canvas
-            .rounded_rect(ctx.bounds, bottom_r, theme.floating());
+            .rounded_rect(ctx.bounds, bottom_r, theme.popup());
         let top_h = bottom_r.min(ctx.bounds.height);
         ctx.canvas.fill_rect(
             Rect::new(ctx.bounds.x, ctx.bounds.y, ctx.bounds.width, top_h),
-            theme.floating(),
+            theme.popup(),
         );
 
         // Top view tabs bar (hidden on Preferences so User | Workspace sits directly below the
@@ -2255,7 +2257,7 @@ impl Widget for SettingsPanel {
         // Scope bar (Preferences)
         if self.tab == SettingsPanelTab::Preferences {
             let sb = Rect::new(ctx.bounds.x, scope_y, ctx.bounds.width, SCOPE_BAR_H);
-            ctx.canvas.fill_rect(sb, theme.floating());
+            ctx.canvas.fill_rect(sb, theme.popup());
             let has_ws = self.settings.borrow().workspace_path().is_some();
             let ws_label = self
                 .settings
@@ -2907,10 +2909,11 @@ fn draw_button(
     primary: bool,
     enabled: bool,
 ) {
-    ButtonFace::primary_if(label, primary)
-        .selected(selected)
-        .hovered(hovered)
-        .enabled(enabled)
-        .px(12.0)
-        .paint(canvas, font, theme, rect);
+    let variant = match (primary, selected) {
+        (true, _) => Variant::Primary,
+        (_, true) => Variant::Chosen,
+        _ => Variant::Secondary,
+    };
+    let state = State::over(hovered).unless_off(!enabled);
+    parts::button(canvas, font, theme, rect, Face::text(label).at(12.0), variant, state);
 }

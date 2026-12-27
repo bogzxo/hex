@@ -1,5 +1,6 @@
 //! The card with the value of what the mouse rests on while a program is stopped.
 
+use horizon_ui::look::corner;
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -408,13 +409,13 @@ impl Widget for DataTip {
         if card.is_empty() {
             return;
         }
-        horizon_ui::theme::paint_elevation(ctx.canvas, card, 8.0, ctx.theme.floating(), Elevation::E2, ctx.theme);
+        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, card, 8.0, ctx.theme.popup(), Elevation::E2);
         let buttons: Vec<_> = self.buttons().collect();
         for (nth, (part, icon, _)) in buttons.iter().enumerate() {
             let place = Self::button_rect(card, nth);
             let hovered = self.hover == Some(*part);
             if hovered {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(4.0), ctx.theme.hover);
+                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
             }
             self.icon(ctx, icon, place, if hovered { ctx.theme.text } else { ctx.theme.muted });
         }
@@ -427,7 +428,7 @@ impl Widget for DataTip {
         for (nth, (index, row)) in self.shown_rows().enumerate() {
             let place = Self::row_rect(card, nth);
             if self.hover == Some(Part::Row(index)) {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(4.0), ctx.theme.hover);
+                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
             }
             let x = place.x + 2.0 + INDENT * row.depth as f32;
             if row.value.reference > 0 {

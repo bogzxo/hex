@@ -8,8 +8,8 @@ use horizon_ui::Paint;
 use super::super::runtime::WorkerTaskSpan;
 use super::super::{Hit, Region};
 use super::{Around, AssetsDock};
-use crate::look::parts;
-use crate::look::{Family, Look, OFF, Rows, corner, line, space, text};
+use horizon_ui::look::parts;
+use horizon_ui::look::{Family, OFF, Rows, corner, line, space, text};
 
 /// The names of the lanes, and how much time is as wide as the rest.
 const NAMES: f32 = 120.0;

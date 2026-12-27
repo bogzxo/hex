@@ -387,7 +387,7 @@ impl AgenticView {
             .fill_rect(ctx.bounds, super::Color::BLACK.with_alpha(0.35));
         ctx.canvas.rounded_rect(card, 10.0, theme.elevated);
         ctx.canvas
-            .stroke_rect(card, 10.0, 1.0, theme.hairline_strong());
+            .stroke_rect(card, 10.0, 1.0, theme.line());
         text_semibold(
             ctx,
             "Rename chat",
@@ -397,7 +397,7 @@ impl AgenticView {
             theme.text,
         );
         let input = Rect::new(card.x + 14.0, card.y + 39.0, card.width - 28.0, 32.0);
-        ctx.canvas.rounded_rect(input, 5.0, theme.sunken());
+        ctx.canvas.rounded_rect(input, 5.0, theme.field());
         ctx.canvas.stroke_rect(input, 5.0, 1.0, theme.accent);
         let text_area = Rect::new(input.x + 8.0, input.y + 6.0, input.width - 16.0, 21.0);
         let caret = ctx

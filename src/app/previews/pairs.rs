@@ -1,6 +1,7 @@
 //! Tabs that compare two versions of an image: a change of Source Control, or two files of the Explorer. The images are
 //! read beside the window, and again when one of the versions changes.
 
+use horizon_ui::look::text;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -279,7 +280,7 @@ fn read_files(files: [&Path; 2]) -> impl FnOnce() -> [Version; 2] + Send + 'stat
 }
 
 fn style(ui: &mut Ui, view: WidgetId, theme: &Theme) {
-    let info_px = theme.typography().caption_px(&ui.font);
+    let info_px = text::SMALL;
     if let Some(view) = ui.get_mut::<PairView>(view) {
         view.info_px = info_px;
     }

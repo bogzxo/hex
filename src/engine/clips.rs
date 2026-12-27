@@ -21,7 +21,7 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 
 use super::publish::dialog::wrap;
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 use super::viewport3d::Chip;
 use super::{Button, Hit, Region, label, pill, tool_button};
 
@@ -698,8 +698,8 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     if panel.right() > area.right() || panel.bottom() > area.bottom() {
         return;
     }
-    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.floating());
-    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.hairline());
+    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.popup());
+    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.line());
     let hit = |press| Hit::View3D(Chip::Clip(press));
     hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
     let (left, width) = (panel.x + 12.0, panel.width - 24.0);
@@ -737,16 +737,16 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
 
     let row = row + 34.0;
     for (number, line) in lines.iter().enumerate() {
-        let ink = if is_bad { ctx.theme.danger } else { ctx.theme.text_dim() };
+        let ink = if is_bad { ctx.theme.danger } else { ctx.theme.quiet() };
         label(ctx.canvas, ctx.font, line, left, row + number as f32 * LINE, ink);
     }
     let mut row = row + lines.len() as f32 * LINE;
     if let Some(ask) = &trial.ask {
         for (number, (name, place)) in ask.offers.iter().enumerate().skip(ask.first).take(seen) {
             let rect = Rect::new(left, row + (number - ask.first) as f32 * OFFER, width, OFFER - 2.0);
-            ctx.canvas.rounded_rect(rect, 4.0, ctx.theme.raised());
+            ctx.canvas.rounded_rect(rect, 4.0, ctx.theme.filled());
             let wide = ctx.font.measure(place, 13.0).x;
-            label(ctx.canvas, ctx.font, place, rect.right() - wide - 6.0, rect.y + 3.0, ctx.theme.text_dim());
+            label(ctx.canvas, ctx.font, place, rect.right() - wide - 6.0, rect.y + 3.0, ctx.theme.quiet());
             let name = fit(ctx.font, name, 13.0, (width - wide - 20.0).max(40.0));
             label(ctx.canvas, ctx.font, &name, left + 6.0, rect.y + 3.0, ctx.theme.text);
             hits.push(Region::new(rect, hit(Press::Bone(number)), "This one. The numbers say where it is in its file"));

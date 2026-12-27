@@ -11,6 +11,7 @@
 //! An image of 512 px or less each way is drawn with hard edges, so that pixel art stays sharp, a larger one smoothly until
 //! it is seen from close by.
 
+use horizon_ui::look::text;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -828,7 +829,7 @@ impl PicturePreview {
         let Some(id) = self.view else {
             return;
         };
-        let px = theme.typography().caption_px(&ui.font);
+        let px = text::SMALL;
         if let Some(view) = ui.get_mut::<PictureView>(id) {
             view.info_px = px;
         }

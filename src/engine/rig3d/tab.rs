@@ -321,7 +321,7 @@ impl RigTab {
         let size = ctx.font.measure(&name, 13.0) + Vec2::new(14.0, 10.0);
         let corner = (at + Vec2::new(14.0, 16.0)).min(view.max() - size).max(view.min());
         let theme = *ctx.theme;
-        ctx.canvas.rounded_rect(Rect::new(corner.x, corner.y, size.x, size.y), 4.0, theme.raised());
+        ctx.canvas.rounded_rect(Rect::new(corner.x, corner.y, size.x, size.y), 4.0, theme.filled());
         label(ctx.canvas, ctx.font, &name, corner.x + 7.0, corner.y + 5.0, theme.text);
     }
 }

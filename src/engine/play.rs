@@ -598,10 +598,10 @@ impl EngineWorkspaceView {
         let at = (history.tick.saturating_sub(history.oldest)) as f32
             / (history.newest - history.oldest) as f32;
         let at = at.clamp(0.0, 1.0);
-        ctx.canvas.rounded_rect(bar.expand(4.0), 7.0, t.raised());
+        ctx.canvas.rounded_rect(bar.expand(4.0), 7.0, t.filled());
         // Thin as far as only some of the ticks can be shown.
         let thin = history.share_of_whole_ticks();
-        for (end, color) in [(1.0, t.sunken()), (at, t.accent)] {
+        for (end, color) in [(1.0, t.field()), (at, t.accent)] {
             let middle = end.min(thin);
             for (from, to, height) in [(0.0, middle, 2.0), (middle, end, bar.height)] {
                 if to > from {
@@ -616,7 +616,7 @@ impl EngineWorkspaceView {
             let text = if wide(&full) <= view.width - 24.0 { &full } else { &self.play.note };
             let place = Rect::new(bar.x - 8.0, bar.y - 32.0, wide(text), 20.0);
             let place = Rect { x: place.x.min(view.right() - 12.0 - place.width).max(view.x + 12.0), ..place };
-            ctx.canvas.rounded_rect(place, 5.0, t.raised());
+            ctx.canvas.rounded_rect(place, 5.0, t.filled());
             ctx.canvas.text(ctx.font, text, Vec2::new(place.x + 8.0, place.y + 3.5), 11.0, t.warning());
         }
         ctx.canvas.circle(

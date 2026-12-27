@@ -9,7 +9,7 @@ use horizon::core::Rect;
 use horizon::graphics::Font;
 use horizon::input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon::ui::{Action, Cursor, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
-use horizon_ui::controls::ButtonVariant;
+use horizon_ui::look::Variant;
 
 use crate::app::windows::{Mounted, mount_window};
 use crate::tools::TaskManager;
@@ -165,7 +165,7 @@ impl Widget for SetupF5Window {
         let theme = ctx.theme;
         let ui_font = Font::ui();
         let ui_semi = ui_font.semibold();
-        let border = theme.hairline();
+        let border = theme.line();
         let x = ctx.bounds.x + PAD;
         let inner_w = ctx.bounds.width - PAD * 2.0;
         let mut y = ctx.bounds.y + 16.0;
@@ -283,7 +283,7 @@ impl super::super::HexApp {
                     .with_body_padding(0.0)
                     .with_footer_button(
                         "Create .hex/tasks.hor",
-                        ButtonVariant::Primary,
+                        Variant::Primary,
                         CREATE_COMMAND,
                     );
                 let window = mount_window(&mut self.ui, frame, SetupF5Window::default());

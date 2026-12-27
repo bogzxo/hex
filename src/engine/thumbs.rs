@@ -19,8 +19,8 @@ use horizon_ui::Theme;
 
 use super::document::Document;
 use super::{prefab_picture, prefabs};
-use crate::look::files::{self, Kind, ends_with};
-use crate::look::{Look, card, icon, space};
+use horizon_ui::look::files::{self, Kind, ends_with};
+use horizon_ui::look::{card, icon, space};
 
 /// The longest side of a thumbnail in a row, a list or the gutter.
 const SMALL: u32 = 64;
@@ -334,7 +334,7 @@ fn paint_kind(canvas: &mut Canvas, theme: &Theme, area: Rect, path: &Path, opaci
 
 /// A checkerboard behind pictures, so that clear and dark texels are told apart.
 pub(super) fn checkerboard(canvas: &mut Canvas, theme: &Theme, area: Rect) {
-    canvas.fill_rect(area, theme.sunken());
+    canvas.fill_rect(area, theme.field());
     let size = (area.width / 4.0).max(4.0);
     let ink = theme.text.with_alpha(0.07);
     canvas.clipped(area, |canvas| {

@@ -3,17 +3,18 @@
 //! in the status bar (and Show Notifications in the command palette) opens.
 //!
 //! The source is the status message of the host ([`HexApp::set_status`]). A message that changes is a notice, an error one is also
-//! a card. What a card looks like is in [`super::notice_card`].
+//! a card. The card itself is [`NoticeCard`] of Horizon UI.
 
 use glam::vec2;
 use horizon_core::Origin;
 use horizon_layout::Style;
+use horizon_ui::look::{Icon, space, time};
+use horizon_ui::notices::{NoticeCard, Pressed, Words};
+use horizon_ui::theme::Tone;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
-use super::notice_card::{NoticeCard, Pressed, Words};
 use crate::bridge::AppAction;
-use crate::look::{Icon, Tone, space, time};
 use crate::palette::{CommandSource, PaletteCommand};
 use crate::settings::keys_shown;
 
@@ -45,10 +46,10 @@ impl NoticeSeverity {
     /// The sign on the card, and its color. What only tells something went well.
     const fn sign(self, asks: bool) -> (Icon, Tone) {
         match self {
-            Self::Info if asks => (Icon::Info, Tone::Quiet),
-            Self::Info => (Icon::Check, Tone::Go),
-            Self::Warning => (Icon::Warning, Tone::Held),
-            Self::Error => (Icon::Error, Tone::Wrong),
+            Self::Info if asks => (Icon::INFO, Tone::Neutral),
+            Self::Info => (Icon::CHECK, Tone::Success),
+            Self::Warning => (Icon::WARNING, Tone::Warning),
+            Self::Error => (Icon::ERROR, Tone::Danger),
         }
     }
 
@@ -372,8 +373,13 @@ impl HexApp {
     fn shell_add_card(&mut self, notice: Notice) {
         let now = self.shell_now();
         let choices = notice.actions.iter().map(|action| action.label.clone()).collect();
-        let sign = notice.severity.sign(notice.asks);
-        let panel = self.ui.add(NoticeCard::new(notice.words.clone(), sign, choices, notice.asks, notice.careful));
+        let (sign, tone) = notice.severity.sign(notice.asks);
+        let mut card = NoticeCard::new(notice.words.clone(), sign, tone).with_choices(choices);
+        if notice.asks {
+            card = card.that_asks(notice.careful);
+        }
+        card.strength = 0.0;
+        let panel = self.ui.add(card);
         self.ui.set_z(panel, TOAST_Z);
 
         let cards = &mut self.shell_state.toasts.cards;
@@ -414,7 +420,8 @@ impl HexApp {
         let font = self.ui.font.clone();
         let width = TOAST_W.min((viewport.width - MARGIN * 2.0).max(200.0));
         let mut from_bottom = self.chrome_float_floor() + MARGIN;
-        let keys = self.keybindings.borrow().shortcut_of("notifications.accept").map(keys_shown).unwrap_or_default();
+        let keys = self.keybindings.borrow().shortcut_of("notifications.accept").map(keys_shown);
+        let hint = keys.map(|keys| format!("{keys} to answer")).unwrap_or_default();
         let less_motion = self.ui.appearance().reduce_motion;
 
         // The newest at the bottom, the older ones above it.
@@ -435,7 +442,7 @@ impl HexApp {
             };
             shown.strength = if less_motion { 1.0 } else { ease * (1.0 - card.leave.clamp(0.0, 1.0)) };
             shown.queue = if card.notice.asks && waiting > 1 { format!("1 of {waiting}") } else { String::new() };
-            shown.keys.clone_from(&keys);
+            shown.hint.clone_from(&hint);
             let height = shown.height(&font, width, has_keyboard);
             self.ui.set_style(
                 card.panel,

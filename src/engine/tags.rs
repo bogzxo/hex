@@ -12,7 +12,7 @@ use super::inspector::{self, Property};
 use super::project_names::{why_no_name, with_tag};
 use super::together::{self, Bases, Other};
 use super::{Edit, EngineWorkspaceView, Hit, Popup};
-use crate::look::{Icon, Look, height, icon, line, parts, space, text};
+use horizon_ui::look::{Icon, height, icon, line, parts, space, text};
 
 /// The field of an entity that lists them.
 pub(super) const TAGS: &str = "tags";
@@ -118,7 +118,7 @@ pub(super) fn paint(
         if pointer.is_some_and(|point| chip.contains(point)) {
             canvas.rounded_rect(cross, round, t.filled_over());
             let ink = if pointer.is_some_and(|point| cross.contains(point)) { t.ink() } else { t.quiet() };
-            parts::sign(canvas, cross, Icon::Close, icon::ARROW, ink);
+            parts::sign(canvas, cross, Icon::CLOSE, icon::ARROW, ink);
         }
         out.push((cross, name.to_owned()));
         x = chip.right() + space::TIGHT;

@@ -18,13 +18,14 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, PointerKind, ScrollUnit};
+use horizon_ui::menus::{InnerMenu, MenuAnswer, MenuEntries};
 use horizon_ui::settings::LineEdit;
-use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
+use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::{ActionQueue, AppAction};
-use crate::look::files::kind_of;
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Density, FAINT, Icon, Look, OFF, State, control, corner, height, icon, line, space, text};
+use horizon_ui::look::files::kind_of;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Density, FAINT, Icon, OFF, State, control, corner, height, icon, line, space, text};
 use crate::theme::icon_names;
 use crate::vcs::{GitChange, GitStatus};
 use crate::workspace::Workspace;
@@ -46,11 +47,6 @@ const HEADER_PAD_RIGHT: f32 = space::NEAR;
 /// Half of a dot in the color of a tag.
 const TAG: f32 = 3.5;
 const DOUBLE_CLICK_SECS: f64 = 0.5;
-const MENU_WIDTH: f32 = 264.0;
-const MENU_ROW_HEIGHT: f32 = height::STATUS;
-const MENU_SEP_HEIGHT: f32 = 9.0;
-const MENU_TAGS_HEIGHT: f32 = 28.0;
-const MENU_PAD_Y: f32 = space::NEAR;
 
 /// A request the Explorer cannot carry out by itself: a workspace-root change, a dialog, or
 /// something that belongs to another part of the app. The panel never applies these: the host
@@ -190,106 +186,13 @@ enum MenuCommand {
     Undo,
 }
 
-#[derive(Debug, Clone)]
-enum MenuEntry {
-    Item {
-        label: String,
-        shortcut: &'static str,
-        icon: &'static str,
-        enabled: bool,
-        command: MenuCommand,
-    },
-    Separator,
-    TagSwatches(PathBuf),
-}
+type Entries = MenuEntries<MenuCommand>;
 
-impl MenuEntry {
-    fn height(&self) -> f32 {
-        match self {
-            Self::Item { .. } => MENU_ROW_HEIGHT,
-            Self::Separator => MENU_SEP_HEIGHT,
-            Self::TagSwatches(_) => MENU_TAGS_HEIGHT,
-        }
-    }
-}
-
-fn menu_item(
-    label: &str,
-    shortcut: &'static str,
-    icon: &'static str,
-    enabled: bool,
-    command: MenuCommand,
-) -> MenuEntry {
-    MenuEntry::Item {
-        label: label.to_string(),
-        shortcut,
-        icon,
-        enabled,
-        command,
-    }
-}
-
-#[derive(Debug, Clone)]
-struct ContextMenu {
-    position: Vec2,
-    entries: Vec<MenuEntry>,
-    hovered: Option<usize>,
-    hovered_tag: Option<usize>,
-}
-
-impl ContextMenu {
-    fn content_height(&self) -> f32 {
-        self.entries.iter().map(MenuEntry::height).sum::<f32>() + MENU_PAD_Y * 2.0
-    }
-
-    fn placed_rect(&self, viewport: Rect) -> Rect {
-        let w = MENU_WIDTH.min(viewport.width.max(120.0));
-        let h = self.content_height().min(viewport.height.max(60.0));
-        let mut x = self.position.x;
-        let mut y = self.position.y;
-        if x + w > viewport.right() {
-            x = (viewport.right() - w).max(viewport.x);
-        }
-        if y + h > viewport.bottom() {
-            y = (viewport.bottom() - h).max(viewport.y);
-        }
-        Rect::new(x, y, w, h)
-    }
-
-    fn hit_entry(&self, rect: Rect, point: Vec2) -> Option<(usize, Option<usize>)> {
-        if !rect.contains(point) {
-            return None;
-        }
-        let mut y = rect.y + MENU_PAD_Y;
-        for (idx, entry) in self.entries.iter().enumerate() {
-            let h = entry.height();
-            if point.y >= y && point.y < y + h {
-                if let MenuEntry::TagSwatches(_) = entry {
-                    let swatch_idx = tag_swatch_hit(Rect::new(rect.x, y, rect.width, h), point);
-                    return Some((idx, swatch_idx));
-                }
-                return Some((idx, None));
-            }
-            y += h;
-        }
-        None
-    }
-}
-
-fn tag_swatch_hit(row: Rect, point: Vec2) -> Option<usize> {
-    let start_x = row.x + 28.0;
-    let step = 20.0;
-    // 7 color swatches + 1 clear button at index 7.
-    for idx in 0..8usize {
-        let cx = start_x + idx as f32 * step;
-        let cy = row.y + row.height * 0.5;
-        let dx = point.x - cx;
-        let dy = point.y - cy;
-        if dx * dx + dy * dy <= 9.0 * 9.0 {
-            return Some(idx);
-        }
-    }
-    None
+fn menu_item(entries: &mut Entries, label: &str, shortcut: &str, icon: &str, is_enabled: bool, command: MenuCommand) {
+    let item = entries.add(label, command);
+    item.shortcut = shortcut.to_owned();
+    item.icon = icon.to_owned();
+    item.enabled = is_enabled;
 }
 
 /// A drag of rows begun with the left button, the way C# `HexExplorer` lets a file be dropped on
@@ -382,7 +285,7 @@ pub struct ExplorerPanel {
     errors: Vec<(PathBuf, usize)>,
     errors_known: RefCell<HashMap<PathBuf, usize>>,
     edit: Option<InlineEdit>,
-    menu: Option<ContextMenu>,
+    menu: Option<InnerMenu<MenuCommand>>,
     pending_trash: Option<PathBuf>,
     /// The file another one can be compared with.
     compares: Option<PathBuf>,
@@ -826,10 +729,10 @@ impl ExplorerPanel {
         };
         let mut out = Vec::new();
         if !self.workspace.is_empty() {
-            out.push((HeaderAction::Add, place(), Icon::Add));
-            out.push((HeaderAction::ToggleFilter, place(), Icon::Search));
+            out.push((HeaderAction::Add, place(), Icon::ADD));
+            out.push((HeaderAction::ToggleFilter, place(), Icon::SEARCH));
             if self.is_over_head {
-                out.push((HeaderAction::More, place(), Icon::More));
+                out.push((HeaderAction::More, place(), Icon::MORE));
             }
         }
         out.reverse();
@@ -1317,31 +1220,37 @@ impl ExplorerPanel {
     }
 
     /// What compares the file of a row, or the two files that are selected.
-    fn compare_entries(&self, row: &TreeRow, path: &Path, selected: &[PathBuf]) -> Vec<MenuEntry> {
-        let compare = |label: &str, first: &Path, second: &Path| {
+    fn push_compare_entries(&self, entries: &mut Entries, row: &TreeRow, path: &Path, selected: &[PathBuf]) {
+        let compare = |entries: &mut Entries, label: &str, first: &Path, second: &Path| {
             let request = ExplorerFolderRequest::Compare { first: first.to_owned(), second: second.to_owned() };
-            menu_item(label, "", "diff", true, MenuCommand::Request(request))
+            menu_item(entries, label, "", "diff", true, MenuCommand::Request(request));
         };
-        if !row.kind.is_file() {
-            return Vec::new();
+        if !row.kind.is_file() || selected.len() > 2 {
+            return;
         }
         if let [first, second] = selected {
-            let files = first.is_file() && second.is_file();
-            return if files { vec![compare("Compare Selected", first, second)] } else { Vec::new() };
+            if first.is_file() && second.is_file() {
+                compare(entries, "Compare Selected", first, second);
+            }
+            return;
         }
-        if selected.len() > 2 {
-            return Vec::new();
-        }
-        let mut entries = vec![menu_item(
-            "Select for Compare",
-            "",
-            "",
-            true,
-            MenuCommand::SelectForCompare(path.to_owned()),
-        )];
+        menu_item(entries, "Select for Compare", "", "", true, MenuCommand::SelectForCompare(path.to_owned()));
         if let Some(first) = self.compares.as_deref().filter(|first| *first != path && first.is_file()) {
-            entries.push(compare("Compare with Selected", first, path));
+            compare(entries, "Compare with Selected", first, path);
         }
+    }
+
+    /// The colors a file can be marked with.
+    fn tag_entries(&self, path: &Path) -> Entries {
+        let marked = self.workspace.tags_of(path);
+        let mut entries = Entries::new();
+        for tag in FinderTags::ALL {
+            let item = entries.add(tag.display_name(), MenuCommand::ToggleTag(path.to_owned(), tag));
+            item.dot = Some([0, 1, 2].map(|part| (tag.color()[part] * 255.0).round() as u8));
+            item.checked = marked.contains(tag);
+        }
+        entries.add_separator();
+        menu_item(&mut entries, "Clear Tags", "", "close", !marked.is_empty(), MenuCommand::ClearTags(path.to_owned()));
         entries
     }
 
@@ -1356,7 +1265,7 @@ impl ExplorerPanel {
             row.path.clone().into_iter().collect()
         };
 
-        let mut entries = Vec::new();
+        let mut entries = Entries::new();
         if let Some(path) = row.path.clone() {
             let folder = if row.kind.is_folder() && path.is_dir() {
                 path.clone()
@@ -1368,46 +1277,52 @@ impl ExplorerPanel {
             let movable = !row.is_root && !target_paths.is_empty();
 
             if row.kind.is_file() || row.kind == NodeKind::ProjectReference {
-                entries.push(menu_item(
+                menu_item(
+                    &mut entries,
                     "Open",
                     "Enter",
                     "go-to-file",
                     true,
                     MenuCommand::Open(path.clone()),
-                ));
-                entries.push(menu_item(
+                );
+                menu_item(
+                    &mut entries,
                     "Open to the Side",
                     "Ctrl+Enter",
                     "split-horizontal",
                     true,
                     MenuCommand::OpenBeside(path.clone()),
-                ));
+                );
             }
 
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "New File...",
                 "",
                 "new-file",
                 true,
                 MenuCommand::NewFile(folder.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "New Folder...",
                 "",
                 "new-folder",
                 true,
                 MenuCommand::NewFolder(folder.clone()),
-            ));
-            entries.push(MenuEntry::Separator);
+            );
+            entries.add_separator();
 
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "Open in Terminal",
                 "",
                 "terminal",
                 true,
                 MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(folder.clone())),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Find in Folder...",
                 "",
                 "search",
@@ -1416,60 +1331,64 @@ impl ExplorerPanel {
                     scope: self.workspace.scope_of(&folder),
                     folder: folder.clone(),
                 }),
-            ));
-            entries.push(MenuEntry::Separator);
+            );
+            entries.add_separator();
 
-            let compares = self.compare_entries(&row, &path, &target_paths);
-            if !compares.is_empty() {
-                entries.extend(compares);
-                entries.push(MenuEntry::Separator);
-            }
+            self.push_compare_entries(&mut entries, &row, &path, &target_paths);
+            entries.add_separator();
 
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "Cut",
                 "Ctrl+X",
                 "diff-removed",
                 movable,
                 MenuCommand::Cut(target_paths.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Copy",
                 "Ctrl+C",
                 "copy",
                 movable,
                 MenuCommand::Copy(target_paths.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Paste",
                 "Ctrl+V",
                 "clippy",
                 self.workspace.can_paste(),
                 MenuCommand::Paste(folder),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Move To\u{2026}",
                 "",
                 "folder-opened",
                 movable,
                 MenuCommand::Request(ExplorerFolderRequest::MoveTo(target_paths.clone())),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Duplicate",
                 "",
                 "clone",
                 !row.is_root,
                 MenuCommand::Duplicate(path.clone()),
-            ));
-            entries.push(MenuEntry::Separator);
+            );
+            entries.add_separator();
 
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "Rename...",
                 "F2",
                 "edit",
                 !row.is_root,
                 MenuCommand::Rename(path.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 if cfg!(target_os = "macos") {
                     "Reveal in Finder"
                 } else {
@@ -1483,60 +1402,66 @@ impl ExplorerPanel {
                 } else {
                     target_paths.clone()
                 })),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Delete...",
                 "Del",
                 "trash",
                 !row.is_root,
                 MenuCommand::RequestTrash(path.clone()),
-            ));
-            entries.push(MenuEntry::Separator);
+            );
+            entries.add_separator();
 
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "Copy Path",
                 "",
                 "link",
                 true,
                 MenuCommand::CopyPath(path.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Copy Relative Path",
                 "",
                 "file-symlink-file",
                 true,
                 MenuCommand::CopyRelativePath(path.clone()),
-            ));
+            );
 
             if row.is_root && row.kind == NodeKind::WorkspaceRoot {
-                entries.push(MenuEntry::Separator);
-                entries.push(menu_item(
+                entries.add_separator();
+                menu_item(
+                    &mut entries,
                     "Remove Folder from Workspace",
                     "",
                     "remove",
                     true,
                     MenuCommand::RemoveRoot(path.clone()),
-                ));
+                );
                 self.push_workspace_entries(&mut entries, false);
             }
 
-            entries.push(MenuEntry::Separator);
-            entries.push(MenuEntry::TagSwatches(path.clone()));
+            entries.add_separator();
+            entries.add_menu("Tags", self.tag_entries(&path)).icon = "tag".to_owned();
 
             // Last, where Windows and Visual Studio have it.
-            entries.push(MenuEntry::Separator);
-            entries.push(menu_item(
+            entries.add_separator();
+            menu_item(
+                &mut entries,
                 "Properties",
                 "Alt+Enter",
                 "info",
                 true,
                 MenuCommand::Properties(path),
-            ));
+            );
         }
 
         if self.workspace.can_undo() {
-            entries.push(MenuEntry::Separator);
-            entries.push(menu_item(
+            entries.add_separator();
+            menu_item(
+                &mut entries,
                 &format!(
                     "Undo {}",
                     self.workspace
@@ -1549,187 +1474,171 @@ impl ExplorerPanel {
                 "discard",
                 true,
                 MenuCommand::Undo,
-            ));
+            );
         }
 
-        if !entries.is_empty() {
-            self.menu = Some(ContextMenu {
-                position: pos,
-                entries,
-                hovered: None,
-                hovered_tag: None,
-            });
-        }
+        self.menu = InnerMenu::open_at(entries, pos);
     }
 
     /// The workspace-file items (C# File menu, "workspace" group), shown on a root row and in the
     /// empty space of the tree: add a folder, open, save, save as, close.
-    fn push_workspace_entries(&self, entries: &mut Vec<MenuEntry>, with_open: bool) {
+    fn push_workspace_entries(&self, entries: &mut Entries, with_open: bool) {
         let has_folders = !self.workspace.is_empty();
-        entries.push(MenuEntry::Separator);
-        entries.push(menu_item(
+        entries.add_separator();
+        menu_item(
+            entries,
             "Add Folder to Workspace...",
             "",
             "new-folder",
             true,
             MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog),
-        ));
+        );
         if with_open {
-            entries.push(menu_item(
+            menu_item(
+                entries,
                 "Open Workspace...",
                 "",
                 "folder-library",
                 true,
                 MenuCommand::Request(ExplorerFolderRequest::OpenWorkspaceDialog),
-            ));
+            );
         }
-        entries.push(menu_item(
+        menu_item(
+            entries,
             "Save Workspace",
             "",
             "save",
             has_folders,
             MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: false }),
-        ));
-        entries.push(menu_item(
+        );
+        menu_item(
+            entries,
             "Save Workspace As...",
             "",
             "save-as",
             has_folders,
             MenuCommand::Request(ExplorerFolderRequest::SaveWorkspace { save_as: true }),
-        ));
-        entries.push(menu_item(
+        );
+        menu_item(
+            entries,
             "Close Workspace",
             "",
             "close",
             has_folders,
             MenuCommand::Request(ExplorerFolderRequest::CloseWorkspace),
-        ));
+        );
     }
 
     /// What the button with the plus offers.
     fn open_add_menu(&mut self, pos: Vec2) {
         let Some(folder) = self.target_folder() else { return };
-        let entries = vec![
-            menu_item("New File...", "", "new-file", true, MenuCommand::NewFile(folder.clone())),
-            menu_item("New Folder...", "", "new-folder", true, MenuCommand::NewFolder(folder)),
-            MenuEntry::Separator,
-            menu_item(
-                "Add Folder to Workspace...",
-                "",
-                "root-folder",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog),
-            ),
-        ];
-        self.menu = Some(ContextMenu { position: pos, entries, hovered: None, hovered_tag: None });
+        let mut entries = Entries::new();
+        menu_item(&mut entries, "New File...", "", "new-file", true, MenuCommand::NewFile(folder.clone()));
+        menu_item(&mut entries, "New Folder...", "", "new-folder", true, MenuCommand::NewFolder(folder));
+        entries.add_separator();
+        let add = MenuCommand::Request(ExplorerFolderRequest::AddFolderDialog);
+        menu_item(&mut entries, "Add Folder to Workspace...", "", "root-folder", true, add);
+        self.menu = InnerMenu::open_at(entries, pos);
     }
 
     /// What the row of the only folder would offer, as it has none.
-    fn only_folder_entries(&self) -> Vec<MenuEntry> {
-        let [only] = self.workspace.folders() else { return Vec::new() };
+    fn push_only_folder_entries(&self, entries: &mut Entries) {
+        let [only] = self.workspace.folders() else { return };
         let reveal = if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in File Explorer" };
         let find = ExplorerFolderRequest::FindInFolder { scope: self.workspace.scope_of(only), folder: only.clone() };
-        vec![
-            MenuEntry::Separator,
-            menu_item(
-                "Open in Terminal",
-                "",
-                "terminal",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(only.clone())),
-            ),
-            menu_item("Find in Folder...", "", "search", true, MenuCommand::Request(find)),
-            menu_item(
-                reveal,
-                "",
-                "link-external",
-                true,
-                MenuCommand::Request(ExplorerFolderRequest::Reveal(vec![only.clone()])),
-            ),
-            menu_item("Copy Path", "", "link", true, MenuCommand::CopyPath(only.clone())),
-            menu_item("Properties", "Alt+Enter", "info", true, MenuCommand::Properties(only.clone())),
-        ]
+        entries.add_separator();
+        for (label, shortcut, icon, command) in [
+            ("Open in Terminal", "", "terminal", MenuCommand::Request(ExplorerFolderRequest::OpenInTerminal(only.clone()))),
+            ("Find in Folder...", "", "search", MenuCommand::Request(find)),
+            (reveal, "", "link-external", MenuCommand::Request(ExplorerFolderRequest::Reveal(vec![only.clone()]))),
+            ("Copy Path", "", "link", MenuCommand::CopyPath(only.clone())),
+            ("Properties", "Alt+Enter", "info", MenuCommand::Properties(only.clone())),
+        ] {
+            menu_item(entries, label, shortcut, icon, true, command);
+        }
     }
 
     /// The menu of the whole tree, from the head and from the room below the rows.
     fn open_empty_menu(&mut self, pos: Vec2) {
-        let mut entries = Vec::new();
+        let mut entries = Entries::new();
         if let Some(folder) = self.target_folder() {
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "New File...",
                 "",
                 "new-file",
                 true,
                 MenuCommand::NewFile(folder.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "New Folder...",
                 "",
                 "new-folder",
                 true,
                 MenuCommand::NewFolder(folder.clone()),
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Paste",
                 "Ctrl+V",
                 "clippy",
                 self.workspace.can_paste(),
                 MenuCommand::Paste(folder),
-            ));
-            entries.push(MenuEntry::Separator);
-            entries.push(menu_item(
+            );
+            entries.add_separator();
+            menu_item(
+                &mut entries,
                 "Refresh",
                 "F5",
                 icon_names::REFRESH,
                 true,
                 MenuCommand::Refresh,
-            ));
-            entries.push(menu_item(
+            );
+            menu_item(
+                &mut entries,
                 "Collapse All",
                 "",
                 "collapse-all",
                 true,
                 MenuCommand::CollapseAll,
-            ));
+            );
             let (label, icon) =
                 if self.workspace.show_hidden() { ("Hide Hidden Files", "eye-closed") } else { ("Show Hidden Files", "eye") };
-            entries.push(menu_item(label, "", icon, true, MenuCommand::ShowHidden));
+            menu_item(&mut entries, label, "", icon, true, MenuCommand::ShowHidden);
             if self.workspace.solution_tree().is_some() {
                 let (label, icon) = match self.workspace.view_mode() {
                     ExplorerViewMode::Solution => ("Show Folders", "files"),
                     ExplorerViewMode::Folders => ("Show Solution", "project"),
                 };
-                entries.push(menu_item(label, "", icon, true, MenuCommand::ToggleView));
+                menu_item(&mut entries, label, "", icon, true, MenuCommand::ToggleView);
             }
-            entries.extend(self.only_folder_entries());
+            self.push_only_folder_entries(&mut entries);
         } else {
-            entries.push(menu_item(
+            menu_item(
+                &mut entries,
                 "Open Folder...",
                 "",
                 icon_names::FOLDER,
                 true,
                 MenuCommand::OpenFolderDialog,
-            ));
+            );
         }
         self.push_workspace_entries(&mut entries, true);
 
         if self.workspace.can_undo() {
-            entries.push(MenuEntry::Separator);
-            entries.push(menu_item(
+            entries.add_separator();
+            menu_item(
+                &mut entries,
                 "Undo Last Action",
                 "Ctrl+Z",
                 "discard",
                 true,
                 MenuCommand::Undo,
-            ));
+            );
         }
 
-        self.menu = Some(ContextMenu {
-            position: pos,
-            entries,
-            hovered: None,
-            hovered_tag: None,
-        });
+        self.menu = InnerMenu::open_at(entries, pos);
     }
 
     fn execute_menu_command(&mut self, ctx: &mut EventCtx, command: MenuCommand) {
@@ -1840,73 +1749,22 @@ impl ExplorerPanel {
     // Input handling
     // -------------------------------------------------------------------------
 
+    /// Gives the menu that is open an event before anything else. `true` when it was the menu's.
     fn handle_menu_event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let Some(menu) = self.menu.clone() else {
+        let Some(menu) = &mut self.menu else {
             return false;
         };
-        let rect = menu.placed_rect(ctx.viewport);
-
-        match &event.event {
-            InputEvent::Key {
-                key: Key::Escape,
-                down: true,
-                ..
-            } => {
-                self.menu = None;
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            InputEvent::Pointer(pointer) if pointer.kind == PointerKind::Mouse => {
-                if pointer.phase == Phase::Move {
-                    let hit = menu.hit_entry(rect, pointer.position);
-                    if let Some(active) = self.menu.as_mut() {
-                        active.hovered = hit.map(|(i, _)| i);
-                        active.hovered_tag = hit.and_then(|(_, t)| t);
-                    }
-                    ctx.redraw();
-                    return rect.contains(pointer.position);
-                }
-                if pointer.phase == Phase::Down {
-                    if let Some((idx, tag_idx)) = menu.hit_entry(rect, pointer.position) {
-                        if let Some(entry) = menu.entries.get(idx) {
-                            match entry {
-                                MenuEntry::Item {
-                                    enabled: true,
-                                    command,
-                                    ..
-                                } => {
-                                    let cmd = command.clone();
-                                    self.menu = None;
-                                    self.execute_menu_command(ctx, cmd);
-                                }
-                                MenuEntry::TagSwatches(path) => {
-                                    if let Some(swatch) = tag_idx {
-                                        let cmd = if swatch < FinderTags::ALL.len() {
-                                            MenuCommand::ToggleTag(
-                                                path.clone(),
-                                                FinderTags::ALL[swatch],
-                                            )
-                                        } else {
-                                            MenuCommand::ClearTags(path.clone())
-                                        };
-                                        self.execute_menu_command(ctx, cmd);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    } else {
-                        self.menu = None;
-                    }
-                    ctx.consume();
-                    ctx.redraw();
-                    return true;
-                }
-                false
-            }
-            _ => false,
+        let answer = menu.event(ctx, event);
+        if matches!(answer, MenuAnswer::Open) {
+            return true;
         }
+        self.menu = None;
+        ctx.redraw();
+        let is_taken = !matches!(answer, MenuAnswer::Passed);
+        if let MenuAnswer::Picked(command) = answer {
+            self.execute_menu_command(ctx, command);
+        }
+        is_taken
     }
 
     fn handle_edit_key(&mut self, ctx: &mut EventCtx, key: Key, modifiers: Modifiers) -> bool {
@@ -2220,11 +2078,11 @@ impl ExplorerPanel {
     /// The icon of a row that isn't a file.
     fn row_icon(row: &TreeRow) -> Icon {
         match row.kind {
-            NodeKind::SolutionRoot => Icon::Files,
-            NodeKind::ProjectDependencies => Icon::Layers,
-            NodeKind::ProjectReferencesGroup | NodeKind::ProjectReference => Icon::Open,
-            NodeKind::SolutionProject | NodeKind::ProjectPackagesGroup | NodeKind::PackageReference => Icon::Package,
-            _ => Icon::Group,
+            NodeKind::SolutionRoot => Icon::FILES,
+            NodeKind::ProjectDependencies => Icon::LAYERS,
+            NodeKind::ProjectReferencesGroup | NodeKind::ProjectReference => Icon::OPEN,
+            NodeKind::SolutionProject | NodeKind::ProjectPackagesGroup | NodeKind::PackageReference => Icon::PACKAGE,
+            _ => Icon::GROUP,
         }
     }
 
@@ -2237,10 +2095,10 @@ impl ExplorerPanel {
 
         let buttons = self.header_buttons(ctx.bounds);
         let max_title_right = buttons.first().map_or(header.right(), |(_, place, _)| place.x) - space::INNER;
-        SidebarHeader::paint_bar(ctx, header, title, max_title_right);
+        parts::head(ctx.canvas, ctx.theme, header, title, max_title_right);
         for (action, place, icon) in buttons.into_iter().filter(|(action, ..)| *action != HeaderAction::More || ctx.hovered || self.menu.is_some()) {
             let state = State::over(self.hovered_header == Some(action));
-            parts::button(ctx.canvas, ctx.font, ctx.theme, place, Face::icon(icon), Weight::Plain, state);
+            parts::button(ctx.canvas, ctx.font, ctx.theme, place, Face::icon(icon), Variant::Ghost, state);
         }
     }
 
@@ -2272,9 +2130,9 @@ impl ExplorerPanel {
             let t = ctx.theme;
             let is_searching = !self.workspace.filter().is_empty();
             let (icon, title, says) = match (self.workspace.is_empty(), is_searching) {
-                (true, _) => (Icon::Files, "No folder open", "Open one to see its files here."),
-                (false, true) => (Icon::Search, "No file has that in its name", "Look for text in files with Ctrl+Shift+F."),
-                (false, false) => (Icon::Group, "Nothing in this folder yet", "Begin with a file or a folder."),
+                (true, _) => (Icon::FILES, "No folder open", "Open one to see its files here."),
+                (false, true) => (Icon::SEARCH, "No file has that in its name", "Look for text in files with Ctrl+Shift+F."),
+                (false, false) => (Icon::GROUP, "Nothing in this folder yet", "Begin with a file or a folder."),
             };
             let buttons = if is_searching { Vec::new() } else { self.empty_state_buttons(ctx.bounds) };
             let stack = EmptyStack::new(vp, buttons.len());
@@ -2285,7 +2143,7 @@ impl ExplorerPanel {
             parts::word_in_middle(ctx.canvas, parts::bold(), line(stack.heading, EMPTY_HEADING_H), title, text::NAME, t.ink());
             parts::word_in_middle(ctx.canvas, ctx.font, line(stack.description, EMPTY_DESCRIPTION_H), says, text::SIDE, t.quiet());
             for (at, (place, name)) in buttons.into_iter().enumerate() {
-                let weight = if at == 0 { Weight::Main } else { Weight::Filled };
+                let weight = if at == 0 { Variant::Primary } else { Variant::Secondary };
                 parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), weight, State::over(self.hovered_empty_btn == Some(at)));
             }
             return;
@@ -2472,7 +2330,7 @@ impl ExplorerPanel {
         let (delete, cancel) = self.confirm_buttons(bar);
         for (at, place, name) in [(0, delete, "Delete"), (1, cancel, "Cancel")] {
             let state = State::over(self.hovered_confirm_btn == Some(at));
-            parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), Weight::Filled, state);
+            parts::button(ctx.canvas, ctx.font, t, place, Face::text(name), Variant::Secondary, state);
         }
     }
 }
@@ -2516,6 +2374,9 @@ impl Widget for ExplorerPanel {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if let Some(menu) = &mut self.menu {
+            menu.tick(ctx, dt);
+        }
         let events = self.workspace.poll_changes(f64::from(dt));
         if !events.is_empty() {
             self.pending_events.extend(events);
@@ -2867,80 +2728,12 @@ impl Widget for ExplorerPanel {
     }
 
     fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.menu.as_ref().map(|m| m.placed_rect(viewport))
+        self.menu.as_ref()?.bounds(viewport)
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        let Some(menu) = &self.menu else {
-            return;
-        };
-        let rect = menu.placed_rect(ctx.viewport);
-        let t = ctx.theme;
-        parts::plate(ctx.canvas, t, rect);
-        let mut y = rect.y + MENU_PAD_Y;
-
-        for (idx, entry) in menu.entries.iter().enumerate() {
-            let h = entry.height();
-            let row_rect = Rect::new(rect.x + space::NEAR, y, rect.width - space::NEAR * 2.0, h);
-            match entry {
-                MenuEntry::Separator => {
-                    parts::rule(ctx.canvas, t, row_rect.x + space::INNER, (y + h * 0.5).floor(), row_rect.width - space::INNER * 2.0);
-                }
-                MenuEntry::Item {
-                    label,
-                    shortcut,
-                    icon,
-                    enabled,
-                    ..
-                } => {
-                    let is_over = *enabled && menu.hovered == Some(idx);
-                    parts::row(ctx.canvas, t, row_rect, is_over, 0.0);
-                    let strength = if *enabled { 1.0 } else { OFF };
-                    let faded = |ink: Color| if is_over { t.chosen_ink() } else { ink.with_alpha(ink.a * strength) };
-                    let sign = Rect::new(row_rect.x + space::INNER, y, icon::USUAL, h);
-                    parts::codicon(ctx.canvas, sign, icon, icon::USUAL, faded(t.quiet()));
-                    let x = sign.right() + space::INNER;
-                    let words = Rect::new(x, y, (row_rect.right() - space::INNER - x).max(0.0), h);
-                    let end = if shortcut.is_empty() {
-                        words.right()
-                    } else {
-                        parts::word_at_end(ctx.canvas, ctx.font, words, shortcut, text::SIDE, faded(t.quiet())) - space::INNER
-                    };
-                    parts::word(ctx.canvas, ctx.font, Rect::new(x, y, (end - x).max(0.0), h), label, text::NAME, faded(t.ink()));
-                }
-                MenuEntry::TagSwatches(path) => {
-                    let active = self.workspace.tags_of(path);
-                    let start_x = rect.x + 28.0;
-                    let cy = y + h * 0.5;
-                    for (t_idx, tag) in FinderTags::ALL.iter().enumerate() {
-                        let cx = start_x + t_idx as f32 * 20.0;
-                        let rgba = tag.color();
-                        let hovered = menu.hovered == Some(idx) && menu.hovered_tag == Some(t_idx);
-                        if active.contains(*tag) || hovered {
-                            ctx.canvas.circle(
-                                Vec2::new(cx, cy),
-                                7.5,
-                                if active.contains(*tag) { t.ink() } else { t.quiet() },
-                            );
-                        }
-                        ctx.canvas.circle(
-                            Vec2::new(cx, cy),
-                            5.5,
-                            Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
-                        );
-                    }
-                    // Clear-tags button at index 7.
-                    let clear_x = start_x + 7.0 * 20.0;
-                    let clear_rect = Rect::new(clear_x - 6.0, cy - 6.0, 12.0, 12.0);
-                    let clear_color = if menu.hovered == Some(idx) && menu.hovered_tag == Some(7) {
-                        t.wrong()
-                    } else {
-                        t.quiet()
-                    };
-                    parts::sign(ctx.canvas, clear_rect, Icon::Close, icon::ARROW, clear_color);
-                }
-            }
-            y += h;
+        if let Some(menu) = &self.menu {
+            menu.paint(ctx);
         }
     }
 }
@@ -3004,12 +2797,9 @@ mod compare_tests {
         let offered = |panel: &ExplorerPanel, name: &str, selected: &[PathBuf]| {
             let row = row(panel, name);
             let path = row.path.clone().expect("a path");
-            let entries = panel.compare_entries(&row, &path, selected);
-            let label = |entry| match entry {
-                MenuEntry::Item { label, .. } => label,
-                _ => String::new(),
-            };
-            entries.into_iter().map(label).collect::<Vec<_>>()
+            let mut entries = Entries::new();
+            panel.push_compare_entries(&mut entries, &row, &path, selected);
+            entries.labels().into_iter().map(str::to_owned).collect::<Vec<_>>()
         };
         assert_eq!(offered(&panel, "a.txt", &[]), ["Select for Compare"]);
         assert!(offered(&panel, "deep", &[]).is_empty());

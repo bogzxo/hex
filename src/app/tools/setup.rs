@@ -22,9 +22,9 @@ use glam::Vec2;
 use horizon::core::{Color, Rect};
 use horizon::graphics::Font;
 use horizon::input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon::ui::controls::ButtonFace;
 use horizon::ui::{Action, Cursor, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
-use horizon_ui::controls::ButtonVariant;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::windows::{Mounted, mount_window};
@@ -327,10 +327,9 @@ impl GuidedSetupWindow {
         hovered: bool,
         theme: &horizon::ui::Theme,
     ) {
-        ButtonFace::primary_if(label, primary)
-            .hovered(hovered)
-            .px(11.5)
-            .paint(canvas, font, theme, rect);
+        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+        let face = Face::text(label).at(11.5);
+        parts::button(canvas, font, theme, rect, face, variant, State::over(hovered));
     }
 
     fn paint_pill(
@@ -368,7 +367,7 @@ impl GuidedSetupWindow {
         let ui_font = Font::ui();
         let ui_semi = ui_font.semibold();
         let mono_font = Font::mono();
-        let border = theme.hairline();
+        let border = theme.line();
         let mut hits = Vec::new();
 
         // Left navigation rail
@@ -1341,7 +1340,7 @@ impl super::super::HexApp {
                     .with_fixed_height(HEIGHT)
                     .with_resizable(Vec2::new(MIN_W, MIN_H))
                     .with_body_padding(0.0)
-                    .with_footer_button("Check Again", ButtonVariant::Ghost, CHECK_AGAIN_COMMAND);
+                    .with_footer_button("Check Again", Variant::Ghost, CHECK_AGAIN_COMMAND);
                 let window = mount_window(&mut self.ui, frame, body);
                 self.tools_state.setup.window = Some(window);
                 window

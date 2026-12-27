@@ -779,7 +779,7 @@ impl DesignerView {
     ) {
         let geometry = inspector::picker_geometry(picker.anchor, bounds, picker.swatches.len());
         let panel = geometry.panel;
-        paint_elevation(canvas, panel, 12.0, theme.elevated, Elevation::E2, theme);
+        horizon_ui::look::parts::lifted(canvas, theme, panel, 12.0, theme.elevated, Elevation::E2);
 
         // Saturation across, value up
         let square = geometry.square;

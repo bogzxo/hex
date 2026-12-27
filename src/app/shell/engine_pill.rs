@@ -14,8 +14,9 @@ use super::modes::{PILL_Z, WorkspaceMode};
 use crate::app::HexApp;
 use crate::app::commands::shortcut_for_command_id;
 use crate::bridge::AppAction;
-use crate::look::parts::Weight;
-use crate::look::{Button, Icon, height, space};
+use horizon_ui::look::parts::Variant;
+use horizon_ui::controls::Button;
+use horizon_ui::look::{Icon, height, space};
 use crate::settings::keys_shown;
 
 /// Narrower than a button that stands alone, since it belongs to Engine.
@@ -57,7 +58,7 @@ impl HexApp {
         let button = match self.shell_state.engine_pill.button {
             Some(button) => button,
             None => {
-                let button = self.ui.add(Button::of(Icon::OwnWindow));
+                let button = self.ui.add(Button::icon_tool(Icon::OWN_WINDOW));
                 self.ui.set_z(button, PILL_Z);
                 self.shell_state.engine_pill.button = Some(button);
                 button
@@ -82,9 +83,9 @@ impl HexApp {
         };
         self.ui.set_tooltip(engine, Some(&of_engine));
         self.ui.set_tooltip(button, Some(of_button.trim_end()));
-        for (id, usual) in [(engine, Weight::Plain), (button, Weight::Faint)] {
+        for (id, usual) in [(engine, Variant::Ghost), (button, Variant::Faint)] {
             if let Some(button) = self.ui.get_mut::<Button>(id) {
-                button.set_weight(if is_out { Weight::Lit } else { usual });
+                button.set_variant(if is_out { Variant::Lit } else { usual });
             }
         }
     }

@@ -13,16 +13,16 @@
 //! - [`DebugConsolePanel`]: a tab of the bottom panel.
 //! - [`HidlValuesPanel`]: a tab of the bottom panel or the sidebar.
 
+use horizon_ui::look::corner;
 use glam::Vec2;
-use horizon::ui::controls::{ButtonFace, ButtonVariant};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::AppAction;
-use crate::look::State;
-use crate::look::parts::{self, Face, Weight};
+use horizon_ui::look::State;
+use horizon_ui::look::parts::{self, Face, Variant};
 use crate::tools::Tools;
 use crate::tools::debug::{DapState, DebugManager, WhyOutcome, is_unset};
 use crate::tools::debug_console::{ConsoleEntry, ConsoleEntryKind, InputLine};
@@ -113,11 +113,8 @@ fn small_button(
     enabled: bool,
     hovered: bool,
 ) {
-    ButtonFace::new(label, ButtonVariant::Ghost)
-        .hovered(hovered)
-        .enabled(enabled)
-        .px(SMALL_PX)
-        .paint(canvas, font, theme, rect);
+    let state = State::over(hovered).unless_off(!enabled);
+    parts::button(canvas, font, theme, rect, Face::text(label).at(SMALL_PX), Variant::Ghost, state);
 }
 
 // ===========================================================================
@@ -538,17 +535,10 @@ impl Widget for DebugToolbar {
             ctx.canvas.fill_rect(bounds, ctx.theme.surface);
             ctx.canvas.fill_rect(
                 Rect::new(bounds.x, bounds.bottom() - 1.0, bounds.width, 1.0),
-                ctx.theme.hairline_strong(),
+                ctx.theme.line(),
             );
         } else {
-            horizon_ui::theme::paint_elevation(
-                ctx.canvas,
-                bounds,
-                10.0,
-                ctx.theme.elevated,
-                horizon_ui::theme::Elevation::E2,
-                ctx.theme,
-            );
+            horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, bounds, 10.0, ctx.theme.elevated, horizon_ui::theme::Elevation::E2);
             // the grip: two columns of dots
             for col in 0..2 {
                 for row in 0..3 {
@@ -649,7 +639,7 @@ impl Widget for DebugToolbar {
         if let Some(rect) = self.trust_rect(bounds) {
             // A question of trust doesn't ask for a yes with its color.
             let face = Face::text("Trust and Run");
-            parts::button(ctx.canvas, ctx.font, ctx.theme, rect, face, Weight::Filled, State::Rest);
+            parts::button(ctx.canvas, ctx.font, ctx.theme, rect, face, Variant::Secondary, State::Rest);
         }
     }
 
@@ -981,7 +971,7 @@ impl TimelineBar {
     fn mark_color(kind: MarkKind, theme: &Theme) -> Color {
         match kind {
             MarkKind::Key => theme.muted,
-            MarkKind::Print => theme.text_dim(),
+            MarkKind::Print => theme.quiet(),
             MarkKind::Reload => theme.accent,
             MarkKind::Breakpoint => WARN,
             MarkKind::Crash => theme.danger,
@@ -1811,7 +1801,7 @@ impl Widget for HidlValuesPanel {
                 if self.hover_row == Some(idx) {
                     c.rounded_rect(
                         row_rect,
-                        ctx.theme.radius(4.0),
+                        ctx.theme.radius(corner::FIELD),
                         ctx.theme.accent.with_alpha(0.22),
                     );
                 }
@@ -2226,14 +2216,7 @@ impl CausalLayer {
         let Some(why) = &self.card else {
             return;
         };
-        horizon_ui::theme::paint_elevation(
-            ctx.canvas,
-            card,
-            10.0,
-            ctx.theme.floating(),
-            horizon_ui::theme::Elevation::E2,
-            ctx.theme,
-        );
+        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, card, 10.0, ctx.theme.popup(), horizon_ui::theme::Elevation::E2);
         ctx.canvas.clipped(
             Rect::new(card.x + 12.0, card.y, card.width - 46.0, card.height),
             |c| {
@@ -2268,14 +2251,7 @@ impl CausalLayer {
     }
 
     fn paint_pins(&self, ctx: &mut Paint<'_>, panel: Rect) {
-        horizon_ui::theme::paint_elevation(
-            ctx.canvas,
-            panel,
-            8.0,
-            ctx.theme.floating(),
-            horizon_ui::theme::Elevation::E2,
-            ctx.theme,
-        );
+        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, panel, 8.0, ctx.theme.popup(), horizon_ui::theme::Elevation::E2);
         ctx.canvas.clipped(panel, |c| {
             for (index, pin) in self.pins.iter().enumerate() {
                 let row = Self::pin_row_rect(panel, index);

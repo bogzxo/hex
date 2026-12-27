@@ -8,8 +8,9 @@ use horizon_syntax::SyntaxKind;
 use horizon_ui::rich_text::syntax_color;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Density, Look, State, Tone, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Density, State, height, icon, line, space, text};
+use horizon_ui::theme::Tone;
 
 /// One line of a [`LineList`].
 #[derive(Clone, Debug, Default)]
@@ -97,7 +98,7 @@ impl LineList {
 
     /// Where the button of a line is.
     fn offer(&self, place: Rect) -> Option<Rect> {
-        let wide = parts::button_width(&Font::ui(), Face::text(self.offers?), Weight::Filled);
+        let wide = parts::button_width(&Font::ui(), Face::text(self.offers?), Variant::Secondary);
         Some(Rect::new(place.right() - wide - line::MARK, place.center().y - height::CHIP * 0.5, wide, height::CHIP))
     }
 
@@ -117,14 +118,14 @@ impl LineList {
         let mut room = Rect::new(x, place.y, (place.right() - space::INNER - x).max(0.0), place.height);
         if let Some(offer) = self.offer(place).filter(|_| is_over) {
             let state = State::over(pointer.is_some_and(|point| offer.contains(point)));
-            parts::button(canvas, font, t, offer, Face::text(self.offers.unwrap_or_default()), Weight::Filled, state);
+            parts::button(canvas, font, t, offer, Face::text(self.offers.unwrap_or_default()), Variant::Secondary, state);
             room.width = (offer.x - space::INNER - x).max(0.0);
         } else {
             let wide: f32 = line.says.iter().map(|(said, _)| font.measure(said, text::SIDE).x + space::TIGHT).sum();
             // The name is worth more than what is said of it.
             if font.measure(&line.name, text::NAME).x + space::GAP + wide <= room.width {
                 for (said, tone) in line.says.iter().rev() {
-                    let ink = if is_chosen { t.chosen_ink() } else { t.of_tone(*tone) };
+                    let ink = if is_chosen { t.chosen_ink() } else { t.ink_of(*tone) };
                     room.width = (parts::word_at_end(canvas, font, room, said, text::SIDE, ink) - space::TIGHT - x).max(0.0);
                 }
             }

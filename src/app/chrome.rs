@@ -26,9 +26,11 @@ use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
-use crate::look::files::kind_of;
-use crate::look::parts::{Joins, Weight};
-use crate::look::{Button, Icon, Look, Shape, Tone, choose, height, line, say, space, text};
+use horizon_ui::look::files::kind_of;
+use horizon_ui::look::parts::{Joins, Variant};
+use horizon_ui::controls::{Button, Shape};
+use horizon_ui::look::{Icon, height, line, space, text};
+use horizon_ui::theme::Tone;
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
 use crate::theme::WelcomeStep;
 
@@ -227,10 +229,10 @@ impl HexApp {
                 StripWord::Panel(tab) => tab.label(),
                 StripWord::Tests => "Tests",
             };
-            let id = self.ui.add(Button::new(name).shaped(Shape::Word));
+            let id = self.ui.add(Button::tool(name).shaped(Shape::Word));
             self.chrome.strip.push((word, id));
         }
-        let expand = self.ui.add(Button::of(Icon::ArrowUp));
+        let expand = self.ui.add(Button::icon_tool(Icon::ARROW_UP));
         self.ui.set_tooltip(expand, Some("Open Panel"));
         self.chrome.strip_expand = Some(expand);
         self.chrome.strip_shown = true;
@@ -240,11 +242,11 @@ impl HexApp {
     /// The Command Center on the title bar and the toolbar of the tab row, hidden until laid out.
     fn chrome_build_bars(&mut self) {
         let center = [
-            (CenterItem::Back, Button::of(Icon::ArrowLeft), format!("Go Back ({GO_BACK})")),
-            (CenterItem::Forward, Button::of(Icon::ArrowRight), format!("Go Forward ({GO_FORWARD})")),
+            (CenterItem::Back, Button::icon_tool(Icon::ARROW_LEFT), format!("Go Back ({GO_BACK})")),
+            (CenterItem::Forward, Button::icon_tool(Icon::ARROW_RIGHT), format!("Go Forward ({GO_FORWARD})")),
             (
                 CenterItem::Search,
-                Button::new(SEARCH_ALL).with_keys(keys_shown("Ctrl+P")).shaped(Shape::Field),
+                Button::tool(SEARCH_ALL).with_keys(keys_shown("Ctrl+P")).shaped(Shape::Field),
                 "Quick Open (Ctrl+P)".to_owned(),
             ),
         ];
@@ -252,18 +254,18 @@ impl HexApp {
             let id = self.chrome_add_button(button, &tip);
             self.chrome.bars.center.push((item, id));
         }
-        let run = Button::new("Run").with_icon(Icon::Play).with_keys(keys_shown("F5")).weighing(Weight::Go).joined(Joins::Right);
+        let run = Button::tool("Run").with_sign(Icon::PLAY).with_keys(keys_shown("F5")).with_variant(Variant::Go).joined(Joins::Right);
         let tools = [
-            (ToolItem::Split, Button::of(Icon::Split), "Split Editor (Ctrl+\\)"),
+            (ToolItem::Split, Button::icon_tool(Icon::SPLIT), "Split Editor (Ctrl+\\)"),
             (
                 ToolItem::OpenInEngine,
-                Button::new("Open in Engine").with_icon(Icon::Package),
+                Button::tool("Open in Engine").with_sign(Icon::PACKAGE),
                 "Edit this scene or prefab in the Engine",
             ),
             (ToolItem::Run, run, "Run (F5)"),
             (
                 ToolItem::RunMenu,
-                Button::default().that_opens().weighing(Weight::Go).joined(Joins::Left),
+                Button::default().that_opens().with_variant(Variant::Go).joined(Joins::Left),
                 "Run and Debug options",
             ),
         ];
@@ -383,10 +385,10 @@ impl HexApp {
                 CenterItem::Search => (search_x, wide, true),
             };
             if item == CenterItem::Search
-                && self.ui.get::<Button>(id).is_some_and(|button| button.text() != said)
+                && self.ui.get::<Button>(id).is_some_and(|button| button.label != said)
                 && let Some(button) = self.ui.get_mut::<Button>(id)
             {
-                button.set_text(said);
+                said.clone_into(&mut button.label);
             }
             place(&mut self.ui, id, vec2(x, y), vec2(width, height::BUTTON));
             self.ui.set_visible(id, shown);
@@ -545,7 +547,7 @@ impl HexApp {
             body.height.round().to_bits(),
         ];
         if self.chrome.welcome_laid != Some(key) {
-            self.welcome.layout(&mut self.ui, body, &self.theme);
+            self.welcome.layout(&mut self.ui, body);
             self.chrome.welcome_laid = Some(key);
         }
         place(
@@ -809,14 +811,14 @@ impl HexApp {
                 && !agents_on
                 && self.sidebar_visible
                 && self.sidebar_view == view;
-            choose(&mut self.ui, id, selected);
+            Button::select(&mut self.ui, id, selected);
         }
         for &(entry_id, id) in &self.activity_extra {
             let selected = match entry_id {
                 "testing" => testing_on,
                 _ => false,
             };
-            choose(&mut self.ui, id, selected);
+            Button::select(&mut self.ui, id, selected);
         }
 
         self.chrome_say_what_holds();
@@ -850,18 +852,18 @@ impl HexApp {
         let git = self.activity_buttons.iter().find(|(view, _)| *view == SidebarView::SourceControl).map(|(_, id)| *id);
         if let Some(git) = git {
             let says = if changes == 0 { String::new() } else { changes.to_string() };
-            say(&mut self.ui, git, &says, Tone::Quiet);
+            Button::say(&mut self.ui, git, &says, Tone::Neutral);
         }
         for &(word, id) in &self.chrome.strip {
             let (says, tone) = match word {
-                StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Wrong),
-                StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Held),
+                StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Danger),
+                StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Warning),
                 StripWord::Panel(BottomTab::Output) => self.terminal_state.last_task.clone().unwrap_or_default(),
-                StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Wrong),
-                StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Go),
+                StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Danger),
+                StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Success),
                 _ => Default::default(),
             };
-            self.layout_dirty |= say(&mut self.ui, id, &says, tone);
+            self.layout_dirty |= Button::say(&mut self.ui, id, &says, tone);
         }
     }
 
@@ -1064,14 +1066,14 @@ impl HexApp {
             // Hide or Show on the page is the person's, the setting only says where it started.
             let hidden = self.settings.borrow().welcome_checklist_hidden;
             self.welcome
-                .set_checklist_hidden(&mut self.ui, hidden, &self.theme);
+                .set_checklist_hidden(&mut self.ui, hidden);
             self.chrome.welcome_laid = None;
         }
         let steps = self.chrome_welcome_steps();
         let agents_visible =
             !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic);
         self.welcome
-            .set_agents_visible(&mut self.ui, agents_visible, &self.theme);
+            .set_agents_visible(&mut self.ui, agents_visible);
         self.welcome.set_checklist(&mut self.ui, steps, &self.theme);
     }
 

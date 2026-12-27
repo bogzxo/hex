@@ -89,7 +89,7 @@ impl HexApp {
             },
         );
         let mut cite = Button::new("+ Cite line");
-        cite.set_flat(true);
+        cite.set_variant(horizon_ui::look::Variant::Ghost);
         let cite_btn = self.ui.add_child(panel, cite);
         self.ui.set_style(
             cite_btn,
@@ -102,7 +102,7 @@ impl HexApp {
             },
         );
         let mut close = Button::new("\u{00D7}");
-        close.set_flat(true);
+        close.set_variant(horizon_ui::look::Variant::Ghost);
         let close_btn = self.ui.add_child(panel, close);
         self.ui.set_style(
             close_btn,
@@ -195,7 +195,7 @@ impl HexApp {
                 break;
             }
             let mut btn = Button::new(&label);
-            btn.set_flat(true);
+            btn.set_variant(horizon_ui::look::Variant::Ghost);
             let id = self.ui.add_child(panel, btn);
             self.ui.set_style(
                 id,
@@ -226,7 +226,7 @@ impl HexApp {
             return id;
         }
         let mut btn = Button::new("Quick Note");
-        btn.primary = true;
+        btn.set_variant(horizon_ui::look::Variant::Primary);
         let id = self.ui.add(btn);
         let bottom = self.chrome_float_floor() + 8.0;
         self.ui.set_style(

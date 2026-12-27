@@ -251,11 +251,11 @@ fn biome_looks() -> &'static [Option<Image>] {
 
 /// A choice in the panel of the brush. Whoever paints has to see at a glance with what.
 fn paint_choice(ctx: &mut Paint<'_>, rect: Rect, name: &str, active: bool) {
-    let name = crate::theme::fit(ctx.font, name, 13.0, rect.width - 12.0);
+    let name = horizon_ui::look::parts::fit(ctx.font, name, 13.0, rect.width - 12.0);
     if !active {
         return pill(ctx, rect, &name, false);
     }
-    ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+    ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.chosen());
     ctx.canvas.stroke_rect(rect, 5.0, 1.5, ctx.theme.accent);
     let left = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
     label(ctx.canvas, ctx.font, &name, rect.x + left.max(4.0), rect.center().y - 8.0, ctx.theme.text);
@@ -287,7 +287,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
         let width = (panel.width - 12.0) / modes.len() as f32;
         for (number, (one, name, says)) in modes.into_iter().enumerate() {
             let rect = Rect::new(panel.x + 6.0 + number as f32 * width, panel.y + 4.0, width, 26.0);
-            let color = if one == mode { ctx.theme.text } else { ctx.theme.readable_muted() };
+            let color = if one == mode { ctx.theme.text } else { ctx.theme.quiet() };
             let middle = (rect.width - ctx.font.measure(name, 13.0).x) * 0.5;
             label(ctx.canvas, ctx.font, name, rect.x + middle, rect.y + 5.0, color);
             if one == mode {
@@ -309,7 +309,7 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
             let rect = place(3, at % 3, y + (at / 3) as f32 * TILES, TILES - 6.0);
             let is_active = active == Some(tab.paints);
             if is_active {
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.accent_tint());
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.chosen());
             }
             let looks = Rect::new(rect.x + 2.0, rect.y + 2.0, rect.width - 4.0, (rect.width - 4.0) / 1.5);
             if let Paints::Biome(which) = tab.paints
@@ -317,9 +317,9 @@ fn paint_brush(ctx: &mut Paint<'_>, area: Rect, rows: &[Vec<Tab>], brush: &Brush
             {
                 ctx.canvas.image(image, looks, Color::WHITE);
             }
-            let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.hairline()) };
+            let (width, color) = if is_active { (2.0, ctx.theme.accent) } else { (1.0, ctx.theme.line()) };
             ctx.canvas.stroke_rect(rect, 5.0, width, color);
-            let name = crate::theme::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
+            let name = horizon_ui::look::parts::fit(ctx.font, &tab.name, 13.0, rect.width - 4.0);
             let middle = (rect.width - ctx.font.measure(&name, 13.0).x) * 0.5;
             label(ctx.canvas, ctx.font, &name, rect.x + middle.max(2.0), looks.bottom() + 5.0, ctx.theme.text);
             hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
@@ -388,18 +388,18 @@ fn paint_trouble(ctx: &mut Paint<'_>, area: Rect, first: &str, why: &str, middle
     lines.extend(wrap(ctx.font, why, 13.0, width - 32.0));
     let height = lines.len() as f32 * 21.0 + 24.0;
     let rect = Rect::new(area.center().x - width * 0.5, middle - height * 0.5, width, height);
-    ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
+    ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.popup());
     ctx.canvas.fill_rect(Rect::new(rect.x, rect.y + 6.0, 3.0, height - 12.0), ctx.theme.danger);
     for (row, line) in lines.iter().enumerate() {
-        let (size, ink) = if row < title { (14.0, ctx.theme.text) } else { (13.0, ctx.theme.text_dim()) };
+        let (size, ink) = if row < title { (14.0, ctx.theme.text) } else { (13.0, ctx.theme.quiet()) };
         ctx.canvas.text(ctx.font, line, Vec2::new(rect.x + 16.0, rect.y + 12.0 + row as f32 * 21.0), size, ink);
     }
 }
 
 /// The ground of a panel over the picture, where a click is not meant for the scene.
 fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
-    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.floating());
-    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.hairline());
+    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.popup());
+    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.line());
     hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
 }
 
@@ -408,7 +408,7 @@ fn paint_sliders(ctx: &mut Paint<'_>, panel: Rect, sliders: &[(f32, String); 3],
     for (which, (share, says)) in sliders.iter().enumerate() {
         let track = track(panel, which);
         label(ctx.canvas, ctx.font, says, track.x, track.y - 20.0, ctx.theme.text);
-        ctx.canvas.rounded_rect(track, 2.0, ctx.theme.raised());
+        ctx.canvas.rounded_rect(track, 2.0, ctx.theme.filled());
         let filled = Rect::new(track.x, track.y, track.width * share, track.height);
         ctx.canvas.rounded_rect(filled, 2.0, ctx.theme.accent);
         ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 6.0, ctx.theme.accent);
@@ -1393,7 +1393,7 @@ impl EngineWorkspaceView {
             if rect.right() > area.right() - 8.0 {
                 break;
             }
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.raised());
+            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.filled());
             let over = self.hover.is_some_and(|point| rect.contains(point));
             let look = if on { Button::On } else { Button::Plain };
             icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
@@ -1454,7 +1454,7 @@ impl EngineWorkspaceView {
             if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
                 let width = ctx.font.measure(says, 13.0).x + 16.0;
                 let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
                 label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
@@ -1475,7 +1475,7 @@ impl EngineWorkspaceView {
         }
         let says_at_the_foot = |ctx: &mut Paint<'_>, says: &str| {
             let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(says, 13.0).x + 20.0, 26.0);
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
             label(ctx.canvas, ctx.font, says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
         };
         if paints.is_none() && !rows.is_empty() && self.hover.is_some_and(|point| area.contains(point)) {
@@ -1497,8 +1497,8 @@ impl EngineWorkspaceView {
                 // Beside the pointer, and not out of the viewport.
                 let x = (point.x + 14.0).min(area.right() - width - 8.0).max(area.x);
                 let rect = Rect::new(x, (point.y + 18.0).min(area.bottom() - 32.0), width, 24.0);
-                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
-                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.hairline_strong());
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
+                ctx.canvas.stroke_rect(rect, 5.0, 1.0, ctx.theme.line());
                 label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
             if !view.brush.is_painting() {

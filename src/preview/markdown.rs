@@ -13,6 +13,8 @@
 //!   `:line:col` or `#L42`, all confined to the [`PreviewScope`];
 //! * the page is rebuilt from the text at most every 0.15 s while it is being typed.
 
+use horizon_ui::look::text;
+use horizon_ui::look::corner;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -186,7 +188,7 @@ impl PictureCache {
 /// md.begin_document(&mut ui, Some(path), workspace_folders);   // on tab change
 /// // every tick:
 /// md.sync_with(&mut ui, document_version, dt, &theme, || editor_text());
-/// md.layout(&mut ui, preview_rect, &theme);                     // on resize
+/// md.layout(&mut ui, preview_rect);                             // on resize
 /// // for every action the Ui produced:
 /// if let Some(event) = md.handle_action(&mut ui, widget, &action, &theme) { ... }
 /// ```
@@ -281,7 +283,7 @@ impl MarkdownPreview {
         let scroll = ui.add_child(root, ScrollPanel::new());
         let mut paper = Panel::new();
         paper.color = Some(c.editor_bg.with_alpha(1.0));
-        paper.radius = c.corner_radius;
+        paper.radius = theme.ui_theme().radius(corner::BUTTON);
         paper.outline = Some(c.border);
         let page = ui.add_child(scroll, paper);
         self.mounted = Some(Mounted {
@@ -325,11 +327,11 @@ impl MarkdownPreview {
         }
         if let Some(p) = ui.get_mut::<Panel>(page) {
             p.color = Some(c.editor_bg.with_alpha(1.0));
-            p.radius = c.corner_radius;
+            p.radius = theme.ui_theme().radius(corner::BUTTON);
             p.outline = Some(c.border);
         }
         self.restyle(ui, theme);
-        self.layout(ui, self.last_bounds, theme);
+        self.layout(ui, self.last_bounds);
     }
 
     /// The code zoom (C# `settings.CodeZoom`): page width and text size scale with it.
@@ -340,7 +342,7 @@ impl MarkdownPreview {
         }
         self.zoom = zoom;
         self.restyle(ui, theme);
-        self.layout(ui, self.last_bounds, theme);
+        self.layout(ui, self.last_bounds);
     }
 
     // ---- the document ------------------------------------------------------------------
@@ -518,7 +520,6 @@ impl MarkdownPreview {
         ui: &mut Ui,
         id: WidgetId,
         action: &Action,
-        theme: &Theme,
     ) -> Option<PreviewEvent> {
         match action {
             Action::Custom(url) if self.text_ids.contains(&id) => self.follow(ui, url),
@@ -543,7 +544,7 @@ impl MarkdownPreview {
                 if toggle_details(&mut self.nodes, id) {
                     let visible = true;
                     show_nodes(ui, &self.nodes, visible);
-                    self.layout(ui, self.last_bounds, theme);
+                    self.layout(ui, self.last_bounds);
                 }
                 None
             }
@@ -597,8 +598,7 @@ impl MarkdownPreview {
             for (_level, title, slug) in headings.into_iter().take(12) {
                 let label: String = title.chars().take(24).collect();
                 let mut btn = Button::new(label);
-                btn.set_flat(true);
-                btn.set_animated(false);
+                btn.set_variant(horizon_ui::look::Variant::Ghost);
                 if let Some(id) = self.adopt(ui, btn) {
                     ui.set_tooltip(id, Some(format!("Jump to #{slug}").as_str()));
                     self.toc_buttons.push((id, slug));
@@ -608,7 +608,7 @@ impl MarkdownPreview {
         let blocks = split_blocks(source);
         self.nodes = self.build_nodes(ui, &blocks);
         self.restyle(ui, theme);
-        self.layout(ui, self.last_bounds, theme);
+        self.layout(ui, self.last_bounds);
     }
 
     fn scroll_id(&self) -> Option<WidgetId> {
@@ -714,8 +714,7 @@ impl MarkdownPreview {
                         continue;
                     };
                     let mut copy = Button::new("Copy");
-                    copy.set_flat(true);
-                    copy.set_animated(false);
+                    copy.set_variant(horizon_ui::look::Variant::Ghost);
                     let _ = copy.set_icon("copy");
                     let Some(copy_id) = self.adopt(ui, copy) else {
                         continue;
@@ -766,8 +765,7 @@ impl MarkdownPreview {
                         continue;
                     };
                     let mut header = Button::new(summary.clone());
-                    header.set_flat(true);
-                    header.set_animated(false);
+                    header.set_variant(horizon_ui::look::Variant::Ghost);
                     header.set_align_origin(Origin::Left);
                     let _ = header.set_icon(if *open { "chevron-down" } else { "chevron-right" });
                     let Some(header_id) = self.adopt(ui, header) else {
@@ -915,8 +913,7 @@ impl MarkdownPreview {
             && let Some(scroll) = self.scroll_id()
         {
             let mut button = Button::new(alt.clone());
-            button.set_flat(true);
-            button.set_animated(false);
+            button.set_variant(horizon_ui::look::Variant::Ghost);
             let _ = button.set_icon("link-external");
             let id = add_prose(ui, scroll, button);
             self.owned.push(id);
@@ -933,10 +930,8 @@ impl MarkdownPreview {
     /// Colours and sizes every widget of the page from the theme and the zoom.
     fn restyle(&mut self, ui: &mut Ui, theme: &Theme) {
         let c = theme.colors();
-        let ty = theme.typography();
-        let font = Font::ui();
-        let body = ty.body_px(&font) * self.zoom;
-        let caption = ty.caption_px(&font) * self.zoom;
+        let body = text::NAME * self.zoom;
+        let caption = text::SMALL * self.zoom;
         let mut frames: Vec<WidgetId> = Vec::new();
         let mut code_frames: Vec<WidgetId> = Vec::new();
         let mut alerts: Vec<(AlertKind, WidgetId, WidgetId, WidgetId)> = Vec::new();
@@ -978,7 +973,7 @@ impl MarkdownPreview {
         }
         for id in code_frames {
             if let Some(p) = ui.get_mut::<Panel>(id) {
-                p.color = Some(ut.sunken());
+                p.color = Some(ut.field());
                 p.outline = Some(c.subtle_border);
             }
         }
@@ -1024,7 +1019,7 @@ impl MarkdownPreview {
     // ---- layout ------------------------------------------------------------------------
 
     /// Places the preview in `bounds` and the page's blocks inside it.
-    pub fn layout(&mut self, ui: &mut Ui, bounds: Rect, theme: &Theme) {
+    pub fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
         self.last_bounds = bounds;
         let Some(m) = &self.mounted else {
             return;
@@ -1071,7 +1066,7 @@ impl MarkdownPreview {
             ui,
             font: &font,
             placed: &mut self.placed,
-            body_px: theme.typography().body_px(&font) * self.zoom,
+            body_px: text::NAME * self.zoom,
         };
         y = layout_nodes(&mut ctx, &self.nodes, x, y, text_w);
         let content = (y + PAGE_BOTTOM - SPACING).max(bounds.height);
@@ -1594,7 +1589,7 @@ mod tests {
             page.mount(&mut ui, None, &theme);
             page.set_visible(&mut ui, true);
             let window = Rect::new(0.0, 0.0, 1000.0, 800.0);
-            page.layout(&mut ui, window, &theme);
+            page.layout(&mut ui, window);
             page.set_source(&mut ui, source, &theme);
             for after in [Font::ui(), Font::mono()] {
                 ui.font = after;

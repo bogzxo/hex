@@ -5,8 +5,8 @@ use horizon_ui::Paint;
 
 use super::super::{Hit, Region};
 use super::{Around, AssetsDock, Severity, location};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, Rows, State, height, icon, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, Rows, State, height, icon, space, text};
 
 /// What the choice of a kind of line says, and how wide each of them is.
 const KINDS: [(Option<Severity>, &str); 4] =
@@ -33,11 +33,11 @@ impl AssetsDock {
 
     pub(super) fn paint_console_tools(&self, ctx: &mut Paint<'_>, area: Rect, around: &Around<'_>, hits: &mut Vec<Region>) {
         let (t, font) = (ctx.theme, ctx.font);
-        let clear = Face::text("Clear").with_icon(Icon::Trash);
-        let wide = parts::button_width(font, clear, Weight::Plain);
+        let clear = Face::text("Clear").with_icon(Icon::TRASH);
+        let wide = parts::button_width(font, clear, Variant::Ghost);
         let button = Rect::new(area.right() - wide, area.center().y - height::BUTTON * 0.5, wide, height::BUTTON);
         let state = State::over(around.is_over(button)).unless_off(self.console.is_empty());
-        parts::button(ctx.canvas, font, t, button, clear, Weight::Plain, state);
+        parts::button(ctx.canvas, font, t, button, clear, Variant::Ghost, state);
         hits.push(Region::new(button, Hit::ClearConsole, "Take away every line"));
 
         let one = KIND.min((button.x - space::GAP - area.x).max(0.0) / KINDS.len() as f32);
@@ -76,8 +76,8 @@ impl AssetsDock {
                 parts::row(canvas, t, row, false, if place.is_some() && around.is_over(visible) { 1.0 } else { 0.0 });
                 let (sign, ink) = match line.severity {
                     Severity::Info => (None, t.ink()),
-                    Severity::Warn => (Some(Icon::Warning), t.held()),
-                    Severity::Error => (Some(Icon::Error), t.wrong()),
+                    Severity::Warn => (Some(Icon::WARNING), t.held()),
+                    Severity::Error => (Some(Icon::ERROR), t.wrong()),
                 };
                 if let Some(sign) = sign {
                     parts::sign(canvas, Rect::new(row.x + space::TIGHT, row.y, icon::USUAL, row.height), sign, icon::USUAL, ink);

@@ -21,9 +21,9 @@ use super::runtime::WorkerTaskSpan;
 use super::thumb_store::ThumbStore;
 use super::thumbs::{Performer, ThumbCache};
 use super::{Hit, Region};
-use crate::look::files::{self, Kind};
-use crate::look::parts;
-use crate::look::{Density, Look, Rows, State, height, space};
+use horizon_ui::look::files::{self, Kind};
+use horizon_ui::look::parts;
+use horizon_ui::look::{Density, Rows, State, height, space};
 
 mod cards;
 mod clip_files;

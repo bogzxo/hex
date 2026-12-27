@@ -15,7 +15,7 @@ use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget, WidgetId};
 use super::HexApp;
 use super::lightness::{ACTION_CLOSE, CARD_W, Helper, Lightness, LightnessCard};
 use super::readiness::{BAR_H, Need, Readiness, ReadinessBar, ReadinessEvent};
-use crate::bridge::{AppAction, BottomTab, DiagnosticItem, SidebarView};
+use crate::bridge::{AppAction, DiagnosticItem};
 use crate::tools::explain::{ExplainPrefs, Explanation, Lang, Problem, explain};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
 

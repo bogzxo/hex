@@ -6,7 +6,8 @@
 use std::cell::{Cell, RefCell};
 
 use glam::Vec2;
-use horizon::ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State};
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
@@ -29,7 +30,7 @@ fn expert_lines(hit: Hit) -> Option<&'static [&'static str]> {
 }
 
 fn hairline(theme: &horizon_ui::Theme) -> Color {
-    theme.hairline()
+    theme.line()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,11 +201,10 @@ impl HidlBuildCenterWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        ButtonFace::primary_if(label, primary)
-            .hovered(self.hover == Some(hit))
-            .icon(icon)
-            .px(SMALL_PX)
-            .paint(ctx.canvas, &Font::ui(), ctx.theme, rect);
+        let mut face = Face::text(label).at(SMALL_PX);
+        face.icon = icon.and_then(Icon::named);
+        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+        parts::button(ctx.canvas, &Font::ui(), ctx.theme, rect, face, variant, State::over(self.hover == Some(hit)));
         hits.push((rect, hit));
     }
 

@@ -36,7 +36,7 @@ use crate::engine::publish::PublishDialog;
 use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
-use crate::look::{Look, Mark};
+use crate::look::Mark;
 use crate::theme::Theme;
 
 /// The Ui that has the Engine workspace.
@@ -966,7 +966,7 @@ impl HexApp {
 
     fn engine_window_draw(&mut self, c: &mut SceneContext<'_>, frame: &mut Frame) {
         let Some(out) = &mut self.engine_state.out else { return };
-        frame.clear_color = out.ui.theme.ground();
+        frame.clear_color = out.ui.theme.window();
         frame.draw_ui(&mut out.ui);
         let Some(view) = out.ui.get::<EngineWorkspaceView>(out.view) else { return };
         view.draw_3d(c.resources.get::<Card>(), frame);
@@ -1110,7 +1110,7 @@ impl Out {
             return;
         }
         self.status.shown = (errors, warnings, message.to_owned(), game);
-        let ink = self.ui.theme.of_tone(tone_of_problems(errors, warnings));
+        let ink = self.ui.theme.ink_of(tone_of_problems(errors, warnings));
         if let Some(row) = self.ui.get_mut::<StatusBar>(self.status.bar) {
             row.set_text(self.status.problems, status_problems_text(errors, warnings));
             if let Some(item) = row.item_mut(self.status.problems) {

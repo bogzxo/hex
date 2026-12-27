@@ -41,12 +41,12 @@ pub use menus::{
     build_comparison_menu, build_editor_context_menu, build_tab_context_menu, build_terminal_menu, menu_index,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
-pub(crate) use typography::fit;
 pub use typography::{CodeFont, Typography};
 pub use welcome::{
     WelcomeStep, WelcomeView, file_icon_for_path, has_layouts_near, middle_truncate,
 };
 
+use horizon_ui::look::corner;
 use horizon_core::Color;
 use horizon_graphics::Font;
 use horizon_ui::Ui;
@@ -90,7 +90,7 @@ impl Default for Theme {
     /// Cheap, side-effect-free Solstice workbench identity (no HIDL parsing or image decode).
     fn default() -> Self {
         let ui_theme = palette::with_readable_quiet_text(palette::solstice_default_ui_theme());
-        let flush = catalog::is_flush(ui_theme.radius(6.0), USUAL_THEME, false);
+        let flush = catalog::is_flush(ui_theme.radius(corner::BUTTON), USUAL_THEME, false);
         let colors = WorkbenchColors::from_ui_theme(&ui_theme, None, flush);
         let terminal_palette = TerminalAnsiPalette::from_skin_and_theme(None, &ui_theme);
         Self {
@@ -460,34 +460,19 @@ impl Theme {
         };
         let ui_theme = palette::with_readable_quiet_text(pack.apply_to_theme(&base));
         let pal = pack.palette(&base);
-        let flush = catalog::is_flush(ui_theme.radius(6.0), key, self.glassy);
+        let flush = catalog::is_flush(ui_theme.radius(corner::BUTTON), key, self.glassy);
         self.key = key.to_owned();
         self.title = catalog::theme_title(key).to_owned();
         self.family = catalog::family_of(USUAL_SKIN, key).to_owned();
         self.terminal_palette = TerminalAnsiPalette::from_skin_and_theme(Some(&pack), &ui_theme);
         self.colors = WorkbenchColors::from_ui_theme(&ui_theme, Some(&pal), flush);
         self.ui_theme = ui_theme;
-        if let Some(body) = ui_theme.metrics.body_scale {
-            self.typography.body_scale = body;
-        }
-        if let Some(caption) = ui_theme.metrics.caption_scale {
-            self.typography.caption_scale = caption;
-        }
-        if let Some(heading) = ui_theme.metrics.heading_scale {
-            self.typography.heading_scale = heading;
-        }
-        if let Some(title) = ui_theme.metrics.title_scale {
-            self.typography.title_scale = title;
-        }
-        if let Some(font_size) = ui_theme.metrics.font_size {
-            self.typography.ui_font_size = font_size;
-        }
         self.skin_pack = Some(pack);
         Ok(())
     }
 
     fn refresh_colors(&mut self) {
-        let flush = catalog::is_flush(self.ui_theme.radius(6.0), &self.key, self.glassy);
+        let flush = catalog::is_flush(self.ui_theme.radius(corner::BUTTON), &self.key, self.glassy);
         let pal = self.skin_pack.as_ref().map(|p| {
             let base = if catalog::is_light_variant(USUAL_SKIN, &self.key) {
                 UiTheme::light()
