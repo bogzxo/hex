@@ -547,11 +547,10 @@ impl HexApp {
         let Some(open) = self.notebooks_state.open.as_mut() else {
             return false;
         };
-        let mut text = file::write(&open.notebook);
-        if open.on_disk.as_ref().is_some_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n")) {
-            text = text.replace('\n', "\r\n");
-        }
-        if let Err(error) = write_atomic(&path, text.as_bytes()) {
+        let text = file::write(&open.notebook);
+        // A file that has these bytes already keeps its date too.
+        let same = std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes());
+        if !same && let Err(error) = write_atomic(&path, text.as_bytes()) {
             self.set_status(format!("Could not save {}: {error}", path.display()), true);
             return false;
         }

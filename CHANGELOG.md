@@ -36,6 +36,7 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
 - **The Explorer leaves out `.hex`,** where HexRS keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
 - The panels at the sides keep their width when the window gets another size, and also at the next start.
+- **A notebook is saved the way its file was.** Only the cells that somebody changed or ran get new text in the file, and everything else keeps its bytes, so Git shows what was done and nothing more. HexRS used to write the whole file anew with its own indent and order. Opening a notebook whose output has a progress bar no longer turns that output into code of its cell.
 
 ## Release 17
 
