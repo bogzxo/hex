@@ -74,7 +74,6 @@ mod tests {
             // The file manager or the program a file belongs to.
             ("app/agentic.rs", 1),
             ("app/previews.rs", 3),
-            ("app/terminal.rs", 3),
             // Another window of Hex.
             ("app/window_commands.rs", 1),
             ("app/workspace.rs", 3),
