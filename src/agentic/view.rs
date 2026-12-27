@@ -23,7 +23,7 @@ use super::markdown::{
     InlineSpan, MdBlock, SyntaxKind, diff_changed_spans, parse_markdown, tokenize_code_line,
 };
 use super::model::{ChatState, PermissionMode, PlanItem, PlanState, ProviderKind, Role, Stage};
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 
 mod context;
 mod turns;
@@ -1143,7 +1143,7 @@ impl AgenticView {
         }
         // the fleet
         if fleet_w >= 96.0 {
-            let hdr_h = crate::look::height::HEAD;
+            let hdr_h = horizon_ui::look::height::HEAD;
             let show_actions = fleet_w >= 152.0;
             if show_actions {
                 let by = fleet.y + (hdr_h - 28.0) * 0.5;
@@ -1905,12 +1905,12 @@ impl Widget for AgenticView {
         }
         if frame.fleet.width >= 96.0 {
             let f = frame.fleet;
-            let hdr_h = crate::look::height::HEAD;
+            let hdr_h = horizon_ui::look::height::HEAD;
             let show_actions = f.width >= 152.0;
             // Unified 36 px PaneHeader: 15 px semibold elided title + 28×28 16 px-Codicon buttons + hairline.
             ctx.canvas.fill_rect(
                 Rect::new(f.x, f.y + hdr_h - 1.0, f.width, 1.0),
-                theme.hairline(),
+                theme.line(),
             );
             let title_font = ctx.font.semibold();
             let title_limit = if show_actions {
@@ -1937,7 +1937,7 @@ impl Widget for AgenticView {
                         sys_btn,
                         6.0,
                         if self.systems_popover_open {
-                            theme.accent_tint()
+                            theme.chosen()
                         } else {
                             theme.hover
                         },
@@ -1949,12 +1949,12 @@ impl Widget for AgenticView {
                     sys_btn,
                     16.0,
                     if self.systems_popover_open {
-                        theme.accent_text()
+                        theme.chosen_ink()
                     } else {
-                        theme.text_dim()
+                        theme.quiet()
                     },
                 ) {
-                    ring(ctx, sys_btn.center(), 5.5, theme.text_dim());
+                    ring(ctx, sys_btn.center(), 5.5, theme.quiet());
                 }
                 let t = Rect::new(f.x + f.width - 66.0, by, 28.0, 28.0);
                 if hovered(Hit::FleetToggle) {
@@ -1965,19 +1965,19 @@ impl Widget for AgenticView {
                     "layout-sidebar-left",
                     t,
                     16.0,
-                    theme.text_dim(),
+                    theme.quiet(),
                 ) {
                     ctx.canvas.stroke_rect(
                         Rect::new(t.x + 7.0, t.y + 8.0, 14.0, 12.0),
                         2.0,
                         1.2,
-                        theme.text_dim(),
+                        theme.quiet(),
                     );
                     ctx.canvas.line(
                         Vec2::new(t.x + 12.0, t.y + 8.0),
                         Vec2::new(t.x + 12.0, t.y + 20.0),
                         1.2,
-                        theme.text_dim(),
+                        theme.quiet(),
                     );
                 }
                 let p = Rect::new(f.x + f.width - 36.0, by, 28.0, 28.0);
@@ -2008,12 +2008,12 @@ impl Widget for AgenticView {
                 f.x + PAD,
                 f.y + 42.0,
                 SMALL_PX,
-                theme.text_dim(),
+                theme.quiet(),
             );
 
             // filter box
             let filter = Rect::new(f.x + PAD, f.y + 62.0, f.width - 2.0 * PAD, 28.0);
-            ctx.canvas.rounded_rect(filter, 6.0, theme.sunken());
+            ctx.canvas.rounded_rect(filter, 6.0, theme.field());
             ctx.canvas.stroke_rect(
                 filter,
                 6.0,
@@ -2021,7 +2021,7 @@ impl Widget for AgenticView {
                 if self.focus == Some(Focus::Filter) {
                     theme.accent
                 } else {
-                    theme.hairline()
+                    theme.line()
                 },
             );
             let clear = Rect::new(filter.right() - 25.0, filter.y + 2.0, 23.0, 24.0);
@@ -2044,7 +2044,7 @@ impl Widget for AgenticView {
             };
             ctx.canvas.clipped(filter_text, |canvas| {
                 let (text, ink) = if self.filter.text.is_empty() {
-                    ("Filter chats", theme.text_faint())
+                    ("Filter chats", theme.quiet())
                 } else {
                     (self.filter.text.as_str(), theme.text)
                 };
@@ -2264,7 +2264,7 @@ impl Widget for AgenticView {
                 if active {
                     theme.accent
                 } else {
-                    theme.hairline()
+                    theme.line()
                 },
             );
         }
@@ -2341,7 +2341,7 @@ impl Widget for AgenticView {
                     rect.y + 7.0,
                     SMALL_PX + 1.0,
                     if active {
-                        theme.accent_text()
+                        theme.chosen_ink()
                     } else {
                         theme.text
                     },
@@ -2467,7 +2467,7 @@ impl Widget for AgenticView {
                 frame.stage.width,
                 1.0,
             ),
-            theme.hairline(),
+            theme.line(),
         );
         let status_color = if self.snap.status_is_error {
             theme.danger
@@ -2516,7 +2516,7 @@ impl Widget for AgenticView {
             if composer_focused {
                 theme.accent
             } else {
-                theme.hairline_strong()
+                theme.line()
             },
         );
         if hovered(Hit::ComposerGrip) || matches!(self.drag, Some(Drag::ComposerHeight { .. })) {
@@ -2634,7 +2634,7 @@ impl Widget for AgenticView {
             if sendable {
                 theme
                     .accent
-                    .lerp(theme.accent_text(), self.interaction(Hit::Send) * 0.28)
+                    .lerp(theme.chosen_ink(), self.interaction(Hit::Send) * 0.28)
             } else {
                 theme.surface
             },
@@ -3377,7 +3377,7 @@ impl AgenticView {
             .shadow(menu, 8.0, 14.0, subtle_shadow(&theme, 0.4));
         ctx.canvas.rounded_rect(menu, 8.0, theme.elevated);
         ctx.canvas
-            .stroke_rect(menu, 8.0, 1.0, theme.hairline_strong());
+            .stroke_rect(menu, 8.0, 1.0, theme.line());
         text_semibold(
             ctx,
             "Recent chats",
@@ -3498,13 +3498,13 @@ impl AgenticView {
             "sparkle",
             icon_rect,
             28.0,
-            theme.text_dim().with_alpha(0.7),
+            theme.quiet().with_alpha(0.7),
         ) {
             ring(
                 ctx,
                 icon_rect.center(),
                 11.0,
-                theme.text_dim().with_alpha(0.7),
+                theme.quiet().with_alpha(0.7),
             );
         }
         let title = "Ask the agent";
@@ -3527,7 +3527,7 @@ impl AgenticView {
                 (cx - w * 0.5).round(),
                 hy,
                 FONT_PX,
-                theme.text_dim(),
+                theme.quiet(),
             );
             hy += 18.0;
         }
@@ -3541,8 +3541,8 @@ impl AgenticView {
             }
             let hot = self.hover == Some(Hit::Starter(starter));
             ctx.canvas
-                .rounded_rect(card, 8.0, if hot { theme.hover } else { theme.raised() });
-            ctx.canvas.stroke_rect(card, 8.0, 1.0, theme.hairline());
+                .rounded_rect(card, 8.0, if hot { theme.hover } else { theme.filled() });
+            ctx.canvas.stroke_rect(card, 8.0, 1.0, theme.line());
             let starter_icon = match starter {
                 Starter::MapWorkspace => "map",
                 Starter::ExplainFile => "file-code",
@@ -3553,13 +3553,13 @@ impl AgenticView {
                 starter_icon,
                 Rect::new(card.x + 10.0, card.y, 18.0, card.height),
                 15.0,
-                theme.text_dim(),
+                theme.quiet(),
             ) {
                 ring(
                     ctx,
                     Vec2::new(card.x + 19.0, card.center().y),
                     6.0,
-                    theme.text_dim(),
+                    theme.quiet(),
                 );
             }
             text_at(
@@ -3616,8 +3616,8 @@ impl AgenticView {
                     } = run;
                     if *code {
                         let pr = Rect::new(x0 + *x, y + 1.0, *w, (lh - 2.0).max(14.0));
-                        c.rounded_rect(pr, 4.0, theme.sunken());
-                        c.stroke_rect(pr, 4.0, 1.0, theme.hairline());
+                        c.rounded_rect(pr, 4.0, theme.field());
+                        c.stroke_rect(pr, 4.0, 1.0, theme.line());
                         c.text(
                             mono_font,
                             text,
@@ -3626,7 +3626,7 @@ impl AgenticView {
                                 (pr.y + (pr.height - mono_font.line_height(code_px)) * 0.5).round(),
                             ),
                             code_px,
-                            theme.accent_text(),
+                            theme.chosen_ink(),
                         );
                     } else if *bold {
                         c.text(semi_font, text, Vec2::new(x0 + *x, y), px, color);
@@ -3649,9 +3649,9 @@ impl AgenticView {
         fn syntax_color(kind: SyntaxKind, theme: &Theme) -> Color {
             match kind {
                 SyntaxKind::Plain => theme.text,
-                SyntaxKind::Keyword => theme.accent_text(),
+                SyntaxKind::Keyword => theme.chosen_ink(),
                 SyntaxKind::StringLit => theme.success,
-                SyntaxKind::Comment => theme.text_faint(),
+                SyntaxKind::Comment => theme.quiet(),
                 SyntaxKind::Number => theme.warning(),
                 SyntaxKind::Type => theme.accent,
             }
@@ -3795,9 +3795,9 @@ impl AgenticView {
                             c.rounded_rect_corners(
                                 outer,
                                 [13.0, 13.0, 5.0, 13.0],
-                                theme.hairline(),
+                                theme.line(),
                             );
-                            c.rounded_rect_corners(bubble, [12.0, 12.0, 4.0, 12.0], theme.raised());
+                            c.rounded_rect_corners(bubble, [12.0, 12.0, 4.0, 12.0], theme.filled());
                             for (i, line) in lines.iter().enumerate() {
                                 c.text(
                                     &ui_font,
@@ -3818,7 +3818,7 @@ impl AgenticView {
                                     line,
                                     Vec2::new(col_x + 4.0, y + 3.0 + i as f32 * 16.0),
                                     SMALL_PX + 1.0,
-                                    theme.text_dim(),
+                                    theme.quiet(),
                                 );
                             }
                         }
@@ -3833,8 +3833,8 @@ impl AgenticView {
                         } => {
                             let card = Rect::new(col_x, y, col_w, *h);
                             let hdr = Rect::new(card.x, card.y, card.width, 32.0);
-                            c.rounded_rect(card, 8.0, theme.sunken());
-                            c.stroke_rect(card, 8.0, 1.0, theme.hairline());
+                            c.rounded_rect(card, 8.0, theme.field());
+                            c.stroke_rect(card, 8.0, 1.0, theme.line());
                             let glow = self.interaction(Hit::ToggleTool(*msg_idx));
                             c.rounded_rect(hdr, 8.0, theme.hover.with_alpha(glow));
                             let (status_glyph, status_col) = if *failed {
@@ -3890,7 +3890,7 @@ impl AgenticView {
                                                 .round(),
                                         ),
                                         11.5,
-                                        theme.text_dim(),
+                                        theme.quiet(),
                                     );
                                 }
                             }
@@ -3914,7 +3914,7 @@ impl AgenticView {
                                                 .round(),
                                         ),
                                         13.0,
-                                        theme.text_dim(),
+                                        theme.quiet(),
                                     );
                                 }
                                 if hdr.y >= content.y && hdr.bottom() <= content.bottom() {
@@ -3924,7 +3924,7 @@ impl AgenticView {
                             if *expanded && !output.is_empty() {
                                 c.fill_rect(
                                     Rect::new(card.x + 1.0, hdr.bottom(), card.width - 2.0, 1.0),
-                                    theme.hairline(),
+                                    theme.line(),
                                 );
                                 let out_area = Rect::new(
                                     card.x + 10.0,
@@ -3939,7 +3939,7 @@ impl AgenticView {
                                             &fit(&mono_font, line, 11.5, out_area.width),
                                             Vec2::new(out_area.x, out_area.y + li as f32 * 16.0),
                                             11.5,
-                                            theme.text_dim(),
+                                            theme.quiet(),
                                         );
                                     }
                                 });
@@ -3994,7 +3994,7 @@ impl AgenticView {
                                             marker,
                                             Vec2::new(col_x + *indent - 12.0, by),
                                             13.5,
-                                            theme.accent_text(),
+                                            theme.chosen_ink(),
                                         );
                                         paint_span_rows(
                                             c,
@@ -4027,7 +4027,7 @@ impl AgenticView {
                                             by + 2.0,
                                             13.5,
                                             20.0,
-                                            theme.text_dim(),
+                                            theme.quiet(),
                                             &theme,
                                         );
                                         by += qh + 6.0;
@@ -4049,17 +4049,17 @@ impl AgenticView {
                                             ));
                                         }
                                         let hdr = Rect::new(well.x, well.y, well.width, 28.0);
-                                        c.rounded_rect(well, 8.0, theme.sunken());
+                                        c.rounded_rect(well, 8.0, theme.field());
                                         c.rounded_rect_corners(
                                             hdr,
                                             [8.0, 8.0, 0.0, 0.0],
-                                            theme.raised(),
+                                            theme.filled(),
                                         );
                                         c.fill_rect(
                                             Rect::new(hdr.x, hdr.bottom() - 1.0, hdr.width, 1.0),
-                                            theme.hairline(),
+                                            theme.line(),
                                         );
-                                        c.stroke_rect(well, 8.0, 1.0, theme.hairline());
+                                        c.stroke_rect(well, 8.0, 1.0, theme.line());
                                         let lang_label = if lang.is_empty() {
                                             "code"
                                         } else {
@@ -4076,7 +4076,7 @@ impl AgenticView {
                                                     .round(),
                                             ),
                                             11.5,
-                                            theme.text_dim(),
+                                            theme.quiet(),
                                         );
                                         let copy = Hit::CopyCode(*msg_idx, block);
                                         let cp_btn =
@@ -4097,7 +4097,7 @@ impl AgenticView {
                                                     .round(),
                                             ),
                                             11.0,
-                                            theme.text_dim(),
+                                            theme.quiet(),
                                         );
                                         if cp_btn.y >= content.y
                                             && cp_btn.bottom() <= content.bottom()
@@ -4143,7 +4143,7 @@ impl AgenticView {
                                         c.rounded_rect_corners(
                                             hr,
                                             [6.0, 6.0, 0.0, 0.0],
-                                            theme.raised(),
+                                            theme.filled(),
                                         );
                                         for (ci, hcell) in headers.iter().enumerate() {
                                             c.text(
@@ -4159,7 +4159,7 @@ impl AgenticView {
                                         }
                                         c.fill_rect(
                                             Rect::new(hr.x, hr.bottom() - 1.0, hr.width, 1.0),
-                                            theme.hairline(),
+                                            theme.line(),
                                         );
                                         let mut ry = hr.bottom();
                                         for trow in rows {
@@ -4178,7 +4178,7 @@ impl AgenticView {
                                             ry += 25.0;
                                             c.fill_rect(
                                                 Rect::new(hr.x, ry - 1.0, hr.width, 1.0),
-                                                theme.hairline(),
+                                                theme.line(),
                                             );
                                         }
                                         by = ry + 8.0;
@@ -4186,7 +4186,7 @@ impl AgenticView {
                                     RenderedMd::Rule => {
                                         c.fill_rect(
                                             Rect::new(col_x + 4.0, by + 6.0, text_w, 1.0),
-                                            theme.hairline(),
+                                            theme.line(),
                                         );
                                         by += 14.0;
                                     }
@@ -4206,7 +4206,7 @@ impl AgenticView {
                                     "Copy",
                                     Vec2::new(copy_r.x + 10.0, act_y + 4.0),
                                     11.5,
-                                    theme.text_dim(),
+                                    theme.quiet(),
                                 );
                                 pending_hits.push((copy_r, copy));
 
@@ -4218,7 +4218,7 @@ impl AgenticView {
                                     "Retry",
                                     Vec2::new(retry_r.x + 10.0, act_y + 4.0),
                                     11.5,
-                                    theme.text_dim(),
+                                    theme.quiet(),
                                 );
                                 pending_hits.push((retry_r, Hit::Retry));
 
@@ -4232,7 +4232,7 @@ impl AgenticView {
                                         "Changes",
                                         Vec2::new(ch_r.x + 10.0, act_y + 4.0),
                                         11.5,
-                                        theme.text_dim(),
+                                        theme.quiet(),
                                     );
                                     pending_hits.push((ch_r, Hit::OpenChangesStage));
                                 }
@@ -4285,13 +4285,13 @@ impl AgenticView {
             icon_name,
             Rect::new((cx - 16.0).round(), (cy - 44.0).round(), 32.0, 32.0),
             28.0,
-            theme.text_dim().with_alpha(0.65),
+            theme.quiet().with_alpha(0.65),
         ) {
             ring(
                 ctx,
                 Vec2::new(cx, cy - 28.0),
                 11.0,
-                theme.text_dim().with_alpha(0.65),
+                theme.quiet().with_alpha(0.65),
             );
         }
         let tw = ctx.font.semibold().measure(title, 15.0).x;
@@ -4312,7 +4312,7 @@ impl AgenticView {
                 (cx - w * 0.5).round(),
                 hy.round(),
                 FONT_PX,
-                theme.text_dim(),
+                theme.quiet(),
             );
             hy += 18.0;
         }
@@ -4470,7 +4470,7 @@ impl AgenticView {
                 if card.bottom() >= content.y && card.y <= content.bottom() {
                     let hot = self.hover == Some(Hit::OpenChange(i));
                     c.rounded_rect(card, 8.0, if hot { theme.hover } else { theme.elevated });
-                    c.stroke_rect(card, 8.0, 1.0, theme.hairline());
+                    c.stroke_rect(card, 8.0, 1.0, theme.line());
                     let reject_r = Rect::new(card.right() - 68.0, y + 7.0, 58.0, 22.0);
                     let accept_r = Rect::new(reject_r.x - 64.0, y + 7.0, 58.0, 22.0);
                     let counts = format!("+{} -{}", file.added, file.removed);
@@ -4543,7 +4543,7 @@ impl AgenticView {
                     let code_max_w = (card.right() - code_x - 12.0).max(20.0);
                     c.fill_rect(
                         Rect::new(card.x + 1.0, y + 35.0, card.width - 2.0, 1.0),
-                        theme.hairline(),
+                        theme.line(),
                     );
                     for (k, dline) in file.lines.iter().take(shown).enumerate() {
                         let ly = y + 36.0 + k as f32 * diff_row_h;
@@ -4566,7 +4566,7 @@ impl AgenticView {
                             &num,
                             Vec2::new(card.x + 8.0 + gutter_w - nw - 4.0, text_y),
                             11.0,
-                            theme.text_faint(),
+                            theme.quiet(),
                         );
                         // +/- sign marker
                         let sign = if dline.added { "+" } else { "-" };

@@ -61,7 +61,7 @@ use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
-use crate::look::Tone;
+use horizon_ui::theme::Tone;
 use crate::search::normalize_path_key;
 use crate::testing::format_duration;
 use crate::terminal::{
@@ -915,10 +915,10 @@ impl super::HexApp {
         }
         self.terminal_state.tasks_ended += 1;
         self.terminal_state.last_task = Some(match (&run, code) {
-            (Some(run), 0) => (format!("done in {}", format_duration(run.began.elapsed())), Tone::Quiet),
-            (None, 0) => ("done".to_owned(), Tone::Quiet),
-            (_, -1) => ("cancelled".to_owned(), Tone::Quiet),
-            _ => ("failed".to_owned(), Tone::Wrong),
+            (Some(run), 0) => (format!("done in {}", format_duration(run.began.elapsed())), Tone::Neutral),
+            (None, 0) => ("done".to_owned(), Tone::Neutral),
+            (_, -1) => ("cancelled".to_owned(), Tone::Neutral),
+            _ => ("failed".to_owned(), Tone::Danger),
         });
         let name = run.map(|r| r.name);
         let (line, is_error) = match (&name, code) {
@@ -1969,7 +1969,7 @@ impl Widget for PromptWidget {
         ctx.canvas.rounded_rect(inner, 5.0, theme.surface);
 
         let text_w = (bounds.width - Self::PAD * 2.0).max(0.0);
-        let title = crate::theme::fit(ctx.font, &self.title, Self::TITLE_PX, text_w);
+        let title = horizon_ui::look::parts::fit(ctx.font, &self.title, Self::TITLE_PX, text_w);
         draw_line(
             ctx,
             &title,
@@ -1978,7 +1978,7 @@ impl Widget for PromptWidget {
             theme.text,
         );
         if !self.message.is_empty() {
-            let message = crate::theme::fit(ctx.font, &self.message, Self::BODY_PX, text_w);
+            let message = horizon_ui::look::parts::fit(ctx.font, &self.message, Self::BODY_PX, text_w);
             draw_line(
                 ctx,
                 &message,
@@ -2007,7 +2007,7 @@ impl Widget for PromptWidget {
                 {
                     start = next_boundary(text, start);
                 }
-                let shown = crate::theme::fit(ctx.font, &text[start..], Self::BODY_PX, avail);
+                let shown = horizon_ui::look::parts::fit(ctx.font, &text[start..], Self::BODY_PX, avail);
                 let line_h = ctx.font.line_height(Self::BODY_PX);
                 let y = field.y + ((field.height - line_h) * 0.5).max(0.0);
                 draw_line(
@@ -2042,7 +2042,7 @@ impl Widget for PromptWidget {
                             .rounded_rect(rect, 3.0, theme.accent.with_alpha(0.28));
                     }
                     let label =
-                        crate::theme::fit(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
+                        horizon_ui::look::parts::fit(ctx.font, &items[index], Self::BODY_PX, rect.width - 16.0);
                     let line_h = ctx.font.line_height(Self::BODY_PX);
                     draw_line(
                         ctx,

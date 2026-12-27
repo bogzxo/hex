@@ -9,7 +9,7 @@ use glam::{Vec2, vec2};
 use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key};
-use horizon_ui::controls::ButtonVariant;
+use horizon_ui::look::Variant;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use horizon_ui::{Action, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 
@@ -17,7 +17,8 @@ use super::HexApp;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::AppAction;
 use crate::settings::{SettingsPanel, SettingsPanelTab, save_to, write_keys_hor};
-use crate::look::{Look, icon, mark, space, text};
+use crate::look::mark;
+use horizon_ui::look::{icon, space, text};
 
 const SETTINGS_MIN_W: f32 = 640.0;
 const SETTINGS_MIN_H: f32 = 420.0;
@@ -298,12 +299,12 @@ impl HexApp {
                     .with_resizable(vec2(SETTINGS_MIN_W, SETTINGS_MIN_H))
                     .with_footer_button(
                         "Open settings.hor",
-                        ButtonVariant::Ghost,
+                        Variant::Ghost,
                         SETTINGS_FILE_COMMAND,
                     )
                     .with_footer_button(
                         "Keyboard Shortcuts",
-                        ButtonVariant::Ghost,
+                        Variant::Ghost,
                         SETTINGS_KEYS_COMMAND,
                     );
                 let mut panel =

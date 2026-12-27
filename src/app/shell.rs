@@ -17,7 +17,6 @@ use std::rc::Rc;
 mod engine_pill;
 mod frame;
 mod modes;
-mod notice_card;
 mod status;
 mod tabs;
 mod toasts;
@@ -28,13 +27,12 @@ pub(super) use modes::WorkspaceMode;
 pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]
 pub(super) use status::{status_problems_text, tone_of_problems};
-#[allow(unused_imports)]
-pub(super) use notice_card::Words;
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
 use horizon_input::{InputEvent, InputState, Key, Modifiers};
 use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
 use horizon_ui::menus::MenuBar;
+pub(super) use horizon_ui::notices::Words;
 use horizon_ui::{Action, WidgetId};
 
 use crate::app::engine_mode::window::{front_ui, picker_ui};
@@ -153,7 +151,7 @@ impl HexApp {
         let id = self
             .shell_state
             .menus
-            .mount(&mut self.ui, None, &state, &self.theme);
+            .mount(&mut self.ui, None, &state);
         self.shell_state.last_menu_state = Some(state);
         self.shell_apply_menu_shortcuts();
         id
@@ -752,7 +750,7 @@ impl HexApp {
                 let state = self.shell_menu_state_from(&probe);
                 self.shell_state
                     .menus
-                    .sync_state(&mut self.ui, &state, &self.theme);
+                    .sync_state(&mut self.ui, &state);
                 self.shell_apply_menu_shortcuts();
                 self.shell_state.last_menu_state = Some(state);
                 self.shell_state.menu_dirty = false;
@@ -839,12 +837,8 @@ impl HexApp {
         self.shell_state.palette_dirty = true;
     }
 
-    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: restyles the menu bar
-    /// and the welcome page and refreshes the menus, the palette and the layout.
+    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: restyles the welcome page and refreshes the menus, the palette and the layout.
     pub(super) fn shell_on_theme_changed(&mut self) {
-        self.shell_state
-            .menus
-            .apply_theme(&mut self.ui, &self.theme);
         self.welcome
             .set_plain_mode(&mut self.ui, false, &self.theme);
         self.welcome
@@ -901,7 +895,7 @@ impl HexApp {
         self.nav_close_picker();
         self.shell_close_picker();
         self.list_opens_here();
-        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        self.shell_state.menus.dismiss(&mut self.ui);
         self.shell_refresh_palette_sources();
         let ctx = self.shell_palette_context();
         let top = self.shell_frame_insets().top + PALETTE_GAP;
@@ -1007,7 +1001,8 @@ impl HexApp {
     /// Whether the palette names a command that is only good for what is open now, a cell of a notebook for example.
     fn shell_command_applies(&self, id: &str) -> bool {
         match id.split('.').next() {
-            Some("notebook" | "table") => self.notebooks_command_available(id),
+            Some("notebook") => self.notebooks_command_available(id),
+            Some("table") => self.table_command_available(id),
             Some("multibuffer") => self.multibuffer_command_available(id),
             _ => true,
         }

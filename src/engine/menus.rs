@@ -11,8 +11,8 @@ use horizon_ui::{EventCtx, Paint};
 use super::states::StateDo;
 use super::tags::Has;
 use super::{EngineWorkspaceView, Hit, Popup, Region, environment3d, markers3d, scene_tree, thumbs};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
 /// How wide a list is that has only short entries, and how wide one with long ones may get.
 const NARROW: f32 = 200.0;
@@ -43,27 +43,27 @@ impl EngineWorkspaceView {
             Hit::PlaceKind(name) => {
                 return self.names.index.kinds.iter().position(|kind| kind.kind.name == *name).map(Sign::Marker);
             }
-            Hit::NewTag(_) | Hit::NewKind | Hit::NewFile { .. } => Icon::Add,
-            Hit::ManageTags => Icon::List,
-            Hit::OpenSample(_) => Icon::Scene,
-            Hit::Create(None) => Icon::Entity,
+            Hit::NewTag(_) | Hit::NewKind | Hit::NewFile { .. } => Icon::ADD,
+            Hit::ManageTags => Icon::LIST,
+            Hit::OpenSample(_) => Icon::SCENE,
+            Hit::Create(None) => Icon::ENTITY,
             Hit::Create(Some(what)) => match what.split_once(": ") {
-                Some(("Block" | "Blockout", _)) => Icon::Block,
-                Some(("Particles", _)) => Icon::Particles,
-                Some(("Water", _)) => Icon::Water,
-                Some(("Terrain", _)) => Icon::Terrain,
-                Some((environment3d::WEATHER_MENU | environment3d::VOLUME_MENU, _)) => Icon::Cloud,
+                Some(("Block" | "Blockout", _)) => Icon::BLOCK,
+                Some(("Particles", _)) => Icon::PARTICLES,
+                Some(("Water", _)) => Icon::WATER,
+                Some(("Terrain", _)) => Icon::TERRAIN,
+                Some((environment3d::WEATHER_MENU | environment3d::VOLUME_MENU, _)) => Icon::CLOUD,
                 // No component has a space in its name, the player that comes with its script has.
-                _ if what.contains(' ') => Icon::Person,
-                _ => scene_tree::sign_of_kind(what).unwrap_or(Icon::Entity),
+                _ if what.contains(' ') => Icon::PERSON,
+                _ => scene_tree::sign_of_kind(what).unwrap_or(Icon::ENTITY),
             },
-            Hit::Component(kind) if self.scripts.iter().any(|(script, _)| script.name == *kind) => Icon::Script,
-            Hit::Component(kind) => scene_tree::sign_of_kind(kind).unwrap_or(Icon::Entity),
-            Hit::Toolbar("engine:save_state") => Icon::Save,
-            Hit::Toolbar("engine:run_game") => Icon::Play,
-            Hit::Toolbar("engine:script_runs") => Icon::Script,
-            Hit::Toolbar("keep") => Icon::Edit,
-            Hit::StatesMenu => Icon::List,
+            Hit::Component(kind) if self.scripts.iter().any(|(script, _)| script.name == *kind) => Icon::SCRIPT,
+            Hit::Component(kind) => scene_tree::sign_of_kind(kind).unwrap_or(Icon::ENTITY),
+            Hit::Toolbar("engine:save_state") => Icon::SAVE,
+            Hit::Toolbar("engine:run_game") => Icon::PLAY,
+            Hit::Toolbar("engine:script_runs") => Icon::SCRIPT,
+            Hit::Toolbar("keep") => Icon::EDIT,
+            Hit::StatesMenu => Icon::LIST,
             _ => return None,
         };
         Some(Sign::Icon(icon))
@@ -234,7 +234,7 @@ impl EngineWorkspaceView {
             Sign::Icon(icon) => parts::sign(ctx.canvas, area, icon, icon::USUAL, t.quiet()),
             Sign::Check(Has::None) => {}
             Sign::Check(has) => {
-                let icon = if has == Has::All { Icon::Check } else { Icon::Dash };
+                let icon = if has == Has::All { Icon::CHECK } else { Icon::DASH };
                 parts::sign(ctx.canvas, area, icon, icon::USUAL, t.chosen_ink());
             }
             Sign::File(file) => {
@@ -258,11 +258,11 @@ impl EngineWorkspaceView {
             hits.push(Region::new(row, Hit::State(at, StateDo::Load), format!("It can't be loaded now: {why}")));
         }
         for (place, (what, icon, hint)) in
-            [(StateDo::Delete, Icon::Trash, "Delete"), (StateDo::Rename, Icon::Edit, "Rename")].into_iter().enumerate()
+            [(StateDo::Delete, Icon::TRASH, "Delete"), (StateDo::Rename, Icon::EDIT, "Rename")].into_iter().enumerate()
         {
             let area = Rect::new(row.right() - row.height * (place + 1) as f32, row.y, row.height, row.height);
             let state = State::over(self.hover.is_some_and(|point| area.contains(point)));
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, Face::icon(icon), Weight::Plain, state);
+            parts::button(ctx.canvas, ctx.font, ctx.theme, area, Face::icon(icon), Variant::Ghost, state);
             hits.push(Region::new(area, Hit::State(at, what), hint));
         }
     }

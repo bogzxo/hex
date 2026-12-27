@@ -86,7 +86,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
-use crate::look::{Icon, Look, parts};
+use horizon_ui::look::parts;
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
@@ -333,11 +333,11 @@ fn pill(ctx: &mut Paint<'_>, rect: Rect, text: &str, active: bool) {
     let fill = if active {
         t.text.with_alpha(0.12)
     } else {
-        t.raised()
+        t.filled()
     };
     ctx.canvas.rounded_rect(rect, 5.0, fill);
     if active {
-        ctx.canvas.stroke_rect(rect, 5.0, 1.0, t.hairline_strong());
+        ctx.canvas.stroke_rect(rect, 5.0, 1.0, t.line());
     }
     let width = ctx.font.measure(text, 13.0).x;
     ctx.canvas.clipped(rect, |canvas| {
@@ -408,18 +408,18 @@ fn icon_button(
             (Some(fill), None, on(fill))
         }
         Button::Secondary => (
-            Some(if hovered { t.hover } else { t.raised() }),
-            Some(t.hairline_strong()),
+            Some(if hovered { t.hover } else { t.filled() }),
+            Some(t.line()),
             t.text,
         ),
-        Button::Plain => (hovered.then_some(t.hover), Some(t.hairline()), t.text),
+        Button::Plain => (hovered.then_some(t.hover), Some(t.line()), t.text),
         Button::Quiet => (hovered.then_some(t.hover), None, t.text),
         Button::On => (
             Some(t.text.with_alpha(0.12)),
-            Some(t.hairline_strong()),
+            Some(t.line()),
             t.text,
         ),
-        Button::Off => (None, Some(t.hairline()), t.text.with_alpha(0.45)),
+        Button::Off => (None, Some(t.line()), t.text.with_alpha(0.45)),
         Button::Faint => (None, None, t.text.with_alpha(0.45)),
     };
     if let Some(fill) = fill {
@@ -3333,7 +3333,7 @@ impl Widget for EngineWorkspaceView {
     fn paint(&self, ctx: &mut Paint<'_>) {
         let area = ctx.bounds;
         let head = if self.own_window.is_some() { self.head() } else { 0.0 };
-        ctx.canvas.fill_rect(Rect::new(area.x, area.y + head, area.width, area.height - head), ctx.theme.ground());
+        ctx.canvas.fill_rect(Rect::new(area.x, area.y + head, area.width, area.height - head), ctx.theme.window());
         let layout = self.layout(area);
         self.thumbs.poll();
         // The list of the last frame is filled again, so that a steady frame grows nothing.
@@ -3371,7 +3371,7 @@ impl Widget for EngineWorkspaceView {
             let color = if active {
                 ctx.theme.accent
             } else {
-                ctx.theme.hairline()
+                ctx.theme.line()
             };
             let line = if i == 2 {
                 Rect::new(splitter.x, splitter.center().y, splitter.width, width)
@@ -3400,7 +3400,7 @@ impl Widget for EngineWorkspaceView {
                 ),
                 point.x + 10.0,
                 point.y + 8.0,
-                ctx.theme.accent_text(),
+                ctx.theme.chosen_ink(),
             );
         }
         self.paint_popup(ctx, area, &mut hits);

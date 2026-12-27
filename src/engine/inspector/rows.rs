@@ -20,8 +20,8 @@ use super::super::tags::TAGS;
 use super::super::thumbs::{self, ThumbCache};
 use super::super::{Hit, Region, prefabs, tags};
 use super::{Item, Kind, Missing, PAINTED, Property, last, parts as numbers_of};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, Rows, State, control, corner, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, Rows, State, control, corner, height, icon, line, space, text};
 use crate::words::counted;
 
 /// The field with the number beside a slider.
@@ -210,7 +210,7 @@ impl Brush<'_, '_> {
         let mut room = Rect::new(from, area.y, (area.right() - space::NEAR - from).max(0.0), area.height);
         if opens {
             let arrow = Rect::new(room.right() - icon::ARROW, area.y, icon::ARROW, area.height);
-            parts::sign(self.canvas, arrow, Icon::Down, icon::ARROW, self.t.quiet());
+            parts::sign(self.canvas, arrow, Icon::DOWN, icon::ARROW, self.t.quiet());
             room.width = (room.width - icon::ARROW - space::TIGHT).max(0.0);
         }
         self.word(room, said, text::NAME, !is_set);
@@ -398,14 +398,14 @@ pub(in super::super) fn paint_items(
                     let wide = (row.width - space::NEAR * 2.0) / 3.0;
                     for (at, (hit, name, hint)) in all.into_iter().skip(skipped).enumerate() {
                         let area = Rect::new(row.x + at as f32 * (wide + space::NEAR), y, wide, height::BUTTON);
-                        parts::button(brush.canvas, font, t, area, Face::text(name), Weight::Filled, brush.over(area));
+                        parts::button(brush.canvas, font, t, area, Face::text(name), Variant::Secondary, brush.over(area));
                         brush.hit(area, hit, format!("{hint}\n{base}"));
                     }
                 }
                 Item::Rig(model) => {
                     let area = Rect::new(row.x, y + space::TIGHT, row.width, height::BUTTON);
-                    let face = Face::text("Edit Rig").with_icon(Icon::Joint);
-                    parts::button(brush.canvas, font, t, area, face, Weight::Filled, brush.over(area));
+                    let face = Face::text("Edit Rig").with_icon(Icon::JOINT);
+                    parts::button(brush.canvas, font, t, area, face, Variant::Secondary, brush.over(area));
                     let hint = "Bone mapping, ragdoll colliders and joint limits of the model";
                     brush.hit(area, Hit::EditRig(model.to_string()), hint);
                 }
@@ -430,14 +430,14 @@ pub(in super::super) fn paint_items(
                         let area = cross.expand(space::TIGHT);
                         if has_cross {
                             let ink = if brush.over(area) == State::Over { t.ink() } else { t.quiet() };
-                            parts::sign(brush.canvas, cross, Icon::Trash, icon::USUAL, ink);
+                            parts::sign(brush.canvas, cross, Icon::TRASH, icon::USUAL, ink);
                         }
                         brush.hit(area, Hit::RemoveComponent(index), "Remove component");
                     }
                 }
                 Item::Note { text: said, more } => {
                     let area = Rect::new(row.x, y, row.width, rows.line);
-                    parts::sign(brush.canvas, Rect::new(row.x, y, icon::USUAL, rows.line), Icon::Warning, icon::USUAL, t.held());
+                    parts::sign(brush.canvas, Rect::new(row.x, y, icon::USUAL, rows.line), Icon::WARNING, icon::USUAL, t.held());
                     let from = row.x + icon::USUAL + space::INNER;
                     parts::word(brush.canvas, font, Rect::new(from, y, row.right() - from, rows.line), said, text::NAME, t.held());
                     brush.hit(area, Hit::Note, *more);

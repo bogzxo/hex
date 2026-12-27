@@ -1,6 +1,11 @@
-//! Structured tables (C# `TableView`, `NotebookTables`): CSV and TSV files as rows and columns
-//! that can be edited, sorted and written back, plus the tables a notebook's markdown and HTML
-//! outputs hold, read as the same rows. Pure data: the view is the host's.
+//! Structured tables: CSV and TSV files as rows and columns, with what an edit of a cell, a row or a column changes in their
+//! text, plus the tables a notebook's markdown and HTML outputs hold, read as the same rows. Pure data: the view is the host's.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use horizon_text::{TextEdit, TextPosition};
+use horizon_ui::lists::CellEdit;
 
 /// The text of a table file's separator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,243 +35,274 @@ impl Delimiter {
     }
 }
 
-/// Reads RFC 4180 text: quoted fields may hold the delimiter, line breaks and `""` for a quote.
-/// Rows end at `\n`, `\r\n` or a lone `\r`; a trailing line break does not make an empty row.
-#[must_use]
-pub fn parse_delimited(text: &str, delimiter: Delimiter) -> Vec<Vec<String>> {
-    let delimiter = delimiter.char();
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut started = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if quoted {
-            if c == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    quoted = false;
-                }
-            } else {
-                field.push(c);
-            }
-            continue;
-        }
-        match c {
-            '"' if field.is_empty() => {
-                quoted = true;
-                started = true;
-            }
-            c if c == delimiter => {
-                row.push(std::mem::take(&mut field));
-                started = true;
-            }
-            '\r' | '\n' => {
-                if c == '\r' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                row.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut row));
-                started = false;
-            }
-            c => {
-                field.push(c);
-                started = true;
-            }
-        }
-    }
-    if started || !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
-    }
-    rows
-}
-
-/// Writes `rows` as text with CRLF line ends (what Excel and RFC 4180 expect), quoting a field
-/// that holds the delimiter, a quote or a line break.
-#[must_use]
-pub fn write_delimited(rows: &[Vec<String>], delimiter: Delimiter) -> String {
-    let separator = delimiter.char();
-    let mut out = String::new();
-    for row in rows {
-        for (i, field) in row.iter().enumerate() {
-            if i > 0 {
-                out.push(separator);
-            }
-            if field.contains([separator, '"', '\n', '\r']) {
-                out.push('"');
-                out.push_str(&field.replace('"', "\"\""));
-                out.push('"');
-            } else {
-                out.push_str(field);
-            }
-        }
-        out.push_str("\r\n");
-    }
-    out
-}
-
-/// A table being edited: a header row and the rows under it, every row as wide as the table.
+/// A table file as it is read: every cell, and where it stands in the text.
+///
+/// An edit answers with what changes in the text and touches nothing else of it, so that the line ends, the quotation marks and
+/// the blank rows of a file stay as whoever wrote it wanted them. The first row has the names of the columns, and rows are counted
+/// with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableDocument {
-    pub delimiter: Delimiter,
-    pub has_header: bool,
-    rows: Vec<Vec<String>>,
-    dirty: bool,
+pub struct TableText {
+    delimiter: Delimiter,
+    text: String,
+    /// Where each line begins.
+    lines: Vec<usize>,
+    rows: Vec<Row>,
+    width: usize,
 }
 
-impl TableDocument {
-    /// Reads `text`; short rows are padded to the widest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    /// The place of each cell, with its quotation marks. There is always one.
+    cells: Vec<Range<usize>>,
+    /// Where the next row begins.
+    end: usize,
+}
+
+impl Row {
+    fn start(&self) -> usize {
+        self.cells.first().map_or(self.end, |cell| cell.start)
+    }
+
+    /// Where its last cell ends, before the line break.
+    fn stop(&self) -> usize {
+        self.cells.last().map_or(self.end, |cell| cell.end)
+    }
+}
+
+impl TableText {
+    /// Reads RFC 4180 text: cells in quotation marks may hold the delimiter, line breaks and `""` for a quotation mark. A line
+    /// break at the end doesn't make an empty row.
     #[must_use]
-    pub fn parse(text: &str, delimiter: Delimiter) -> Self {
-        let mut rows = parse_delimited(text, delimiter);
-        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-        for row in &mut rows {
-            row.resize(width, String::new());
-        }
-        Self {
-            delimiter,
-            has_header: true,
-            rows,
-            dirty: false,
-        }
-    }
-
-    /// The table of already-split rows (a markdown or HTML table).
-    #[must_use]
-    pub fn from_rows(mut rows: Vec<Vec<String>>, delimiter: Delimiter) -> Self {
-        let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-        for row in &mut rows {
-            row.resize(width, String::new());
-        }
-        Self {
-            delimiter,
-            has_header: true,
-            rows,
-            dirty: false,
-        }
-    }
-
-    #[must_use]
-    pub fn rows(&self) -> &[Vec<String>] {
-        &self.rows
-    }
-
-    #[must_use]
-    pub fn width(&self) -> usize {
-        self.rows.first().map_or(0, Vec::len)
-    }
-
-    #[must_use]
-    pub const fn is_dirty(&self) -> bool {
-        self.dirty
-    }
-
-    pub fn mark_saved(&mut self) {
-        self.dirty = false;
-    }
-
-    /// The text to save.
-    #[must_use]
-    pub fn to_text(&self) -> String {
-        write_delimited(&self.rows, self.delimiter)
-    }
-
-    #[must_use]
-    pub fn cell(&self, row: usize, column: usize) -> Option<&str> {
-        self.rows.get(row)?.get(column).map(String::as_str)
-    }
-
-    /// Sets a cell; false when it is outside the table.
-    pub fn set_cell(&mut self, row: usize, column: usize, value: impl Into<String>) -> bool {
-        let Some(cell) = self.rows.get_mut(row).and_then(|r| r.get_mut(column)) else {
-            return false;
-        };
-        let value = value.into();
-        if *cell != value {
-            *cell = value;
-            self.dirty = true;
-        }
-        true
-    }
-
-    /// Adds an empty row at `index` (the end when past it) and returns where it went.
-    pub fn insert_row(&mut self, index: usize) -> usize {
-        let index = index.min(self.rows.len());
-        let width = self.width().max(1);
-        self.rows.insert(index, vec![String::new(); width]);
-        self.dirty = true;
-        index
-    }
-
-    /// Removes a row; false when there is none there.
-    pub fn delete_row(&mut self, index: usize) -> bool {
-        if index >= self.rows.len() {
-            return false;
-        }
-        self.rows.remove(index);
-        self.dirty = true;
-        true
-    }
-
-    /// Adds an empty column at `index` (the end when past it) and returns where it went.
-    pub fn insert_column(&mut self, index: usize) -> usize {
-        let index = index.min(self.width());
-        if self.rows.is_empty() {
-            self.rows.push(Vec::new());
-        }
-        for row in &mut self.rows {
-            row.insert(index.min(row.len()), String::new());
-        }
-        self.dirty = true;
-        index
-    }
-
-    /// Removes a column; false when there is none there.
-    pub fn delete_column(&mut self, index: usize) -> bool {
-        if index >= self.width() {
-            return false;
-        }
-        for row in &mut self.rows {
-            row.remove(index);
-        }
-        self.dirty = true;
-        true
-    }
-
-    /// Sorts the rows under the header by `column`: numbers by value when every non-empty cell
-    /// is one, else by text without regard to case. The sort is stable.
-    pub fn sort_by_column(&mut self, column: usize, descending: bool) {
-        if column >= self.width() {
-            return;
-        }
-        let skip = usize::from(self.has_header && !self.rows.is_empty());
-        let body = &mut self.rows[skip..];
-        let numeric = body
-            .iter()
-            .map(|row| row[column].trim())
-            .filter(|cell| !cell.is_empty())
-            .all(|cell| cell.parse::<f64>().is_ok());
-        if numeric {
-            let key = |row: &Vec<String>| {
-                row[column]
-                    .trim()
-                    .parse::<f64>()
-                    .unwrap_or(f64::NEG_INFINITY)
+    pub fn read(text: String, delimiter: Delimiter) -> Self {
+        let bytes = text.as_bytes();
+        let between = delimiter.char() as u8;
+        let ends = |at: usize| bytes.get(at).is_none_or(|byte| [between, b'\n', b'\r'].contains(byte));
+        let mut rows = Vec::new();
+        let mut at = if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
+        while at < bytes.len() {
+            let mut cells = Vec::new();
+            loop {
+                let start = at;
+                if bytes.get(at) == Some(&b'"') {
+                    at = end_of_quoted(bytes, at).0;
+                }
+                while !ends(at) {
+                    at += 1;
+                }
+                cells.push(start..at);
+                if bytes.get(at) != Some(&between) {
+                    break;
+                }
+                at += 1;
+            }
+            at += match (bytes.get(at), bytes.get(at + 1)) {
+                (Some(b'\r'), Some(b'\n')) => 2,
+                (Some(_), _) => 1,
+                (None, _) => 0,
             };
-            body.sort_by(|a, b| key(a).total_cmp(&key(b)));
-        } else {
-            body.sort_by_key(|row| row[column].to_lowercase());
+            rows.push(Row { cells, end: at });
         }
-        if descending {
-            body.reverse();
-        }
-        self.dirty = true;
+        let lines = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect();
+        let width = rows.iter().map(|row| row.cells.len()).max().unwrap_or(0);
+        Self { delimiter, text, lines, rows, width }
     }
+
+    #[must_use]
+    pub const fn delimiter(&self) -> Delimiter {
+        self.delimiter
+    }
+
+    /// How many columns there are, which is how many the widest row has.
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        self.width
+    }
+
+    /// How many rows there are, with the one that has the names of the columns.
+    #[must_use]
+    pub const fn height(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The text of a cell, empty where a row is too short.
+    #[must_use]
+    pub fn cell(&self, row: usize, column: usize) -> String {
+        let place = self.rows.get(row).and_then(|row| row.cells.get(column)).cloned().unwrap_or_default();
+        let raw = self.text.get(place).unwrap_or_default();
+        match raw.strip_prefix('"') {
+            // What follows the closing quotation mark is a mistake in the file, and part of the cell.
+            Some(rest) => {
+                let (end, is_closed) = end_of_quoted(raw.as_bytes(), 0);
+                let inner = if is_closed { rest.get(..end - 2).unwrap_or(rest) } else { rest };
+                format!("{}{}", inner.replace("\"\"", "\""), raw.get(end..).unwrap_or_default())
+            }
+            None => raw.to_owned(),
+        }
+    }
+
+    /// The cells of a row, as many as the table has columns.
+    #[must_use]
+    pub fn row(&self, row: usize) -> Vec<String> {
+        (0..self.width).map(|column| self.cell(row, column)).collect()
+    }
+
+    /// Whether everything in a column below its name is a number, so that it stands at the right.
+    #[must_use]
+    pub fn is_numeric(&self, column: usize) -> bool {
+        let mut cells = (1..self.rows.len()).map(|row| self.cell(row, column)).filter(|cell| !cell.trim().is_empty()).peekable();
+        cells.peek().is_some() && cells.all(|cell| cell.trim().parse::<f64>().is_ok())
+    }
+
+    fn position(&self, at: usize) -> TextPosition {
+        let line = self.lines.partition_point(|start| *start <= at).saturating_sub(1);
+        TextPosition::new(line, at - self.lines.get(line).copied().unwrap_or(0))
+    }
+
+    fn edit(&self, place: Range<usize>, text: String) -> TextEdit {
+        TextEdit { start: self.position(place.start), end: self.position(place.end), text }
+    }
+
+    /// A text as it is written into the file. It stands in quotation marks where it needs them, or where the old one did.
+    fn written(&self, text: &str, was_quoted: bool) -> String {
+        if was_quoted || text.contains([self.delimiter.char(), '"', '\n', '\r']) {
+            format!("\"{}\"", text.replace('"', "\"\""))
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// Gives cells other texts. A row that is too short for one gets the cells before it.
+    #[must_use]
+    pub fn set_cells(&self, edits: &[CellEdit]) -> Vec<TextEdit> {
+        let mut by_row: BTreeMap<usize, BTreeMap<usize, &str>> = BTreeMap::new();
+        for edit in edits {
+            by_row.entry(edit.row).or_default().insert(edit.column, &edit.text);
+        }
+        let mut all = Vec::new();
+        for (row, edits) in by_row {
+            let Some(row) = self.rows.get(row) else { continue };
+            let mut wide = row.cells.len();
+            // The last cell with what comes behind it is one edit, two at the same place have no order.
+            let mut end: Option<String> = None;
+            for (column, text) in edits {
+                let place = row.cells.get(column).cloned();
+                let written = self.written(text, place.clone().is_some_and(|place| self.text[place].starts_with('"')));
+                match place {
+                    Some(place) if column + 1 < row.cells.len() => all.push(self.edit(place, written)),
+                    Some(_) => end = Some(written),
+                    None => {
+                        let last = row.cells.last().cloned().unwrap_or_default();
+                        let end = end.get_or_insert_with(|| self.text[last].to_owned());
+                        while wide <= column {
+                            end.push(self.delimiter.char());
+                            wide += 1;
+                        }
+                        end.push_str(&written);
+                    }
+                }
+            }
+            if let (Some(end), Some(last)) = (end, row.cells.last()) {
+                all.push(self.edit(last.clone(), end));
+            }
+        }
+        all
+    }
+
+    /// Puts an empty row before `at`, or at the end.
+    #[must_use]
+    pub fn insert_row(&self, at: usize) -> Vec<TextEdit> {
+        let empty = self.delimiter.char().to_string().repeat(self.width.saturating_sub(1));
+        match self.rows.get(at) {
+            Some(row) => vec![self.edit(row.start()..row.start(), empty + "\n")],
+            None => {
+                let end = self.text.len();
+                let is_ended = self.text.is_empty() || self.text.ends_with(['\n', '\r']);
+                // A row with one empty cell is only there with a line break behind it.
+                let text = match (is_ended, empty.is_empty()) {
+                    (true, _) => empty + "\n",
+                    (false, true) => "\n\n".to_owned(),
+                    (false, false) => format!("\n{empty}"),
+                };
+                vec![self.edit(end..end, text)]
+            }
+        }
+    }
+
+    /// Takes rows out.
+    #[must_use]
+    pub fn delete_rows(&self, rows: &[usize]) -> Vec<TextEdit> {
+        let mut gone: Vec<usize> = rows.iter().copied().filter(|row| *row < self.rows.len()).collect();
+        gone.sort_unstable();
+        gone.dedup();
+        let beside = gone.chunk_by(|before, after| before + 1 == *after);
+        beside
+            .map(|rows| {
+                let (first, last) = (rows[0], &self.rows[rows[rows.len() - 1]]);
+                // Without a line break at the end of the file, the one before the rows goes.
+                let start = match first.checked_sub(1) {
+                    Some(before) if last.stop() == last.end => self.rows[before].stop(),
+                    _ => self.rows[first].start(),
+                };
+                self.edit(start..last.end, String::new())
+            })
+            .collect()
+    }
+
+    /// Puts an empty column before `at`, or at the end. A row that is too short stays as it is.
+    #[must_use]
+    pub fn insert_column(&self, at: usize) -> Vec<TextEdit> {
+        let between = self.delimiter.char().to_string();
+        let places = self.rows.iter().filter_map(|row| match row.cells.get(at) {
+            Some(cell) => Some(cell.start),
+            None => (row.cells.len() == at).then(|| row.stop()),
+        });
+        places.map(|place| self.edit(place..place, between.clone())).collect()
+    }
+
+    /// Takes a column out, but not the only one.
+    #[must_use]
+    pub fn delete_column(&self, at: usize) -> Vec<TextEdit> {
+        if self.width < 2 {
+            return Vec::new();
+        }
+        let places = self.rows.iter().filter_map(|row| {
+            let cell = row.cells.get(at)?;
+            Some(match (row.cells.get(at + 1), at.checked_sub(1).and_then(|before| row.cells.get(before))) {
+                (Some(next), _) => cell.start..next.start,
+                (None, Some(before)) => before.end..cell.end,
+                (None, None) => cell.clone(),
+            })
+        });
+        places.map(|place| self.edit(place, String::new())).collect()
+    }
+
+    /// Writes the rows below the names of the columns in another order, `order` counting them without that row.
+    #[must_use]
+    pub fn reorder(&self, order: &[usize]) -> Vec<TextEdit> {
+        let Some((names, rows)) = self.rows.split_first() else { return Vec::new() };
+        let is_whole = order.len() == rows.len() && order.iter().copied().collect::<std::collections::BTreeSet<_>>().len() == rows.len();
+        if !is_whole || order.iter().any(|row| *row >= rows.len()) || order.is_sorted() {
+            return Vec::new();
+        }
+        let lines: Vec<&str> = order.iter().map(|row| &self.text[rows[*row].start()..rows[*row].stop()]).collect();
+        let stop = rows.last().map_or(names.end, Row::stop);
+        vec![self.edit(names.end..stop, lines.join("\n"))]
+    }
+}
+
+/// Where a cell in quotation marks that begins at `at` ends, behind the last one, and whether there is one.
+fn end_of_quoted(bytes: &[u8], at: usize) -> (usize, bool) {
+    let mut at = at + 1;
+    while at < bytes.len() {
+        if bytes[at] == b'"' {
+            if bytes.get(at + 1) != Some(&b'"') {
+                return (at + 1, true);
+            }
+            at += 1;
+        }
+        at += 1;
+    }
+    (bytes.len(), false)
 }
 
 /// The cells of a markdown table (a header line, a `---` rule line, rows), `None` when `lines` is
@@ -439,73 +475,97 @@ mod tests {
         cells.iter().map(|c| (*c).to_owned()).collect()
     }
 
-    #[test]
-    fn quoted_fields_hold_delimiters_quotes_and_line_breaks() {
-        let rows = parse_delimited(
-            "a,\"b,c\",\"say \"\"hi\"\"\"\r\n1,\"two\nlines\",\n",
-            Delimiter::Comma,
-        );
-        assert_eq!(
-            rows,
-            vec![
-                row(&["a", "b,c", "say \"hi\""]),
-                row(&["1", "two\nlines", ""])
-            ]
-        );
+    fn read(text: &str) -> TableText {
+        TableText::read(text.to_owned(), Delimiter::Comma)
+    }
+
+    fn cells(table: &TableText) -> Vec<Vec<String>> {
+        (0..table.height()).map(|row| table.row(row)).collect()
+    }
+
+    /// The text of a file after an edit, as the document of its tab has it.
+    fn after(text: &str, edits: &[TextEdit]) -> String {
+        let mut document = horizon_text::TextDocument::from_text(text);
+        assert!(document.apply_edits(edits), "{edits:?}");
+        document.text()
+    }
+
+    fn cell(row: usize, column: usize, text: &str) -> CellEdit {
+        CellEdit { row, column, text: text.to_owned() }
     }
 
     #[test]
-    fn writing_quotes_what_needs_it_and_round_trips() {
-        let rows = vec![row(&["a", "b,c", "q\"q"]), row(&["", "x\ny", "z"])];
-        let text = write_delimited(&rows, Delimiter::Comma);
-        assert_eq!(text, "a,\"b,c\",\"q\"\"q\"\r\n,\"x\ny\",z\r\n");
-        assert_eq!(parse_delimited(&text, Delimiter::Comma), rows);
+    fn cells_in_quotation_marks_hold_delimiters_marks_and_line_breaks() {
+        let table = read("a,\"b,c\",\"say \"\"hi\"\"\"\r\n1,\"two\nlines\",\n");
+        assert_eq!(cells(&table), [row(&["a", "b,c", "say \"hi\""]), row(&["1", "two\nlines", ""])]);
+        // A mark that is never closed, and text behind one that is.
+        assert_eq!(cells(&read("a,\"b\n1,2")), [row(&["a", "b\n1,2"])]);
+        assert_eq!(cells(&read("\"a\"b,c")), [row(&["ab", "c"])]);
     }
 
     #[test]
     fn tabs_and_the_byte_order_mark() {
-        assert_eq!(
-            parse_delimited("\u{feff}a\tb\n1\t2", Delimiter::Tab),
-            vec![row(&["a", "b"]), row(&["1", "2"])]
-        );
+        let table = TableText::read("\u{feff}a\tb\n1\t2".to_owned(), Delimiter::Tab);
+        assert_eq!(cells(&table), [row(&["a", "b"]), row(&["1", "2"])]);
         assert_eq!(Delimiter::for_path("x/Data.CSV"), Some(Delimiter::Comma));
         assert_eq!(Delimiter::for_path("a.tsv"), Some(Delimiter::Tab));
         assert_eq!(Delimiter::for_path("a.txt"), None);
     }
 
+    /// The table was written anew for each edit, so all quotation marks and blank lines nobody touched were gone.
     #[test]
-    fn short_rows_are_padded_and_edits_mark_the_table_dirty() {
-        let mut table = TableDocument::parse("a,b,c\n1\n", Delimiter::Comma);
-        assert_eq!(table.rows()[1], row(&["1", "", ""]));
-        assert!(!table.is_dirty());
-        assert!(table.set_cell(1, 2, "x"));
-        assert!(table.is_dirty());
-        assert!(!table.set_cell(9, 0, "x"));
-        assert_eq!(table.to_text(), "a,b,c\r\n1,,x\r\n");
+    fn an_edit_changes_its_cell_and_nothing_else() {
+        let text = "name,\"what\"\n\"Ada\",  x\n\nBo\n";
+        let table = read(text);
+        assert_eq!(after(text, &table.set_cells(&[cell(1, 1, "y")])), "name,\"what\"\n\"Ada\",y\n\nBo\n");
+        // One that had quotation marks keeps them, one that needs them gets them.
+        assert_eq!(after(text, &table.set_cells(&[cell(1, 0, "Eve")])), "name,\"what\"\n\"Eve\",  x\n\nBo\n");
+        assert_eq!(after(text, &table.set_cells(&[cell(1, 1, "a,\"b\"")])), "name,\"what\"\n\"Ada\",\"a,\"\"b\"\"\"\n\nBo\n");
+        // A row that is too short gets as many cells as it takes, and several edits of a row go together.
+        assert_eq!(after(text, &table.set_cells(&[cell(3, 1, "2"), cell(3, 0, "B")])), "name,\"what\"\n\"Ada\",  x\n\nB,2\n");
+        assert_eq!(after("a,b,c\n1\n", &read("a,b,c\n1\n").set_cells(&[cell(1, 2, "3")])), "a,b,c\n1,,3\n");
     }
 
     #[test]
-    fn rows_and_columns_come_and_go() {
-        let mut table = TableDocument::parse("a,b\n1,2\n", Delimiter::Comma);
-        assert_eq!(table.insert_row(99), 2);
-        assert_eq!(table.insert_column(1), 1);
-        assert_eq!(table.rows()[0], row(&["a", "", "b"]));
-        assert!(table.delete_column(1));
-        assert!(table.delete_row(2));
-        assert!(!table.delete_row(2));
-        assert_eq!(table.to_text(), "a,b\r\n1,2\r\n");
+    fn rows_come_and_go_with_and_without_a_line_break_at_the_end() {
+        for end in ["", "\n"] {
+            let text = format!("a,b\n1,2\n3,4\n5,6{end}");
+            let table = read(&text);
+            assert_eq!(cells(&read(&after(&text, &table.insert_row(1))))[1], row(&["", ""]));
+            let longer = read(&after(&text, &table.insert_row(4)));
+            assert_eq!((longer.height(), longer.row(4)), (5, row(&["", ""])));
+            assert_eq!(after(&text, &table.delete_rows(&[3])), format!("a,b\n1,2\n3,4{end}"));
+            assert_eq!(after(&text, &table.delete_rows(&[3, 1])), format!("a,b\n3,4{end}"));
+            assert_eq!(after(&text, &table.delete_rows(&[1, 2])), format!("a,b\n5,6{end}"));
+        }
+        assert_eq!(read(&after("a\n1", &read("a\n1").insert_row(2))).height(), 3);
     }
 
     #[test]
-    fn sorting_is_numeric_for_numbers_and_keeps_the_header() {
-        let mut table = TableDocument::parse("n,s\n10,b\n9,A\n100,c\n", Delimiter::Comma);
-        table.sort_by_column(0, false);
-        assert_eq!(table.cell(1, 0), Some("9"));
-        assert_eq!(table.cell(3, 0), Some("100"));
-        table.sort_by_column(1, true);
-        assert_eq!(table.cell(0, 0), Some("n"));
-        assert_eq!(table.cell(1, 1), Some("c"));
-        assert_eq!(table.cell(3, 1), Some("A"));
+    fn columns_come_and_go() {
+        let text = "a,b\n1,2\n3\n";
+        let table = read(text);
+        assert_eq!(after(text, &table.insert_column(0)), ",a,b\n,1,2\n,3\n");
+        assert_eq!(after(text, &table.insert_column(1)), "a,,b\n1,,2\n3,\n");
+        assert_eq!(after(text, &table.insert_column(2)), "a,b,\n1,2,\n3\n");
+        assert_eq!(after(text, &table.delete_column(0)), "b\n2\n\n");
+        assert_eq!(after(text, &table.delete_column(1)), "a\n1\n3\n");
+        assert_eq!(read("a\n1\n").delete_column(0), []);
+    }
+
+    #[test]
+    fn another_order_moves_whole_rows() {
+        let text = "n,s\n10,\"b\"\n9,a\n100,c";
+        let table = read(text);
+        assert_eq!(after(text, &table.reorder(&[1, 0, 2])), "n,s\n9,a\n10,\"b\"\n100,c");
+        assert_eq!(table.reorder(&[0, 1, 2]), [], "it is in that order already");
+        assert_eq!(table.reorder(&[1, 0]), [], "a filter hides a row");
+    }
+
+    #[test]
+    fn a_column_of_numbers_is_one() {
+        let table = read("n,s,e\n10,1,\n-9.5,x,\n,3,\n");
+        assert_eq!([0, 1, 2].map(|column| table.is_numeric(column)), [true, false, false]);
     }
 
     #[test]

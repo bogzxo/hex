@@ -15,7 +15,6 @@ mod groups;
 pub(crate) mod legacy;
 mod nav;
 mod saving;
-mod split;
 mod watch;
 
 use std::cell::RefCell;
@@ -51,7 +50,6 @@ pub use self::groups::TabPlace;
 pub use self::nav::{EditPlaces, NavLocation, NavigationHistory};
 pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
 pub use self::saving::Written;
-pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
 pub use self::watch::{ExternalChangeKind, ExternalChangeState};
 
 const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -1141,11 +1139,16 @@ impl Editor {
 
     /// Moves a tab along the strip. Pinned tabs stay in front of the others, and the tab in front stays there.
     pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return false;
+        }
         let active_id = self.active_tab().map(EditorTab::id);
-        let (moved, _) =
-            crate::dock::reorder_tabs(&mut self.tabs, |tab| tab.pinned, false, &mut 0, from, to);
+        let tab = self.tabs.remove(from);
+        let pinned = self.tabs.iter().filter(|tab| tab.pinned).count();
+        let place = if tab.pinned { to.min(pinned) } else { to.max(pinned) };
+        self.tabs.insert(place, tab);
         self.active = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
-        moved
+        place != from
     }
 
     /// Makes a tab the one for looking at files. Gives the tab that was it before, which is to be closed. One that is to

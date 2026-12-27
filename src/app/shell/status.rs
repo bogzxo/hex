@@ -15,7 +15,7 @@ use horizon_ui::{Action, WidgetId};
 use super::super::HexApp;
 use crate::bridge::{AppAction, BottomTab};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
-use crate::look::{Look, Tone};
+use horizon_ui::theme::Tone;
 use crate::words::counted;
 use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
 
@@ -108,9 +108,9 @@ pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> St
 #[must_use]
 pub(in crate::app) const fn tone_of_problems(errors: usize, warnings: usize) -> Tone {
     match (errors, warnings) {
-        (0, 0) => Tone::Go,
-        (0, _) => Tone::Held,
-        _ => Tone::Wrong,
+        (0, 0) => Tone::Success,
+        (0, _) => Tone::Warning,
+        _ => Tone::Danger,
     }
 }
 
@@ -157,7 +157,7 @@ impl HexApp {
 
         let counts = (self.status.errors, self.status.warnings);
         // Another theme has other colors.
-        let ink = self.ui.theme.of_tone(tone_of_problems(counts.0, counts.1));
+        let ink = self.ui.theme.ink_of(tone_of_problems(counts.0, counts.1));
         let shown = Some((counts.0, counts.1, ink));
         if self.shell_state.status.problems_shown != shown {
             self.shell_state.status.problems_shown = shown;
@@ -538,7 +538,7 @@ impl HexApp {
     ) {
         self.shell_close_command_palette();
         self.nav_close_picker();
-        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        self.shell_state.menus.dismiss(&mut self.ui);
         let ctx = self.shell_palette_context();
         let top = self.shell_frame_insets().top + super::PALETTE_GAP;
         let picker = &mut self.shell_state.status.picker;

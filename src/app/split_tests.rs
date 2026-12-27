@@ -13,7 +13,7 @@ use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
-use crate::editor::SPLIT_GAP;
+use horizon_ui::containers::Splitter;
 
 fn run(window: &mut Window, command: &str) {
     app(window)
@@ -163,14 +163,14 @@ fn split_editor_down_puts_the_second_pane_below() {
     assert!(crumbs > 0.0 && near(upper.y, whole.y + crumbs), "{whole:?} {upper:?} {crumbs}");
     assert!(near(lower.bottom(), whole.bottom()), "{whole:?} {lower:?}");
     let tabs = host(&mut window).tab_rows()[1];
-    assert!(near(tabs.y, upper.bottom() + SPLIT_GAP), "{upper:?} {tabs:?}");
+    assert!(near(tabs.y, upper.bottom() + Splitter::GAP), "{upper:?} {tabs:?}");
     assert!(near(lower.y, tabs.bottom() + crumbs), "{tabs:?} {lower:?}");
     assert!([upper, lower].iter().all(|pane| near(pane.x, whole.x) && near(pane.width, whole.width)), "{whole:?} {upper:?} {lower:?}");
     window.types("a");
     assert_eq!(beside(&mut window).0, window.text());
 
     // The divider between them goes up and down.
-    let divider = Vec2::new(upper.center().x, upper.bottom() + SPLIT_GAP * 0.5);
+    let divider = Vec2::new(upper.center().x, upper.bottom() + Splitter::GAP * 0.5);
     let to = divider - Vec2::new(0.0, 60.0);
     pointer(&mut window, Phase::Down, divider, MouseButton::Left);
     move_to(&mut window, divider, to);
@@ -189,7 +189,7 @@ fn split_editor_down_puts_the_second_pane_below() {
     assert!(app(&mut window).editor.is_twin());
     let (left, right) = panes(&mut window);
     assert!(near(left.y, right.y) && near(left.height + crumbs, whole.height), "{left:?} {right:?}");
-    assert!(near(right.x, left.right() + SPLIT_GAP), "{left:?} {right:?}");
+    assert!(near(right.x, left.right() + Splitter::GAP), "{left:?} {right:?}");
     run(&mut window, "editor.split");
     assert!(!app(&mut window).editor.is_split());
     let joined = panes(&mut window).0;

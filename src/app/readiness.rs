@@ -537,7 +537,7 @@ impl Widget for ReadinessBar {
         ctx.canvas.fill_rect(b, theme.elevated);
         ctx.canvas.fill_rect(
             Rect::new(b.x, b.y + b.height - 1.0, b.width, 1.0),
-            theme.hairline(),
+            theme.line(),
         );
         let text_y = b.y + (b.height - font.line_height(px)) * 0.5;
         ctx.canvas

@@ -143,7 +143,7 @@ pub(super) fn join(boxes: impl Iterator<Item = (Vec3, Vec3)>) -> Option<(Vec3, V
 
 /// Shows a layer that a viewport or an [`Inset`] has filled by the time the canvas is drawn.
 pub(super) fn paint_layer(ctx: &mut Paint<'_>, layer: GpuLayer, area: Rect) {
-    ctx.canvas.fill_rect(area, ctx.theme.sunken());
+    ctx.canvas.fill_rect(area, ctx.theme.field());
     ctx.canvas.gpu_layer(layer, area);
 }
 

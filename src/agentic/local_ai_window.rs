@@ -12,7 +12,8 @@
 use std::cell::{Cell, RefCell};
 
 use glam::Vec2;
-use horizon::ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
@@ -164,10 +165,9 @@ impl LocalAiWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        ButtonFace::primary_if(label, primary)
-            .hovered(self.hover == Some(hit))
-            .px(FONT_PX - 0.5)
-            .paint(ctx.canvas, ctx.font, ctx.theme, rect);
+        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+        let face = Face::text(label).at(FONT_PX - 0.5);
+        parts::button(ctx.canvas, ctx.font, ctx.theme, rect, face, variant, State::over(self.hover == Some(hit)));
         hits.push((rect, hit));
     }
 

@@ -106,7 +106,7 @@ impl Meaning {
                     if let Some(color) = color {
                         let swatch = Rect::new(x, y + 5.0, SWATCH, SWATCH);
                         canvas.rounded_rect(swatch, 3.0, *color);
-                        canvas.stroke_rect(swatch, 3.0, 1.0, ctx.theme.hairline_strong());
+                        canvas.stroke_rect(swatch, 3.0, 1.0, ctx.theme.line());
                         x += SWATCH + 5.0;
                     }
                     canvas.clipped(cell, |canvas| {

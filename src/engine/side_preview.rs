@@ -349,7 +349,7 @@ impl Widget for SidePreview {
             14.0,
             horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.28),
         );
-        ctx.canvas.rounded_rect(bounds, 8.0, t.floating());
+        ctx.canvas.rounded_rect(bounds, 8.0, t.popup());
         let view = Self::view(bounds);
         // The viewport reports what it would have pressed; the preview has no use for it.
         let mut hits: Vec<Region> = Vec::new();
@@ -366,7 +366,7 @@ impl Widget for SidePreview {
             &mut hits,
         );
         ctx.canvas
-            .stroke_rect(bounds, 8.0, 1.0, t.hairline_strong());
+            .stroke_rect(bounds, 8.0, 1.0, t.line());
         let title = Rect::new(bounds.x + 10.0, bounds.y, bounds.width - 42.0, HEADER);
         ctx.canvas.clipped(title, |canvas| {
             label(
@@ -385,7 +385,7 @@ impl Widget for SidePreview {
             "\u{d7}",
             close.x + 6.0,
             close.y + 3.0,
-            t.readable_muted(),
+            t.quiet(),
         );
         self.refresh_icons();
         if self.thumbs.pending() {

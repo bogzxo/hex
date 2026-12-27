@@ -14,7 +14,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use glam::Vec2;
-use horizon::ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State};
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -194,11 +195,10 @@ impl DevicesWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        ButtonFace::primary_if(label, primary)
-            .hovered(self.hover == Some(hit))
-            .icon(icon)
-            .px(FONT_PX - 0.5)
-            .paint(ctx.canvas, ctx.font, ctx.theme, rect);
+        let mut face = Face::text(label).at(FONT_PX - 0.5);
+        face.icon = icon.and_then(Icon::named);
+        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+        parts::button(ctx.canvas, ctx.font, ctx.theme, rect, face, variant, State::over(self.hover == Some(hit)));
         hits.push((rect, hit));
     }
 

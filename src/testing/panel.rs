@@ -5,15 +5,15 @@
 //! [`TestExplorerPanel::drain_actions`].
 
 use super::model::{StackFrame, TestKind, TestOutcome, format_duration};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 use crate::words::counted;
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
 use horizon_ui::settings::LineEdit;
-use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
+use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -282,7 +282,7 @@ impl Told {
         let mut x = area.x;
         let y = area.bottom() - space::GAP - FIELD;
         let place = |does: &Does| {
-            let wide = parts::button_width(&WORDS, Face::text(does.name()), Weight::Filled);
+            let wide = parts::button_width(&WORDS, Face::text(does.name()), Variant::Secondary);
             let place = Rect::new(x, y, wide, FIELD);
             x += wide + space::NEAR;
             (*does, place)
@@ -314,16 +314,16 @@ enum Press {
 impl Press {
     const fn face(self) -> Face<'static> {
         match self {
-            Self::All => Face::text("All").with_icon(Icon::Play),
+            Self::All => Face::text("All").with_icon(Icon::PLAY),
             Self::Failed => Face::text("Failed"),
-            Self::Stop => Face::text("Stop").with_icon(Icon::Stop),
+            Self::Stop => Face::text("Stop").with_icon(Icon::STOP),
         }
     }
 
-    const fn weight(self) -> Weight {
+    const fn weight(self) -> Variant {
         match self {
-            Self::All => Weight::Go,
-            Self::Failed | Self::Stop => Weight::Filled,
+            Self::All => Variant::Go,
+            Self::Failed | Self::Stop => Variant::Secondary,
         }
     }
 }
@@ -890,7 +890,7 @@ impl TestExplorerPanel {
             parts::field(canvas, t, area, true, State::Rest);
             parts::ring(canvas, t, area, corner::FIELD);
             let sign = Rect::new(area.x + space::NEAR, area.y, icon::USUAL, area.height);
-            parts::sign(canvas, sign, Icon::Search, icon::USUAL, t.quiet());
+            parts::sign(canvas, sign, Icon::SEARCH, icon::USUAL, t.quiet());
             parts::typed(canvas, &WORDS, t, Self::filter_room(area), &self.filter, "Filter tests", self.filter.scroll);
             return;
         }
@@ -931,9 +931,9 @@ impl TestExplorerPanel {
             parts::codicon(canvas, sign, "clock", icon::USUAL, t.held());
         } else {
             match shown.outcome {
-                TestOutcome::Passed => parts::sign(canvas, sign, Icon::Check, icon::USUAL, t.go()),
-                TestOutcome::Failed => parts::sign(canvas, sign, Icon::Error, icon::USUAL, t.wrong()),
-                TestOutcome::Skipped => parts::sign(canvas, sign, Icon::Dash, icon::USUAL, t.quiet()),
+                TestOutcome::Passed => parts::sign(canvas, sign, Icon::CHECK, icon::USUAL, t.go()),
+                TestOutcome::Failed => parts::sign(canvas, sign, Icon::ERROR, icon::USUAL, t.wrong()),
+                TestOutcome::Skipped => parts::sign(canvas, sign, Icon::DASH, icon::USUAL, t.quiet()),
                 TestOutcome::NotRun => {}
             }
         }
@@ -941,7 +941,7 @@ impl TestExplorerPanel {
         if is_over && self.can_play(row) {
             let place = Self::play_place(area);
             let state = State::over(under == Some(Under::Play(row)));
-            parts::button(canvas, &WORDS, t, place, Face::icon(Icon::Play), Weight::Plain, state);
+            parts::button(canvas, &WORDS, t, place, Face::icon(Icon::PLAY), Variant::Ghost, state);
             room.width = (place.x - space::NEAR - room.x).max(0.0);
         } else if !shown.says.is_empty() {
             let start = parts::word_at_end(canvas, &WORDS, room, &shown.says, text::SIDE, t.quiet());
@@ -978,7 +978,7 @@ impl TestExplorerPanel {
         }
         for (does, place) in told.buttons(area) {
             let state = State::over(under == Some(Under::Does(does))).unless_off(self.status.running);
-            parts::button(canvas, &WORDS, t, place, Face::text(does.name()), Weight::Filled, state);
+            parts::button(canvas, &WORDS, t, place, Face::text(does.name()), Variant::Secondary, state);
         }
     }
 
@@ -1029,7 +1029,7 @@ impl TestExplorerPanel {
 
     /// Opens the test of a row in its file.
     fn open(&mut self, row: usize) {
-        let Some((Target::Test(p, s, t) | Target::Case(p, s, t, _))) = self.rows.get(row).map(|row| row.target) else {
+        let Some(Target::Test(p, s, t) | Target::Case(p, s, t, _)) = self.rows.get(row).map(|row| row.target) else {
             return;
         };
         let test = self.test(p, s, t);
@@ -1351,7 +1351,7 @@ impl Widget for TestExplorerPanel {
         let places = self.places(ctx.bounds);
         ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
         let end = places.buttons.iter().map(|(_, area)| area.x).fold(places.head.right(), f32::min) - space::INNER;
-        SidebarHeader::paint_bar(ctx, places.head, "Tests", end);
+        parts::head(ctx.canvas, ctx.theme, places.head, "Tests", end);
         let (t, has_keyboard) = (ctx.theme, ctx.focused);
         let canvas = &mut *ctx.canvas;
         for (press, area) in &places.buttons {

@@ -14,7 +14,8 @@ use hidl_compiler::packages::{Purpose, Settings};
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::controls::{ButtonFace, ButtonVariant};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_ui::motion::SmoothScroll;
 use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
@@ -693,11 +694,9 @@ impl ScriptRunsWindow {
         for (number, preset) in PRESETS.iter().enumerate().filter(|(_, preset)| preset.place == half) {
             let rect = Rect::new(x, y, font.measure(preset.label, 12.5).x + 24.0, 28.0);
             let hit = Hit::Preset(number);
-            ButtonFace::new(preset.label, ButtonVariant::Secondary)
-                .selected(chosen == Some(number))
-                .hovered(self.hover == Some(hit))
-                .enabled(!self.is_locked())
-                .paint(canvas, &font, theme, rect);
+            let variant = if chosen == Some(number) { Variant::Chosen } else { Variant::Secondary };
+            let state = State::over(self.hover == Some(hit)).unless_off(self.is_locked());
+            parts::button(canvas, &font, theme, rect, Face::text(preset.label), variant, state);
             painted.hits.push((rect, hit));
             x = rect.right() + 6.0;
         }
@@ -739,10 +738,8 @@ impl ScriptRunsWindow {
 
         let label = if self.shows_more { "Hide advanced" } else { "Advanced" };
         let more = Rect::new(at.x - 8.0, y, font.measure(label, 12.0).x + 16.0, 24.0);
-        ButtonFace::new(label, ButtonVariant::Ghost)
-            .hovered(self.hover == Some(Hit::More(half)))
-            .px(12.0)
-            .paint(canvas, &font, theme, more);
+        let state = State::over(self.hover == Some(Hit::More(half)));
+        parts::button(canvas, &font, theme, more, Face::text(label), Variant::Ghost, state);
         painted.hits.push((more, Hit::More(half)));
         more.bottom() + 8.0
     }
@@ -760,12 +757,9 @@ impl ScriptRunsWindow {
         // From the right to the left, so that they end in one line below each other.
         let mut button = |label: &str, width: f32, is_chosen: bool, hit: Hit| {
             let rect = Rect::new(right - width, area.y, width, CONTROL);
-            ButtonFace::new(label, ButtonVariant::Secondary)
-                .selected(is_chosen)
-                .hovered(self.hover == Some(hit))
-                .enabled(is_open)
-                .px(12.0)
-                .paint(canvas, &font, theme, rect);
+            let variant = if is_chosen { Variant::Chosen } else { Variant::Secondary };
+            let state = State::over(self.hover == Some(hit)).unless_off(!is_open);
+            parts::button(canvas, &font, theme, rect, Face::text(label), variant, state);
             painted.hits.push((rect, hit));
             right = rect.x - 3.0;
         };
@@ -798,8 +792,8 @@ impl ScriptRunsWindow {
             (Kind::Switch, value) => {
                 let is_on = *value == Value::On(true);
                 let rect = Rect::new(right - 36.0, area.y + 3.0, 36.0, 20.0);
-                canvas.rounded_rect(rect, 10.0, if is_on && is_open { theme.accent } else { theme.sunken() });
-                canvas.stroke_rect(rect, 10.0, 1.0, theme.hairline());
+                canvas.rounded_rect(rect, 10.0, if is_on && is_open { theme.accent } else { theme.field() });
+                canvas.stroke_rect(rect, 10.0, 1.0, theme.line());
                 let thumb = Vec2::new(if is_on { rect.right() - 10.0 } else { rect.x + 10.0 }, rect.center().y);
                 canvas.circle(thumb, 7.0, if is_on && is_open { theme.background } else { theme.muted });
                 painted.hits.push((rect.expand(4.0), Hit::Value(at, 0)));
@@ -856,10 +850,9 @@ impl Widget for ScriptRunsWindow {
                 continue;
             }
             let tab = Rect::new(x, top - 4.0, font.measure(half.label(), 12.5).x + 24.0, 28.0);
-            ButtonFace::new(half.label(), ButtonVariant::Ghost)
-                .selected(self.half == half)
-                .hovered(self.hover == Some(Hit::Tab(half)))
-                .paint(canvas, &font, theme, tab);
+            let variant = if self.half == half { Variant::Chosen } else { Variant::Ghost };
+            let state = State::over(self.hover == Some(Hit::Tab(half)));
+            parts::button(canvas, &font, theme, tab, Face::text(half.label()), variant, state);
             painted.hits.push((tab, Hit::Tab(half)));
             x = tab.right() + 6.0;
         }
@@ -879,10 +872,10 @@ impl Widget for ScriptRunsWindow {
         painted.hits.extend(shown.collect::<Vec<_>>());
         (painted.area, painted.most) = (area, (end - start - area.height).max(0.0));
         if is_wide {
-            canvas.fill_rect(Rect::new(bounds.x + bounds.width * 0.5, top, 1.0, foot.y - top - 8.0), theme.hairline());
+            canvas.fill_rect(Rect::new(bounds.x + bounds.width * 0.5, top, 1.0, foot.y - top - 8.0), theme.line());
         }
 
-        canvas.fill_rect(Rect::new(foot.x, foot.y, foot.width, 1.0), theme.hairline());
+        canvas.fill_rect(Rect::new(foot.x, foot.y, foot.width, 1.0), theme.line());
         for at in self.shown_in(Place::Project) {
             let row = Rect::new(foot.x + PAD, foot.y + 10.0, foot.width - PAD * 2.0, CONTROL);
             self.paint_row(canvas, theme, at, row, &mut painted);
@@ -898,10 +891,9 @@ impl Widget for ScriptRunsWindow {
             for (number, help) in trouble.helps().enumerate() {
                 let label = help.label(trouble);
                 let rect = Rect::new(x, foot.y + 68.0, font.measure(&label, 12.0).x + 20.0, CONTROL);
-                ButtonFace::primary_if(&label, number == 0)
-                    .hovered(self.hover == Some(Hit::Help(help)))
-                    .px(12.0)
-                    .paint(canvas, &font, theme, rect);
+                let variant = if number == 0 { Variant::Primary } else { Variant::Secondary };
+                let state = State::over(self.hover == Some(Hit::Help(help)));
+                parts::button(canvas, &font, theme, rect, Face::text(&label), variant, state);
                 painted.hits.push((rect, Hit::Help(help)));
                 x = rect.right() + 6.0;
             }

@@ -17,7 +17,7 @@ use horizon_ui::Paint;
 use super::super::character::FIGURE;
 use super::super::label;
 use super::super::stage3d::paint_layer;
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 
 pub(super) const LAYER: GpuLayer = GpuLayer(3);
 /// The clip of the player character that is shown.
@@ -128,7 +128,7 @@ impl Preview {
                 let at = Vec2::new(view.right() - size.x - EDGE - 8.0, view.bottom() - size.y - EDGE - 5.0);
                 // On a floor in the sun nobody could read it without that.
                 ctx.canvas.fill_rect(Rect::new(at.x - 8.0, at.y - 5.0, size.x + 16.0, size.y + 10.0), theme.surface);
-                label(ctx.canvas, ctx.font, &text, at.x, at.y, theme.text_dim());
+                label(ctx.canvas, ctx.font, &text, at.x, at.y, theme.quiet());
             }
             return;
         };

@@ -21,8 +21,8 @@ use super::markers3d::{COLORS, color_of, paint_disc, paint_glyph};
 use super::project_names::{What, why_no_name, with_tag};
 use super::typing::{Field, Looks, Typed};
 use super::{EngineWorkspaceView, Hint, Hit, Region};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, control, corner, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, icon, line, space, text};
 
 /// The script that new kinds go into.
 const FILE: &str = "scripts/Markers.hor";
@@ -1131,7 +1131,7 @@ impl Page<'_> {
         parts::word(self.canvas, self.font, place, said, text::SIDE, self.t.quiet());
     }
 
-    fn button(&mut self, place: Rect, face: Face<'_>, weight: Weight, press: Press, hint: impl Into<Hint>) {
+    fn button(&mut self, place: Rect, face: Face<'_>, weight: Variant, press: Press, hint: impl Into<Hint>) {
         let state = self.over(place);
         parts::button(self.canvas, self.font, self.t, place, face, weight, state);
         self.press(place, press, hint);
@@ -1158,7 +1158,7 @@ impl Page<'_> {
         let close = Rect::new(line.right() - height::BUTTON, line.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
         let room = Rect::new(line.x, line.y, close.x - line.x, line.height);
         let mut x = parts::word(self.canvas, parts::bold(), room, &title, text::HEAD, self.t.ink()) + space::APART;
-        self.button(close, Face::icon(Icon::Close), Weight::Plain, Press::Close, "Close without writing (Esc)");
+        self.button(close, Face::icon(Icon::CLOSE), Variant::Ghost, Press::Close, "Close without writing (Esc)");
         if self.dialog.old.is_some() {
             return;
         }
@@ -1166,7 +1166,7 @@ impl Page<'_> {
         x = parts::word(self.canvas, self.font, said, "Start from", text::SIDE, self.t.quiet()) + space::INNER;
         for (which, name) in ["Player start", "Kill zone", "Sound place", "Checkpoint"].into_iter().enumerate() {
             let face = Face::text(name);
-            let weight = if self.dialog.ready.is_some_and(|(ready, _)| ready == which) { Weight::Chosen } else { Weight::Filled };
+            let weight = if self.dialog.ready.is_some_and(|(ready, _)| ready == which) { Variant::Chosen } else { Variant::Secondary };
             let place = Rect::new(x, close.y, parts::button_width(self.font, face, weight), height::BUTTON);
             if place.right() > close.x - space::INNER {
                 break;
@@ -1264,18 +1264,18 @@ impl Page<'_> {
             self.value(number, value, [cell(0), cell(1), cell(2), cell(3), cell(4)]);
             let gone = Rect::new(row.right() - height::BUTTON, row.y, height::BUTTON, row.height);
             let name = if value.name.is_empty() { "it" } else { &value.name };
-            self.button(gone, Face::icon(Icon::Trash), Weight::Plain, Press::Remove(number), format!("Remove {name}"));
+            self.button(gone, Face::icon(Icon::TRASH), Variant::Ghost, Press::Remove(number), format!("Remove {name}"));
             if can_be_each(value) {
                 let place = Rect::new(gone.x - gone.width - space::HAIR, row.y, gone.width, row.height);
-                let weight = if dialog.kind.each == Some(number) { Weight::Chosen } else { Weight::Plain };
+                let weight = if dialog.kind.each == Some(number) { Variant::Chosen } else { Variant::Ghost };
                 self.button(place, Face::text("1\u{d7}"), weight, Press::Each(number), "A scene needs one place for each that it can be");
             }
         }
         let add = line(dialog.kind.values.len());
         if is_shown(add) {
-            let face = Face::text("Add Value").with_icon(Icon::Add);
-            let place = Rect::new(add.x, add.y, parts::button_width(self.font, face, Weight::Filled), add.height);
-            self.button(place, face, Weight::Filled, Press::Add, "Something that each place can have its own of");
+            let face = Face::text("Add Value").with_icon(Icon::ADD);
+            let place = Rect::new(add.x, add.y, parts::button_width(self.font, face, Variant::Secondary), add.height);
+            self.button(place, face, Variant::Secondary, Press::Add, "Something that each place can have its own of");
         }
         if let Some(number) = dialog.types {
             let button = line(number);
@@ -1294,7 +1294,7 @@ impl Page<'_> {
             self.hits.push(Region::new(ty, Hit::KindDialog(Press::Nothing), "Only the text of the script changes this one"));
         } else {
             let arrow = Rect::new(room.right() - icon::ARROW, ty.y, icon::ARROW, ty.height);
-            parts::sign(self.canvas, arrow, Icon::Down, icon::ARROW, self.t.quiet());
+            parts::sign(self.canvas, arrow, Icon::DOWN, icon::ARROW, self.t.quiet());
             room.width = (room.width - icon::ARROW - space::TIGHT).max(0.0);
             self.press(ty, Press::Types(number), "Choose its type");
         }
@@ -1343,7 +1343,7 @@ impl Page<'_> {
             }
             let tick = Rect::new(row.x + space::TIGHT, row.y, icon::USUAL, row.height);
             if ty == Some(one) {
-                parts::sign(self.canvas, tick, Icon::Check, icon::USUAL, self.t.chosen_ink());
+                parts::sign(self.canvas, tick, Icon::CHECK, icon::USUAL, self.t.chosen_ink());
             }
             let words = Rect::new(tick.right() + space::NEAR, row.y, (row.right() - tick.right() - space::NEAR).max(0.0), row.height);
             parts::word(self.canvas, self.font, words, name, text::NAME, self.t.ink());
@@ -1386,11 +1386,11 @@ impl Page<'_> {
     fn foot(&mut self, mut line: Rect) {
         let dialog = self.dialog;
         let face = Face::text(if dialog.old.is_some() { "Save" } else { "Create" }).with_keys("Enter");
-        let write = parts::at_end(&mut line, parts::button_width(self.font, face, Weight::Main));
-        self.button(write, face, Weight::Main, Press::Write, "Writes the script. One undo takes it back");
+        let write = parts::at_end(&mut line, parts::button_width(self.font, face, Variant::Primary));
+        self.button(write, face, Variant::Primary, Press::Write, "Writes the script. One undo takes it back");
         let face = Face::text("Cancel");
-        let leave = parts::at_end(&mut line, parts::button_width(self.font, face, Weight::Filled));
-        self.button(leave, face, Weight::Filled, Press::Close, "Close without writing (Esc)");
+        let leave = parts::at_end(&mut line, parts::button_width(self.font, face, Variant::Secondary));
+        self.button(leave, face, Variant::Secondary, Press::Close, "Close without writing (Esc)");
         let (said, ink) = match &dialog.fault {
             Some(fault) => (&**fault, self.t.wrong()),
             None if dialog.renamed().is_empty() => return,

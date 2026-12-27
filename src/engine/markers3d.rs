@@ -503,7 +503,7 @@ impl EngineWorkspaceView {
         let says = format!("Click to put down {}, pull to turn it. Esc ends it, M shows the other kinds.", kind.kind.name);
         let width = ctx.font.measure(&says, 13.0).x + 48.0;
         let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, width, 28.0);
-        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+        ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.popup());
         let disc = Rect::new(rect.x + 7.0, rect.y + 4.0, 20.0, 20.0);
         paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), color_of(marker.color), false);
         label(ctx.canvas, ctx.font, &says, rect.x + 36.0, rect.y + 6.0, ctx.theme.text);

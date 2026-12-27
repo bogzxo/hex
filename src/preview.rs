@@ -40,7 +40,7 @@ pub use picture::{
     format_name, info_line, is_picture_path,
 };
 pub use split::{
-    DIVIDER, MAX_RATIO, MIN_RATIO, MIN_SIDE_BY_SIDE_WIDTH, PreviewLayout, PreviewMode, PreviewRects,
+    MAX_RATIO, MIN_RATIO, MIN_SIDE_BY_SIDE_WIDTH, PreviewLayout, PreviewMode, PreviewRects,
 };
 
 /// What kind of preview a file has.

@@ -1,6 +1,7 @@
 //! The field for the commit message. It is a small code editor, so the caret, selecting, Undo and several lines are those of a
 //! file. It grows with its text and scrolls from [`MOST_ROWS`] rows on.
 
+use horizon_ui::look::corner;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
@@ -222,7 +223,7 @@ impl MessageBox {
 
     pub(super) fn paint(&self, field: Rect, ctx: &mut Paint<'_>, holds: bool, placeholder: &str, fraction: f32) {
         let theme = ctx.theme;
-        let radius = theme.radius(8.0);
+        let radius = theme.radius(corner::FLOAT);
         ctx.canvas.rounded_rect(field, radius, self.fill);
         ctx.canvas.stroke_rect(field, radius, 1.0, if holds { theme.accent } else { theme.border });
         let (seen, room) = self.rooms(field);

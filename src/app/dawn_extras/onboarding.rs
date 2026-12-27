@@ -335,12 +335,12 @@ impl HexApp {
             self.ui
                 .set_style(title, at(14.0, 12.0, CARD_W - 60.0, 20.0));
             let mut close = Button::new("\u{00D7}");
-            close.set_flat(true);
+            close.set_variant(horizon_ui::look::Variant::Ghost);
             let close = self.ui.add_child(panel, close);
             self.ui.set_style(close, at(CARD_W - 36.0, 8.0, 26.0, 24.0));
             let steps = std::array::from_fn(|i| {
                 let mut row = Button::new("");
-                row.set_flat(true);
+                row.set_variant(horizon_ui::look::Variant::Ghost);
                 row.set_align_origin(Origin::Left);
                 let id = self.ui.add_child(panel, row);
                 self.ui
@@ -354,7 +354,7 @@ impl HexApp {
             self.ui
                 .set_style(hint, at(14.0, 148.0, CARD_W - 28.0, 40.0));
             let mut run = Button::new("Run Game");
-            run.primary = true;
+            run.set_variant(horizon_ui::look::Variant::Go);
             let run = self.ui.add_child(panel, run);
             self.ui.set_style(run, at(14.0, CARD_H - 40.0, 108.0, 28.0));
             self.dawn_state.onboarding.card = Some(Card {

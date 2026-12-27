@@ -6,8 +6,8 @@
 
 use super::{Excludes, FileGroup, OpenResult, OpenText, SEARCH_DEBOUNCE_SECS, SearchResult, SearchState};
 use crate::bridge::AppAction;
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, corner, files, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, corner, files, height, icon, line, space, text};
 use crate::words::counted;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -16,7 +16,7 @@ use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, Scrol
 use horizon_syntax::{Highlighter, LineState, SyntaxSpan};
 use horizon_ui::recalled::{self, Recall, Recalled};
 use horizon_ui::settings::LineEdit;
-use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -479,7 +479,7 @@ impl SearchPanel {
         };
         row(y, left, SearchField::Query, &[(Press::Case, FIELD), (Press::Word, FIELD), (Press::Regex, FIELD)]);
         y += FIELD + space::NEAR;
-        let wide = parts::button_width(&WORDS, Face::text(&self.says_replace()), Weight::Main);
+        let wide = parts::button_width(&WORDS, Face::text(&self.says_replace()), Variant::Primary);
         let options = self.state.options;
         let keeps_case = options.keep_case || !options.match_case && self.state.replace_text.chars().any(char::is_alphabetic);
         let beside = [(Press::KeepCase, FIELD), (Press::ReplaceAll, wide)];
@@ -505,7 +505,7 @@ impl SearchPanel {
             let card = Rect::new(left, y, wide, high);
             let mut x = card.x + space::GAP;
             for (press, said) in [(Press::Replace, self.says_replace()), (Press::Cancel, "Cancel".to_owned())] {
-                let wide = parts::button_width(&WORDS, Face::text(&said), Weight::Filled);
+                let wide = parts::button_width(&WORDS, Face::text(&said), Variant::Secondary);
                 buttons.push((press, Rect::new(x, card.bottom() - space::GAP - FIELD, wide, FIELD)));
                 x += wide + space::NEAR;
             }
@@ -532,26 +532,26 @@ impl SearchPanel {
             Press::Word => (None, "ab", options.whole_word),
             Press::Regex => (None, ".*", options.regex),
             Press::KeepCase => (None, "AB", options.keep_case),
-            Press::OpenFiles => (Some(Icon::Files), "", self.state.only_open),
-            Press::Scope => (Some(Icon::More), "", self.state.scope_expanded),
-            Press::OneText => (Some(Icon::Split), "", false),
+            Press::OpenFiles => (Some(Icon::FILES), "", self.state.only_open),
+            Press::Scope => (Some(Icon::MORE), "", self.state.scope_expanded),
+            Press::OneText => (Some(Icon::SPLIT), "", false),
             Press::ReplaceAll => {
                 // It is the main thing here once somebody wants something else in place of the hits.
-                let weight = if self.state.replace_text.is_empty() { Weight::Filled } else { Weight::Main };
+                let weight = if self.state.replace_text.is_empty() { Variant::Secondary } else { Variant::Primary };
                 let state = if self.state.can_replace() { State::over(over) } else { State::Off };
-                let weight = if state == State::Off { Weight::Filled } else { weight };
+                let weight = if state == State::Off { Variant::Secondary } else { weight };
                 return parts::button(canvas, &WORDS, t, area, Face::text(&self.says_replace()), weight, state);
             }
             // Files that aren't open are written at once, so neither answer stands out.
             Press::Replace => {
                 let says = self.says_replace();
-                return parts::button(canvas, &WORDS, t, area, Face::text(&says), Weight::Filled, State::over(over));
+                return parts::button(canvas, &WORDS, t, area, Face::text(&says), Variant::Secondary, State::over(over));
             }
             Press::Cancel => {
-                return parts::button(canvas, &WORDS, t, area, Face::text("Cancel"), Weight::Filled, State::over(over));
+                return parts::button(canvas, &WORDS, t, area, Face::text("Cancel"), Variant::Secondary, State::over(over));
             }
         };
-        let weight = if is_on { Weight::Chosen } else { Weight::Plain };
+        let weight = if is_on { Variant::Chosen } else { Variant::Ghost };
         if let Some(sign) = sign {
             return parts::button(canvas, &WORDS, t, area, Face::icon(sign), weight, State::over(over));
         }
@@ -621,7 +621,7 @@ impl SearchPanel {
     fn paint_cross(canvas: &mut Canvas, t: &Theme, row: Rect, pointer: Option<Vec2>) {
         let place = Self::cross(row);
         let state = State::over(pointer.is_some_and(|point| place.contains(point)));
-        parts::button(canvas, &WORDS, t, place, Face::icon(Icon::Close), Weight::Plain, state);
+        parts::button(canvas, &WORDS, t, place, Face::icon(Icon::CLOSE), Variant::Ghost, state);
     }
 
     /// The colors of a line, read as if it were the first of its file.
@@ -817,7 +817,7 @@ impl Widget for SearchPanel {
         ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
         let end = places.buttons.iter().filter(|(_, area)| area.y < places.head.bottom()).map(|(_, area)| area.x);
         let end = end.fold(places.head.right(), f32::min) - space::INNER;
-        SidebarHeader::paint_bar(ctx, places.head, "Search", end);
+        parts::head(ctx.canvas, ctx.theme, places.head, "Search", end);
         let (t, has_keyboard) = (ctx.theme, ctx.focused);
         let canvas = &mut *ctx.canvas;
         for (field, area) in &places.fields {

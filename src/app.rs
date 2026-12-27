@@ -75,6 +75,7 @@ mod pointer_tests;
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
+mod table_tab;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]
@@ -131,7 +132,8 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use crate::look::{Button, Icon, Shape, height, space, width};
+use horizon_ui::controls::{Button, Shape};
+use horizon_ui::look::{Icon, height, space, width};
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
@@ -280,6 +282,8 @@ pub struct HexApp {
     conflicts: conflicts::Conflicts,
     multibuffer_state: multibuffer::MultibufferState,
     notebooks_state: notebooks::NotebooksState,
+    /// The table file that is shown as a table in place of its text.
+    table_tab: Option<table_tab::TableTab>,
     subwindows_state: subwindows::SubwindowsState,
     /// The order of the open floating windows.
     windows: horizon_ui::WindowStack,
@@ -417,6 +421,7 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     all.extend(HexApp::multibuffer_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
+        all.extend(HexApp::table_commands());
     }
     all
 }
@@ -497,6 +502,7 @@ impl HexApp {
             conflicts: Default::default(),
             multibuffer_state: Default::default(),
             notebooks_state: Default::default(),
+            table_tab: None,
             subwindows_state: Default::default(),
             windows: Default::default(),
             single_instance: None,
@@ -1026,10 +1032,10 @@ impl HexApp {
         let Some(button) = self.bottom_maximize else {
             return;
         };
-        let (icon, says) = if is_large { (Icon::Usual, "Restore Panel Size") } else { (Icon::Whole, "Maximize Panel") };
+        let (icon, says) = if is_large { (Icon::USUAL, "Restore Panel Size") } else { (Icon::WHOLE, "Maximize Panel") };
         self.with_bottom_ui(|pane_ui| {
             if let Some(button) = pane_ui.get_mut::<Button>(button) {
-                button.set_icon(icon);
+                button.set_sign(icon);
             }
             pane_ui.set_tooltip(button, Some(says));
         });
@@ -1348,7 +1354,7 @@ impl HexApp {
         }
         let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
             let mut tabs = TabStripView::from_labels(BottomTab::ALL.iter().map(|t| t.label()));
-            tabs.strip.set_face(crate::look::tabs::WORDS);
+            tabs.strip.set_face(horizon_ui::look::tabs::WORDS);
             let btabs = pane_ui.add(tabs);
             pane_ui.set_style(
                 btabs,
@@ -1362,7 +1368,7 @@ impl HexApp {
                 },
             );
             let mut add_button = |icon: Icon, says: &str, from_the_right: f32| {
-                let button = pane_ui.add(Button::of(icon));
+                let button = pane_ui.add(Button::icon_tool(icon));
                 pane_ui.set_tooltip(button, Some(says));
                 pane_ui.set_z(button, 2);
                 pane_ui.set_style(
@@ -1377,8 +1383,8 @@ impl HexApp {
                 );
                 button
             };
-            let bcollapse = add_button(Icon::Down, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
-            let bmaximize = add_button(Icon::Whole, "Maximize Panel", space::NEAR + height::BUTTON);
+            let bcollapse = add_button(Icon::DOWN, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
+            let bmaximize = add_button(Icon::WHOLE, "Maximize Panel", space::NEAR + height::BUTTON);
             let term_w = pane_ui.add(Terminal::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
             let out_w = pane_ui.add(OutputPanel::new());
@@ -1509,7 +1515,7 @@ impl HexApp {
                 "settings",
             )));
         for (view, icon, tooltip, id) in rail {
-            let btn = self.ui.add(Button::of(icon).shaped(Shape::Rail));
+            let btn = self.ui.add(Button::icon_tool(icon).shaped(Shape::Rail));
             self.ui
                 .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
             self.ui.set_style(
@@ -1540,11 +1546,6 @@ impl HexApp {
             },
         );
         self.workbench_host = Some(wb_id);
-        // Deliver pane/center/tab actions exactly once, tagged with their origin Ui and widget id.
-        if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
-            wb.set_exclusive_routing(true);
-        }
-
         let fast_dusk = crate::dusk_mode::wants_dusk(self.options.face.as_deref())
             && self.module_enabled(crate::modules::ModuleId::Dusk);
 
@@ -2433,6 +2434,7 @@ impl HexApp {
             self.set_status("The keyboard is in the window of the Engine, so nothing was changed in the code.", false);
             return;
         }
+        self.table_keep_typing();
         if self.nav_dispatch(&action) {
             return;
         }
@@ -2781,6 +2783,7 @@ impl HexApp {
             || self.ai_edit_handle_command(cmd)
             || self.multibuffer_run_command(cmd)
             || self.notebooks_run_command(cmd)
+            || self.table_run_command(cmd)
         {
             return true;
         }
@@ -3482,7 +3485,7 @@ impl HexApp {
             // DockWorkbenchHost actions
             if self.workbench_host == Some(widget) {
                 let handled = if let Some(wb) = self.ui.get::<DockWorkbenchHost>(widget) {
-                    self.dock.handle_host_action(&action, Some(&wb.dock_host))
+                    self.dock.handle_host_action(&action, &wb.dock_host)
                 } else {
                     false
                 };
@@ -3503,7 +3506,7 @@ impl HexApp {
         }
 
         // Tab strip + nested-Ui actions from DockWorkbenchHost, delivered once with the origin
-        // Ui and the widget id inside that Ui (exclusive routing is switched on in `build_ui`).
+        // Ui and the widget id inside that Ui.
         let Some(wb_id) = self.workbench_host else {
             return;
         };
@@ -3566,6 +3569,7 @@ impl HexApp {
                     let _ = self.followed_handle_center_action(&action)
                         || self.guidance_handle_center_action(widget, &action)
                         || self.previews_handle_center_action(widget, &action)
+                        || self.table_handle_center_action(widget, &action)
                         || self.vcs_handle_center_action(widget, &action);
                 }
             }
@@ -3816,6 +3820,7 @@ impl HexApp {
             && self.module_enabled(crate::modules::ModuleId::Notebooks)
         {
             self.notebooks_poll(dt);
+            self.table_tick();
         }
         if after_first_frame
             && !dusk_only
@@ -4017,7 +4022,7 @@ impl Scene for HexApp {
         f.clear_color = if self.theme.backdrop_translucent() {
             horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.0)
         } else {
-            self.ui.theme.ground()
+            self.ui.theme.window()
         };
         f.draw_ui(&mut self.ui);
         let _slow = SlowRender::scope("the scene in Hex", "draw");

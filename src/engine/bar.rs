@@ -6,8 +6,8 @@
 use glam::vec2;
 
 use super::*;
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, control, corner, height, icon, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, icon, space, text};
 
 /// How long the name of a file gets before it is cut.
 const LONGEST: f32 = 200.0;
@@ -48,7 +48,7 @@ struct OpenFile {
 /// One button of the game.
 struct Piece<'a> {
     face: Face<'a>,
-    weight: Weight,
+    weight: Variant,
     hit: Hit,
     hint: String,
 }
@@ -169,15 +169,15 @@ impl EngineWorkspaceView {
 
         // From the right: back into the first window, and the game for others.
         let mut at_the_right = |ctx: &mut Paint<'_>, face: Face<'_>, action: &'static str, hint: String, hits: &mut Vec<Region>| {
-            let wide = parts::button_width(ctx.font, face, Weight::Filled);
+            let wide = parts::button_width(ctx.font, face, Variant::Secondary);
             let area = Rect::new(right - wide, row.y, wide, row.height);
-            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Weight::Filled, self.over(area));
+            parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Secondary, self.over(area));
             hits.push(Region::new(area, Hit::Toolbar(action), hint));
             right = area.x - space::NEAR;
         };
         if own.is_some() {
             let hint = with_keys("Dock back into the first window", &self.told.dock);
-            at_the_right(ctx, Face::text("Dock").with_icon(Icon::Dock), "engine:dock", hint, hits);
+            at_the_right(ctx, Face::text("Dock").with_icon(Icon::DOCK), "engine:dock", hint, hits);
         }
         at_the_right(ctx, Face::text("Publish..."), "engine:publish_game", "Make a game of it that others can play".into(), hits);
 
@@ -206,9 +206,9 @@ impl EngineWorkspaceView {
         let mut pieces = Vec::with_capacity(6);
         let mut says = None;
         if !self.running {
-            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::Play) };
-            pieces.push(Piece { face: play, weight: Weight::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
-            pieces.push(piece(Face::text("").that_opens(), Weight::Go, Hit::PlayMenu, "Other ways to play".into()));
+            let play = Face { keys: &keys.play, ..Face::text("Play").with_icon(Icon::PLAY) };
+            pieces.push(Piece { face: play, weight: Variant::Go, hit: toolbar("engine:run"), hint: with_keys("Play the scene that is open", &keys.play) });
+            pieces.push(piece(Face::text("").that_opens(), Variant::Go, Hit::PlayMenu, "Other ways to play".into()));
         } else {
             let is_held = stopped.is_some() || self.paused;
             says = Some(match (stopped, is_held) {
@@ -218,23 +218,23 @@ impl EngineWorkspaceView {
             });
             if is_held {
                 let (action, keys) = if stopped.is_some() { ("engine:continue", &keys.play) } else { ("engine:pause", &keys.pause) };
-                let face = Face { keys, ..Face::text("Continue").with_icon(Icon::Continue) };
-                pieces.push(Piece { face, weight: Weight::Go, hit: toolbar(action), hint: with_keys("Let the game go on", keys) });
+                let face = Face { keys, ..Face::text("Continue").with_icon(Icon::CONTINUE) };
+                pieces.push(Piece { face, weight: Variant::Go, hit: toolbar(action), hint: with_keys("Let the game go on", keys) });
                 if stopped.is_none() {
-                    pieces.push(piece(Face::icon(Icon::Back), Weight::Filled, toolbar("engine:back"), "One tick back (,)".into()));
-                    pieces.push(piece(Face::icon(Icon::Step), Weight::Filled, toolbar("engine:step"), "One tick on (.)".into()));
+                    pieces.push(piece(Face::icon(Icon::BACK), Variant::Secondary, toolbar("engine:back"), "One tick back (,)".into()));
+                    pieces.push(piece(Face::icon(Icon::STEP), Variant::Secondary, toolbar("engine:step"), "One tick on (.)".into()));
                 }
             } else {
-                pieces.push(piece(Face::icon(Icon::Pause), Weight::Filled, toolbar("engine:pause"), with_keys("Pause", &keys.pause)));
+                pieces.push(piece(Face::icon(Icon::PAUSE), Variant::Secondary, toolbar("engine:pause"), with_keys("Pause", &keys.pause)));
             }
-            pieces.push(piece(Face::icon(Icon::Stop), Weight::Filled, toolbar("engine:stop"), with_keys("Stop the game", &keys.play)));
+            pieces.push(piece(Face::icon(Icon::STOP), Variant::Secondary, toolbar("engine:stop"), with_keys("Stop the game", &keys.play)));
             // A 3D game doesn't take the editor's camera, so the button would do nothing there.
             if !self.is_3d() {
-                let weight = if self.eject { Weight::Chosen } else { Weight::Plain };
+                let weight = if self.eject { Variant::Chosen } else { Variant::Ghost };
                 let hint = if self.eject { "Back to the camera of the game" } else { "Leave the camera of the game and fly through the scene" };
                 pieces.push(piece(Face::text("Fly Around"), weight, toolbar("eject"), hint.into()));
             }
-            pieces.push(piece(Face::icon(Icon::More), Weight::Plain, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
+            pieces.push(piece(Face::icon(Icon::MORE), Variant::Ghost, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);
         let total = |pieces: &[Piece<'_>]| pieces.iter().map(|piece| width(piece) + space::TIGHT).sum::<f32>() - space::TIGHT;
@@ -261,7 +261,7 @@ impl EngineWorkspaceView {
             let area = Rect::new(x, room.y, parts::button_width(ctx.font, piece.face, piece.weight), room.height);
             // The two halves of Play belong together.
             let is_open = matches!(self.popup, Some(Popup::Play | Popup::States)) && piece.hit == Hit::PlayMenu;
-            let weight = if is_open && piece.weight == Weight::Plain { Weight::Chosen } else { piece.weight };
+            let weight = if is_open && piece.weight == Variant::Ghost { Variant::Chosen } else { piece.weight };
             parts::button(ctx.canvas, ctx.font, ctx.theme, area, piece.face, weight, self.over(area));
             hits.push(Region::new(area, piece.hit, piece.hint));
             x = area.right() + space::TIGHT;
@@ -303,7 +303,7 @@ impl EngineWorkspaceView {
             hits.push(Region::new(area, Hit::FileTab(file.path.clone()), hint));
             if state == State::Over {
                 let ink = if self.over(end) == State::Over { t.ink() } else { t.quiet() };
-                parts::sign(ctx.canvas, end, Icon::Close, icon::USUAL, ink);
+                parts::sign(ctx.canvas, end, Icon::CLOSE, icon::USUAL, ink);
                 hits.push(Region::new(end, Hit::CloseFile(file.path), "Close"));
             } else if file.is_unsaved {
                 ctx.canvas.circle(vec2(end.center().x, end.center().y), control::DOT * 1.75, t.accent);
@@ -312,8 +312,8 @@ impl EngineWorkspaceView {
         }
         let more = Rect::new(x, room.y, height::BUTTON, room.height);
         if more.right() <= room.right() + space::GAP {
-            let weight = if matches!(self.popup, Some(Popup::Scenes)) { Weight::Chosen } else { Weight::Plain };
-            parts::button(ctx.canvas, ctx.font, t, more, Face::icon(Icon::Add), weight, self.over(more));
+            let weight = if matches!(self.popup, Some(Popup::Scenes)) { Variant::Chosen } else { Variant::Ghost };
+            parts::button(ctx.canvas, ctx.font, t, more, Face::icon(Icon::ADD), weight, self.over(more));
             hits.push(Region::new(more, Hit::SceneMenu, "Open or make a scene or a prefab"));
         }
     }
@@ -324,10 +324,10 @@ impl EngineWorkspaceView {
         let Some(path) = file.filter(|_| !self.running) else { return };
         if self.is_unsaved(&path) {
             let face = Face { keys: &self.told.save, ..Face::text("Save") };
-            let wide = parts::button_width(ctx.font, face, Weight::Plain);
+            let wide = parts::button_width(ctx.font, face, Variant::Ghost);
             if wide <= room.width {
                 let area = Rect::new(room.right() - wide, room.y, wide, room.height);
-                parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Weight::Plain, self.over(area));
+                parts::button(ctx.canvas, ctx.font, ctx.theme, area, face, Variant::Ghost, self.over(area));
                 hits.push(Region::new(area, Hit::Toolbar("save"), with_keys("Write it into its file", &self.told.save)));
             }
             return;
@@ -350,7 +350,7 @@ impl EngineWorkspaceView {
         let area = Rect::new(room.right() - room.width.min(MOST), room.y, room.width.min(MOST), room.height);
         parts::field(ctx.canvas, t, area, true, self.over(area));
         let find = Rect::new(area.x + space::INNER, area.y, icon::USUAL, area.height);
-        parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
+        parts::sign(ctx.canvas, find, Icon::SEARCH, icon::USUAL, t.quiet());
         let mut said = Rect::new(find.right() + space::INNER, area.y, (area.right() - find.right() - space::INNER * 2.0).max(0.0), area.height);
         let keys = ctx.font.measure(&self.told.search, text::SMALL).x;
         if said.width - keys > LEAST * 0.6 {
@@ -370,7 +370,7 @@ impl EngineWorkspaceView {
         }
         let is_held = self.paused || self.told.stopped.is_some();
         let ink = if is_held { ctx.theme.held() } else { ctx.theme.go() };
-        ctx.canvas.stroke_rect(view, 0.0, crate::look::line::MARK, ink);
+        ctx.canvas.stroke_rect(view, 0.0, horizon_ui::look::line::MARK, ink);
     }
 
     /// What the arrow beside Play has, and the three dots beside a running game.
@@ -457,10 +457,10 @@ impl EngineWorkspaceView {
 /// The icon of a file by what it is.
 fn sign_of(path: &Path) -> Icon {
     match Category::path(path) {
-        Some(Category::Scenes) => Icon::Scene,
-        Some(Category::Prefabs) => Icon::Prefab,
-        Some(Category::Models) => Icon::Mesh,
-        _ => Icon::File,
+        Some(Category::Scenes) => Icon::SCENE,
+        Some(Category::Prefabs) => Icon::PREFAB,
+        Some(Category::Models) => Icon::MESH,
+        _ => Icon::FILE,
     }
 }
 

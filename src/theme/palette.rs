@@ -81,12 +81,6 @@ pub struct WorkbenchColors {
     pub vcs_deleted: Color,
 
     // Chrome metrics
-    pub corner_radius: f32,
-    pub popup_radius: f32,
-    pub card_radius: f32,
-    pub row_height: f32,
-    pub pane_header_height: f32,
-    pub spacing: f32,
     pub flush: bool,
     pub is_dark: bool,
 }
@@ -153,7 +147,7 @@ impl WorkbenchColors {
 
             text: theme.text,
             control_text: theme.control_text(),
-            dim_text: theme.readable_muted(),
+            dim_text: theme.quiet(),
             icon_label: theme.icon_label(),
             bar_text: theme.bar_text(),
             text_shadow: theme.text_shadow(),
@@ -171,12 +165,6 @@ impl WorkbenchColors {
             vcs_modified: warning,
             vcs_deleted: error,
 
-            corner_radius: theme.radius(6.0),
-            popup_radius: theme.popup_radius(12.0),
-            card_radius: theme.card_radius(14.0),
-            row_height: theme.row_height(28.0),
-            pane_header_height: theme.pane_header_height(28.0),
-            spacing: theme.spacing(8.0),
             flush,
             is_dark: dark,
         }
@@ -306,7 +294,7 @@ pub(super) fn with_readable_quiet_text(theme: UiTheme) -> UiTheme {
     settled.surface = panel;
     for step in 0..=20 {
         settled.muted = muted.lerp(theme.text.with_alpha(1.0), step as f32 * 0.05);
-        let faint = settled.text_faint();
+        let faint = settled.quiet();
         if contrast_ratio(faint, ground) >= LINE_NUMBER_CONTRAST
             && contrast_ratio(faint, panel) >= READABLE_CONTRAST
         {
@@ -378,22 +366,22 @@ pub(super) fn solstice_default_ui_theme() -> UiTheme {
         hover: Color::rgb8(0x33, 0x31, 0x3F),
         selection: Color::rgb8(0xE0, 0x7A, 0x3C).with_alpha(0.28),
         metrics: ThemeMetrics {
-            body_scale: Some(0.15),
-            caption_scale: Some(0.13),
-            heading_scale: Some(0.19),
-            title_scale: Some(0.24),
+            body_scale: Some(0.1764),
+            caption_scale: Some(0.1513),
+            heading_scale: Some(0.2142),
+            title_scale: Some(0.3025),
             font_size: Some(96.0),
             font_height_ratio: None,
-            corner_radius: Some(6.0),
-            popup_radius: Some(12.0),
-            card_radius: Some(10.0),
-            card_inset: Some(8.0),
-            row_height: Some(28.0),
-            pane_header_height: Some(28.0),
-            spacing: Some(6.0),
-            toggle_size: Some(18.0),
-            button_padding: Some(horizon_core::Insets::new(12.0, 7.0, 12.0, 7.0)),
-            progress_inset: Some(horizon_core::Insets::new(3.0, 3.0, 3.0, 3.0)),
+            corner_radius: None,
+            popup_radius: None,
+            card_radius: None,
+            card_inset: None,
+            row_height: None,
+            pane_header_height: None,
+            spacing: None,
+            toggle_size: None,
+            button_padding: None,
+            progress_inset: None,
             icon_scale: None,
             icon_blink: None,
             progress_fill_over_frame: None,
@@ -426,7 +414,7 @@ mod tests {
             let theme = Theme::by_name(key).expect("a shipped theme loads");
             let mut ui = *theme.ui_theme();
             ui.surface = ui.surface.with_alpha(1.0);
-            let faint = contrast_ratio(ui.text_faint(), ui.background.with_alpha(1.0));
+            let faint = contrast_ratio(ui.quiet(), ui.background.with_alpha(1.0));
             assert!(
                 faint >= READABLE_CONTRAST,
                 "{key}: line numbers {faint:.2}:1"

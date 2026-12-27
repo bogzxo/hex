@@ -17,8 +17,9 @@ pub(super) use self::lines::{Line, LineList};
 use super::HexApp;
 use super::dawn_extras::{Kept, ago, kept_of};
 use crate::bridge::SidebarView;
-use crate::look::parts;
-use crate::look::{Look, Tone, corner, height, line, space};
+use horizon_ui::look::parts;
+use horizon_ui::look::{corner, height, line, space};
+use horizon_ui::theme::Tone;
 use crate::vcs::diff::{diff_lines, split_diff_lines};
 use crate::workspace::{ExplorerPanel, Workspace};
 
@@ -376,7 +377,7 @@ impl HexApp {
 
 fn save_line(kept: &Kept, lines: Option<[usize; 2]>) -> Line {
     let says = match lines {
-        Some([came, went]) => [(came, '+', Tone::Go), (went, '\u{2212}', Tone::Wrong)]
+        Some([came, went]) => [(came, '+', Tone::Success), (went, '\u{2212}', Tone::Danger)]
             .into_iter()
             .filter(|(count, ..)| *count > 0)
             .map(|(count, sign, tone)| (format!("{sign}{count}"), tone))

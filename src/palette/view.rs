@@ -9,6 +9,7 @@
 //! keycaps (including multi-stroke chords), a Recent section divider, scroll wheel support,
 //! full keyboard editing/navigation, and contextual footer hints.
 
+use horizon_ui::look::parts;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -21,7 +22,7 @@ use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph, shortcut_s
 use horizon_ui::motion::ExpandCollapseMotion;
 use horizon_ui::theme::TextRole;
 use horizon_ui::{
-    Action, Cursor, Elevation, EventCtx, Paint, Theme, Widget, paint_elevation, paint_keycap,
+    Action, Cursor, Elevation, EventCtx, Paint, Theme, Widget, 
 };
 
 use super::filter::{
@@ -1000,52 +1001,6 @@ fn split_shortcut_groups(shortcut: &str) -> Vec<Vec<String>> {
     groups
 }
 
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-fn paint_keycaps(
-    canvas: &mut Canvas,
-    font: &Font,
-    shortcut: &str,
-    right_edge: f32,
-    row_y: f32,
-    row_h: f32,
-    px: f32,
-    fill: Color,
-    border: Color,
-    text_color: Color,
-) -> f32 {
-    let groups = split_shortcut_groups(shortcut);
-    if groups.is_empty() {
-        return 0.0;
-    }
-    let cap_h = (font.line_height(px) + 5.0).min(row_h - 6.0).max(16.0);
-    let cap_y = row_y + (row_h - cap_h) * 0.5;
-    let text_y = cap_y + (cap_h - font.line_height(px)) * 0.5;
-    let mut cursor = right_edge;
-    let pad_x = 5.0;
-    let key_gap = 3.0;
-    let chord_gap = 8.0;
-
-    for (gi, group) in groups.iter().rev().enumerate() {
-        if gi > 0 {
-            cursor -= chord_gap;
-        }
-        for (ki, key_label) in group.iter().rev().enumerate() {
-            if ki > 0 {
-                cursor -= key_gap;
-            }
-            let kw = font.measure(key_label, px).x;
-            let cap_w = (kw + pad_x * 2.0).max(18.0);
-            let rect = Rect::new(cursor - cap_w, cap_y, cap_w, cap_h);
-            canvas.rounded_rect(rect, 3.0, fill);
-            canvas.stroke_rect(rect, 3.0, 1.0, border);
-            let tx = rect.x + (rect.width - kw) * 0.5;
-            canvas.text(font, key_label, vec2(tx, text_y), px, text_color);
-            cursor -= cap_w;
-        }
-    }
-    right_edge - cursor
-}
 impl CommandPaletteView {
     /// The card's height for what is listed now: search row, divider, rows and bottom padding.
     #[must_use]
@@ -1070,7 +1025,7 @@ impl CommandPaletteView {
         let selection = t.selection;
 
         // Card: Horizon.UI `Elevation::E3` depth recipe (`radius 14.0`, `theme.elevated`).
-        paint_elevation(c, b, 14.0, t.elevated, Elevation::E3, t);
+        horizon_ui::look::parts::lifted(c, t, b, 14.0, t.elevated, Elevation::E3);
 
         // Search row: magnifier, then the query, and a hairline under it.
         let input = self.input_rect(b);
@@ -1288,7 +1243,7 @@ impl CommandPaletteView {
                 let place = Rect::new(icon_x, rr.y + (rr.height - ICON_SIZE) * 0.5, ICON_SIZE, ICON_SIZE);
                 if choice.icon == "file" {
                     // A file looks as it does in the Explorer.
-                    let (kind, _) = crate::look::files::kind_of(Path::new(choice.text.trim()));
+                    let (kind, _) = horizon_ui::look::files::kind_of(Path::new(choice.text.trim()));
                     kind.paint(c, place, ICON_SIZE, if row.enabled { kind.color(t) } else { icon_color });
                     text_left = icon_x + ICON_SLOT_W;
                 } else if let Some(ch) = codicon_char(&choice.icon) {
@@ -1302,10 +1257,7 @@ impl CommandPaletteView {
                     0.0
                 } else if !choice.keys.is_empty() {
                     let keys = shortcut_shown(&choice.keys, cfg!(target_os = "macos"));
-                    let kw = font.measure(&keys, caption_px).x + 12.0;
-                    let kx = right_edge - kw;
-                    let ky = rr.y + (rr.height - 20.0) * 0.5;
-                    let drawn = paint_keycap(c, font, &keys, vec2(kx, ky), t);
+                    let drawn = parts::keys(c, font, t, right_edge, rr.center().y, &keys);
                     drawn.width + 12.0
                 } else if !choice.detail.is_empty() {
                     let tw = font.measure(&choice.detail, caption_px).x;
@@ -1414,8 +1366,7 @@ impl CommandPaletteView {
         ] {
             right -= font.measure(word, px).x;
             c.text(font, word, vec2(right, text_y), px, t.muted);
-            right -= font.measure(key, px).x + 18.0;
-            paint_keycap(c, font, key, vec2(right, top + (FOOTER_H - 20.0) * 0.5), t);
+            right = parts::keys(c, font, t, right - 6.0, top + FOOTER_H * 0.5, key).x;
             right -= 12.0;
         }
         let left = b.x + 16.0;

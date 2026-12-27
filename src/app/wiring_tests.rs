@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use horizon::ui::platform::{AppearancePreferences, InjectableDialogs, PlatformDialogs, SaveChoice};
-use horizon_input::InputState;
 
 use crate::HexApp;
 use crate::app::args::{FileArg, LaunchOptions};

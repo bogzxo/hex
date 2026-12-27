@@ -19,30 +19,21 @@
 
 use std::path::{Path, PathBuf};
 
-use horizon::layout::{Fill, Style};
-use horizon::prelude::*;
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::{Ui, WidgetId};
 use horizon_text::TextPosition;
 
 use super::HexApp;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::dock::DockWorkbenchHost;
 use crate::editor::{TabId, paths_equal, write_atomic};
 use crate::notebooks::kernel::{
     Kernel, KernelEvent, PythonCommand, RunQueue, apply_event, event_cell,
 };
 use crate::notebooks::model::{CellKind, Notebook};
-use crate::notebooks::table::{Delimiter, TableDocument};
-use crate::notebooks::table_view::TableView;
 use crate::notebooks::{file, percent};
 
 /// How often the tab's text and the kernel are looked at (seconds).
 const POLL_SECONDS: f32 = 0.15;
-
-/// The command that shows a `.csv` or `.tsv` tab as a grid and back.
-const TABLE_TOGGLE: &str = "table.toggle";
 
 /// The `notebook.*` command ids with their palette labels.
 const COMMANDS: &[(&str, &str)] = &[
@@ -85,7 +76,6 @@ pub(super) struct NotebooksState {
     queue: RunQueue,
     python: Option<PythonCommand>,
     clock: f32,
-    table: Option<TableTab>,
 }
 
 struct Open {
@@ -104,7 +94,7 @@ struct Open {
 impl HexApp {
     /// The commands of the notebook for the palette.
     pub(super) fn notebooks_commands() -> Vec<CommandDescriptor> {
-        let mut all = COMMANDS
+        COMMANDS
             .iter()
             .map(|&(id, label)| CommandDescriptor {
                 id,
@@ -118,9 +108,7 @@ impl HexApp {
                 },
                 action: AppAction::RunCommand(id.to_owned()),
             })
-            .collect::<Vec<_>>();
-        all.extend(Self::table_commands());
-        all
+            .collect()
     }
 
     /// Whether `path` is a notebook for [`HexApp::notebooks_open`].
@@ -142,9 +130,6 @@ impl HexApp {
     /// Whether `id` can run now (the menu's and the palette's rule).
     pub(super) fn notebooks_command_available(&self, id: &str) -> bool {
         match id {
-            TABLE_TOGGLE => {
-                self.notebooks_table_available() || self.notebooks_table_covers_editor()
-            }
             "notebook.new" => true,
             "notebook.interrupt_kernel" | "notebook.restart_kernel" => {
                 self.notebooks_state.kernel.is_some()
@@ -155,10 +140,6 @@ impl HexApp {
 
     /// Runs a `notebook.*` command. Returns `true` when `id` was one of them.
     pub(super) fn notebooks_run_command(&mut self, id: &str) -> bool {
-        if id == TABLE_TOGGLE {
-            self.notebooks_table_toggle();
-            return true;
-        }
         let Some(command) = id.strip_prefix("notebook.") else {
             return false;
         };
@@ -273,7 +254,6 @@ impl HexApp {
     /// forgets a notebook whose tab was closed. Call once per frame; it looks every
     /// [`POLL_SECONDS`].
     pub(super) fn notebooks_poll(&mut self, dt: f32) {
-        self.notebooks_table_tick();
         if self.notebooks_state.open.is_none() && self.notebooks_state.kernel.is_none() {
             return;
         }
@@ -779,192 +759,6 @@ impl HexApp {
                 "The kernel was stopped. The next run starts it again.",
                 false,
             );
-        }
-    }
-}
-
-// ---- Table view for .csv and .tsv tabs (C# `TableView`) -----------------------------------------
-
-/// The grid shown over the editor for a table file's tab.
-struct TableTab {
-    tab: TabId,
-    widget: WidgetId,
-    /// The text the grid last wrote into (or read from) the tab.
-    taken: String,
-    applied: Option<Rect>,
-}
-
-fn table_style(r: Rect) -> Style {
-    Style {
-        anchor: Origin::TopLeft,
-        pivot: Some(Origin::TopLeft),
-        position: vec2(r.x, r.y),
-        size: vec2(r.width.max(0.0), r.height.max(0.0)),
-        fill: Fill::None,
-        ..Default::default()
-    }
-}
-
-impl HexApp {
-    /// `table.toggle` in the palette.
-    pub(super) fn table_commands() -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor {
-            id: TABLE_TOGGLE,
-            label: "Table: Toggle Grid View (CSV / TSV)",
-            category: "Table",
-            shortcut: "",
-            action: AppAction::RunCommand(TABLE_TOGGLE.to_owned()),
-        }]
-    }
-
-    /// Whether the grid, not the editor, fills the center now. For the host's visibility code
-    /// (`documents_layout` may also keep the editor slot hidden while this is true).
-    pub(super) fn notebooks_table_covers_editor(&self) -> bool {
-        self.editor
-            .active_tab()
-            .is_some_and(|tab| self.notebooks_table_is_of(tab.id()))
-    }
-
-    /// Whether the grid shows the text of `tab`.
-    pub(super) fn notebooks_table_is_of(&self, tab: TabId) -> bool {
-        self.notebooks_state.table.as_ref().is_some_and(|table| table.tab == tab)
-    }
-
-    /// The center widget of the grid, when it shows the text of `tab`.
-    pub(super) fn notebooks_table_widget(&self, tab: TabId) -> Option<WidgetId> {
-        self.notebooks_state.table.as_ref().filter(|table| table.tab == tab).map(|table| table.widget)
-    }
-
-    /// Whether the active tab is a `.csv` or `.tsv` the grid can show.
-    pub(super) fn notebooks_table_available(&self) -> bool {
-        self.editor
-            .active_tab()
-            .and_then(|tab| tab.path())
-            .and_then(|path| Delimiter::for_path(&path.to_string_lossy()))
-            .is_some()
-    }
-
-    /// Shows the active table file as a grid, or goes back to its source.
-    pub(super) fn notebooks_table_toggle(&mut self) {
-        let Some((tab, path)) = self
-            .editor
-            .active_tab()
-            .map(|tab| (tab.id(), tab.path().map(Path::to_path_buf)))
-        else {
-            self.set_status("Open a .csv or .tsv file to see it as a table.", false);
-            return;
-        };
-        if self
-            .notebooks_state
-            .table
-            .as_ref()
-            .is_some_and(|table| table.tab == tab)
-        {
-            self.notebooks_table_close();
-            return;
-        }
-        let Some(delimiter) = path
-            .as_deref()
-            .and_then(|path| Delimiter::for_path(&path.to_string_lossy()))
-        else {
-            self.set_status("The table view shows .csv and .tsv files.", false);
-            return;
-        };
-        self.notebooks_table_close();
-        let text = self
-            .with_editor(|ed| ed.tab_by_id(tab).map(|(_, t)| t.document().text()))
-            .unwrap_or_default();
-        let view = TableView::new(TableDocument::parse(&text, delimiter));
-        let Some(ui) = self.notebooks_table_ui() else {
-            return;
-        };
-        let widget = ui.add(view);
-        ui.set_focus(Some(widget));
-        self.notebooks_state.table = Some(TableTab {
-            tab,
-            widget,
-            taken: text,
-            applied: None,
-        });
-        self.notebooks_table_tick();
-        self.set_status(
-            "Table view: click a column header to sort, click a cell twice to edit, Show Source goes back.",
-            false,
-        );
-    }
-
-    fn notebooks_table_ui(&mut self) -> Option<&mut Ui> {
-        let wb_id = self.workbench_host?;
-        Some(self.ui.get_mut::<DockWorkbenchHost>(wb_id)?.ensure_center_ui())
-    }
-
-    fn notebooks_table_close(&mut self) {
-        let Some(table) = self.notebooks_state.table.take() else {
-            return;
-        };
-        if let Some(ui) = self.notebooks_table_ui() {
-            ui.remove(table.widget);
-        }
-        self.sync_editor_visibility();
-        self.mount_active_editor();
-        self.focus_editor_slot();
-        self.layout_dirty = true;
-    }
-
-    /// Per frame: places the grid, writes its edits into the tab's text, and drops it with its
-    /// tab. Cheap while there is no grid.
-    pub(super) fn notebooks_table_tick(&mut self) {
-        let Some((tab, widget, applied)) = self
-            .notebooks_state
-            .table
-            .as_ref()
-            .map(|table| (table.tab, table.widget, table.applied))
-        else {
-            return;
-        };
-        if self.editor.tab_by_id(tab).is_none() {
-            if let Some(table) = self.notebooks_state.table.take()
-                && let Some(ui) = self.notebooks_table_ui()
-            {
-                ui.remove(table.widget);
-            }
-            return;
-        }
-        let group = [0, 1].into_iter().find(|group| self.editor.shown_in_group(*group) == Some(tab));
-        let body = group.map_or(Rect::ZERO, |group| self.documents_text_place(group));
-        let Some(ui) = self.notebooks_table_ui() else {
-            return;
-        };
-        let show = body.width > 1.0 && body.height > 1.0;
-        if ui.is_visible(widget) != show {
-            ui.set_visible(widget, show);
-        }
-        let mut placed = applied;
-        if show && applied != Some(body) {
-            ui.set_style(widget, table_style(body));
-            placed = Some(body);
-        }
-        let (changed, source) = ui
-            .get_mut::<TableView>(widget)
-            .map_or((None, false), |view| {
-                (view.take_changed(), view.take_source_request())
-            });
-        if let Some(table) = self.notebooks_state.table.as_mut() {
-            table.applied = placed;
-        }
-        if let Some(text) = changed {
-            let written = text.clone();
-            self.with_editor(|ed| {
-                if let Some(tab) = ed.tab_by_id_mut(tab) {
-                    tab.document_mut().set_text(text);
-                }
-            });
-            if let Some(table) = self.notebooks_state.table.as_mut() {
-                table.taken = written;
-            }
-        }
-        if source {
-            self.notebooks_table_close();
         }
     }
 }

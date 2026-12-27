@@ -23,6 +23,7 @@
 //! pixel under the pointer are said in the corner. Not ported: false colour, the out-of-gamut
 //! zebras and the split comparison with SDR.
 
+use horizon_ui::look::text;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1378,7 +1379,7 @@ impl PicturePreview {
             return;
         };
         let colors = theme.colors();
-        let px = theme.typography().caption_px(&ui.font);
+        let px = text::SMALL;
         if let Some(view) = ui.get_mut::<PictureView>(id) {
             view.background = colors.editor_bg;
             view.info_color = colors.dim_text;

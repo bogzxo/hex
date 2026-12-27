@@ -3,7 +3,7 @@ Where the icons of HexRS come from
 The mark, assets/mark:
 - made by packaging/mark.py, every size and every format. To exchange it, change the script or put other files under the same names.
 
-The icons of kinds, tools and states, look:
-- drawn for HexRS in look/icons.txt, look.ttf is made of them by packaging/look_icons.py
+The icons of kinds, tools and states:
+- drawn for Horizon UI and part of it (horizon_ui::look::Icon), a program made with Horizon has them too
 
 All others are Codicons, in the font horizon_graphics::Font::icons().

@@ -24,8 +24,8 @@ use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
 use super::units::{self, Unit};
 use super::{Hit, Region, environment3d, pipeline, prefabs, scene_tree, schema3d};
-use crate::look::parts::{self as drawn, Face, Weight};
-use crate::look::{Icon, Look, Rows, State, corner, height, line, space};
+use horizon_ui::look::parts::{self as drawn, Face, Variant};
+use horizon_ui::look::{Icon, Rows, State, corner, height, line, space};
 pub(super) use rows::{paint_items, slider, summary};
 
 /// How long what the disk said about the prefab of the selection is taken as it was.
@@ -724,7 +724,7 @@ impl Inspector {
         let mut bases = Bases::default();
         let node = &doc.entities[id];
         let (title, names) = together::heading(doc, id, &others);
-        let head = Item::Head { icon: Icon::Group, picture: None, title: Some(title), says: Rc::clone(&names), more: names };
+        let head = Item::Head { icon: Icon::GROUP, picture: None, title: Some(title), says: Rc::clone(&names), more: names };
         let mut shared = vec![head];
         let mut is_shared = true;
         for mut item in items {
@@ -1267,7 +1267,7 @@ impl Inspector {
         let t = ctx.theme;
         ctx.canvas.fill_rect(bounds, t.panel());
         let (Some(doc), Some(id)) = (doc, selected) else {
-            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, false, ctx.scale);
+            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, State::Rest);
             return;
         };
         let items = self.items(doc, id, also, root);
@@ -1282,7 +1282,7 @@ impl Inspector {
         drawn::rule(ctx.canvas, t, bounds.x, edge, bounds.width);
         let add = Rect::new(bounds.x + space::EDGE, edge + space::EDGE, bounds.width - space::EDGE * 2.0, height::BUTTON);
         let state = State::over(pointer.is_some_and(|point| add.contains(point)));
-        drawn::button(ctx.canvas, ctx.font, t, add, Face::text("Add Component").with_icon(Icon::Add), Weight::Plain, state);
+        drawn::button(ctx.canvas, ctx.font, t, add, Face::text("Add Component").with_icon(Icon::ADD), Variant::Ghost, state);
         ctx.canvas.stroke_rect(add, corner::BUTTON, line::THIN, t.line());
         hits.push(Region::new(add, Hit::AddComponent, "Search components and workspace scripts"));
     }
@@ -1338,7 +1338,7 @@ mod inherited_tests {
     use horizon_ui::lists::middle_cut;
 
     use super::*;
-    use crate::look::text;
+    use horizon_ui::look::text;
 
     #[test]
     fn a_prefab_field_without_an_override_has_the_prefabs_value() {

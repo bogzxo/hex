@@ -9,7 +9,7 @@ use horizon_text::TextPosition;
 use horizon_ui::Theme;
 use horizon_ui::editor::CodeEditor;
 use horizon_ui::widget::{Cursor, EventCtx, Paint, Widget};
-use horizon_ui::{Elevation, paint_elevation};
+use horizon_ui::Elevation;
 
 use super::{ChangeAction, DiffMode, DiffViewAction, HIDDEN, LABEL_PX, LEVEL, SideBySideDiff};
 
@@ -340,8 +340,8 @@ impl SideBySideDiff {
         let over = if ctx.hovered { self.button_at(places, self.pointer) } else { None };
         ctx.canvas.fill_rect(places.strip, theme.elevated);
         ctx.canvas.fill_rect(Rect::new(places.strip.x, places.strip.bottom() - 1.0, places.strip.width, 1.0), theme.border);
-        ctx.canvas.rounded_rect(places.track, 7.0, theme.sunken());
-        ctx.canvas.stroke_rect(places.track, 7.0, 1.0, theme.hairline());
+        ctx.canvas.rounded_rect(places.track, 7.0, theme.field());
+        ctx.canvas.stroke_rect(places.track, 7.0, 1.0, theme.line());
 
         let meaning = self.showing_meaning();
         for button in Button::ALL.into_iter().filter(|button| self.has_button(*button)) {
@@ -358,20 +358,20 @@ impl SideBySideDiff {
             let lit = over == Some(button);
             if let Some(name) = button.icon() {
                 let (fill, edge, ink) = if on {
-                    (theme.accent_tint(), theme.accent.with_alpha(0.45), theme.accent_text())
+                    (theme.chosen(), theme.accent.with_alpha(0.45), theme.chosen_ink())
                 } else {
-                    (theme.sunken(), theme.hairline_strong(), theme.text)
+                    (theme.field(), theme.line(), theme.text)
                 };
                 ctx.canvas.rounded_rect(place, 6.0, fill);
                 ctx.canvas.stroke_rect(place, 6.0, 1.0, edge);
                 icon(ctx.canvas, name, place, 14.0, ink);
             } else if button == Button::Save {
-                ctx.canvas.rounded_rect(place, 6.0, theme.accent_tint());
+                ctx.canvas.rounded_rect(place, 6.0, theme.chosen());
                 ctx.canvas.stroke_rect(place, 6.0, 1.0, theme.accent.with_alpha(0.45));
-                centered(ctx.canvas, &semi, button.label(), place, theme.accent_text());
+                centered(ctx.canvas, &semi, button.label(), place, theme.chosen_ink());
             } else {
                 if on {
-                    paint_elevation(ctx.canvas, place, 5.0, theme.raised(), Elevation::E1, theme);
+                    horizon_ui::look::parts::lifted(ctx.canvas, theme, place, 5.0, theme.filled(), Elevation::E1);
                 }
                 let ink = if on || lit { theme.text } else { theme.muted };
                 centered(ctx.canvas, if on { &semi } else { &font }, button.label(), place, ink);
@@ -453,9 +453,9 @@ impl SideBySideDiff {
             for (at, place) in self.hidden_rows(pane, view, editor) {
                 let lit = over.is_some_and(|point| place.contains(point));
                 let ink = if lit { theme.text } else { theme.muted };
-                canvas.fill_rect(place, if lit { theme.raised() } else { theme.sunken() });
+                canvas.fill_rect(place, if lit { theme.filled() } else { theme.field() });
                 for y in [place.y, place.bottom() - 1.0] {
-                    canvas.fill_rect(Rect::new(place.x, y, place.width, 1.0), theme.hairline());
+                    canvas.fill_rect(Rect::new(place.x, y, place.width, 1.0), theme.line());
                 }
                 let lines = self.hidden[at].lines;
                 let text = format!("{lines} unchanged lines");

@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use glam::{Vec2, vec2};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, paint_elevation};
+use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget};
 
 use crate::tools::programs;
 
@@ -253,7 +253,7 @@ impl Widget for LightnessCard {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (font, theme, b) = (ctx.font, ctx.theme, ctx.bounds);
-        paint_elevation(ctx.canvas, b, 12.0, theme.elevated, Elevation::E3, theme);
+        horizon_ui::look::parts::lifted(ctx.canvas, theme, b, 12.0, theme.elevated, Elevation::E3);
         ctx.canvas.text(
             &font.semibold(),
             "Performance Overview",
