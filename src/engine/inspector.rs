@@ -441,6 +441,7 @@ struct Built {
     also: Vec<usize>,
     root: Option<PathBuf>,
     collapsed: HashSet<usize>,
+    filter: String,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
     plain_size: Option<Vec2>,
@@ -452,6 +453,8 @@ pub(super) struct Inspector {
     /// The size of the chosen entity where the file has none.
     pub plain_size: Cell<Option<Vec2>>,
     pub collapsed: HashSet<usize>,
+    /// What the lines are searched for, here and in the tab Environment.
+    pub filter: String,
     pub scroll: f32,
     /// How far the properties went past the bottom when they were last painted.
     pub overflow: Cell<f32>,
@@ -539,6 +542,7 @@ impl Inspector {
             && built.also == also
             && built.root.as_deref() == root
             && built.collapsed == self.collapsed
+            && built.filter == self.filter
             && built.plain_size == self.plain_size.get()
         {
             let now = Instant::now();
@@ -553,7 +557,11 @@ impl Inspector {
         let mut stamps = Vec::new();
         let mut items = self.build_shared(doc, id, also, root, &mut stamps);
         hide(&mut items);
-        self.fold(&mut items);
+        if self.filter.trim().is_empty() {
+            self.fold(&mut items);
+        } else {
+            leave_found(&mut items, &self.filter);
+        }
         let items: Rc<[Item]> = items.into();
         *built = Some(Built {
             revision: doc.revision(),
@@ -561,6 +569,7 @@ impl Inspector {
             also: also.to_vec(),
             root: root.map(Path::to_path_buf),
             collapsed: self.collapsed.clone(),
+            filter: self.filter.clone(),
             stamps,
             checked: Instant::now(),
             plain_size: self.plain_size.get(),
@@ -967,6 +976,37 @@ impl Inspector {
     }
 }
 
+/// Leaves the lines that every word of `filter` is in, below the name of their part. The words can be in that name too, so the
+/// name of a part shows all of it. What stands above the first part is about the whole entity and not a value of it.
+pub(super) fn leave_found(items: &mut Vec<Item>, filter: &str) {
+    let filter = filter.to_lowercase();
+    let (mut part, mut group, mut name) = (None, None, None);
+    let mut found = Vec::new();
+    for item in items.drain(..) {
+        match &item {
+            Item::Section { title, more, .. } => {
+                name = Some(format!("{title} {more}"));
+                (part, group) = (Some(item), None);
+            }
+            Item::Group(_) => group = Some(item),
+            Item::Field { label, property, .. } => {
+                let Some(name) = &name else { continue };
+                let said = format!("{name} {label} {}", property.key).to_lowercase();
+                if filter.split_whitespace().all(|word| said.contains(word)) {
+                    found.extend(part.take());
+                    found.extend(group.take());
+                    found.push(item);
+                }
+            }
+            _ => {}
+        }
+    }
+    if found.is_empty() {
+        found.push(Item::Note { text: "Nothing here has that name", more: "The search goes through the names of the values and of their parts." });
+    }
+    *items = found;
+}
+
 /// Takes out the fields whose `@when` isn't so, and the names of groups that have none left. One stays where that can't
 /// be told, as when the chosen differ in what it asks about, and where the game stops without its value.
 fn hide(items: &mut Vec<Item>) {
@@ -1210,7 +1250,7 @@ impl Inspector {
     pub fn paint(
         &self,
         ctx: &mut Paint<'_>,
-        bounds: Rect,
+        (bounds, below): (Rect, Rect),
         doc: Option<&Document>,
         selected: Option<usize>,
         also: &[usize],
@@ -1221,7 +1261,6 @@ impl Inspector {
     ) {
         let t = ctx.theme;
         ctx.canvas.fill_rect(bounds, t.panel());
-        let below = Rect::new(bounds.x, bounds.y + height::HEAD, bounds.width, (bounds.height - height::HEAD).max(0.0));
         let (Some(doc), Some(id)) = (doc, selected) else {
             NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, below, false, ctx.scale);
             return;

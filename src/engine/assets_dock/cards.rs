@@ -111,28 +111,13 @@ impl AssetsDock {
         let wide = (area.width - FOLDERS).clamp(SEARCH[0], SEARCH[1]);
         let field = parts::at_end(&mut area, wide);
         let folder = self.folder.rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or("assets");
-        self.paint_search(ctx, field, folder, over(field), around, hits);
-        self.paint_way(ctx, area, around, hits);
-    }
-
-    fn paint_search(&self, ctx: &mut Paint<'_>, field: Rect, folder: &str, state: State, around: &Around<'_>, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        parts::field(ctx.canvas, t, field, true, state);
-        let find = Rect::new(field.x + space::NEAR, field.y, icon::USUAL, field.height);
-        parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
-        let from = find.right() + space::NEAR;
-        hits.push(Region::new(field, Hit::AssetSearch, "Search this folder and all below it"));
-        if self.search.is_empty() {
-            let room = Rect::new(from, field.y, (field.right() - space::NEAR - from).max(0.0), field.height);
-            parts::word(ctx.canvas, ctx.font, room, &format!("Search {folder}"), text::NAME, t.quiet());
-            return;
+        let hint = format!("Search {folder}");
+        let (typed, close) = parts::search(ctx.canvas, font, t, field, (&self.search, &hint, false), around.pointer);
+        hits.push(Region::new(typed, Hit::AssetSearch, "Search this folder and all below it"));
+        if let Some(close) = close {
+            hits.push(Region::new(close, Hit::EndAssetSearch, "End the search"));
         }
-        let close = Rect::new(field.right() - field.height, field.y, field.height, field.height);
-        let room = Rect::new(from, field.y, (close.x - from).max(0.0), field.height);
-        parts::word(ctx.canvas, ctx.font, room, &self.search, text::NAME, t.ink());
-        let ink = if around.is_over(close) { t.ink() } else { t.quiet() };
-        parts::sign(ctx.canvas, close, Icon::Close, icon::USUAL, ink);
-        hits.push(Region::new(close, Hit::EndAssetSearch, "End the search"));
+        self.paint_way(ctx, area, around, hits);
     }
 
     /// The folders above the one that is shown, from the project on. Without room the first ones are left out.

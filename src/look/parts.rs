@@ -279,6 +279,31 @@ pub fn typed(canvas: &mut Canvas, font: &Font, t: &Theme, room: Rect, line: &Lin
     typed.scroll
 }
 
+/// A field to search in, with what is searched for or `hint`. Answers where it can be pressed to type, and where to end the
+/// search once there is one or it `ends` in any case.
+pub fn search(
+    canvas: &mut Canvas,
+    font: &Font,
+    t: &Theme,
+    area: Rect,
+    (said, hint, ends): (&str, &str, bool),
+    pointer: Option<Vec2>,
+) -> (Rect, Option<Rect>) {
+    let over = |place: Rect| pointer.is_some_and(|point| place.contains(point));
+    field(canvas, t, area, true, State::over(over(area)));
+    let find = Rect::new(area.x + space::NEAR, area.y, icon::USUAL, area.height);
+    sign(canvas, find, Icon::Search, icon::USUAL, t.quiet());
+    let close = (ends || !said.is_empty()).then(|| Rect::new(area.right() - area.height, area.y, area.height, area.height));
+    let end = close.map_or(area.right() - space::NEAR, |close| close.x);
+    let room = Rect::new(find.right() + space::NEAR, area.y, (end - find.right() - space::NEAR).max(0.0), area.height);
+    let (words, ink) = if said.is_empty() { (hint, t.quiet()) } else { (said, t.ink()) };
+    word(canvas, font, room, words, text::NAME, ink);
+    if let Some(close) = close {
+        sign(canvas, close, Icon::Close, icon::USUAL, if over(close) { t.ink() } else { t.quiet() });
+    }
+    (Rect::new(area.x, area.y, close.map_or(area.width, |close| close.x - area.x), area.height), close)
+}
+
 /// The ring around what has the keyboard.
 pub fn ring(canvas: &mut Canvas, t: &Theme, area: Rect, radius: f32) {
     canvas.stroke_rect(area.expand(line::MARK), radius + line::MARK, line::MARK, t.ring());

@@ -208,6 +208,7 @@ impl Editor {
             Edit::Name(_) => "Entity name",
             Edit::Tree => "Name, t:Component or tag:value",
             Edit::Assets => "Search assets",
+            Edit::Values => "Search properties",
             Edit::Component => "Find a component",
             Edit::New => "Find what to make",
             Edit::File => "Find a file",
@@ -233,7 +234,7 @@ impl Editor {
 
     /// Whether something is looked for, and not written.
     pub fn searches(&self) -> bool {
-        matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
+        matches!(self.kind, Edit::Tree | Edit::Assets | Edit::Values | Edit::Component | Edit::New | Edit::File | Edit::Tag | Edit::Find)
     }
 }
 
@@ -255,6 +256,7 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
+            Edit::Values => find(&Hit::FindValues),
             Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag | Edit::DeclareTag | Edit::Preset => None,
             Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
             Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
@@ -344,6 +346,10 @@ impl EngineWorkspaceView {
             Edit::Assets => {
                 text.clone_into(&mut self.dock.search);
                 self.dock.offset = 0.0;
+            }
+            Edit::Values => {
+                text.clone_into(&mut self.inspector.filter);
+                (self.inspector.scroll, self.environment.scroll) = (0.0, 0.0);
             }
             Edit::Find => {
                 text.clone_into(&mut self.list.search);

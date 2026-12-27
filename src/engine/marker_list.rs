@@ -54,6 +54,7 @@ pub(super) enum Press {
     DropTag(String),
     DeclareTag,
     Search,
+    EndSearch,
     OfProject(bool),
     ChooseAll,
     MendAll,
@@ -471,13 +472,9 @@ impl EngineWorkspaceView {
         }
         let wide = area.width.clamp(SEARCH[0], SEARCH[1]);
         let field = parts::at_end(&mut area, wide);
-        parts::field(ctx.canvas, t, field, true, over(field));
-        let find = Rect::new(field.x + space::NEAR, field.y, icon::USUAL, field.height);
-        parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
-        let words = Rect::new(find.right() + space::NEAR, field.y, (field.right() - find.right() - space::NEAR * 2.0).max(0.0), field.height);
-        let (said, ink) = if self.list.search.is_empty() { ("Search markers", t.quiet()) } else { (&*self.list.search, t.ink()) };
-        parts::word(ctx.canvas, font, words, said, text::NAME, ink);
-        hits.push(Region::new(field, Hit::Listed(Press::Search), "Search names, kinds, tags and values"));
+        let (typed, close) = parts::search(ctx.canvas, font, t, field, (&self.list.search, "Search markers", false), pointer);
+        hits.push(Region::new(typed, Hit::Listed(Press::Search), "Search names, kinds, tags and values"));
+        hits.extend(close.map(|close| Region::new(close, Hit::Listed(Press::EndSearch), "End the search")));
     }
 
     /// The table of the places.
@@ -625,6 +622,10 @@ impl EngineWorkspaceView {
             }
             Press::DeclareTag => self.begin_edit(Edit::DeclareTag, String::new()),
             Press::Search => self.begin_edit(Edit::Find, self.list.search.clone()),
+            Press::EndSearch => {
+                self.list.search.clear();
+                self.dock.offset = 0.0;
+            }
             Press::OfProject(of_project) => {
                 self.list.of_project = of_project;
                 self.dock.offset = 0.0;

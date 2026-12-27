@@ -553,6 +553,7 @@ struct Built {
     revision: u64,
     presets: Presets,
     folded: HashSet<usize>,
+    filter: String,
     items: Rc<[Item]>,
 }
 
@@ -671,16 +672,21 @@ impl EnvironmentTab {
 
     fn items(&self, inspector: &Inspector, doc: &Document, root: Option<&Path>, presets: &Presets) -> Rc<[Item]> {
         if let Some(built) = &*self.built.borrow()
-            && (built.revision, &built.folded) == (doc.revision(), &self.folded)
+            && (built.revision, &built.folded, &built.filter) == (doc.revision(), &self.folded, &inspector.filter)
             && built.presets.is(presets)
         {
             return Rc::clone(&built.items);
         }
-        let items: Rc<[Item]> = self.build(inspector, doc, root, presets).into();
+        let mut items = self.build(inspector, doc, root, presets);
+        if !inspector.filter.trim().is_empty() {
+            inspector::leave_found(&mut items, &inspector.filter);
+        }
+        let items: Rc<[Item]> = items.into();
         *self.built.borrow_mut() = Some(Built {
             revision: doc.revision(),
             presets: presets.clone(),
             folded: self.folded.clone(),
+            filter: inspector.filter.clone(),
             items: Rc::clone(&items),
         });
         items
@@ -748,7 +754,8 @@ impl EnvironmentTab {
                     }
                 })),
             }
-            let is_open = !self.folded.contains(&at);
+            // What is folded can be found as well.
+            let is_open = !inspector.filter.trim().is_empty() || !self.folded.contains(&at);
             let says = match section.title {
                 _ if is_open => "".into(),
                 GRADING if let Some(now) = now => LOOKS[now].0.into(),
@@ -825,7 +832,8 @@ impl EngineWorkspaceView {
         let Some(doc) = &self.document else { return };
         let items = self.environment.items(&self.inspector, doc, self.project.as_deref(), &self.names.index.presets);
         let foot = height::BUTTON + space::EDGE * 2.0;
-        let clip = Rect::new(bounds.x, bounds.y + height::HEAD, bounds.width, (bounds.height - height::HEAD - foot).max(0.0));
+        let room = self.side_room(bounds);
+        let clip = Rect { height: (room.height - foot).max(0.0), ..room };
         let end = inspector::paint_items(ctx, clip, self.environment.scroll, &items, &self.thumbs, self.pointer(), hits);
         self.environment.overflow.set((end + self.environment.scroll - clip.bottom()).max(0.0));
         // What a script writes for what was changed last.
@@ -848,11 +856,44 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Whether there is a line to search the values in.
+    fn finds_values(&self) -> bool {
+        !self.inspector.filter.is_empty() || self.edit.as_ref().is_some_and(|editor| matches!(editor.kind, Edit::Values))
+    }
+
+    /// Where the lines of the pane at the right stand, below its titles and the search.
+    pub(super) fn side_room(&self, bounds: Rect) -> Rect {
+        let above = height::HEAD + if self.finds_values() { height::BUTTON + space::INNER * 2.0 } else { 0.0 };
+        Rect::new(bounds.x, bounds.y + above, bounds.width, (bounds.height - above).max(0.0))
+    }
+
+    /// The button at the right of the titles, and the search below them while there is one.
+    fn paint_find(&self, ctx: &mut Paint<'_>, head: Rect, hits: &mut Vec<Region>) {
+        const HINT: &str = "Search the values by their names";
+        if !self.shows_environment() && self.selected().is_none() && !self.finds_values() {
+            return;
+        }
+        let t = ctx.theme;
+        if self.finds_values() {
+            let field = Rect::new(head.x + space::EDGE, head.bottom() + space::INNER, head.width - space::EDGE * 2.0, height::BUTTON);
+            let said = (&*self.inspector.filter, "Search properties", true);
+            let (typed, close) = parts::search(ctx.canvas, ctx.font, t, field, said, self.pointer());
+            hits.push(Region::new(typed, Hit::FindValues, HINT));
+            hits.extend(close.map(|close| Region::new(close, Hit::EndFindValues, "End the search")));
+            return;
+        }
+        let find = Rect::new(head.right() - height::BUTTON - space::NEAR, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
+        let state = State::over(self.pointer().is_some_and(|point| find.contains(point)));
+        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::Search), Weight::Plain, state);
+        hits.push(Region::new(find, Hit::FindValues, HINT));
+    }
+
     /// The titles above the pane at the right, of which one is in front. A 2D scene has no environment, so it has only one.
     pub(super) fn paint_side_tabs(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
         let t = ctx.theme;
         let head = Rect::new(bounds.x, bounds.y, bounds.width, height::HEAD);
         let mut x = head.x + space::EDGE;
+        self.paint_find(ctx, head, hits);
         if !self.is_3d() || self.document.is_none() {
             let title = Rect::new(x, head.y, head.width - space::EDGE * 2.0, head.height);
             parts::word(ctx.canvas, parts::bold(), title, "Inspector", text::NAME, t.ink());
@@ -1196,6 +1237,26 @@ mod tests {
         shown.type_in("40");
         shown.send(InputEvent::key(horizon_input::Key::Enter, true));
         assert!(shown.source().contains("clouds: 0.4"), "{}", shown.source());
+    }
+
+    #[test]
+    fn a_search_leaves_the_values_that_have_the_words_also_in_folded_parts() {
+        let mut shown = open();
+        let keys = |shown: &Shown| -> Vec<String> {
+            let hits = shown.view().hits.borrow();
+            hits.iter().filter_map(|region| if let Hit::Property(property) = &region.hit { Some(property.key.to_string()) } else { None }).collect()
+        };
+        assert!(!keys(&shown).iter().any(|key| key.starts_with("bloom.")), "that part is folded");
+        shown.click(shown.area(|hit| *hit == Hit::FindValues).center());
+        shown.type_in("bloom");
+        assert!(!keys(&shown).is_empty() && keys(&shown).iter().all(|key| key.starts_with("bloom.")), "{:?}", keys(&shown));
+        shown.type_in(" thresh");
+        assert_eq!(keys(&shown), ["bloom.threshold"]);
+        shown.type_in("x");
+        assert!(keys(&shown).is_empty());
+        shown.click(shown.area(|hit| *hit == Hit::EndFindValues).center());
+        assert!(shown.view().edit.is_none() && shown.view().inspector.filter.is_empty());
+        assert!(keys(&shown).iter().any(|key| key == "weather.clouds"));
     }
 
     #[test]

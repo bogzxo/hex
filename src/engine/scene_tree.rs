@@ -419,16 +419,9 @@ impl SceneTree {
         const FILTER: &str = "Search by name, t:Component or tag:value";
         if shown.searching || !self.filter.is_empty() {
             let field = Rect::new(head.x + space::INNER, add.y + line::THIN, add.x - head.x - space::INNER - space::TIGHT, height::BUTTON - line::MARK);
-            parts::field(ctx.canvas, t, field, true, over(field));
-            let find = Rect::new(field.x + space::NEAR, field.y, icon::USUAL, field.height);
-            parts::sign(ctx.canvas, find, Icon::Search, icon::USUAL, t.quiet());
-            let close = Rect::new(field.right() - field.height, field.y, field.height, field.height);
-            let room = Rect::new(find.right() + space::NEAR, field.y, (close.x - find.right() - space::NEAR).max(0.0), field.height);
-            parts::word(ctx.canvas, ctx.font, room, &self.filter, text::NAME, t.ink());
-            hits.push(Region::new(Rect::new(field.x, field.y, close.x - field.x, field.height), Hit::FilterTree, FILTER));
-            let ink = if over(close) == State::Over { t.ink() } else { t.quiet() };
-            parts::sign(ctx.canvas, close, Icon::Close, icon::USUAL, ink);
-            hits.push(Region::new(close, Hit::EndTreeSearch, "End the search"));
+            let (typed, close) = parts::search(ctx.canvas, ctx.font, t, field, (&self.filter, "", true), shown.pointer);
+            hits.push(Region::new(typed, Hit::FilterTree, FILTER));
+            hits.extend(close.map(|close| Region::new(close, Hit::EndTreeSearch, "End the search")));
             return;
         }
         let find = button(add.x);

@@ -154,6 +154,9 @@ enum Hit {
     Lock(usize),
     FilterTree,
     EndTreeSearch,
+    /// Searches the values at the right, by their names.
+    FindValues,
+    EndFindValues,
     Remote(bool),
     OpenPrefab,
     ApplyPrefab,
@@ -476,6 +479,8 @@ enum Edit {
     Name(usize),
     Tree,
     Assets,
+    /// Which values the Inspector or the tab Environment shows.
+    Values,
     Component,
     /// What to make, in the menu of new things.
     New,
@@ -1905,7 +1910,7 @@ impl EngineWorkspaceView {
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
         let searched = |editor: &Editor| {
             use Edit::*;
-            matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
+            matches!(editor.kind, Values | File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
         };
         let done = |editor: &Editor| editor.fault.is_some() || !editor.is_touched || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
@@ -2015,7 +2020,7 @@ impl EngineWorkspaceView {
                     return;
                 }
             }
-            Edit::Tree | Edit::Assets | Edit::Find => {}
+            Edit::Tree | Edit::Assets | Edit::Values | Edit::Find => {}
         }
         self.popup = None;
     }
@@ -2362,6 +2367,11 @@ impl EngineWorkspaceView {
             }
             Hit::FilterTree => self.begin_edit(Edit::Tree, self.tree.filter.clone()),
             Hit::EndTreeSearch => self.tree.filter.clear(),
+            Hit::FindValues => self.begin_edit(Edit::Values, self.inspector.filter.clone()),
+            Hit::EndFindValues => {
+                self.inspector.filter.clear();
+                (self.edit, self.inspector.scroll, self.environment.scroll) = (None, 0.0, 0.0);
+            }
             Hit::Remote(remote) => self.tree.remote = remote,
             Hit::OpenPrefab => self.prefab_command("open"),
             Hit::ApplyPrefab => self.prefab_command("apply"),
@@ -3281,7 +3291,7 @@ impl EngineWorkspaceView {
         } else {
             self.inspector.paint(
                 ctx,
-                layout.inspect,
+                (layout.inspect, self.side_room(layout.inspect)),
                 doc,
                 selected,
                 &self.also(),
