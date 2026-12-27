@@ -13,6 +13,9 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 - **Freeze culling works.** What is rendered stays that of the camera at that moment, whose view frustum is drawn as an outline, so you can fly away and look at it from outside. Until now the entry did nothing.
 - **The view modes LOD, Overdraw, Normals, Roughness and metallic, and Lighting only** show what they say, with a legend where colors mean something. Until now they all drew the same as Clusters.
+- **The Inspector says what holds where a number isn't set,** such as "From quality" for the triangle budget of an environment and "Sun of the scene" for its time of day. It used to say `null`. A click enters a number, and an emptied box takes it away again.
+- A brook, a river or a path that is added while a block or a ramp is in the middle of the viewport lies on the terrain with all its points. It used to float at the height of the block.
+- The line that says which language tools are missing waits until the hover card is gone. It used to move the card away from under the pointer, so that a click on its button missed.
 
 ## Release 16, 27 December 2026
 

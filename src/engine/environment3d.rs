@@ -1010,6 +1010,13 @@ impl EngineWorkspaceView {
         let result = doc.reset_field(id, property.component, &property.key);
         self.result(result);
     }
+
+    /// Whether the engine leaves this number open where a scene doesn't have it.
+    pub(super) fn may_be_open(&self, id: usize, property: &Property) -> bool {
+        let component = property.component.and_then(|at| self.document.as_ref()?.entities.get(id)?.components.get(at));
+        let plain = component.and_then(|component| schema3d::field(&component.kind, &property.key, |field| field.value.clone()));
+        plain.is_some_and(|plain| inspector::is_open(property, &plain))
+    }
 }
 
 #[cfg(test)]

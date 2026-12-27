@@ -429,6 +429,23 @@ fn missing(doc: &Document, target: Option<&str>) -> Missing {
     }
 }
 
+/// Whether nobody has given this number and the engine leaves it open, which a file says as `null`.
+pub(super) fn is_open(property: &Property, raw: &str) -> bool {
+    matches!(property.kind, Kind::Number | Kind::Bounded) && raw.trim() == "null"
+}
+
+/// What holds in place of a number that is open. The help of the field says more.
+fn left_open(key: &str) -> Missing {
+    let text = match last(key) {
+        "time_of_day" => "Sun of the scene",
+        "lod_error" | "triangle_budget" | "lod_distance" => "From quality",
+        "focal_length" => "From field of view",
+        "aperture" => "All is sharp",
+        _ => "Not set",
+    };
+    Missing { text, more: "", is_wrong: false }
+}
+
 /// The folds from here on are those of components that only the prefab has.
 const INHERITED: usize = 10_000;
 
@@ -562,7 +579,9 @@ impl Inspector {
             title if raw.ends_with("deg") => title.trim_end_matches(" (\u{b0})").to_owned(),
             title => title,
         };
+        let missing = is_open(&property, raw).then(|| left_open(&property.key));
         let action = match property.kind {
+            _ if missing.is_some() => "",
             Kind::Number | Kind::Bounded | Kind::Pair | Kind::Triple | Kind::Rect => {
                 " \u{b7} drag to adjust, double-click to enter"
             }
@@ -585,14 +604,15 @@ impl Inspector {
             None => field_help(kind, name).unwrap_or_default(),
         };
         let gap = if help.is_empty() { "" } else { "\n" };
+        let now = missing.map_or_else(|| raw.to_owned(), |_| "not set \u{b7} click to enter a number".to_owned());
         Item::Field {
-            hint: format!("{help}{gap}{}: {raw}{action}", property.key).into(),
+            hint: format!("{help}{gap}{}: {now}{action}", property.key).into(),
             label: label.into(),
             raw: raw.into(),
             overridden,
             picture,
             property,
-            missing: None,
+            missing,
             mixed: 0,
             when: declared.and_then(|field| field.when.clone()),
         }

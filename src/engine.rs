@@ -2284,7 +2284,8 @@ impl EngineWorkspaceView {
         let axis = axis.filter(|_| property.kind.axes().is_some());
         let differs = self.differs(id, &property) & axis.map_or(u8::MAX, |axis| 1 << axis) != 0;
         let text = part.filter(|_| axis.is_some()).unwrap_or_else(|| unquote(value));
-        self.begin_edit(Edit::Field(id, property), if differs { String::new() } else { text });
+        let is_empty = differs || inspector::is_open(&property, value);
+        self.begin_edit(Edit::Field(id, property), if is_empty { String::new() } else { text });
         if let Some(editor) = &mut self.edit {
             editor.differs = differs;
             editor.axis = axis.map(|axis| (axis, value.to_owned()));
@@ -2367,6 +2368,10 @@ impl EngineWorkspaceView {
                         self.play.renamed = (!new.is_empty() && new != name).then_some((name, new));
                     }
                     Edit::Field(..) if editor.differs && editor.text.is_empty() => {}
+                    // Who empties a number that may be open wants it open again.
+                    Edit::Field(id, ref property) if editor.text.trim().is_empty() && self.may_be_open(id, property) => {
+                        self.reset_field(property);
+                    }
                     Edit::Field(id, ref property) => {
                         let part = editor.axis.as_ref().filter(|_| !editor.text.contains(['(', ',']));
                         let part = part.map(|(axis, _)| *axis);
@@ -2985,6 +2990,8 @@ impl EngineWorkspaceView {
         }
         let arc = self.predicted_arc();
         let Some(value) = self.shown_value(id, &property) else { return };
+        // There is nothing to drag yet.
+        let double = double || inspector::is_open(&property, &value);
         let Some(doc) = &self.document else { return };
         // The slider of a bounded field follows the pointer itself.
         if property.kind == Kind::Bounded && property.range.is_some() && !double {
@@ -4622,6 +4629,49 @@ mod script_saved_tests {
         shown.click(Vec2::new(empty.center().x, empty.bottom() - 4.0));
         assert!(shown.view().edit.is_none());
         assert!(shown.source().contains("position: (5, 6)"), "{}", shown.source());
+    }
+
+    /// It said `null`, which tells nobody what the game does with it.
+    #[test]
+    fn a_number_that_is_left_open_takes_one_and_can_be_open_again() {
+        let mut shown = Shown::new("scene 3d\nentity Eye {\n    position: (0, 2, 8),\n    Camera3D camera {},\n}\n");
+        let hint = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            let of_it = |region: &&Region| matches!(&region.hit, Hit::Property(property) if &*property.key == "focal_length");
+            hits.iter().find(of_it).filter(|region| region.area.height > 20.0).map(|region| region.hint.as_str().to_owned())
+        };
+        // The camera has more fields than there is room for.
+        while hint(&shown).is_none() {
+            let (scroll, most) = shown.view_mut().side_scroll();
+            assert!(*scroll < most, "it isn't in the Inspector");
+            *scroll = (*scroll + 40.0).min(most);
+            shown.frame();
+        }
+        let hint = |shown: &Shown| hint(shown).expect("it is on show");
+        assert!(hint(&shown).ends_with("focal_length: not set \u{b7} click to enter a number"), "{}", hint(&shown));
+        let before = shown.source();
+        // On the number itself. Once there is one, the middle of the field is its slider, which a click moves.
+        let number = |shown: &Shown| {
+            let field = shown.field("focal_length");
+            Vec2::new(field.right() - 20.0, field.center().y)
+        };
+        shown.click(number(&shown));
+        assert_eq!(shown.view().edit.as_ref().expect("a box to write in").text, "");
+        shown.send(InputEvent::key(Key::Enter, true));
+        assert!(shown.view().edit.is_none() && shown.source() == before, "nothing typed changes nothing");
+
+        shown.click(number(&shown));
+        shown.type_in("50");
+        shown.send(InputEvent::key(Key::Enter, true));
+        assert!(shown.source().contains("focal_length: 50"), "{}", shown.source());
+        assert!(!hint(&shown).contains("not set"), "{}", hint(&shown));
+
+        shown.click(number(&shown));
+        assert_eq!(shown.view().edit.as_ref().expect("one click on the number is enough").text, "50");
+        shown.send(InputEvent::key(Key::Backspace, true));
+        shown.send(InputEvent::key(Key::Enter, true));
+        assert!(shown.view().edit.is_none(), "an empty box is no mistake here");
+        assert!(!shown.source().contains("focal_length") && hint(&shown).contains("not set"), "{}", shown.source());
     }
 
     #[test]
