@@ -373,6 +373,8 @@ To show the game to others, put the whole folder on a web server. Two things hav
 
 A page has no threads. A `thread func` and `par map` give the same results there, but the game waits while they work. Split long work into smaller parts, or the game freezes for a moment.
 
+A page can't make new ground either. Publishing takes along the bed of each river as it lies in its scene. Below a river that a script adds or moves later the terrain can have a hole, so let such a river have `carves_terrain: false`.
+
 ## When something isn't as it should be
 
 | What you see | What it is |
