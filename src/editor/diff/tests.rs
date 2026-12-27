@@ -5,7 +5,7 @@ use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_ui::{Ui, WidgetId};
 
-use super::view::Button;
+use super::view::Plate;
 use super::*;
 
 const BOUNDS: Rect = Rect::new(0.0, 0.0, 900.0, 500.0);
@@ -43,7 +43,13 @@ impl Rig {
         self.frame();
     }
 
+    fn moves(&mut self, at: Vec2) {
+        self.input.push(InputEvent::moved(at));
+        self.frame();
+    }
+
     fn click(&mut self, at: Vec2) {
+        self.moves(at);
         for down in [true, false] {
             self.input.push(InputEvent::mouse(MouseButton::Left, down, at));
             self.frame();
@@ -51,18 +57,27 @@ impl Rig {
         self.frame();
     }
 
-    fn press(&mut self, button: Button) {
-        let at = self.diff().places(BOUNDS).button(button).center();
-        self.click(at);
+    /// The rows of a change that is in view.
+    fn rows(&mut self, change: usize) -> Rect {
+        let diff = self.diff();
+        let shown = diff.changes_shown(&diff.places(BOUNDS));
+        shown.into_iter().find(|(at, _)| *at == change).expect("the change is in view").1
     }
 
-    /// Presses the button of a change.
-    fn acts(&mut self, action: ChangeAction, change: usize) {
+    /// The buttons that are on show with the pointer over the window.
+    fn plate(&mut self) -> Option<Plate> {
         let diff = self.diff();
-        let buttons = diff.action_buttons(&diff.places(BOUNDS));
-        let button = buttons.iter().find(|button| (button.0, button.1) == (change, action));
-        let at = button.unwrap_or_else(|| panic!("a button in {buttons:?}")).2.center();
-        self.click(at);
+        diff.plate(&diff.places(BOUNDS), true, false)
+    }
+
+    /// Goes to a change with the pointer and presses one of the buttons that are there then.
+    fn acts(&mut self, action: ChangeAction, change: usize) {
+        let rows = self.rows(change);
+        self.moves(rows.center());
+        let plate = self.plate().expect("a change under the pointer has its buttons");
+        assert_eq!(plate.change, change);
+        let button = plate.buttons.iter().find(|(does, _)| *does == action);
+        self.click(button.expect("a button for it").1.center());
     }
 
     fn types(&mut self, text: &str) {
@@ -151,7 +166,7 @@ fn a_change_is_put_back_with_its_button_and_undo_brings_it_again() {
     assert_eq!(rig.right(), "one\n2\nthree\nfour\nsix\n");
     rig.acts(ChangeAction::Revert, 0);
     assert_eq!(rig.right(), "one\ntwo\nthree\nfour\nsix\n");
-    assert_eq!(rig.diff().summary(), "No changes");
+    assert_eq!(rig.diff().summary(), "no changes");
     for _ in 0..2 {
         rig.diff().right_editor.document_mut().undo();
         rig.frame();
@@ -212,6 +227,10 @@ fn unchanged_lines_are_folded_on_both_sides_and_open_with_a_click() {
     rig.looks(SHORT);
     let hidden = rig.diff().hidden.len();
     assert_eq!(hidden, 3, "above, between and below");
+    // The rows count as people do, each side in its own lines. Ten lines stay around a change.
+    let says = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(at, pane)| rig.diff().says_hidden(at, pane));
+    let first = "lines 2 to 90 are the same";
+    assert_eq!(says, [first, first, "lines 112 to 190 are the same", "lines 113 to 191 are the same"]);
     rig.is_level();
     // A click on the row opens it on both sides. The others stay.
     let diff = rig.diff();
@@ -243,13 +262,13 @@ fn whitespace_at_the_ends_of_lines_can_be_left_out() {
     let mut rig = Rig::new(DiffKind::Changes, "a\n  b\nc\n", "a\nb  \nc\n");
     assert_eq!(rig.diff().hunks().len(), 1);
     rig.looks(SPACE);
-    assert_eq!((rig.diff().hunks().len(), rig.diff().summary()), (0, "Only whitespace changed".to_owned()));
+    assert_eq!((rig.diff().hunks().len(), rig.diff().summary()), (0, "only whitespace changed".to_owned()));
     assert_eq!(rig.is_level(), 4);
     rig.looks(DiffLook::default());
     assert_eq!(rig.diff().hunks().len(), 1);
     let mut same = Rig::new(DiffKind::Changes, "a\r\nb\r\n", "a\nb\n");
     same.looks(SPACE);
-    assert_eq!(same.diff().summary(), "No changes");
+    assert_eq!(same.diff().summary(), "no changes");
 }
 
 #[test]
@@ -270,20 +289,25 @@ fn both_sides_scroll_together() {
 }
 
 #[test]
-fn the_buttons_above_choose_how_every_comparison_looks() {
+fn how_one_comparison_looks_is_told_so_that_the_others_follow() {
     let mut rig = Rig::new(DiffKind::Changes, "a\nb\n", "a\nc\n");
-    rig.press(Button::Unified);
+    let choose = |rig: &mut Rig, mode| {
+        rig.diff().set_mode(mode);
+        rig.frame();
+        rig.frame();
+    };
+    choose(&mut rig, DiffMode::Unified);
     assert_eq!(rig.diff().take_actions(), [DiffViewAction::Look(UNIFIED)]);
     // Both texts end with a newline, so the last line is empty here as it is in an editor.
     assert_eq!(rig.diff().unified_editor.document().text(), "a\nb\nc\n");
-    rig.press(Button::Unified);
+    choose(&mut rig, DiffMode::Unified);
     assert_eq!(rig.diff().take_actions(), [], "nothing is new");
     // The change has its buttons beside the one text as well.
     rig.acts(ChangeAction::Revert, 0);
     assert_eq!(rig.right(), "a\nb\n");
-    rig.press(Button::SideBySide);
-    rig.press(Button::IgnoreSpace);
-    rig.press(Button::HideUnchanged);
+    choose(&mut rig, DiffMode::SideBySide);
+    rig.diff().toggle_ignore_space();
+    rig.diff().toggle_hide_unchanged();
     let both = DiffLook { hide_unchanged: true, ..SPACE };
     assert_eq!(rig.diff().take_actions(), [DiffLook::default(), SPACE, both].map(DiffViewAction::Look));
 }
@@ -304,7 +328,7 @@ fn a_right_click_means_the_change_under_it() {
         assert_eq!(diff.focus_right(), x > 450.0);
     }
     assert_eq!(diff.line_in_file(), 8, "line 9 of the left side is one further up in the file");
-    assert!(diff.right_click(BOUNDS, Vec2::new(600.0, 10.0)).is_none(), "above are only buttons");
+    assert!(diff.right_click(BOUNDS, Vec2::new(600.0, 10.0)).is_none(), "above is only what the sides are called");
 }
 
 #[test]
@@ -319,4 +343,40 @@ fn new_versions_of_git_leave_what_was_typed() {
     assert_eq!(rig.diff().hunks().len(), 1);
     assert!(!rig.diff().take_versions("a\nB\nc\n", None), "nothing is new");
     rig.is_level();
+}
+
+#[test]
+fn a_change_has_its_buttons_while_the_pointer_or_the_caret_is_at_it() {
+    let before = numbered(12);
+    let after = before.replace("line 0\n", "zero\n").replace("line 6\n", "six\n").replace("line 7\n", "seven\n");
+    let mut rig = Rig::new(DiffKind::Changes, &before, &after);
+    assert!(rig.plate().is_none(), "nothing covers the text by itself");
+    for change in [0, 1] {
+        for x in [100.0, 600.0] {
+            let y = rig.rows(change).center().y;
+            rig.moves(Vec2::new(x, y));
+            let plate = rig.plate().expect("buttons");
+            assert_eq!(plate.change, change, "at {x}");
+            assert_eq!(plate.buttons.iter().map(|(does, _)| *does).collect::<Vec<_>>(), [ChangeAction::Stage, ChangeAction::Revert]);
+            // Those of a change in the first line are whole too, below what the sides are called.
+            assert!(plate.area.y > 30.0 && plate.area.bottom() < BOUNDS.bottom(), "{:?}", plate.area);
+        }
+    }
+    // The plate reaches over the lines before the change, and there the pointer still means that change.
+    let plate = rig.plate().expect("buttons").area;
+    assert!(plate.y < rig.rows(1).y);
+    rig.moves(plate.min() + Vec2::splat(2.0));
+    assert_eq!(rig.plate().map(|plate| plate.change), Some(1));
+    let between = (rig.rows(0).bottom() + rig.rows(1).y) * 0.5;
+    rig.moves(Vec2::new(600.0, between));
+    assert!(rig.plate().is_none(), "these lines are the same");
+    // With the keyboard it's the change of the caret.
+    let with_caret = |rig: &mut Rig, line| {
+        rig.diff().right_editor.document_mut().move_to(TextPosition::new(line, 0), false);
+        rig.diff().focus_right = true;
+        rig.frame();
+        let diff = rig.diff();
+        diff.plate(&diff.places(BOUNDS), false, true).map(|plate| plate.change)
+    };
+    assert_eq!([0, 3, 7].map(|line| with_caret(&mut rig, line)), [Some(0), None, Some(1)]);
 }

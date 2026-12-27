@@ -1,7 +1,7 @@
 //! What the Source Control panel and the commands of Git share: what can be asked of a repository, what is known of it, and the
 //! menus with the ways of committing, pushing and pulling.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use super::blame::GitBlameLine;
 use super::diff::{DiffText, UnifiedDiff};
 use super::graph::{GitGraphCommit, GitGraphRow};
 use super::merge::GitOperation;
+use super::merge_sides::MergeCommits;
 use super::repository::BinaryVersions;
 use super::stash::GitStashEntry;
 use super::trust::Asked;
@@ -421,10 +422,11 @@ pub fn sync_text(status: &GitStatus, has_remote: bool, syncing: bool) -> String 
     if status.upstream.is_none() {
         return "Publish".to_owned();
     }
-    if status.ahead > 0 || status.behind > 0 {
-        format!("\u{2193}{} \u{2191}{}", status.behind, status.ahead)
-    } else {
-        "Synced".to_owned()
+    match (status.behind, status.ahead) {
+        (0, 0) => "Synced".to_owned(),
+        (0, ahead) => format!("\u{2191}{ahead}"),
+        (behind, 0) => format!("\u{2193}{behind}"),
+        (behind, ahead) => format!("\u{2193}{behind} \u{2191}{ahead}"),
     }
 }
 
@@ -589,6 +591,10 @@ pub struct RepositoryState {
     pub has_remote: bool,
     /// What git is in the middle of (merge, rebase, cherry-pick, revert).
     pub operation: GitOperation,
+    /// What each side of a merge has that the other one hasn't.
+    pub merge_commits: Option<MergeCommits>,
+    /// How many conflicts there are in the files that have some.
+    pub conflicts: HashMap<PathBuf, usize>,
     /// Counts the status answers applied, so per-file caches know when git has said something new.
     pub status_serial: u64,
     /// What Hex said about programs that the repository's own config names and that it doesn't start.
@@ -616,6 +622,8 @@ impl RepositoryState {
             loading: false,
             has_remote: false,
             operation: GitOperation::None,
+            merge_commits: None,
+            conflicts: HashMap::new(),
             status_serial: 0,
             left_out: None,
             before_push: None,
@@ -774,4 +782,21 @@ pub fn commit_row_menu(repo: &Path, commit: &GitGraphCommit) -> Vec<ContextMenuI
     items.push(item("Copy Hash", "copy", true, SourceControlAction::Copy { text: hash() }));
     items.push(item("Copy Message", "copy", false, SourceControlAction::Copy { text: subject() }));
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_status_bar_says_only_what_there_is_to_push_and_to_pull() {
+        let mut status = GitStatus::empty("yard");
+        (status.branch, status.upstream) = (Some("main".to_owned()), Some("origin/main".to_owned()));
+        for (ahead, behind, says) in [(0, 0, "Synced"), (4, 0, "\u{2191}4"), (0, 2, "\u{2193}2"), (1, 3, "\u{2193}3 \u{2191}1")] {
+            (status.ahead, status.behind) = (ahead, behind);
+            assert_eq!(sync_text(&status, true, false), says);
+        }
+        assert_eq!(sync_text(&status, true, true), "Syncing...");
+        assert_eq!(sync_text(&status, false, false), "");
+    }
 }

@@ -12,7 +12,7 @@ use horizon::ui::{Ui, WidgetId};
 
 use super::{PICTURE_WATCH_SECONDS, PreviewsState, Tool, View, file_label, modified, pane_style, set_shown};
 use crate::app::HexApp;
-use crate::editor::TabId;
+use crate::editor::{DiffKind, TabId};
 use crate::preview::{PairMode, PairView, PicturePair, Version, ZOOM_STEP, checker_colors};
 use crate::theme::Theme;
 use crate::vcs::BinaryVersions;
@@ -51,7 +51,7 @@ impl PairPane {
 
 /// Two versions of a file, the names that say which they are, and what they hold.
 fn versions_of_git(path: &Path, staged: bool, bytes: BinaryVersions) -> [Version; 2] {
-    let captions = if staged { ["HEAD", "Index"] } else { ["Index", "Working Tree"] };
+    let captions = if staged { ["Last commit", "Staged"] } else { ["Staged or committed", "In the folder"] };
     let version = |caption: &str, bytes| Version { path: path.to_owned(), caption: caption.to_owned(), bytes };
     [version(captions[0], bytes.before), version(captions[1], bytes.after)]
 }
@@ -81,12 +81,13 @@ impl HexApp {
         &mut self,
         path: &Path,
         staged: bool,
-        title: String,
+        name: String,
         bytes: BinaryVersions,
     ) {
         let seen = seen(&bytes);
         let versions = versions_of_git(path, staged, bytes);
-        let id = self.previews_open_pair(path, PairSource::Git { staged }, title, move || versions);
+        let note = if staged { DiffKind::Staged } else { DiffKind::Changes }.note();
+        let id = self.previews_open_pair(path, PairSource::Git { staged }, (name, note), move || versions);
         if let Some(pane) = self.previews_state.pairs.get_mut(&id) {
             pane.seen = Some(seen);
         }
@@ -97,14 +98,14 @@ impl HexApp {
         let names = names_of([first, second]);
         let title = format!("{} ↔ {}", names[0], names[1]);
         let source = PairSource::File(first.to_owned());
-        self.previews_open_pair(second, source, title, read_files([first, second]));
+        self.previews_open_pair(second, source, (title, ""), read_files([first, second]));
     }
 
     fn previews_open_pair(
         &mut self,
         path: &Path,
         source: PairSource,
-        title: String,
+        (title, note): (String, &'static str),
         versions: impl FnOnce() -> [Version; 2] + Send + 'static,
     ) -> TabId {
         let there = self.previews_state.pairs.iter().find(|(_, pane)| pane.path == path && pane.source == source);
@@ -112,7 +113,7 @@ impl HexApp {
             self.with_editor(|ed| ed.select_tab_id(id));
             id
         } else {
-            let id = self.with_editor(|ed| ed.open_stand_in(title));
+            let id = self.with_editor(|ed| ed.open_stand_in(title, note));
             let stamps = PairPane::stamps(path, &source);
             let pane = PairPane { path: path.to_owned(), source, view: None, reads: None, seen: None, stamps, applied: None };
             self.previews_state.pairs.insert(id, pane);
@@ -368,7 +369,7 @@ mod tests {
     }
 
     fn title(window: &mut Window) -> String {
-        app(window).editor.active_tab().map(|tab| tab.name().to_owned()).unwrap_or_default()
+        app(window).editor.active_tab().map(|tab| tab.long_name()).unwrap_or_default()
     }
 
     #[test]
@@ -394,7 +395,7 @@ mod tests {
         write("hero.png", png(8));
         changes(&mut window, &hero);
         shows(&mut window, "4 × 4 → 8 × 4");
-        assert_eq!(title(&mut window), "hero.png (Working Tree)");
+        assert_eq!(title(&mut window), "hero.png (changes)");
         let hex = app(&mut window);
         let tab = hex.editor.active_tab().expect("a tab");
         assert!(tab.path().is_none() && tab.is_read_only() && !tab.is_dirty(), "the session has nothing to bring back");
@@ -416,7 +417,7 @@ mod tests {
         changes(&mut window, &model);
         let said = "model.glb isn't a text file, so its changes can't be shown. It had 10 B and has 12 B now.";
         until(&mut window, said, |app| app.status_info().message == said);
-        assert_eq!(title(&mut window), "hero.png (Working Tree)");
+        assert_eq!(title(&mut window), "hero.png (changes)");
 
         // Two images of the Explorer.
         let other = write("other.png", png(5));

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use horizon::ui::Action;
+use horizon::ui::controls::{Tool, ToolShape};
 use horizon::ui::dialogs::Dialog;
 use horizon_input::Key;
 use horizon_ui::rich_text::RichText;
@@ -14,7 +15,7 @@ use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
-use crate::editor::DiffLook;
+use crate::editor::{DiffLook, EditorTab};
 use crate::vcs::test_repository::make;
 use crate::vcs::{
     GitGraphCommit, GitOperation, MergeConflictView, NameFor, Notice, NoticeKind, RefKind, RepositoryState, SectionKind, SourceControlAction, commit_row_menu,
@@ -408,23 +409,29 @@ fn the_merge_editor_is_written_in_like_a_file() {
     window.frame();
     assert_eq!(font(&mut window), code_font);
 
-    // With a file open behind it, whose keys these are too.
+    // With the file itself open in a tab beside it, whose keys these are too.
     app(&mut window).queue.push(AppAction::OpenFile(file.clone()));
-    until(&mut window, |app| !app.vcs_merge_visible() && !app.editor.is_empty());
-    let behind = window.text();
+    until(&mut window, |app| !app.vcs_merge_visible() && app.editor.active_path() == Some(file.as_path()));
+    let beside = app(&mut window).editor.active_tab().expect("the file").id();
+    let text_beside = |window: &mut Window| app(window).documents_read_text(beside, |text| text.text()).expect("the file");
+    let markers = text_beside(&mut window);
+    assert!(markers.contains("<<<<<<<"), "{markers}");
     assert!(app(&mut window).vcs_run_command("vcs.show_merge"));
+    until(&mut window, |app| app.vcs_merge_visible());
     window.frame();
+    assert_eq!(app(&mut window).editor.active_tab().map(EditorTab::note), Some("merge"));
     let result = |window: &mut Window| {
         let of = |view: &mut MergeConflictView| (view.result_text(), view.unresolved_count());
         app(window).vcs_merge_mut(of).expect("the merge editor")
     };
     let stroke = |key: Key| KeyStroke { key, control: false, shift: false, alt: false, raw_control: false };
     let with_control = |key: Key| KeyStroke { control: true, ..stroke(key) };
-    assert_eq!(result(&mut window), ("one\n".to_owned(), 1));
+    // An open conflict holds the lines of this side. It used to be those from before, which neither side has any more.
+    assert_eq!(result(&mut window), ("ours\n".to_owned(), 1));
     window.types("x");
-    assert_eq!(result(&mut window), ("xone\n".to_owned(), 0));
+    assert_eq!(result(&mut window), ("xours\n".to_owned(), 0));
     press(&mut window, with_control(Key::Z));
-    assert_eq!(result(&mut window), ("one\n".to_owned(), 1));
+    assert_eq!(result(&mut window), ("ours\n".to_owned(), 1));
     press(&mut window, KeyStroke { alt: true, ..stroke(Key::Number2) });
     assert_eq!(result(&mut window), ("theirs\n".to_owned(), 0));
     press(&mut window, with_control(Key::Z));
@@ -437,15 +444,22 @@ fn the_merge_editor_is_written_in_like_a_file() {
     let at = at.flatten().expect("the line is on show");
     window.click(at.x, at.y - 5.0);
     window.types("!");
-    assert_eq!(result(&mut window), ("on!e\n".to_owned(), 0), "where the click was");
+    assert_eq!(result(&mut window), ("ou!rs\n".to_owned(), 0), "where the click was");
     window.frame();
     let place = app(&mut window).shown_status[3].clone();
     assert_eq!(place, "Line 1, column 4", "of the result and not of the file behind it");
-    assert_eq!(window.text(), behind);
+    assert_eq!(text_beside(&mut window), markers);
 
+    // Escape is for the card of the conflict. The merge is a tab now and closes like one, with its draft kept.
+    window.key(Key::Escape, None);
+    window.frame();
+    assert!(app(&mut window).vcs_merge_visible());
     press(&mut window, with_control(Key::S));
     until(&mut window, |app| !app.vcs_has_active_merge());
-    assert_eq!(fs::read_to_string(&file).unwrap(), "on!e\n");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ou!rs\n");
+    window.frame();
+    let tabs = app(&mut window).editor.tabs().iter().map(|tab| tab.id()).collect::<Vec<_>>();
+    assert_eq!(tabs, [beside], "its tab closes with it");
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
@@ -623,6 +637,46 @@ fn nothing_is_staged_over_what_somebody_else_staged_meanwhile() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// The tools of a comparison are at the end of the row of tabs, and above the text stands what is compared.
+#[test]
+fn a_comparison_says_what_it_shows_and_has_its_tools_beside_the_tabs() {
+    let (mut window, folder, _, _) = with_three_changes("compare-tools", false);
+    let said = |window: &mut Window, id: &str| {
+        let tools = app(window).chrome_compare_tools();
+        let of = |tool: &&Tool| if id.is_empty() { tool.shape == ToolShape::Words } else { tool.id == id };
+        tools.iter().find(of).map(|tool| (tool.text.clone(), tool.is_chosen))
+    };
+    window.frame();
+    assert_eq!(said(&mut window, "").map(|(text, _)| text).as_deref(), Some("change 1 of 3"));
+    app(&mut window).compare_use_tool("diff.next_change");
+    window.frame();
+    window.frame();
+    assert_eq!(said(&mut window, "").map(|(text, _)| text).as_deref(), Some("change 2 of 3"));
+    for (id, other, unified) in [("diff.unified", "diff.side_by_side", true), ("diff.side_by_side", "diff.unified", false)] {
+        app(&mut window).compare_use_tool(id);
+        window.frame();
+        window.frame();
+        assert_eq!([id, other].map(|id| said(&mut window, id).map(|tool| tool.1)), [Some(true), Some(false)]);
+        assert_eq!(app(&mut window).settings.borrow().diff_unified, unified);
+    }
+    let sides = |app: &HexApp| app.documents_look_at_diff(false, |diff| diff.sides().clone().map(|side| (side.name, side.says)));
+    until(&mut window, |app| sides(app).is_some_and(|[before, _]| before.1.starts_with("three lines, ")));
+    let [before, now] = sides(app(&mut window)).expect("a comparison");
+    assert_eq!((before.0.as_str(), before.1.as_str()), ("Before", "three lines, just now"));
+    assert_eq!((now.0.as_str(), now.1.as_str()), ("Now", "saved just now"));
+    let tab = app(&mut window).editor.active_tab().map(|tab| (tab.name().to_owned(), tab.note(), tab.long_name()));
+    assert_eq!(tab, Some(("main.rs".to_owned(), "changes", "main.rs (changes)".to_owned())));
+    // All of that is looked at in every frame, and none of it wakes the window for ever.
+    window.comes_to_rest();
+    until(&mut window, |app| !app.ui.needs_redraw());
+    runs(&mut window, "diff.open_file");
+    window.frame();
+    window.frame();
+    assert!(app(&mut window).chrome_compare_tools().is_empty(), "the file itself has the usual ones");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn how_a_comparison_looks_is_one_setting_for_all() {
     let (mut window, folder, project) = with_branches("look");
@@ -637,7 +691,8 @@ fn how_a_comparison_looks_is_one_setting_for_all() {
     assert!(app(&mut window).settings.borrow().diff_unified);
     runs(&mut window, "diff.toggle_unchanged");
     runs(&mut window, "diff.toggle_whitespace");
-    let all = DiffLook { unified: true, ignore_space: true, hide_unchanged: true };
+    // What is the same is folded unless somebody wants to see it.
+    let all = DiffLook { unified: true, ignore_space: true, hide_unchanged: false };
     assert_eq!(look(&mut window), all);
     // Another comparison looks like it from the start.
     git(&project, &["add", "-A"]);

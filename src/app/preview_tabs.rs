@@ -229,7 +229,7 @@ mod tests {
             let hex = app(window);
             let known = hex.open_tabs();
             hex.with_editor(|editor| {
-                editor.open_diff(&file, DiffKind::Changes, format!("{name} (Working Tree)"), "", "fn a() {}\n", None);
+                editor.open_diff(&file, DiffKind::Changes, name, "", "fn a() {}\n", None);
             });
             assert!(hex.look_at_new_tab(&known), "{name}");
             hex.after_tab_change();
@@ -237,8 +237,8 @@ mod tests {
         };
         compare(&mut window, "one.rs");
         compare(&mut window, "two.rs");
-        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree)"]);
-        assert_eq!(in_italics(&mut window).as_deref(), Some("two.rs (Working Tree)"));
+        assert_eq!(names(&mut window), ["main.rs", "two.rs"]);
+        assert_eq!(in_italics(&mut window).as_deref(), Some("two.rs"));
         // What is written on its right side is the file's, so it stays.
         app(&mut window).documents_with_shown_diff(|diff| diff.right_editor_mut().insert_text("// ")).expect("the comparison");
         app(&mut window).tabs_dirty = true;
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(in_italics(&mut window), None);
         compare(&mut window, "three.rs");
         // The star is right, since nothing saved what was written there.
-        assert_eq!(names(&mut window), ["main.rs", "two.rs (Working Tree) *", "three.rs (Working Tree)"]);
+        assert_eq!(names(&mut window), ["main.rs", "two.rs *", "three.rs"]);
         let _ = fs::remove_dir_all(project.parent().expect("the folder of the test"));
     }
 

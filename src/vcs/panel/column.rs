@@ -15,7 +15,7 @@ use super::entries::active;
 use crate::vcs::merge::GitOperation;
 use crate::vcs::status::GitStatus;
 use crate::vcs::view::count_changes;
-use crate::vcs::{RepositoryState, SourceControl};
+use crate::vcs::{RepositoryState, SourceControl, merged_name};
 use crate::words::counted;
 
 pub(super) static WORDS: LazyLock<Font> = LazyLock::new(Font::ui);
@@ -72,6 +72,8 @@ pub(super) struct Column {
     pub(super) branch: Vec<(String, Ink)>,
     /// What is to say about it, behind it or below it.
     pub(super) says: (String, Tone),
+    /// The same in fewer words, for a long name of a branch or a narrow panel. Empty where there are none.
+    pub(super) says_in_short: String,
     /// Whether another branch can be chosen now.
     pub(super) can_switch: bool,
     /// What to know before a push or after a switch, and why there is nothing else.
@@ -109,10 +111,13 @@ impl Column {
         column.tools.extend([refresh, more]);
         column.can_switch = !is_at_it;
         if is_at_it {
-            column.goes_on(repository, status);
+            column.goes_on(vcs, repository, status);
         } else {
             column.branch = vec![(status.branch_display(), NAME)];
             column.says = (busy.map_or_else(|| distance(repository, status), str::to_owned), Tone::Neutral);
+            if busy.is_none() && repository.has_remote && status.branch.is_some() && status.upstream.is_some() {
+                column.says_in_short = distance_in_short(status);
+            }
         }
         let notes = [repository.before_push.as_ref().filter(|_| repository.has_remote), repository.after_switch.as_ref()];
         column.notes = notes.into_iter().flatten().cloned().collect();
@@ -138,7 +143,7 @@ impl Column {
     }
 
     /// What git is in the middle of, and how much of it is left.
-    fn goes_on(&mut self, repository: &RepositoryState, status: &GitStatus) {
+    fn goes_on(&mut self, vcs: &SourceControl, repository: &RepositoryState, status: &GitStatus) {
         let operation = repository.operation;
         // The two sides have the colors that they have in the merge editor.
         let here = (status.branch_display(), Ink::Tone(Tone::Info));
@@ -154,10 +159,14 @@ impl Column {
             (GitOperation::None, _) => vec![here],
         };
         let (_, all, left) = count_changes(status);
-        self.says = if left > 0 {
-            (format!("Conflicts left in {left} of {}", counted(all, "file")), Tone::Warning)
-        } else {
-            ("All conflicts are resolved".to_owned(), Tone::Neutral)
+        // How many a file has isn't known for one that isn't a text.
+        let counts: Option<usize> = vcs.conflicts_left(repository).into_iter().map(|(_, count)| count.map(|(left, _)| left)).sum();
+        let place = format!("in {left} of {}", counted(all, "file"));
+        self.says = match (left, counts) {
+            (0, _) => ("All conflicts are resolved".to_owned(), Tone::Neutral),
+            (_, Some(0)) => ("Everything is decided and not saved yet".to_owned(), Tone::Warning),
+            (_, Some(count)) => (format!("{} left {place}", counted(count, "conflict")), Tone::Warning),
+            (_, None) => (format!("Conflicts left {place}"), Tone::Warning),
         };
         self.aborts = Some(operation);
     }
@@ -187,12 +196,6 @@ impl Column {
     }
 }
 
-/// The branch in a message such as `Merge branch 'gate' into main`.
-fn merged_name(message: &str) -> Option<&str> {
-    let first = message.lines().next()?;
-    first.split_once('\'')?.1.split_once('\'').map(|(name, _)| name)
-}
-
 /// How far the branch is from what it follows.
 fn distance(repository: &RepositoryState, status: &GitStatus) -> String {
     let (ahead, behind) = (status.ahead as usize, status.behind as usize);
@@ -207,6 +210,15 @@ fn distance(repository: &RepositoryState, status: &GitStatus) -> String {
             (0, _) => format!("{} to pull, none to push", counted(behind, "commit")),
             _ => format!("{} to push, {behind} to pull", counted(ahead, "commit")),
         },
+    }
+}
+
+fn distance_in_short(status: &GitStatus) -> String {
+    match (status.ahead, status.behind) {
+        (0, 0) => "up to date".to_owned(),
+        (ahead, 0) => format!("{ahead} to push"),
+        (0, behind) => format!("{behind} to pull"),
+        (ahead, behind) => format!("{ahead} to push, {behind} to pull"),
     }
 }
 
@@ -345,14 +357,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_merge_is_named_by_what_it_brings() {
-        assert_eq!(merged_name("Merge branch 'slower-gate'\n\nConflicts:"), Some("slower-gate"));
-        assert_eq!(merged_name("Merge remote-tracking branch 'origin/main' into topic"), Some("origin/main"));
-        assert_eq!(merged_name("Bring the gate's sounds"), None);
-        assert_eq!(merged_name(""), None);
-    }
-
-    #[test]
     fn the_way_to_the_remote_is_said_in_words() {
         let mut repository = RepositoryState::new("yard".into());
         repository.has_remote = true;
@@ -363,14 +367,14 @@ mod tests {
         status.branch = Some("main".to_owned());
         assert_eq!((distance(&repository, &status), sync_tip(&status)), ("not published yet".into(), "Publish the Branch".into()));
         status.upstream = Some("origin/main".to_owned());
-        for (ahead, behind, says, tip) in [
-            (0, 0, "nothing to push or pull", "Pull and Push"),
-            (2, 0, "2 commits to push, none to pull", "Push 2 Commits"),
-            (0, 1, "1 commit to pull, none to push", "Pull 1 Commit"),
-            (1, 3, "1 commit to push, 3 to pull", "Pull 3 Commits and Push 1"),
+        for (ahead, behind, says, in_short, tip) in [
+            (0, 0, "nothing to push or pull", "up to date", "Pull and Push"),
+            (2, 0, "2 commits to push, none to pull", "2 to push", "Push 2 Commits"),
+            (0, 1, "1 commit to pull, none to push", "1 to pull", "Pull 1 Commit"),
+            (1, 3, "1 commit to push, 3 to pull", "1 to push, 3 to pull", "Pull 3 Commits and Push 1"),
         ] {
             (status.ahead, status.behind) = (ahead, behind);
-            assert_eq!((distance(&repository, &status), sync_tip(&status)), (says.to_owned(), tip.to_owned()));
+            assert_eq!([distance(&repository, &status), distance_in_short(&status), sync_tip(&status)], [says, in_short, tip]);
         }
         repository.has_remote = false;
         assert_eq!(distance(&repository, &status), "");

@@ -8,14 +8,17 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_text::TextDocument;
-use horizon_ui::editor::{CodeEditor, CodeLensItem, LineHighlight};
-use horizon_ui::theme::TextRole;
+use horizon_ui::editor::{BlankRows, CodeEditor, LineHighlight, RangeHighlight};
+use horizon_ui::look::{Family, height, line};
+use horizon_ui::theme::Tone;
 use horizon_ui::{ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 use super::merge::{MergeBlock, MergeModel, MergeRegion};
+use crate::editor::{WordMark, changed_words};
 
-pub(super) const TITLE_HEIGHT: f32 = 24.0;
-const GAP: f32 = 6.0;
+pub(super) const TITLE_HEIGHT: f32 = height::BUTTON;
+/// The line between two texts belongs to neither of them.
+const GAP: f32 = line::THIN;
 /// From here on the three texts stand beside each other, below it the sides are over the result. Each has room for a line of
 /// usual length then, and the result for the row that answers a conflict.
 const THREE_BESIDE: f32 = 1800.0;
@@ -32,24 +35,79 @@ pub(super) enum Pane {
 
 const PANES: [Pane; 4] = [Pane::Current, Pane::Result, Pane::Incoming, Pane::Base];
 
-/// What a click on a row over a conflict asks for, `vcs:merge:<block>:<word>`. The app leaves it to the merge editor.
-const LENS: &str = "vcs:merge:";
+/// Who the rows belong to that stand for a conflict where a text has no line of it.
+const NOTHING: &str = "nothing of a conflict";
 
-/// The colours of a side and of the state a conflict is in.
-#[derive(Clone, Copy, Debug, Default)]
-struct Colors {
-    current: Color,
-    incoming: Color,
+/// The colours of the sides and of the state a conflict is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Colors {
+    pub mine: Color,
+    pub theirs: Color,
     base: Color,
-    open: Color,
+    pub open: Color,
+    pub decided: Color,
+    /// How much of its colour a line has, the same in the conflict that is looked at, and how much a word has.
+    line: f32,
+    looked_at: f32,
+    word: f32,
+}
+
+impl Colors {
+    /// A light page needs about twice as much of a colour as a dark one before a line stands out from the white.
+    pub(super) fn of(theme: &Theme) -> Self {
+        let [line, looked_at, word] = if theme.is_dark() { [0.11, 0.17, 0.30] } else { [0.20, 0.28, 0.34] };
+        Self {
+            mine: theme.ink_of(Tone::Info),
+            theirs: theme.kind(Family::Script),
+            base: theme.quiet(),
+            open: theme.held(),
+            decided: theme.go(),
+            line,
+            looked_at,
+            word,
+        }
+    }
+
+    pub(super) const fn of_text(&self, pane: Pane, is_decided: bool) -> Color {
+        match pane {
+            Pane::Current => self.mine,
+            Pane::Incoming => self.theirs,
+            Pane::Base => self.base,
+            Pane::Result if is_decided => self.decided,
+            Pane::Result => self.open,
+        }
+    }
+}
+
+/// The words of a conflict that are different, line by line from its first one: in the own lines, in those of the other side, and in
+/// the own lines where they stand in the result until somebody has decided.
+#[derive(Debug, Default)]
+struct Words {
+    mine: Vec<WordMark>,
+    theirs: Vec<WordMark>,
+    open: Vec<WordMark>,
+}
+
+impl Words {
+    fn of(region: &MergeRegion) -> Self {
+        let MergeRegion::Conflict { base_lines, mine_lines, theirs_lines, .. } = region else { return Self::default() };
+        let [mine, theirs] = [mine_lines, theirs_lines].map(|lines| lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let (open, against) = changed_words(&mine, &theirs).unwrap_or_default();
+        let Some(base) = base_lines else { return Self { mine: open.clone(), theirs: against, open } };
+        let base = base.iter().map(String::as_str).collect::<Vec<_>>();
+        let changed = |lines: &[&str]| changed_words(&base, lines).unwrap_or_default().1;
+        Self { mine: changed(&mine), theirs: changed(&theirs), open }
+    }
 }
 
 pub(super) struct MergePanes {
     codes: [CodeEditor; 4],
     /// The lines of every block in each text.
     lines: [Vec<Range<usize>>; 4],
-    /// The row at which every block begins in each text, with the rows of buttons before it.
+    /// The row at which every block begins in each text, with the rows without a line before it.
     rows: [Vec<usize>; 4],
+    /// The words that are different, for every block.
+    words: Vec<Words>,
     /// The text that has the keyboard.
     pub(super) holds: Pane,
     /// The text a button was pressed in, until it is let go.
@@ -76,6 +134,7 @@ impl MergePanes {
             codes,
             lines: Default::default(),
             rows: Default::default(),
+            words: Vec::new(),
             holds: Pane::Result,
             drag: None,
             leads: Pane::Result,
@@ -91,7 +150,10 @@ impl MergePanes {
         &mut self.codes[Pane::Result as usize]
     }
 
-    #[cfg(test)]
+    pub(super) const fn colors(&self) -> &Colors {
+        &self.colors
+    }
+
     pub(super) fn code(&self, pane: Pane) -> &CodeEditor {
         &self.codes[pane as usize]
     }
@@ -120,6 +182,7 @@ impl MergePanes {
             self.lines[pane as usize] = places(&text, &model.regions, pane);
             self.codes[pane as usize].set_text(text);
         }
+        self.words = model.regions.iter().map(Words::of).collect();
         self.result_mut().set_text(result);
         for code in &mut self.codes {
             code.set_file_path(path);
@@ -132,9 +195,11 @@ impl MergePanes {
     pub(super) fn close(&mut self) {
         for code in &mut self.codes {
             code.set_text("");
-            code.set_lenses(Vec::new());
+            code.set_blank_rows(NOTHING, &[]);
             code.set_line_highlights(Vec::new());
+            code.set_range_highlights(Vec::new());
         }
+        self.words.clear();
         self.lines = Default::default();
         self.rows = Default::default();
     }
@@ -157,58 +222,73 @@ impl MergePanes {
         self.leads = Pane::Result;
     }
 
-    /// Colours the conflicts and puts the buttons over them.
+    /// Colours the conflicts, and gives those a row that have no line in a text.
     pub(super) fn mark(&mut self, blocks: &[MergeBlock], selected: usize) {
         self.lines[Pane::Result as usize] = lines_of(blocks);
-        let conflicts: Vec<usize> = (0..blocks.len()).filter(|&at| blocks[at].is_conflict()).collect();
         for pane in PANES {
-            let last_line = self.codes[pane as usize].document().line_count() - 1;
-            let mut marks = Vec::new();
-            let mut lenses = Vec::new();
-            for (count, &at) in conflicts.iter().enumerate() {
-                let Some(lines) = self.lines[pane as usize].get(at) else { continue };
-                let resolved = blocks[at].resolved;
-                let color = match pane {
-                    Pane::Current => self.colors.current,
-                    Pane::Incoming => self.colors.incoming,
-                    Pane::Base => self.colors.base,
-                    Pane::Result if resolved => self.colors.current,
-                    Pane::Result => self.colors.open,
-                };
-                if !lines.is_empty() {
-                    let strong = if at == selected { 0.24 } else { 0.12 };
-                    marks.push(LineHighlight { line: lines.start, count: lines.len(), color: color.with_alpha(strong) });
+            let lines = &self.lines[pane as usize];
+            let is_blank = |at: usize| blocks[at].is_conflict() && lines.get(at).is_some_and(Range::is_empty);
+            let (mut marks, mut words, mut blanks) = (Vec::new(), Vec::new(), Vec::new());
+            for ((at, block), lines) in blocks.iter().enumerate().zip(lines).filter(|((_, block), _)| block.is_conflict()) {
+                if lines.is_empty() {
+                    blanks.push(blank_at(lines.start));
+                    continue;
                 }
-                let mut offer = |title: String, word: &str| {
-                    let line = lines.start.min(last_line);
-                    lenses.push(CodeLensItem { line, title, above: true, command: format!("{LENS}{at}:{word}") });
+                let color = self.colors.of_text(pane, block.resolved);
+                let strength = if at == selected { self.colors.looked_at } else { self.colors.line };
+                marks.push(LineHighlight { line: lines.start, count: lines.len(), color: color.with_alpha(strength), number: Some(color) });
+                let changed = self.words.get(at).map(|words| match pane {
+                    Pane::Current => &words.mine[..],
+                    Pane::Incoming => &words.theirs,
+                    Pane::Result if !block.resolved => &words.open,
+                    Pane::Result | Pane::Base => &[],
+                });
+                let color = color.with_alpha(self.colors.word);
+                let place = |mark: &WordMark| {
+                    RangeHighlight { line: lines.start + mark.line, column: mark.column, length: mark.length, color }
                 };
-                match pane {
-                    Pane::Current => offer("Accept Current".to_owned(), "current"),
-                    Pane::Incoming => offer("Accept Incoming".to_owned(), "incoming"),
-                    Pane::Base => {}
-                    Pane::Result => {
-                        offer(format!("Conflict {} of {}", count + 1, conflicts.len()), "select");
-                        offer("Accept Current".to_owned(), "current");
-                        offer("Accept Incoming".to_owned(), "incoming");
-                        offer("Accept Both".to_owned(), "both");
-                        if resolved {
-                            offer("Reset".to_owned(), "reset");
-                        }
-                    }
-                }
+                words.extend(changed.unwrap_or_default().iter().map(place));
             }
-            let with_buttons = |at: usize| !lenses.is_empty() && blocks[at].is_conflict();
-            self.rows[pane as usize] = rows_of(&self.lines[pane as usize], last_line, with_buttons);
+            let rows = rows_of(lines, is_blank);
+            self.rows[pane as usize] = rows;
             let code = &mut self.codes[pane as usize];
             code.set_line_highlights(marks);
-            code.set_lenses(lenses);
+            code.set_range_highlights(words);
+            code.set_blank_rows(NOTHING, &blanks);
         }
     }
 
+    /// The blocks that are in view in a text, as it was painted last.
+    pub(super) fn shown(&self, pane: Pane) -> Range<usize> {
+        let code = &self.codes[pane as usize];
+        let first = code.first_visible_line();
+        let last = first + code.visible_line_count();
+        let lines = &self.lines[pane as usize];
+        let from = lines.partition_point(|lines| lines.end < first);
+        from..lines.partition_point(|lines| lines.start <= last + 1).max(from)
+    }
+
+    /// The lines of a block in a text.
+    pub(super) fn lines(&self, pane: Pane, at: usize) -> Range<usize> {
+        self.lines[pane as usize].get(at).cloned().unwrap_or_default()
+    }
+
+    /// The rows of a conflict in a text whose room is `view`, as painted last. `None` when they are out of view.
+    pub(super) fn place(&self, pane: Pane, at: usize, view: Rect) -> Option<Rect> {
+        let code = &self.codes[pane as usize];
+        let lines = self.lines[pane as usize].get(at)?;
+        let (y, high) = if lines.is_empty() {
+            let blank = blank_at(lines.start);
+            let (_, place) = code.blank_rows_shown(NOTHING).into_iter().find(|(shown, _)| *shown == blank)?;
+            (place.y, place.height)
+        } else {
+            (code.line_top(lines.start)?, lines.len() as f32 * code.row_height()?)
+        };
+        (y + high > view.y && y < view.bottom()).then(|| Rect::new(view.x, y, view.width, high))
+    }
+
     pub(super) fn theme_changed(&mut self, theme: &Theme) {
-        self.colors =
-            Colors { current: theme.success, incoming: theme.info(), base: theme.muted, open: theme.warning() };
+        self.colors = Colors::of(theme);
         for code in &mut self.codes {
             code.theme_changed(theme);
         }
@@ -296,8 +376,8 @@ impl MergePanes {
         }
     }
 
-    /// Gives an event to the text it is for. The command of a row of buttons that was clicked comes back.
-    pub(super) fn event(&mut self, body: Rect, base: bool, ctx: &mut EventCtx, event: &Event) -> Option<(usize, String)> {
+    /// Gives an event to the text it is for.
+    pub(super) fn event(&mut self, body: Rect, base: bool, ctx: &mut EventCtx, event: &Event) {
         let rooms = layout(body, base);
         let focused = ctx.focused;
         let one = |panes: &mut Self, pane: Pane, ctx: &mut EventCtx| {
@@ -315,21 +395,21 @@ impl MergePanes {
             for pane in PANES {
                 one(self, pane, ctx);
             }
-            return None;
+            return;
         }
         let under = |point: Vec2| Self::at(body, base, point);
         let pane = match &event.event {
             InputEvent::Pointer(pointer) => {
                 // A press of the middle button begins autoscroll, whose release never comes here.
                 if pointer.phase == Phase::Down && pointer.button != MouseButton::Middle {
-                    let (pane, room) = under(pointer.position)?;
+                    let Some((pane, room)) = under(pointer.position) else { return };
                     self.holds = pane;
                     self.leads = pane;
                     ctx.focus();
                     if !below_title(room).contains(pointer.position) {
                         ctx.redraw();
                         ctx.consume();
-                        return None;
+                        return;
                     }
                     if pointer.button == MouseButton::Left {
                         self.drag = Some(pane);
@@ -347,30 +427,21 @@ impl MergePanes {
                 self.leads = self.holds;
                 Some(self.holds)
             }
-        }?;
+        };
+        let Some(pane) = pane else { return };
         one(self, pane, ctx);
         if matches!(&event.event, InputEvent::Pointer(pointer) if matches!(pointer.phase, Phase::Up | Phase::Cancel)) {
             self.drag = None;
         }
         ctx.redraw();
-        let clicked = self.codes[pane as usize].take_clicked_lens()?;
-        let (block, word) = clicked.command.strip_prefix(LENS)?.split_once(':')?;
-        Some((block.parse().ok()?, word.to_owned()))
     }
 
-    pub(super) fn paint(&self, body: Rect, base: bool, titles: [&str; 4], ctx: &mut Paint<'_>, fraction: f32) {
+    pub(super) fn paint(&self, body: Rect, base: bool, ctx: &mut Paint<'_>, fraction: f32) {
         let theme = ctx.theme;
-        let ui_font = Font::ui();
-        let px = theme.text_size(11.5, TextRole::Caption);
-        ctx.canvas.fill_rect(body, theme.surface);
+        // What isn't painted over are the lines between the texts.
+        ctx.canvas.fill_rect(body, theme.line());
         for (pane, room) in layout(body, base) {
             let holds = pane == self.holds;
-            let title = Rect::new(room.x, room.y, room.width, TITLE_HEIGHT);
-            let at = Vec2::new(title.x + 8.0, title.center().y - ui_font.line_height(px) * 0.5);
-            let color = if holds { theme.text } else { theme.muted };
-            ctx.canvas.clipped(title, |canvas| {
-                canvas.text(&ui_font, titles[pane as usize], at, px, color);
-            });
             let room = below_title(room);
             ctx.canvas.clipped(room, |canvas| {
                 let mut child = Paint {
@@ -391,7 +462,7 @@ impl MergePanes {
     }
 }
 
-fn below_title(room: Rect) -> Rect {
+pub(super) fn below_title(room: Rect) -> Rect {
     Rect::new(room.x, room.y + TITLE_HEIGHT, room.width, (room.height - TITLE_HEIGHT).max(0.0))
 }
 
@@ -477,18 +548,17 @@ fn lines_of(blocks: &[MergeBlock]) -> Vec<Range<usize>> {
     blocks.iter().map(of_one).collect()
 }
 
-/// The row every block begins at, when the buttons of a block have a row of their own over its first line.
-fn rows_of(lines: &[Range<usize>], last_line: usize, with_buttons: impl Fn(usize) -> bool) -> Vec<usize> {
-    let mut buttons = 0;
-    let mut under = None;
+/// The row that a conflict has in a text without a line of it. It stands where the lines would, before the line `start`.
+fn blank_at(start: usize) -> BlankRows {
+    BlankRows { line: start.saturating_sub(1), above: start == 0, rows: 1 }
+}
+
+/// The row every block begins at, when a conflict without a line has a row all the same.
+fn rows_of(lines: &[Range<usize>], is_blank: impl Fn(usize) -> bool) -> Vec<usize> {
+    let mut blanks = 0;
     let of_one = |(at, lines): (usize, &Range<usize>)| {
-        let row = lines.start + buttons;
-        // Two that stand at the same line have one row together.
-        let line = Some(lines.start.min(last_line));
-        if with_buttons(at) && under != line {
-            under = line;
-            buttons += 1;
-        }
+        let row = lines.start + blanks;
+        blanks += usize::from(is_blank(at));
         row
     };
     lines.iter().enumerate().map(of_one).collect()
@@ -535,6 +605,29 @@ mod tests {
     }
 
     #[test]
+    fn the_words_that_are_different_are_known_for_every_text() {
+        let region = |base: Option<&str>, mine: &str, theirs: &str| MergeRegion::Conflict {
+            base_lines: base.map(|line| vec![line.to_owned()]),
+            mine_lines: vec![mine.to_owned()],
+            theirs_lines: vec![theirs.to_owned()],
+            marked_lines: Vec::new(),
+            choice: crate::vcs::merge::MergeChoice::Unresolved,
+            custom_lines: None,
+        };
+        let (mine, theirs) = ("change(clouds: 0.9, wind: 0.8, time: 6);", "change(clouds: 0.4, wind: 0.5, time: 10);");
+        let said = |line: &str, marks: &[WordMark]| {
+            marks.iter().map(|mark| line[mark.column..mark.column + mark.length].to_owned()).collect::<Vec<_>>()
+        };
+        let words = Words::of(&region(Some("change(clouds: 0.7, wind: 0.5, time: 6);"), mine, theirs));
+        assert_eq!(said(mine, &words.mine), ["0.9", "0.8"]);
+        assert_eq!(said(theirs, &words.theirs), ["0.4", "10"]);
+        // What is open is what the two don't agree on, the time as well, which only one of them changed.
+        assert_eq!(said(mine, &words.open), ["0.9", "0.8", "6"]);
+        let words = Words::of(&region(None, mine, theirs));
+        assert_eq!((said(mine, &words.mine), said(theirs, &words.theirs)), (said(mine, &words.open), ["0.4", "0.5", "10"].map(str::to_owned).to_vec()));
+    }
+
+    #[test]
     fn a_side_known_only_from_markers_has_its_lines() {
         let marked = "a\n<<<<<<< HEAD\nmine\n=======\ntheirs\ntoo\n>>>>>>> other\nb\n";
         let model = MergeModel::from_markers(marked, crate::editor::TextEncoding::Utf8);
@@ -551,10 +644,9 @@ mod tests {
         }
         assert_eq!(beside(&there, &here, 18.0), 20.0);
         assert_eq!(beside(&[], &[], 4.0), 4.0);
-        // The second block has buttons over it in both texts, and no line of its own in the other one.
-        let with_buttons = |at: usize| at == 1;
-        assert_eq!(rows_of(&[0..3, 3..5, 5..9], 9, with_buttons), [0, 3, 6]);
-        assert_eq!(rows_of(&[0..3, 3..3, 3..7], 7, with_buttons), [0, 3, 4]);
+        // The second block has no line in the other text, and a row without one stands for it there.
+        assert_eq!(rows_of(&[0..3, 3..5, 5..9], |_| false), [0, 3, 5]);
+        assert_eq!(rows_of(&[0..3, 3..3, 3..7], |at| at == 1), [0, 3, 4]);
     }
 
     #[test]

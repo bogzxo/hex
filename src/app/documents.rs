@@ -709,9 +709,9 @@ impl super::HexApp {
         Rect::new(place.x, place.y + top, place.width, (place.height - top).max(0.0))
     }
 
-    /// Whether something else is shown in place of the editor of a tab, a picture or a table.
+    /// Whether something else is shown in place of the editor of a tab, a picture, a table or a merge.
     fn documents_is_covered(&self, tab: TabId) -> bool {
-        self.previews_has_picture(tab) || self.table_is_of(tab)
+        self.previews_has_picture(tab) || self.table_is_of(tab) || self.vcs_merge_is_of(tab)
     }
 
     fn documents_layout(&mut self) {
@@ -719,12 +719,13 @@ impl super::HexApp {
             return;
         };
         let has_docs = !self.editor.is_empty();
-        // The extensions manager, a contributed view or the merge editor own the center.
+        // A contributed view owns the center.
         let overlay = self.extensions_overlay_active();
-        // A picture, a rendered page or the layout designer stand in place of the editor.
+        // A picture, a rendered page, the layout designer, a table or a merge stand in place of the editor.
         let covered = self.previews_covers_editor()
             || self.designer_covers_editor()
-            || self.table_covers_editor();
+            || self.table_covers_editor()
+            || self.vcs_merge_visible();
         let state = &self.documents_state;
         let diff_mounted = state.mounted_diff.is_some();
         let second_diff_shown = state.mounted_second_diff.is_some() && !overlay;
@@ -869,6 +870,7 @@ impl super::HexApp {
         self.documents_follow_split_focus();
         self.documents_follow_twin();
         self.documents_poll_diff_actions();
+        self.compare_show_tools();
         self.whole_file_tick();
         let caret = self.documents_live_caret();
         self.editor.note_place(caret);
@@ -923,9 +925,11 @@ impl super::HexApp {
         if !self.editor.is_split() {
             return;
         }
-        // A picture or a table has a widget of its own.
+        // A picture, a table or a merge has a widget of its own.
         let beside = self.documents_tab_beside();
-        let cover = beside.and_then(|tab| self.previews_picture_widget(tab).or_else(|| self.table_widget(tab)));
+        let cover = beside.and_then(|tab| {
+            self.previews_picture_widget(tab).or_else(|| self.table_widget(tab)).or_else(|| self.vcs_merge_widget(tab))
+        });
         let slots = [self.documents_slot_beside(), cover];
         let Some(wb_id) = self.workbench_host else {
             return;
@@ -1177,24 +1181,25 @@ impl super::HexApp {
         }
     }
 
-    fn documents_poll_diff_actions(&mut self) {
-        let Some(slot) = self.documents_state.diff_slot else {
-            return;
+    /// Looks at the comparison in the group with the keyboard, or in the other one with `beside`, without waking the window.
+    pub(super) fn documents_look_at_diff<R>(&self, beside: bool, look: impl FnOnce(&SideBySideDiff) -> R) -> Option<R> {
+        let state = &self.documents_state;
+        let (mounted, slot) = if beside {
+            (state.mounted_second_diff, state.second_diff_slot)
+        } else {
+            (state.mounted_diff, state.diff_slot)
         };
-        if self.documents_state.mounted_diff.is_none() {
+        let slot = slot.filter(|_| mounted.is_some())?;
+        self.read_center_ui(|ui| ui.get::<SideBySideDiff>(slot).map(look))?
+    }
+
+    fn documents_poll_diff_actions(&mut self) {
+        if self.documents_look_at_diff(false, SideBySideDiff::wants_something) != Some(true) {
             return;
         }
-        let actions = self
-            .with_center_ui(|center| {
-                center
-                    .get_mut::<SideBySideDiff>(slot)
-                    .map(SideBySideDiff::take_actions)
-            })
-            .flatten()
-            .unwrap_or_default();
+        let actions = self.documents_with_shown_diff(SideBySideDiff::take_actions).unwrap_or_default();
         for action in actions {
             match action {
-                DiffViewAction::SaveWorkingCopy => self.queue.push(AppAction::SaveActive),
                 DiffViewAction::Look(look) => {
                     {
                         let mut settings = self.settings.borrow_mut();
@@ -1215,8 +1220,8 @@ impl super::HexApp {
 
     /// The file whose comparison with one of Git's versions is in the group with the keyboard, or in the other one with `beside`, and
     /// whether that is the staged one with the last commit.
-    pub(super) fn documents_shown_diff_of_git(&mut self, beside: bool) -> Option<(PathBuf, bool)> {
-        self.documents_with_diff(beside, |diff| {
+    pub(super) fn documents_shown_diff_of_git(&self, beside: bool) -> Option<(PathBuf, bool)> {
+        self.documents_look_at_diff(beside, |diff| {
             let is_gits = matches!(diff.kind, DiffKind::Changes | DiffKind::Staged);
             is_gits.then(|| (diff.path().to_path_buf(), diff.kind == DiffKind::Staged))
         })?
@@ -1350,6 +1355,9 @@ impl super::HexApp {
     pub(super) fn documents_is_unsaved(&self, tab: &EditorTab) -> bool {
         let (id, state) = (Some(tab.id()), &self.documents_state);
         let slot_if = |shown: Option<TabId>, slot| if shown == id { slot } else { None };
+        if self.vcs_merge_is_of(tab.id()) {
+            return self.vcs_merge_has_dot();
+        }
         let there = if tab.is_diff() {
             slot_if(state.mounted_diff, state.diff_slot)
                 .or_else(|| slot_if(state.mounted_second_diff, state.second_diff_slot))

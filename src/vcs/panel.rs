@@ -850,8 +850,8 @@ impl SourceControlView {
                 let stash = vcs.stashes().entries.iter().find(|stash| stash.index == *index)?;
                 Some(stash.message.clone())
             }
-            Entry::Commit(hash) => {
-                let commit = &vcs.graph().rows.iter().find(|row| row.commit.hash == *hash)?.commit;
+            Entry::Commit(hash) | Entry::Brought(hash) => {
+                let commit = entries::commit(&vcs, hash)?;
                 let short = commit.hash.get(..10).unwrap_or(&commit.hash);
                 Some(format!("{}\n{}, {}\n{short}", commit.subject, commit.author, entries::date(commit.timestamp_secs)))
             }

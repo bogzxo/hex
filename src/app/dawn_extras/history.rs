@@ -600,6 +600,7 @@ impl HexApp {
                     } else {
                         colors.vcs_deleted.with_alpha(0.18)
                     },
+                    number: None,
                 })
                 .collect();
             if let Some(label) = self.ui.get_mut::<Label>(label) {

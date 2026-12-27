@@ -102,13 +102,19 @@ Drag a tab into the other half to move it there, or to the edge of the text to s
 
 **Ctrl+Enter** opens a file beside the one in use, in the file tree, in Go to File (**Ctrl+P**) and on a search result. **Ctrl+K F12**, or a click with **Ctrl** and **Alt**, does the same with the definition of a name.
 
+## Commit what changed
+
+**Ctrl+Shift+G** opens Source Control. It is one list, which goes with the arrow keys too. At its top is the branch with what it is ahead or behind, then the message and **Commit**, then what is staged, what is changed, the stashes and the commits. A heading says how much is in its part while it is folded.
+
+A line has its buttons at the end while the pointer is on it or while it is chosen. **+** stages a file and **−** takes it out again. The arrow puts a file back as it was, which Hex asks about in the same place, since there is no way back from it. Files that are new are left alone when all changes are discarded. With nothing staged, Hex asks whether **Commit** is to take everything. The arrow beside the button offers more, such as changing the last commit. **Ctrl+F** looks for a file or a commit.
+
 ## Compare what changed
 
-A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines.
+A click on a file in Source Control compares it with what Git has. What is the same on both sides is level, and the words that changed stand out in their lines. Each side says above it what it is, such as the last commit or your file.
 
-Beside every change are its buttons. **+** stages that change alone, and the arrow beside it reverts it. In a file that is staged, **−** takes the change out again. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
+The change that is looked at has its buttons, **Stage** and **Revert**, or **Unstage** in a file that is staged. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
 
-The buttons at the top show both versions as one text, ignore whitespace at the ends of lines and collapse what is unchanged. Hex remembers that for all comparisons. A click on a row with "unchanged lines" opens it.
+At the right end of the tabs are the number of the change, the arrows, and **Side by Side** or **Unified**, which shows both versions as one text. In scenes, prefabs and layouts **Values** lists what changed by its name. The three dots hide or show the lines that are the same and leave out whitespace at the ends of lines. Hex remembers that for all comparisons. A click on a row with "lines are the same" opens it.
 
 The right side of a file that isn't staged can be written in, and **Ctrl+S** saves it. `Git: Open File from Diff` leads from there to the file itself.
 
@@ -117,6 +123,16 @@ The right side of a file that isn't staged can be written in, and **Ctrl+S** sav
 The change of an image is shown as two images. They stand beside each other, or the new one covers the old one up to a line that you can drag. **Difference** marks the pixels that aren't the same and says how many they are. Both are zoomed and moved together. When a program saves the image again, the comparison shows the new version. Two images that are selected in the file tree are compared the same way.
 
 **Copy Permalink to Line** in the Git menu copies the address that the selected lines have on GitHub or wherever else the project is, to show them to somebody. The address belongs to the commit you have, so it still shows the same lines when the file has changed.
+
+## Put two versions together
+
+When a merge stops, Source Control says so at its top and lists the files that need you. A click on one opens it in a tab of its own. Your version and the other one stand above, in blue and in purple, and the result stands below. You can type in the result, as in any file.
+
+What only one side changed is in the result already. That goes for single values too. If one side gave a door another width and the other side another color, the line has both. A note behind such a line says where it comes from.
+
+What both sides changed is a conflict, and your own line stands there until you decide. A card at the line shows what each side made of it. **Take** one side, take **Both**, or write the line yourself. **Alt+1** and **Alt+2** take your side and the other one, **Alt+3** and **Alt+4** take both in one order or the other, and Escape puts the card away. **Alt+F5** goes to the next conflict and **Shift+Alt+F5** back. **Show Base** shows what both sides began with. The three dots take one side for everything that is still open, or start over.
+
+**Complete Merge** or **Ctrl+S** saves the result and stages it. With the tab closed, Hex keeps what you decided until you open the file again. When no conflict is left, **Commit Merge** in Source Control finishes the merge, and **Abort** goes back to where you were before it.
 
 ## Run and look inside
 
@@ -137,7 +153,7 @@ The button with the four corners at the right end of the panel gives it the plac
 
 PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
 
-When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
+When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it. **Ctrl+Shift+A** gives it the keyboard, where the arrow keys go through the answers. Everything it has said is behind the bell at the lower right.
 
 ## Try the rules of a game
 

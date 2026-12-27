@@ -19,7 +19,10 @@ pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
 pub mod merge;
+mod merge_over;
 mod merge_panes;
+mod merge_sides;
+mod merge_values;
 pub mod merge_widget;
 mod message_box;
 mod panel;
@@ -69,10 +72,11 @@ pub use merge::{
     DiskKind, DiskStamp, GitConflict, GitConflictPick, GitIndexStage, GitOperation,
     GitUnmergedFile, LineEnding, MergeBinarySides, MergeBlock, MergeChoice, MergeModel,
     MergeRefusal, MergeRefusalKind, MergeRegion, MergeSaveRequest, MergeSessionData, MergeSide,
-    MergeWorkResult, find_conflicts, merge_three_way, parse_unmerged_stages,
+    MergeSideName, MergeWorkResult, find_conflicts, merge_three_way, parse_unmerged_stages,
     settle_conflict,
 };
-pub use merge_widget::{MergeConflictView, MergeDraft, merge_draft_key};
+pub use merge_sides::{MergeCommits, merged_name};
+pub use merge_widget::{MergeConflictView, MergeDraft, MergeStanding, merge_draft_key};
 pub use process::{DEFAULT_TIMEOUT, DISABLED_REASON, GitResult, validate_ref};
 
 /// What git says to `arguments` in `folder`. Nothing if it failed, or where Hex doesn't run it.
@@ -153,6 +157,8 @@ pub struct SourceControl {
     gutter: HashMap<String, GutterEntry>,
     /// What was read again for a comparison and not fetched yet.
     versions: Vec<FileVersions>,
+    /// The file in the merge editor, how many conflicts nobody has decided about there, and how many it had.
+    open_merge: Option<(PathBuf, usize, usize)>,
     structural: Option<Arc<dyn StructuralDiff>>,
     history_cursor: HashMap<String, MessageHistory>,
     pull_mode: String,
@@ -278,6 +284,7 @@ impl Default for SourceControl {
             last_delete: None,
             gutter: HashMap::new(),
             versions: Vec::new(),
+            open_merge: None,
             structural: Some(Arc::new(HidlStructuralDiff)),
             history_cursor: HashMap::new(),
             pull_mode: String::new(),
@@ -2175,7 +2182,7 @@ impl SourceControl {
                 let rk = path_key(&repo);
                 let fetches = self.auto_fetch && has_remote;
                 let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error());
-                if let Some(state) = self.repo_mut(&repo) {
+                let is_known = if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
                     state.asks = None;
                     state.loading = false;
@@ -2202,7 +2209,20 @@ impl SourceControl {
                     true
                 } else {
                     false
+                };
+                self.look_into_merge(&repo);
+                is_known
+            }
+            VcsEvent::MergeLookedInto { repo, commits, conflicts } => {
+                let Some(state) = self.repo_mut(&repo) else { return false };
+                let conflicts: HashMap<PathBuf, usize> = conflicts.into_iter().collect();
+                let is_new = commits.is_some() || conflicts != state.conflicts;
+                state.conflicts = conflicts;
+                state.merge_commits = commits.or_else(|| state.merge_commits.take());
+                if is_new {
+                    self.rows_changed();
                 }
+                is_new
             }
             VcsEvent::RefsMoved { repo } => {
                 self.request_refresh(repo);
@@ -2642,6 +2662,46 @@ impl SourceControl {
     #[must_use]
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    /// Says how far the merge editor is with its file, since the file itself has all conflicts until it is saved.
+    pub fn set_open_merge(&mut self, open: Option<(PathBuf, usize, usize)>) {
+        if self.open_merge != open {
+            self.open_merge = open;
+            self.touched();
+            self.rows_changed();
+        }
+    }
+
+    /// The files with conflicts, each with how many are left and how many there were where that is known.
+    #[must_use]
+    pub fn conflicts_left(&self, repository: &RepositoryState) -> Vec<(PathBuf, Option<(usize, usize)>)> {
+        let files = repository.status.iter().flat_map(|status| status.files.values());
+        let files = files.filter(|(_, state)| state.change == GitChange::Conflicted);
+        let left = |path: &PathBuf| {
+            let open = self.open_merge.as_ref().filter(|(of, ..)| path_key(of) == path_key(path));
+            open.map(|(_, left, all)| (*left, *all)).or_else(|| repository.conflicts.get(path).map(|count| (*count, *count)))
+        };
+        files.map(|(path, _)| (path.clone(), left(path))).collect()
+    }
+
+    /// Asks for what the panel says about conflicts and about the two sides of a merge.
+    fn look_into_merge(&mut self, repo: &Path) {
+        let Some(state) = self.repo_mut(repo) else { return };
+        let Some(status) = &state.status else { return };
+        let files = status.files.values().filter(|(_, state)| state.change == GitChange::Conflicted);
+        let files: Vec<PathBuf> = files.map(|(path, _)| path.clone()).collect();
+        if state.operation != GitOperation::Merging {
+            state.merge_commits = None;
+        }
+        if files.is_empty() {
+            state.conflicts.clear();
+        }
+        let head = status.commit.clone().filter(|_| state.operation == GitOperation::Merging || !files.is_empty());
+        let known = state.merge_commits.as_ref().map(|commits| commits.of.clone());
+        if let Some(head) = head {
+            self.worker.send(VcsRequest::LookIntoMerge { repo: repo.to_path_buf(), head, known, files });
+        }
     }
 
     /// Returns the commit box view model for the active repository.

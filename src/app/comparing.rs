@@ -3,14 +3,19 @@
 
 use std::path::{Path, PathBuf};
 
+use glam::vec2;
 use horizon::ui::commands::Choice;
+use horizon::ui::controls::Tool;
 use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::look::{Icon, height, space};
 use horizon::ui::platform::PlatformDialogs;
 
-use super::HexApp;
 use super::dawn_extras::DawnPick;
-use crate::editor::{EditorTab, TabId, read_document_file};
+use super::{AppAction, HexApp};
+use crate::editor::{DiffMode, EditorTab, SideBySideDiff, TabId, read_document_file};
 use crate::preview::is_picture_path;
+use crate::settings::keys_shown;
+use crate::theme::{ComparisonOptions, build_comparison_options};
 
 /// A text that is compared, and what it's called.
 struct Side {
@@ -38,7 +43,83 @@ impl Side {
     }
 }
 
+const SIDE_BY_SIDE: &str = "diff.side_by_side";
+const UNIFIED: &str = "diff.unified";
+const MEANING: &str = "diff.meaning";
+const OPTIONS: &str = "diff.options";
+
+/// What stands at the end of the row of tabs while `diff` is in the window. A narrow row has only room for the arrows and the
+/// menu, which then has the rest.
+fn compare_tools(diff: &SideBySideDiff, is_narrow: bool, keys: &dyn Fn(&str, &str) -> String) -> Vec<Tool> {
+    let step = |id: &str, usual: &str, icon, tip: &str| {
+        let tool = Tool::new(id, "").with_icon(Some(icon)).with_tip(format!("{tip} ({})", keys(id, usual)));
+        tool.off(diff.hunks().is_empty())
+    };
+    let options = Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("How files are compared");
+    let mut tools = vec![
+        step("diff.prev_change", "Shift+Alt+F5", Icon::ARROW_UP, "Previous change"),
+        step("diff.next_change", "Alt+F5", Icon::ARROW_DOWN, "Next change"),
+    ];
+    if !is_narrow {
+        tools.insert(0, Tool::words(diff.summary()));
+        let has_meaning = !diff.semantic_changes().is_empty();
+        let shown = (diff.showing_meaning(), diff.mode());
+        tools.push(Tool::choice(SIDE_BY_SIDE, "Side by Side", shown == (false, DiffMode::SideBySide)));
+        tools.push(Tool::choice(UNIFIED, "Unified", shown == (false, DiffMode::Unified)));
+        if has_meaning {
+            let meaning = Tool::choice(MEANING, "Values", shown.0);
+            tools.push(meaning.with_tip("The values that differ, by entity and property"));
+        }
+    }
+    tools.push(options);
+    tools
+}
+
 impl HexApp {
+    /// Keeps the tools at the end of the row of tabs in step with the comparison or the merge in the window.
+    pub(super) fn compare_show_tools(&mut self) {
+        let is_narrow = self.chrome_compare_is_narrow();
+        if self.vcs_merge_visible() {
+            let tools = self.vcs_merge_tools(is_narrow);
+            self.chrome_show_compare_tools(tools);
+            return;
+        }
+        let tools = {
+            let keybindings = self.keybindings.borrow();
+            let keys = |id: &str, usual: &str| keys_shown(keybindings.shortcut_of(id).unwrap_or(usual));
+            self.documents_look_at_diff(false, |diff| compare_tools(diff, is_narrow, &keys))
+        };
+        self.chrome_show_compare_tools(tools.unwrap_or_default());
+    }
+
+    /// One of the tools of the comparison or the merge was pressed.
+    pub(super) fn compare_use_tool(&mut self, id: &str) {
+        if self.vcs_use_merge_tool(id) {
+            return;
+        }
+        match id {
+            SIDE_BY_SIDE => drop(self.documents_with_shown_diff(|diff| diff.set_mode(DiffMode::SideBySide))),
+            UNIFIED => drop(self.documents_with_shown_diff(|diff| diff.set_mode(DiffMode::Unified))),
+            MEANING => drop(self.documents_with_shown_diff(|diff| diff.showing_meaning() || diff.toggle_meaning())),
+            OPTIONS => self.compare_open_options(),
+            command => self.queue.push(AppAction::RunCommand(command.to_owned())),
+        }
+    }
+
+    fn compare_open_options(&mut self) {
+        let is_narrow = self.chrome_compare_is_narrow();
+        let options = self.documents_look_at_diff(false, |diff| ComparisonOptions {
+            look: diff.look(),
+            is_narrow,
+            has_file: diff.path().is_file(),
+            can_save: diff.is_editable().then(|| diff.is_right_dirty()),
+        });
+        let Some(options) = options else { return };
+        let (model, actions) = build_comparison_options(&options);
+        let tools = self.chrome_compare_tools_place();
+        self.shell_open_menu_at(vec2(tools.right() - height::BUTTON, tools.bottom() + space::TIGHT), model, actions);
+    }
+
     /// Lists what the file on screen can be compared with: the other open files, and any file of the disk.
     pub(super) fn compare_active_with(&mut self) {
         let (is_text, others) = self.with_editor(|ed| {

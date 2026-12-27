@@ -54,7 +54,7 @@ impl Open {
     fn compare(&mut self, file: &Path, before: &str) {
         let after = fs::read_to_string(file).unwrap_or_default();
         app(&mut self.window).with_editor(|editor| {
-            editor.open_diff(file, DiffKind::Changes, "a file (Working Tree)", before, &after, None);
+            editor.open_diff(file, DiffKind::Changes, "a comparison", before, &after, None);
         });
         app(&mut self.window).mount_active_editor();
         self.window.frame();
@@ -192,7 +192,7 @@ fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
     open.compare(&file, "before\n");
     assert_eq!(open.compared(), typed);
     app(&mut open.window).with_editor(|editor| editor.close_diffs_for_path(&file));
-    assert_eq!(open.tabs().last(), Some(&("a file (Working Tree)".to_owned(), true)));
+    assert_eq!(open.tabs().last(), Some(&("a comparison".to_owned(), true)));
     press(&mut open.window, SAVE);
     // Without unsaved text it shows the file as it is now.
     fs::write(&file, "two\n").expect("written");
@@ -225,7 +225,7 @@ fn unsaved_text_stays_when_its_file_is_deleted() {
         for _ in 0..60 {
             open.window.frame();
         }
-        assert_eq!(kept(&mut open), ["kept.rs", "a file (Working Tree)"]);
+        assert_eq!(kept(&mut open), ["kept.rs", "a comparison"]);
         assert!(open.compared().starts_with("nor this "), "{}", open.compared());
         open.do_it(AppAction::OpenFile(file.clone()));
         assert_eq!(open.text(None), "nobody saved this\n");

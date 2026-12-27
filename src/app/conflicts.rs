@@ -1,10 +1,12 @@
-//! The markers a stopped merge leaves in a file. Each side has a colour in the editor, and a row above the first marker
+//! The markers a stopped merge leaves in a file. Each side has its color of the merge editor, and a row above the first marker
 //! offers to keep one side or both, as in VS Code. The commands of the merge editor (`vcs::VCS_MERGE_COMMANDS`) work on
 //! the text here while that editor isn't open.
 
 use horizon_core::Color;
 use horizon_text::{TextEdit, TextPosition};
 use horizon_ui::editor::{CodeEditor, CodeLensItem, LineHighlight};
+use horizon_ui::look::Family;
+use horizon_ui::theme::Tone;
 
 use crate::bridge::AppAction;
 use crate::editor::TabId;
@@ -96,7 +98,7 @@ fn marks(found: &[GitConflict], [current, incoming, base]: [Color; 3]) -> Vec<Li
     for at in found {
         let mut mark = |from: usize, to: usize, color: Color, strong: f32| {
             if from < to {
-                marks.push(LineHighlight { line: from, count: to - from, color: color.with_alpha(strong) });
+                marks.push(LineHighlight { line: from, count: to - from, color: color.with_alpha(strong), number: None });
             }
         };
         mark(at.start, at.start + 1, current, 0.30);
@@ -125,8 +127,8 @@ impl super::HexApp {
         if self.conflicts.found.is_empty() && !had_some {
             return false;
         }
-        let colors = self.theme.colors();
-        let marks = marks(&self.conflicts.found, [colors.success, colors.info, colors.dim_text]);
+        let theme = self.ui.theme;
+        let marks = marks(&self.conflicts.found, [theme.ink_of(Tone::Info), theme.kind(Family::Script), theme.quiet()]);
         self.with_mounted_editor(|code| code.set_line_highlights(marks));
         true
     }

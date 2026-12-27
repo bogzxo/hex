@@ -1087,7 +1087,7 @@ impl Default for HexSettings {
             problems_in_lines: true,
             diff_unified: false,
             diff_ignore_whitespace: false,
-            diff_hide_unchanged: false,
+            diff_hide_unchanged: true,
             fix_all_on_save: false,
             organize_imports_on_save: false,
             format_on_save: false,

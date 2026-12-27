@@ -37,8 +37,9 @@ pub use icons::{
     ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, icon_char, names as icon_names,
 };
 pub use menus::{
-    ComparisonMenu, EditorShows, MainMenuController, MenuState, TabMenuAction, TabMenuFacts, TerminalMenu,
-    build_comparison_menu, build_editor_context_menu, build_tab_context_menu, build_terminal_menu, menu_index,
+    ComparisonMenu, ComparisonOptions, EditorShows, MainMenuController, MenuState, MergeOptions, TabMenuAction, TabMenuFacts, TerminalMenu,
+    build_comparison_menu, build_comparison_options, build_editor_context_menu, build_merge_options, build_tab_context_menu,
+    build_terminal_menu, menu_index,
 };
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
 pub use typography::{CodeFont, Typography};

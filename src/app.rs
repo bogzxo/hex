@@ -1047,12 +1047,7 @@ impl HexApp {
 
     fn focus_editor_slot(&mut self) {
         self.give_the_editor_its_place();
-        // Showing a document always leaves the merge editor (draft kept), the extensions
-        // manager and a contributed view.
-        if self.vcs_merge_visible() {
-            self.vcs_hide_merge();
-            self.sync_editor_visibility();
-        }
+        // Showing a document always leaves the extensions manager and a contributed view.
         if self.extensions_is_open() {
             self.close_extensions_manager();
         }
@@ -1064,9 +1059,10 @@ impl HexApp {
 
     /// The last step of [`Self::focus_editor_slot`]: the keyboard goes to what is in the centre.
     fn keyboard_to_text(&mut self) {
-        // A diff tab keeps the keyboard in its viewer rather than the (hidden) editor slot.
+        // A diff tab keeps the keyboard in its viewer rather than the (hidden) editor slot, and so does a merge.
         let slot_id = self
             .documents_focus_target()
+            .or_else(|| self.vcs_merge_focus_target())
             .or(self.previews_focus_target())
             .or(self.designer_focus_target())
             .or(self.editor_slot);
@@ -1360,7 +1356,7 @@ impl HexApp {
         }
         let face = self.theme.code_font_face();
         let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w, channels)) = self.with_bottom_ui(|pane_ui| {
-            let mut tabs = TabStripView::from_labels(BottomTab::ALL.iter().map(|t| t.label()));
+            let mut tabs = TabStripView::from_labels(chrome::STRIP.map(chrome::StripWord::label));
             tabs.strip.set_face(horizon_ui::look::tabs::WORDS);
             let btabs = pane_ui.add(tabs);
             pane_ui.set_style(
@@ -2061,8 +2057,11 @@ impl HexApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
         let req = ConfirmAlertRequest::new(
-            "Unresolved Conflicts",
-            format!("{name} still has {}. Save the merge result anyway?", counted(unresolved, "unresolved conflict")),
+            "Not Everything Is Decided",
+            format!(
+                "{name} has {} that nobody has decided yet. Your own lines stand there for now. Save it like that?",
+                counted(unresolved, "conflict")
+            ),
         )
         .with_labels("Save Anyway", "Cancel");
         let proceed = PlatformDialogs::confirm_alert(&req);
@@ -2479,7 +2478,9 @@ impl HexApp {
                 }
             }
             AppAction::SaveActive => {
-                if self.rooms_save() {
+                if self.vcs_merge_visible() {
+                    self.vcs_run_command("vcs.merge.save");
+                } else if self.rooms_save() {
                 } else if self.multibuffer_is_active() {
                     self.multibuffer_save_all();
                 } else if self.notebooks_is_active() {
@@ -2603,6 +2604,8 @@ impl HexApp {
                 self.preferences_on_zoom_changed();
                 self.set_status("Zoom: 100%", false);
             }
+            AppAction::Undo if self.vcs_merge_visible() => drop(self.vcs_run_command("vcs.merge.undo")),
+            AppAction::Redo if self.vcs_merge_visible() => drop(self.vcs_run_command("vcs.merge.redo")),
             AppAction::Undo => {
                 if self.with_editor(|ed| ed.undo()) {
                     self.tabs_dirty = true;
@@ -2978,10 +2981,14 @@ impl HexApp {
         if host.is_some_and(DockWorkbenchHost::holds_a_tab) {
             return;
         }
-        let summaries = self.with_editor(|ed| {
+        let mut summaries = self.with_editor(|ed| {
             ed.keep_changed_tabs();
             ed.tab_summaries()
         });
+        for tab in &mut summaries {
+            // The text of a merge isn't that of the tab.
+            tab.dirty |= self.vcs_merge_is_of(tab.id) && self.vcs_merge_has_dot();
+        }
         let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
         self.documents_state.shown_unsaved = unsaved.collect();
         self.documents_state.shown_deleted = self.editor.deleted_tabs().collect();
@@ -3002,6 +3009,7 @@ impl HexApp {
             }
             TabItem::new(format!("tab-{}", s.id.0), label)
                 .with_icon(s.name.clone())
+                .with_note(s.note)
                 .with_unsaved(s.dirty)
                 .with_closable(!s.pinned)
                 .with_slanted(s.preview)
@@ -3171,8 +3179,13 @@ impl HexApp {
             }
         };
 
-        let merging = self.vcs_merge_visible().then(|| self.vcs_merge_mut(|view| view.line_and_column())).flatten();
-        let (line, column) = merging.unwrap_or((line, column));
+        // The tab of a merge has no text of its own, it is that of the result.
+        let merging = self.vcs_merge_visible().then(|| self.vcs_look_at_merge(|view| (view.line_and_column(), view.format()))).flatten();
+        let (line, column) = merging.map_or((line, column), |(place, _)| place);
+        let (language, raw_enc, line_ending) = match merging.and_then(|(_, format)| format) {
+            Some((spoken, encoding, ending)) => (spoken.to_owned(), encoding, ending),
+            None => (language, raw_enc, line_ending),
+        };
         let cursor_text = format!("Line {line}, column {column}");
         let encoding_text = format!("{raw_enc}, {line_ending}");
         let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
@@ -3549,9 +3562,11 @@ impl HexApp {
                 ActionOrigin::Pane(pane) if pane == BOTTOM_ID => {
                     if btabs == Some(widget) {
                         if let Action::Selected(idx) = action {
-                            if let Some(&tab) = BottomTab::ALL.get(idx) {
-                                bottom_routed.push(AppAction::ShowBottomTab(tab));
+                            if let Some(word) = chrome::STRIP.get(idx) {
+                                bottom_routed.push(word.action());
                             }
+                            // Tests are in the side bar, so the panel goes on showing the page it has.
+                            self.session_select_bottom_tab(self.bottom_tab);
                         }
                     } else if bcollapse == Some(widget) && matches!(action, Action::Pressed) {
                         bottom_routed.push(AppAction::ToggleBottomPanel);
@@ -3665,6 +3680,12 @@ impl HexApp {
     }
 }
 
+/// Does it, and the log names it when the window had to wait long for it.
+fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
+    let _slow = SlowRender::scope(what, doing);
+    work()
+}
+
 impl HexApp {
     /// Whether a panel at the side or at the bottom is still on its way.
     fn panes_move(&self) -> bool {
@@ -3680,12 +3701,6 @@ impl HexApp {
         if focused && !self.window_focused {
             timed("the project after a while in the background", "look at", || self.workspace_on_window_focus());
             // Files changed while the window was away are looked at at once.
-/// Does it, and the log names it when the window had to wait long for it.
-fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
-    let _slow = SlowRender::scope(what, doing);
-    work()
-}
-
             self.external_poll = 1.5;
         }
         self.window_focused = focused;
@@ -3843,6 +3858,9 @@ fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -
             timed("the notebooks", "follow", || self.notebooks_poll(dt));
             self.table_tick();
         }
+        if !dusk_only {
+            self.vcs_merge_tick();
+        }
         if after_first_frame
             && !dusk_only
             && (self.module_enabled(crate::modules::ModuleId::Engine) || self.engine_has_child())
@@ -3857,7 +3875,13 @@ fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -
 
         let pending: Vec<AppAction> = self.queue.drain().collect();
         for action in pending {
+            let command = match &action {
+                AppAction::RunCommand(id) if SlowRender::is_on() => Some(format!("the command {id}")),
+                _ => None,
+            };
+            let started = SlowRender::start();
             self.dispatch(action);
+            SlowRender::stop(started, command.as_deref().unwrap_or("what was asked for"), "do");
         }
         // Picker overlays opened by the queue above are laid out and focused after dispatch.
         timed("a list to choose from", "follow", || self.nav_tick(dt));
@@ -3875,13 +3899,7 @@ fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -
         let external = if due {
             self.external_poll = 0.0;
             timed("the open files on the disk", "look at", || self.with_editor(Editor::poll_external_changes))
-            let command = match &action {
-                AppAction::RunCommand(id) if SlowRender::is_on() => Some(format!("the command {id}")),
-                _ => None,
-            };
-            let started = SlowRender::start();
         } else {
-            SlowRender::stop(started, command.as_deref().unwrap_or("what was asked for"), "do");
             Vec::new()
         };
         if !external.is_empty() {

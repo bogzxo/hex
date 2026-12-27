@@ -485,31 +485,28 @@ impl super::HexApp {
         self.extensions_state.manager_dirty = false;
     }
 
-    /// Whether a contributed view or the VCS merge editor currently owns the center (the floating
-    /// Extensions Manager no longer clobbers the active editor or tab bar).
+    /// Whether a contributed view owns the center (the floating Extensions Manager doesn't clobber the active editor or the
+    /// row of tabs).
     pub(super) fn extensions_overlay_active(&self) -> bool {
-        self.extensions_state.active_view_widget.is_some() || self.vcs_merge_visible()
+        self.extensions_state.active_view_widget.is_some()
     }
 
-    /// The Welcome page shows when no document, contributed view or merge editor owns the centre.
+    /// The Welcome page shows when no document or contributed view owns the centre.
     pub(super) fn welcome_belongs_in_center(&self) -> bool {
-        !self.vcs_merge_visible()
-            && self.extensions_state.active_view_widget.is_none()
-            && self.editor.is_empty()
+        self.extensions_state.active_view_widget.is_none() && self.editor.is_empty()
     }
 
-    /// Keeps center visibility consistent across the editor, welcome view, contributed view and
-    /// the VCS merge editor. The Extensions Manager floats independently above the workbench.
+    /// Keeps center visibility consistent across the editor, welcome view and contributed view. The Extensions Manager floats
+    /// independently above the workbench.
     pub(super) fn sync_extensions_visibility(&mut self) {
         let view_id = self.extensions_state.active_view_widget;
         let slot_id = self.editor_slot;
         let has_docs = !self.editor.is_empty();
-        let merge = self.vcs_merge_visible();
         let diff_active = self.editor.active_tab().is_some_and(|t| t.is_diff());
 
-        let show_view = !merge && view_id.is_some();
-        let show_documents = !merge && !show_view && has_docs;
-        let show_editor = show_documents && !diff_active;
+        let show_view = view_id.is_some();
+        let show_documents = !show_view && has_docs;
+        let show_editor = show_documents && !diff_active && !self.vcs_merge_visible();
         let show_welcome = self.welcome_belongs_in_center();
 
         self.with_center_ui(|center_ui| {
@@ -701,7 +698,6 @@ impl super::HexApp {
         if self.extensions_is_open() {
             self.close_extensions_manager();
         }
-        self.vcs_hide_merge();
         self.sync_extensions_visibility();
         self.with_center_ui(|center_ui| {
             center_ui.set_keyboard_focus(Some(widget_id));

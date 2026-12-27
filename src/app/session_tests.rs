@@ -871,7 +871,7 @@ fn breakpoints_stay_while_the_changes_of_their_file_are_shown() {
         };
         assert_eq!(lines(&mut window), [1, 2, 3]);
         app(&mut window).with_editor(|editor| {
-            editor.open_diff(&file, crate::editor::DiffKind::Changes, "main.py (Working Tree)", "a = 1\n", text, None);
+            editor.open_diff(&file, crate::editor::DiffKind::Changes, "main.py", "a = 1\n", text, None);
         });
         assert_eq!(lines(&mut window), [1, 2, 3], "in the comparison");
         app(&mut window).dispatch(AppAction::OpenFile(file.clone()));

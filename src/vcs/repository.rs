@@ -339,7 +339,11 @@ impl GitRepository {
         let limit = format!("--max-count={max_count}");
         let fmt = format!("--format={GIT_GRAPH_LOG_FORMAT}");
         let mut args = vec!["log", &limit, "--topo-order", "--decorate=short", &fmt];
-        args.push(rev.unwrap_or("--all"));
+        match rev {
+            Some(rev) => args.push(rev),
+            // A stash and the notes of commits are commits as well, but nobody made them as a part of the history.
+            None => args.extend(["--exclude=refs/stash", "--exclude=refs/notes/*", "--all"]),
+        }
         let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
         if res.ok() {
             Ok(build_graph_layout(parse_graph_log(&res.output)))
@@ -826,9 +830,7 @@ impl GitRepository {
                 repo: Some(self.root.clone()),
                 path: path.to_path_buf(),
                 title,
-                mine_label: "Current (HEAD)".to_owned(),
-                theirs_label: "Incoming".to_owned(),
-                base_label: "Base".to_owned(),
+                sides: self.sides_of(&rel),
                 model,
                 stages,
                 mine_deleted,
@@ -853,9 +855,7 @@ impl GitRepository {
             repo: Some(self.root.clone()),
             path: path.to_path_buf(),
             title,
-            mine_label: "Current".to_owned(),
-            theirs_label: "Incoming".to_owned(),
-            base_label: "Base".to_owned(),
+            sides: self.sides_of(&rel),
             model,
             stages: None,
             mine_deleted: false,
@@ -1348,6 +1348,26 @@ mod tests {
         let settings = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
         let done = hidden("git").args(settings).args(arguments).current_dir(folder).output().expect("git runs");
         assert!(done.status.success(), "git {arguments:?}: {done:?}");
+    }
+
+    #[test]
+    fn the_history_has_no_stash_in_it() {
+        let root = std::env::temp_dir().join(format!("hex-no-stash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a folder");
+        make(&root, &[("main", "one", &[("a.txt", "one\n")]), ("other", "theirs", &[("b.txt", "theirs\n")])]);
+        fs::write(root.join("a.txt"), "two\n").expect("a change");
+        git(&root, &["stash", "push", "-q", "-m", "later"]);
+        git(&root, &["notes", "add", "-m", "a note", "main"]);
+        let hex = GitRepository::new(&root);
+        let subjects = |revision| {
+            let rows = hex.graph(10, revision).expect("the history");
+            rows.into_iter().map(|row| row.commit.subject).collect::<Vec<_>>()
+        };
+        assert_eq!(subjects(None), ["theirs", "one"]);
+        assert_eq!(subjects(Some("main")), ["one"]);
+        assert_eq!(hex.stash_list().map(|stashes| stashes.len()), Ok(1), "the stash is still there");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// After every action Hex asks for the state. On Windows each program costs a tenth of a second there.

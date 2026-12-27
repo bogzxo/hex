@@ -10,7 +10,8 @@ use horizon_ui::theme::Tone;
 
 use super::lanes;
 use crate::vcs::graph::GitGraphCommit;
-use crate::vcs::merge::GitOperation;
+use crate::vcs::merge::{GitOperation, MergeSide};
+use crate::vcs::merge_sides::{SIDE_COMMITS, merged_name};
 use crate::vcs::status::{GitChange, GitFileState, inside_of, path_key, repo_relative};
 use crate::vcs::stories::CommitStory;
 use crate::vcs::view::{ContextMenuItem, commit_row_menu, count_changes};
@@ -22,6 +23,8 @@ use crate::words::counted;
 pub(super) enum Part {
     Repositories,
     Files(SectionKind),
+    /// The commits that a merge brings, and those that the branch has since they parted.
+    Brings(MergeSide),
     Stories,
     Stashes,
     History,
@@ -36,8 +39,10 @@ pub(super) enum Entry {
     Story(usize),
     /// The stash with this number.
     Stash(usize),
-    /// The commit with this hash.
+    /// The commit with this hash, in the history.
     Commit(String),
+    /// The same among the commits of one side of a merge.
+    Brought(String),
 }
 
 /// What an icon at the end of a line does.
@@ -153,6 +158,9 @@ pub(super) fn lines(seen: &Seen) -> Vec<Made> {
     }
     for kind in [SectionKind::Conflicts, SectionKind::Staged, SectionKind::Changes] {
         changed(seen, repository, kind, &mut out);
+        if kind == SectionKind::Staged {
+            both_sides(seen, repository, &mut out);
+        }
     }
     stories(seen, &mut out);
     stashes(seen, repository, &mut out);
@@ -262,7 +270,52 @@ fn changed(seen: &Seen, repository: &RepositoryState, kind: SectionKind, out: &m
         SectionKind::Changes => head.with_tools(&[Tool::Stage]),
     });
     if is_open {
-        out.extend(found.into_iter().map(|&(path, state)| file(repository, kind, path, state)));
+        let left = if kind == SectionKind::Conflicts { seen.vcs.conflicts_left(repository) } else { Vec::new() };
+        out.extend(found.into_iter().map(|&(path, state)| {
+            let left = left.iter().find(|(of, _)| of == path).and_then(|(_, left)| *left);
+            file(repository, kind, path, state, left)
+        }));
+    }
+}
+
+/// What each side of a merge has that the other one hasn't.
+fn both_sides(seen: &Seen, repository: &RepositoryState, out: &mut Vec<Made>) {
+    let Some(commits) = &repository.merge_commits else { return };
+    let here = repository.status.as_ref().map(|status| status.branch_display()).unwrap_or_default();
+    let there = repository.merge_message.as_deref().and_then(merged_name).unwrap_or("the merge");
+    let sides = [
+        (MergeSide::Theirs, format!("What {there} brings"), &commits.theirs),
+        (MergeSide::Mine, format!("What {here} has since"), &commits.mine),
+    ];
+    let wanted = seen.wanted();
+    for (side, title, commits) in sides {
+        let found: Vec<_> = commits.iter().filter(|commit| wanted.is_empty() || is_found(commit, &wanted)).collect();
+        if found.is_empty() {
+            continue;
+        }
+        let mut said = many(found.len(), commits.len(), !wanted.is_empty(), "commit");
+        if commits.len() == SIDE_COMMITS {
+            said.insert_str(0, "the newest ");
+        }
+        let (head, is_open) = seen.head(Part::Brings(side), &title, quiet(said), true);
+        out.push(head);
+        if is_open {
+            out.extend(found.into_iter().map(|commit| {
+                let says = quiet(when_of(commit.timestamp_secs, seen.now));
+                let line = ListLine { name: commit.subject.clone(), says, keeps_room: true, ..ListLine::default() };
+                Made::new(Entry::Brought(commit.hash.clone()), line)
+            }));
+        }
+    }
+}
+
+/// How far a file is, by how many conflicts are `left` in it of how many.
+fn conflicts_said(left: Option<(usize, usize)>) -> (String, Tone) {
+    match left {
+        None => ("conflict".to_owned(), Tone::Warning),
+        Some((0, _)) => ("decided, not saved".to_owned(), Tone::Success),
+        Some((left, all)) if left == all => (counted(all, "conflict"), Tone::Warning),
+        Some((left, all)) => (format!("{left} left of {all}"), Tone::Warning),
     }
 }
 
@@ -273,7 +326,7 @@ fn lines_said([came, went]: [usize; 2]) -> Vec<(String, Tone)> {
     came.into_iter().chain(went).collect()
 }
 
-fn file(repository: &RepositoryState, kind: SectionKind, path: &Path, state: &GitFileState) -> Made {
+fn file(repository: &RepositoryState, kind: SectionKind, path: &Path, state: &GitFileState, left: Option<(usize, usize)>) -> Made {
     let relative = repo_relative(&repository.root, path);
     let name = path.file_name().map_or_else(|| relative.clone(), |name| name.to_string_lossy().into_owned());
     let folder = Path::new(&relative).parent().map(|folder| folder.to_string_lossy().replace('\\', "/")).unwrap_or_default();
@@ -284,7 +337,7 @@ fn file(repository: &RepositoryState, kind: SectionKind, path: &Path, state: &Gi
     let is_merged = kind == SectionKind::Staged && repository.operation == GitOperation::Merging;
     let says = match state.change {
         _ if is_merged => word("merged", Tone::Success),
-        GitChange::Conflicted => word("conflict", Tone::Warning),
+        GitChange::Conflicted => vec![conflicts_said(left)],
         GitChange::Added | GitChange::Untracked => word("new", Tone::Success),
         GitChange::Deleted => word("deleted", Tone::Danger),
         _ if !lines.is_empty() => lines,
@@ -467,7 +520,7 @@ pub(super) fn opened(vcs: &SourceControl, entry: &Entry) -> Option<SourceControl
         Entry::File(SectionKind::Conflicts, path) => SourceControlAction::OpenMerge { repo, path: path.clone() },
         Entry::File(kind, path) => SourceControlAction::OpenDiff { repo, path: path.clone(), staged: *kind == SectionKind::Staged },
         Entry::Stash(index) => SourceControlAction::StashShow { repo, index: *index },
-        Entry::Commit(hash) => SourceControlAction::ShowCommit { repo, hash: hash.clone() },
+        Entry::Commit(hash) | Entry::Brought(hash) => SourceControlAction::ShowCommit { repo, hash: hash.clone() },
     })
 }
 
@@ -509,13 +562,19 @@ pub(super) fn done(vcs: &SourceControl, stories: &[CommitStory], entry: &Entry, 
     })
 }
 
+/// What is known of a commit that the panel shows.
+pub(super) fn commit<'a>(vcs: &'a SourceControl, hash: &str) -> Option<&'a GitGraphCommit> {
+    let brought = active(vcs).and_then(|repository| repository.merge_commits.as_ref());
+    let brought = brought.into_iter().flat_map(|commits| commits.mine.iter().chain(&commits.theirs));
+    vcs.graph().rows.iter().map(|row| &row.commit).chain(brought).find(|commit| commit.hash == hash)
+}
+
 /// What the right button offers for a line.
 pub(super) fn menu(vcs: &SourceControl, stories: &[CommitStory], made: &Made) -> Vec<ContextMenuItem> {
     let Some(repository) = active(vcs) else { return Vec::new() };
     let repo = &repository.root;
-    if let Entry::Commit(hash) = &made.entry {
-        let row = vcs.graph().rows.iter().find(|row| row.commit.hash == *hash);
-        return row.map(|row| commit_row_menu(repo, &row.commit)).unwrap_or_default();
+    if let Entry::Commit(hash) | Entry::Brought(hash) = &made.entry {
+        return commit(vcs, hash).map(|commit| commit_row_menu(repo, commit)).unwrap_or_default();
     }
     let item = |label: &str, icon: &'static str, action| ContextMenuItem {
         label: label.to_owned(),
