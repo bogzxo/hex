@@ -57,12 +57,13 @@ An agent plays a game of its own, without a window. What it presses goes only in
 
 ## Taking changes back
 
-Undo in a chat takes back what the agent did in its last turn, and **Reject** what is in the list of changes. That covers the changes that the agent made with the tools of Hex or of its own program, and also those that a command made, such as a formatter that ran over your files. For that Hex looks at the files of the project before a turn and compares them afterwards. What you wrote yourself in the meantime stays, and if both of you changed the same lines, Hex undoes nothing and says which file it is. The other files of the turn can then be undone one by one.
+Undo in a chat takes back what the agent did in its last turn, and **Reject** what is in the list of changes. That covers the changes that the agent made with the tools of Hex or of its own program, and also those that a command made, such as a formatter that ran over your files. For that Hex reads what is in the project before the agent gets your message, and compares it afterwards. What you wrote yourself in the meantime stays, and if both of you changed the same lines, Hex undoes nothing and says which file it is. The other files of the turn can then be undone one by one.
 
 There are limits to it.
 
 - A file that Git ignores and that only a command changed isn't covered, nor is anything outside of the project.
 - A file over 4 MB that a command changed or deleted can't be restored. It stays as it is, and Hex says so when you undo the turn.
+- Your message waits ten seconds at most until the project has been read. If that takes longer, a change that a command makes at the very beginning may not be covered.
 - What another program saves during a turn, such as a second editor, counts as the agent's. What you type or save in Hex doesn't.
 - If two chats run commands at the same moment, Hex can't tell which of them changed a file.
 - What a command did beyond files, such as a commit, a package that it published or a program that it started, stays as it is.
