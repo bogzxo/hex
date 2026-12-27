@@ -341,7 +341,7 @@ const PLANTS: [Plant; 38] = [
     },
     Plant {
         name: "shrubs",
-        words: &["shrub", "bush"],
+        words: &["bush", "shrub"],
         fields: "spacing: 3, weight: 0.5, scale: 1.1, draw_distance: 120, wind: bush",
         set: &[
             ("shrub1", "hedge.gltf#Hedge1", ""),
@@ -820,9 +820,11 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
         let all: Vec<_> = first.into_iter().chain(fields.into_iter().map(str::to_owned)).collect();
         parts.push(block_text(&format!("{KIND} {name}"), &all));
     };
+    let (mut unknown, mut has_plants) = (vec![], set.is_some());
     for (name, ..) in biome.plants {
         let plant = PLANTS.iter().find(|plant| plant.name == *name).expect("a biome has plants that there are");
         if !stands_in(document, index, plant).is_empty() {
+            has_plants = true;
             continue;
         }
         let is_there = |file: &str| set.as_ref().is_some_and(|set| root.join(set).join(file.split('#').next().unwrap_or(file)).is_file());
@@ -837,16 +839,41 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
             continue;
         }
         let Some(asset) = find(root, plant.words, &["gltf", "glb"]) else {
-            let (biome, plant, word) = (biome.name, plant.name, plant.words[0]);
-            lacks.push(format!(
-                "{biome} has no {plant} yet, as this project has no model of them. Add one with \"{word}\" in its file name and choose {biome} again."
-            ));
+            unknown.push(plant);
             continue;
         };
+        has_plants = true;
         let scale = plant.sapling.filter(|_| asset.to_ascii_lowercase().contains("sapling")).map(|scale| format!("scale: {scale}"));
         kind(plant.name, &asset, each(plant.fields).chain(scale.as_deref()).collect());
     }
+    lacks.extend(without(biome, &unknown, has_plants));
     (parts, lacks)
+}
+
+/// What to say of a biome for whose plants `unknown` the project has no model. `has_plants` if it has any other. Nothing if it lacks none.
+fn without(biome: &Biome, unknown: &[&Plant], has_plants: bool) -> Option<String> {
+    let any_of = |words: Vec<String>| match words.split_last() {
+        Some((last, before)) if !before.is_empty() => format!("{} or {last}", before.join(", ")),
+        _ => words.concat(),
+    };
+    let named = any_of(unknown.iter().map(|plant| plant.name.to_owned()).collect());
+    let words = any_of(unknown.iter().map(|plant| format!("\"{}\"", plant.words[0])).collect());
+    let name = biome.name;
+    let first = if has_plants && !unknown.is_empty() {
+        format!("{name} has no {named} yet, as this project has no models of them.")
+    } else if !has_plants {
+        let paints = if biome.ground.is_some() { "grass and the ground" } else { "grass" };
+        format!("This project has no models for {name} yet, so the brush paints only {paints}.")
+    } else {
+        return None;
+    };
+    let add = format!("Add models with {words} in their file names and choose {name} again");
+    let alone = format!("ive the terrain a {KIND} for each model that is to grow there and paint them as single plants.");
+    Some(match (has_plants, unknown.is_empty()) {
+        (true, _) => format!("{first} {add}."),
+        (false, true) => format!("{first} G{alone}"),
+        (false, false) => format!("{first} {add}, or g{alone}"),
+    })
 }
 
 /// The size of a field of plants that covers a whole terrain.
@@ -869,8 +896,9 @@ impl EngineWorkspaceView {
     }
 
     /// Gives the chosen terrain what a biome needs and it lacks: a field of plants as large as the land, the plants, and the layer of
-    /// the ground. All of it is one step of undo.
-    pub(super) fn prepare_biome(&mut self, which: usize) {
+    /// the ground. All of it is one step of undo. What the project can't give is said when somebody chooses the biome, and not again
+    /// with each stroke.
+    pub(super) fn prepare_biome(&mut self, which: usize, says: bool) {
         let Some(index) = self.chosen_to_paint() else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let Some(size) = view.scene.id_of(index).and_then(|id| field_size(&view.scene.world, id)) else { return };
@@ -878,8 +906,8 @@ impl EngineWorkspaceView {
         let (parts, lacks) = missing(document, index, &view.library.root, &BIOMES[which], size);
         let result = if parts.is_empty() { Ok(()) } else { document.add_parts(index, &parts) };
         self.result(result);
-        for says in lacks {
-            self.push_console(says, false);
+        for lack in lacks.into_iter().filter(|_| says) {
+            self.push_console(lack, false);
         }
     }
 }
@@ -1388,6 +1416,37 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), many);
+    }
+
+    /// Without any models a biome still paints its grass and its ground, names no file that isn't there, and says in one line what to do.
+    #[test]
+    fn a_project_without_models_gets_grass_and_ground_and_is_told_why() {
+        let root = std::env::temp_dir().join(format!("hex-biome-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Bare.scene.hor");
+        std::fs::write(&path, "scene 3d\n\nentity Land {\n    Terrain3D ground { size: (64, 64) },\n}\n").unwrap();
+        for (which, says) in [
+            (0, "This project has no models for Meadow yet, so the brush paints only grass. Give the terrain a PlantKind3D"),
+            (1, "for Fir wood yet, so the brush paints only grass and the ground. Add models with \"fir\", \"bush\" or \"fern\" in their"),
+            (2, "for Shore yet, so the brush paints only grass and the ground. Add models with \"bush\" in their file names and"),
+        ] {
+            let mut document = Document::load(&path).unwrap();
+            let (parts, lacks) = missing(&document, 0, &root, &BIOMES[which], Vec3::splat(100.0));
+            assert!(lacks.len() == 1 && lacks[0].contains(says), "{lacks:?}");
+            document.add_parts(0, &parts).unwrap();
+            let source = &document.source;
+            assert!(source.contains(GRASS) && !source.contains(KIND), "{source}");
+            assert!(["_map", "asset", "\""].iter().all(|file| !source.contains(file)), "{source}");
+            assert_eq!(source.contains("base_color: 0x"), BIOMES[which].ground.is_some(), "{source}");
+        }
+        // One model of its own is enough for a wood, and what else it could have is said as before.
+        std::fs::write(root.join("old_pine.glb"), "").unwrap();
+        let document = Document::load(&path).unwrap();
+        let (parts, lacks) = missing(&document, 0, &root, &BIOMES[1], Vec3::splat(100.0));
+        assert!(parts.iter().any(|part| part.contains("old_pine.glb")), "{parts:?}");
+        assert!(lacks.len() == 1 && lacks[0].starts_with("Fir wood has no shrubs or ferns yet"), "{lacks:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// With the nature set in a project a biome takes all of its models from there, and leaves out what somebody has deleted.

@@ -658,7 +658,7 @@ impl EngineWorkspaceView {
 
     /// Begins a stroke with a whole kind of place. What the terrain lacks for it comes first, if somebody has taken it away again.
     fn begin_place(&mut self, index: usize, which: usize, point: Vec2, area: Rect, erase: bool) -> bool {
-        self.prepare_biome(which);
+        self.prepare_biome(which, false);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         view.read_now(document);
         let world = &view.scene.world;

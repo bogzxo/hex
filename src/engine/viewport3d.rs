@@ -1531,7 +1531,7 @@ impl EngineWorkspaceView {
             Chip::Paints(paints) => {
                 view.brush.choose(paints);
                 if let Paints::Biome(which) = paints {
-                    self.prepare_biome(which);
+                    self.prepare_biome(which, true);
                 }
             }
             Chip::Mode(mode) => view.brush.turn_to(mode),
