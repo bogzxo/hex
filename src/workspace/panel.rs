@@ -25,7 +25,7 @@ use crate::bridge::{ActionQueue, AppAction};
 use crate::look::files::kind_of;
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Density, FAINT, Icon, Look, OFF, State, control, corner, height, icon, line, space, text};
-use crate::theme::{icon_char, icon_names};
+use crate::theme::icon_names;
 use crate::vcs::{GitChange, GitStatus};
 use crate::workspace::Workspace;
 use crate::workspace::paths::{file_name_str, full_path, paths_same};

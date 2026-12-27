@@ -141,7 +141,7 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{DebugPanel, OutputPanel, ProblemsPanel, Tools};
 use crate::vcs::{SourceControl, SourceControlView};
 use crate::words::counted;
-use crate::workspace::{ExplorerPanel, Workspace};
+use crate::workspace::ExplorerPanel;
 
 pub use args::LaunchOptions;
 pub use engine_mode::window::{CodeWindow, EngineWindow};

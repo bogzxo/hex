@@ -4,7 +4,7 @@
 //! The host hands in the folders and the texts of the open files with [`SearchPanel::tick`] and takes what is to be done from
 //! [`SearchPanel::drain_actions`].
 
-use super::{Excludes, FileGroup, FindOptions, OpenResult, OpenText, SEARCH_DEBOUNCE_SECS, SearchResult, SearchState};
+use super::{Excludes, FileGroup, OpenResult, OpenText, SEARCH_DEBOUNCE_SECS, SearchResult, SearchState};
 use crate::bridge::AppAction;
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Icon, Look, State, corner, files, height, icon, line, space, text};
@@ -1113,6 +1113,7 @@ impl SearchPanel {
 
 #[cfg(test)]
 mod tests {
+    use super::super::FindOptions;
     use super::*;
     use horizon_input::{InputState, Pointer};
     use horizon_ui::{Ui, WidgetId};
@@ -1196,7 +1197,8 @@ mod tests {
         shown.types("hut");
         shown.key(Key::Tab);
         shown.types("hits");
-        assert_eq!((shown.panel().state.query(), shown.panel().state.replace_text()), ("hits", "hut"));
+        let state = shown.panel().state();
+        assert_eq!((state.query(), state.replace_text()), ("hits", "hut"));
         shown.click(Press::Scope);
         shown.key(Key::Tab);
         shown.key(Key::Tab);
