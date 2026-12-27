@@ -180,9 +180,8 @@ pub(super) const BIOMES: [Biome; 3] = [
 struct Ground {
     /// The name of its layer in a scene, by which it is known again.
     name: &'static str,
-    /// What the names of its maps in the nature set begin with, and how it lies there.
-    set: &'static str,
-    lies: &'static [(&'static str, &'static str)],
+    /// What the names of its maps in the nature set begin with, and how it lies there. The first one that a project has is taken.
+    sets: &'static [(&'static str, &'static [(&'static str, &'static str)])],
     /// One of them is in the name of a picture of it.
     words: &'static [&'static str],
     /// As long as the project has no picture of it.
@@ -192,15 +191,16 @@ struct Ground {
 const GROUNDS: [Ground; 2] = [
     Ground {
         name: "forest",
-        set: "forest_floor",
-        lies: &[("tile_size", "3"), ("variation", "0.5"), ("height", "1.5")],
+        sets: &[
+            ("needle_floor", &[("tile_size", "1.6"), ("variation", "0.45"), ("scatter", "true"), ("height", "1.2")]),
+            ("forest_floor", &[("tile_size", "3"), ("variation", "0.5"), ("height", "1.5")]),
+        ],
         words: &["needles", "forest", "forrest"],
         color: "0x6f5d43",
     },
     Ground {
         name: "pebbles",
-        set: "river_pebbles",
-        lies: &[("tile_size", "2.2"), ("variation", "0.4"), ("height", "1.6")],
+        sets: &[("river_pebbles", &[("tile_size", "2.2"), ("variation", "0.4"), ("height", "1.6")])],
         words: &["pebbles", "gravel", "rocks", "shore"],
         color: "0x958c7d",
     },
@@ -762,11 +762,17 @@ fn stands_in(document: &Document, index: usize, plant: &Plant) -> Vec<usize> {
 /// How a ground looks: with the maps of the nature set, with a picture that the project has, or in a color.
 fn looks_of(root: &Path, ground: &Ground) -> Vec<(&'static str, String)> {
     let [(field, color), others @ ..] = MAPS;
-    if let Some(path) = first(root, &[], |name| name.strip_suffix(color) == Some(ground.set)) {
+    let of_set = |(set, lies)| Some((first(root, &[], |name| name.strip_suffix(color) == Some(set))?, lies));
+    if let Some((path, lies)) = ground.sets.iter().copied().find_map(of_set) {
         let start = &path[..path.len() - color.len()];
-        let maps = others.iter().map(|(field, ending)| (*field, format!("{start}{ending}"))).filter(|(_, path)| root.join(path).is_file());
+        // Those that come with a new terrain are all JPEG.
+        let map = |ending: &str| {
+            let path = format!("{start}{ending}");
+            [path.replace(".png", ".jpg"), path].into_iter().rev().find(|path| root.join(path).is_file())
+        };
+        let maps = others.iter().filter_map(|(field, ending)| Some((*field, map(ending)?)));
         let maps = maps.map(|(field, path)| (field, quoted(&path)));
-        let lies = ground.lies.iter().map(|(field, value)| (*field, (*value).to_owned()));
+        let lies = lies.iter().map(|(field, value)| (*field, (*value).to_owned()));
         return lies.chain([(field, quoted(&path))]).chain(maps).collect();
     }
     match find(root, ground.words, &["png", "jpg", "jpeg"]) {
@@ -1415,6 +1421,19 @@ mod tests {
         assert!(trunk[..trunk.find('}').unwrap()].contains("ground_offset: 0.1") && trunk.contains("spacing: 7"), "{trunk}");
         assert_eq!(stands_in(&document, 0, named("firs")).len(), 3);
         assert!(missing(&document, 0, &root, &BIOMES[1], Vec3::ONE).0.is_empty(), "all of it is there");
+        // As soon as the project has needles they lie below the firs.
+        for (_, ending) in &MAPS {
+            std::fs::write(root.join(format!("assets/textures/grounds/needle_floor{ending}")), "").unwrap();
+        }
+        let floor = looks_of(&root, &GROUNDS[0]);
+        let is = |name: &str| floor.iter().find(|(field, _)| *field == name).map(|(_, value)| value.as_str());
+        assert_eq!((is("tile_size"), is("scatter")), (Some("1.6"), Some("true")));
+        assert_eq!(is("normal_map"), Some("\"assets/textures/grounds/needle_floor_normal.png\""));
+        // Those that a new terrain has brought are JPEG, the normals too.
+        let normals = root.join("assets/textures/grounds/needle_floor_normal.png");
+        std::fs::rename(&normals, normals.with_extension("jpg")).unwrap();
+        let floor = looks_of(&root, &GROUNDS[0]);
+        assert!(floor.contains(&("normal_map", quoted("assets/textures/grounds/needle_floor_normal.jpg"))), "{floor:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1426,6 +1445,9 @@ mod tests {
         for (kind, field) in texts.flat_map(each).map(|field| (KIND, field)).chain(each(MEADOW).map(|field| (GRASS, field))) {
             let (name, value) = field.split_once(':').unwrap_or_else(|| panic!("{field} has no value"));
             assert!(registry.component_knows(kind, name) && !value.trim().is_empty(), "{kind} has no field {name}");
+        }
+        for (name, _) in GROUNDS.iter().flat_map(|ground| ground.sets).flat_map(|(_, lies)| *lies) {
+            assert!(registry.component_knows("TerrainLayer3D", name), "a layer has no field {name}");
         }
     }
 
