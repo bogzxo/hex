@@ -345,9 +345,14 @@ const PLANTS: [Plant; 38] = [
         fields: "spacing: 3, weight: 0.5, scale: 1.1, draw_distance: 120, wind: bush",
         set: &[
             ("shrub1", "hedge.gltf#Hedge1", ""),
-            ("shrub2", "hedge.gltf#Hedge2", ""),
             ("shrub3", "hedge.gltf#Hedge3", ""),
-            ("shrub4", "hedge.gltf#Hedge4", ""),
+            ("edge_thorn", "bush_thorn.gltf#Thorn", "weight: 0.26, scale: 1.0, scale_spread: 0.4, ground_offset: -0.05, random_tilt: 5deg"),
+            (
+                "edge_hazel",
+                "bush_hazel.gltf#Hazel",
+                "spacing: 5, weight: 0.24, scale: 1.05, scale_spread: 0.3, draw_distance: 400, ground_offset: 0, slope_limit: 40deg, \
+                    random_tilt: 4deg",
+            ),
         ],
         all: "spacing: 4.5, weight: 0.2, scale: 1.1, scale_spread: 0.35, draw_distance: 300, wind: bush, ground_offset: -0.12, \
             slope_limit: 42deg",
@@ -358,9 +363,17 @@ const PLANTS: [Plant; 38] = [
         name: "hedges",
         set: &[
             ("hedge1", "hedge.gltf#Hedge1", ""),
-            ("hedge2", "hedge.gltf#Hedge2", ""),
             ("hedge3", "hedge.gltf#Hedge3", ""),
-            ("hedge5", "hedge.gltf#Hedge5", ""),
+            (
+                "thorn",
+                "bush_thorn.gltf#Thorn",
+                "spacing: 4.2, weight: 0.4, scale: 1.15, scale_spread: 0.45, ground_offset: -0.05, patch_cover: 0.1, random_tilt: 5deg",
+            ),
+            (
+                "hazel",
+                "bush_hazel.gltf#Hazel",
+                "spacing: 5, scale: 1.0, draw_distance: 500, ground_offset: 0, patch_size: 40, patch_cover: 0.07, random_tilt: 4deg",
+            ),
         ],
         all: "spacing: 4.5, weight: 0.3, scale: 1.1, scale_spread: 0.35, draw_distance: 400, wind: bush, ground_offset: -0.12, \
             patch_size: 34, patch_cover: 0.09",
@@ -452,20 +465,22 @@ const PLANTS: [Plant; 38] = [
     Plant {
         name: "broadleaves",
         set: &[
-            ("broadleaf_full", "broadleaf_full.gltf", "weight: 0.5, scale: 1.15"),
-            ("broadleaf", "broadleaf.gltf", "weight: 0.2, scale: 2.2"),
+            ("broad_tree", "broadleaf_broad.gltf#Broad", "weight: 0.36, scale: 1.15, scale_spread: 0.22"),
+            ("tall_tree", "broadleaf_tall.gltf#Tall", "weight: 0.22, scale: 1.1, scale_spread: 0.2"),
+            ("lean_tree", "broadleaf_lean.gltf#Lean", "weight: 0.2, scale: 1.1, scale_spread: 0.25"),
         ],
-        all: "spacing: 34, scale_spread: 0.2, draw_distance: 900, wind: tree, random_tilt: 2deg, slope_limit: 25deg",
+        all: "spacing: 34, draw_distance: 900, wind: tree, random_tilt: 3deg, slope_limit: 25deg",
         keeps: Keeps::off(3.0, 2.0),
         ..NONE
     },
     Plant {
         name: "small_broadleaves",
         set: &[
-            ("small_broadleaf_full", "broadleaf_full.gltf", "spacing: 15, weight: 0.35, scale: 0.8"),
-            ("small_broadleaf", "broadleaf.gltf", "spacing: 18, weight: 0.2, scale: 1.4"),
+            ("small_broad_tree", "broadleaf_broad.gltf#Broad", "spacing: 16, weight: 0.18, scale: 0.8, random_tilt: 3deg"),
+            ("small_tall_tree", "broadleaf_tall.gltf#Tall", "spacing: 14, weight: 0.24, scale: 0.85, random_tilt: 4deg"),
+            ("small_lean_tree", "broadleaf_lean.gltf#Lean", "spacing: 16, weight: 0.22, scale: 0.9, random_tilt: 5deg"),
         ],
-        all: "scale_spread: 0.3, draw_distance: 700, wind: tree, random_tilt: 3deg, slope_limit: 30deg",
+        all: "scale_spread: 0.3, draw_distance: 700, wind: tree, slope_limit: 30deg",
         keeps: Keeps::off(2.0, 1.5),
         ..NONE
     },
@@ -593,9 +608,9 @@ const PLANTS: [Plant; 38] = [
     Plant {
         name: "steep_shrubs",
         set: &[
-            ("steep_shrub2", "hedge.gltf#Hedge2", ""),
             ("steep_shrub4", "hedge.gltf#Hedge4", ""),
             ("steep_shrub5", "hedge.gltf#Hedge5", ""),
+            ("steep_thorn", "bush_thorn.gltf#Thorn", ""),
         ],
         all: "spacing: 2.4, weight: 0.3, scale: 0.8, scale_spread: 0.45, draw_distance: 300, wind: bush, slope_min: 27deg, \
             slope_limit: 66deg, patch_size: 11, patch_cover: 0.38, ground_offset: -0.15",
