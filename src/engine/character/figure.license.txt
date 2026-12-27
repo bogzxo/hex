@@ -1,7 +1,7 @@
-The player figure, models/figure.glb, is made from the avatar Female_Adult_04 of Microsoft Rocketbox,
-https://github.com/microsoft/Microsoft-Rocketbox, with changes: the skeleton, the surfaces and the hair. It is under the
-MIT License below, and this text has to go along with the figure, also with a game that has her in it. A game that Hex
-publishes gets it in its folder "licenses".
+The player figure, models/figure.glb, is made from the avatars Female_Adult_04 and Female_Adult_07 of Microsoft Rocketbox,
+https://github.com/microsoft/Microsoft-Rocketbox, with changes: the shape, the skeleton, the surfaces and the hair. It is
+under the MIT License below, and this text has to go along with the figure, also with a game that has her in it. A game that
+Hex publishes gets it in its folder "licenses".
 
 MIT License
 

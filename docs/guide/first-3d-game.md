@@ -238,7 +238,7 @@ A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives 
 
 ## Animated characters
 
-The player is `models/figure.glb`, a woman in a hooded jacket and boots, with bones and the clips `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Three more are for her face alone: `blink`, `smile` and `mouth_open`. Every model with bones works the same way:
+The player is `models/figure.glb`, a woman in a leather jacket, jeans and boots, with bones and the clips `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Three more are for her face alone: `blink`, `smile` and `mouth_open`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Realtime** above the viewport is on, the character you select plays its clip there.
