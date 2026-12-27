@@ -300,6 +300,9 @@ pub struct Chat {
     pub plan: Vec<PlanItem>,
     /// The agent program's own id of this conversation, to carry on with it next turn.
     pub session: Option<String>,
+    /// The mode with the most rights that this session has run in. Chats of an earlier Hex don't say it.
+    #[serde(default)]
+    pub session_mode: Option<PermissionMode>,
 }
 
 impl Chat {
@@ -338,6 +341,7 @@ impl Fleet {
             changes: Vec::new(),
             plan: Vec::new(),
             session: None,
+            session_mode: None,
         });
         self.selected = Some(id);
         id

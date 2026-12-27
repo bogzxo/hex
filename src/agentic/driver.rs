@@ -4,6 +4,7 @@
 //! drains once a frame; the local provider talks HTTP to a llama.cpp server on this machine.
 //! Stopping a turn kills the program and what it started.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -22,8 +23,10 @@ use super::providers::{self, LocalCheck, LocalSetup};
 /// What a turn says as it goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriverEvent {
-    /// Words from the agent. Each event is a whole paragraph or answer, not a delta.
+    /// Words from the agent, a whole paragraph or answer.
     Text(String),
+    /// More of the words that came last, from a program that says them piece by piece.
+    MoreText(String),
     /// What the agent is using: `Edit src/main.rs`, `Run cargo test`.
     Tool(String),
     /// The agent changed a file.
@@ -55,6 +58,8 @@ pub struct TurnRequest {
     /// The program of the provider (unused for the local one).
     pub program: Option<PathBuf>,
     pub prompt: String,
+    /// What is asked instead when the program doesn't know `session` any more, the prompt with the words before it.
+    pub anew: String,
     pub folder: PathBuf,
     /// Empty for the program's own choice.
     pub model: String,
@@ -159,8 +164,7 @@ fn kill_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-/// The arguments a provider's program is run with for one turn. The prompt goes on stdin, except
-/// for Antigravity's `agy`, which takes it after `-p`.
+/// The arguments a provider's program is run with for one turn. The prompt goes on stdin, see [`program_input`].
 pub fn program_arguments(request: &TurnRequest) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     match request.provider {
@@ -171,6 +175,9 @@ pub fn program_arguments(request: &TurnRequest) -> Vec<String> {
             if !request.model.is_empty() {
                 args.push("--model".to_owned());
                 args.push(request.model.clone());
+            }
+            if let Some(effort) = effort_word(&request.effort) {
+                args.extend(["--effort", effort].map(str::to_owned));
             }
             if let Some(session) = &request.session {
                 args.push("--resume".to_owned());
@@ -200,12 +207,14 @@ pub fn program_arguments(request: &TurnRequest) -> Vec<String> {
                 args.push("-c".to_owned());
                 args.push(format!("model_reasoning_effort=\"{effort}\""));
             }
+            // The rights stand before `resume`, which refuses them behind it.
+            if let Some(session) = &request.session {
+                args.extend(["resume".to_owned(), session.clone()]);
+            }
             args.push("-".to_owned());
         }
         ProviderKind::Antigravity => {
-            args.push("-p".to_owned());
-            args.push(request.prompt.clone());
-            args.extend(["--output-format", "stream-json"].map(str::to_owned));
+            args.extend(["--input-format", "stream-json", "--output-format", "stream-json"].map(str::to_owned));
             match request.mode {
                 // It refuses whatever it would have to ask for, as Claude Code does.
                 PermissionMode::Auto => {}
@@ -230,6 +239,14 @@ pub fn program_arguments(request: &TurnRequest) -> Vec<String> {
     args
 }
 
+/// What a provider's program reads on its stdin: the prompt, for Antigravity as one line of JSON.
+fn program_input(provider: ProviderKind, prompt: &str) -> String {
+    match provider {
+        ProviderKind::Antigravity => format!("{}\n", json!({ "event": "user", "message": { "content": prompt } })),
+        _ => prompt.to_owned(),
+    }
+}
+
 /// `low`, `medium` or `high` as the composer's pill says it, `None` for Auto or anything else.
 pub fn effort_word(effort: &str) -> Option<&'static str> {
     match effort.trim().to_ascii_lowercase().as_str() {
@@ -240,40 +257,48 @@ pub fn effort_word(effort: &str) -> Option<&'static str> {
     }
 }
 
-/// Claude Code's thinking budget for an effort.
-pub fn thinking_tokens(effort: &str) -> Option<u32> {
-    effort_word(effort).map(|e| match e {
-        "low" => 4_000,
-        "medium" => 10_000,
-        _ => 32_000,
-    })
-}
-
+/// Runs the turn, a second time with the words said before when the program doesn't know the session any more.
 fn run_program(
     request: &TurnRequest,
     tx: &Sender<DriverEvent>,
     cancel: &Arc<AtomicBool>,
     slot: &Arc<Mutex<Option<Child>>>,
 ) -> Option<i32> {
+    let (code, session_gone) = run_once(request, tx, cancel, slot);
+    if !session_gone || cancel.load(Ordering::SeqCst) {
+        return code;
+    }
+    let anew = TurnRequest { session: None, prompt: request.anew.clone(), ..request.clone() };
+    run_once(&anew, tx, cancel, slot).0
+}
+
+/// Whether a program says that it has no such session.
+fn says_session_is_gone(text: &str) -> bool {
+    text.contains("No conversation found with session ID")
+        || text.contains("no rollout found for thread id")
+        || (text.contains("conversation \\\"") || text.contains("conversation \"")) && text.contains("not found")
+}
+
+/// Runs the program once. Says its exit code, and whether it did nothing because it doesn't know the session.
+fn run_once(
+    request: &TurnRequest,
+    tx: &Sender<DriverEvent>,
+    cancel: &Arc<AtomicBool>,
+    slot: &Arc<Mutex<Option<Child>>>,
+) -> (Option<i32>, bool) {
     let name = request.provider.programs()[0];
     let Some(program) = request.program.clone() else {
         let _ = tx.send(DriverEvent::Failed(format!(
             "{name} isn't installed or isn't on PATH. {}",
             request.provider.install_hint()
         )));
-        return None;
+        return (None, false);
     };
     let mut command = providers::command_for(&program);
     command
         .args(program_arguments(request))
         .current_dir(&request.folder)
         .env("MSBUILDDISABLENODEREUSE", "1");
-    // Claude Code has no flag for it: its thinking budget is an environment variable
-    if request.provider == ProviderKind::ClaudeCode
-        && let Some(tokens) = thinking_tokens(&request.effort)
-    {
-        command.env("MAX_THINKING_TOKENS", tokens.to_string());
-    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -290,14 +315,12 @@ fn run_program(
                 format!("{name} couldn't be started, {e}")
             };
             let _ = tx.send(DriverEvent::Failed(why));
-            return None;
+            return (None, false);
         }
     };
     if let Some(mut stdin) = child.stdin.take() {
-        if request.provider != ProviderKind::Antigravity {
-            // a program that went at once says why on its own output
-            let _ = stdin.write_all(request.prompt.as_bytes());
-        }
+        // a program that went at once says why on its own output
+        let _ = stdin.write_all(program_input(request.provider, &request.prompt).as_bytes());
         drop(stdin);
     }
     let stdout = child.stdout.take();
@@ -309,12 +332,23 @@ fn run_program(
     let provider = request.provider;
     let reader = stdout.map(|out| {
         let tx = tx.clone();
+        let resumed = request.session.is_some();
         thread::spawn(move || {
+            let mut reader = LineReader::new(provider);
+            // What a resumed program says went wrong is held back until it is known whether only the session is gone.
+            let mut held = Vec::new();
+            let mut gone = false;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
-                for event in parse_line(provider, &line) {
-                    let _ = tx.send(event);
+                gone |= resumed && says_session_is_gone(&line);
+                for event in reader.read(&line) {
+                    if resumed && matches!(event, DriverEvent::Failed(_)) {
+                        held.push(event);
+                    } else {
+                        let _ = tx.send(event);
+                    }
                 }
             }
+            (held, gone)
         })
     });
     let errors = stderr.map(|err| {
@@ -345,10 +379,14 @@ fn run_program(
         }
         thread::sleep(Duration::from_millis(30));
     };
-    if let Some(reader) = reader {
-        let _ = reader.join();
-    }
+    let (held, gone) = reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
     let stderr_text = errors.and_then(|e| e.join().ok()).unwrap_or_default();
+    if request.session.is_some() && code != Some(0) && (gone || says_session_is_gone(&stderr_text)) {
+        return (code, true);
+    }
+    for event in held {
+        let _ = tx.send(event);
+    }
     if !cancel.load(Ordering::SeqCst)
         && let Some(code) = code
         && code != 0
@@ -361,7 +399,89 @@ fn run_program(
         }
         let _ = tx.send(DriverEvent::Failed(why));
     }
-    code
+    (code, false)
+}
+
+/// Reads the lines of a program one after the other.
+struct LineReader {
+    provider: ProviderKind,
+    /// The step of Antigravity whose words are being said.
+    speaking: Option<i64>,
+    /// The changes that Codex announced, so that their end isn't taken for another one.
+    announced: HashSet<String>,
+}
+
+impl LineReader {
+    fn new(provider: ProviderKind) -> Self {
+        Self { provider, speaking: None, announced: HashSet::new() }
+    }
+
+    fn read(&mut self, line: &str) -> Vec<DriverEvent> {
+        match serde_json::from_str::<Value>(line.trim()) {
+            Ok(value) if self.provider == ProviderKind::Antigravity => self.read_antigravity(&value),
+            Ok(value) if self.provider == ProviderKind::Codex && self.is_known_change(&value) => Vec::new(),
+            _ => parse_line(self.provider, line),
+        }
+    }
+
+    /// Whether Codex says for the second time that it changes files.
+    fn is_known_change(&mut self, value: &Value) -> bool {
+        value.pointer("/item/type").and_then(Value::as_str) == Some("file_change")
+            && value.pointer("/item/id").and_then(Value::as_str).is_some_and(|id| !self.announced.insert(id.to_owned()))
+    }
+
+    /// The `stream-json` of `agy` (1.6.4): the conversation, words in pieces, tools as they begin and end, the end.
+    fn read_antigravity(&mut self, value: &Value) -> Vec<DriverEvent> {
+        let mut out = Vec::new();
+        if let Some(id) = str_of(value, "conversation_id") {
+            out.push(DriverEvent::Session(id.to_owned()));
+        }
+        if let Some(step) = value.get("step_update") {
+            let number = step.get("step_index").and_then(Value::as_i64);
+            if let Some(text) = str_of(step, "text_delta").filter(|text| !text.is_empty()) {
+                if number.is_some() && self.speaking == number {
+                    out.push(DriverEvent::MoreText(text.to_owned()));
+                } else if !text.trim().is_empty() {
+                    self.speaking = number;
+                    out.push(DriverEvent::Text(text.trim_start().to_owned()));
+                }
+            }
+            if str_of(step, "step_type") == Some("tool") {
+                match str_of(step, "state") {
+                    Some("ACTIVE") => out.extend(antigravity_tool(step)),
+                    Some("ERROR") => {
+                        let why = step.pointer("/tool_info/error/message").and_then(Value::as_str).unwrap_or("it failed");
+                        let name = str_of(step, "tool_name").unwrap_or("tool");
+                        out.push(DriverEvent::Notice(format!("{name}: {}", why.lines().next().unwrap_or(why))));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(result) = value.get("result")
+            && let Some(why) = str_of(result, "error")
+        {
+            out.push(DriverEvent::Failed(why.to_owned()));
+        }
+        out
+    }
+}
+
+/// A tool that Antigravity begins to use. It says the file it is about to change, not what it changes in it.
+fn antigravity_tool(step: &Value) -> Vec<DriverEvent> {
+    let name = str_of(step, "tool_name").unwrap_or("tool");
+    let given = step.pointer("/tool_info/parameters").unwrap_or(&Value::Null);
+    let path = ["Path", "TargetFile", "AbsolutePath", "path"].iter().find_map(|key| str_of(given, key)).unwrap_or("");
+    let what = str_of(given, "CommandLine").and_then(|command| command.lines().next()).unwrap_or(path);
+    let mut out = vec![DriverEvent::Tool(match name {
+        "run_command" => format!("Run {what}"),
+        _ => format!("{name} {what}").trim().to_owned(),
+    })];
+    let writes = ["edit_file", "sed_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "delete_file"];
+    if writes.contains(&name) && !path.is_empty() {
+        out.push(DriverEvent::Change { path: path.to_owned(), tool: name.to_owned(), old: String::new(), new: String::new() });
+    }
+    out
 }
 
 /// What one line of an agent program's JSON output says. A line that is not JSON is text.
@@ -383,13 +503,9 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// Claude Code's (and Antigravity's) `stream-json`.
+/// Claude Code's `stream-json`.
 fn parse_claude(value: &Value) -> Vec<DriverEvent> {
     let mut out = Vec::new();
-    // Antigravity says which conversation it is in any of its lines.
-    if let Some(id) = str_of(value, "conversation_id") {
-        out.push(DriverEvent::Session(id.to_owned()));
-    }
     match str_of(value, "type") {
         Some("system") => {
             if let Some(id) = str_of(value, "session_id") {
@@ -429,15 +545,7 @@ fn parse_claude(value: &Value) -> Vec<DriverEvent> {
                 ));
             }
         }
-        // Antigravity's own shape: { event, kind }
-        _ => {
-            if let Some(text) = str_of(value, "text")
-                .or_else(|| value.pointer("/kind/text").and_then(Value::as_str))
-                && !text.trim().is_empty()
-            {
-                out.push(DriverEvent::Text(text.to_owned()));
-            }
-        }
+        _ => {}
     }
     out
 }
@@ -543,7 +651,8 @@ fn parse_codex(value: &Value) -> Vec<DriverEvent> {
                     str_of(item, "command").unwrap_or("")
                 )));
             }
-            ("item.completed", "file_change") => {
+            // It says so as it begins, while the files still hold what was in them, and once more at the end.
+            ("item.started" | "item.completed", "file_change") => {
                 for change in item
                     .get("changes")
                     .and_then(Value::as_array)
@@ -559,6 +668,9 @@ fn parse_codex(value: &Value) -> Vec<DriverEvent> {
                         new: String::new(),
                     });
                 }
+            }
+            ("item.started", "mcp_tool_call") => {
+                out.push(DriverEvent::Tool(str_of(item, "tool").unwrap_or("tool").to_owned()));
             }
             ("item.completed" | "item.updated", "todo_list") => {
                 let items = item
@@ -717,7 +829,7 @@ fn run_local(request: &TurnRequest, tx: &Sender<DriverEvent>, cancel: &AtomicBoo
     };
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": "You are an agent inside HexRS, helping with the code of the open workspace. Answer plainly."
+        "content": "You are an agent inside Hex, helping with the code of the open workspace. Answer plainly."
     })];
     for (role, text) in &request.history {
         messages.push(json!({ "role": role, "content": text }));
@@ -809,7 +921,7 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
     };
     if secure {
         return Err(
-            "an https address can't be used, HexRS talks plain http to a server on your network. Use the server's http address."
+            "an https address can't be used, Hex talks plain http to a server on your network. Use the server's http address."
                 .to_owned(),
         );
     }
@@ -979,6 +1091,7 @@ mod tests {
             provider,
             program: None,
             prompt: "hello".into(),
+            anew: "before, hello".into(),
             folder: PathBuf::from("."),
             model: String::new(),
             mode: PermissionMode::AcceptEdits,
@@ -1012,10 +1125,96 @@ mod tests {
             !args.iter().any(|a| a == "hello"),
             "the prompt goes on stdin"
         );
-        assert_eq!(
-            program_arguments(&request(ProviderKind::Antigravity))[1],
-            "hello"
-        );
+        let input = program_input(ProviderKind::Antigravity, "say \"hi\"\nnow");
+        assert_eq!(input.lines().count(), 1);
+        let line: Value = serde_json::from_str(&input).expect("JSON");
+        assert_eq!(line.pointer("/message/content").and_then(Value::as_str), Some("say \"hi\"\nnow"));
+    }
+
+    #[test]
+    fn codex_carries_on_with_its_session_in_the_mode_of_the_chat() {
+        let args = program_arguments(&TurnRequest { mode: PermissionMode::Plan, ..request(ProviderKind::Codex) });
+        let at = args.iter().position(|word| word == "resume").expect("it goes on");
+        assert_eq!(args[at..], ["resume", "abc", "-"]);
+        // Behind `resume` they are refused.
+        assert!(args[..at].windows(2).any(|w| w == ["--sandbox", "read-only"]) && args[..at].contains(&"--json".to_owned()));
+        let first = program_arguments(&TurnRequest { session: None, ..request(ProviderKind::Codex) });
+        assert!(!first.contains(&"resume".to_owned()) && first.last().is_some_and(|word| word == "-"));
+    }
+
+    /// A program that knows no session, and writes down what it was asked without one.
+    fn forgetful_program(folder: &Path) -> PathBuf {
+        let (name, script) = if cfg!(windows) {
+            ("codex.cmd", "@echo off\r\necho %* | findstr /C:\"resume\" >nul && (echo Error: no rollout found for thread id abc 1>&2 & exit /b 1)\r\nfindstr \"^\" > asked.txt\r\necho {\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Here.\"}}\r\n")
+        } else {
+            ("codex", "#!/bin/sh\ncase \"$*\" in *resume*) echo 'Error: no rollout found for thread id abc' >&2; exit 1;; esac\ncat > asked.txt\necho '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Here.\"}}'\n")
+        };
+        let program = folder.join(name);
+        std::fs::write(&program, script).expect("written");
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("it can be run");
+        program
+    }
+
+    #[test]
+    fn a_session_that_is_gone_begins_anew_with_the_words_before() {
+        let folder = std::env::temp_dir().join(format!("hex-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let program = Some(forgetful_program(&folder));
+        let mut turn = start_turn(TurnRequest { program, folder: folder.clone(), ..request(ProviderKind::Codex) });
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !turn.is_done() && Instant::now() < until {
+            seen.extend(turn.poll());
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(seen, [DriverEvent::Text("Here.".into()), DriverEvent::Finished { code: Some(0) }]);
+        let asked = std::fs::read_to_string(folder.join("asked.txt")).expect("it was asked");
+        assert_eq!(asked.trim(), "before, hello");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn every_program_says_in_its_own_words_that_a_session_is_gone() {
+        for said in [
+            "No conversation found with session ID: 0",
+            r#"{"event":"result","result":{"status":"ERROR","error":"conversation \"0\" not found"}}"#,
+            "error: conversation \"0\" not found",
+            "Error: thread/resume: thread/resume failed: no rollout found for thread id 0 (code -32600)",
+        ] {
+            assert!(says_session_is_gone(said), "{said}");
+        }
+        assert!(!says_session_is_gone("error: the file wasn't found"));
+    }
+
+    #[test]
+    fn a_changed_file_of_codex_is_said_once_and_before_it_changes() {
+        let mut reader = LineReader::new(ProviderKind::Codex);
+        let line = |kind: &str| format!(r#"{{"type":"item.{kind}","item":{{"id":"item_10","type":"file_change","changes":[{{"path":"a.txt","kind":"update"}}]}}}}"#);
+        assert!(matches!(&reader.read(&line("started"))[..], [DriverEvent::Tool(_), DriverEvent::Change { path, .. }] if path == "a.txt"));
+        assert_eq!(reader.read(&line("completed")), []);
+        // One that wasn't announced counts at its end.
+        assert_eq!(LineReader::new(ProviderKind::Codex).read(&line("completed")).len(), 2);
+    }
+
+    /// The lines are of `agy` 1.6.4.
+    #[test]
+    fn antigravity_says_its_words_in_pieces_and_what_it_was_refused() {
+        let mut reader = LineReader::new(ProviderKind::Antigravity);
+        let mut read = |line: &str| reader.read(line);
+        assert_eq!(read(r#"{"event":"init","conversation_id":"c-1","init":{"cwd":"E:\\a"}}"#), [DriverEvent::Session("c-1".into())]);
+        assert_eq!(read(r#"{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}"#), []);
+        let piece = |step: u32, text: &str| format!(r#"{{"event":"step_update","step_update":{{"step_index":{step},"state":"ACTIVE","step_type":"agent_response","text_delta":"{text}"}}}}"#);
+        assert_eq!(read(&piece(1, "It is")), [DriverEvent::Text("It is".into())]);
+        assert_eq!(read(&piece(1, " 5.")), [DriverEvent::MoreText(" 5.".into())]);
+        assert_eq!(read(&piece(3, "Done.")), [DriverEvent::Text("Done.".into())]);
+        let edit = r#"{"event":"step_update","step_update":{"step_index":4,"state":"ACTIVE","step_type":"tool","tool_name":"edit_file","tool_info":{"name":"edit_file","parameters":{"Path":"E:\\a\\a.txt"}}}}"#;
+        assert!(matches!(&read(edit)[..], [DriverEvent::Tool(_), DriverEvent::Change { path, .. }] if path == r"E:\a\a.txt"));
+        assert_eq!(read(&edit.replace("ACTIVE", "DONE")), []);
+        let refused = r#"{"event":"step_update","step_update":{"step_index":6,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"echo hi"},"error":{"message":"user denied permission to run command:\necho hi"}}}}"#;
+        assert_eq!(read(refused), [DriverEvent::Notice("run_command: user denied permission to run command:".into())]);
+        let failed = r#"{"event":"result","result":{"conversation_id":"c-1","status":"ERROR","response":"","error":"no network"}}"#;
+        assert_eq!(read(failed), [DriverEvent::Failed("no network".into())]);
     }
 
     #[test]
@@ -1102,16 +1301,14 @@ mod tests {
         for careful in [PermissionMode::Auto, PermissionMode::Plan, PermissionMode::AcceptEdits] {
             assert!(!args(careful).iter().any(|word| word.contains("dangerously")));
         }
-        let line = r#"{"type":"result","conversation_id":"c-1"}"#;
-        let said = parse_line(ProviderKind::Antigravity, line);
-        assert!(matches!(&said[..], [DriverEvent::Session(id)] if id == "c-1"));
     }
 
     #[test]
     fn the_effort_pill_reaches_the_agents() {
         assert_eq!(effort_word("High"), Some("high"));
         assert_eq!(effort_word(""), None);
-        assert_eq!(thinking_tokens("low"), Some(4_000));
+        let claude = program_arguments(&TurnRequest { effort: "low".into(), ..request(ProviderKind::ClaudeCode) });
+        assert!(claude.windows(2).any(|w| w == ["--effort", "low"]));
         let args = program_arguments(&TurnRequest {
             effort: "medium".into(),
             ..request(ProviderKind::Codex)

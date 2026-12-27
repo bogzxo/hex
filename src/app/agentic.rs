@@ -629,6 +629,10 @@ impl super::HexApp {
                     DriverEvent::Text(text) => {
                         chat.messages.push(Message::new(Role::Agent, text, now))
                     }
+                    DriverEvent::MoreText(text) => match chat.messages.last_mut() {
+                        Some(last) if last.role == Role::Agent => last.text.push_str(&text),
+                        _ => chat.messages.push(Message::new(Role::Agent, text, now)),
+                    },
                     DriverEvent::Tool(text) => {
                         calls += 1;
                         chat.messages.push(Message::new(Role::Tool, text, now));
@@ -1270,7 +1274,7 @@ impl super::HexApp {
         }
         let was = self.agentic_state.fleet.selected;
         self.agentic_state.fleet.selected = Some(chat);
-        self.agentic_send_with_context(text.trim_end().to_owned(), false);
+        self.agentic_send(text.trim_end().to_owned());
         self.agentic_state.fleet.selected = was;
         // a send that didn't start keeps the answers for another try
         if self.agentic_state.turns.contains_key(&chat) {
@@ -1509,7 +1513,7 @@ impl super::HexApp {
         }
         self.agentic_state.stage = Stage::Chat;
         if let Some(prompt) = prompt {
-            self.agentic_send_with_context(prompt, true);
+            self.agentic_send(prompt);
         }
         self.agentic_save_chats();
     }
@@ -1642,11 +1646,6 @@ impl super::HexApp {
         }
     }
 
-    /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
-    fn agentic_send(&mut self, text: String) {
-        self.agentic_send_with_context(text, false);
-    }
-
     /// Shows the agents and sends `text` to the selected chat, for a button elsewhere in Hex
     /// such as a failed command's *Ask Agent*.
     pub(super) fn agentic_ask(&mut self, text: String) {
@@ -1656,7 +1655,8 @@ impl super::HexApp {
         }
     }
 
-    fn agentic_send_with_context(&mut self, text: String, replay_history: bool) {
+    /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
+    fn agentic_send(&mut self, text: String) {
         if self.agentic_state.fleet.selected_chat().is_none() {
             self.agentic_new_chat();
         }
@@ -1707,7 +1707,7 @@ impl super::HexApp {
         let again = text.clone();
         let goes_on = move |app: &mut Self| {
             app.agentic_say_in_composer("");
-            app.agentic_send_with_context(again, replay_history);
+            app.agentic_send(again);
         };
         if provider != ProviderKind::Local && !self.tools_may_run("The agent", &folder, goes_on) {
             self.agentic_say_in_composer(&text);
@@ -1716,48 +1716,24 @@ impl super::HexApp {
         let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
             return;
         };
-        let mut history: Vec<(String, String)> = Vec::new();
-        let mut asked: Option<String> = None;
-        for m in &chat.messages {
-            match m.role {
-                Role::User => asked = Some(m.text.clone()),
-                Role::Agent => {
-                    if let Some(q) = asked.take() {
-                        history.push(("user".to_owned(), q));
-                        history.push(("assistant".to_owned(), m.text.clone()));
-                    }
-                }
-                _ => {}
-            }
-        }
+        let next = chat.next_turn(&text);
         if chat.title.is_empty() {
             chat.title = title_from(&text);
         }
-        chat.messages
-            .push(Message::new(Role::User, text.clone(), now));
-        chat.state = ChatState::Working;
         let journal = ActiveTurn::begin(&folder, &text);
-        let prompt = if replay_history && provider != ProviderKind::Local && !history.is_empty() {
-            let mut prompt = String::from("Prior conversation for context:\n");
-            for (role, text) in &history {
-                let speaker = if role == "user" { "User" } else { "Agent" };
-                let _ = write!(prompt, "\n{speaker}: {text}\n");
-            }
-            let _ = write!(prompt, "\nCurrent user message:\n{text}");
-            prompt
-        } else {
-            text
-        };
+        chat.messages.push(Message::new(Role::User, text, now));
+        chat.state = ChatState::Working;
         let request = TurnRequest {
             provider,
             program: info.and_then(|p| p.program),
-            prompt,
+            prompt: next.prompt,
+            anew: next.anew,
             folder,
             model: chat.model.clone(),
             mode: chat.mode,
-            session: chat.session.clone(),
+            session: next.session,
             mcp_config,
-            history,
+            history: next.history,
             local,
             effort: EFFORT_WORDS[self.agentic_state.effort % EFFORT_WORDS.len()].to_owned(),
         };
@@ -2512,6 +2488,25 @@ mod tests {
         assert_eq!(messages(hex), ["Not installed"]);
         drop(window);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_copy_of_a_chat_knows_what_was_said() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let original = app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+        say(&mut app, original, "Remember the word marzipan");
+        let chat = app.agentic_state.fleet.chat_mut(original).expect("the chat");
+        chat.messages.push(Message::new(Role::Agent, "I do.", 1));
+        chat.session = Some("of the original".to_owned());
+
+        app.agentic_fork_chat(original, None);
+        let copy = app.agentic_state.fleet.selected.expect("the copy is shown");
+        assert_ne!(copy, original);
+        let next = app.agentic_state.fleet.chat_mut(copy).expect("the copy").next_turn("Which word?");
+        assert_eq!(next.session, None, "the copy has a conversation of its own");
+        assert!(next.prompt.contains("marzipan") && next.prompt.ends_with("Which word?"), "{}", next.prompt);
+        let next = app.agentic_state.fleet.chat_mut(original).expect("the chat").next_turn("Which word?");
+        assert_eq!((next.prompt.as_str(), next.session.as_deref()), ("Which word?", Some("of the original")));
     }
 
     #[test]

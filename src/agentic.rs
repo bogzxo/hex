@@ -4,6 +4,7 @@
 //! Brand-new module, not registered yet: `pub mod agentic;` in `lib.rs`. The host side is
 //! `src/app/agentic.rs`.
 
+mod carry_on;
 pub mod driver;
 pub mod edit;
 pub mod local_ai_window;
