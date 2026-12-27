@@ -115,7 +115,12 @@ fn with_names_of_powershell(command: &str) -> String {
     });
     let block = LISTED.find(command).and_then(|begins| Some(begins.end() + command[begins.end()..].find('}')?));
     let (first, rest) = command.split_at(block.unwrap_or(0));
-    GIVEN.replace_all(first, NAMED.to_string()).into_owned() + rest
+    // Anything else that a file has may lead out of the project, such as the folder that it is in.
+    let put = |found: &Captures<'_>| {
+        let goes_on = found.get(0).is_some_and(|name| first[name.end()..].starts_with('.'));
+        if goes_on { found[0].to_owned() } else { NAMED.to_string() }
+    };
+    GIVEN.replace_all(first, put).into_owned() + rest
 }
 
 /// The command with [`LOOP`] for the braces of `ForEach-Object { … }` and `Where-Object { … }`. Braces of other kinds stay.
@@ -259,7 +264,7 @@ mod tests {
             "for f in src/*; do rm $f; done", "for f in ../*; do cat $f; done", "for f in .*; do cat $f/a; done", "for f in .; do cat .$f/a; done", "for f in .; do cat $f$f/a; done", "for f in etc/passwd; do cat /$f; done", "for f in c; do cat $f:/a; done",
             "for PATH in evil; do ls; done", "for f in a; do $f; done", "for f in $(ls); do cat $f; done", "for f in a; do sort $f; done", "for f in a; do cat $f > b; done", "for f in a; do cat $g; done", "for f in a; do find $f; done", "cat $f", "node --version --eval x", "node a.js",
             "gci src | % { Get-Content $_ }", "pwsh -Command Get-Content list.txt | ForEach-Object { Get-Content $_ }", "pwsh -Command gci | % { Get-Content $_ } | % { Get-Content $_ }", "pwsh -Command gci | % { $_.Name }; Get-Content l | % { Get-Content $_ }",
-            "pwsh -Command gci | % { Get-Content $_ | % { Get-Content $_ } }", "pwsh -Command gci | % { $_.Delete() }", "pwsh -Command gci | % { \"$($_.Delete())\" }", "pwsh -Command gci | % { $_.IsReadOnly = 1 }", "pwsh -Command gci | % { ls $_.Directory.Parent }",
+            "pwsh -Command gci | % { Get-Content $_ | % { Get-Content $_ } }", "pwsh -Command gci | % { $_.Delete() }", "pwsh -Command gci | % { \"$($_.Delete())\" }", "pwsh -Command gci | % { $_.IsReadOnly = 1 }", "pwsh -Command gci | % { ls $_.Directory.Parent }", "pwsh -Command gci | % { ls $_.Name.Parent }",
             "pwsh -Command & \"evil\"", "pwsh -Command gci | % { & $_ }", "pwsh -Command gci | % { Remove-Item $_ }", "pwsh -Command gci ../a | % { Get-Content $_ }", "pwsh -Command . \"./evil.ps1\"", "\"evil\"",
         ];
         for command in other {

@@ -157,7 +157,7 @@ impl HexApp {
         let mut told = format!("{HELD}: {why}");
         for frame in debug.frames().iter().take(MOST_FRAMES) {
             let file = frame.file.as_deref().map(|file| folders.show(Path::new(file))).unwrap_or_default();
-            let _ = write!(told, "\n{file}:{} in {}", frame.line, frame.name);
+            let _ = write!(told, "\n{file}:{} in {}", frame.line + 1, frame.name);
         }
         for value in debug.scopes().first().map(|scope| debug.cached_variables(scope.reference)).unwrap_or_default() {
             let _ = write!(told, "\n  {} = {}", value.name, short(&value.value, 200));
