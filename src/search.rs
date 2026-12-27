@@ -959,8 +959,8 @@ impl SearchState {
             let more = skipped.len().saturating_sub(shown.len());
             self.actions.push(AppAction::StatusMessage {
                 text: format!(
-                    "Left {} file(s) alone: {}{}",
-                    skipped.len(),
+                    "Left {} alone: {}{}",
+                    crate::words::counted(skipped.len(), "file"),
                     shown.join(", "),
                     if more > 0 {
                         format!(" and {more} more")

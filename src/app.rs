@@ -135,6 +135,7 @@ use crate::theme::{Theme as HexTheme, WelcomeView};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{DebugPanel, OutputPanel, ProblemsPanel, Tools};
 use crate::vcs::{SourceControl, SourceControlView};
+use crate::words::counted;
 use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
@@ -2065,7 +2066,7 @@ impl HexApp {
             .unwrap_or_else(|| path.display().to_string());
         let req = ConfirmAlertRequest::new(
             "Unresolved Conflicts",
-            format!("{name} still has {unresolved} unresolved conflict(s). Save the merge result anyway?"),
+            format!("{name} still has {}. Save the merge result anyway?", counted(unresolved, "unresolved conflict")),
         )
         .with_labels("Save Anyway", "Cancel");
         let proceed = PlatformDialogs::confirm_alert(&req);
@@ -2410,13 +2411,13 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         if failed > 0 {
-            self.set_status(format!("Saved {saved} file(s), {failed} failed"), true);
+            self.set_status(format!("Saved {}, {failed} failed", counted(saved, "file")), true);
         } else if writing > 0 {
-            self.set_status(format!("Saving {writing} file(s), the disk is busy"), false);
+            self.set_status(format!("Saving {}, the disk is busy", counted(writing, "file")), false);
         } else if saved == 0 {
             self.set_status("Nothing to save", false);
         } else {
-            self.set_status(format!("Saved {saved} file(s)"), false);
+            self.set_status(format!("Saved {}", counted(saved, "file")), false);
         }
     }
 

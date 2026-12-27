@@ -1262,7 +1262,8 @@ impl super::HexApp {
             self.vcs_state.pending_save_confirm = Some(req);
             self.set_status(
                 format!(
-                    "{count} conflict(s) remain unresolved. Confirm save explicitly to keep current text."
+                    "{} left. Confirm the save to keep the text as it is.",
+                    crate::words::counted(count, "unresolved conflict")
                 ),
                 true,
             );

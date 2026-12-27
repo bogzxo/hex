@@ -245,7 +245,7 @@ impl HexApp {
             .retain(|m| m.workspace != workspace);
         let removed = before - self.dawn_state.bookmarks.marks.len();
         self.dawn_bookmarks_save();
-        self.set_status(format!("Cleared {removed} bookmark(s)"), false);
+        self.set_status(format!("Cleared {}", crate::words::counted(removed, "bookmark")), false);
     }
 
     /// Every frame: the bookmarks of the file on screen follow its lines once typing stops.
