@@ -1,4 +1,4 @@
-//! Notices in the bottom right corner. What HexRS says as an error comes up as a card, and goes by itself after some seconds. One
+//! Notices in the bottom right corner. What Hex says as an error comes up as a card, and goes by itself after some seconds. One
 //! that asks something stays, and so does an error with buttons. Everything said, errors or not, is kept in a history that the bell
 //! in the status bar (and Show Notifications in the command palette) opens.
 //!

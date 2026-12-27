@@ -49,7 +49,7 @@ pub fn permalink(root: &Path, place: &LinkedPlace) -> Result<Permalink, String> 
         return Err("This repository has no remote, so there is no page to link to.".to_owned());
     };
     let Some(site) = Site::of(url) else {
-        return Err(format!("HexRS doesn't know what the web pages of the remote '{name}' are called."));
+        return Err(format!("Hex doesn't know what the web pages of the remote '{name}' are called."));
     };
     let pushed = match status.ahead {
         Some(commits) => commits == 0,

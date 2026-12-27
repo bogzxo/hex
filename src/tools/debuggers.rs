@@ -123,7 +123,7 @@ pub fn fetch(
 ) -> Receiver<Result<PathBuf, String>> {
     let (tx, rx) = channel();
     let work = move || {
-        let _ = tx.send(folder().ok_or_else(|| "HexRS has no folder for it".to_owned()).and_then(|folder| {
+        let _ = tx.send(folder().ok_or_else(|| "Hex has no folder for it".to_owned()).and_then(|folder| {
             fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
             let file = folder.join(download.file);
             let address = format!(

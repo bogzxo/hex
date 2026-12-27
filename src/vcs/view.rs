@@ -853,7 +853,7 @@ pub fn build_rows(
     smart_commit: SmartCommitMode,
 ) -> Vec<SourceControlRow> {
     if !enabled {
-        return vec![note_row("git:disabled", "Git support is turned off in HexRS.")];
+        return vec![note_row("git:disabled", "Git support is turned off in Hex.")];
     }
     if available == Some(false) {
         return vec![note_row("git:missing", "Git is not installed or not on PATH.")];
@@ -1520,9 +1520,9 @@ const MOST_ASKED: usize = 5;
 fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow> {
     let id = |part: &str| format!("git:{}:trust:{part}", repo.root.display());
     let say = |part: &str, text: &str, tone| SourceControlRow { kind: RowKind::Paragraph, tone, ..note_row(&id(part), text) };
-    let usual = "This repository has settings or files in .git that HexRS doesn't know as harmless. They can start programs.";
+    let usual = "This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.";
     let mut rows = vec![
-        say("what", "HexRS doesn't run git here yet.", RowTone::Warning),
+        say("what", "Hex doesn't run git here yet.", RowTone::Warning),
         say("why", asked.why.as_deref().unwrap_or(usual), RowTone::Normal),
     ];
     for (at, setting) in asked.shown.iter().take(MOST_ASKED).enumerate() {

@@ -65,7 +65,7 @@ fn less_motion_and_transparency_are_as_the_system_asks() {
     assert!(app.ui.appearance().reduce_motion);
 }
 
-/// Every tool stands there from the first start. Before HexRS 5.0 a new user saw one only when it was first of use.
+/// Every tool stands there from the first start. Before Hex 5.0 a new user saw one only when it was first of use.
 #[test]
 fn a_new_user_sees_what_the_sheet_shows() {
     let folder = Folder::new("first-start");

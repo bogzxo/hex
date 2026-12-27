@@ -24,10 +24,10 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Reason returned when Git integration is turned off in Hex.
-pub const DISABLED_REASON: &str = "Git support is turned off in HexRS.";
+pub const DISABLED_REASON: &str = "Git support is turned off in Hex.";
 
 /// Reason returned for a `git` that was ended because Hex is closing.
-pub const CANCELLED_REASON: &str = "HexRS is closing.";
+pub const CANCELLED_REASON: &str = "Hex is closing.";
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 

@@ -414,7 +414,7 @@ impl super::HexApp {
             }
             Ok(false) => {}
             Err(error) => {
-                self.set_status(format!("Your keyboard shortcuts don't count until HexRS can write {KEYS_FILE}: {error}"), true);
+                self.set_status(format!("Your keyboard shortcuts don't count until Hex can write {KEYS_FILE}: {error}"), true);
             }
         }
         for mistake in report.mistakes {

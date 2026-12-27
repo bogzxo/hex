@@ -1,4 +1,4 @@
-//! The mark of HexRS, the sun over the water. Every drawing of it is in one file, made by `packaging/mark.py`.
+//! The mark of Hex, the sun over the water. Every drawing of it is in one file, made by `packaging/mark.py`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};

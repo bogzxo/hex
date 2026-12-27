@@ -86,7 +86,7 @@ impl McpServer {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "hex", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "HexRS's view of the open workspace: read, search and outline its files, and open one in the editor."
+                "instructions": "Hex's view of the open workspace: read, search and outline its files, and open one in the editor."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tool_list() })),
@@ -338,7 +338,7 @@ impl McpServer {
             return Err("Ask something.".to_owned());
         }
         let Some(dir) = &self.data_dir else {
-            return Err("No HexRS window is running to ask in.".to_owned());
+            return Err("No Hex window is running to ask in.".to_owned());
         };
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut file = fs::OpenOptions::new()
@@ -363,7 +363,7 @@ impl McpServer {
         }
         let line = int_arg(args, "line").unwrap_or(1).max(1);
         let Some(dir) = &self.data_dir else {
-            return Err("No HexRS window is running to open it in.".to_owned());
+            return Err("No Hex window is running to open it in.".to_owned());
         };
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let mut file = fs::OpenOptions::new()
@@ -374,7 +374,7 @@ impl McpServer {
         let entry = json!({ "path": path.to_string_lossy(), "line": line });
         writeln!(file, "{entry}").map_err(|e| e.to_string())?;
         Ok(format!(
-            "Asked HexRS to open {} at line {line}.",
+            "Asked Hex to open {} at line {line}.",
             self.relative(&path)
         ))
     }
@@ -597,7 +597,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "hex_open",
-            "description": "Opens a file of the workspace in the HexRS editor, at a line.",
+            "description": "Opens a file of the workspace in the Hex editor, at a line.",
             "inputSchema": { "type": "object", "properties": { "path": path, "line": { "type": "integer" } },
                 "required": ["path"] }
         },
@@ -991,7 +991,7 @@ mod tests {
             "hex_open",
             json!({ "path": "notes.txt", "line": 2 }),
         );
-        assert!(text_of(&reply).contains("Asked HexRS to open notes.txt at line 2"));
+        assert!(text_of(&reply).contains("Asked Hex to open notes.txt at line 2"));
         let taken = take_open_requests(&dir.join(".data"));
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].1, 2);

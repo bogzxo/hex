@@ -254,7 +254,7 @@ impl super::HexApp {
         if let Some(folder) = &data_dir
             && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))
         {
-            let text = format!("HexRS can't read which of your extensions it may run, so none of them runs. {why}");
+            let text = format!("Hex can't read which of your extensions it may run, so none of them runs. {why}");
             self.shell_notify(NoticeSeverity::Warning, text, vec![]);
         }
         self.discover_extensions(built_in.as_deref(), user.as_deref())

@@ -788,7 +788,7 @@ impl SessionState {
         }
 
         HidlDocument::new()
-            .comment("HexRS editor session state (open tabs, active tab, window bounds, dock layout).")
+            .comment("Hex editor session state (open tabs, active tab, window bounds, dock layout).")
             .declare("session", root, None)
             .write()
             .map_err(|e| SessionError::Parse(e.to_string()))

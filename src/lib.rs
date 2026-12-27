@@ -1,4 +1,4 @@
-//! HexRS, a code editor and the editor of the Horizon engine.
+//! Hex, a code editor and the editor of the Horizon engine.
 //!
 //! Feature modules are owned independently and registered here as they land on disk.
 

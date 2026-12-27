@@ -197,7 +197,7 @@ pub(super) fn read_by_git(common: &Path) -> Result<Vec<(&'static str, Vec<u8>)>,
 }
 
 fn not_followed(link: &Path) -> String {
-    format!("{} is a link, which HexRS doesn't follow.", link.display())
+    format!("{} is a link, which Hex doesn't follow.", link.display())
 }
 
 /// Every address that a remote in an old form could mean. In `remotes` each has `URL:` in front, in `branches` the

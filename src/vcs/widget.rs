@@ -3540,7 +3540,7 @@ mod paragraph_tests {
 
     #[test]
     fn a_paragraph_uses_the_width_of_the_panel() {
-        let text = "This repository has settings or files in .git that HexRS doesn't know as harmless. They can start programs.";
+        let text = "This repository has settings or files in .git that Hex doesn't know as harmless. They can start programs.";
         let row = |kind, text: &str| SourceControlRow { kind, ..super::super::view::note_row(text, text) };
         let flat = |width: f32| {
             let paper = Paper { font: Font::ui(), width, px: 12.5, row_h: 28.0 };

@@ -605,7 +605,7 @@ fn a_push_to_what_only_leads_on_asks() {
         assert!(before_writing(&root, false, true).is_empty());
         let asks = before_writing(&root, true, true);
         assert!(asks.len() == 1 && asks[0].is_of(&scratch.at(name)), "{name}: {asks:?}");
-        assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("HexRS doesn't run git"));
+        assert!(crate::vcs::process::run(&root, &["push", "origin", "main"], None, DEFAULT_TIMEOUT).said().contains("Hex doesn't run git"));
     }
     assert!(!scratch.has_run());
 

@@ -249,7 +249,7 @@ impl crate::app::HexApp {
         let what = if adapter == "netcoredbg" { "C#" } else { "Rust, C and C++" };
         self.debug_offer(
             format!(
-                "HexRS has no debugger for {what} yet. It can get {} from GitHub ({}).",
+                "Hex has no debugger for {what} yet. It can get {} from GitHub ({}).",
                 download.title, download.size
             ),
             download.title,
@@ -310,7 +310,7 @@ impl crate::app::HexApp {
     pub(super) fn debug_offer_debugpy(&mut self, python: String) {
         self.tools_state.debuggers.python = Some(python);
         self.debug_offer(
-            "This Python has no debugger yet. HexRS can install it with \"pip install debugpy\".".to_owned(),
+            "This Python has no debugger yet. Hex can install it with \"pip install debugpy\".".to_owned(),
             PYTHON,
             PYTHON,
         );

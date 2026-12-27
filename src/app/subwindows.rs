@@ -1,4 +1,4 @@
-//! The floating windows of HexRS itself: Settings (`Ctrl+,`), which has the keyboard shortcuts (`Ctrl+K Ctrl+S`) too, About
+//! The floating windows of Hex itself: Settings (`Ctrl+,`), which has the keyboard shortcuts (`Ctrl+K Ctrl+S`) too, About
 //! and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
 //! widgets below, mounted on first use and ordered by the window stack (`windows.rs`).
 
@@ -336,7 +336,7 @@ impl HexApp {
         let window = match self.subwindows_state.about {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("About HexRS")
+                let frame = FloatingWindow::new("About Hex")
                     .with_icon("info")
                     .with_size(WindowSize::Small)
                     .with_height(ABOUT_H)
