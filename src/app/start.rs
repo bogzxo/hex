@@ -289,7 +289,7 @@ impl HexApp {
             projects: self.session_state.controller.recent_folders().entries().len(),
             minute: now() / 60,
             steps: self.start_steps(),
-            keys: ["file.new", "file.open_folder", "file.open", "settings.open", "file.open_recent"].map(keys).into(),
+            keys: ["file.new", "file.open_folder", "file.open", "view.settings", "file.open_recent"].map(keys).into(),
             code: self.settings.borrow().code_font.clone(),
             shown,
         };

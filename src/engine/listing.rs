@@ -90,7 +90,8 @@ pub(super) fn stamp(file: &std::fs::Metadata) -> Stamp {
 #[derive(Default)]
 pub(super) struct Lister {
     known: Listing,
-    looking: Option<(Instant, Receiver<Listing>)>,
+    /// The answer of a look that is under way, with how long it took.
+    looking: Option<Receiver<(Listing, Duration)>>,
     looked: Option<Instant>,
     rest: Duration,
     /// Somebody asked too early. They get their look when it's time, also if nothing else wakes the window.
@@ -105,16 +106,16 @@ impl Lister {
 
     /// What is different since the last time, once a look that found something is over.
     pub fn poll(&mut self, root: &Path) -> Option<(Listing, Changes)> {
-        if let Some((began, answer)) = &self.looking {
-            let now = match answer.try_recv() {
-                Ok(now) => now,
+        if let Some(answer) = &self.looking {
+            let (now, took) = match answer.try_recv() {
+                Ok(answer) => answer,
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
                     self.looking = None;
                     return None;
                 }
             };
-            self.rest = EVERY.max(began.elapsed() * REST);
+            self.rest = EVERY.max(took * REST);
             self.looking = None;
             self.looked = Some(Instant::now());
             let changes = self.known.changes(&now);
@@ -132,9 +133,12 @@ impl Lister {
         let (answer, answers) = channel();
         let root = root.to_path_buf();
         let look = std::thread::Builder::new().name("project files".into());
-        if look.spawn(move || answer.send(Listing::of(&root))).is_ok() {
-            self.looking = Some((Instant::now(), answers));
-        }
+        let look = look.spawn(move || {
+            let began = Instant::now();
+            let now = Listing::of(&root);
+            answer.send((now, began.elapsed()))
+        });
+        self.looking = look.is_ok().then_some(answers);
         None
     }
 
@@ -243,6 +247,18 @@ mod tests {
         assert_eq!(look(), [(one, true), (two, false)]);
         assert!(look().is_empty());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A window that loads a scene fetches the answer late. The disk had its rest meanwhile.
+    #[test]
+    fn a_look_is_as_long_as_it_took_and_not_as_long_as_its_answer_lay_there() {
+        let mut lister = Lister::default();
+        assert!(lister.poll(Path::new("nowhere")).is_none());
+        std::thread::sleep(Duration::from_secs(1));
+        while lister.looking.is_some() {
+            assert!(lister.poll(Path::new("nowhere")).is_none());
+        }
+        assert!(lister.rest < REST * Duration::from_secs(1), "{:?}", lister.rest);
     }
 
     #[test]

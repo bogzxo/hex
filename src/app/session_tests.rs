@@ -1004,7 +1004,9 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             move_to(&mut window, Vec2::ZERO, on);
             wait(&mut window, "the card of the value", |app| app.data_tip_card().is_some());
             let (card, _) = app(&mut window).data_tip_card().expect("a card");
-            assert!(card.y > on.y && card.height > 60.0, "{card:?} has nothing in it");
+            // Below the line is little room for so many values, so it stands above.
+            let is_beside = card.y > on.y || card.bottom() < on.y;
+            assert!(is_beside && card.height > 60.0, "{card:?} beside {on:?}");
             let look = app(&mut window).tools.debug.look().cloned().expect("a look");
             assert_eq!(look.expression, "me");
             let inside = Vec2::new(card.x + 30.0, card.y + 40.0);

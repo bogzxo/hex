@@ -67,6 +67,9 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Problems is a list by file that goes with the keys.** Above it are buttons for errors, warnings and notes that say how many there are and hide or show them. At the line of a problem are its repair and the words of the compiler, and Ctrl+C copies it.
 - **The tabs of the panel say how things stand,** such as "Problems none", "Output done in 0.4 s" and "Tests 4 passed", also while the panel is closed.
 - **The values behind a line are short while a program is debugged,** such as 0.0167, and those that have changed since the last stop are amber. The panel and the tooltip have all digits.
+- **A file that another program or the Engine workspace writes is noticed in a few seconds also while a scene loads.** It could take 20 times as long as the loading held the window up.
+- **Git Bash no longer loses the first letter.** When the terminal had just got another size, because you moved its edge or the minimap came up, the next key was often lost, and `true` ran as `rue`.
+- **Ctrl+click goes to a definition also right after a click on the same word.** It used to choose the word when you were quick.
 - **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
 - The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
 - When the window stood still for more than a second, the log says what it was doing.

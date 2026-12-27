@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::typing_tests::Window;
+use crate::start_screen::Behind;
 
 fn note() -> ProjectNote {
     ProjectNote {
@@ -91,6 +92,26 @@ fn the_screen_is_there_without_a_file_and_the_last_one_comes_back_with_its_line(
     let hex = app(&mut window);
     assert_eq!(hex.editor.active_path().map(name_of).as_deref(), Some("main.rs"));
     assert!(!hex.ui.is_visible(root));
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_line_of_the_screen_says_the_keys_that_its_command_has() {
+    let (mut window, folder) = with_a_file("start-keys");
+    app(&mut window).dispatch(AppAction::RunCommand("documents.close_all".to_owned()));
+    window.frame();
+    window.comes_to_rest();
+    let hex = app(&mut window);
+    let root = hex.welcome.root().expect("the start screen");
+    let page = hex.ui.get::<StartScreen>(root).expect("the start screen").page();
+    let keys = |name: &str| {
+        let line = page.things.iter().chain(&page.more).find(|line| line.name == name).expect(name);
+        line.behind.clone()
+    };
+    for (name, wanted) in [("Open Folder...", "Ctrl+Alt+O"), ("Open File...", "Ctrl+O"), ("Settings", "Ctrl+,")] {
+        assert_eq!(keys(name), Behind::Keys(crate::settings::keys_shown(wanted)), "{name}");
+    }
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
 }
