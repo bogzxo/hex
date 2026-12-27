@@ -30,7 +30,7 @@ pub const DEFAULT_PROPERTIES_RATIO: f32 = 0.22;
 pub const DEFAULT_BOTTOM_RATIO: f32 = 0.225;
 
 /// Default height of the slim collapsed bottom tab strip (`Problems · Output · Terminal · ^`).
-pub const COLLAPSED_BOTTOM_STRIP_HEIGHT: f32 = 28.0;
+pub const COLLAPSED_BOTTOM_STRIP_HEIGHT: f32 = crate::look::height::STRIP;
 
 /// Least a side column is kept at (C# `DawnScene.MIN_SIDE`); a drag that lets go below it puts the side away.
 pub const MIN_SIDE_WIDTH: f32 = 180.0;

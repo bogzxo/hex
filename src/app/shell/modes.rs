@@ -1,32 +1,27 @@
-//! The right end of the unified top bar (C# `DawnScene.Modes.cs`, `DawnScene.CompactTitleBar.cs`):
-//! the four workspace mode pills `[</> Code] [Engine] [Agentic] [>_ Terminal]` before the window buttons,
-//! the centered title ("Welcome  -  folder") and the quiet build line after it.
+//! What the shell puts on the title bar: the mark and the menu at its left, and the tabs of the four workspaces in front of the
+//! buttons of the window.
 
 use glam::vec2;
 use horizon::SceneContext;
 use horizon::desktop::{DesktopSnapshot, FrameInsets};
-use horizon_core::{Insets, Origin, Rect};
+use horizon_core::{Insets, Origin};
 use horizon_layout::{Fill, Style};
-use horizon_ui::controls::Button;
 use horizon_ui::menus::MenuBar;
-use horizon_ui::motion::{MotionTokens, ease_enter};
+use horizon_ui::motion::ease_enter;
 use horizon_ui::panels::TitleBar;
-use horizon_ui::theme::Tone;
-use horizon_ui::{Action, Paint, Widget, WidgetId};
+use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use super::engine_pill;
-use crate::look::Mark;
+use crate::look::parts::{Face, Weight, button_width};
+use crate::look::{Button, Icon, Mark, choose, height, space, time};
 use crate::theme::MainMenuController;
 
-/// The height of a mode segment, the outer capsule track (`32px` with `3px` inset), and gap.
-pub(super) const PILL_H: f32 = 26.0;
-const CAPSULE_PAD: f32 = 3.0;
-const PILL_GAP: f32 = 2.0;
-const ICON_ONLY_W: f32 = 36.0;
 const ICON_ONLY_BREAKPOINT: f32 = 1280.0;
-/// Room between the capsule and the window buttons.
-const PILLS_TO_BUTTONS: f32 = 14.0;
+/// Between the last tab and the buttons of the window.
+const TO_BUTTONS: f32 = space::EDGE;
+/// The size of the mark, for which it has a drawing of its own.
+const MARK: f32 = 24.0;
 /// In front of the title bar and the menu on it.
 pub(super) const PILL_Z: i32 = 10;
 
@@ -56,13 +51,19 @@ impl WorkspaceMode {
         }
     }
 
-    const fn icon(self) -> &'static str {
+    const fn icon(self) -> Icon {
         match self {
-            Self::Dawn => "code",
-            Self::Engine => "package",
-            Self::Agentic => "robot",
-            Self::Dusk => "terminal",
+            Self::Dawn => Icon::Code,
+            Self::Engine => Icon::Package,
+            Self::Agentic => Icon::Agent,
+            Self::Dusk => Icon::Terminal,
         }
+    }
+
+    /// How wide its tab is, `is_short` without its name.
+    fn width(self, font: &horizon_graphics::Font, is_short: bool) -> f32 {
+        let face = if is_short { Face::icon(self.icon()) } else { Face::text(self.label()).with_icon(self.icon()) };
+        button_width(font, face, Weight::Plain)
     }
 
     pub(super) const fn tooltip(self) -> &'static str {
@@ -86,18 +87,7 @@ pub(super) struct ModeState {
     /// What the pills were placed for: the room of the window's buttons, the active mode, the width of the window, and whether
     /// the Engine workspace is in a window of its own.
     placed_for: Option<(f32, u32, u32, bool)>,
-    /// Segmented mode switcher track (`theme.sunken()`, `radius 8`, `theme.hairline()`).
-    track_widget: Option<WidgetId>,
-    /// Active thumb widget (`theme.raised()`, `Elevation::E1`).
-    thumb_widget: Option<WidgetId>,
-    /// Gliding thumb position/width animated on `MotionTokens::spring_snappy()`.
-    thumb_right: f32,
-    thumb_vel_r: f32,
-    thumb_width: f32,
-    thumb_vel_w: f32,
-    thumb_target: Option<(f32, f32)>,
-    thumb_y: f32,
-    /// Smooth `160ms` incoming mode surface fade state (`Ui::set_opacity`).
+    /// The workspace that is coming up, and how far it has come.
     transition_mode: Option<WorkspaceMode>,
     transition_t: f32,
     /// The title and build line last written, so they are only written when they change.
@@ -124,88 +114,12 @@ const CENTER_GROUP_MIN_W: f32 = 26.0 * 2.0 + 4.0 + 8.0 + 240.0;
 /// The same room on narrow windows.
 const CENTER_GROUP_NARROW_W: f32 = 344.0;
 const NARROW_BREAKPOINT: f32 = 1100.0;
-/// Incoming mode surface fade duration (seconds).
-const MODE_FADE_SECS: f32 = 0.16;
 const CAPTION_RESERVE_FALLBACK: f32 = 144.0;
-/// Segmented mode switcher track (`theme.sunken()`, `radius 8`, `1px theme.hairline()`).
-struct SegmentedTrack;
-
-impl Widget for SegmentedTrack {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &horizon_graphics::Font, available: glam::Vec2) -> glam::Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let r: Rect = ctx.bounds;
-        ctx.canvas.rounded_rect(r, 8.0, ctx.theme.sunken());
-        ctx.canvas.stroke_rect(r, 8.0, 1.0, ctx.theme.hairline());
-    }
-}
-
-/// Active mode switcher thumb with C#-style accent-tinted fill and subtle `1px` accent rim.
-struct SegmentedThumb;
-
-impl Widget for SegmentedThumb {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &horizon_graphics::Font, available: glam::Vec2) -> glam::Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let fill = ctx
-            .theme
-            .accent
-            .with_alpha(if ctx.theme.is_dark() { 0.22 } else { 0.15 });
-        let rim = ctx.theme.accent.with_alpha(0.40);
-        ctx.canvas.rounded_rect(ctx.bounds, 6.0, fill);
-        ctx.canvas.stroke_rect(ctx.bounds, 6.0, 1.0, rim);
-    }
-}
-
-/// Width of an icon + label `horizon_ui::Button` with the theme's horizontal padding (`12 * 2`),
-/// the Codicon room (`round(line * 1.34)`), the icon-to-label gap (`7`), and a small safety pad.
-fn pill_button_width(font: &horizon_graphics::Font, label: &str, px: f32) -> f32 {
-    let line = font.line_height(px);
-    let icon_room = (line * (0.9 + 0.22 * 2.0)).round();
-    (font.measure(label, px).x + 24.0 + icon_room + 7.0 + 4.0).ceil()
-}
-
 /// The width a menu title takes in `MenuBar`: its text at 14px scaled to `px`, 13px of padding
 /// a side at the same scale, and never under 40.
 fn menu_title_width(font: &horizon_graphics::Font, title: &str, px: f32) -> f32 {
     let scale = (px / 14.0).clamp(0.75, 1.5);
     (font.measure(title, 14.0 * scale).x + 26.0 * scale).max(40.0)
-}
-
-/// Advances one critically/under-damped spring coordinate using `MotionTokens::spring_snappy()`.
-fn step_spring(pos: &mut f32, vel: &mut f32, target: f32, dt: f32) -> bool {
-    let preset = MotionTokens::spring_snappy();
-    let omega = std::f32::consts::TAU / preset.response.max(0.05);
-    let zeta = preset.damping_ratio.max(0.1);
-    // The whole frame time (up to 0.25s), so the glide keeps pace at 10 frames a second, taken in
-    // steps of at most 1/60s so the spring stays stable.
-    let mut left = dt.clamp(0.0, 0.25);
-    while left > 0.0 {
-        let step_dt = left.min(1.0 / 60.0);
-        left -= step_dt;
-        let x = *pos - target;
-        let accel = -omega * omega * x - 2.0 * zeta * omega * *vel;
-        *vel += accel * step_dt;
-        *pos += *vel * step_dt;
-        if (target - *pos).abs() < 0.25 && vel.abs() < 2.0 {
-            *pos = target;
-            *vel = 0.0;
-            return false;
-        }
-    }
-    true
 }
 
 impl HexApp {
@@ -264,12 +178,6 @@ impl HexApp {
         self.shell_place_menu_in_title_bar(bar_id);
         self.shell_sync_mode_pills();
         if self.shell_state.modes.enabled_mask == 0 {
-            if let Some(track) = self.shell_state.modes.track_widget {
-                self.ui.set_visible(track, false);
-            }
-            if let Some(thumb) = self.shell_state.modes.thumb_widget {
-                self.ui.set_visible(thumb, false);
-            }
             for &(_, id) in &self.shell_state.modes.pills {
                 self.ui.set_visible(id, false);
             }
@@ -281,7 +189,7 @@ impl HexApp {
             }
             return;
         }
-        let Some((room, height)) = self
+        let Some((room, bar_height)) = self
             .ui
             .get::<TitleBar>(bar_id)
             .map(|bar| (bar.buttons_room(), bar.bar_height()))
@@ -305,21 +213,16 @@ impl HexApp {
         let icon_only = self.last_viewport.x > 0.0 && self.last_viewport.x < ICON_ONLY_BREAKPOINT;
         // Short of room for every menu: the pills that are not active drop their words first.
         let compact = !icon_only && !self.shell_menus_fit(bar_id, room, &font, px);
-        let y = ((height - PILL_H) * 0.5).max(0.0).round();
-        let mut from_right = room + PILLS_TO_BUTTONS + CAPSULE_PAD;
-        let mut thumb_at: Option<(f32, f32)> = None;
+        let y = ((bar_height - height::BUTTON) * 0.5).max(0.0).round();
+        let mut from_right = room + TO_BUTTONS;
         self.shell_hide_engine_pill();
         let mut engine_at = None;
         for (mode, id) in pills.into_iter().rev() {
             self.ui.set_visible(id, true);
-            let icon_only = icon_only || (compact && mode != active);
-            let width = if icon_only {
-                ICON_ONLY_W
-            } else {
-                pill_button_width(&font, mode.label(), px)
-            };
+            let is_short = icon_only || (compact && mode != active);
+            let width = mode.width(&font, is_short);
             if mode == WorkspaceMode::Engine {
-                engine_at = Some((id, from_right, width));
+                engine_at = Some((id, from_right));
                 from_right += engine_pill::WIDTH;
             }
             self.ui.set_style(
@@ -328,106 +231,25 @@ impl HexApp {
                     anchor: Origin::TopRight,
                     pivot: Some(Origin::TopRight),
                     position: vec2(-from_right, y),
-                    size: vec2(width, PILL_H),
+                    size: vec2(width, height::BUTTON),
                     ..Style::default()
                 },
             );
+            choose(&mut self.ui, id, mode == active);
             if let Some(button) = self.ui.get_mut::<Button>(id) {
-                button.primary = false;
-                button.set_flat(true);
-                button.set_suppress_selected_fill(true);
-                button.set_selected(mode == active);
-                // The active pill keeps the accent under the pointer, not the neutral hover grey
-                // over its thumb.
-                button.set_tone(if mode == active {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                });
-                button.label = if icon_only {
-                    String::new()
-                } else {
-                    mode.label().to_owned()
-                };
-                if icon_only {
-                    button.set_padding(Insets::ZERO);
-                    button.set_icon_size(Some(16.0));
-                } else {
-                    button.set_padding(Insets::new(12.0, 4.0, 12.0, 4.0));
-                    button.set_icon_size(None);
-                }
+                button.set_text(if is_short { "" } else { mode.label() });
             }
-            if mode == active {
-                thumb_at = Some((width, from_right));
-            }
-            from_right += width + PILL_GAP;
+            from_right += width + space::TIGHT;
         }
-        if let Some((id, from_right, width)) = engine_at {
-            self.shell_place_engine_pill(id, from_right, width, y);
+        if let Some((id, from_right)) = engine_at {
+            self.shell_place_engine_pill(id, from_right, y);
         }
-        let capsule_right = room + PILLS_TO_BUTTONS;
-        let capsule_w = (from_right - PILL_GAP + CAPSULE_PAD - capsule_right).max(0.0);
-        let capsule_h = PILL_H + CAPSULE_PAD * 2.0;
-        let capsule_y = (y - CAPSULE_PAD).max(0.0);
-        let track = match self.shell_state.modes.track_widget {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(SegmentedTrack);
-                self.ui.set_z(id, PILL_Z - 2);
-                self.shell_state.modes.track_widget = Some(id);
-                id
-            }
-        };
-        self.ui.set_visible(track, true);
-        self.ui.set_style(
-            track,
-            Style {
-                anchor: Origin::TopRight,
-                pivot: Some(Origin::TopRight),
-                position: vec2(-capsule_right, capsule_y),
-                size: vec2(capsule_w, capsule_h),
-                ..Style::default()
-            },
-        );
-        if let Some((tw, tr)) = thumb_at {
-            let created = self.shell_state.modes.thumb_widget.is_none();
-            let thumb = match self.shell_state.modes.thumb_widget {
-                Some(id) => id,
-                None => {
-                    let id = self.ui.add(SegmentedThumb);
-                    self.ui.set_z(id, PILL_Z - 1);
-                    self.shell_state.modes.thumb_widget = Some(id);
-                    id
-                }
-            };
-            self.ui.set_visible(thumb, true);
-            self.shell_state.modes.thumb_target = Some((tw, tr));
-            self.shell_state.modes.thumb_y = y;
-            let reduce = self.ui.appearance().reduce_motion;
-            if created || reduce {
-                self.shell_state.modes.thumb_width = tw;
-                self.shell_state.modes.thumb_right = tr;
-                self.shell_state.modes.thumb_vel_w = 0.0;
-                self.shell_state.modes.thumb_vel_r = 0.0;
-            }
-            self.ui.set_style(
-                thumb,
-                Style {
-                    anchor: Origin::TopRight,
-                    pivot: Some(Origin::TopRight),
-                    position: vec2(-self.shell_state.modes.thumb_right, y),
-                    size: vec2(self.shell_state.modes.thumb_width, PILL_H),
-                    ..Style::default()
-                },
-            );
-        }
-        self.shell_state.modes.pills_width = capsule_w + PILLS_TO_BUTTONS;
+        self.shell_state.modes.pills_width = from_right - space::TIGHT - room;
         self.shell_state.modes.menu_placed_for = None;
         self.ui.request_redraw();
     }
 
-    /// Drives the `160ms` incoming mode surface opacity fade and the `SegmentedThumb` snappy
-    /// spring glide. Zero-cost when settled.
+    /// Lets the workspace that was just chosen come up.
     fn shell_step_mode_motion(&mut self, dt: f32) {
         let reduce = self.ui.appearance().reduce_motion;
         let active = self.shell_state.modes.active;
@@ -439,7 +261,7 @@ impl HexApp {
         let mut moving = false;
         if self.shell_state.modes.transition_t < 1.0 {
             self.shell_state.modes.transition_t =
-                (self.shell_state.modes.transition_t + dt.max(0.0) / MODE_FADE_SECS).min(1.0);
+                (self.shell_state.modes.transition_t + dt.max(0.0) / time::CALM).min(1.0);
             let opacity = ease_enter(self.shell_state.modes.transition_t);
             let wb = self.workbench_host;
             let agentic = self.agentic_state_widget();
@@ -455,48 +277,6 @@ impl HexApp {
             }
             moving = true;
         }
-        if let (Some(thumb), Some((tw, tr))) = (
-            self.shell_state.modes.thumb_widget,
-            self.shell_state.modes.thumb_target,
-        ) {
-            let settled = (self.shell_state.modes.thumb_right - tr).abs() < 0.25
-                && (self.shell_state.modes.thumb_width - tw).abs() < 0.25
-                && self.shell_state.modes.thumb_vel_r.abs() < 2.0
-                && self.shell_state.modes.thumb_vel_w.abs() < 2.0;
-            if !settled {
-                if reduce {
-                    self.shell_state.modes.thumb_right = tr;
-                    self.shell_state.modes.thumb_width = tw;
-                    self.shell_state.modes.thumb_vel_r = 0.0;
-                    self.shell_state.modes.thumb_vel_w = 0.0;
-                } else {
-                    let _ = step_spring(
-                        &mut self.shell_state.modes.thumb_right,
-                        &mut self.shell_state.modes.thumb_vel_r,
-                        tr,
-                        dt,
-                    );
-                    let _ = step_spring(
-                        &mut self.shell_state.modes.thumb_width,
-                        &mut self.shell_state.modes.thumb_vel_w,
-                        tw,
-                        dt,
-                    );
-                    moving = true;
-                }
-                let y = self.shell_state.modes.thumb_y;
-                self.ui.set_style(
-                    thumb,
-                    Style {
-                        anchor: Origin::TopRight,
-                        pivot: Some(Origin::TopRight),
-                        position: vec2(-self.shell_state.modes.thumb_right, y),
-                        size: vec2(self.shell_state.modes.thumb_width, PILL_H),
-                        ..Style::default()
-                    },
-                );
-            }
-        }
         moving |= self.engine_morph_step(dt);
         if moving {
             self.ui.request_redraw();
@@ -506,7 +286,7 @@ impl HexApp {
     /// The mark at the left end of the title bar, once. It is a widget of its own, because the bar would give its icon the color
     /// of the theme.
     fn shell_set_title_icon(&mut self, bar_id: WidgetId) {
-        let start = 14.0 + self.shell_state.modes.system_buttons;
+        let start = space::EDGE + self.shell_state.modes.system_buttons;
         if self.shell_state.modes.icon_set {
             let icon = self.shell_state.modes.icon_widget;
             // Asking for the style to change it wakes the window, so it is looked at first.
@@ -532,9 +312,8 @@ impl HexApp {
             bar.set_icon_image(None);
             bar.leading_inset = start + 30.0;
         }
-        let side = 24.0;
-        let y = ((height - side) * 0.5).max(0.0).round();
-        self.guidance_mount_mark(vec2(start, y), side, PILL_Z + 1);
+        let y = ((height - MARK) * 0.5).max(0.0).round();
+        self.guidance_mount_mark(vec2(start, y), MARK, PILL_Z + 1);
         let id = self.ui.add(Mark);
         self.ui.set_style(
             id,
@@ -542,7 +321,7 @@ impl HexApp {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
                 position: vec2(start, y),
-                size: vec2(side, side),
+                size: vec2(MARK, MARK),
                 ..Style::default()
             },
         );
@@ -649,11 +428,10 @@ impl HexApp {
         let pills: f32 = modes
             .pills
             .iter()
-            .map(|(mode, _)| pill_button_width(font, mode.label(), px) + PILL_GAP)
+            .map(|(mode, _)| mode.width(font, false) + space::TIGHT)
             .sum::<f32>()
             + engine_pill::WIDTH
-            + CAPSULE_PAD * 2.0
-            + PILLS_TO_BUTTONS;
+            + TO_BUTTONS;
         menus <= self.last_viewport.x - left - pills - buttons_room - CENTER_GROUP_MIN_W - 32.0
     }
 
@@ -828,7 +606,7 @@ impl HexApp {
     }
 
     /// Reconciles the titlebar mode pills with enabled modules. When all 3 optional modes are
-    /// disabled (`--no-module`), allocates zero optional pill widgets and hides the capsule.
+    /// disabled (`--no-module`), there are no tabs at all, since there is nothing to change to.
     pub(in crate::app) fn shell_sync_mode_pills(&mut self) {
         let mask = self.mode_enabled_mask();
         if self.shell_state.modes.pills_built && self.shell_state.modes.enabled_mask == mask {
@@ -847,12 +625,6 @@ impl HexApp {
         if mask == 0 {
             for &(_, id) in &self.shell_state.modes.pills {
                 self.ui.set_visible(id, false);
-            }
-            if let Some(track) = self.shell_state.modes.track_widget {
-                self.ui.set_visible(track, false);
-            }
-            if let Some(thumb) = self.shell_state.modes.thumb_widget {
-                self.ui.set_visible(thumb, false);
             }
             self.shell_state.modes.pills_width = 0.0;
             self.ui.request_redraw();
@@ -873,12 +645,7 @@ impl HexApp {
                         id
                     }
                     None => {
-                        let mut button = Button::new(mode.label())
-                            .with_flat(true)
-                            .with_focusable(false)
-                            .with_icon(mode.icon());
-                        button.set_animated(false);
-                        let id = self.ui.add(button);
+                        let id = self.ui.add(Button::new(mode.label()).with_icon(mode.icon()));
                         self.ui.set_z(id, PILL_Z);
                         self.ui.set_tooltip(id, Some(mode.tooltip()));
                         id

@@ -40,6 +40,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use glam::Vec2;
 use horizon::layout::Style;
@@ -60,7 +61,9 @@ use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
+use crate::look::Tone;
 use crate::search::normalize_path_key;
+use crate::testing::format_duration;
 use crate::terminal::{
     ASK_AGENT_ACTION, Terminal, TerminalEvent, TerminalTabId, same_path, shell_kind_of,
 };
@@ -153,6 +156,7 @@ struct PromptOverlay {
 #[derive(Debug, Clone)]
 pub(super) struct TaskRun {
     pub(super) name: String,
+    began: Instant,
 }
 
 /// Per-instance host state for terminal integration.
@@ -169,6 +173,9 @@ pub(super) struct TerminalState {
     prompt_queue: VecDeque<PromptRequest>,
     /// Tasks started by the host keyed by `HexTask::tab_id()`.
     pub(super) running_tasks: HashMap<String, TaskRun>,
+    /// How the last one went that ended, in a few words, and how many have ended.
+    pub(super) last_task: Option<(String, Tone)>,
+    pub(super) tasks_ended: usize,
     /// Font size to return to at zoom 0.
     base_font_px: Option<f32>,
     /// Links are only opened by an explicit click; remembers the last refused one for the status line.
@@ -848,7 +855,7 @@ impl super::HexApp {
                 self.tools.tasks.record_start(key.clone());
                 self.terminal_state
                     .running_tasks
-                    .insert(key, TaskRun { name: name.clone() });
+                    .insert(key, TaskRun { name: name.clone(), began: Instant::now() });
                 self.tools.output.set_active_channel(OutputChannelId::Tasks);
                 self.terminal_log(
                     format!("Running task '{name}' in {}: {command}", folder.display()),
@@ -906,6 +913,13 @@ impl super::HexApp {
         if let Some(key) = &key {
             self.debug_task_finished(key, code);
         }
+        self.terminal_state.tasks_ended += 1;
+        self.terminal_state.last_task = Some(match (&run, code) {
+            (Some(run), 0) => (format!("done in {}", format_duration(run.began.elapsed())), Tone::Quiet),
+            (None, 0) => ("done".to_owned(), Tone::Quiet),
+            (_, -1) => ("cancelled".to_owned(), Tone::Quiet),
+            _ => ("failed".to_owned(), Tone::Wrong),
+        });
         let name = run.map(|r| r.name);
         let (line, is_error) = match (&name, code) {
             (Some(n), 0) => (format!("Task '{n}' finished successfully"), false),

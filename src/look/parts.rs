@@ -11,7 +11,7 @@ use horizon_ui::Theme;
 use horizon_ui::settings::LineEdit;
 use horizon_ui::theme::towards;
 
-use super::{Icon, Look, OFF, State, control, corner, height, icon, ink_on, line, space, text};
+use super::{FAINT, Icon, Look, OFF, State, control, corner, height, icon, ink_on, line, space, text};
 use crate::theme::fit;
 
 /// The font of a title.
@@ -103,8 +103,21 @@ pub enum Weight {
     Filled,
     /// A text until the pointer is there.
     Plain,
+    /// The same, and what it is about holds now.
+    Lit,
+    /// The same, for what only those need who look for it.
+    Faint,
     /// Switched on, or the chosen one of several.
     Chosen,
+}
+
+/// Whether a button is one piece with the one beside it, as Play is with the arrow for other ways to play.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Joins {
+    #[default]
+    Nothing,
+    Left,
+    Right,
 }
 
 /// What a button shows. Without a text the icon stands in its middle.
@@ -116,17 +129,18 @@ pub struct Face<'a> {
     pub keys: &'a str,
     /// It opens a list.
     pub opens: bool,
+    pub joins: Joins,
 }
 
 impl<'a> Face<'a> {
     #[must_use]
     pub const fn text(text: &'a str) -> Self {
-        Self { icon: None, text, keys: "", opens: false }
+        Self { icon: None, text, keys: "", opens: false, joins: Joins::Nothing }
     }
 
     #[must_use]
     pub const fn icon(icon: Icon) -> Self {
-        Self { icon: Some(icon), text: "", keys: "", opens: false }
+        Self { icon: Some(icon), text: "", keys: "", opens: false, joins: Joins::Nothing }
     }
 
     #[must_use]
@@ -147,6 +161,12 @@ impl<'a> Face<'a> {
         self
     }
 
+    #[must_use]
+    pub const fn joined(mut self, joins: Joins) -> Self {
+        self.joins = joins;
+        self
+    }
+
     fn keys_width(self, font: &Font) -> f32 {
         if self.keys.is_empty() { 0.0 } else { font.measure(self.keys, text::SMALL).x + space::NEAR * 2.0 }
     }
@@ -162,7 +182,12 @@ impl<'a> Face<'a> {
             if self.opens { icon::ARROW } else { 0.0 },
         ];
         let count = parts.iter().filter(|wide| **wide > 0.0).count().max(1) as f32;
-        (parts.iter().sum::<f32>() + (count - 1.0) * space::NEAR + space::GAP * 2.0).ceil()
+        (parts.iter().sum::<f32>() + (count - 1.0) * space::NEAR + self.side() * 2.0).ceil()
+    }
+
+    /// The room at its left and right. An arrow alone needs less.
+    fn side(self) -> f32 {
+        if self.text.is_empty() && self.icon.is_none() { space::NEAR } else { space::GAP }
     }
 }
 
@@ -199,10 +224,14 @@ fn colors(t: &Theme, weight: Weight, state: State) -> (Option<Color>, Color) {
         Weight::Go => on(t.go()),
         Weight::Filled => (Some(moved(t.filled())), t.ink()),
         Weight::Chosen => (Some(t.chosen()), t.chosen_ink()),
-        Weight::Plain => match state {
+        Weight::Plain | Weight::Lit | Weight::Faint => match state {
             State::Over => (Some(t.filled()), t.ink()),
             State::Pressed => (Some(t.card()), t.ink()),
-            State::Rest | State::Off => (None, t.quiet()),
+            State::Rest | State::Off => match weight {
+                Weight::Lit => (None, t.ink()),
+                Weight::Faint => (None, t.quiet().with_alpha(FAINT)),
+                _ => (None, t.quiet()),
+            },
         },
     }
 }
@@ -211,8 +240,19 @@ pub fn button(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, face: Fac
     let (fill, ink) = colors(t, weight, state);
     let strength = if state == State::Off { OFF } else { 1.0 };
     let faded = |color: Color| color.with_alpha(color.a * strength);
-    if let Some(fill) = fill {
-        canvas.rounded_rect(area, corner::BUTTON, faded(fill));
+    if let Some(fill) = fill.map(faded) {
+        let [left, right] = match face.joins {
+            Joins::Nothing => [0.0, 0.0],
+            Joins::Left => [corner::BUTTON, 0.0],
+            Joins::Right => [0.0, corner::BUTTON],
+        };
+        if left + right == 0.0 {
+            canvas.rounded_rect(area, corner::BUTTON, fill);
+        } else {
+            // It goes on beyond the edge the two share, so that there is no round corner.
+            let whole = Rect::new(area.x - left, area.y, area.width + left + right, area.height);
+            canvas.clipped(area, |canvas| canvas.rounded_rect(whole, corner::BUTTON, fill));
+        }
     }
     let ink = faded(ink);
     if face.text.is_empty() && !face.opens {
@@ -222,7 +262,7 @@ pub fn button(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, face: Fac
         return;
     }
     let font = weight.font(font);
-    let wide = face.width(font) - space::GAP * 2.0;
+    let wide = face.width(font) - face.side() * 2.0;
     let mut x = area.x + ((area.width - wide) * 0.5).max(space::TIGHT);
     let end = area.right() - space::TIGHT;
     if let Some(icon) = face.icon {

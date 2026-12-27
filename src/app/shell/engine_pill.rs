@@ -4,21 +4,22 @@
 use std::collections::HashMap;
 
 use glam::{Vec2, vec2};
-use horizon_core::{Insets, Origin};
+use horizon_core::Origin;
 use horizon_input::{InputEvent, InputState, MouseButton, Phase};
 use horizon_layout::Style;
 use horizon_ui::commands::{MenuItemModel, MenuModel};
-use horizon_ui::controls::Button;
-use horizon_ui::theme::Tone;
-use horizon_ui::{Action, Paint, Widget, WidgetId};
+use horizon_ui::{Action, WidgetId};
 
-use super::modes::{PILL_H, PILL_Z, WorkspaceMode};
+use super::modes::{PILL_Z, WorkspaceMode};
 use crate::app::HexApp;
 use crate::app::commands::shortcut_for_command_id;
 use crate::bridge::AppAction;
+use crate::look::parts::Weight;
+use crate::look::{Button, Icon, height, space};
 use crate::settings::keys_shown;
 
-pub(super) const WIDTH: f32 = 26.0;
+/// Narrower than a button that stands alone, since it belongs to Engine.
+pub(super) const WIDTH: f32 = height::BUTTON - space::TIGHT;
 const OUT: &str = "engine.pop_out";
 const TO_FRONT: &str = "engine.window_to_front";
 const TO_DISPLAY: &str = "engine.window_to_display:";
@@ -29,26 +30,8 @@ const LEAVES_FROM: f32 = 8.0;
 #[derive(Default)]
 pub(super) struct EnginePill {
     button: Option<WidgetId>,
-    rim: Option<WidgetId>,
     /// Where Engine was pressed, and whether it is being dragged.
     drag: Option<(Vec2, bool)>,
-}
-
-/// Around Engine while its workspace has a window of its own.
-struct Rim;
-
-impl Widget for Rim {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &horizon_graphics::Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        ctx.canvas.stroke_rect(ctx.bounds, 6.0, 1.0, ctx.theme.accent.with_alpha(0.6));
-    }
 }
 
 /// Every place the workspace can go to from here, as the menu shows it. `None` is a line between two groups.
@@ -69,40 +52,28 @@ fn entries(is_out: bool, displays: &[(usize, bool)]) -> Vec<Option<(String, Stri
 
 impl HexApp {
     /// Puts the button at the right end of Engine, which ends `from_right` before the right edge of the window.
-    pub(super) fn shell_place_engine_pill(&mut self, engine: WidgetId, from_right: f32, width: f32, y: f32) {
+    pub(super) fn shell_place_engine_pill(&mut self, engine: WidgetId, from_right: f32, y: f32) {
         let is_out = self.engine_state.out.is_some();
         let button = match self.shell_state.engine_pill.button {
             Some(button) => button,
             None => {
-                let mut button = Button::new("")
-                    .with_flat(true)
-                    .with_focusable(false)
-                    .with_padding(Insets::ZERO)
-                    .with_icon_size(15.0)
-                    .with_icon("link-external");
-                button.set_animated(false);
-                let button = self.ui.add(button);
+                let button = self.ui.add(Button::of(Icon::OwnWindow));
                 self.ui.set_z(button, PILL_Z);
                 self.shell_state.engine_pill.button = Some(button);
-                let rim = self.ui.add(Rim);
-                self.ui.set_z(rim, PILL_Z - 1);
-                self.shell_state.engine_pill.rim = Some(rim);
                 button
             }
         };
-        let place = |from_right: f32, width: f32| Style {
-            anchor: Origin::TopRight,
-            pivot: Some(Origin::TopRight),
-            position: vec2(-from_right, y),
-            size: vec2(width, PILL_H),
-            ..Style::default()
-        };
         self.ui.set_visible(button, true);
-        self.ui.set_style(button, place(from_right, WIDTH));
-        if let Some(rim) = self.shell_state.engine_pill.rim {
-            self.ui.set_visible(rim, is_out);
-            self.ui.set_style(rim, place(from_right, WIDTH + width));
-        }
+        self.ui.set_style(
+            button,
+            Style {
+                anchor: Origin::TopRight,
+                pivot: Some(Origin::TopRight),
+                position: vec2(-from_right, y),
+                size: vec2(WIDTH, height::BUTTON),
+                ..Style::default()
+            },
+        );
         let keys = shortcut_for_command_id(OUT, &self.keybindings.borrow()).map(keys_shown).unwrap_or_default();
         let (of_engine, of_button) = if is_out {
             ("The engine workspace is in its own window. Click to bring it to the front".to_owned(), "Bring its window to the front".to_owned())
@@ -111,20 +82,16 @@ impl HexApp {
         };
         self.ui.set_tooltip(engine, Some(&of_engine));
         self.ui.set_tooltip(button, Some(of_button.trim_end()));
-        for id in [engine, button] {
-            if let Some(button) = self.ui.get_mut::<Button>(id).filter(|_| is_out) {
-                button.set_tone(Tone::Accent);
+        for (id, usual) in [(engine, Weight::Plain), (button, Weight::Faint)] {
+            if let Some(button) = self.ui.get_mut::<Button>(id) {
+                button.set_weight(if is_out { Weight::Lit } else { usual });
             }
-        }
-        if let Some(button) = self.ui.get_mut::<Button>(button).filter(|_| !is_out) {
-            button.set_tone(Tone::Neutral);
         }
     }
 
     pub(super) fn shell_hide_engine_pill(&mut self) {
-        let pill = &self.shell_state.engine_pill;
-        for id in [pill.button, pill.rim].into_iter().flatten() {
-            self.ui.set_visible(id, false);
+        if let Some(button) = self.shell_state.engine_pill.button {
+            self.ui.set_visible(button, false);
         }
     }
 

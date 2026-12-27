@@ -39,7 +39,10 @@ icons! {
         Pause "debug-pause", Stop "debug-stop", Step "debug-step-over", Back "debug-step-back", Continue "debug-continue",
         More "ellipsis", Gear "settings-gear", Warning "warning", Save "save", File "file", Layers "layers", Record "record",
         Reset "discard", Trash "trash", Edit "edit", Open "go-to-file", List "list-flat", Cards "gripper",
-        Dock "sign-in", Dash "dash", Error "error",
+        Dock "sign-in", Dash "dash", Error "error", Up "chevron-up", ArrowLeft "arrow-left", ArrowRight "arrow-right",
+        ArrowUp "arrow-up", ArrowDown "arrow-down", Files "files", Git "source-control", Agent "robot", Outline "list-tree",
+        Debug "debug-alt", Tests "beaker", Extensions "extensions", Code "code", Package "package", Terminal "terminal",
+        Split "split-horizontal", Preview "open-preview", OwnWindow "link-external", Whole "screen-full", Usual "screen-normal",
     }
 }
 

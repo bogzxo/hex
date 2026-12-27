@@ -519,14 +519,7 @@ impl HexApp {
                 "extensions" => self.extensions_is_open(),
                 _ => continue,
             };
-            if self
-                .ui
-                .get::<Button>(widget)
-                .is_some_and(|button| button.selected() != want)
-                && let Some(button) = self.ui.get_mut::<Button>(widget)
-            {
-                button.set_selected(want);
-            }
+            crate::look::choose(&mut self.ui, widget, want);
         }
     }
 

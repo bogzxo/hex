@@ -34,8 +34,7 @@ pub use frame::{
     caption_look, glass_caption, solid_caption,
 };
 pub use icons::{
-    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, activity_icon_char,
-    bottom_tab_icon_char, bottom_tab_icon_name, icon_char, names as icon_names, sidebar_icon_char, sidebar_icon_name,
+    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, icon_char, names as icon_names,
 };
 pub use menus::{
     ComparisonMenu, EditorShows, MainMenuController, MenuState, TabMenuAction, TabMenuFacts, TerminalMenu,
@@ -53,8 +52,6 @@ use horizon_graphics::Font;
 use horizon_ui::Ui;
 use horizon_ui::skin::{SkinLoadError, SkinPack};
 use horizon_ui::theme::Theme as UiTheme;
-
-use crate::bridge::{BottomTab, SidebarView};
 
 /// Errors produced when resolving or loading a Hex theme.
 #[derive(Debug, thiserror::Error)]
@@ -425,26 +422,6 @@ impl Theme {
     #[must_use]
     pub fn codicon(name: &str) -> Option<char> {
         icons::icon_char(name)
-    }
-
-    #[must_use]
-    pub const fn sidebar_icon(view: SidebarView) -> &'static str {
-        icons::sidebar_icon_name(view)
-    }
-
-    #[must_use]
-    pub fn sidebar_icon_char(view: SidebarView) -> Option<char> {
-        icons::sidebar_icon_char(view)
-    }
-
-    #[must_use]
-    pub const fn bottom_tab_icon(tab: BottomTab) -> &'static str {
-        icons::bottom_tab_icon_name(tab)
-    }
-
-    #[must_use]
-    pub fn bottom_tab_icon_char(tab: BottomTab) -> Option<char> {
-        icons::bottom_tab_icon_char(tab)
     }
 
     // ---- Catalog queries ------------------------------------------------------------------------

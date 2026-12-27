@@ -65,6 +65,8 @@ pub(super) struct TestingState {
     /// The side bar view the explorer was shown over, to notice another one was picked.
     shown_over: Option<SidebarView>,
     seen_revision: Option<u64>,
+    /// How many tests passed and failed, and the revision this was counted at.
+    ran: (u64, (usize, usize)),
     roots_wait: f32,
     after_discovery: Option<AfterDiscovery>,
     debug_request: Option<TestDebugRequest>,
@@ -515,6 +517,10 @@ impl super::HexApp {
             self.testing_sync_roots(false);
         }
         self.testing_state.controller.poll();
+        let revision = self.testing_state.controller.revision();
+        if self.testing_state.ran.0 != revision {
+            self.testing_state.ran = (revision, self.testing_state.controller.ran());
+        }
 
         for notice in self.testing_state.controller.take_notices() {
             self.set_status(notice.text, notice.is_error);
@@ -540,6 +546,11 @@ impl super::HexApp {
         }
 
         self.testing_refresh_panel();
+    }
+
+    /// How many tests passed and how many failed, of those that ran.
+    pub(super) const fn testing_ran(&self) -> (usize, usize) {
+        self.testing_state.ran.1
     }
 
     /// The panel gets the controller's view whenever it changed.

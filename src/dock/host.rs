@@ -24,11 +24,11 @@ use crate::editor::{SPLIT_GAP, SideBySideDiff};
 
 use super::layout::FocusRegion;
 
-/// Default height of the center document tab strip in logical pixels (`ThemeMetrics::TAB_STRIP_H`).
-pub const CENTER_TAB_BAR_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::TAB_STRIP_H;
+/// Default height of the center document tab strip in logical pixels.
+pub const CENTER_TAB_BAR_HEIGHT: f32 = crate::look::height::HEAD;
 
 /// Room before the first editor tab (the tab row is not flush against the sidebar divider).
-const TAB_LEFT_INSET: f32 = 6.0;
+const TAB_LEFT_INSET: f32 = crate::look::space::TIGHT;
 
 /// The part of a tab row that its strip uses. The strip leaves room for the buttons at the right
 /// by itself ([`TabStripView::set_trailing_inset`]), so it's not taken off here as well.

@@ -152,6 +152,21 @@ impl TestController {
         })
     }
 
+    /// How many tests passed and how many failed, of those that ran.
+    #[must_use]
+    pub fn ran(&self) -> (usize, usize) {
+        let mut ran = (0, 0);
+        for cases in self.results.values() {
+            let has = |outcome| cases.iter().any(|case| case.result.outcome == outcome);
+            if has(TestOutcome::Failed) {
+                ran.1 += 1;
+            } else if has(TestOutcome::Passed) {
+                ran.0 += 1;
+            }
+        }
+        ran
+    }
+
     /// The notices (each said once) since last asked.
     pub fn take_notices(&mut self) -> Vec<TestNotice> {
         std::mem::take(&mut self.notices)

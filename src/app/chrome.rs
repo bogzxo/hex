@@ -19,7 +19,6 @@ use horizon::desktop::{
 use horizon::prelude::*;
 use horizon_graphics::Font;
 use horizon_layout::{Fill, Style};
-use horizon_ui::controls::Button;
 use horizon_ui::panels::{StatusBar, TitleBar};
 use horizon_ui::{Action, Ui, WidgetId};
 
@@ -28,8 +27,10 @@ use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
+use crate::look::parts::{Joins, Weight};
+use crate::look::{Button, Icon, Look, Shape, Tone, choose, height, icon, line, say, space, text};
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
-use crate::theme::{WelcomeStep, bottom_tab_icon_name};
+use crate::theme::WelcomeStep;
 
 /// The slim panel strip above the status bar, in the UI's units.
 pub(super) const STRIP_H: f32 = crate::dock::COLLAPSED_BOTTOM_STRIP_HEIGHT;
@@ -40,10 +41,11 @@ const BOUNDS_SETTLE: f32 = 0.75;
 #[derive(Default)]
 pub(super) struct ChromeState {
     built: bool,
-    strip: Vec<(BottomTab, WidgetId)>,
+    strip: Vec<(StripWord, WidgetId)>,
     strip_expand: Option<WidgetId>,
     strip_shown: bool,
-    strip_problems: Option<usize>,
+    /// What the words of the strip were last written for.
+    strip_says: Option<[usize; 5]>,
     work_slot: Option<usize>,
     work_text: String,
     taskbar_busy: bool,
@@ -64,119 +66,42 @@ pub(super) struct ChromeState {
     props_for_designer: Option<bool>,
     /// The Command Center and the tab toolbar: their buttons, and whether they are on show.
     bars: Bars,
-    center_key: Option<[u32; 7]>,
-    center_search_label: String,
+    center_key: Option<[u32; 8]>,
     toolbar_key: Option<([u32; 4], bool, bool)>,
-    /// The 10px rounded card border around the centre workspace; paint only, never hit.
-    card: Option<WidgetId>,
-    /// The 3x18 accent pill at the left of the active rail button.
-    rail_accent: Option<WidgetId>,
-    /// Paint-only 1px seam overlay along the bottom of the title bar so rounded-island themes
-    /// cleanly separate the top bar from islands and flush themes draw one continuous hairline.
-    top_seam: Option<WidgetId>,
-    /// Paint-only ground layer behind all four modes (`Dawn`, `Engine`, `Agentic`, `Dusk`) so
-    /// island insets and side margins never leave unpainted `alpha = 0` gaps.
+    /// Paint-only ground layer behind all four modes (`Dawn`, `Engine`, `Agentic`, `Dusk`), so that nothing is left unpainted.
     body_ground: Option<WidgetId>,
     /// The Windows backdrop and the frame's dark mode last asked of the window: `(kind, dark)`.
     backdrop_sent: Option<(BackdropKind, bool)>,
 }
 
-/// The Command Center's buttons on the title bar (C# `CommandCenter`).
+/// A word of the strip that is left of the closed panel. Tests are in the side bar, but how they went belongs here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StripWord {
+    Panel(BottomTab),
+    Tests,
+}
+
+/// The Command Center's buttons on the title bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CenterItem {
     Back,
     Forward,
     Search,
-    Profile,
 }
 
-/// C#'s inner rounded keycap pill (`Ctrl+P`) drawn inside the Command Center's search box
-/// using Horizon.UI's root `paint_keycap` (`20px` tall, `radius 4`).
-struct KeycapPill(String);
+/// Behind the icons of the activity bar.
+pub(super) struct ActivityBar;
 
-impl horizon_ui::Widget for KeycapPill {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
+impl horizon_ui::Widget for ActivityBar {
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
         available
     }
 
     fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        let r = ctx.bounds;
-        // Against the box's end, as wide as the keys of this system are written.
-        let px = ctx.theme.type_scale().caption.size;
-        let width = (ctx.font.measure(&self.0, px).x + 12.0).max(20.0);
-        let _ = horizon_ui::paint_keycap(
-            ctx.canvas,
-            ctx.font,
-            &self.0,
-            Vec2::new(r.right() - width, r.y + (r.height - 20.0).max(0.0) * 0.5),
-            ctx.theme,
-        );
-    }
-}
-
-/// The active rail button's accent: a 3px wide, 18px tall pill in the theme accent at the rail's edge.
-struct RailAccent;
-
-impl horizon_ui::Widget for RailAccent {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        ctx.canvas.rounded_rect(ctx.bounds, 1.5, ctx.theme.accent);
-    }
-}
-
-/// The 1px `rgba(255,255,255,0.06)` rounded card border C# draws around the centre workspace.
-/// It only paints: the pointer passes through to what is under it.
-struct CardFrame;
-
-impl horizon_ui::Widget for CardFrame {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        ctx.canvas
-            .stroke_rect(ctx.bounds, 10.0, 1.0, ctx.theme.hairline());
-    }
-}
-
-/// Paint-only 1px strip at `y = TITLE_BAR_H - 1.0` neutralizing `TitleBar`'s built-in bottom border
-/// in rounded-island themes (`theme.canvas()`) or drawing one continuous `1px` `theme.hairline()`
-/// across the full window width in flush themes.
-struct TopBarSeam {
-    flush: bool,
-}
-
-impl horizon_ui::Widget for TopBarSeam {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        if self.flush {
-            ctx.canvas.fill_rect(ctx.bounds, ctx.theme.surface);
-            ctx.canvas.fill_rect(ctx.bounds, ctx.theme.hairline());
-        } else {
-            ctx.canvas.fill_rect(ctx.bounds, ctx.theme.canvas());
-        }
+        let area = ctx.bounds;
+        ctx.canvas.fill_rect(area, ctx.theme.bar());
+        let line = Rect::new(area.right() - line::THIN, area.y, line::THIN, area.height);
+        ctx.canvas.fill_rect(line, ctx.theme.line());
     }
 }
 
@@ -185,6 +110,8 @@ impl horizon_ui::Widget for TopBarSeam {
 /// active; otherwise stays 100% opaque so no Win32 white client rect ever bleeds through margins.
 struct BodyGround {
     backdrop_translucent: bool,
+    /// How high the strip of the closed panel is at its end, which has a line above it.
+    strip: f32,
 }
 
 impl horizon_ui::Widget for BodyGround {
@@ -197,7 +124,7 @@ impl horizon_ui::Widget for BodyGround {
     }
 
     fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
-        let base = ctx.theme.ground();
+        let base = ctx.theme.panel();
         let fill = if self.backdrop_translucent {
             let alpha = if ctx.theme.is_dark() { 0.42 } else { 0.52 };
             base.with_alpha(alpha)
@@ -205,6 +132,10 @@ impl horizon_ui::Widget for BodyGround {
             base.with_alpha(1.0)
         };
         ctx.canvas.fill_rect(ctx.bounds, fill);
+        if self.strip > 0.0 {
+            let line = Rect::new(ctx.bounds.x, ctx.bounds.bottom() - self.strip, ctx.bounds.width, line::THIN);
+            ctx.canvas.fill_rect(line, ctx.theme.line());
+        }
     }
 }
 
@@ -216,7 +147,6 @@ enum ToolItem {
     OpenInEngine,
     Run,
     RunMenu,
-    Config,
 }
 
 /// The Command Center and the tab toolbar: their buttons, and whether they are on show.
@@ -224,34 +154,19 @@ enum ToolItem {
 struct Bars {
     center: Vec<(CenterItem, WidgetId)>,
     center_shown: bool,
-    /// The `Ctrl+P` keycap inside the right end of the search box.
-    keycap: Option<WidgetId>,
     toolbar: Vec<(ToolItem, WidgetId)>,
     toolbar_shown: bool,
 }
 
-/// Width of the Command Center's icon buttons and of the gap between its parts.
-const CENTER_ICON_W: f32 = 26.0;
-/// Back and Forward sit 4 apart; the nav arrows, the search pill and the profile pill 8 apart.
-const CENTER_NAV_GAP: f32 = 4.0;
-const CENTER_SECTION_GAP: f32 = 8.0;
-const CENTER_H: f32 = 30.0;
-const CENTER_GAP: f32 = 4.0;
-const CENTER_SEARCH_MAX: f32 = 420.0;
-const CENTER_SEARCH_MIN: f32 = 160.0;
-/// The search box's width the profile pill makes way for.
-const CENTER_SEARCH_KEEP: f32 = 240.0;
-const CENTER_PROFILE_W: f32 = 96.0;
-/// The room the mode pills take at the right of the title bar, which `shell/` places: four pills
-/// of their text plus 44, `PILL_GAP` apart, 14 from the window buttons.
-const PILL_LABELS: [&str; 4] = ["Code", "Engine", "Agentic", "Terminal"];
-const PILL_EXTRA_W: f32 = 44.0;
-const PILL_GAP: f32 = 4.0;
-const PILLS_TO_BUTTONS: f32 = 14.0;
+/// The field that opens Quick Open is as wide as this, or as there is room for.
+const SEARCH_MAX: f32 = 420.0;
+const SEARCH_MIN: f32 = 160.0;
+/// The same in a window that is narrower than [`NARROW`].
+const SEARCH_NARROW: f32 = 280.0;
+const NARROW: f32 = 1100.0;
+const SEARCH_ALL: &str = "Search files, symbols and commands";
 /// Where the Command Center and the tab toolbar stand among the widgets of the window.
 const BARS_Z: i32 = 10;
-/// Height of the buttons of the tab toolbar.
-const TOOL_H: f32 = 24.0;
 
 /// Sets what a widget is placed at when it isn't already, so a steady chrome does not ask for a
 /// layout every frame.
@@ -306,136 +221,64 @@ impl HexApp {
 
         // The panel strip.
         self.chrome.strip.clear();
-        for tab in [BottomTab::Problems, BottomTab::Output, BottomTab::DebugConsole, BottomTab::Terminal] {
-            let mut button = Button::new(tab.label());
-            button.set_flat(true);
-            let _ = button.set_icon(bottom_tab_icon_name(tab));
-            let id = self.ui.add(button);
-            self.ui.set_tooltip(id, Some(tab.label()));
-            self.chrome.strip.push((tab, id));
+        let panels = [BottomTab::Terminal, BottomTab::Problems, BottomTab::Output, BottomTab::DebugConsole];
+        for word in panels.map(StripWord::Panel).into_iter().chain([StripWord::Tests]) {
+            let name = match word {
+                StripWord::Panel(tab) => tab.label(),
+                StripWord::Tests => "Tests",
+            };
+            let id = self.ui.add(Button::new(name).shaped(Shape::Word));
+            self.chrome.strip.push((word, id));
         }
-        let expand = Button::new("")
-            .with_flat(true)
-            .with_focusable(false)
-            .with_padding(horizon_core::Insets::ZERO)
-            .with_icon_size(14.0)
-            .with_icon("chevron_up");
-        let expand_id = self.ui.add(expand);
-        self.ui.set_tooltip(expand_id, Some("Open Panel"));
-        self.chrome.strip_expand = Some(expand_id);
+        let expand = self.ui.add(Button::of(Icon::ArrowUp));
+        self.ui.set_tooltip(expand, Some("Open Panel"));
+        self.chrome.strip_expand = Some(expand);
         self.chrome.strip_shown = true;
         self.chrome_build_bars();
     }
 
-    /// One flat icon-only button using native `horizon_ui::controls::Button`.
-    fn chrome_icon_button(&mut self, icon: &'static str, icon_px: f32, tip: &str) -> WidgetId {
-        let mut button = Button::new("")
-            .with_flat(true)
-            .with_focusable(false)
-            .with_padding(horizon_core::Insets::ZERO)
-            .with_icon_size(icon_px)
-            .with_icon(icon);
-        button.set_animated(false);
-        let id = self.ui.add(button);
-        self.ui.set_z(id, BARS_Z);
-        self.ui.set_tooltip(id, Some(&keys_shown(tip)));
-        self.ui.set_visible(id, false);
-        id
-    }
-
-    /// One flat button of the bars.
-    fn chrome_bar_button(&mut self, label: &str, icon: &str, tip: &str) -> WidgetId {
-        let mut button = Button::new(label);
-        button.set_flat(true);
-        button.set_animated(false);
-        if !icon.is_empty() {
-            let _ = button.set_icon(icon);
-        }
-        let id = self.ui.add(button);
-        self.ui.set_z(id, BARS_Z);
-        self.ui.set_tooltip(id, Some(&keys_shown(tip)));
-        self.ui.set_visible(id, false);
-        id
-    }
-
     /// The Command Center on the title bar and the toolbar of the tab row, hidden until laid out.
     fn chrome_build_bars(&mut self) {
-        let back = format!("Go Back ({GO_BACK})");
-        let forward = format!("Go Forward ({GO_FORWARD})");
-        let center: [(CenterItem, &str, &'static str, &str); 4] = [
-            (CenterItem::Back, "", "arrow_left", &back),
-            (CenterItem::Forward, "", "arrow_right", &forward),
+        let center = [
+            (CenterItem::Back, Button::of(Icon::ArrowLeft), format!("Go Back ({GO_BACK})")),
+            (CenterItem::Forward, Button::of(Icon::ArrowRight), format!("Go Forward ({GO_FORWARD})")),
             (
                 CenterItem::Search,
-                "Search files, symbols & commands...",
-                "search",
-                "Quick Open (Ctrl+P)",
-            ),
-            (
-                CenterItem::Profile,
-                "Default",
-                "account",
-                "Settings profile",
+                Button::new(SEARCH_ALL).with_keys(keys_shown("Ctrl+P")).shaped(Shape::Field),
+                "Quick Open (Ctrl+P)".to_owned(),
             ),
         ];
-        for (item, label, icon, tip) in center {
-            let id = match item {
-                CenterItem::Back | CenterItem::Forward => self.chrome_icon_button(icon, 14.0, tip),
-                _ => self.chrome_bar_button(label, icon, tip),
-            };
-            if item == CenterItem::Search {
-                if let Some(button) = self.ui.get_mut::<Button>(id) {
-                    button.set_flat(false);
-                    button.set_align_origin(Origin::Left);
-                }
-            } else if item == CenterItem::Profile {
-                // The Default pill keeps its 1px border like C#'s.
-                if let Some(button) = self.ui.get_mut::<Button>(id) {
-                    button.set_flat(false);
-                }
-            }
+        for (item, button, tip) in center {
+            let id = self.chrome_add_button(button, &tip);
             self.chrome.bars.center.push((item, id));
         }
-        let keycap = self.ui.add(KeycapPill(keys_shown("Ctrl+P")));
-        // Above the Search button it sits inside, or the button paints over it.
-        self.ui.set_z(keycap, BARS_Z + 1);
-        self.chrome.bars.keycap = Some(keycap);
-        let tools: [(ToolItem, &str, &'static str, &str); 5] = [
-            (
-                ToolItem::Split,
-                "",
-                "split_horizontal",
-                "Split Editor (Ctrl+\\)",
-            ),
+        let run = Button::new("Run").with_icon(Icon::Play).with_keys(keys_shown("F5")).weighing(Weight::Go).joined(Joins::Right);
+        let tools = [
+            (ToolItem::Split, Button::of(Icon::Split), "Split Editor (Ctrl+\\)"),
             (
                 ToolItem::OpenInEngine,
-                "Open in Engine",
-                "open_preview",
+                Button::new("Open in Engine").with_icon(Icon::Package),
                 "Edit this scene or prefab in the Engine",
             ),
-            (ToolItem::Run, "Run", "play", "Run (F5)"),
+            (ToolItem::Run, run, "Run (F5)"),
             (
                 ToolItem::RunMenu,
-                "",
-                "chevron_down",
+                Button::default().that_opens().weighing(Weight::Go).joined(Joins::Left),
                 "Run and Debug options",
             ),
-            (ToolItem::Config, "Config: Debug", "", "Run configuration"),
         ];
-        for (item, label, icon, tip) in tools {
-            let id = match item {
-                ToolItem::Split => self.chrome_icon_button(icon, 15.0, tip),
-                ToolItem::RunMenu => self.chrome_icon_button(icon, 13.0, tip),
-                _ => self.chrome_bar_button(label, icon, tip),
-            };
-            if item == ToolItem::Run {
-                if let Some(button) = self.ui.get_mut::<Button>(id) {
-                    button.set_flat(false);
-                    let _ = button.set_tone_name("success");
-                }
-            }
+        for (item, button, tip) in tools {
+            let id = self.chrome_add_button(button, tip);
             self.chrome.bars.toolbar.push((item, id));
         }
+    }
+
+    fn chrome_add_button(&mut self, button: Button, tip: &str) -> WidgetId {
+        let id = self.ui.add(button);
+        self.ui.set_z(id, BARS_Z);
+        self.ui.set_tooltip(id, Some(&keys_shown(tip)));
+        self.ui.set_visible(id, false);
+        id
     }
 
     fn chrome_show_bar(&mut self, ids: Vec<WidgetId>, shown: bool) {
@@ -450,51 +293,12 @@ impl HexApp {
         if self.chrome.bars.center.is_empty() {
             return;
         }
-        self.chrome_layout_top_seam(size);
         self.chrome_layout_center(size);
         self.chrome_layout_toolbar(tab_rect);
     }
 
-    /// Synchronizes the 1px top-bar bottom seam widget so rounded-island themes have no stub or
-    /// double hairline beneath the title bar, while flush themes get one continuous `1px` rule.
-    fn chrome_layout_top_seam(&mut self, size: Vec2) {
-        let seam = match self.chrome.top_seam {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(TopBarSeam {
-                    flush: self.theme.is_flush(),
-                });
-                self.ui.set_z(id, BARS_Z - 1);
-                self.chrome.top_seam = Some(id);
-                id
-            }
-        };
-        let show = !self.shell_frame_decorated() && size.x > 0.0;
-        self.ui.set_visible(seam, show);
-        if !show {
-            return;
-        }
-        let flush = self.theme.is_flush();
-        if let Some(widget) = self.ui.get_mut::<TopBarSeam>(seam) {
-            widget.flush = flush;
-        }
-        let bar_h = self
-            .title_bar
-            .and_then(|id| self.ui.get::<TitleBar>(id))
-            .map_or(super::TITLE_BAR_H, TitleBar::bar_height);
-        place(
-            &mut self.ui,
-            seam,
-            vec2(0.0, (bar_h - 1.0).max(0.0).round()),
-            vec2(size.x.ceil(), 1.0),
-        );
-    }
-
-    /// The widgets of the center group on the title bar.
     fn chrome_center_ids(&self) -> Vec<WidgetId> {
-        let mut ids: Vec<WidgetId> = self.chrome.bars.center.iter().map(|&(_, id)| id).collect();
-        ids.extend(self.chrome.bars.keycap);
-        ids
+        self.chrome.bars.center.iter().map(|&(_, id)| id).collect()
     }
 
     fn chrome_layout_center(&mut self, size: Vec2) {
@@ -534,6 +338,8 @@ impl HexApp {
                 h.wrapping_mul(16777619) ^ u32::from(b)
             });
         let pills_w = self.shell_mode_pills_width();
+        // Back and Forward go through places in the code.
+        let has_arrows = !self.mode_covers_workbench();
         let key = [
             size.x.round().to_bits(),
             size.y.round().to_bits(),
@@ -542,37 +348,18 @@ impl HexApp {
             menu_end.round().to_bits(),
             pills_w.round().to_bits(),
             ws_hash,
+            u32::from(has_arrows),
         ];
         if self.chrome.center_key == Some(key) {
             return;
         }
         self.chrome.center_key = Some(key);
 
-        let pills = if pills_w > 0.0 {
-            pills_w
-        } else {
-            let font = self.ui.font.clone();
-            let px = self
-                .theme
-                .typography()
-                .ui_px(&font, horizon_ui::theme::TextRole::Body);
-            PILL_LABELS
-                .iter()
-                .map(|label| (font.measure(label, px).x + PILL_EXTRA_W).ceil())
-                .sum::<f32>()
-                + PILL_GAP * (PILL_LABELS.len() as f32 - 1.0)
-                + PILLS_TO_BUTTONS
-        };
-        let right_limit = size.x - (room + pills + 16.0);
-        let left_limit = menu_end + 16.0;
-        let avail = right_limit - left_limit;
-
-        let nav = CENTER_ICON_W * 2.0 + CENTER_NAV_GAP + CENTER_SECTION_GAP;
-        let tail = CENTER_SECTION_GAP + CENTER_PROFILE_W;
-        let with_tail = avail >= nav + CENTER_SEARCH_KEEP + tail;
-        let tail_w = if with_tail { tail } else { 0.0 };
-        let fits = avail >= nav + CENTER_SEARCH_MIN;
-        if !fits {
+        let left_limit = menu_end + space::STEP;
+        let right_limit = size.x - (room + pills_w + space::STEP);
+        let arrows = if has_arrows { height::BUTTON * 2.0 + space::TIGHT + space::GAP } else { 0.0 };
+        let avail = right_limit - left_limit - arrows;
+        if avail < SEARCH_MIN {
             if self.chrome.bars.center_shown {
                 self.chrome.bars.center_shown = false;
                 let ids = self.chrome_center_ids();
@@ -580,78 +367,28 @@ impl HexApp {
             }
             return;
         }
-        let search_cap = if size.x < 1100.0 {
-            280.0
-        } else {
-            CENTER_SEARCH_MAX
-        };
-        let search_w = (avail - nav - tail_w).clamp(CENTER_SEARCH_MIN, search_cap);
-        let group_w = nav + search_w + tail_w;
-        let x0 = (size.x * 0.5 - group_w * 0.5)
-            .max(left_limit)
-            .min((right_limit - group_w).max(left_limit));
-        let y = ((height - CENTER_H) * 0.5).max(0.0).round();
-
-        let mut x = x0;
-        let mut visible: Vec<(WidgetId, bool)> = Vec::new();
-        let show_keycap = search_w >= 210.0;
-        let long_label = match ws_name.as_deref() {
-            Some(name) => format!("Search {name}..."),
-            None => "Search files, symbols & commands...".to_owned(),
-        };
-        let keycap_reserve = if show_keycap { 62.0 } else { 10.0 };
-        let font = self.ui.font.clone();
-        let px = self
-            .theme
-            .typography()
-            .ui_px(&font, horizon_ui::theme::TextRole::Body);
-        let search_long = font.measure(&long_label, px).x + 44.0 + keycap_reserve <= search_w;
-        let wanted_label = if search_long {
-            long_label.as_str()
-        } else {
-            "Search..."
-        };
+        let most = if size.x < NARROW { SEARCH_NARROW } else { SEARCH_MAX };
+        let wide = avail.clamp(SEARCH_MIN, most);
+        // The field is in the middle of the window, where it stays in every workspace, unless the menus or the tabs of the
+        // workspaces need the room.
+        let search_x = ((size.x - wide) * 0.5).min(right_limit - wide).max(left_limit + arrows).round();
+        let y = ((height - height::BUTTON) * 0.5).max(0.0).round();
+        let long = ws_name.map_or_else(|| SEARCH_ALL.to_owned(), |name| format!("Search {name}"));
+        let has_room = self.ui.font.measure(&long, text::NAME).x + space::GAP * 2.0 <= wide;
+        let said = if has_room { long.as_str() } else { "Search" };
         for (item, id) in self.chrome.bars.center.clone() {
-            let width = match item {
-                CenterItem::Back | CenterItem::Forward => CENTER_ICON_W,
-                CenterItem::Search => {
-                    if self.chrome.center_search_label != wanted_label {
-                        if let Some(btn) = self.ui.get_mut::<Button>(id) {
-                            btn.label = wanted_label.to_owned();
-                        }
-                        self.chrome.center_search_label = wanted_label.to_owned();
-                    }
-                    search_w
-                }
-                CenterItem::Profile => CENTER_PROFILE_W,
+            let (x, width, shown) = match item {
+                CenterItem::Back => (search_x - arrows, height::BUTTON, has_arrows),
+                CenterItem::Forward => (search_x - space::GAP - height::BUTTON, height::BUTTON, has_arrows),
+                CenterItem::Search => (search_x, wide, true),
             };
-            let tail_item = matches!(item, CenterItem::Profile);
-            if tail_item && !with_tail {
-                visible.push((id, false));
-                continue;
-            }
-            place(&mut self.ui, id, vec2(x.round(), y), vec2(width, CENTER_H));
-            visible.push((id, true));
             if item == CenterItem::Search
-                && let Some(keycap) = self.chrome.bars.keycap
+                && self.ui.get::<Button>(id).is_some_and(|button| button.text() != said)
+                && let Some(button) = self.ui.get_mut::<Button>(id)
             {
-                let kw = 48.0;
-                place(
-                    &mut self.ui,
-                    keycap,
-                    vec2((x + width - kw - 6.0).round(), y + 4.0),
-                    vec2(kw, CENTER_H - 8.0),
-                );
-                visible.push((keycap, show_keycap));
+                button.set_text(said);
             }
-            x += width
-                + match item {
-                    CenterItem::Back => CENTER_NAV_GAP,
-                    CenterItem::Forward | CenterItem::Search => CENTER_SECTION_GAP,
-                    _ => CENTER_GAP,
-                };
-        }
-        for (id, shown) in visible {
+            place(&mut self.ui, id, vec2(x, y), vec2(width, height::BUTTON));
             self.ui.set_visible(id, shown);
         }
         self.chrome.bars.center_shown = true;
@@ -705,36 +442,19 @@ impl HexApp {
             return;
         }
         let font = self.ui.font.clone();
-        let px = self
-            .theme
-            .typography()
-            .ui_px(&font, horizon_ui::theme::TextRole::Body);
-        let y = (tab_rect.y + (tab_rect.height - TOOL_H) * 0.5).round();
-        let mut right = tab_rect.right() - 8.0;
+        let y = (tab_rect.y + (tab_rect.height - height::BUTTON) * 0.5).round();
+        let mut right = tab_rect.right() - space::GAP;
         for (item, id) in self.chrome.bars.toolbar.clone().into_iter().rev() {
-            let width = match item {
-                ToolItem::Split => 28.0,
-                ToolItem::OpenInEngine if !entity_open => continue,
-                ToolItem::OpenInEngine => (font.measure("Open in Engine", px).x + 44.0).ceil(),
-                ToolItem::Run => (font.measure("Run", px).x + 44.0).ceil(),
-                ToolItem::RunMenu => 22.0,
-                ToolItem::Config => (font.measure("Config: Debug", px).x + 24.0).ceil(),
-            };
+            if item == ToolItem::OpenInEngine && !entity_open {
+                continue;
+            }
+            let width = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
             right -= width;
-            place(
-                &mut self.ui,
-                id,
-                vec2(right.round(), y),
-                vec2(width, TOOL_H),
-            );
-            // The run button and its arrow are one piece.
-            right -= if item == ToolItem::RunMenu {
-                1.0
-            } else {
-                CENTER_GAP
-            };
+            place(&mut self.ui, id, vec2(right.round(), y), vec2(width, height::BUTTON));
+            // Run and its arrow are one piece.
+            right -= if item == ToolItem::RunMenu { space::HAIR } else { space::TIGHT };
         }
-        let reserve = (tab_rect.right() - right + 8.0).max(0.0);
+        let reserve = (tab_rect.right() - right + space::INNER).max(0.0);
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
         {
@@ -775,37 +495,28 @@ impl HexApp {
         let font = self.ui.font.clone();
         let shown =
             !self.bottom_visible && !self.dawn_chrome_hidden() && !self.mode_covers_workbench();
-        let strip_y = size.y - STATUS_BAR_H - bottom - STRIP_H;
-        let mut sx = left + 10.0;
-        for &(tab, id) in &self.chrome.strip.clone() {
-            let used = match tab {
-                BottomTab::Problems => self.guidance_is_visible(Feature::Problems),
-                BottomTab::Terminal => self.guidance_is_visible(Feature::Terminal),
-                BottomTab::DebugConsole => self.guidance_is_visible(Feature::DebugPanel),
-                BottomTab::Output => true,
+        let y = size.y - STATUS_BAR_H - bottom - STRIP_H + ((STRIP_H - height::BUTTON) * 0.5).round();
+        let mut x = left + space::EDGE - space::GAP;
+        for &(word, id) in &self.chrome.strip.clone() {
+            let used = match word {
+                StripWord::Panel(BottomTab::Problems) => self.guidance_is_visible(Feature::Problems),
+                StripWord::Panel(BottomTab::Terminal) => self.guidance_is_visible(Feature::Terminal),
+                StripWord::Panel(BottomTab::DebugConsole) => self.guidance_is_visible(Feature::DebugPanel),
+                StripWord::Panel(BottomTab::Output) => true,
+                StripWord::Tests => self.guidance_is_visible(Feature::Testing),
             };
             self.ui.set_visible(id, shown && used);
             if !used {
                 continue;
             }
-            let w = (font.measure(tab.label(), 12.0).x + 56.0).ceil();
-            place(
-                &mut self.ui,
-                id,
-                vec2(sx, strip_y + 1.0),
-                vec2(w, STRIP_H - 2.0),
-            );
-            sx += w + 2.0;
+            let wide = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
+            place(&mut self.ui, id, vec2(x, y), vec2(wide, height::BUTTON));
+            x += wide;
         }
-        if let Some(expand_id) = self.chrome.strip_expand {
-            self.ui.set_visible(expand_id, shown);
-            let ex = (size.x - 32.0).max(sx);
-            place(
-                &mut self.ui,
-                expand_id,
-                vec2(ex, strip_y + 1.0),
-                vec2(26.0, STRIP_H - 2.0),
-            );
+        if let Some(expand) = self.chrome.strip_expand {
+            self.ui.set_visible(expand, shown);
+            let at = (size.x - space::NEAR - height::BUTTON).max(x);
+            place(&mut self.ui, expand, vec2(at, y), Vec2::splat(height::BUTTON));
         }
         self.chrome.strip_shown = shown;
     }
@@ -857,74 +568,6 @@ impl HexApp {
         );
     }
 
-    /// Puts the 3x18 accent pill 2px in from the rail's left edge, centred on the selected rail
-    /// button (36x36, so 9px of the button above and below it); hidden with no selection or rail.
-    fn chrome_place_rail_accent(&mut self) {
-        let selected = self
-            .activity_buttons
-            .iter()
-            .map(|&(_, id)| id)
-            .chain(self.activity_extra.iter().map(|&(_, id)| id))
-            .find(|&id| self.ui.get::<Button>(id).is_some_and(Button::selected));
-        let rect = selected.and_then(|id| {
-            let style = self.ui.style(id)?;
-            (style.size.y > 0.0 && self.ui.is_visible(id)).then_some((style.position, style.size))
-        });
-        let accent = match self.chrome.rail_accent {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(RailAccent);
-                self.ui.set_z(id, BARS_Z);
-                self.chrome.rail_accent = Some(id);
-                id
-            }
-        };
-        match rect {
-            Some((position, size)) => {
-                self.ui.set_visible(accent, true);
-                place(
-                    &mut self.ui,
-                    accent,
-                    vec2(
-                        position.x - 4.0,
-                        (position.y + (size.y - 18.0) * 0.5).round(),
-                    ),
-                    vec2(3.0, 18.0),
-                );
-            }
-            None => self.ui.set_visible(accent, false),
-        }
-    }
-
-    /// Frames the centre workspace (tab row and body) in the 10px rounded card of C#; hidden while a
-    /// full-window mode owns the screen or the centre has no room.
-    pub(super) fn chrome_layout_card(&mut self, tab_rect: Rect, body: Rect, show: bool) {
-        let card = match self.chrome.card {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(CardFrame);
-                self.ui.set_z(id, BARS_Z - 1);
-                self.chrome.card = Some(id);
-                id
-            }
-        };
-        let rect = if tab_rect.is_empty() {
-            body
-        } else {
-            tab_rect.union(body)
-        };
-        let show = show && !rect.is_empty();
-        self.ui.set_visible(card, show);
-        if show {
-            place(
-                &mut self.ui,
-                card,
-                vec2(rect.x, rect.y),
-                vec2(rect.width, rect.height),
-            );
-        }
-    }
-
     /// Forgets the welcome page's size so it is laid out again (theme, scale or text changed).
     pub(super) fn chrome_welcome_dirty(&mut self) {
         self.chrome.welcome_laid = None;
@@ -949,6 +592,7 @@ impl HexApp {
             None => {
                 let id = self.ui.add(BodyGround {
                     backdrop_translucent: self.theme.backdrop_translucent(),
+                    strip: 0.0,
                 });
                 // Above Aero FrameDecoration (-100), below all mode widgets and activity rail (0).
                 self.ui.set_z(id, -50);
@@ -957,8 +601,10 @@ impl HexApp {
             }
         };
         let translucent = self.theme.backdrop_translucent();
+        let strip = self.chrome_strip_height();
         if let Some(widget) = self.ui.get_mut::<BodyGround>(ground) {
             widget.backdrop_translucent = translucent;
+            widget.strip = strip;
         }
         let width = (size.x - left - right).max(0.0);
         let height = (size.y - top - STATUS_BAR_H - bottom).max(0.0);
@@ -974,9 +620,8 @@ impl HexApp {
         }
     }
 
-    /// Keeps the Activity Bar rail panel aligned with the active surface polarity/translucency.
-    /// In rounded-island themes (`!is_flush`), rail icons sit cleanly on `theme.canvas()` beside
-    /// the rounded workspace island with no protruding sharp box seam.
+    /// The title bar, the activity bar and the line of status have one color, which lets the desktop through where the theme
+    /// does.
     pub(super) fn chrome_sync_activity_surface(&mut self) {
         let translucent = self.theme.backdrop_translucent();
         if let Some(widget) = self
@@ -986,11 +631,7 @@ impl HexApp {
         {
             widget.backdrop_translucent = translucent;
         }
-        let color = if translucent && self.theme.is_flush() {
-            self.ui.theme.surface
-        } else {
-            self.ui.theme.canvas()
-        };
+        let color = self.ui.theme.bar();
         if let Some(panel) = self
             .activity_panel
             .and_then(|id| self.ui.get_mut::<horizon_ui::panels::Panel>(id))
@@ -1000,15 +641,23 @@ impl HexApp {
         // Keep bottom status bar crisp and legible over bright wallpapers on Windows Acrylic.
         let status_color = if translucent {
             let alpha = if self.ui.theme.is_dark() { 0.80 } else { 0.82 };
-            Some(self.ui.theme.surface.with_alpha(alpha))
+            Some(color.with_alpha(alpha))
         } else {
-            None
+            Some(color)
         };
         if let Some(bar) = self
             .status_bar
             .and_then(|id| self.ui.get_mut::<StatusBar>(id))
         {
             bar.color = status_color;
+            bar.hairline = false;
+        }
+        // The decorated frame paints behind the title bar itself.
+        if !self.shell_frame_decorated()
+            && let Some(bar) = self.title_bar.and_then(|id| self.ui.get_mut::<TitleBar>(id))
+        {
+            bar.color = Some(color);
+            bar.hairline = false;
         }
     }
 
@@ -1174,11 +823,7 @@ impl HexApp {
                 && !agents_on
                 && self.sidebar_visible
                 && self.sidebar_view == view;
-            if let Some(button) = self.ui.get_mut::<Button>(id) {
-                if button.selected() != selected {
-                    button.set_selected(selected);
-                }
-            }
+            choose(&mut self.ui, id, selected);
         }
         for &(entry_id, id) in &self.activity_extra {
             let selected = match entry_id {
@@ -1187,25 +832,10 @@ impl HexApp {
                 "agents" => agents_on,
                 _ => false,
             };
-            if let Some(button) = self.ui.get_mut::<Button>(id) {
-                if button.selected() != selected {
-                    button.set_selected(selected);
-                }
-            }
+            choose(&mut self.ui, id, selected);
         }
 
-        self.chrome_place_rail_accent();
-
-        // The strip says how many problems there are, and is there only while the panel is shut.
-        let problems = self.status.errors + self.status.warnings;
-        if self.chrome.strip_problems != Some(problems) {
-            self.chrome.strip_problems = Some(problems);
-            let strip = self.chrome.strip.iter().find(|(tab, _)| *tab == BottomTab::Problems);
-            if let Some(button) = strip.and_then(|&(_, id)| self.ui.get_mut::<Button>(id)) {
-                button.label = format!("Problems {problems}");
-            }
-            self.layout_dirty = true;
-        }
+        self.chrome_say_what_holds();
         if self.chrome.strip_shown
             != (!self.bottom_visible && !self.dawn_chrome_hidden() && !self.mode_covers_workbench())
         {
@@ -1220,6 +850,28 @@ impl HexApp {
         if self.chrome.steps_poll <= 0.0 {
             self.chrome.steps_poll = 0.5;
             self.chrome_feed_welcome();
+        }
+    }
+
+    /// Behind the words of the strip stands how things are: the problems, how the last task went, and how the tests did.
+    fn chrome_say_what_holds(&mut self) {
+        let (errors, warnings) = (self.status.errors, self.status.warnings);
+        let (passed, failed) = self.testing_ran();
+        let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended];
+        if self.chrome.strip_says == Some(holds) {
+            return;
+        }
+        self.chrome.strip_says = Some(holds);
+        for &(word, id) in &self.chrome.strip {
+            let (says, tone) = match word {
+                StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Wrong),
+                StripWord::Panel(BottomTab::Problems) if warnings > 0 => (warnings.to_string(), Tone::Held),
+                StripWord::Panel(BottomTab::Output) => self.terminal_state.last_task.clone().unwrap_or_default(),
+                StripWord::Tests if failed > 0 => (format!("{failed} failed"), Tone::Wrong),
+                StripWord::Tests if passed > 0 => (format!("{passed} passed"), Tone::Go),
+                _ => Default::default(),
+            };
+            self.layout_dirty |= say(&mut self.ui, id, &says, tone);
         }
     }
 
@@ -1270,10 +922,13 @@ impl HexApp {
             .strip
             .iter()
             .find(|&&(_, id)| id == widget)
-            .map(|&(tab, _)| tab);
-        if let Some(tab) = is_strip {
+            .map(|&(word, _)| word);
+        if let Some(word) = is_strip {
             if matches!(action, Action::Pressed) {
-                self.queue.push(AppAction::ShowBottomTab(tab));
+                self.queue.push(match word {
+                    StripWord::Panel(tab) => AppAction::ShowBottomTab(tab),
+                    StripWord::Tests => AppAction::RunCommand("test.explorer".to_owned()),
+                });
             }
             return true;
         }
@@ -1295,7 +950,6 @@ impl HexApp {
                     CenterItem::Back => AppAction::RunCommand("places.back".to_owned()),
                     CenterItem::Forward => AppAction::RunCommand("places.forward".to_owned()),
                     CenterItem::Search => AppAction::OpenQuickOpen,
-                    CenterItem::Profile => AppAction::RunCommand("settings.appearance".to_owned()),
                 });
             }
             return true;
@@ -1314,9 +968,7 @@ impl HexApp {
                         AppAction::RunCommand("engine.open_in_engine".to_owned())
                     }
                     ToolItem::Run => AppAction::RunCommand("debug.continue".to_owned()),
-                    ToolItem::RunMenu | ToolItem::Config => {
-                        AppAction::RevealSidebarView(SidebarView::Tools)
-                    }
+                    ToolItem::RunMenu => AppAction::RevealSidebarView(SidebarView::Tools),
                 });
             }
             return true;

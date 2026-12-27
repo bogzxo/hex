@@ -2,117 +2,75 @@
 
 use horizon_ui::display::codicon_char;
 
-use crate::bridge::{BottomTab, SidebarView};
+use crate::bridge::SidebarView;
+use crate::look::Icon;
 
-/// Codicon name for a primary sidebar activity-bar view.
-#[must_use]
-pub const fn sidebar_icon_name(view: SidebarView) -> &'static str {
-    match view {
-        SidebarView::Explorer => "files",
-        SidebarView::Search => "search",
-        SidebarView::SourceControl => "source_control",
-        SidebarView::Tools => "tools",
-        SidebarView::Settings => "settings_gear",
-    }
-}
-
-/// Codicon glyph for a primary sidebar activity-bar view.
-#[must_use]
-pub fn sidebar_icon_char(view: SidebarView) -> Option<char> {
-    codicon_char(sidebar_icon_name(view))
-}
-
-/// Codicon name for a bottom panel tab.
-#[must_use]
-pub const fn bottom_tab_icon_name(tab: BottomTab) -> &'static str {
-    match tab {
-        BottomTab::Terminal => "terminal",
-        BottomTab::Problems => "warning",
-        BottomTab::Output => "output",
-        BottomTab::DebugConsole => "debug_console",
-    }
-}
-
-/// Codicon glyph for a bottom panel tab.
-#[must_use]
-pub fn bottom_tab_icon_char(tab: BottomTab) -> Option<char> {
-    codicon_char(bottom_tab_icon_name(tab))
-}
-
-/// One button of the activity bar (C# `DawnScene.SideBar.cs`): a vector icon, never letters.
+/// One button of the activity bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivityEntry {
     /// Stable id of the button (`"explorer"`, `"search"`, ...).
     pub id: &'static str,
-    /// Codicon name of its icon.
-    pub icon: &'static str,
+    pub icon: Icon,
     /// What the pointer resting on it says.
     pub tooltip: &'static str,
     /// The sidebar view it shows, `None` for the ones this build has no view for yet.
     pub view: Option<SidebarView>,
 }
 
-/// The eight activity icons in the order C# draws them, top to bottom: Explorer, Search, Source
-/// Control, Agents, Structure, Run and Debug, Testing, Extensions.
+/// The views in the order of the activity bar, from top to bottom.
 pub const ACTIVITY_ENTRIES: [ActivityEntry; 8] = [
     ActivityEntry {
         id: "explorer",
-        icon: "files",
+        icon: Icon::Files,
         tooltip: "Explorer (Ctrl+Shift+E)",
         view: Some(SidebarView::Explorer),
     },
     ActivityEntry {
         id: "search",
-        icon: "search",
+        icon: Icon::Search,
         tooltip: "Search (Ctrl+Shift+F)",
         view: Some(SidebarView::Search),
     },
     ActivityEntry {
         id: "source_control",
-        icon: "source_control",
+        icon: Icon::Git,
         tooltip: "Source Control (Ctrl+Shift+G)",
         view: Some(SidebarView::SourceControl),
     },
     ActivityEntry {
         id: "agents",
-        icon: "robot",
+        icon: Icon::Agent,
         tooltip: "Agents (Ctrl+Alt+A)",
         view: None,
     },
     ActivityEntry {
         id: "structure",
-        icon: "list_tree",
+        icon: Icon::Outline,
         tooltip: "Outline (Ctrl+Shift+O)",
         view: None,
     },
     ActivityEntry {
         id: "run",
-        icon: "debug_alt",
+        icon: Icon::Debug,
         tooltip: "Run & Debug (Ctrl+Shift+D)",
         view: Some(SidebarView::Tools),
     },
     ActivityEntry {
         id: "testing",
-        icon: "beaker",
+        icon: Icon::Tests,
         tooltip: "Testing",
         view: None,
     },
     ActivityEntry {
         id: "extensions",
-        icon: "extensions",
+        icon: Icon::Extensions,
         tooltip: "Extensions (Ctrl+Shift+X)",
         view: None,
     },
 ];
 
 /// The Settings gear at the bottom of the activity bar.
-pub const ACTIVITY_SETTINGS_ICON: &str = "settings_gear";
-
-/// Codicon glyph of an activity bar button, `None` for a name the icon font does not have.
-#[must_use]
-pub fn activity_icon_char(entry: &ActivityEntry) -> Option<char> {
-    codicon_char(entry.icon)
-}
+pub const ACTIVITY_SETTINGS_ICON: Icon = Icon::Gear;
 
 /// Standard workbench Codicon names used across menus, toolbars, trees, and status bar.
 pub mod names {

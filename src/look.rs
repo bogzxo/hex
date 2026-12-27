@@ -9,11 +9,13 @@
 //! undone has no button in the accent, both of its answers weigh the same.
 
 mod icons;
+mod button;
 pub mod mark;
 pub mod parts;
 #[cfg(test)]
 mod tests;
 
+pub use button::{Button, Shape, choose, say};
 pub use icons::Icon;
 pub use mark::Mark;
 
@@ -81,6 +83,16 @@ pub mod height {
     pub const CHIP: f32 = 22.0;
     pub const BADGE: f32 = 18.0;
     pub const STATUS: f32 = 26.0;
+    /// The place of an icon in the activity bar, which is a little wider than high.
+    pub const RAIL: f32 = 42.0;
+    /// The line that is left of the closed panel.
+    pub const STRIP: f32 = 36.0;
+}
+
+/// How wide the parts are that don't follow what is in them.
+pub mod width {
+    /// The activity bar.
+    pub const RAIL: f32 = 48.0;
 }
 
 /// How large an icon is.
@@ -88,6 +100,8 @@ pub mod icon {
     pub const USUAL: f32 = 16.0;
     /// The arrow that folds a part, and the one of a field with a list.
     pub const ARROW: f32 = 12.0;
+    /// One of the activity bar.
+    pub const RAIL: f32 = 22.0;
     /// The mark beside the name of the program.
     pub const MARK: f32 = 80.0;
 }
@@ -192,8 +206,22 @@ impl State {
     }
 }
 
+/// What a small text beside a name is about, which gives it its color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Tone {
+    #[default]
+    Quiet,
+    /// It runs, it passed, it is new.
+    Go,
+    /// It is held or waits for somebody.
+    Held,
+    Wrong,
+}
+
 /// How far text and fill of something go back that can't be used now.
 pub const OFF: f32 = 0.4;
+/// The same for the icon of something that is only for those who look for it.
+pub const FAINT: f32 = 0.6;
 
 /// The colors of a theme by what they are for.
 pub trait Look {
@@ -229,6 +257,15 @@ pub trait Look {
     fn held(&self) -> Color;
     /// Something went wrong.
     fn wrong(&self) -> Color;
+    /// The ink of a small text that is about this.
+    fn tone(&self, tone: Tone) -> Color {
+        match tone {
+            Tone::Quiet => self.quiet(),
+            Tone::Go => self.go(),
+            Tone::Held => self.held(),
+            Tone::Wrong => self.wrong(),
+        }
+    }
     /// The knob of a slider or of a switch.
     fn knob(&self) -> Color;
     /// The ring around what has the keyboard.

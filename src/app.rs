@@ -110,11 +110,10 @@ use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::scene3d::Pipeline3D;
 use horizon::ui::choices::{TabItem, TabStrip};
-use horizon::ui::controls::Button;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
-use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
+use horizon::ui::panels::{StatusBar, TitleBar, window_action};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
@@ -131,6 +130,7 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
+use crate::look::{Button, Icon, Shape, height, space, width};
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
@@ -150,20 +150,13 @@ pub(crate) use previews::open_external_url;
 const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
     horizon::desktop::FrameInsets::MACOS_TRAFFIC_LIGHTS.height
 } else {
-    horizon_ui::theme::ThemeMetrics::TOP_BAR_H
+    height::BAR
 };
-#[allow(dead_code)]
-const MENU_BAR_H: f32 = 28.0;
-const STATUS_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::STATUS_BAR_H;
-const ACTIVITY_BAR_W: f32 = horizon_ui::theme::ThemeMetrics::RAIL_W;
-/// Rail buttons: 40x40 tiles (`radius 10`), 6px in from the 52px rail's sides, 4 apart, 8 below
-/// the 44px top bar and 10 above the 26px status bar (the settings gear sits at the bottom).
-const RAIL_BTN: f32 = 40.0;
-const RAIL_SIDE: f32 = 6.0;
-const RAIL_GAP: f32 = 4.0;
-const RAIL_TOP_PAD: f32 = 8.0;
-const RAIL_BOTTOM_PAD: f32 = 10.0;
-const TAB_STRIP_H: f32 = 36.0;
+const STATUS_BAR_H: f32 = height::STATUS;
+const ACTIVITY_BAR_W: f32 = width::RAIL;
+/// Above the first icon of the activity bar and below the gear.
+const RAIL_ROOM: f32 = space::TIGHT;
+const TAB_STRIP_H: f32 = height::HEAD;
 
 /// What fills a panel below a header of this height. With an offset the lower end would be past the edge of the panel.
 fn below_header(height: f32) -> Style {
@@ -1016,10 +1009,10 @@ impl HexApp {
         let Some(button) = self.bottom_maximize else {
             return;
         };
-        let (icon, says) = if is_large { ("screen_normal", "Restore Panel Size") } else { ("screen_full", "Maximize Panel") };
+        let (icon, says) = if is_large { (Icon::Usual, "Restore Panel Size") } else { (Icon::Whole, "Maximize Panel") };
         self.with_bottom_ui(|pane_ui| {
             if let Some(button) = pane_ui.get_mut::<Button>(button) {
-                let _ = button.set_icon(icon);
+                button.set_icon(icon);
             }
             pane_ui.set_tooltip(button, Some(says));
         });
@@ -1362,18 +1355,12 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     fill: Fill::Horizontal,
                     size: vec2(0.0, TAB_STRIP_H),
-                    margin: horizon_core::Insets::new(10.0, 0.0, 62.0, 0.0),
+                    margin: horizon_core::Insets::new(space::GAP, 0.0, space::NEAR + height::BUTTON * 2.0, 0.0),
                     ..Default::default()
                 },
             );
-            let mut add_button = |icon: &str, says: &str, from_the_right: f32| {
-                let button = Button::new("")
-                    .with_flat(true)
-                    .with_focusable(false)
-                    .with_padding(horizon_core::Insets::ZERO)
-                    .with_icon_size(14.0)
-                    .with_icon(icon);
-                let button = pane_ui.add(button);
+            let mut add_button = |icon: Icon, says: &str, from_the_right: f32| {
+                let button = pane_ui.add(Button::of(icon));
                 pane_ui.set_tooltip(button, Some(says));
                 pane_ui.set_z(button, 2);
                 pane_ui.set_style(
@@ -1381,15 +1368,15 @@ impl HexApp {
                     Style {
                         anchor: Origin::TopRight,
                         pivot: Some(Origin::TopRight),
-                        position: vec2(-from_the_right, (TAB_STRIP_H - 24.0) * 0.5),
-                        size: vec2(24.0, 24.0),
+                        position: vec2(-from_the_right, (TAB_STRIP_H - height::BUTTON) * 0.5),
+                        size: Vec2::splat(height::BUTTON),
                         ..Default::default()
                     },
                 );
                 button
             };
-            let bcollapse = add_button("chevron_down", &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), 6.0);
-            let bmaximize = add_button("screen_full", "Maximize Panel", 32.0);
+            let bcollapse = add_button(Icon::Down, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
+            let bmaximize = add_button(Icon::Whole, "Maximize Panel", space::NEAR + height::BUTTON);
             let term_w = pane_ui.add(Terminal::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
             let out_w = pane_ui.add(OutputPanel::new());
@@ -1495,8 +1482,7 @@ impl HexApp {
         // Hex mark, mode pills and the panel strip of the C# Hex 3 top bar
         self.chrome_build();
 
-        // Activity bar on `theme.canvas()` so island gutters frame the workbench seamlessly.
-        let activity_panel = self.ui.add(Panel::new().with_color(self.ui.theme.canvas()));
+        let activity_panel = self.ui.add(chrome::ActivityBar);
         self.ui.set_style(
             activity_panel,
             Style {
@@ -1511,7 +1497,7 @@ impl HexApp {
         self.activity_rows.clear();
         self.activity_extra.clear();
         self.guidance.rail.clear();
-        // The eight C# vector icons top to bottom (`theme::ACTIVITY_ENTRIES`), then the gear.
+        // The views from top to bottom, then the gear.
         let rail = crate::theme::ACTIVITY_ENTRIES
             .iter()
             .map(|entry| (entry.view, entry.icon, entry.tooltip, entry.id))
@@ -1522,15 +1508,7 @@ impl HexApp {
                 "settings",
             )));
         for (view, icon, tooltip, id) in rail {
-            // Flat centered icon-only native Horizon.UI button with a tooltip (C# activity bar).
-            let mut button = Button::new("")
-                .with_flat(true)
-                .with_focusable(false)
-                .with_padding(horizon_core::Insets::ZERO)
-                .with_icon_size(20.0)
-                .with_icon(icon);
-            button.set_animated(false);
-            let btn = self.ui.add(button);
+            let btn = self.ui.add(Button::of(icon).shaped(Shape::Rail));
             self.ui
                 .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
             self.ui.set_style(
@@ -3328,17 +3306,14 @@ impl HexApp {
                 .filter(|id| !unused.contains(id))
                 .enumerate()
                 .map(|(row, id)| {
-                    (
-                        id,
-                        top_y + RAIL_TOP_PAD + row as f32 * (RAIL_BTN + RAIL_GAP),
-                    )
+                    (id, top_y + RAIL_ROOM + row as f32 * (height::RAIL + space::TIGHT))
                 })
-                .chain(gear.map(|id| (id, top_y + rail_h - RAIL_BOTTOM_PAD - RAIL_BTN)))
+                .chain(gear.map(|id| (id, top_y + rail_h - RAIL_ROOM - height::RAIL)))
                 .collect::<Vec<_>>();
             for (btn, y) in placed {
                 if let Some(style) = self.ui.style_mut(btn) {
-                    style.position = vec2((frame.left + RAIL_SIDE).round(), y.round());
-                    style.size = vec2(RAIL_BTN, RAIL_BTN);
+                    style.position = vec2(frame.left.round(), y.round());
+                    style.size = vec2(ACTIVITY_BAR_W, height::RAIL);
                 }
             }
 
@@ -3360,7 +3335,6 @@ impl HexApp {
             }
 
             // Full-window modes take the entire body rect in place of Dawn's workbench.
-            let agentic_card = body_rect.inset(horizon_core::Insets::all(8.0));
             if agents_on {
                 let view = self.agentic_mount();
                 self.ui.set_visible(view, true);
@@ -3369,8 +3343,8 @@ impl HexApp {
                     Style {
                         anchor: Origin::TopLeft,
                         pivot: Some(Origin::TopLeft),
-                        position: agentic_card.min(),
-                        size: agentic_card.size(),
+                        position: body_rect.min(),
+                        size: body_rect.size(),
                         ..Default::default()
                     },
                 );
@@ -3414,20 +3388,6 @@ impl HexApp {
                 self.welcome.set_visible(&mut self.ui, false);
             } else {
                 self.chrome_layout_welcome(center_body);
-            }
-            if self.agentic_is_active() {
-                let frame = self.shell_frame_insets();
-                let body_h = (size.y - frame.top - STATUS_BAR_H - frame.bottom).max(100.0);
-                let agentic_card = Rect::new(
-                    frame.left,
-                    frame.top,
-                    (size.x - frame.left - frame.right).max(160.0),
-                    body_h,
-                )
-                .inset(horizon_core::Insets::all(8.0));
-                self.chrome_layout_card(Rect::ZERO, agentic_card, true);
-            } else {
-                self.chrome_layout_card(tab_rect, center_body, !mode_on);
             }
             if mode_on {
                 self.outline_layout_crumbs(Rect::ZERO);
