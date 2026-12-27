@@ -2,6 +2,8 @@
 //! put real words on a question's buttons. Without the manifest they read OK and Cancel.
 //!
 //! It also gives the main thread 8 MB of stack, as macOS and Linux do. Windows has 1 MB by itself.
+//!
+//! The program has its icon, that of the files that belong to it, its name and its version inside.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -18,5 +20,22 @@ fn main() {
         );
         // Only addresses, memory is taken where the stack is used.
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        put_icons_and_version_in();
+    }
+}
+
+/// The names that the Explorer and the Task Manager show, and the icons. An installer finds that of the files as the second one.
+fn put_icons_and_version_in() {
+    println!("cargo:rerun-if-changed=assets/mark");
+    let mut resource = winresource::WindowsResource::new();
+    resource
+        .set_icon_with_id("assets/mark/hexrs.ico", "1")
+        .set_icon_with_id("assets/mark/file.ico", "2")
+        .set("ProductName", "HexRS")
+        .set("FileDescription", "HexRS")
+        .set("LegalCopyright", "MIT license")
+        .set("OriginalFilename", "hex-ide.exe");
+    if let Err(error) = resource.compile_for("hex-ide") {
+        println!("cargo:warning=The program has no icon, because the resource compiler of the Windows SDK didn't run: {error}");
     }
 }

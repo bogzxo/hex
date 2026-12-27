@@ -5,8 +5,8 @@
 //! `Hex.Dawn/Shell/DawnScene.Welcome.cs`, `Hex.Dawn/Shell/DawnScene.PlainWelcome.cs`,
 //! and `Hex.Dawn/Shell/DawnScene.WelcomeChecklist.cs`.
 //!
-//! Built entirely with native Horizon UI widgets (`Panel`, `ScrollPanel`, `ImageView`,
-//! `Label`, `Button`) using Hex's real embedded app icons, Codicons, fonts, and [`Theme`].
+//! Built entirely with native Horizon UI widgets (`Panel`, `ScrollPanel`,
+//! `Label`, `Button`) using the mark of HexRS, Codicons, fonts, and [`Theme`].
 //! [`WelcomeView::new`] is cheap and side-effect-free (no widget creation, no image decode,
 //! no disk I/O). Call [`WelcomeView::mount`] to attach under any host container.
 
@@ -17,7 +17,6 @@ use horizon_core::{Origin, Rect};
 use horizon_graphics::Font;
 use horizon_layout::Style;
 use horizon_ui::controls::{Button, Label};
-use horizon_ui::display::{ImageFit, ImageView};
 use horizon_ui::panels::{Panel, ScrollPanel};
 use horizon_ui::{Action, Ui, WidgetId};
 
@@ -25,7 +24,7 @@ use crate::bridge::AppAction;
 use crate::settings::{RecentFiles, SHOWN_RECENT};
 
 use super::Theme;
-use super::icons::AppIconVariant;
+use crate::look::Mark;
 
 /// The brand mark's side before the first layout (`DawnScene.Welcome.cs`).
 const ICON_SIDE: f32 = 56.0;
@@ -346,12 +345,8 @@ impl WelcomeView {
         };
         let scroll = ui.add_child(root, ScrollPanel::new());
 
-        // The orange mark of C# `HexIdentity.ICON` whatever the build, sized from the first frame so
-        // an image that is not laid out yet can never fill the page.
-        let mut img = ImageView::new(AppIconVariant::Stable.decode().ok());
-        img.fit = ImageFit::Contain;
-        img.align = Origin::Center;
-        let icon = ui.add_child(scroll, img);
+        // Sized from the first frame on, so that it never fills the page.
+        let icon = ui.add_child(scroll, Mark);
         place(ui, icon, 0.0, 0.0, ICON_SIDE, ICON_SIDE);
 
         let mut lbl_hex = Label::new("Hex");

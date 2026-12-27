@@ -34,9 +34,8 @@ pub use frame::{
     caption_look, glass_caption, solid_caption,
 };
 pub use icons::{
-    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, AppIconVariant, MONOGRAM_SVG,
-    SWEEP_SVG, activity_icon_char, bottom_tab_icon_char, bottom_tab_icon_name, icon_char,
-    names as icon_names, sidebar_icon_char, sidebar_icon_name,
+    ACTIVITY_ENTRIES, ACTIVITY_SETTINGS_ICON, ActivityEntry, activity_icon_char,
+    bottom_tab_icon_char, bottom_tab_icon_name, icon_char, names as icon_names, sidebar_icon_char, sidebar_icon_name,
 };
 pub use menus::{
     ComparisonMenu, EditorShows, MainMenuController, MenuState, TabMenuAction, TabMenuFacts, TerminalMenu,
@@ -50,7 +49,7 @@ pub use welcome::{
 };
 
 use horizon_core::Color;
-use horizon_graphics::{Font, Image, ImageError};
+use horizon_graphics::Font;
 use horizon_ui::Ui;
 use horizon_ui::skin::{SkinLoadError, SkinPack};
 use horizon_ui::theme::Theme as UiTheme;
@@ -446,25 +445,6 @@ impl Theme {
     #[must_use]
     pub fn bottom_tab_icon_char(tab: BottomTab) -> Option<char> {
         icons::bottom_tab_icon_char(tab)
-    }
-
-    #[must_use]
-    pub const fn app_icon_png(variant: AppIconVariant) -> &'static [u8] {
-        variant.png_bytes()
-    }
-
-    pub fn decode_app_icon(variant: AppIconVariant) -> Result<Image, ImageError> {
-        variant.decode()
-    }
-
-    #[must_use]
-    pub const fn app_monogram_svg() -> &'static str {
-        MONOGRAM_SVG
-    }
-
-    #[must_use]
-    pub const fn app_sweep_svg() -> &'static str {
-        SWEEP_SVG
     }
 
     // ---- Catalog queries ------------------------------------------------------------------------

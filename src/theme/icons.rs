@@ -1,62 +1,8 @@
-//! Hex application icons and workbench Codicon mapping (matching C# `HexIdentity.ICON`
-//! and `Horizon.UI` `UISymbols` / Codicon names).
+//! The Codicons of the workbench.
 
-use horizon_graphics::{Filter, Image, ImageError};
 use horizon_ui::display::codicon_char;
 
 use crate::bridge::{BottomTab, SidebarView};
-
-/// Which Hex app icon variant to use (matching C# `HexIdentity.ICON`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum AppIconVariant {
-    #[default]
-    Stable,
-    Dev,
-    Debug,
-}
-
-impl AppIconVariant {
-    /// Default variant matching build configuration (Debug -> `Debug`, otherwise `Stable`).
-    #[must_use]
-    pub const fn for_current_build() -> Self {
-        if cfg!(debug_assertions) {
-            Self::Debug
-        } else {
-            Self::Stable
-        }
-    }
-
-    /// Raw embedded PNG bytes for the Hex icon (no decoding until requested).
-    #[must_use]
-    pub const fn png_bytes(self) -> &'static [u8] {
-        match self {
-            Self::Stable => include_bytes!("../../assets/icons/hex_icon.png"),
-            Self::Dev => include_bytes!("../../assets/icons/hex_icon_dev.png"),
-            Self::Debug => include_bytes!("../../assets/icons/hex_icon_gray.png"),
-        }
-    }
-
-    /// Raw embedded Windows ICO bytes for the Hex icon.
-    #[must_use]
-    pub const fn ico_bytes(self) -> &'static [u8] {
-        match self {
-            Self::Stable => include_bytes!("../../assets/icons/hex_icon.ico"),
-            Self::Dev => include_bytes!("../../assets/icons/hex_icon_dev.ico"),
-            Self::Debug => include_bytes!("../../assets/icons/hex_icon_gray.ico"),
-        }
-    }
-
-    /// Decode the icon PNG into a Horizon [`Image`] with linear filtering.
-    pub fn decode(self) -> Result<Image, ImageError> {
-        Image::decode(self.png_bytes(), Filter::Linear)
-    }
-}
-
-/// Embedded vector monogram layer (`Assets/macos/Hex.icon/Assets/Monogram.svg`).
-pub const MONOGRAM_SVG: &str = include_str!("../../assets/icons/Monogram.svg");
-
-/// Embedded vector accent sweep layer (`Assets/macos/Hex.icon/Assets/Sweep.svg`).
-pub const SWEEP_SVG: &str = include_str!("../../assets/icons/Sweep.svg");
 
 /// Codicon name for a primary sidebar activity-bar view.
 #[must_use]

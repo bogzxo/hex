@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use glam::{Vec2, vec2};
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Font, Image};
+use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key};
 use horizon_ui::controls::ButtonVariant;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
@@ -18,7 +18,7 @@ use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::windows::{Mounted, mount_window};
 use crate::bridge::AppAction;
 use crate::settings::{SettingsPanel, SettingsPanelTab, save_to, write_keys_hor};
-use crate::theme::AppIconVariant;
+use crate::look::mark;
 
 const SETTINGS_MIN_W: f32 = 640.0;
 const SETTINGS_MIN_H: f32 = 420.0;
@@ -43,17 +43,7 @@ pub(in crate::app) struct SubwindowsState {
 
 // ---- About Hex (440×296 fixed size) -------------------------------------------------------------
 
-struct AboutWindow {
-    icon: Option<Image>,
-}
-
-impl AboutWindow {
-    fn new() -> Self {
-        Self {
-            icon: AppIconVariant::Stable.decode().ok(),
-        }
-    }
-}
+struct AboutWindow;
 
 impl Widget for AboutWindow {
     fn focusable(&self) -> bool {
@@ -70,14 +60,8 @@ impl Widget for AboutWindow {
         let c = &mut *ctx.canvas;
         {
             let cx = b.x + b.width * 0.5;
-            if let Some(img) = &self.icon {
-                let side = 72.0;
-                c.image(
-                    img,
-                    Rect::new(cx - side * 0.5, b.y + 26.0, side, side),
-                    Color::WHITE,
-                );
-            }
+            let side = 72.0;
+            mark::paint(c, Rect::new(cx - side * 0.5, b.y + 26.0, side, side), 1.0);
             let title = format!("Hex 3  ·  {RELEASE_VERSION} {RELEASE_NAME}");
             let tw = ctx.font.measure(&title, 18.0).x;
             c.text(
@@ -474,7 +458,7 @@ impl HexApp {
                     .with_size(WindowSize::Small)
                     .with_height(ABOUT_H)
                     .with_body_padding(0.0);
-                let window = mount_window(&mut self.ui, frame, AboutWindow::new());
+                let window = mount_window(&mut self.ui, frame, AboutWindow);
                 self.subwindows_state.about = Some(window);
                 window
             }

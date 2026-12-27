@@ -8,7 +8,7 @@ use hex_ide::app::args::{HELP_TEXT, parse_args};
 use hex_ide::app::single_instance;
 use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
 use horizon::core::diagnostics::StartupTrace;
-use horizon::desktop::{BoundsStore, WindowBounds};
+use horizon::desktop::{BoundsStore, WindowBounds, WindowIconSource};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
 
@@ -130,6 +130,7 @@ fn main() -> Result<(), horizon::RunError> {
     engine.desktop.custom_frame = own_frame;
     engine.desktop.native_chrome = !own_frame;
     engine.desktop.enforce_min_window_size = true;
+    engine.desktop.window_icon = Some(WindowIconSource::Ico(hex_ide::look::mark::FILE.into()));
     // Where the window was left comes back, and --size says otherwise for this run. With nothing
     // kept and no --size Hex comes up maximised, as C# does.
     const BOUNDS_FOLDER: &str = "hex-ide";

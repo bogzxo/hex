@@ -22,7 +22,6 @@ use horizon::secondary::{SecondaryWindowBounds, SecondaryWindowEvent, SecondaryW
 use horizon_core::{Origin, Rect};
 use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
-use horizon_ui::display::{ImageFit, ImageView};
 use horizon_ui::floating_window::FloatingWindow;
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
 use horizon_ui::{Action, Ui, WidgetId, WindowStack};
@@ -37,7 +36,8 @@ use crate::engine::publish::PublishDialog;
 use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
-use crate::theme::{AppIconVariant, Theme};
+use crate::look::Mark;
+use crate::theme::Theme;
 
 /// The Ui that has the Engine workspace.
 macro_rules! engine_ui {
@@ -102,7 +102,7 @@ const TAG: u64 = 1;
 /// The row at the top of the window.
 const BAR: f32 = 48.0;
 const STATUS: f32 = 26.0;
-const MARK: f32 = 22.0;
+const MARK: f32 = 24.0;
 /// Below this it isn't a workspace any more.
 const LEAST: [u32; 2] = [900, 560];
 /// A window that wasn't drawn for so long, although a game runs, isn't seen by anybody.
@@ -1028,9 +1028,7 @@ impl Out {
         );
         let view = ui.add(EngineWorkspaceView::new());
         ui.set_z(view, 1);
-        let mut mark = ImageView::new(AppIconVariant::Stable.decode().ok());
-        mark.fit = ImageFit::Contain;
-        let mark = ui.add(mark);
+        let mark = ui.add(Mark);
         ui.set_z(mark, 2);
         ui.set_style(
             mark,

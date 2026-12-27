@@ -8,7 +8,6 @@ use horizon::desktop::{DesktopSnapshot, FrameInsets};
 use horizon_core::{Insets, Origin, Rect};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Button;
-use horizon_ui::display::{ImageFit, ImageView};
 use horizon_ui::menus::MenuBar;
 use horizon_ui::motion::{MotionTokens, ease_enter};
 use horizon_ui::panels::TitleBar;
@@ -17,7 +16,8 @@ use horizon_ui::{Action, Paint, Widget, WidgetId};
 
 use super::super::HexApp;
 use super::engine_pill;
-use crate::theme::{AppIconVariant, MainMenuController};
+use crate::look::Mark;
+use crate::theme::MainMenuController;
 
 /// The release the build line and the welcome page name (C# `HexIdentity`).
 pub(in crate::app) const RELEASE_NAME: &str = "Adderall";
@@ -508,9 +508,8 @@ impl HexApp {
         }
     }
 
-    /// The orange Hex mark at the left end of the title bar (C# `HexIdentity.ICON`), once.
-    /// Rendered as its own `20×20` `ImageView` so the full-color orange PNG is never tinted by
-    /// the Aero Blue theme accent or skipped when `TitleBar::icon_file` is empty.
+    /// The mark at the left end of the title bar, once. It is a widget of its own, because the bar would give its icon the color
+    /// of the theme.
     fn shell_set_title_icon(&mut self, bar_id: WidgetId) {
         let start = 14.0 + self.shell_state.modes.system_buttons;
         if self.shell_state.modes.icon_set {
@@ -524,7 +523,7 @@ impl HexApp {
                 let at = style.position;
                 self.guidance_mount_mark(at, 0.0, 0);
                 if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
-                    bar.leading_inset = start + 28.0;
+                    bar.leading_inset = start + 30.0;
                 }
                 self.layout_dirty = true;
             }
@@ -536,16 +535,12 @@ impl HexApp {
         };
         if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
             bar.set_icon_image(None);
-            bar.leading_inset = start + 28.0;
+            bar.leading_inset = start + 30.0;
         }
-        let image = AppIconVariant::Stable.decode().ok();
-        let mut view = ImageView::new(image);
-        view.fit = ImageFit::Contain;
-        view.align = Origin::Center;
-        let side = 22.0;
+        let side = 24.0;
         let y = ((height - side) * 0.5).max(0.0).round();
         self.guidance_mount_mark(vec2(start, y), side, PILL_Z + 1);
-        let id = self.ui.add(view);
+        let id = self.ui.add(Mark);
         self.ui.set_style(
             id,
             Style {

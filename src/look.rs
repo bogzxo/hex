@@ -9,11 +9,13 @@
 //! undone has no button in the accent, both of its answers weigh the same.
 
 mod icons;
+pub mod mark;
 pub mod parts;
 #[cfg(test)]
 mod tests;
 
 pub use icons::Icon;
+pub use mark::Mark;
 
 use horizon_core::Color;
 use horizon_ui::Theme;
