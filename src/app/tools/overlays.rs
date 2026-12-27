@@ -508,13 +508,6 @@ impl super::super::HexApp {
 
     /// Does what was pressed on the causal layer, then keeps its card and places current.
     fn tools_sync_causal_layer(&mut self) {
-        // A new window mounts the bottom pane without the debugger's widgets, and this layer is among them. Mount them once
-        // there is something to show.
-        if self.tools_state.panel_ids.causal.is_none()
-            && (self.tools.debug.why().is_some() || !self.tools_state.extras.evidence.marks.is_empty())
-        {
-            self.ensure_bottom_mounted();
-        }
         let Some(layer_id) = self.tools_state.panel_ids.causal else {
             return;
         };

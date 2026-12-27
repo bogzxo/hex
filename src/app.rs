@@ -1442,6 +1442,7 @@ impl HexApp {
                     anchor: Origin::TopLeft,
                     pivot: Some(Origin::TopLeft),
                     fill: Fill::Both,
+        self.tools_mount_over_the_code();
                     ..Default::default()
                 },
             );
