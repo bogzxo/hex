@@ -38,6 +38,7 @@ pub(crate) mod morph;
 pub(crate) mod moved;
 mod particles3d;
 mod pipeline;
+mod plates;
 mod play;
 pub(crate) use play::movement_override;
 pub(crate) use saves::SaveNews;
@@ -79,6 +80,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
+use crate::look::{self, Icon, Look, parts};
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
@@ -535,6 +537,8 @@ enum Popup {
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
+    /// What is drawn over a 2D scene.
+    Overlays,
     /// What the 3D view can show in place of the finished picture.
     Views,
     /// What can be done with all that is chosen in the 3D view.
@@ -585,6 +589,7 @@ impl Popup {
             Self::Play | Self::States => Some(Hit::PlayMenu),
             Self::Closing(path) => Some(Hit::FileTab(path.clone())),
             Self::Pipeline => Some(Hit::PipelineMenu),
+            Self::Overlays => Some(Hit::Toolbar("overlays")),
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::Create => Some(Hit::AddEntity),
@@ -1727,94 +1732,6 @@ impl EngineWorkspaceView {
     }
 
     /// What the button says that opens the list of scenes.
-    fn paint_view_tools(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
-        let mut x = view.x + 8.0;
-        let y = view.y + 7.0;
-        for (tool, key, _) in Tool::ALL {
-            let (name, hint) = match tool {
-                Tool::Hand => ("grabber", "Hand / Pan (Q)"),
-                Tool::Move => ("move", "Move (W)"),
-                Tool::Rotate => ("sync", "Rotate (E)"),
-                Tool::Scale => ("screen-full", "Scale (R)"),
-                Tool::Rect => ("symbol-ruler", "Rect and pivot (T)"),
-                Tool::Transform => ("target", "Transform (Y)"),
-            };
-            let r = Rect::new(x, y, 26.0, 26.0);
-            pill(ctx, r, "", self.viewport.tool == tool);
-            icon(ctx.canvas, ctx.font, r, name, key, ctx.theme.text);
-            hits.push(Region::new(r, Hit::Tool(tool), hint));
-            x += 29.0;
-        }
-        let zoom = Rect::new(view.right() - 71.0, y, 64.0, 26.0);
-        let zoom_y = if zoom.x <= x { y + 30.0 } else { y };
-        let zoom = Rect::new(zoom.x, zoom_y, zoom.width, zoom.height);
-        pill(
-            ctx,
-            zoom,
-            &format!("{:.0}%", self.viewport.zoom * 100.0),
-            false,
-        );
-        hits.push(Region::new(
-            zoom,
-            Hit::Toolbar("zoom"),
-            "Reset zoom to 100%",
-        ));
-        let mut x = view.x + 8.0;
-        let mut y = y + 30.0;
-        let snap = match self.viewport.snap {
-            Some(1.0) => "1 px",
-            Some(8.0) => "8 px",
-            Some(16.0) => "16 px",
-            Some(_) => "32 px",
-            None => "No snap",
-        };
-        for (name, action, active) in [
-            ("Grid", "grid", self.viewport.grid),
-            ("Colliders", "colliders", self.viewport.colliders),
-            ("Hit/Hurt", "hitboxes", self.viewport.hitboxes),
-            ("Cameras", "cameras", self.viewport.cameras),
-            ("Gizmos", "gizmos", self.viewport.gizmos),
-            ("Script drawings", "drawings", self.viewport.drawings),
-            (snap, "snap", self.viewport.snap.is_some()),
-        ] {
-            // Room for the check is kept either way, so that the row does not move.
-            let w = ctx.font.measure(name, 13.0).x + 33.0;
-            if x + w >= zoom.x && y == zoom_y || x + w >= view.right() - 7.0 {
-                x = view.x + 8.0;
-                y += 28.0;
-            }
-            let rect = Rect::new(x, y, w, 23.0);
-            // Over the scene a button needs its own backing.
-            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.raised());
-            let look = if active { Button::On } else { Button::Plain };
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            let glyph = active.then_some(("check", "\u{2713}"));
-            icon_button(ctx, rect, glyph, name, look, over);
-            hits.push(Region::new(
-                rect,
-                Hit::Toolbar(action),
-                match action {
-                    "snap" => "Cycle pixel or grid snapping. Hold the primary modifier to invert.",
-                    "drawings" => "Lines, shapes and texts that scripts draw with debug while the game runs.",
-                    _ => name,
-                },
-            ));
-            x += w + 4.0;
-        }
-        if self.running {
-            ctx.canvas
-                .stroke_rect(view, 0.0, 1.0, ctx.theme.accent.with_alpha(0.62));
-            label(
-                ctx.canvas,
-                ctx.font,
-                if self.paused { "PAUSED" } else { "PLAYING" },
-                view.x + 10.0,
-                view.bottom() - 24.0,
-                ctx.theme.accent_text(),
-            );
-        }
-    }
-
     /// Says over the running game that something is wrong with its newest scripts. A click goes to the reason.
     fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
         let Some((text, refused)) = self.refused.as_ref().filter(|_| self.running) else { return };
@@ -1888,6 +1805,7 @@ impl EngineWorkspaceView {
                     .collect()
             }
             Popup::States => self.state_menu(),
+            Popup::Overlays => self.overlays().map(|(name, action, _)| (name.to_owned(), Hit::Toolbar(action))).into(),
             Popup::Views => self.view_menu(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
@@ -2078,7 +1996,15 @@ impl EngineWorkspaceView {
                             22.0
                         }
                         Hit::NewTag(_) | Hit::ManageTags | Hit::NewKind => 22.0,
-                        _ => 0.0,
+                        hit => match self.is_ticked(hit) {
+                            Some(is_on) => {
+                                if is_on {
+                                    parts::sign(c, picture, Icon::Check, look::icon::USUAL, theme.chosen_ink());
+                                }
+                                22.0
+                            }
+                            None => 0.0,
+                        },
                     };
                     label(c, ctx.font, &text, row.x + 7.0 + indent, row.y + 4.0, theme.text);
                     return;
@@ -2512,6 +2438,12 @@ impl EngineWorkspaceView {
                 }
                 "engine:save_state" => self.save_state(ctx),
                 "zoom" => self.viewport.reset(self.layout(bounds).view),
+                "overlays" => {
+                    self.popup = match self.popup {
+                        Some(Popup::Overlays) => None,
+                        _ => Some(Popup::Overlays),
+                    };
+                }
                 "grid" => self.viewport.grid = !self.viewport.grid,
                 "colliders" => self.viewport.colliders = !self.viewport.colliders,
                 "hitboxes" => self.viewport.hitboxes = !self.viewport.hitboxes,
@@ -3560,7 +3492,7 @@ impl EngineWorkspaceView {
                     canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
                 });
             }
-            self.paint_view_tools(ctx, layout.view, hits);
+            self.paint_plates_2d(ctx, layout.view, hits);
             self.paint_timeline(ctx, layout.view, hits);
         }
         self.paint_refused(ctx, layout.view, hits);
