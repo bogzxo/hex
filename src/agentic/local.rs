@@ -193,7 +193,7 @@ impl Heard {
         if let Some(read) = number("/usage/prompt_tokens") {
             let written = number("/usage/completion_tokens").unwrap_or(0);
             let again = number("/usage/prompt_tokens_details/cached_tokens").or_else(|| number("/timings/cache_n")).unwrap_or(0);
-            self.used = Some(Used { tokens: read.saturating_sub(again) + written, context: read + written, fits: 0 });
+            self.used = Some(Used { tokens: read.saturating_sub(again) + written, again, context: read + written, fits: 0 });
         }
     }
 }

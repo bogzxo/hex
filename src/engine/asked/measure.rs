@@ -15,13 +15,13 @@ use super::super::document::triple;
 use super::super::library3d::Library3D;
 use super::super::path3d;
 use super::super::viewport3d::measure::{Level, Measurer};
-use super::Scene;
+use super::{Scene, flat};
 
 /// How long the models of a scene are kept after the last question.
 const KEPT: Duration = Duration::from_secs(90);
 /// The most points that one question has.
-const MOST_POINTS: usize = 200;
-const MOST_NEAR: usize = 40;
+pub(super) const MOST_POINTS: usize = 200;
+pub(super) const MOST_NEAR: usize = 40;
 /// How far from a place something is near it, in metres.
 const NEAR: f32 = 5.0;
 
@@ -33,6 +33,7 @@ pub(crate) enum What {
     Near,
     Size,
     Along,
+    Distance,
 }
 
 /// A question, as a call has it.
@@ -45,6 +46,8 @@ pub(crate) struct Ask {
     pub points: Vec<Vec<f32>>,
     pub radius: Option<f32>,
     pub entity: Option<String>,
+    /// The entity to which a distance is measured.
+    pub to: Option<String>,
     pub count: Option<usize>,
     /// Metres to the right of a path.
     #[serde(default)]
@@ -137,7 +140,11 @@ fn serve(orders: &Receiver<Order>) {
             if !known.as_ref().is_some_and(is_same) {
                 let scene = Scene::read(&order.folder, &order.path, &order.text)?;
                 if !scene.is_3d() {
-                    return Err("Only 3D scenes are measured. In a 2D one the positions of scene_read say it all.".to_owned());
+                    // Nothing has to be loaded for a flat one.
+                    return match &order.work {
+                        Work::Ask(ask) => flat::answer(&scene, ask).map(Measured::Text),
+                        Work::SetDown(_) => Err("Only in a 3D scene are things put on the ground.".to_owned()),
+                    };
                 }
                 // Models that another program wrote anew are read anew.
                 if known.take().is_some_and(|known| !known.measurer.is_fresh()) || library.as_ref().is_some_and(|library| library.root != scene.root) {
@@ -160,7 +167,7 @@ fn serve(orders: &Receiver<Order>) {
     }
 }
 
-fn metres(value: f32) -> String {
+pub(super) fn metres(value: f32) -> String {
     let value = (f64::from(value) * 100.0).round() / 100.0;
     if value == 0.0 { "0".to_owned() } else { value.to_string() }
 }
@@ -274,6 +281,7 @@ impl Known {
                 }
             }
             What::Along => self.along(ask, &paths, &mut lines)?,
+            What::Distance => self.distance(ask, &paths, &mut lines)?,
         }
         if !self.measurer.missing.is_empty() {
             lines.note(&format!("Not counted, because they can't be read or are still being prepared: {}.", self.measurer.missing.join(", ")));
@@ -316,6 +324,30 @@ impl Known {
                 None => format!("({}, {}) nothing", metres(at.x), metres(at.z)),
             };
             lines.push(&line);
+        }
+        Ok(())
+    }
+
+    /// How far one entity is from another or from a point, and the free way between their boxes.
+    fn distance(&self, ask: &Ask, paths: &[String], lines: &mut Lines) -> Result<(), String> {
+        let one = self.scene.at(ask.entity.as_deref().ok_or("From what? Give entity.")?)?;
+        let from = self.scene.world_of(one);
+        let (to, name, other) = match (&ask.to, ask.points.as_slice()) {
+            (Some(to), _) => {
+                let index = self.scene.at(to)?;
+                (self.scene.world_of(index), format!("{} at ", paths[index]), self.measurer.span(index))
+            }
+            (None, [to]) => match point(to)? {
+                (to, true) => (to, String::new(), None),
+                (_, false) => return Err("The point needs its height too, [x, y, z].".to_owned()),
+            },
+            _ => return Err("To where? Give to, or one point.".to_owned()),
+        };
+        let level = (to - from).with_y(0.0).length();
+        lines.note(&format!("From {} at {} to {name}{}: {} m, by {}, {} m of it over the ground.", paths[one], place(from), place(to), metres(from.distance(to)), place(to - from), metres(level)));
+        if let (Some((low, high)), Some((other_low, other_high))) = (self.measurer.span(one), other) {
+            let gap = (other_low - high).max(low - other_high);
+            lines.note(&format!("Between their boxes: {}. Below 0 they overlap along that axis.", place(gap)));
         }
         Ok(())
     }
@@ -373,6 +405,7 @@ mod tests {
         assert_eq!(ask(json!({ "what": "ray", "points": [[0, 2, 0], [10, 2, 0]] })), "Nothing is on the way, 10 m.");
         assert!(ask(json!({ "what": "size", "entity": "Table" })).starts_with("Table is (2, 1, 2) m large: from (4, 0, -1) to (6, 1, 1).\nIts position (5, 0.5, 0) is 0.5 m above"));
         assert!(ask(json!({ "what": "size", "entity": "Lamp" })).contains("no size"));
+        assert_eq!(ask(json!({ "what": "distance", "entity": "Table", "to": "Lamp" })), "From Table at (5, 0.5, 0) to Lamp at (5, 9, 0): 8.5 m, by (0, 8.5, 0), 0 m of it over the ground.");
         let near = ask(json!({ "what": "near", "points": [[5, 2, 0]], "radius": 1.5 }));
         assert_eq!(near, "1 things are within 1.5 m of (5, 2, 0):\n  1 m Table [PrototypeBlock3D] (5, 0.5, 0)");
         let along = ask(json!({ "what": "along", "entity": "Way", "count": 3, "offset": 2 }));

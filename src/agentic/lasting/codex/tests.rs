@@ -172,8 +172,16 @@ fn it_counts_what_is_new_also_of_its_helpers() {
     let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
     let usage = json!({ "tokenUsage": { "last": { "inputTokens": 21_000, "cachedInputTokens": 20_000, "outputTokens": 70 }, "modelContextWindow": 258_400 } });
     let used = news("thread/tokenUsage/updated", &usage);
-    assert_eq!(hears(&mut codex, &used).events, [DriverEvent::Used(Used { tokens: 1_070, context: 21_070, fits: 258_400 })]);
-    assert_eq!(hears(&mut codex, &used.replace("t-1", "t-2")).events, [DriverEvent::Used(Used { tokens: 1_070, context: 0, fits: 0 })]);
+    assert_eq!(hears(&mut codex, &used).events, [DriverEvent::Used(Used { tokens: 1_070, again: 20_000, context: 21_070, fits: 258_400 })]);
+    assert_eq!(hears(&mut codex, &used.replace("t-1", "t-2")).events, [DriverEvent::Used(Used { tokens: 1_070, again: 20_000, context: 0, fits: 0 })]);
     hears(&mut codex, OVER);
     assert_eq!(hears(&mut codex, &used).events, [], "one that is carried on repeats the last count");
+}
+
+#[test]
+fn a_try_of_many_is_said_and_the_last_one_is_the_end_of_the_turn() {
+    let (mut codex, _) = codex(None, ask("hello", PermissionMode::Auto));
+    let error = |again: bool| news("error", &json!({ "error": { "message": "Reconnecting... 2/5" }, "willRetry": again, "turnId": "u-1" }));
+    assert_eq!(events(&mut codex, &error(true)), [DriverEvent::Retry("Reconnecting... 2/5. It tries again.".into())]);
+    assert!(events(&mut codex, &error(false)).is_empty(), "the turn says it itself");
 }

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, quoted, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, asks_again, quoted, text};
 use crate::agentic::driver::{self, DriverEvent, TurnRequest, Used};
 use crate::agentic::model::PermissionMode;
 use crate::agentic::models;
@@ -33,12 +33,14 @@ pub struct Claude {
     /// What the session has cost up to now, as each turn says the sum.
     cost: f64,
     /// The tokens that were told of already. The sum at the end of a turn also has those of its helpers.
-    counted: u64,
+    counted: [u64; 2],
     /// The model that spoke last, how long the conversation is and how much fits.
     speaks: String,
     context: u64,
     fits: u64,
     stops: bool,
+    /// It was said that little is left of what the person's sign-in allows.
+    said_little_is_left: bool,
 }
 
 /// The mode it is started in or put into. It never gets the one that asks nothing: Hex answers for the person then, so
@@ -85,11 +87,12 @@ impl Claude {
             questions: 0,
             requests: 0,
             cost: 0.0,
-            counted: 0,
+            counted: [0; 2],
             speaks: String::new(),
             context: 0,
             fits: 0,
             stops: false,
+            said_little_is_left: false,
         }
     }
 
@@ -129,8 +132,9 @@ impl Claude {
                 if let Some(usage) = line.pointer("/event/usage") {
                     let number = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
                     let tokens = number("input_tokens") + number("cache_creation_input_tokens") + number("output_tokens");
-                    self.context = tokens + number("cache_read_input_tokens");
-                    self.used(tokens, out);
+                    let again = number("cache_read_input_tokens");
+                    self.context = tokens + again;
+                    self.used([tokens, again], out);
                 }
             }
             Some("content_block_delta") if text(line, "/event/delta/type") == Some("text_delta") => {
@@ -140,9 +144,10 @@ impl Claude {
         }
     }
 
-    fn used(&mut self, tokens: u64, out: &mut Out) {
-        self.counted += tokens;
-        out.events.push(DriverEvent::Used(Used { tokens, context: self.context, fits: self.fits }));
+    /// Tokens that are new, and those that were read again.
+    fn used(&mut self, [tokens, again]: [u64; 2], out: &mut Out) {
+        self.counted = [self.counted[0] + tokens, self.counted[1] + again];
+        out.events.push(DriverEvent::Used(Used { tokens, again, context: self.context, fits: self.fits }));
     }
 
     fn hears_message(&mut self, line: &Value, helper: bool, out: &mut Out) {
@@ -166,10 +171,11 @@ impl Claude {
         }
         if let Some(models) = line.get("modelUsage").and_then(Value::as_object) {
             let number = |model: &Value, key: &str| model.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let all: u64 = models.values().map(|model| number(model, "inputTokens") + number(model, "cacheCreationInputTokens") + number(model, "outputTokens")).sum();
+            let sum = |keys: &[&str]| -> u64 { models.values().flat_map(|model| keys.iter().map(|key| number(model, key))).sum() };
+            let all = [sum(&["inputTokens", "cacheCreationInputTokens", "outputTokens"]), sum(&["cacheReadInputTokens"])];
             let speaks = models.iter().find(|(name, _)| !self.speaks.is_empty() && name.starts_with(&self.speaks)).map(|(_, model)| model);
             self.fits = speaks.map_or(self.fits, |model| number(model, "contextWindow"));
-            self.used(all.saturating_sub(self.counted), out);
+            self.used([0, 1].map(|at| all[at].saturating_sub(self.counted[at])), out);
         }
         let failed = line.get("is_error").and_then(Value::as_bool) == Some(true) && !self.stops;
         if failed {
@@ -187,6 +193,12 @@ impl Claude {
         self.stops = false;
         out.events.push(DriverEvent::Finished { code: Some(i32::from(failed)) });
     }
+}
+
+/// A time in seconds as the person's clock shows it.
+fn at_time(seconds: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+    crate::agentic::rows::clock(seconds.saturating_mul(1000), now)
 }
 
 /// How a question reads, and what it is about. `None` for questions that can only be answered in words: they are put into the chat.
@@ -267,6 +279,19 @@ impl Tongue for Claude {
                     self.session = Some(session.to_owned());
                     out.events.push(DriverEvent::Session(session.to_owned()));
                 }
+                if text(line, "/subtype") == Some("api_retry") {
+                    let number = |key: &str| line.get(key).and_then(Value::as_u64);
+                    let why = match (text(line, "/error"), number("error_status")) {
+                        (Some("rate_limit"), _) => "Claude Code has asked its service too often",
+                        (Some("overloaded"), _) => "The service of Claude Code is overloaded",
+                        (Some("server_error"), _) => "The service of Claude Code has an error",
+                        (_, None) => "Claude Code can't reach its service",
+                        _ => "The service of Claude Code didn't answer",
+                    };
+                    let until = line.pointer("/usage_limit/resets_at").and_then(Value::as_u64).map(at_time);
+                    let why = until.map_or_else(|| why.to_owned(), |until| format!("The limit of this sign-in is used up until {until}"));
+                    out.events.push(asks_again(&why, number("attempt").zip(number("max_retries"))));
+                }
                 if text(line, "/status") == Some("compacting") {
                     out.events.push(DriverEvent::Notice("The conversation is long, so its older part is summed up now.".to_owned()));
                 }
@@ -296,6 +321,12 @@ impl Tongue for Claude {
                     self.asked.remove(&number);
                     out.events.push(DriverEvent::Withdrawn(number));
                 }
+            }
+            Some("rate_limit_event") if text(line, "/rate_limit_info/status") == Some("allowed_warning") && !self.said_little_is_left => {
+                self.said_little_is_left = true;
+                let until = line.pointer("/rate_limit_info/resetsAt").and_then(Value::as_u64).map(at_time);
+                let until = until.map(|until| format!(" It begins again at {until}.")).unwrap_or_default();
+                out.events.push(DriverEvent::Notice(format!("Little is left of what this sign-in may use.{until}")));
             }
             Some("result") => self.hears_result(line, out),
             _ => {}

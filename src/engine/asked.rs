@@ -6,6 +6,7 @@
 mod assets;
 mod differs;
 mod edit;
+mod flat;
 mod land;
 mod measure;
 mod values;

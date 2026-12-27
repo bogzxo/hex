@@ -529,7 +529,7 @@ mod tests {
 
     fn change(app: &mut HexApp, chat: u64) {
         let chat = app.agentic_state.fleet.chat_mut(chat).expect("a chat");
-        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), line: None });
+        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), line: None, turn: None });
     }
 
     #[test]

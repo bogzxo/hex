@@ -14,7 +14,7 @@ use serde_json::json;
 
 use super::desk::Desk;
 use super::game::Game;
-use super::past::{GOES_ON, NOT_REPAIRED, NO_FAULT, PASSED};
+use super::past::{GOES_ON, HELD, NOT_REPAIRED, NO_FAULT, PASSED};
 use crate::app::HexApp;
 use crate::testing::hidl::tests_in;
 
@@ -106,6 +106,9 @@ impl Desk {
         super::play::held(&self.slot()).end_game();
         if !answer.failed && said.contains(NOT_REPAIRED) {
             Tried::Fails(said)
+        } else if answer.failed && said.starts_with(HELD) {
+            // The game would have gone on if the script were another one now.
+            Tried::Fails(format!("The game still stands where it failed, so nothing has repaired it yet.{NOT_REPAIRED}{said}"))
         } else if answer.failed || !said.contains(PASSED) {
             Tried::Unknown(said)
         } else {
@@ -151,7 +154,7 @@ impl HexApp {
         let debug = &self.tools.debug;
         let why = debug.trap_text().filter(|_| debug.is_game() && debug.is_trapped())?;
         let folders = self.agent_tools.host.as_ref()?.folders();
-        let mut told = format!("The person's debugger holds their game where a script failed: {why}");
+        let mut told = format!("{HELD}: {why}");
         for frame in debug.frames().iter().take(MOST_FRAMES) {
             let file = frame.file.as_deref().map(|file| folders.show(Path::new(file))).unwrap_or_default();
             let _ = write!(told, "\n{file}:{} in {}", frame.line, frame.name);

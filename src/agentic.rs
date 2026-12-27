@@ -5,6 +5,7 @@
 //! `src/app/agentic.rs`.
 
 mod carry_on;
+pub mod before;
 pub mod changed;
 pub mod driver;
 pub mod edit;
@@ -12,6 +13,7 @@ pub mod lasting;
 mod local;
 pub mod local_ai_window;
 mod markdown;
+pub mod looks;
 pub mod mentions;
 pub mod model;
 pub mod models;

@@ -22,6 +22,7 @@ use super::driver::{self, DriverEvent, ToolsAccess, TurnRequest, Wake};
 use super::model::{PermissionMode, ProviderKind};
 use super::providers;
 use crate::app::agent_tools::{ADDRESS, TICKET};
+use crate::tools::programs::{self, Bound};
 
 pub mod agy;
 pub mod claude;
@@ -31,6 +32,8 @@ pub mod codex;
 const TO_STOP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long it has to end by itself once nobody speaks to it any more.
 const TO_END: Duration = Duration::from_secs(2);
+/// How a line ends that says that a program asks its maker's service once more.
+pub const AGAIN: &str = "It tries again.";
 /// How long a program has to say whether somebody is signed in.
 const TO_SAY_WHO: Duration = Duration::from_secs(20);
 
@@ -215,6 +218,7 @@ impl Talk {
             self.said.push(ask.clone());
         }
         self.does(|tongue, out| tongue.say(ask, out));
+        self.tell(DriverEvent::Heard);
     }
 
     /// Lets the tongue do something, and sends on what comes of it. Says whether nobody is signed in.
@@ -391,7 +395,7 @@ fn signed_in() -> MutexGuard<'static, Option<HashSet<(ProviderKind, PathBuf)>>> 
 
 /// Whether the program itself says that somebody is signed in. Only the end of its own command counts, what it prints
 /// isn't read. Codex and Antigravity say it in their first answers instead, before a session begins.
-fn somebody_is_signed_in(provider: ProviderKind, program: &Path) -> bool {
+fn somebody_is_signed_in(provider: ProviderKind, program: &Path, stops: &dyn Fn() -> bool) -> bool {
     if provider != ProviderKind::ClaudeCode {
         return true;
     }
@@ -400,24 +404,12 @@ fn somebody_is_signed_in(provider: ProviderKind, program: &Path) -> bool {
         return true;
     }
     let mut command = providers::command_for(program);
-    command.args(["auth", "status"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = command.spawn() else { return true };
-    let until = Instant::now() + TO_SAY_WHO;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(20)),
-            _ => break None,
-        }
-    };
-    let Some(status) = status else {
-        driver::kill_tree(&mut child);
-        return true;
-    };
-    if status.success() {
+    command.args(["auth", "status"]);
+    let Some(said) = programs::ask_until(command, TO_SAY_WHO, stops) else { return true };
+    if said.ok {
         signed_in().get_or_insert_default().insert(key);
     }
-    status.success()
+    said.ok
 }
 
 /// Nobody is signed in there after all, so the next start asks again.
@@ -432,10 +424,15 @@ fn nobody_is_signed_in(provider: ProviderKind) {
 /// Runs on a thread of its own for as long as the program lives.
 fn live(shared: &Arc<Shared>, mut request: TurnRequest) {
     let provider = request.provider;
+    let stops = || shared.talk().stops;
     let said = match request.program.clone() {
         None => Some(DriverEvent::Failed(provider.not_installed())),
-        Some(program) if !somebody_is_signed_in(provider, &program) => Some(DriverEvent::SignedOut),
+        Some(program) if !somebody_is_signed_in(provider, &program, &stops) => Some(DriverEvent::SignedOut),
         Some(program) => loop {
+            // The person was faster than its start.
+            if stops() {
+                break None;
+            }
             match run(shared, &request, &program) {
                 // It is asked again with the words before, once.
                 End::SessionGone if request.session.is_some() => {
@@ -486,7 +483,14 @@ fn start(request: &TurnRequest, program: &Path) -> std::io::Result<Child> {
     if let Some(ToolsAccess { address, ticket, .. }) = &request.tools {
         command.env(ADDRESS, address).env(TICKET, ticket);
     }
+    programs::group(&mut command);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+}
+
+/// What a program says, line by line. One with broken letters is a line all the same.
+fn lines_of(from: impl Read) -> impl Iterator<Item = String> {
+    let lines = BufReader::new(from).split(b'\n').map_while(Result::ok);
+    lines.map(|line| String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(&line)).into_owned())
 }
 
 /// Starts the program and hears it until it ends.
@@ -497,6 +501,8 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return End::Failed(request.provider.not_installed()),
         Err(why) => return End::Failed(format!("{name} couldn't be started, {why}")),
     };
+    // When Hex is gone without a word, nobody could stop the agent any more, so it ends as well.
+    let bound = Bound::to_hex(&child);
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     *shared.child.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
 
@@ -524,7 +530,7 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
         }
     }
     let (mut gone, mut signed_out) = (false, false);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(BufRead::lines).map_while(Result::ok) {
+    for line in stdout.into_iter().flat_map(lines_of) {
         if request.session.is_some() && says_session_is_gone(&line) {
             gone = true;
             break;
@@ -542,6 +548,10 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
         let until = Instant::now() + TO_END;
         while Instant::now() < until {
             if let Ok(Some(status)) = child.try_wait() {
+                // What it opened for the person stays, such as a browser.
+                if status.success() {
+                    bound.let_go();
+                }
                 return Some(status);
             }
             thread::sleep(Duration::from_millis(20));
@@ -570,7 +580,7 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
 /// The last lines a program wrote about its troubles.
 fn last_words(from: impl Read) -> String {
     let mut last: Vec<String> = Vec::new();
-    for line in BufReader::new(from).lines().map_while(Result::ok) {
+    for line in lines_of(from) {
         let line = plain(&line);
         if !line.trim().is_empty() {
             last.push(line);
@@ -646,6 +656,12 @@ pub(super) fn about_files<'a>(folder: &str, paths: impl IntoIterator<Item = &'a 
             inside.is_some_and(|path| path.components().all(|part| matches!(part, Component::Normal(name) if !name.to_string_lossy().starts_with('.'))))
         });
     if plain { About::Files } else { About::Once }
+}
+
+/// What the chat says when the maker's service didn't answer. `tries` is which try it was, of how many.
+pub(super) fn asks_again(why: &str, tries: Option<(u64, u64)>) -> DriverEvent {
+    let tries = tries.map(|(at, most)| format!(" ({at} of {most})")).unwrap_or_default();
+    DriverEvent::Retry(format!("{}{tries}. {AGAIN}", why.trim().trim_end_matches('.')))
 }
 
 /// The words of an agent that come in pieces.

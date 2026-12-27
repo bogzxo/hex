@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::agentic::lasting::{About, Question, Reply};
+use crate::agentic::looks;
 use crate::app::HexApp;
 use crate::app::terminal::ProgramRun;
 use crate::tools::launch::ProgramCall;
@@ -106,7 +107,7 @@ impl HexApp {
             let Some(chat) = self.agentic_state.fleet.chat_mut(id) else { continue };
             chat.state = ChatState::Working;
             chat.turn_began_ms = Some(clock_ms());
-            self.agentic_state.honest.journals.insert(id, ActiveTurn::begin(&folder, "The agent went on by itself"));
+            self.agentic_follow_turn(id, &folder, "The agent went on by itself");
             self.agentic_state.turns.insert(id, turn);
             self.agentic_state.dirty = true;
         }
@@ -119,8 +120,11 @@ impl HexApp {
         let Some(mode) = self.agentic_state.fleet.chat(chat).map(|chat| chat.mode) else { return };
         let can_be_kept = matches!(question.about, About::Files | About::Command(_));
         let in_chat = can_be_kept && self.agentic_state.allowed.get(&chat).is_some_and(|allowed| allowed.contains(&question.about));
-        // A chat that only plans runs nothing, whatever holds for the others.
-        let known = in_chat || mode != PermissionMode::Plan && matches!(&question.about, About::Command(command) if self.agentic_may_run(command));
+        // One that only reads in a trusted project is no question, also for a chat that only plans.
+        let looks = |command: &str| self.tools.is_workspace_trusted() && self.primary_root().is_some_and(|folder| looks::only_looks(command, &folder));
+        let known = in_chat || matches!(&question.about, About::Command(command) if looks(command));
+        // A chat that only plans runs nothing else, whatever holds for the others.
+        let known = known || mode != PermissionMode::Plan && matches!(&question.about, About::Command(command) if self.agentic_may_run(command));
         let free = mode == PermissionMode::Bypass && !matches!(question.about, About::Choice(_) | About::Begin);
         if known || free {
             self.agentic_answer_program(chat, &question, &Reply::Yes, false);

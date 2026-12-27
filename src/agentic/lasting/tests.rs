@@ -130,10 +130,25 @@ fn the_stand_in() {
             say(json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": format!("heard {said}. ") }] } }));
             match said {
                 "hold" => {}
+                "garble" => {
+                    // Not JSON, not even letters, and an answer of several MB in one line.
+                    use std::io::Write as _;
+                    let mut out = std::io::stdout();
+                    out.write_all(b"{\"type\": \"assistant\", \xff\xfe\n\n[1, 2]\nnull\n").expect("written");
+                    say(json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "x".repeat(4_000_000) }] } }));
+                    say(json!({ "type": "nobody knows this", "message": 5 }));
+                    say(result("done"));
+                }
                 "ask" => say(json!({ "type": "control_request", "request_id": "q", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "git push" } } })),
                 "break" => {
                     eprintln!("\u{1b}[31mout of memory\u{1b}[0m");
                     std::process::exit(7);
+                }
+                "tidy" | "tidy and go on" => {
+                    tidy();
+                    if said == "tidy" {
+                        say(result("done"));
+                    }
                 }
                 _ => {
                     if does == "mend" {
@@ -147,6 +162,17 @@ fn the_stand_in() {
             say(result("done"));
         }
     }
+}
+
+/// Changes files as a command does, without a word about it.
+fn tidy() {
+    use std::fs;
+    fs::create_dir_all("new/deep").expect("a folder");
+    fs::write("new/deep/Extra.hor", "namespace Runner.Extra;\n").expect("written");
+    let game = fs::read_to_string("scripts/Game.hor").expect("the script");
+    fs::write("scripts/Game.hor", game.replace("=> 0", "=> 1")).expect("written");
+    fs::rename("scripts/Walker.hor", "scripts/Goer.hor").expect("moved");
+    fs::write("icon.png", [137_u8, 80, 78, 71, 1]).expect("written");
 }
 
 /// Repairs the script of `app::session_tests::agents`. What it does first isn't enough.
@@ -176,11 +202,21 @@ fn all(turn: &mut Turn) -> Vec<DriverEvent> {
 }
 
 #[test]
+fn broken_lines_and_long_ones_do_not_end_a_turn() {
+    let stand_in = StandIn::new("garble", "", true);
+    let mut program = None;
+    let first = all(&mut driver::start_turn(stand_in.request("garble"), &mut program, None));
+    assert_eq!(said(&first).len(), 4_000_000 + "heard garble. ".len());
+    assert_eq!(first.last(), Some(&DriverEvent::Finished { code: Some(0) }));
+    assert_eq!(said(&all(&mut driver::start_turn(stand_in.request("two"), &mut program, None))), "heard two. ");
+}
+
+#[test]
 fn one_program_answers_one_message_after_the_other() {
     let stand_in = StandIn::new("two", "", true);
     let mut program = None;
     let first = all(&mut driver::start_turn(stand_in.request("one"), &mut program, None));
-    assert_eq!(first, [DriverEvent::Session("s-1".into()), DriverEvent::Text("heard one. ".into()), DriverEvent::Finished { code: Some(0) }]);
+    assert_eq!(first, [DriverEvent::Heard, DriverEvent::Session("s-1".into()), DriverEvent::Text("heard one. ".into()), DriverEvent::Finished { code: Some(0) }]);
     let second = all(&mut driver::start_turn(stand_in.request("two"), &mut program, None));
     assert_eq!(said(&second), "heard two. ");
     let starts = stand_in.starts();

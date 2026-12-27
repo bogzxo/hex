@@ -21,6 +21,8 @@ const TO_FIND: Duration = Duration::from_secs(120);
 /// Windows takes 32,767 letters in one command. With more names than fit, the whole project runs.
 const MOST_NAMES: usize = 20_000;
 const MOST_FAILED: usize = 20;
+/// From here on the slowest test is named.
+const SLOW: Duration = Duration::from_secs(5);
 const MOST_LISTED: usize = 200;
 
 #[derive(Debug, Default, Deserialize)]
@@ -133,7 +135,8 @@ fn told(project: &TestProject, done: &RunDone, folders: &Folders) -> String {
     let skipped = if skipped > 0 { format!(", {skipped} skipped") } else { String::new() };
     lines.note(&format!("{name} ({}): {passed} passed, {failed} failed{skipped}, after {}.", project.kind.label(), format_duration(done.took)));
     for (test, case) in done.results.iter().filter(|(_, case)| case.result.outcome == TestOutcome::Failed) {
-        if !lines.push(&format!("FAILED {}{}", case.name, place_of(test, folders))) {
+        let took = case.result.duration.map(|took| format!(", after {}", format_duration(took))).unwrap_or_default();
+        if !lines.push(&format!("FAILED {}{}{took}", case.name, place_of(test, folders))) {
             continue;
         }
         part_of(&case.result.message, 30, false, &mut lines);
@@ -146,6 +149,11 @@ fn told(project: &TestProject, done: &RunDone, folders: &Folders) -> String {
             lines.note("  It printed:");
             part_of(&case.result.printed, 20, true, &mut lines);
         }
+    }
+    // Whoever waits for a test wants to know which one it was.
+    let timed = done.results.iter().filter_map(|(_, case)| Some((case.result.duration?, &case.name)));
+    if let Some((took, slowest)) = timed.max().filter(|(took, _)| *took > SLOW && done.results.len() > 1) {
+        lines.note(&format!("{slowest} took the longest, {}.", format_duration(took)));
     }
     if let Some(why) = &done.why {
         lines.note(why);
@@ -289,6 +297,7 @@ mod tests {
             if outcome == TestOutcome::Failed {
                 result.message = "left: 3\nright: 2".to_owned();
                 result.printed = "the cart has 3".to_owned();
+                result.duration = Some(Duration::from_secs(9));
                 result.frames = vec![StackFrame { text: String::new(), file: test.file.clone(), line: 12 }];
             }
             (test.clone(), CaseResult { name: test.full_name, result })
@@ -296,7 +305,7 @@ mod tests {
         let mut done = RunDone { results: vec![case(0, TestOutcome::Failed), case(1, TestOutcome::Passed)], exit: Some(101), took: Duration::from_millis(1500), ..RunDone::default() };
         let said = told(&shop, &done, &folders);
         assert!(said.starts_with("shop (Rust): 1 passed, 1 failed, after 1.5 s."), "{said}");
-        for part in ["FAILED cart::adds (shop/src/cart.rs:3)", "left: 3", "at shop/src/cart.rs:12", "the cart has 3"] {
+        for part in ["FAILED cart::adds (shop/src/cart.rs:3), after 9.0 s", "cart::adds took the longest, 9.0 s.", "left: 3", "at shop/src/cart.rs:12", "the cart has 3"] {
             assert!(said.contains(part), "{part} in {said}");
         }
         assert!(!said.contains("till::adds"), "{said}");

@@ -298,6 +298,9 @@ pub struct FileChange {
     /// The line of the file at which both begin, counted from 1, where it is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// The turn of the chat that made it, once it is over and kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u32>,
 }
 
 /// How an entity differs from before.
@@ -351,6 +354,12 @@ pub struct Chat {
     /// What it has taken in this run of Hex, in tokens. What was read again from the maker's cache isn't in it.
     #[serde(skip)]
     pub tokens: u64,
+    /// What was read again from there.
+    #[serde(skip)]
+    pub read_again: u64,
+    /// When what the person said last was on its way to the program.
+    #[serde(skip)]
+    pub heard_ms: Option<u64>,
     /// How many tokens the conversation has, and how many fit. 0 where it isn't known.
     #[serde(skip)]
     pub context: [u64; 2],
@@ -422,6 +431,8 @@ impl Fleet {
             unread: 0,
             cost: 0.0,
             tokens: 0,
+            read_again: 0,
+            heard_ms: None,
             context: [0; 2],
             started_ms: now_ms,
             worked_ms: 0,
@@ -511,6 +522,8 @@ impl Fleet {
             // Nobody waits for an answer any more either.
             if chat.is_running() {
                 chat.state = ChatState::Stopped;
+                let last = chat.messages.last().map_or(chat.started_ms, |message| message.at_ms);
+                chat.messages.push(Message::new(Role::Notice, "Hex was closed while it worked, so its work stopped there.", last));
             }
             // The number of a chat has the time in it at which it was made.
             if chat.started_ms < rows::FIRST_MS {
@@ -581,7 +594,7 @@ mod tests {
         let id = fleet.new_chat(ProviderKind::Codex, 1);
         let chat = fleet.chat_mut(id).unwrap();
         for (path, old, new) in [("a.hor", "one", "two\nthree"), ("b.hor", "", "new"), ("a.hor", "x", "y")] {
-            chat.changes.push(FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line: None });
+            chat.changes.push(FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line: None, turn: None });
         }
         chat.accept("a.hor");
         assert_eq!((chat.changes.len(), chat.accepted), (1, [1, 3, 2]));

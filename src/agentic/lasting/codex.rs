@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, files, quoted, says_signed_out, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, asks_again, files, quoted, says_signed_out, text};
 use crate::agentic::driver::{DriverEvent, ToolsAccess, TurnRequest, Used};
 use crate::agentic::model::{PermissionMode, PlanItem, PlanState};
 use crate::agentic::models;
@@ -292,6 +292,9 @@ impl Codex {
                 });
                 out.events.push(DriverEvent::Plan(steps.collect()));
             }
+            "error" if !helper && params.get("willRetry").and_then(Value::as_bool) == Some(true) => {
+                out.events.push(asks_again(text(params, "/error/message").unwrap_or("Codex can't reach its service"), None));
+            }
             "turn/completed" if !helper && self.turn.is_some() => match text(params, "/turn/status") {
                 Some("failed") if text(params, "/turn/error/codexErrorInfo") == Some("unauthorized") => out.signed_out = true,
                 Some("failed") => self.failed(text(params, "/turn/error/message").unwrap_or("The agent reported an error"), out),
@@ -304,7 +307,8 @@ impl Codex {
                 let all = number("inputTokens") + number("outputTokens");
                 let fits = params.pointer("/tokenUsage/modelContextWindow").and_then(Value::as_u64).unwrap_or(0);
                 let (context, fits) = if helper { (0, 0) } else { (all, fits) };
-                out.events.push(DriverEvent::Used(Used { tokens: all.saturating_sub(number("cachedInputTokens")), context, fits }));
+                let again = number("cachedInputTokens");
+                out.events.push(DriverEvent::Used(Used { tokens: all.saturating_sub(again), again, context, fits }));
             }
             "serverRequest/resolved" => {
                 let request = params.get("requestId");

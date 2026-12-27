@@ -42,7 +42,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SHORT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
 
 pub use profile::{FOLDER as PROFILE_FOLDER, begin as take_earlier_settings_along};
-pub use app::{CodeWindow, EngineWindow, HexApp, LaunchOptions};
+pub use app::{CodeWindow, EngineWindow, HexApp, LaunchOptions, by_hand};
 pub use bridge::{
     ActionQueue, AppAction, AppSnapshot, BottomTab, CommandDescriptor, DiagnosticItem,
     DocumentLocation, Severity, SidebarView, StatusInfo,

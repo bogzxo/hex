@@ -137,6 +137,7 @@ impl Project for Desk {
             Change::Texts(texts) => self.host.in_window(move |hex| hex.agent_write(texts, chat))?,
             Change::Server { edit, encoding } => self.host.in_window(move |hex| hex.agent_make_edit(&edit, encoding, chat))?,
             Change::Move { from, to } => self.rename_file(&from, &to),
+            Change::Delete { path, before } => self.host.in_window(move |hex| hex.agent_delete(&path, &before, chat))?.map(|()| Changed::default()),
         }
     }
 

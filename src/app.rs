@@ -147,6 +147,7 @@ use crate::vcs::{SourceControl, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
 
+pub use agentic::by_hand;
 pub use args::LaunchOptions;
 pub use engine_mode::window::{CodeWindow, EngineWindow};
 pub(crate) use session::data_root_dir;
@@ -2204,6 +2205,7 @@ impl HexApp {
             None => (None, String::new()),
         };
         self.dawn_on_saved(p, text.as_deref());
+        self.agentic_file_saved(p, text.as_deref());
         self.terminal_file_saved(p);
         self.settings_files_saved(p, true);
         self.testing_file_saved(p);
@@ -2224,6 +2226,7 @@ impl HexApp {
     fn after_quiet_save(&mut self, path: &Path) {
         let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path) && !t.is_diff());
         let (text, name) = tab.map(|tab| (tab.saved_text().to_owned(), tab.name().to_owned())).unzip();
+        self.agentic_file_saved(path, text.as_deref());
         self.tools.on_document_saved(path, text);
         self.session_on_document_saved(Some(path), name.as_deref().unwrap_or_default());
         self.settings_files_saved(path, false);

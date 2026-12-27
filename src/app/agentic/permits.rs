@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::*;
 use crate::app::HexApp;
 use crate::modules::sha256_hex;
 use crate::trust_record::{Kind, Record};
@@ -153,6 +152,7 @@ impl HexApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::agentic::repair;
 
     #[test]
     fn only_a_plain_command_can_be_allowed_for_good() {

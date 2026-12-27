@@ -7,6 +7,7 @@ use super::*;
 use crate::agentic::driver::ToolsAccess;
 use crate::agentic::lasting::tests::StandIn;
 use crate::agentic::model::{ChatState, PermissionMode, ProviderInfo, ProviderKind, ProviderStatus, Role};
+use crate::app::by_hand::Kind;
 
 /// The first start of a game may take a while on a slow computer.
 const PATIENT: Duration = Duration::from_secs(300);
@@ -98,28 +99,8 @@ impl Agent {
 
 /// Presses `Allow` on each card, only not for commands that a program would run beside the tools of Hex.
 fn allows(app: &mut HexApp) {
-    if let Some((question, no, command)) = app.agent_tools_question() {
-        app.dispatch(AppAction::AnswerAgent { question, answer: Some(if command.is_some() { no } else { 0 }) });
-    }
-}
-
-/// Whether a command only looks, or asks `hidl` something. Anything that could be more is a no.
-fn only_looks(command: &str) -> bool {
-    const LOOKS: [&str; 14] = ["cat", "cd", "echo", "find", "grep", "head", "hidl", "ls", "pwd", "rg", "sort", "tail", "true", "wc"];
-    let strange = ["$(", "`", ">", "<(", "-exec", "-delete", "-ok", "-fprint", "--pre"];
-    let command = command.replace("2>&1", "").replace("2>/dev/null", "");
-    let quiet = !strange.iter().any(|word| command.contains(word));
-    let parts = command.split(['|', ';', '&', '\n']).map(str::trim).filter(|part| !part.is_empty());
-    quiet && parts.clone().count() > 0 && parts.into_iter().all(|part| part.split_whitespace().next().is_some_and(|word| LOOKS.contains(&word)))
-}
-
-#[test]
-fn a_trial_allows_only_commands_that_look() {
-    for command in ["hidl test . 2>&1 | tail -20", "cd scripts && grep -rn left .", "ls; cat project.hor"] {
-        assert!(only_looks(command), "{command}");
-    }
-    for command in ["", "rm -r scripts", "ls && del project.hor", "cat a > b", "find . -delete", "echo $(rm a)", "hidl test\ngit push"] {
-        assert!(!only_looks(command), "{command}");
+    if let Some(asks) = app.chat_questions().first() {
+        app.chat_answers(asks.number, if asks.kind == Kind::Command { asks.answers.len() - 1 } else { 0 });
     }
 }
 
@@ -230,8 +211,8 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
 
         let asks = Agent::new(window, &project, PermissionMode::Auto);
         let refuses = |app: &mut HexApp| {
-            if let Some((question, no, _)) = app.agent_tools_question() {
-                app.dispatch(AppAction::AnswerAgent { question, answer: Some(no) });
+            if let Some(asks) = app.chat_questions().first() {
+                app.chat_answers(asks.number, asks.answers.len() - 1);
             }
         };
         let refused = asks.asks(window, "edit_file", edit.clone(), refuses);
@@ -239,6 +220,15 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
         assert_eq!(fs::read_to_string(&script).expect("the script"), WALKER);
         assert!(!asks.asks(window, "edit_file", edit, allows).failed);
         says(&fs::read_to_string(&script).expect("the script"), &[REPAIRED]);
+
+        // A file goes the same way, into the trash of Hex, and not while the person writes in it.
+        put(&project, "scripts/Probe.hor", "namespace Runner.Probe;\n");
+        let delete = json!({ "path": "scripts/Probe.hor", "delete": true });
+        assert!(asks.asks(window, "edit_file", delete.clone(), refuses).failed && project.join("scripts/Probe.hor").exists());
+        assert!(!asks.asks(window, "edit_file", delete.clone(), allows).failed && !project.join("scripts/Probe.hor").exists());
+        let changed = &app(window).agentic_state.fleet.chat(asks.chat).expect("the chat").changes;
+        assert!(changed.last().is_some_and(|change| change.tool == "Delete" && change.old.contains("Runner.Probe") && change.new.is_empty()));
+        assert!(asks.asks(window, "edit_file", delete, allows).failed, "it is gone already");
 
         // A program that has ended can't call any more.
         app(window).agent_tools_program_ended(asks.chat);
@@ -250,7 +240,7 @@ fn a_chat_does_what_its_mode_allows_and_asks_for_the_rest() {
 /// Hex opens the program as its maker made it, so its own first questions and terms are for the person. No session begins before.
 #[test]
 fn a_program_without_a_sign_in_is_only_opened_in_the_terminal() {
-    alone_as("agents::a_program_without_a_sign_in_is_only_opened_in_the_terminal", &[], true, |folder| {
+    alone("agents::a_program_without_a_sign_in_is_only_opened_in_the_terminal", &[], |folder| {
         let (mut window, _) = open(folder);
         let window = &mut window;
         let kind = ProviderKind::ClaudeCode;
@@ -274,10 +264,81 @@ fn a_program_without_a_sign_in_is_only_opened_in_the_terminal() {
     });
 }
 
+/// All files of a project with what is in them, but not what Hex keeps there for itself.
+fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder").flatten() {
+            let path = entry.path();
+            match path.is_dir() {
+                true if entry.file_name() == ".hex" => {}
+                true => {
+                    found.insert(path.clone(), Vec::new());
+                    folders.push(path);
+                }
+                false => drop(found.insert(path.clone(), fs::read(path).expect("a file"))),
+            }
+        }
+    }
+    found
+}
+
+/// The agent says nothing about the files, as with a command of its own. Hex finds them, lists them and takes all of it back.
+#[test]
+fn what_a_command_of_an_agent_changed_is_listed_and_taken_back() {
+    alone("agents::what_a_command_of_an_agent_changed_is_listed_and_taken_back", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        fs::write(project.join("icon.png"), [137_u8, 80, 78, 71, 0]).expect("an image");
+        let before = everything(&project);
+        let kind = ProviderKind::ClaudeCode;
+        let stand_in = StandIn::new("tidies", "", true);
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        let chat = hex.agentic_state.fleet.new_chat(kind, 0);
+        let changed = |window: &mut Window| {
+            let chat = app(window).agentic_state.fleet.chat(chat).cloned().expect("the chat");
+            let mut changed: Vec<_> = chat.changes.into_iter().map(|change| (change.path.replace('\\', "/"), change.tool, change.old, change.new)).collect();
+            changed.sort();
+            changed
+        };
+
+        hex.agentic_ask("tidy".to_owned());
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert_ne!(everything(&project), before);
+        let all = changed(window);
+        let named: Vec<(&str, &str)> = all.iter().map(|change| (change.0.as_str(), change.1.as_str())).collect();
+        assert_eq!(named, [("icon.png", "Edit"), ("new/deep/Extra.hor", "Write"), ("scripts/Game.hor", "Edit"), ("scripts/Goer.hor", "Write"), ("scripts/Walker.hor", "Delete")]);
+        assert_eq!((all[2].2.as_str(), all[2].3.as_str()), ("func main(): int => 0\n", "func main(): int => 1\n"));
+        assert_eq!(app(window).chat_undoes(), "Undid 5 files.");
+        assert_eq!(everything(&project), before);
+        assert!(changed(window).is_empty());
+
+        // While it still works all of that is on the disk of the computer already, in case Hex ends without a word.
+        app(window).agentic_ask("tidy and go on".to_owned());
+        let agents = HexApp::agentic_data_chats_dir().expect("a data folder").parent().expect("agents").to_path_buf();
+        let undo = agents.parent().expect("the data folder").join("agent-undo").join(chat.to_string());
+        let is_kept = |app: &mut HexApp| {
+            assert!(app.chat_runs(chat), "it goes on");
+            let chats = fs::read_to_string(agents.join("chats/chats.json")).unwrap_or_default();
+            let kept = fs::read_dir(&undo).into_iter().flatten().flatten().filter_map(|turn| fs::read_to_string(turn.path().join("turn.json")).ok());
+            chats.contains("heard tidy and go on") && kept.into_iter().any(|turn| turn.contains("tidy and go on") && turn.contains("Goer.hor"))
+        };
+        wait(window, "what is kept in the middle of a turn", is_kept);
+        app(window).chat_stops();
+        wait(window, "the end of the turn", |app| !app.chat_runs(chat));
+        assert_eq!(changed(window).len(), 5);
+        assert_eq!(app(window).chat_rejects_all(), "Took back the changes to 5 files");
+        assert_eq!(everything(&project), before);
+    });
+}
+
 /// A program that stands in for the agent repairs the game. What it does first doesn't hold, which Hex sees by itself and tells it.
 #[test]
 fn a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds() {
-    alone_as("agents::a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds", &["hidl", "horizon-player"], true, |folder| {
+    alone("agents::a_game_that_stopped_is_repaired_after_a_yes_and_hex_looks_whether_it_holds", &["hidl", "horizon-player"], |folder| {
         let (mut window, project) = open(folder);
         let window = &mut window;
         // It walks by itself and stops at the fourth door.
@@ -352,65 +413,4 @@ fn nothing_presses_the_real_keys_or_moves_the_real_mouse() {
     for name in ["enigo", "rdev", "autopilot", "inputbot", "mouse-rs"] {
         assert!(!locked.contains(&format!("name = \"{name}\"")), "{name} can press the real keys");
     }
-}
-
-/// A real agent with a real project, for whoever tries one. It uses the sign-in and the allowance of who runs it:
-/// `HEX_TRIAL_PROVIDER` (`claude_code`, `codex`, `antigravity` or `local` with `HEX_TRIAL_SERVER` and `HEX_TRIAL_GGUF`), `HEX_TRIAL_PROJECT` (a folder, which is copied), `HEX_TRIAL_PROMPT` (a
-/// file) and `HEX_TRIAL_OUT` (a folder for what was said and for the project as it is afterwards). `HEX_TEST_PROGRAMS` needs `hex-ide` too.
-/// `HEX_TRIAL_COMMANDS` allows it commands that only look or ask `hidl`, and with `HEX_TRIAL_WITHOUT` it gets no tools of Hex.
-#[test]
-#[ignore = "talks to a real agent"]
-fn a_real_agent_works_with_the_tools() {
-    alone_as("agents::a_real_agent_works_with_the_tools", &["hidl", "horizon-player", "hex-ide"], false, |folder| {
-        let given = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
-        let (project, out) = (folder.join("game"), PathBuf::from(given("HEX_TRIAL_OUT")));
-        copy(Path::new(&given("HEX_TRIAL_PROJECT")), &project);
-        fs::create_dir_all(&out).expect("a folder");
-        let prompt = fs::read_to_string(given("HEX_TRIAL_PROMPT")).expect("a prompt");
-        let provider = ProviderKind::from_id(&given("HEX_TRIAL_PROVIDER")).expect("a provider");
-        let (mut window, _) = open(folder);
-        let window = &mut window;
-        if provider == ProviderKind::Local {
-            let app = app(window);
-            let mut settings = app.settings.borrow_mut();
-            (settings.llamacpp_server, settings.llamacpp_model) = (given("HEX_TRIAL_SERVER"), given("HEX_TRIAL_GGUF"));
-            (settings.llamacpp_port, settings.llamacpp_context) = (18098, 24576);
-        }
-        app(window).agentic_set_active(true);
-        window.frame();
-        wait(window, "the provider", |app| app.agentic_state.providers.iter().any(|one| one.kind == provider && one.status.is_ready()));
-        let chat = app(window).agentic_state.fleet.new_chat(provider, 0);
-        let own = app(window).agentic_state.fleet.chat_mut(chat).expect("a chat");
-        // Its own programs stay forbidden. What it wants of Hex is asked on cards.
-        own.mode = PermissionMode::AcceptEdits;
-        own.model = std::env::var("HEX_TRIAL_MODEL").unwrap_or_default();
-        window.frame();
-        if std::env::var_os("HEX_TRIAL_WITHOUT").is_some() {
-            app(window).agent_tools_take_away();
-        }
-        app(window).agentic_ask(prompt.trim().to_owned());
-        let began = Instant::now();
-        let commands = std::env::var_os("HEX_TRIAL_COMMANDS").is_some();
-        let answers = |app: &mut HexApp| match app.agent_tools_question() {
-            Some((question, no, Some(command))) if commands => {
-                let answer = Some(if only_looks(&command) { 0 } else { no });
-                app.dispatch(AppAction::AnswerAgent { question, answer });
-            }
-            _ => allows(app),
-        };
-        let runs = |app: &mut HexApp| app.agentic_state.fleet.chat(chat).is_some_and(crate::agentic::model::Chat::is_running);
-        while runs(app(window)) && began.elapsed() < Duration::from_secs(1500) {
-            answers(app(window));
-            window.frame();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let own = app(window).agentic_state.fleet.chat(chat).expect("a chat").clone();
-        let mut said = format!("# {} after {:.0} s, {:?}, cost {}, {} tokens, context {:?}\n", provider.title(), began.elapsed().as_secs_f32(), own.state, own.cost, own.tokens, own.context);
-        for message in &own.messages {
-            said += &format!("\n## {:?}\n{message:#?}\n", message.role);
-        }
-        fs::write(out.join("chat.txt"), said).expect("the transcript");
-        copy(&project, &out.join("project"));
-        assert!(own.state != ChatState::Failed && own.messages.iter().any(|one| one.role == Role::Agent), "it said nothing");
-    });
 }

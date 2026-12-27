@@ -1,0 +1,479 @@
+//! A project as it was before an agent began, and what differs from it afterwards. An agent changes files with commands of
+//! its own too, and nobody says which ones.
+//!
+//! Where Git knows a file, only its number there is kept. The others are read, as far as they fit.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use crate::vcs::process;
+
+/// The largest file that is kept as it is.
+pub const MOST_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// So much is kept of files that Git doesn't know.
+const MOST_KEPT: u64 = 64 * 1024 * 1024;
+/// A project with more files is only known in part.
+const MOST_FILES: usize = 200_000;
+/// Repositories within the project.
+const MOST_REPOSITORIES: usize = 64;
+const PATIENCE: Duration = Duration::from_secs(30);
+/// What programs make and nobody writes.
+const MADE: [&str; 9] = [".git", ".hex", "target", "node_modules", "bin", "obj", ".vs", "__pycache__", ".gradle"];
+
+/// What is in a file. Two are the same when nobody has to know more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// With `\n` at the end of each line, whatever the file has.
+    Text(String),
+    Raw(Vec<u8>),
+    /// Too much to keep. It is known again by its size and its time.
+    Large(Stamp),
+}
+
+impl Held {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Only the size and the time of what is there now.
+    pub(super) fn large(path: &Path) -> Option<Self> {
+        fs::metadata(path).ok().map(|meta| Self::Large(Stamp::of(&meta)))
+    }
+
+    fn of(bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) if !text.contains('\0') => Self::Text(lf(&text)),
+            Ok(text) => Self::Raw(text.into_bytes()),
+            Err(not) => Self::Raw(not.into_bytes()),
+        }
+    }
+}
+
+impl From<&str> for Held {
+    fn from(text: &str) -> Self {
+        Self::Text(lf(text))
+    }
+}
+
+/// The size of a file and when it was written, in nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub len: u64,
+    pub at: u64,
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self { len: meta.len(), at: meta.modified().map_or(0, nanos) }
+    }
+}
+
+fn nanos(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX))
+}
+
+pub(super) fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// What is in a file now, and `None` when it isn't there.
+pub fn read_held(path: &Path) -> std::io::Result<Option<Held>> {
+    let meta = match fs::metadata(path) {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => return Ok(None),
+        meta => meta?,
+    };
+    if !meta.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    if meta.len() > MOST_FILE_BYTES {
+        return Ok(Some(Held::Large(Stamp::of(&meta))));
+    }
+    fs::read(path).map(|bytes| Some(Held::of(bytes)))
+}
+
+/// A path as two of them are compared.
+pub(super) fn key(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+
+/// Where Git has what is in a file: which repository, and the number there.
+type Blob = (usize, String);
+
+/// The files of a project. Those that are as Git knows them have a blob.
+#[derive(Default)]
+struct Listing {
+    files: HashMap<String, (PathBuf, Option<Blob>)>,
+    repositories: Vec<PathBuf>,
+    in_part: bool,
+}
+
+impl Listing {
+    fn of(folder: &Path) -> Self {
+        let mut listing = Self::default();
+        // Git also answers for a folder further down in its repository. One that lies there without belonging to it is
+        // empty for Git.
+        if !listing.git(folder) || listing.files.is_empty() {
+            listing.walk(folder);
+        }
+        listing
+    }
+
+    fn put(&mut self, path: PathBuf, blob: Option<Blob>) {
+        if self.files.len() < MOST_FILES {
+            self.files.insert(key(&path), (path, blob));
+        } else {
+            self.in_part = true;
+        }
+    }
+
+    /// What Git knows in `folder`. `false` when it knows nothing about it.
+    fn git(&mut self, folder: &Path) -> bool {
+        let ask = |arguments: &[&str]| process::run_bytes(folder, arguments, PATIENCE).ok().map(|said| String::from_utf8_lossy(&said).into_owned());
+        if self.repositories.len() >= MOST_REPOSITORIES {
+            self.in_part = true;
+            return true;
+        }
+        let Some(known) = ask(&["ls-files", "-s", "-z"]) else { return false };
+        let Some(others) = ask(&["ls-files", "-m", "-o", "-d", "-z", "--exclude-standard"]) else { return false };
+        // A repository that lies in an ignored folder is one of the project all the same.
+        let ignored = ask(&["ls-files", "-o", "-i", "-z", "--exclude-standard", "--directory"]).unwrap_or_default();
+        let at = self.repositories.len();
+        self.repositories.push(folder.to_path_buf());
+        let mut inner: Vec<PathBuf> = Vec::new();
+        for entry in known.split('\0') {
+            let Some((about, name)) = entry.split_once('\t') else { continue };
+            let mut about = about.split(' ');
+            let (Some(kind), Some(id)) = (about.next(), about.next()) else { continue };
+            match kind {
+                "160000" => inner.push(folder.join(name)),
+                "120000" => {}
+                _ if is_made(Path::new(name)) => {}
+                _ => self.put(folder.join(name), Some((at, id.to_owned()))),
+            }
+        }
+        for name in others.split('\0').filter(|name| !name.is_empty() && !is_made(Path::new(name))) {
+            let path = folder.join(name);
+            if name.ends_with('/') {
+                inner.push(path);
+            } else if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                self.put(path, None);
+            } else {
+                self.files.remove(&key(&path));
+            }
+        }
+        inner.extend(ignored.split('\0').filter(|name| name.ends_with('/')).map(|name| folder.join(name)));
+        for folder in inner {
+            if folder.join(".git").exists() {
+                self.git(&folder);
+            }
+        }
+        true
+    }
+
+    fn walk(&mut self, folder: &Path) {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                let path = entry.path();
+                if kind.is_file() {
+                    self.put(path, None);
+                } else if kind.is_dir() && !is_made(Path::new(&entry.file_name())) && !(path.join(".git").exists() && self.git(&path)) {
+                    folders.push(path);
+                }
+            }
+            if self.in_part {
+                return;
+            }
+        }
+    }
+}
+
+/// Whether a file lies where only programs write.
+fn is_made(path: &Path) -> bool {
+    path.components().any(|part| matches!(part, Component::Normal(name) if MADE.iter().any(|made| name.eq_ignore_ascii_case(made))))
+}
+
+#[derive(Debug, Clone)]
+enum Was {
+    Blob(Blob),
+    /// `None` when there was no room for it.
+    File(Stamp, Option<Held>),
+}
+
+/// What a file was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Before {
+    Absent,
+    Held(Held),
+    /// It was written before Hex could read it, or it was too large.
+    Unknown,
+}
+
+/// A file that isn't as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Differs {
+    pub path: PathBuf,
+    pub before: Before,
+    /// `None` when it is gone.
+    pub now: Option<Held>,
+}
+
+/// A project as it was at one moment.
+#[derive(Debug)]
+pub struct Project {
+    folder: PathBuf,
+    began: SystemTime,
+    files: HashMap<String, (PathBuf, Was)>,
+    repositories: Vec<PathBuf>,
+    in_part: bool,
+}
+
+impl Project {
+    /// Reads the project in `folder`. That takes a moment, so it isn't for the thread that draws.
+    pub fn read(folder: &Path) -> Self {
+        let began = SystemTime::now();
+        let Listing { files: listed, repositories, in_part } = Listing::of(folder);
+        let mut files = HashMap::with_capacity(listed.len());
+        let mut to_read = Vec::new();
+        for (key, (path, blob)) in listed {
+            match blob {
+                Some(blob) => drop(files.insert(key, (path, Was::Blob(blob)))),
+                None => to_read.extend(fs::metadata(&path).ok().map(|meta| (Stamp::of(&meta), key, path))),
+            }
+        }
+        // Many small files are worth more than a large one.
+        to_read.sort_unstable_by_key(|(stamp, ..)| stamp.len);
+        let mut room = MOST_KEPT;
+        for (stamp, key, path) in to_read {
+            let fits = stamp.len <= MOST_FILE_BYTES && stamp.len <= room;
+            let held = if fits { read_held(&path).ok().flatten() } else { None };
+            room -= if held.is_some() { stamp.len } else { 0 };
+            files.insert(key, (path, Was::File(stamp, held)));
+        }
+        Self { folder: folder.to_path_buf(), began, files, repositories, in_part }
+    }
+
+    /// When it was read.
+    pub const fn began(&self) -> SystemTime {
+        self.began
+    }
+
+    /// The files that aren't as they were.
+    pub fn differs(&self) -> Vec<Differs> {
+        let now = Listing::of(&self.folder);
+        let mut maybe: Vec<(&PathBuf, Option<&Was>)> = Vec::new();
+        for (key, (path, was)) in &self.files {
+            let is_same = match was {
+                Was::Blob((_, id)) => now.files.get(key).is_some_and(|(_, blob)| blob.as_ref().is_some_and(|(_, now)| now == id)),
+                Was::File(stamp, _) => fs::metadata(path).is_ok_and(|meta| Stamp::of(&meta) == *stamp),
+            };
+            if !is_same {
+                maybe.push((path, Some(was)));
+            }
+        }
+        maybe.extend(now.files.iter().filter(|(key, _)| !self.files.contains_key(*key)).map(|(_, (path, _))| (path, None)));
+        maybe.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        let blobs = self.blobs(maybe.iter().filter_map(|(_, was)| match was {
+            Some(Was::Blob(blob)) => Some(blob),
+            _ => None,
+        }));
+        // What was ignored and isn't any more looks like something new.
+        let ignores_others = maybe.iter().any(|(path, _)| path.file_name().is_some_and(|name| name == ".gitignore"));
+        let is_older = |path: &Path| fs::metadata(path).is_ok_and(|meta| [meta.created(), meta.modified()].into_iter().flatten().all(|at| at < self.began));
+        let mut all = Vec::new();
+        for (path, was) in maybe {
+            let Ok(now) = read_held(path) else { continue };
+            let before = match was {
+                None if ignores_others && is_older(path) => continue,
+                None if self.in_part => Before::Unknown,
+                None => Before::Absent,
+                Some(Was::File(_, held)) => held.clone().map_or(Before::Unknown, Before::Held),
+                Some(Was::Blob(blob)) => blobs.get(blob).cloned().map_or(Before::Unknown, Before::Held),
+            };
+            let is_same = match (&before, &now) {
+                (Before::Held(before), Some(now)) => before == now,
+                (Before::Absent, None) => true,
+                _ => false,
+            };
+            if !is_same {
+                all.push(Differs { path: path.clone(), before, now });
+            }
+        }
+        all
+    }
+
+    /// Whether it was there. `None` for one that this project doesn't say anything about.
+    pub fn had(&self, path: &Path) -> Option<bool> {
+        let is_there = self.files.contains_key(&key(path));
+        (is_there || !self.in_part && path.starts_with(&self.folder) && path.strip_prefix(&self.folder).is_ok_and(|path| !is_made(path))).then_some(is_there)
+    }
+
+    /// What Git has under these numbers. One program answers for all files of a repository.
+    fn blobs<'a>(&self, asked: impl Iterator<Item = &'a Blob>) -> HashMap<Blob, Held> {
+        let mut by_repository: HashMap<usize, Vec<&str>> = HashMap::new();
+        asked.for_each(|(at, id)| by_repository.entry(*at).or_default().push(id));
+        let mut found = HashMap::new();
+        for (at, ids) in by_repository {
+            let asks = ids.join("\n") + "\n";
+            let Ok(said) = process::run_bytes_on(&self.repositories[at], &["cat-file", "--batch"], asks.as_bytes(), PATIENCE) else { continue };
+            found.extend(read_batch(&said).into_iter().map(|(id, held)| ((at, id), held)));
+        }
+        found
+    }
+}
+
+/// Reads `<id> blob <size>`, that many bytes and a line end, again and again. One that Git doesn't have is `<id> missing`.
+fn read_batch(mut said: &[u8]) -> Vec<(String, Held)> {
+    let mut found = Vec::new();
+    while let Some(end) = said.iter().position(|byte| *byte == b'\n') {
+        let head = String::from_utf8_lossy(&said[..end]).into_owned();
+        said = &said[end + 1..];
+        let mut words = head.split(' ');
+        let (Some(id), Some("blob"), Some(size)) = (words.next(), words.next(), words.next().and_then(|size| size.parse::<usize>().ok())) else { continue };
+        let Some((bytes, rest)) = said.split_at_checked(size) else { break };
+        // Of a file in Git LFS only a note is here, and the rest is in no repository.
+        if !bytes.starts_with(b"version https://git-lfs") && size as u64 <= MOST_FILE_BYTES {
+            found.push((id.to_owned(), Held::of(bytes.to_vec())));
+        }
+        said = rest.get(1..).unwrap_or_default();
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vcs::test_repository;
+
+    fn text(said: &str) -> Before {
+        Before::Held(Held::from(said))
+    }
+
+    fn told(project: &Project, folder: &Path) -> Vec<(String, Before, Option<Held>)> {
+        let name = |path: &Path| path.strip_prefix(folder).expect("a file of the project").to_string_lossy().replace('\\', "/");
+        project.differs().into_iter().map(|it| (name(&it.path), it.before, it.now)).collect()
+    }
+
+    /// The same is done in a project with Git and in one without.
+    fn change(folder: &Path) {
+        fs::write(folder.join("kept.txt"), "one\nTWO\n").expect("written");
+        fs::remove_file(folder.join("gone.txt")).expect("deleted");
+        fs::rename(folder.join("deep/old.txt"), folder.join("deep/new.txt")).expect("moved");
+        fs::write(folder.join("image.bin"), [0_u8, 159, 146, 151]).expect("written");
+        fs::create_dir_all(folder.join(".hex")).expect("a folder");
+        fs::write(folder.join(".hex/log.txt"), "nobody asks for it").expect("written");
+        // Written again as it was.
+        fs::write(folder.join("same.txt"), "same\n").expect("written");
+    }
+
+    fn all_of_it() -> Vec<(String, Before, Option<Held>)> {
+        vec![
+            ("deep/new.txt".to_owned(), Before::Absent, Some(Held::from("old\n"))),
+            ("deep/old.txt".to_owned(), text("old\n"), None),
+            ("gone.txt".to_owned(), text("gone\n"), None),
+            ("image.bin".to_owned(), Before::Held(Held::Raw(vec![0, 1, 2])), Some(Held::Raw(vec![0, 159, 146, 151]))),
+            ("kept.txt".to_owned(), text("one\ntwo\n"), Some(Held::from("one\nTWO\n"))),
+        ]
+    }
+
+    fn fill(folder: &Path) {
+        fs::create_dir_all(folder.join("deep")).expect("a folder");
+        for (name, text) in [("kept.txt", "one\r\ntwo\r\n"), ("gone.txt", "gone\n"), ("deep/old.txt", "old\n"), ("same.txt", "same\n")] {
+            fs::write(folder.join(name), text).expect("written");
+        }
+        fs::write(folder.join("image.bin"), [0_u8, 1, 2]).expect("written");
+    }
+
+    #[test]
+    fn what_a_command_did_is_found_without_git() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fill(folder.path());
+        let before = Project::read(folder.path());
+        assert!(told(&before, folder.path()).is_empty());
+        change(folder.path());
+        assert_eq!(told(&before, folder.path()), all_of_it());
+    }
+
+    #[test]
+    fn what_a_command_did_is_found_with_git_also_when_it_was_committed() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fill(folder.path());
+        test_repository::make(folder.path(), &[("main", "first", &[])]);
+        // This one the person had changed already, and that one Git has never seen.
+        fs::write(folder.path().join("gone.txt"), "gone too far\n").expect("written");
+        fs::write(folder.path().join("own.txt"), "own\n").expect("written");
+        let before = Project::read(folder.path());
+        assert!(matches!(before.files[&key(&folder.path().join("kept.txt"))].1, Was::Blob(_)));
+        assert!(told(&before, folder.path()).is_empty());
+        change(folder.path());
+        fs::write(folder.path().join("own.txt"), "not own\n").expect("written");
+        let mut all = all_of_it();
+        all[2].1 = text("gone too far\n");
+        all.push(("own.txt".to_owned(), text("own\n"), Some(Held::from("not own\n"))));
+        assert_eq!(told(&before, folder.path()), all);
+        for asked in [["add", "-A", "."].as_slice(), &["commit", "-q", "-m", "all"]] {
+            let done = process::run(folder.path(), asked, None, PATIENCE);
+            assert!(done.ok(), "{}", done.said());
+        }
+        assert_eq!(told(&before, folder.path()), all);
+    }
+
+    #[test]
+    fn a_repository_within_the_project_is_looked_at_too() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (ignored, inner) = (folder.path().join("engine"), folder.path().join("deep"));
+        for of in [&ignored, &inner] {
+            fs::create_dir_all(of).expect("a folder");
+            fs::write(of.join("a.txt"), "a\n").expect("written");
+            test_repository::make(of, &[("main", "first", &[])]);
+        }
+        let of_it = |of: &Path| format!("{}/a.txt", of.file_name().expect("a name").to_string_lossy());
+        let both = [&inner, &ignored].map(|of| (of_it(of), text("a\n"), Some(Held::from("b\n"))));
+        let look = |is_git: bool| {
+            let before = Project::read(folder.path());
+            assert_eq!(before.repositories.len(), 2 + usize::from(is_git));
+            for of in [&ignored, &inner] {
+                fs::write(of.join("a.txt"), "b\n").expect("written");
+            }
+            assert_eq!(told(&before, folder.path()), both);
+            for of in [&ignored, &inner] {
+                fs::write(of.join("a.txt"), "a\n").expect("written");
+            }
+        };
+        look(false);
+        let git = process::run(folder.path(), &["init", "-q"], None, PATIENCE);
+        assert!(git.ok(), "{}", git.said());
+        fs::write(folder.path().join(".gitignore"), "/engine/\n").expect("written");
+        look(true);
+    }
+
+    #[test]
+    fn a_file_that_is_no_longer_ignored_is_nothing_new() {
+        let folder = tempfile::tempdir().expect("a folder");
+        for (name, text) in [(".gitignore", "secret.txt\n"), ("secret.txt", "mine\n"), ("a.txt", "a\n")] {
+            fs::write(folder.path().join(name), text).expect("written");
+        }
+        test_repository::make(folder.path(), &[("main", "first", &[])]);
+        let done = process::run(folder.path(), &["rm", "-q", "--cached", "secret.txt"], None, PATIENCE);
+        assert!(done.ok(), "{}", done.said());
+        std::thread::sleep(Duration::from_millis(20));
+        let before = Project::read(folder.path());
+        fs::write(folder.path().join(".gitignore"), "\n").expect("written");
+        let named: Vec<String> = told(&before, folder.path()).into_iter().map(|it| it.0).collect();
+        assert_eq!(named, [".gitignore"]);
+    }
+
+    #[test]
+    fn many_answers_of_git_are_told_apart() {
+        let said = b"aa blob 3\na\nb\nbb missing\ncc blob 0\n\ndd blob 9\nshort";
+        assert_eq!(read_batch(said), [("aa".to_owned(), Held::from("a\nb")), ("cc".to_owned(), Held::from(""))]);
+    }
+}

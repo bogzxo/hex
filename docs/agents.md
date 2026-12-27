@@ -15,7 +15,7 @@ The first three are the programs that you installed yourself, from the pages of 
 
 They work with your own sign-in and your own plan or key. What you agreed on with the maker holds here too. **Hex has no sign-in for them, never asks for a password or a key of theirs, and doesn't read the files in which they keep them.** If nobody is signed in, Hex says so and offers to open the program in the terminal. It opens as it is, without a word from Hex, so its first questions and its terms are yours to read and answer. No session begins before that. To find out, Hex runs `claude auth status` and only looks at whether it succeeds. Codex and Antigravity say it themselves when Hex starts them.
 
-Hex starts an agent's program with the first message of a chat, in the folder of your project: `claude` with lines of JSON in and out, `codex app-server` or `agy acp`. The program stays with the chat, so it hears what you say while it works. After ten minutes without work it ends, when four others rest beside it already the one that rested longest ends sooner, and with the chat or with Hex it ends at once. The next message carries its session on.
+Hex starts an agent's program with the first message of a chat, in the folder of your project: `claude` with lines of JSON in and out, `codex app-server` or `agy acp`. The program stays with the chat, so it hears what you say while it works. After ten minutes without work it ends, when four others rest beside it already the one that rested longest ends sooner, and with the chat or with Hex it ends at once, even if Hex itself is ended by force. What it has started ends with it. The next message carries its session on.
 
 The local model has no program of a maker, so Hex itself asks it, runs the tools that it calls and tells it what they answered, for at most sixty rounds in a turn. It gets the same tools under the same rules, as many as its room allows, and what the project says in `AGENTS.md` or `CLAUDE.md` if you trust the folder. For that Hex starts `llama-server` on this computer, where only programs of this computer reach it, unless one answers there already.
 
@@ -44,11 +44,27 @@ Hex itself sends your chats nowhere else.
 
 This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then stands at the end of the chat, for example before it runs a command, and on a card as long as that chat isn't in front. The agent waits for your answer. **No** is always the last one, and the Enter key gives it. **Allow in This Chat** holds for that same command, or for all files of the project except those in hidden folders such as `.git`, until you close or clear the chat, or close Hex. Hex writes none of it into the settings of the program.
 
-**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder and for one plain command. Hex asks each time when a command consists of several, writes into a file, hands a script to Python, Node or a shell, uses a program such as `rm`, `mv` or `curl`, or pushes or resets with Git. A chat that **only plans** still runs nothing.
+Hex says yes for you to a command that only reads files of the project, such as `ls`, `rg left scripts | head` or `Get-Content project.hor`, if you trust the folder. It asks as soon as a command names a place outside of the project, a variable or a program that Hex doesn't know as one that only reads.
+
+**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder and for one plain command. Hex asks each time when a command consists of several, writes into a file, hands a script to Python, Node or a shell, uses a program such as `rm`, `mv` or `curl`, or pushes or resets with Git. A chat that **only plans** still runs nothing but commands that only read.
 
 In the mode **Asks nothing** Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
 
+Changing files includes making new ones and deleting them.
+
 An agent plays a game of its own, without a window. What it presses goes only into that game, never to the mouse or the keyboard of the computer. As long as it has none, it may look into the one that you play, and pause it.
+
+## Taking changes back
+
+Undo in a chat takes back what the agent did in its last turn, and **Reject** what is in the list of changes. That covers the changes that the agent made with the tools of Hex or of its own program, and also those that a command made, such as a formatter that ran over your files. For that Hex looks at the files of the project before a turn and compares them afterwards. What you wrote yourself in the meantime stays, and if both of you changed the same lines, Hex undoes nothing and says which file it is. The other files of the turn can then be undone one by one.
+
+There are limits to it.
+
+- A file that Git ignores and that only a command changed isn't covered, nor is anything outside of the project.
+- A file over 4 MB that a command changed or deleted can't be restored. It stays as it is, and Hex says so when you undo the turn.
+- What another program saves during a turn, such as a second editor, counts as the agent's. What you type or save in Hex doesn't.
+- If two chats run commands at the same moment, Hex can't tell which of them changed a file.
+- What a command did beyond files, such as a commit, a package that it published or a program that it started, stays as it is.
 
 ## When a game stops
 
@@ -58,7 +74,7 @@ When a script fails or the game's program ends by itself while you play from Hex
 - **Always in This Project** does the same from now on without asking. The command `Agents: Repair Games of This Project by Itself or Ask First` switches between the two. Hex still asks when you have breakpoints in your scripts, because then you are looking for something yourself.
 - **Not Now** leaves this project alone until you close Hex.
 
-In this chat the agent may play the game and run its tests without asking, because you allowed that with the repair. Hex then looks for itself whether the repair holds. It plays the same inputs again, and a new test has to fail without the repair and pass with it. An agent has three tries and 150,000 tokens, not counting what it reads again from its maker's cache. Then Hex stops it and says how far it came. **Reject All** in the chat takes back every change made with the tools that Hex can undo.
+In this chat the agent may play the game and run its tests without asking, because you allowed that with the repair. Hex then looks for itself whether the repair holds. It plays the same inputs again, and a new test has to fail without the repair and pass with it. An agent has three tries and 150,000 tokens, not counting what it reads again from its maker's cache. Then Hex stops it and says how far it came. **Reject All** in the chat takes back every change that it made to files.
 
 Nothing of this happens in a folder that you don't trust. While another chat works, the repair waits, and it stops if another chat changes a file that it has changed too. Which projects are repaired without asking is kept in Hex's own data folder, not in the project, so no project can switch it on for you.
 
@@ -68,7 +84,7 @@ An agent in a terminal can use the tools of Hex too, while Hex has the same fold
 
 ## What stays on this computer
 
-- The chats, and what files held before an agent changed them, so that you can undo it. What is kept for undoing takes at most 50 MB for each chat.
+- The chats, and what files held before an agent changed them, so that you can undo it. A chat is also saved while its agent works, so little is lost if the computer switches off. What is kept for undoing takes about 50 MB for each chat, and the last turn is kept even if it is larger.
 - While you play a game from Hex, what you press in it, in `.hex/cache/last_run` of the project. Text in a field that hides it isn't written. The next run replaces the file. If the game's program ends by itself, it can be played again with that. It leaves the computer only when an agent asks about that crash.
 - The screenshots that a tool of Hex gave to an agent, so that the chat can still show them. All chats together keep at most 200 MB of them.
 - The screenshots that Hex makes for you after an agent has changed a scene, above **Changes**. For that it starts the game without a window and holds it at its first tick, only in a folder that you trust. **Follow the agent** switches that off for a project. The agent doesn't get them, and they count towards the same 200 MB.

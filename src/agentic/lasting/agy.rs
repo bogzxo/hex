@@ -47,9 +47,11 @@ pub struct Agy {
     set: HashMap<&'static str, String>,
     pieces: Pieces,
     /// The tokens of this turn that were told of already. It says the sum each time.
-    counted: u64,
+    counted: [u64; 2],
     stops: bool,
     failed: bool,
+    /// The person said no, and it has said nothing since.
+    refused: bool,
 }
 
 /// Its own word for a mode. It has one for each except the one that asks nothing, where Hex answers for the person.
@@ -76,9 +78,10 @@ impl Agy {
             questions: 0,
             set: HashMap::new(),
             pieces: Pieces::default(),
-            counted: 0,
+            counted: [0; 2],
             stops: false,
             failed: false,
+            refused: false,
         }
     }
 
@@ -175,8 +178,11 @@ impl Agy {
                 }
                 self.prompts = self.prompts.saturating_sub(1);
                 if self.prompts == 0 {
+                    if std::mem::take(&mut self.refused) && !self.stops {
+                        out.events.push(DriverEvent::Notice("Antigravity stops when you say no. Write what it should do instead.".to_owned()));
+                    }
                     let code = if self.stops { None } else { Some(i32::from(self.failed)) };
-                    (self.stops, self.failed, self.counted) = (false, false, 0);
+                    (self.stops, self.failed, self.counted) = (false, false, [0; 2]);
                     self.pieces.end();
                     out.events.push(DriverEvent::Finished { code });
                 }
@@ -191,7 +197,10 @@ impl Agy {
 
     fn hears_update(&mut self, update: &Value, out: &mut Out) {
         match text(update, "/sessionUpdate") {
-            Some("agent_message_chunk") => self.pieces.more("", text(update, "/content/text").unwrap_or_default(), out),
+            Some("agent_message_chunk") => {
+                self.refused = false;
+                self.pieces.more("", text(update, "/content/text").unwrap_or_default(), out);
+            }
             Some("tool_call") => {
                 self.pieces.end();
                 let is_hex = text(update, "/rawInput/ServerName") == Some(SERVER);
@@ -208,6 +217,8 @@ impl Agy {
                     }
                 }
             }
+            // The person said no to it, and knows that.
+            Some("tool_call_update") if text(update, "/status") == Some("failed") && self.refused => {}
             Some("tool_call_update") if text(update, "/status") == Some("failed") => {
                 let why = text(update, "/content/0/content/text").or_else(|| text(update, "/rawOutput")).unwrap_or("it failed");
                 out.events.push(DriverEvent::Notice(format!("{}: {}", tool_words(update), why.lines().next().unwrap_or(why))));
@@ -227,10 +238,10 @@ impl Agy {
             Some("usage_update") => {
                 let number = |place: &str| update.pointer(place).and_then(Value::as_u64).unwrap_or(0);
                 let turn = |key: &str| number(&format!("/_meta/antigravity/turnUsage/{key}"));
-                let sum = turn("inputTokens") + turn("outputTokens");
-                let tokens = sum.saturating_sub(self.counted);
-                self.counted = sum;
-                out.events.push(DriverEvent::Used(Used { tokens, context: number("/used"), fits: number("/size") }));
+                let sums = [turn("inputTokens") + turn("outputTokens"), turn("cachedReadTokens")];
+                let [tokens, again] = [0, 1].map(|at| sums[at].saturating_sub(self.counted[at]));
+                self.counted = sums;
+                out.events.push(DriverEvent::Used(Used { tokens, again, context: number("/used"), fits: number("/size") }));
             }
             Some("current_mode_update") => {
                 if let Some(mode) = text(update, "/currentModeId") {
@@ -333,7 +344,8 @@ impl Tongue for Agy {
 
     fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out) {
         if let Some(asked) = self.asked.remove(&question) {
-            out.lines.push(answer_line(&asked, *reply == Reply::Yes));
+            self.refused = *reply != Reply::Yes;
+            out.lines.push(answer_line(&asked, !self.refused));
         }
     }
 

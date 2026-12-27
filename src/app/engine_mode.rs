@@ -828,7 +828,10 @@ impl super::HexApp {
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
-                SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
+                SaveNews::Saved(path) => {
+                    self.agentic_file_saved(&path, None);
+                    self.set_status(format!("Saved {}", path.display()), false);
+                }
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
                 SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),

@@ -34,7 +34,10 @@ use horizon_agent::{Answer, Changed, Gate, Mode, catalog, server::Offer};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+pub(in crate::app) use change::what_changed;
+
 use super::HexApp;
+use super::agentic::by_hand::{Asks, Kind};
 use super::shell::{NoticeAction, NoticeSeverity};
 use crate::agentic::driver::ToolsAccess;
 use crate::agentic::lasting::{About, Question, Reply};
@@ -145,11 +148,13 @@ fn mode_of(mode: PermissionMode) -> Mode {
 }
 
 /// The file by which Claude Code finds the tools. The address and the ticket come from the environment, so nothing in it
-/// is secret and it is the same for every chat. The others hear of the tools when their session begins.
+/// is secret and it is the same for every chat. The others hear of the tools when their session begins. Claude Code would show its model
+/// only the names of the tools and let it ask for the rest, which costs a round before the first of them.
 fn write_config(folder: &Path, program: &Path) -> std::io::Result<PathBuf> {
     let server = json!({
         "command": program,
         "args": ["--mcp"],
+        "alwaysLoad": true,
         "env": { ADDRESS: format!("${{{ADDRESS}}}"), TICKET: format!("${{{TICKET}}}") },
     });
     let file = folder.join("tools.json");
@@ -214,6 +219,11 @@ struct Show {
 const LONGEST_NOTE: usize = 400;
 
 impl HexApp {
+    /// A file as agents and their chats call it.
+    pub(super) fn agent_tools_shown(&self, path: &Path) -> String {
+        self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default().show(path)
+    }
+
     /// Once a frame: opens or closes the way in, and does what calls want of the window.
     pub(super) fn agent_tools_poll(&mut self) {
         let wanted = !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic);
@@ -297,8 +307,7 @@ impl HexApp {
         let host = self.agent_tools.host.clone()?;
         let address = self.agent_tools.link.as_ref()?.address().to_owned();
         let program = std::env::current_exe().ok()?;
-        // The program of a test isn't Hex, which may stand beside it.
-        #[cfg(test)]
+        // The program of a test, or one that uses Hex by itself, isn't Hex, which may stand beside it.
         let program = Some(program.with_file_name(format!("hex-ide{}", std::env::consts::EXE_SUFFIX))).filter(|hex| hex.is_file()).unwrap_or(program);
         let folder = super::session::rust_hex_data_dir()?.join("agents");
         let config = write_config(&folder, &program).ok()?;
@@ -332,19 +341,31 @@ impl HexApp {
         self.agent_tools.host.as_ref()?.games.process_of(chat)
     }
 
-    /// The question that waits longest for the person, its last answer, which is a no, and the command of its own that the
-    /// program of the chat wants to run.
-    #[cfg(test)]
-    pub(super) fn agent_tools_question(&self) -> Option<(u64, usize, Option<String>)> {
-        let command = |asked: &Asked| match &asked.waits {
-            Waits::Program(Question { about: About::Command(command), .. }) => Some(command.clone()),
-            _ => None,
+    /// The questions that wait for the person, the oldest first.
+    pub(super) fn agent_tools_questions(&self) -> Vec<Asks> {
+        let kind = |asked: &Asked| match &asked.waits {
+            Waits::Call(_) => Kind::Tool,
+            Waits::Program(question) => match &question.about {
+                About::Files => Kind::Files,
+                About::Command(_) => Kind::Command,
+                About::Once => Kind::Other,
+                About::Begin => Kind::Plan,
+                About::Choice(_) => Kind::Choice,
+            },
         };
-        self.agent_tools.asked.first().map(|asked| (asked.number, asked.answers.len() - 1, command(asked)))
+        let asks = |asked: &Asked| Asks {
+            number: asked.number,
+            chat: asked.chat,
+            kind: kind(asked),
+            says: asked.text.clone(),
+            code: asked.view.code.clone(),
+            answers: asked.view.answers.iter().map(|(label, _)| label.clone()).collect(),
+            has_no: asked.view.has_no,
+        };
+        self.agent_tools.asked.iter().map(asks).collect()
     }
 
     /// An agent works from now on as it would without Hex.
-    #[cfg(test)]
     pub(super) fn agent_tools_take_away(&mut self) {
         self.agent_tools.link = None;
     }

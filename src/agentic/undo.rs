@@ -1,27 +1,35 @@
 //! What each turn of an agent changed, kept so that it can be taken back: a whole turn, one file
-//! or one hunk. Only the files a turn touched are kept, their text before and after, on disk under
-//! the chat's own folder and never more than [`MOST_BYTES_PER_CHAT`] of it.
+//! or one hunk. Only the files a turn changed are kept, as they were before and after, on disk under
+//! the chat's own folder and not much more than [`MOST_BYTES_PER_CHAT`] of it.
+//!
+//! A turn changes files with tools, which say what they do, and with commands, which don't. So the
+//! project is looked at before and after it, and what somebody else saved meanwhile stays theirs.
 //!
 //! Taking something back never writes over later work: where the user changed the same lines since,
 //! it says so and leaves the file alone. Every text here has `\n` line endings; the caller puts
 //! back the file's own.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
+use super::before::{Project, key, lf};
+pub use super::before::{Before, Held, Stamp, read_held};
+use crate::editor::write_atomic;
 use crate::vcs::line_diff::{self, GitHunk};
 
 /// The most kept for one chat; the oldest turns go first.
 pub const MOST_BYTES_PER_CHAT: u64 = 50 * 1024 * 1024;
-/// The largest file whose text is kept.
-const MOST_FILE_BYTES: u64 = 4 * 1024 * 1024;
-/// The most files remembered as being there before a turn.
-const MOST_EXISTING: usize = 50_000;
+/// Of a new file that is larger only its size and time are kept, which is enough to delete it again.
+const MOST_NEW_BYTES: usize = 256 * 1024;
 /// The most hunks listed for one file.
 const MOST_HUNKS: usize = 24;
+/// So long the end of a turn waits until the project before it has been read.
+const TO_READ: Duration = Duration::from_secs(60);
 
 /// One line range of a file that a turn changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +42,8 @@ pub struct HunkSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSummary {
+    /// Its place in the turn.
+    pub at: usize,
     pub path: PathBuf,
     /// The file name, for the list.
     pub name: String,
@@ -52,92 +62,63 @@ pub struct TurnSummary {
     pub files: Vec<FileSummary>,
 }
 
-/// What a file held before a turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Before {
-    Absent,
-    Text(String),
-    /// It was written before Hex could read it.
-    Unknown,
-}
-
 /// The kept state of one file of one turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {
     pub path: PathBuf,
     pub before: Before,
     /// `None` when the turn deleted the file.
-    pub after: Option<String>,
+    pub after: Option<Held>,
+    /// It was changed where the person had text that they hadn't saved, so it isn't on the disk.
+    pub unsaved: bool,
+    /// How many folders above a new file are new too.
+    pub folders: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Touched {
     path: PathBuf,
     /// The file as Hex first saw it in this turn; `Some(None)` when it was not there.
-    early: Option<Option<String>>,
+    early: Option<Option<Held>>,
+    /// What a tool of Hex did, with the whole text before and after. The person may have written between two of them.
+    exact: Vec<(Option<String>, Option<String>)>,
+    /// What the program of the agent says about its own tools.
     edits: Vec<(String, String)>,
-    /// The whole text of the last full write.
+    /// The whole text of its last full write.
     written: Option<String>,
+    unsaved: bool,
+}
+
+/// What Hex has of a file that is open in it.
+#[derive(Debug, Clone, Default)]
+pub struct Open {
+    /// As it was last read or written.
+    pub saved: Option<String>,
+    /// What the person hasn't saved.
+    pub unsaved: Option<String>,
 }
 
 /// The turn that is running.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ActiveTurn {
+    /// Its number in the chat.
+    pub number: u32,
     label: String,
     files: Vec<Touched>,
-    /// Keys of the files there when the turn began, filled by a thread.
-    existing: std::sync::mpsc::Receiver<Option<HashSet<String>>>,
-}
-
-fn lf(text: &str) -> String {
-    text.replace("\r\n", "\n")
+    /// What somebody else left in a file while the turn ran.
+    others: HashMap<String, (PathBuf, Option<Held>)>,
+    /// The project before it, read by a thread.
+    before: Arc<OnceLock<Project>>,
+    began: SystemTime,
 }
 
 /// The text of a file with `\n` endings: `Ok(None)` when it is not there.
 pub fn read_text(path: &Path) -> Result<Option<String>, ()> {
-    match fs::metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(meta) if meta.len() <= MOST_FILE_BYTES => fs::read_to_string(path)
-            .map(|text| Some(lf(&text)))
-            .map_err(|_| ()),
+    match read_held(path) {
+        Ok(None) => Ok(None),
+        Ok(Some(Held::Text(text))) => Ok(Some(text)),
         _ => Err(()),
     }
-}
-
-fn key(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
-        text.to_lowercase()
-    } else {
-        text
-    }
-}
-
-fn walk_files(root: &Path) -> Option<HashSet<String>> {
-    let mut found = HashSet::new();
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                let name = entry.file_name();
-                if !["target", "node_modules", ".git", "bin", "obj"]
-                    .iter()
-                    .any(|skipped| name.eq_ignore_ascii_case(skipped))
-                {
-                    folders.push(entry.path());
-                }
-            } else {
-                if found.len() >= MOST_EXISTING {
-                    return None;
-                }
-                found.insert(key(&entry.path()));
-            }
-        }
-    }
-    Some(found)
 }
 
 /// `content` with the edits `(old, new)` undone, newest first. `None` when any of them can't be
@@ -176,105 +157,192 @@ impl ActiveTurn {
     /// Starts to follow a turn run in `folder`, for the request `asked`.
     #[must_use]
     pub fn begin(folder: &Path, asked: &str) -> Self {
-        let (send, existing) = std::sync::mpsc::channel();
-        let folder = folder.to_path_buf();
-        std::thread::spawn(move || {
-            // the turn may be over and forgotten
-            let _ = send.send(walk_files(&folder));
-        });
+        let before = Arc::new(OnceLock::new());
+        let (filled, folder) = (Arc::clone(&before), folder.to_path_buf());
+        std::thread::spawn(move || filled.set(Project::read(&folder)));
         let first = asked.lines().map(str::trim).find(|line| !line.is_empty());
         Self {
+            number: 1,
             label: first.unwrap_or("").chars().take(48).collect(),
             files: Vec::new(),
-            existing,
+            others: HashMap::new(),
+            before,
+            began: SystemTime::now(),
         }
     }
 
-    /// The files that the agent has changed so far.
+    /// The files that the agent said it has changed so far.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.files.iter().map(|file| file.path.as_path())
     }
 
+    fn file(&mut self, path: &Path) -> &mut Touched {
+        let at = self.files.iter().position(|file| key(&file.path) == key(path)).unwrap_or_else(|| {
+            let early = read_held(path).ok();
+            self.files.push(Touched { path: path.to_path_buf(), early, exact: Vec::new(), edits: Vec::new(), written: None, unsaved: false });
+            self.files.len() - 1
+        });
+        &mut self.files[at]
+    }
+
     /// The agent said it changes `path`: `old` became `new`, or `new` is the whole file.
     pub fn touched(&mut self, path: &Path, tool: &str, old: &str, new: &str) {
-        let at = match self.files.iter().position(|f| key(&f.path) == key(path)) {
-            Some(at) => at,
-            None => {
-                self.files.push(Touched {
-                    path: path.to_path_buf(),
-                    early: read_text(path).ok(),
-                    edits: Vec::new(),
-                    written: None,
-                });
-                self.files.len() - 1
+        let file = self.file(path);
+        match tool {
+            "Write" => {
+                file.written = Some(lf(new));
+                file.edits.clear();
             }
-        };
-        let file = &mut self.files[at];
-        if tool == "Write" {
-            file.written = Some(lf(new));
-            file.edits.clear();
-        } else {
-            file.edits.push((lf(old), lf(new)));
+            "Delete" => {
+                file.written = None;
+                file.edits.clear();
+            }
+            _ => file.edits.push((lf(old), lf(new))),
         }
     }
 
-    /// The turn is over: works out what each file held before and holds now. `known` gives the
-    /// text Hex had of a file, such as an open tab's saved text.
-    fn settle(self, known: impl Fn(&Path) -> Option<String>) -> (String, Vec<Stored>) {
-        let existing = self.existing.try_recv().ok().flatten();
-        let mut stored = Vec::new();
-        for file in self.files {
-            let Ok(now) = read_text(&file.path) else {
+    /// A tool of Hex is about to give a file this text. `None` stands for no file. `unsaved` text isn't on the disk.
+    pub fn changes(&mut self, path: &Path, before: Option<&str>, after: Option<&str>, unsaved: bool) {
+        let file = self.file(path);
+        let (before, after) = (before.map(lf), after.map(lf));
+        file.unsaved |= unsaved;
+        match file.exact.last_mut() {
+            Some(last) if last.1 == before => last.1 = after,
+            _ => file.exact.push((before, after)),
+        }
+    }
+
+    /// Somebody left this in a file. `None` when it is gone.
+    pub fn saved_by_others(&mut self, path: &Path, held: Option<Held>) {
+        let of = key(path);
+        // A tool saves its own change the same way.
+        let wrote = self.files.iter().find(|file| key(&file.path) == of).and_then(|file| file.exact.last());
+        if wrote.is_some_and(|(_, after)| after.as_deref() == held.as_ref().and_then(Held::text)) {
+            return;
+        }
+        self.others.insert(of, (path.to_path_buf(), held));
+    }
+
+    /// Works out what each file held before the turn and holds now. `open` is what Hex has of the files it has open, by
+    /// [`Self::key_of`].
+    pub fn settle(&self, open: &HashMap<String, Open>) -> Vec<Stored> {
+        let until = std::time::Instant::now() + TO_READ;
+        while self.before.get().is_none() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let project = self.before.get();
+        let differs = project.map(Project::differs).unwrap_or_default();
+        let mut stored: Vec<Stored> = Vec::new();
+        let mut done: HashSet<String> = HashSet::new();
+        for file in &self.files {
+            let of = key(&file.path);
+            if file.unsaved
+                && let Some(now) = open.get(&of).and_then(|open| open.unsaved.as_deref())
+            {
+                let now = Some(Held::from(now));
+                stored.push(Stored { path: file.path.clone(), before: file.without(now.as_ref()), after: now, unsaved: true, folders: 0 });
+                done.insert(of);
                 continue;
-            };
-            let unrecorded = file.written.is_some()
-                || file.edits.is_empty()
-                || file.edits.iter().any(|(o, n)| o.is_empty() || n.is_empty());
-            let undone = (!unrecorded)
-                .then(|| {
-                    now.as_deref()
-                        .and_then(|now| revert_edits(now, &file.edits))
-                })
-                .flatten();
-            let early = file.early;
-            let before = if let Some(text) = undone {
-                Before::Text(text)
-            } else if let Some(Some(early)) = &early
-                && Some(early) != now.as_ref()
-                && Some(early) != file.written.as_ref()
+            }
+            // With nobody else in it the file itself says more than the tools do, and a command may have changed it too.
+            let is_known = !self.others.contains_key(&of) && project.is_some_and(|project| project.had(&file.path).is_some());
+            if is_known {
+                continue;
+            }
+            done.insert(of.clone());
+            let Ok(now) = read_held(&file.path) else { continue };
+            let mut before = file.without(now.as_ref());
+            if before == Before::Unknown
+                && let Some(text) = open.get(&of).and_then(|open| open.saved.as_deref()).map(Held::from)
+                && Some(&text) != now.as_ref()
             {
-                Before::Text(early.clone())
-            } else if existing
-                .as_ref()
-                .is_some_and(|there| !there.contains(&key(&file.path)))
-                || early == Some(None)
-            {
-                Before::Absent
-            } else {
-                match known(&file.path).map(|text| lf(&text)) {
-                    Some(text) if Some(&text) != now.as_ref() => Before::Text(text),
-                    _ => Before::Unknown,
-                }
-            };
+                before = Before::Held(text);
+            }
             // What the agent wrote, so that a later change of the user's counts as the user's
-            let after = match (file.written, &now) {
-                (Some(written), Some(_)) => Some(written),
-                _ => now,
+            let after = match (&file.written, now) {
+                (Some(written), Some(_)) if file.exact.is_empty() => Some(Held::Text(written.clone())),
+                (_, now) => now,
             };
-            let nothing = match (&before, &after) {
-                (Before::Absent, None) => true,
-                (Before::Text(before), Some(after)) => before == after,
-                _ => false,
+            stored.push(Stored { path: file.path.clone(), before, after, unsaved: false, folders: 0 });
+        }
+        for found in differs {
+            let of = key(&found.path);
+            if done.contains(&of) {
+                continue;
+            }
+            let before = match self.others.get(&of) {
+                Some((_, left)) => left.clone().map_or(Before::Absent, Before::Held),
+                None => found.before,
             };
-            if !nothing {
-                stored.push(Stored {
-                    path: file.path,
-                    before,
-                    after,
-                });
+            stored.push(Stored { path: found.path, before, after: found.now, unsaved: false, folders: 0 });
+        }
+        stored.retain(|it| match (&it.before, &it.after) {
+            (Before::Absent, None) => false,
+            (Before::Held(before), Some(after)) => before != after,
+            _ => true,
+        });
+        for it in &mut stored {
+            if it.before == Before::Absent {
+                it.folders = self.new_folders(&it.path);
+                if it.after.as_ref().is_some_and(|after| match after {
+                    Held::Text(text) => text.len() > MOST_NEW_BYTES,
+                    Held::Raw(bytes) => bytes.len() > MOST_NEW_BYTES,
+                    Held::Large(_) => false,
+                }) {
+                    it.after = Held::large(&it.path);
+                }
+            }
+            if matches!(it.before, Before::Held(Held::Large(_))) {
+                it.before = Before::Unknown;
             }
         }
-        (self.label, stored)
+        stored
+    }
+
+    /// What `open` is asked with in [`Self::settle`].
+    pub fn key_of(path: &Path) -> String {
+        key(path)
+    }
+
+    /// The first line of what was asked.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// How many of the folders above a file were made in this turn.
+    fn new_folders(&self, path: &Path) -> usize {
+        let is_new = |folder: &&Path| fs::metadata(folder).and_then(|meta| meta.created()).is_ok_and(|made| made >= self.began);
+        path.ancestors().skip(1).take_while(is_new).count()
+    }
+}
+
+impl Touched {
+    /// What `now` would be without what the agent did here.
+    fn without(&self, now: Option<&Held>) -> Before {
+        if !self.exact.is_empty() {
+            if !self.edits.is_empty() || self.written.is_some() {
+                return Before::Unknown;
+            }
+            let mut left = now.cloned();
+            for (before, after) in self.exact.iter().rev() {
+                let before = before.as_deref().map_or(Before::Absent, |text| Before::Held(Held::from(text)));
+                let after = after.as_deref().map(Held::from);
+                match undo_text(&before, after.as_ref(), left.as_ref(), None) {
+                    Ok(without) => left = without,
+                    // The person wrote on in the same lines. Then they decide what stays.
+                    Err(_) => return Before::Unknown,
+                }
+            }
+            return left.map_or(Before::Absent, Before::Held);
+        }
+        let unrecorded = self.written.is_some() || self.edits.is_empty() || self.edits.iter().any(|(old, new)| old.is_empty() || new.is_empty());
+        let undone = now.and_then(Held::text).filter(|_| !unrecorded).and_then(|now| revert_edits(now, &self.edits));
+        match (undone, &self.early) {
+            (Some(text), _) => Before::Held(Held::Text(text)),
+            (None, Some(None)) => Before::Absent,
+            (None, Some(Some(early))) if Some(early) != now && early.text() != self.written.as_deref() => Before::Held(early.clone()),
+            _ => Before::Unknown,
+        }
     }
 }
 
@@ -297,26 +365,27 @@ fn overlaps(user: &GitHunk, start: usize, end: usize) -> bool {
 /// is there now. An error says why nothing may be written.
 pub fn undo_text(
     before: &Before,
-    after: Option<&str>,
-    current: Option<&str>,
+    after: Option<&Held>,
+    current: Option<&Held>,
     hunk: Option<usize>,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Option<Held>, &'static str> {
     const CHANGED: &str = "the same lines were changed since";
     let before = match before {
         Before::Unknown => return Err("what it replaced wasn't recorded"),
         Before::Absent => None,
-        Before::Text(text) => Some(text.as_str()),
+        Before::Held(held) => Some(held),
     };
-    let (Some(before), Some(after), Some(current)) = (before, after, current) else {
+    let texts = (before.and_then(Held::text), after.and_then(Held::text), current.and_then(Held::text));
+    let (Some(before), Some(after), Some(current)) = texts else {
         // A file made or deleted as a whole is put back only when nothing happened to it since
         return if current == after {
-            Ok(before.map(str::to_owned))
+            Ok(before.cloned())
         } else {
             Err(CHANGED)
         };
     };
     if hunk.is_none() && current == after {
-        return Ok(Some(before.to_owned()));
+        return Ok(Some(before.into()));
     }
     let (old, new, now) = (parts(before), parts(after), parts(current));
     let agent = line_diff::diff(&old, &new);
@@ -350,34 +419,56 @@ pub fn undo_text(
                 .copied(),
         );
     }
-    Ok(Some(out.concat()))
+    Ok(Some(Held::Text(out.concat())))
 }
 
-fn summarize(stored: &Stored) -> FileSummary {
-    let hunks = match (&stored.before, &stored.after) {
-        (Before::Text(before), Some(after)) => line_diff::diff(&parts(before), &parts(after))
+/// What the list says about a file, with what is needed to read it again.
+fn entry_of(stored: &Stored, held: &Names) -> Value {
+    let hunks: Vec<[usize; 3]> = match (&stored.before, &stored.after) {
+        (Before::Held(Held::Text(before)), Some(Held::Text(after))) => line_diff::diff(&parts(before), &parts(after))
             .into_iter()
             .take(MOST_HUNKS)
-            .map(|h| HunkSummary {
-                line: h.new_start + 1,
-                added: h.new_count,
-                removed: h.old_count,
-            })
+            .map(|h| [h.new_start + 1, h.new_count, h.old_count])
             .collect(),
         _ => Vec::new(),
     };
-    FileSummary {
-        path: stored.path.clone(),
-        name: stored.path.file_name().map_or_else(
-            || stored.path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        ),
-        created: stored.before == Before::Absent,
-        deleted: stored.after.is_none(),
-        undoable: stored.before != Before::Unknown,
-        hunks,
-    }
+    json!({
+        "path": stored.path.to_string_lossy(),
+        "before": held.before,
+        "after": held.after,
+        "unsaved": stored.unsaved,
+        "folders": stored.folders,
+        "hunks": hunks,
+        "done": false,
+    })
 }
+
+/// How the two sides of a file are kept.
+struct Names {
+    before: Value,
+    after: Value,
+}
+
+fn summary_of(at: usize, entry: &Value) -> Option<FileSummary> {
+    if entry["done"] == true {
+        return None;
+    }
+    let path = PathBuf::from(entry["path"].as_str()?);
+    let number = |value: &Value| value.as_u64().and_then(|number| usize::try_from(number).ok()).unwrap_or_default();
+    let hunks = entry["hunks"].as_array()?.iter().map(|hunk| HunkSummary { line: number(&hunk[0]), added: number(&hunk[1]), removed: number(&hunk[2]) });
+    Some(FileSummary {
+        at,
+        name: path.file_name().map_or_else(|| path.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned()),
+        created: entry["before"] == ABSENT,
+        deleted: entry["after"] == ABSENT,
+        undoable: entry["before"] != UNKNOWN,
+        hunks: hunks.collect(),
+        path,
+    })
+}
+
+const ABSENT: &str = "absent";
+const UNKNOWN: &str = "unknown";
 
 /// The kept turns of all chats, under one folder.
 #[derive(Debug, Clone)]
@@ -409,61 +500,68 @@ impl UndoStore {
         turns
     }
 
-    fn index(&self, chat: u64, turn: u32) -> Option<Value> {
-        let text = fs::read_to_string(self.chat_dir(chat).join(turn.to_string()).join("turn.json"));
-        serde_json::from_str(&text.ok()?).ok()
+    /// The number of the next turn of a chat.
+    #[must_use]
+    pub fn next(&self, chat: u64) -> u32 {
+        self.turns(chat).last().map_or(1, |last| last + 1)
     }
 
-    fn write(&self, chat: u64, turn: u32, label: &str, files: &[Stored]) -> std::io::Result<()> {
-        let folder = self.chat_dir(chat).join(turn.to_string());
+    fn turn_dir(&self, chat: u64, turn: u32) -> PathBuf {
+        self.chat_dir(chat).join(turn.to_string())
+    }
+
+    fn index(&self, chat: u64, turn: u32) -> Option<Value> {
+        serde_json::from_slice(&fs::read(self.turn_dir(chat, turn).join("turn.json")).ok()?).ok()
+    }
+
+    /// Keeps what a turn has changed, in place of what was kept of it before. While it runs that happens again and again, so
+    /// that it can be taken back too when Hex or the whole computer ends in the middle of it.
+    pub fn keep(&self, chat: u64, turn: u32, label: &str, files: &[Stored]) -> std::io::Result<()> {
+        let folder = self.turn_dir(chat, turn);
+        if files.is_empty() {
+            return match fs::remove_dir_all(&folder) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
         fs::create_dir_all(&folder)?;
+        let old: Vec<PathBuf> = fs::read_dir(&folder)?.flatten().map(|entry| entry.path()).collect();
+        // The old list stays right until the new one is there, so nothing it names is written over.
+        let names = old.iter().filter_map(|path| path.file_stem()?.to_str()?.split('-').next()?.parse::<u32>().ok());
+        let time = names.max().map_or(1, |last| last + 1);
         let mut entries = Vec::with_capacity(files.len());
         for (at, file) in files.iter().enumerate() {
-            let before = match &file.before {
-                Before::Absent => "absent",
-                Before::Unknown => "unknown",
-                Before::Text(text) => {
-                    fs::write(folder.join(format!("{at}.before")), text)?;
-                    "text"
-                }
+            let side = |side: &str, held: &Held| -> std::io::Result<Value> {
+                let (end, bytes) = match held {
+                    Held::Text(text) => ("text", text.as_bytes()),
+                    Held::Raw(bytes) => ("raw", bytes.as_slice()),
+                    Held::Large(stamp) => return Ok(json!([stamp.len, stamp.at])),
+                };
+                let name = format!("{time}-{at}-{side}.{end}");
+                fs::write(folder.join(&name), bytes)?;
+                Ok(name.into())
             };
-            if let Some(after) = &file.after {
-                fs::write(folder.join(format!("{at}.after")), after)?;
-            }
-            entries.push(json!({
-                "path": file.path.to_string_lossy(),
-                "before": before,
-                "after": file.after.is_some(),
-                "done": false,
-            }));
+            let before = match &file.before {
+                Before::Absent => ABSENT.into(),
+                Before::Unknown => UNKNOWN.into(),
+                Before::Held(held) => side("before", held)?,
+            };
+            let after = file.after.as_ref().map_or(Ok(ABSENT.into()), |held| side("after", held))?;
+            entries.push(entry_of(file, &Names { before, after }));
         }
-        fs::write(
-            folder.join("turn.json"),
-            json!({ "label": label, "files": entries }).to_string(),
-        )
-    }
-
-    /// Keeps a finished turn. `None` when it changed nothing.
-    pub fn finish(
-        &self,
-        chat: u64,
-        turn: ActiveTurn,
-        known: impl Fn(&Path) -> Option<String>,
-    ) -> std::io::Result<Option<u32>> {
-        let (label, files) = turn.settle(known);
-        if files.is_empty() {
-            return Ok(None);
+        let list = folder.join("turn.json");
+        write_atomic(&list, json!({ "label": label, "files": entries }).to_string().as_bytes()).map_err(std::io::Error::other)?;
+        for path in old.into_iter().filter(|path| *path != list) {
+            let _ = fs::remove_file(path);
         }
-        let number = self.turns(chat).last().map_or(1, |last| last + 1);
-        self.write(chat, number, &label, &files)?;
         self.prune(chat);
-        Ok(Some(number))
+        Ok(())
     }
 
     fn prune(&self, chat: u64) {
         let turns = self.turns(chat);
         let size = |turn: u32| -> u64 {
-            fs::read_dir(self.chat_dir(chat).join(turn.to_string()))
+            fs::read_dir(self.turn_dir(chat, turn))
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -472,11 +570,11 @@ impl UndoStore {
                 .sum()
         };
         let mut total = 0;
-        // newest first: everything from the first turn that no longer fits is let go
-        for &turn in turns.iter().rev() {
+        // newest first: everything from the first turn that no longer fits is let go, but never the newest itself
+        for (at, &turn) in turns.iter().rev().enumerate() {
             total += size(turn);
-            if total > MOST_BYTES_PER_CHAT {
-                let _ = fs::remove_dir_all(self.chat_dir(chat).join(turn.to_string()));
+            if at > 0 && total > MOST_BYTES_PER_CHAT {
+                let _ = fs::remove_dir_all(self.turn_dir(chat, turn));
             }
         }
     }
@@ -486,78 +584,70 @@ impl UndoStore {
     pub fn load(&self, chat: u64, turn: u32, file: usize) -> Option<Stored> {
         let index = self.index(chat, turn)?;
         let entry = index.get("files")?.get(file)?;
-        if entry.get("done")?.as_bool()? {
+        if entry["done"] == true {
             return None;
         }
-        let folder = self.chat_dir(chat).join(turn.to_string());
-        let before = match entry.get("before")?.as_str()? {
-            "absent" => Before::Absent,
-            "text" => Before::Text(fs::read_to_string(folder.join(format!("{file}.before"))).ok()?),
-            _ => Before::Unknown,
+        let folder = self.turn_dir(chat, turn);
+        let side = |name: &Value| -> Option<Held> {
+            if let Some(stamp) = name.as_array() {
+                return Some(Held::Large(Stamp { len: stamp.first()?.as_u64()?, at: stamp.get(1)?.as_u64()? }));
+            }
+            let name = name.as_str()?;
+            let bytes = fs::read(folder.join(name)).ok()?;
+            if name.ends_with(".text") { String::from_utf8(bytes).ok().map(Held::Text) } else { Some(Held::Raw(bytes)) }
         };
-        let after = if entry.get("after")?.as_bool()? {
-            Some(fs::read_to_string(folder.join(format!("{file}.after"))).ok()?)
-        } else {
-            None
+        let before = match &entry["before"] {
+            name if name == ABSENT => Before::Absent,
+            name if name == UNKNOWN => Before::Unknown,
+            name => Before::Held(side(name)?),
         };
+        let after = if entry["after"] == ABSENT { None } else { Some(side(&entry["after"])?) };
         Some(Stored {
-            path: PathBuf::from(entry.get("path")?.as_str()?),
+            path: PathBuf::from(entry["path"].as_str()?),
             before,
             after,
+            unsaved: entry["unsaved"] == true,
+            folders: entry["folders"].as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or_default(),
         })
     }
 
-    /// The places of the files of a turn that can still be listed.
+    /// The places of the files of a turn that weren't taken back.
     #[must_use]
     pub fn files(&self, chat: u64, turn: u32) -> Vec<usize> {
-        let count = self
-            .index(chat, turn)
-            .and_then(|index| Some(index.get("files")?.as_array()?.len()))
-            .unwrap_or(0);
-        (0..count)
-            .filter(|&file| self.load(chat, turn, file).is_some())
-            .collect()
+        self.summary(chat, turn).map_or_else(Vec::new, |turn| turn.files.iter().map(|file| file.at).collect())
     }
 
-    /// A file of a turn was taken back: `after` is its new kept state when only a hunk was,
-    /// `None` when all of it was.
-    pub fn taken_back(&self, chat: u64, turn: u32, file: usize, after: Option<&str>) {
-        let folder = self.chat_dir(chat).join(turn.to_string());
-        if let Some(after) = after {
-            let _ = fs::write(folder.join(format!("{file}.after")), after);
-            return;
+    /// Files of a turn were taken back, each by its place. What is given stays of it, when it was only a hunk.
+    pub fn taken_back(&self, chat: u64, turn: u32, files: Vec<(usize, Option<Held>)>) {
+        let folder = self.turn_dir(chat, turn);
+        let Some(mut index) = self.index(chat, turn) else { return };
+        for (at, left) in files {
+            let of_it = left.and_then(|after| Some(Stored { after: Some(after), ..self.load(chat, turn, at)? }));
+            let Some(entry) = index["files"].get_mut(at) else { continue };
+            match of_it.as_ref().zip(entry["after"].as_str().map(str::to_owned)) {
+                Some((stored, name)) if name.ends_with(".text") => {
+                    let text = stored.after.as_ref().and_then(Held::text).unwrap_or_default();
+                    let _ = fs::write(folder.join(&name), text);
+                    let names = Names { before: entry["before"].take(), after: name.into() };
+                    *entry = entry_of(stored, &names);
+                }
+                _ => entry["done"] = json!(true),
+            }
         }
-        let Some(mut index) = self.index(chat, turn) else {
-            return;
-        };
-        if let Some(entry) = index.get_mut("files").and_then(|files| files.get_mut(file)) {
-            entry["done"] = json!(true);
-        }
-        let _ = fs::write(folder.join("turn.json"), index.to_string());
+        let _ = write_atomic(&folder.join("turn.json"), index.to_string().as_bytes());
     }
 
-    /// What can still be taken back of a chat, newest turn first. The place of a file in its turn
-    /// is [`UndoStore::files`] at the same position.
+    fn summary(&self, chat: u64, number: u32) -> Option<TurnSummary> {
+        let index = self.index(chat, number)?;
+        let files: Vec<FileSummary> = index["files"].as_array()?.iter().enumerate().filter_map(|(at, entry)| summary_of(at, entry)).collect();
+        let label = index["label"].as_str()?.to_owned();
+        (!files.is_empty()).then_some(TurnSummary { number, label, files })
+    }
+
+    /// What can still be taken back of a chat, newest turn first.
     #[must_use]
     pub fn summaries(&self, chat: u64) -> Vec<TurnSummary> {
-        self.turns(chat)
-            .into_iter()
-            .rev()
-            .filter_map(|number| {
-                let label = self.index(chat, number)?.get("label")?.as_str()?.to_owned();
-                let files: Vec<FileSummary> = self
-                    .files(chat, number)
-                    .into_iter()
-                    .filter_map(|file| self.load(chat, number, file))
-                    .map(|stored| summarize(&stored))
-                    .collect();
-                (!files.is_empty()).then_some(TurnSummary {
-                    number,
-                    label,
-                    files,
-                })
-            })
-            .collect()
+        self.turns(chat).into_iter().rev().filter_map(|number| self.summary(chat, number)).collect()
     }
 
     /// Lets go of everything kept for a chat that was closed or cleared.
@@ -574,47 +664,140 @@ mod tests {
     use super::*;
 
     fn text(value: &str) -> Before {
-        Before::Text(value.to_owned())
+        Before::Held(value.into())
+    }
+
+    fn undone(before: &Before, after: Option<&str>, current: Option<&str>, hunk: Option<usize>) -> Result<Option<String>, &'static str> {
+        let (after, current) = (after.map(Held::from), current.map(Held::from));
+        undo_text(before, after.as_ref(), current.as_ref(), hunk).map(|held| held.and_then(|held| held.text().map(str::to_owned)))
     }
 
     #[test]
     fn later_edits_elsewhere_are_kept() {
-        let before = text("a\nb\nc\nd\ne\n");
-        let after = "a\nB\nc\nd\ne\n";
-        let current = "a\nB\nc\nd\nE\n";
-        assert_eq!(
-            undo_text(&before, Some(after), Some(current), None),
-            Ok(Some("a\nb\nc\nd\nE\n".to_owned()))
-        );
+        let (after, current) = ("a\nB\nc\nd\ne\n", "a\nB\nc\nd\nE\n");
+        assert_eq!(undone(&text("a\nb\nc\nd\ne\n"), Some(after), Some(current), None), Ok(Some("a\nb\nc\nd\nE\n".to_owned())));
     }
 
     #[test]
     fn a_line_the_user_changed_again_is_never_written_over() {
-        let before = text("a\nb\n");
-        assert!(undo_text(&before, Some("a\nB\n"), Some("a\nmine\n"), None).is_err());
-        assert!(undo_text(&Before::Absent, Some("new\n"), Some("new, mine\n"), None).is_err());
-        assert!(undo_text(&Before::Unknown, Some("x"), Some("x"), None).is_err());
+        assert!(undone(&text("a\nb\n"), Some("a\nB\n"), Some("a\nmine\n"), None).is_err());
+        assert!(undone(&Before::Absent, Some("new\n"), Some("new, mine\n"), None).is_err());
+        assert!(undone(&Before::Unknown, Some("x"), Some("x"), None).is_err());
     }
 
     #[test]
     fn one_hunk_of_two_is_taken_back() {
-        let before = text("a\nb\nc\nd\ne\n");
         let after = "A\nb\nc\nd\nE\n";
-        assert_eq!(
-            undo_text(&before, Some(after), Some(after), Some(1)),
-            Ok(Some("A\nb\nc\nd\ne\n".to_owned()))
-        );
+        assert_eq!(undone(&text("a\nb\nc\nd\ne\n"), Some(after), Some(after), Some(1)), Ok(Some("A\nb\nc\nd\ne\n".to_owned())));
     }
 
     #[test]
     fn whole_files_are_made_and_deleted() {
-        assert_eq!(
-            undo_text(&Before::Absent, Some("x\n"), Some("x\n"), None),
-            Ok(None)
-        );
-        assert_eq!(
-            undo_text(&text("x\n"), None, None, None),
-            Ok(Some("x\n".to_owned()))
-        );
+        assert_eq!(undone(&Before::Absent, Some("x\n"), Some("x\n"), None), Ok(None));
+        assert_eq!(undone(&text("x\n"), None, None, None), Ok(Some("x\n".to_owned())));
+        let (old, new) = (Held::Raw(vec![0, 1]), Held::Raw(vec![0, 2]));
+        assert_eq!(undo_text(&Before::Held(old.clone()), Some(&new), Some(&new), None), Ok(Some(old.clone())));
+        assert!(undo_text(&Before::Held(old.clone()), Some(&new), Some(&old), None).is_err());
+    }
+
+    fn settled(turn: &ActiveTurn, folder: &Path) -> Vec<(String, Before, Option<Held>)> {
+        let name = |path: &Path| path.strip_prefix(folder).expect("a file of the project").to_string_lossy().into_owned();
+        turn.settle(&HashMap::new()).into_iter().map(|it| (name(&it.path), it.before, it.after)).collect()
+    }
+
+    /// A turn in a folder with these files, once Hex has read them.
+    fn turn_in(files: &[(&str, &str)]) -> (tempfile::TempDir, ActiveTurn) {
+        let folder = tempfile::tempdir().expect("a folder");
+        files.iter().for_each(|(name, text)| fs::write(folder.path().join(name), text).expect("written"));
+        let turn = ActiveTurn::begin(folder.path(), "tidy up");
+        assert!(turn.settle(&HashMap::new()).is_empty());
+        (folder, turn)
+    }
+
+    #[test]
+    fn a_file_that_a_turn_deleted_comes_back_with_its_first_text() {
+        let (folder, mut turn) = turn_in(&[("old.txt", "one\n")]);
+        for name in ["old.txt", "own.txt"] {
+            let path = folder.path().join(name);
+            turn.touched(&path, "Write", "", "two\n");
+            fs::write(&path, "two\n").expect("written");
+            turn.touched(&path, "Delete", "two\n", "");
+            fs::remove_file(&path).expect("gone");
+        }
+        // What the turn made and deleted itself was never there for anybody else.
+        assert_eq!(settled(&turn, folder.path()), [("old.txt".to_owned(), text("one\n"), None)]);
+    }
+
+    #[test]
+    fn a_command_after_a_tool_belongs_to_the_turn_too() {
+        let (folder, mut turn) = turn_in(&[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")]);
+        let path = folder.path().join("a.txt");
+        turn.touched(&path, "Edit", "one", "ONE");
+        fs::write(&path, "ONE\nTWO\n").expect("written");
+        fs::write(folder.path().join("b.txt"), "B\n").expect("written");
+        fs::create_dir(folder.path().join("new")).expect("a folder");
+        fs::write(folder.path().join("new/c.txt"), "c\n").expect("written");
+        let all = turn.settle(&HashMap::new());
+        assert_eq!(all.iter().map(|it| it.before.clone()).collect::<Vec<_>>(), [text("one\ntwo\n"), text("b\n"), Before::Absent]);
+        assert_eq!(all.iter().map(|it| it.folders).collect::<Vec<_>>(), [0, 0, 1], "the folder of the project is older");
+    }
+
+    #[test]
+    fn what_the_person_saved_meanwhile_stays_theirs() {
+        let (folder, mut turn) = turn_in(&[("a.txt", "one\ntwo\nthree\nfour\nfive\n"), ("b.txt", "b\n"), ("c.txt", "c\n")]);
+        let path = |name: &str| folder.path().join(name);
+        let saves = |turn: &mut ActiveTurn, name: &str, text: &str| {
+            fs::write(path(name), text).expect("written");
+            turn.saved_by_others(&path(name), Some(text.into()));
+        };
+        // The agent, the person and the agent again in one file, and each of them alone in another.
+        turn.changes(&path("a.txt"), Some("one\ntwo\nthree\nfour\nfive\n"), Some("ONE\ntwo\nthree\nfour\nfive\n"), false);
+        saves(&mut turn, "a.txt", "ONE\ntwo\nmine\nfour\nfive\n");
+        turn.changes(&path("a.txt"), Some("ONE\ntwo\nmine\nfour\nfive\n"), Some("ONE\ntwo\nmine\nfour\nFIVE\n"), false);
+        fs::write(path("a.txt"), "ONE\ntwo\nmine\nfour\nFIVE\n").expect("written");
+        saves(&mut turn, "b.txt", "mine\n");
+        saves(&mut turn, "c.txt", "mine\n");
+        fs::write(path("c.txt"), "of a command\n").expect("written");
+        let all = settled(&turn, folder.path());
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0].1, text("one\ntwo\nmine\nfour\nfive\n"));
+        assert_eq!((all[1].0.as_str(), &all[1].1), ("c.txt", &text("mine\n")));
+    }
+
+    #[test]
+    fn a_change_in_text_that_is_not_saved_is_kept_with_that_text() {
+        let (folder, mut turn) = turn_in(&[("a.txt", "one\ntwo\nthree\n")]);
+        let path = folder.path().join("a.txt");
+        turn.changes(&path, Some("one\ntwo\nmine\n"), Some("ONE\ntwo\nmine\n"), true);
+        let open = HashMap::from([(ActiveTurn::key_of(&path), Open { saved: None, unsaved: Some("ONE\ntwo\nmine too\n".to_owned()) })]);
+        let all = turn.settle(&open);
+        assert!(all.len() == 1 && all[0].unsaved);
+        assert_eq!((&all[0].before, &all[0].after), (&text("one\ntwo\nmine too\n"), &Some("ONE\ntwo\nmine too\n".into())));
+    }
+
+    #[test]
+    fn a_turn_is_kept_while_it_runs_and_read_again() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let store = UndoStore::new(folder.path());
+        let file = |name: &str, before: Before, after: Option<Held>| Stored { path: folder.path().join(name), before, after, unsaved: false, folders: 0 };
+        let first = [file("a.txt", text("a\nb\nc\n"), Some("A\nb\nc\n".into()))];
+        store.keep(7, store.next(7), "tidy up", &first).expect("kept");
+        let large = Held::Large(Stamp { len: 5, at: 6 });
+        let all = [
+            file("a.txt", text("a\nb\nc\n"), Some("A\nb\nC\n".into())),
+            file("b.bin", Before::Held(Held::Raw(vec![0, 200])), None),
+            file("c.bin", Before::Absent, Some(large)),
+            file("d.txt", Before::Unknown, Some("d".into())),
+        ];
+        store.keep(7, 1, "tidy up", &all).expect("kept again");
+        assert_eq!((0..all.len()).map(|at| store.load(7, 1, at).expect("a file")).collect::<Vec<_>>(), all);
+        assert_eq!((store.next(7), fs::read_dir(store.turn_dir(7, 1)).expect("a folder").count()), (2, 5), "nothing of the first time is left");
+        let listed = &store.summaries(7)[0].files;
+        assert_eq!(listed.iter().map(|it| (it.created, it.deleted, it.undoable, it.hunks.len())).collect::<Vec<_>>(), [(false, false, true, 2), (false, true, true, 0), (true, false, true, 0), (false, false, false, 0)]);
+        store.taken_back(7, 1, vec![(0, Some("a\nb\nC\n".into())), (1, None)]);
+        let listed = &store.summaries(7)[0].files;
+        assert_eq!((listed.len(), listed[0].hunks.len(), listed[1].at), (3, 1, 2));
+        store.keep(7, 1, "tidy up", &[]).expect("nothing to keep");
+        assert!(store.summaries(7).is_empty());
     }
 }

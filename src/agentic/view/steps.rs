@@ -12,6 +12,7 @@ use horizon_ui::Theme;
 use horizon_ui::look::{State, control, corner, height, icon, parts, space, text};
 use horizon_ui::theme::Elevation;
 
+use super::behind;
 use crate::agentic::steps::{Mark, Shot, Step, pieces};
 
 /// How high a closed row is.
@@ -134,9 +135,10 @@ impl StepPaint<'_> {
             let from = parts::word_at_end(c, self.ui, room, &step.took, text::SMALL, t.quiet());
             room.width = (from - space::EDGE - room.x).max(0.0);
         }
-        let result = step.result.as_ref().map(|(mark, said)| (mark, format!(", {said}")));
+        // What went wrong is a sentence of its own.
+        let result = step.result.as_ref().map(|(mark, said)| if *mark == Mark::Bad { (mark, space::GAP, said.clone()) } else { (mark, 0.0, format!(", {said}")) });
         // What came of it is worth more than the end of a long name.
-        let kept = result.as_ref().map_or(0.0, |(_, said)| self.ui.measure(said, text::SIDE).x.min(room.width * 0.6));
+        let kept = result.as_ref().map_or(0.0, |(_, gap, said)| (gap + self.ui.measure(said, text::SIDE).x).min(room.width * 0.6));
         let words = if step.runs { t.info() } else { t.ink() };
         let mut x = room.x;
         for (is_code, piece) in pieces(&step.says) {
@@ -145,9 +147,10 @@ impl StepPaint<'_> {
                 break;
             }
             let (font, px, ink) = if is_code { (self.mono, text::SMALL, t.ink()) } else { (self.ui, text::SIDE, words) };
-            x = parts::word(c, font, place, piece, px, ink);
+            x = parts::word(c, font, place, piece, px, ink) + behind(font, piece, px);
         }
-        if let Some((mark, said)) = result {
+        if let Some((mark, gap, said)) = result {
+            x += gap;
             let ink = match mark {
                 Mark::Good => t.success,
                 Mark::Bad => t.danger,

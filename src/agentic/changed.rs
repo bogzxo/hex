@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     fn change(path: &str, old: &str, new: &str, line: Option<u32>) -> FileChange {
-        FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line }
+        FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line, turn: None }
     }
 
     #[test]

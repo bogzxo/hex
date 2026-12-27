@@ -30,16 +30,25 @@ impl Chat {
     }
 }
 
-/// The questions that got an answer, each with all of it.
+/// Stands for the answer to something that was never answered.
+const NO_ANSWER: &str = "(There was no answer.)";
+
+/// The questions, each with all of its answer. What was said before there was one belongs to the same question.
 fn said_before(messages: &[Message]) -> Vec<(String, String)> {
     let mut said: Vec<(String, String)> = Vec::new();
-    let mut asked: Option<&str> = None;
+    let mut asked: Option<String> = None;
     for message in messages {
         match message.role {
-            Role::User => asked = Some(&message.text),
+            Role::User => match &mut asked {
+                Some(before) => {
+                    before.push_str("\n\n");
+                    before.push_str(&message.text);
+                }
+                None => asked = Some(message.text.clone()),
+            },
             Role::Agent => {
                 if let Some(question) = asked.take() {
-                    said.push(("user".to_owned(), question.to_owned()));
+                    said.push(("user".to_owned(), question));
                     said.push(("assistant".to_owned(), message.text.clone()));
                 } else if let Some((_, answer)) = said.last_mut() {
                     answer.push_str("\n\n");
@@ -48,6 +57,10 @@ fn said_before(messages: &[Message]) -> Vec<(String, String)> {
             }
             Role::Notice | Role::Tool => {}
         }
+    }
+    if let Some(question) = asked {
+        said.push(("user".to_owned(), question));
+        said.push(("assistant".to_owned(), NO_ANSWER.to_owned()));
     }
     said
 }
@@ -117,8 +130,16 @@ mod tests {
         say(&mut chat, &[(Role::User, "never answered"), (Role::Notice, "Stopped")]);
         let turn = chat.next_turn("two");
         assert_eq!(turn.session, None);
-        assert_eq!(turn.prompt, "Prior conversation for context:\n\nUser: one\n\nAgent: I look.\n\nIt is 5.\n\nCurrent user message:\ntwo");
-        assert_eq!(turn.history.len(), 2);
+        assert_eq!(turn.prompt, "Prior conversation for context:\n\nUser: one\n\nAgent: I look.\n\nIt is 5.\n\nUser: never answered\n\nAgent: (There was no answer.)\n\nCurrent user message:\ntwo");
+        assert_eq!(turn.history.len(), 4);
+    }
+
+    #[test]
+    fn nothing_that_was_asked_is_lost_when_an_answer_never_came() {
+        let mut chat = chat(ProviderKind::Codex, PermissionMode::Auto);
+        say(&mut chat, &[(Role::User, "one"), (Role::Notice, "It ended"), (Role::User, "and two"), (Role::Agent, "both done"), (Role::User, "three")]);
+        let said: Vec<_> = chat.next_turn("four").history.into_iter().map(|(_, text)| text).collect();
+        assert_eq!(said, ["one\n\nand two", "both done", "three", NO_ANSWER]);
     }
 
     #[test]

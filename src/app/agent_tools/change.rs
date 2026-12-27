@@ -55,7 +55,7 @@ fn one_edit(before: &str, after: &str) -> TextEdit {
 
 /// The lines that changed and enough around them that the new ones are there only once, so that the change can be taken back
 /// after others.
-fn what_changed(before: &str, after: &str) -> (String, String) {
+pub(in crate::app) fn what_changed(before: &str, after: &str) -> (String, String) {
     let (old, new): (Vec<&str>, Vec<&str>) = (before.split_inclusive('\n').collect(), after.split_inclusive('\n').collect());
     let mut front = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let mut back = old[front..].iter().rev().zip(new[front..].iter().rev()).take_while(|(a, b)| a == b).count();
@@ -84,8 +84,9 @@ impl HexApp {
         plan.retain(|it| matches!(it.place, Place::New) || it.before != it.after);
         // The turn has to see each file as it was.
         if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
-            for it in plan.iter().filter(|it| !it.place.is_unsaved()) {
-                journal.touched(&it.path, "Write", "", &it.after);
+            for it in &plan {
+                let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
+                journal.changes(&it.path, before, Some(&it.after), it.place.is_unsaved());
             }
         }
         for at in 0..plan.len() {
@@ -94,6 +95,12 @@ impl HexApp {
                     let _ = self.agent_make(done, true);
                 }
                 self.mount_active_editor();
+                if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+                    for it in &plan {
+                        let before = (!matches!(it.place, Place::New)).then_some(it.before.as_str());
+                        journal.changes(&it.path, Some(&it.after), before, it.place.is_unsaved());
+                    }
+                }
                 return Err(format!("{}: {why} Nothing was changed.", folders.show(&plan[at].path)));
             }
         }
@@ -107,12 +114,34 @@ impl HexApp {
                 let (old, new) = what_changed(&it.before, &it.after);
                 let tool = if matches!(it.place, Place::New) { "Write" } else { "Edit" };
                 let line = line_in(&it.after, &new);
-                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new, line });
+                chat.changes.push(FileChange { path: folders.show(&it.path), tool: tool.to_owned(), old, new, line, turn: None });
                 self.agentic_state.dirty = true;
             }
             changed.files.push(it.path.clone());
         }
         Ok(changed)
+    }
+
+    /// Deletes a file for a tool, into Hex's own trash. The chat's turn can bring it back as well.
+    pub(super) fn agent_delete(&mut self, path: &Path, before: &str, chat: Option<u64>) -> Result<(), String> {
+        self.documents_follow_typing();
+        let shown = self.agent_tools.host.as_ref().map(|host| host.folders()).unwrap_or_default().show(path);
+        if self.agent_unsaved_text(path).is_some() {
+            return Err(format!("The person has unsaved text in {shown}. Nothing was changed."));
+        }
+        if read_disk(path)? != before {
+            return Err(format!("{shown} was changed in the meantime. Read it again. Nothing was changed."));
+        }
+        if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+            journal.changes(path, Some(before), None, false);
+        }
+        self.tools_delete_on_disk(path).map_err(|refusal| format!("{refusal} Nothing was changed."))?;
+        self.agentic_file_saved(path, None);
+        if let Some(chat) = chat.and_then(|chat| self.agentic_state.fleet.chat_mut(chat)) {
+            chat.changes.push(FileChange { path: shown, tool: "Delete".to_owned(), old: before.to_owned(), new: String::new(), line: None, turn: None });
+            self.agentic_state.dirty = true;
+        }
+        Ok(())
     }
 
     /// Where a text goes, once it is certain that the file still has the one the change was made from.
@@ -259,6 +288,11 @@ impl HexApp {
         }
         // Files are made, renamed or deleted as well, which only goes the way that also takes them back.
         let unsaved: Vec<PathBuf> = texts.iter().filter(|it| self.agent_unsaved_text(&it.path).is_some()).map(|it| it.path.clone()).collect();
+        if let Some(journal) = chat.and_then(|chat| self.agentic_state.honest.journals.get_mut(&chat)) {
+            for it in &texts {
+                journal.changes(&it.path, it.before.as_deref(), Some(&it.text), unsaved.contains(&it.path));
+            }
+        }
         let edited = self.tools_apply_workspace_edit(edit, encoding).map_err(|refusal| format!("{refusal} Nothing was changed."))?;
         for path in texts.iter().map(|it| &it.path).filter(|path| !unsaved.contains(path)) {
             let saved = self.with_editor(|editor| {

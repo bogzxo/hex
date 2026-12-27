@@ -23,6 +23,8 @@ use super::providers::{self, LocalCheck, LocalSetup};
 /// What a turn says as it goes.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DriverEvent {
+    /// What the person said is on its way to the program, which may have been started for it.
+    Heard,
     /// Words from the agent, a whole paragraph or answer.
     Text(String),
     /// More of the words that came last, from a program that says them piece by piece.
@@ -47,6 +49,8 @@ pub enum DriverEvent {
     Used(Used),
     /// Hex's own line: the server is starting, and so on.
     Notice(String),
+    /// The maker's service didn't answer, and the program asks it again. The next one of these takes the place of the last.
+    Retry(String),
     /// The turn could not run, or the program said it failed.
     Failed(String),
     /// What the person can choose from there.
@@ -70,6 +74,8 @@ pub enum DriverEvent {
 pub struct Used {
     /// Read for the first time, and written. What was read again from the maker's cache isn't in it.
     pub tokens: u64,
+    /// Read again from the maker's cache.
+    pub again: u64,
     /// How many tokens the conversation has now, and how many fit. 0 where the program doesn't say it.
     pub context: u64,
     pub fits: u64,

@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(note(&done, None), "nothing changed");
         done.messages.push(Message::new(Role::Agent, "It opens to the inside.", noon()));
         assert_eq!(note(&done, None), "an answer, nothing changed");
-        let change = |path: &str| FileChange { path: path.into(), tool: "Edit".into(), old: "a".into(), new: "a\nb\nc".into(), line: None };
+        let change = |path: &str| FileChange { path: path.into(), tool: "Edit".into(), old: "a".into(), new: "a\nb\nc".into(), line: None, turn: None };
         done.changes = vec![change("Gate.hor"), change("Gate.hor"), change("Lamp.hor")];
         assert_eq!(note(&done, None), "to be accepted, 2 files, +6");
         done.changes.clear();

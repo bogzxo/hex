@@ -270,6 +270,6 @@ mod tests {
         let mut local = Local::default();
         (0..LOG + 5).for_each(|at| local.note(&format!("line {at}")));
         assert_eq!(local.log.len(), LOG);
-        assert!(local.log[0].ends_with("line 5"));
+        assert!(local.log[0].ends_with("Line 5"));
     }
 }

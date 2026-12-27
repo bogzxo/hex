@@ -12,7 +12,7 @@ use horizon_ui::theme::Elevation;
 use horizon_ui::{Paint, Theme};
 
 use super::steps::{StepPaint, StepRow};
-use super::{AgenticView, COLUMN, Hit, LINE, MenuTarget, ViewMessage, ask, wrap};
+use super::{AgenticView, COLUMN, Hit, LINE, MenuTarget, ViewMessage, ask, behind, wrap};
 use crate::agentic::markdown::{InlineSpan, MdBlock, parse_markdown};
 use crate::agentic::mentions::{self, Mention};
 use crate::agentic::model::Role;
@@ -167,7 +167,7 @@ fn rows_of(fonts: &Fonts, spans: &[InlineSpan], px: f32, wide: f32) -> Rows {
             if word.is_empty() {
                 continue;
             }
-            let end = x + font.measure(&word, px).x;
+            let end = x + font.measure(&word, px).x + behind(font, &word, px);
             let row = rows.last_mut().expect("there is one from the start");
             match row.last_mut() {
                 Some(last) if last.look == look => last.text.push_str(&word),
@@ -530,6 +530,10 @@ mod tests {
         let rows = rows_of(&fonts, &spans, text::NAME, wide);
         assert_eq!(said(&rows), ["The speed comes from", "this.sprint_speed now", "and wins."]);
         assert!(rows[1][0].look == Look::Code && rows.iter().all(|row| row[0].x == 0.0));
+        // The space between two that look different is as wide as any other.
+        let rows = rows_of(&fonts, &spans, text::NAME, 2000.0);
+        let before = fonts.ui.measure("The speed comes from", text::NAME).x;
+        assert!(rows.len() == 1 && rows[0][1].x > before + 2.0 && rows[0][2].text == " and wins.", "{} {before}", rows[0][1].x);
         // An address without a space is cut and nothing of it is lost.
         let long = "https://example.org/a/very/long/address/that/has/no/space/in/it";
         let rows = rows_of(&fonts, &[InlineSpan::Text(long.into())], text::NAME, 120.0);

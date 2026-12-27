@@ -16,7 +16,7 @@ use super::trust::{self, About, Verdict};
 
 /// Commands that only tell something. Hex runs them without being asked.
 const READS: &[&str] =
-    &["blame", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
+    &["blame", "cat-file", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
 /// A hook is looked for in a folder that can't be there.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";

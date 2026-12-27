@@ -83,6 +83,9 @@ pub struct Step {
     pub result: Option<(Mark, String)>,
     /// How long it took, as it stands at the end of the row.
     pub took: String,
+    /// The same as a number of milliseconds.
+    #[serde(default)]
+    pub took_ms: u64,
     /// What the tool answered.
     pub answer: String,
     /// Images that belong to the answer.
@@ -104,7 +107,7 @@ impl Step {
     /// A call that begins.
     #[must_use]
     pub fn begins(number: u64, tool: &str, arguments: &Map<String, Value>) -> Self {
-        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), answer: String::new(), images: Vec::new(), has_change: false, look: None, runs: true, failed: false }
+        Self { number, tool: tool.to_owned(), says: words(tool, arguments, true), result: None, took: String::new(), took_ms: 0, answer: String::new(), images: Vec::new(), has_change: false, look: None, runs: true, failed: false }
     }
 
     /// What a program did with a tool of its own, as its row in the chat has it: one word for the tool, then what it was used on.
@@ -145,7 +148,7 @@ impl Step {
     pub fn ends(&mut self, arguments: &Map<String, Value>, answer: &str, failed: bool, took: Duration) {
         self.says = words(&self.tool, arguments, false);
         self.result = result_of(&self.tool, answer, failed);
-        self.took = time(took);
+        (self.took, self.took_ms) = (time(took), took.as_millis() as u64);
         let change = if self.tool == "edit_file" && !failed { change_of(arguments) } else { String::new() };
         self.has_change = !change.is_empty();
         self.look = if self.tool == "screenshot" && !failed { LookFrom::of(arguments, answer) } else { None };
@@ -249,6 +252,7 @@ fn words(tool: &str, arguments: &Map<String, Value>, runs: bool) -> String {
             format!("{} {}{from}", verb("Reads", "Read"), file("path", "a file"))
         }
         "search" => format!("{} for {}", verb("Searches", "Searched"), or("pattern", "a text")),
+        "edit_file" if arguments.get("delete") == Some(&Value::Bool(true)) => format!("{} {}", verb("Deletes", "Deleted"), file("path", "a file")),
         "edit_file" if arguments.contains_key("content") => format!("{} {}", verb("Writes", "Wrote"), file("path", "a file")),
         "edit_file" => format!("{} {}", verb("Changes", "Changed"), file("path", "a file")),
         "rename" => format!("{} {} to {}", verb("Renames", "Renamed"), word("name").unwrap_or_else(|| file("path", "a file")), or("new_name", "another name")),

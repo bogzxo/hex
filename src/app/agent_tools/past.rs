@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use horizon::bridge::drive::Run;
 use horizon_agent::answer::{Lines, short};
@@ -25,6 +26,10 @@ const LONGEST_VALUE: usize = 200;
 const PLACES: usize = 24;
 
 /// Words that Hex finds again in these answers, to know how a repair went.
+/// So long a game may take to go on after its script was repaired.
+const TO_GO_ON: Duration = Duration::from_secs(4);
+/// How the answer begins while the person's debugger still holds their game.
+pub(super) const HELD: &str = "The person's debugger holds their game where a script failed";
 pub(super) const NO_FAULT: &str = "No script has failed in it.";
 pub(super) const GOES_ON: &str = "The game goes on since then with other scripts.";
 pub(super) const PASSED: &str = " PASSED. ";
@@ -277,10 +282,18 @@ impl Desk {
                 }
             }
             // The tick isn't over as long as a debugger looks into it, so nothing can be played again yet.
-            if held(&self.slot()).played.is_none()
-                && let Some(fault) = self.host.in_window(|hex| hex.agent_tools_held_fault())?
-            {
-                return if asked.what == About::Read { Ok(Answer::text(fault)) } else { Err(fault) };
+            // A script that was repaired lets the game go on there, a moment after it was saved.
+            if held(&self.slot()).played.is_none() {
+                let until = Instant::now() + if asked.what == About::TryAgain { TO_GO_ON } else { Duration::ZERO };
+                while let Some(fault) = self.host.in_window(|hex| hex.agent_tools_held_fault())? {
+                    if asked.what == About::Read {
+                        return Ok(Answer::text(fault));
+                    }
+                    if cancel.is_stopped() || Instant::now() >= until {
+                        return Err(fault);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
             match asked.what {
                 About::Read => self.read_crash(seconds, cancel),

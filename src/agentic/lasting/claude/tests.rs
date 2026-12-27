@@ -168,10 +168,27 @@ fn it_counts_what_is_new_and_at_the_end_what_its_helpers_took() {
     let event = |event: &Value| json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null }).to_string();
     events(&mut claude, &event(&json!({ "type": "message_start", "message": { "model": "claude-opus-5-6" } })));
     let usage = json!({ "input_tokens": 2, "cache_creation_input_tokens": 300, "cache_read_input_tokens": 26_000, "output_tokens": 98 });
-    assert_eq!(events(&mut claude, &event(&json!({ "type": "message_delta", "usage": usage }))), [DriverEvent::Used(Used { tokens: 400, context: 26_400, fits: 0 })]);
-    let model = |tokens: u64, fits: u64| json!({ "inputTokens": 2, "cacheCreationInputTokens": 0, "cacheReadInputTokens": 9_000, "outputTokens": tokens - 2, "contextWindow": fits });
+    assert_eq!(events(&mut claude, &event(&json!({ "type": "message_delta", "usage": usage }))), [DriverEvent::Used(Used { tokens: 400, again: 26_000, context: 26_400, fits: 0 })]);
+    let model = |tokens: u64, fits: u64| json!({ "inputTokens": 2, "cacheCreationInputTokens": 0, "cacheReadInputTokens": 13_500, "outputTokens": tokens - 2, "contextWindow": fits });
     let result = |own: u64| json!({ "type": "result", "is_error": false, "modelUsage": { "claude-haiku-5-5": model(50, 200_000), "claude-opus-5-6[1m]": model(own, 1_000_000) } }).to_string();
-    assert_eq!(events(&mut claude, &result(400))[0], DriverEvent::Used(Used { tokens: 50, context: 26_400, fits: 1_000_000 }));
+    assert_eq!(events(&mut claude, &result(400))[0], DriverEvent::Used(Used { tokens: 50, again: 1_000, context: 26_400, fits: 1_000_000 }));
     // It says the sum of all turns.
-    assert_eq!(events(&mut claude, &result(400))[0], DriverEvent::Used(Used { tokens: 0, context: 26_400, fits: 1_000_000 }));
+    assert_eq!(events(&mut claude, &result(400))[0], DriverEvent::Used(Used { tokens: 0, again: 0, context: 26_400, fits: 1_000_000 }));
+}
+
+#[test]
+fn a_service_that_does_not_answer_is_said_with_the_number_of_the_try() {
+    let mut claude = claude(PermissionMode::Auto);
+    let retry = |more: &str| format!(r#"{{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1000,{more}}}"#);
+    let says = |claude: &mut Claude, line: &str| match &events(claude, line)[..] {
+        [DriverEvent::Retry(says)] => says.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(says(&mut claude, &retry(r#""error_status":null,"error":"unknown""#)), "Claude Code can't reach its service (2 of 10). It tries again.");
+    assert_eq!(says(&mut claude, &retry(r#""error_status":529,"error":"overloaded""#)), "The service of Claude Code is overloaded (2 of 10). It tries again.");
+    let limit = says(&mut claude, &retry(r#""error_status":429,"error":"rate_limit","usage_limit":{"resets_at":1798459200}"#));
+    assert!(limit.starts_with("The limit of this sign-in is used up until ") && limit.ends_with(super::super::AGAIN), "{limit}");
+    let warns = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1798459200}}"#;
+    assert!(matches!(&events(&mut claude, warns)[..], [DriverEvent::Notice(says)] if says.contains("It begins again at ")));
+    assert!(events(&mut claude, warns).is_empty() && events(&mut claude, &warns.replace("_warning", "")).is_empty(), "it is said once");
 }

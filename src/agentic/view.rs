@@ -669,7 +669,9 @@ impl AgenticView {
 
     /// Hands over what to draw. A transcript that grew stays at the bottom while it is there.
     pub fn set_snapshot(&mut self, snap: ViewSnapshot) {
-        let grew = snap.messages.len() != self.last_messages || snap.asks.len() > self.snap.asks.len();
+        // An answer that is being said becomes longer without being another one.
+        let end = |snap: &ViewSnapshot| snap.messages.last().map(|message| message.text.len());
+        let grew = snap.messages.len() != self.last_messages || snap.asks.len() > self.snap.asks.len() || end(&snap) > end(&self.snap);
         if grew && self.stick {
             self.scroll.set(f32::MAX);
         }
@@ -908,6 +910,12 @@ impl AgenticView {
         }
         ctx.redraw();
     }
+}
+
+/// How wide the spaces at the end of `text` are. Its size leaves them out, and something else may stand behind them.
+fn behind(font: &Font, text: &str, px: f32) -> f32 {
+    let spaces = text.len() - text.trim_end_matches(' ').len();
+    if spaces == 0 { 0.0 } else { spaces as f32 * (font.measure("n n", px).x - font.measure("nn", px).x) }
 }
 
 fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {

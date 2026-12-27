@@ -85,6 +85,26 @@ fn its_words_tools_and_changes_arrive_and_two_prompts_are_one_turn() {
 }
 
 #[test]
+fn a_no_ends_its_work_and_the_chat_says_so_in_plain_words() {
+    const DENIED: &str = "permission check failed for unsandboxed \"git --version\": user denied permission to run command:";
+    let over = |id: u64| json!({ "jsonrpc": "2.0", "result": { "stopReason": "end_turn" }, "id": id }).to_string();
+    let (mut agy, _) = agy(None, ask("run it", PermissionMode::Auto));
+    hears(&mut agy, SESSION);
+    let runs = call("run_command", "execute", "git --version", &json!({ "CommandLine": "git --version" }));
+    let failed = json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "failed", "title": "git --version", "kind": "execute", "content": [{ "type": "content", "content": { "type": "text", "text": DENIED } }] });
+    events(&mut agy, &permission(&runs));
+    agy.answer(1, &Reply::No, &mut Out::default());
+    assert_eq!(events(&mut agy, &update(&failed)), []);
+    let end = events(&mut agy, &over(3));
+    assert!(matches!(&end[..], [DriverEvent::Notice(says), DriverEvent::Finished { code: Some(0) }] if says.contains("when you say no")), "{end:?}");
+    // One that fails by itself is told, and so is nothing at the end of the next work.
+    let mut out = Out::default();
+    agy.say(ask("again", PermissionMode::Auto), &mut out);
+    assert_eq!(events(&mut agy, &update(&failed)).len(), 1);
+    assert_eq!(events(&mut agy, &over(4)), [DriverEvent::Finished { code: Some(0) }]);
+}
+
+#[test]
 fn it_waits_for_the_person_but_not_for_the_tools_of_hex() {
     let (mut agy, _) = agy(None, ask("run it", PermissionMode::Auto));
     hears(&mut agy, SESSION);
@@ -118,11 +138,11 @@ fn nobody_signed_in_is_known_before_a_session_begins() {
 fn it_counts_what_is_new_since_the_last_count_of_the_turn() {
     let (mut agy, _) = agy(None, ask("hello", PermissionMode::Auto));
     hears(&mut agy, SESSION);
-    let usage = |input: u64, output: u64, used: u64| {
-        let turn = json!({ "inputTokens": input, "outputTokens": output, "cachedReadTokens": 13_000 });
+    let usage = |input: u64, output: u64, again: u64, used: u64| {
+        let turn = json!({ "inputTokens": input, "outputTokens": output, "cachedReadTokens": again });
         update(&json!({ "sessionUpdate": "usage_update", "used": used, "size": 1_048_576, "_meta": { "antigravity": { "turnUsage": turn } } }))
     };
-    let used = |tokens, context| [DriverEvent::Used(Used { tokens, context, fits: 1_048_576 })];
-    assert_eq!(hears(&mut agy, &usage(15_000, 300, 15_300)).events, used(15_300, 15_300));
-    assert_eq!(hears(&mut agy, &usage(17_000, 400, 15_600)).events, used(2_100, 15_600));
+    let used = |tokens, again, context| [DriverEvent::Used(Used { tokens, again, context, fits: 1_048_576 })];
+    assert_eq!(hears(&mut agy, &usage(15_000, 300, 0, 15_300)).events, used(15_300, 0, 15_300));
+    assert_eq!(hears(&mut agy, &usage(17_000, 400, 13_000, 15_600)).events, used(2_100, 13_000, 15_600));
 }

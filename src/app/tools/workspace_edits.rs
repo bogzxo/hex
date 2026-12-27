@@ -78,6 +78,15 @@ fn unusable(why: impl Into<String>) -> IntelligenceRefusal {
     IntelligenceRefusal::Unusable(why.into())
 }
 
+/// Nothing comes back from the trash of Windows by itself, so this is Hex's own.
+fn delete_into_own_trash(files: &mut Workspace, path: &Path) -> io::Result<()> {
+    let system = files.system_trash();
+    files.set_system_trash(false);
+    let done = files.delete_to_trash(path);
+    files.set_system_trash(system);
+    done.map(drop)
+}
+
 fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
@@ -235,14 +244,7 @@ impl HexApp {
                 if let Some(name) = unsaved {
                     return Err(unusable(format!("it deletes {name}, which has changes that aren't saved")));
                 }
-                self.tools_on_disk(|files| {
-                    // Nothing comes back from the trash of Windows by itself.
-                    let system = files.system_trash();
-                    files.set_system_trash(false);
-                    let done = files.delete_to_trash(&path);
-                    files.set_system_trash(system);
-                    done.map(drop)
-                })
+                self.tools_on_disk(|files| delete_into_own_trash(files, &path))
             }
         }
     }
@@ -270,6 +272,11 @@ impl HexApp {
     /// Gives a file or folder another name or place, without asking the servers what else that changes.
     pub(in crate::app) fn tools_move_on_disk(&mut self, from: &Path, to: &Path) -> Result<(), IntelligenceRefusal> {
         self.tools_on_disk(|files| files.move_to(from, to).map(drop)).map(drop)
+    }
+
+    /// Puts a file into Hex's own trash, from where Undo of the file tree brings it back.
+    pub(in crate::app) fn tools_delete_on_disk(&mut self, path: &Path) -> Result<(), IntelligenceRefusal> {
+        self.tools_on_disk(|files| delete_into_own_trash(files, path)).map(drop)
     }
 
     /// Goes back over `steps`, the last one first. A text that somebody went on writing stays as it is.

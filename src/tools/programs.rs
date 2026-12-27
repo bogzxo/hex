@@ -49,8 +49,7 @@ pub fn ask_until(mut command: Command, limit: Duration, stop: &dyn Fn() -> bool)
     {
         command.current_dir(home);
     }
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    group(&mut command);
     let mut child = command.spawn().ok()?;
     let bound = Bound::to_hex(&child);
     let (out, err) = (read_beside(child.stdout.take()), read_beside(child.stderr.take()));
@@ -80,10 +79,17 @@ pub struct Started {
     bound: Option<Bound>,
 }
 
+/// Lets a program begin a group of its own, for [`Bound`].
+pub fn group(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
 /// Starts a program that takes its time.
 pub fn start(mut command: Command) -> std::io::Result<Started> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    group(&mut command);
     let child = command.spawn()?;
     let bound = Some(Bound::to_hex(&child));
     Ok(Started { child, bound })
@@ -125,13 +131,13 @@ fn read_beside(pipe: Option<impl Read + Send + 'static>) -> Receiver<String> {
 }
 
 /// Ends a program and all that it has started when this is dropped, on Windows also when Hex is gone without dropping
-/// it.
+/// it. Elsewhere the program has to be started in a group of its own, as [`group`] does it.
 #[cfg(windows)]
-struct Bound(#[allow(dead_code)] Option<win32job::Job>);
+pub struct Bound(#[allow(dead_code)] Option<win32job::Job>);
 
 #[cfg(windows)]
 impl Bound {
-    fn to_hex(child: &Child) -> Self {
+    pub fn to_hex(child: &Child) -> Self {
         use std::os::windows::io::AsRawHandle;
         let mut limits = win32job::ExtendedLimitInfo::new();
         limits.limit_kill_on_job_close();
@@ -139,7 +145,8 @@ impl Bound {
         Self(job.filter(|job| job.assign_process(child.as_raw_handle() as isize).is_ok()))
     }
 
-    fn let_go(self) {
+    /// What it left running stays.
+    pub fn let_go(self) {
         if let Some(job) = &self.0 {
             let _ = job.set_extended_limit_info(&win32job::ExtendedLimitInfo::new());
         }
@@ -148,15 +155,16 @@ impl Bound {
 
 /// The number of the program, which is also that of the group it was started in.
 #[cfg(not(windows))]
-struct Bound(u32);
+pub struct Bound(u32);
 
 #[cfg(not(windows))]
 impl Bound {
-    fn to_hex(child: &Child) -> Self {
+    pub fn to_hex(child: &Child) -> Self {
         Self(child.id())
     }
 
-    fn let_go(self) {
+    /// What it left running stays.
+    pub fn let_go(self) {
         std::mem::forget(self);
     }
 }
