@@ -34,7 +34,6 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
 use horizon_terminal::commands::{KeyPress, TerminalCommands};
-use horizon_terminal::history::HistoryStore;
 use horizon_terminal::output_rules::OutputHighlighter;
 use horizon_terminal::problems::ProblemReader;
 use horizon_terminal::profiles::{
@@ -80,8 +79,8 @@ const TAB_CLOSE_W: f32 = 18.0;
 const SESSION_DEBOUNCE_SECS: f32 = 3.0;
 /// Two presses on the same tab this close together (seconds) rename it.
 const TAB_DOUBLE_CLICK_SECS: f64 = 0.4;
-/// Lines of history offered by `history_search`.
-const HISTORY_SEARCH_LINES: usize = 500;
+/// Lines offered by `history_search`.
+const MOST_RECENT_COMMANDS: usize = 500;
 
 /// File-existence lookup callback used for resolving compiler diagnostics and clickable links.
 pub type FileExistsFn = Rc<dyn Fn(&str) -> bool>;
@@ -155,7 +154,6 @@ pub struct Terminal {
     profiles: ProfileSet,
     profile_cache: ProfileCache,
     commands: TerminalCommands,
-    history: HistoryStore,
     tabs: Vec<TerminalTab>,
     active_tab: Option<TerminalTabId>,
     next_tab_id: u64,
@@ -216,7 +214,6 @@ impl Terminal {
         keys::register_terminal_commands(&mut commands);
         register_hex_commands(&mut commands);
         let key_problems = load_key_layers(&mut commands, &[]);
-        let history_limit = options.history_limit.max(10);
         let font_size = options.font_size.clamp(6.0, 96.0);
         let animations_enabled = options.animations;
         let events: Vec<TerminalEvent> = key_problems
@@ -229,7 +226,6 @@ impl Terminal {
             profiles: ProfileSet::new(),
             profile_cache: ProfileCache::default(),
             commands,
-            history: HistoryStore::deferred(None, history_limit),
             tabs: Vec::new(),
             active_tab: None,
             next_tab_id: 1,
@@ -307,16 +303,6 @@ impl Terminal {
         self.shell_folder = folder;
     }
 
-    /// Configures the history file lazily (does not touch disk until `ensure_loaded()` or `save()`).
-    pub fn set_history_path(&mut self, path: Option<std::path::PathBuf>) {
-        self.history = HistoryStore::deferred(path, self.options.history_limit.max(10));
-    }
-
-    /// Mutable access to the lazy [`HistoryStore`].
-    pub fn history_mut(&mut self) -> &mut HistoryStore {
-        &mut self.history
-    }
-
     /// Shared command registry holding Hex's terminal commands and shortcut overrides.
     #[must_use]
     pub fn commands(&self) -> &TerminalCommands {
@@ -363,7 +349,6 @@ impl Terminal {
         self.animations_enabled = self.options.animations;
         self.profiles
             .set_default(self.options.default_profile.as_deref());
-        self.history.set_limit(self.options.history_limit.max(10));
         for tab in &mut self.tabs {
             tab.splits.set_animated(self.animations_enabled);
             for id in tab.splits.panes() {
@@ -1862,16 +1847,22 @@ impl Terminal {
             .collect()
     }
 
-    /// The history, newest first, for `history_search`.
-    pub fn history_lines(&mut self) -> Vec<String> {
-        self.history.ensure_loaded();
-        self.history
-            .lines()
-            .iter()
-            .rev()
-            .take(HISTORY_SEARCH_LINES)
-            .cloned()
-            .collect()
+    /// What was run in the terminals that are open, each line once, newest first and the one with the keyboard before
+    /// the others. The shells say it (`shell_integration`), nothing is kept of it.
+    pub fn recent_commands(&self) -> Vec<String> {
+        let active = self.active_tab();
+        let tabs = active.into_iter().chain(self.tabs.iter().filter(|tab| Some(tab.id) != active.map(|tab| tab.id)));
+        let panes = tabs.flat_map(|tab| tab.splits.panes().into_iter().filter_map(|id| tab.splits.pane(id)));
+        let mut panes: Vec<&TerminalWidget> = panes.collect();
+        if let Some(front) = self.active_pane().and_then(|front| panes.iter().position(|pane| std::ptr::eq(*pane, front))) {
+            panes[..=front].rotate_right(1);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let lines = panes.into_iter().flat_map(|pane| {
+            let blocks = pane.blocks().into_iter().rev();
+            blocks.map(|block| pane.command_of(&block).trim().to_owned()).collect::<Vec<_>>()
+        });
+        lines.filter(|line| !line.is_empty() && seen.insert(line.clone())).take(MOST_RECENT_COMMANDS).collect()
     }
 
     /// Runs a terminal command by name (the names of C# `keys.hor` and Hex's own `hex_*` ones).
@@ -1957,12 +1948,8 @@ impl Terminal {
                 self.say(TerminalEvent::CommandListRequested { entries })
             }
             "history_search" => {
-                let lines = self.history_lines();
+                let lines = self.recent_commands();
                 self.say(TerminalEvent::HistorySearchRequested { lines })
-            }
-            "clear_history" => {
-                self.history.clear();
-                true
             }
             "zoom_in" => self.say(TerminalEvent::ZoomRequested { steps: 1.0 }),
             "zoom_out" => self.say(TerminalEvent::ZoomRequested { steps: -1.0 }),

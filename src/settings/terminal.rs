@@ -25,8 +25,8 @@ use super::choices::{HostChoices, font_choices, known_choices, profile_choices};
 use super::model::{HexSettings, SettingsScope, USUAL_TERMINAL_THEME};
 use super::ui::SettingsChangeNotice;
 
-/// Settings of Dusk's own window, which this one leaves out.
-const HIDDEN: &[&str] = &["theme", "scale", "quake_key"];
+/// Settings of the terminal's own window, and of its own command line in place of the one of a shell. Hex has neither.
+const HIDDEN: &[&str] = &["theme", "scale", "quake_key", "history", "history_size"];
 
 /// How far apart the ends of a number can be for it to be a slider.
 const SLIDES_UP_TO: f32 = 3.0;
@@ -49,7 +49,7 @@ pub fn terminal_group(key: &str) -> &'static str {
         | "highlight_output" => "Highlighting",
         "copy_on_select" | "right_click_paste" | "multi_line_paste_warning" | "bell" | "clipboard_write"
         | "quake_key" => "Input and bell",
-        "history" | "history_size" | "scrollback" | "restore_sessions" => "Scrollback",
+        "scrollback" | "restore_sessions" => "Scrollback",
         _ => "Plugins",
     }
 }
@@ -59,7 +59,6 @@ fn title_of(key: &str) -> String {
     match key {
         "terminal_minimap" => return "Minimap".to_owned(),
         "wsl" => return "WSL profiles".to_owned(),
-        "history" => return "Command history".to_owned(),
         "multi_line_paste_warning" => return "Multi-line paste warning".to_owned(),
         "clipboard_write" => return "Programs may set the clipboard".to_owned(),
         _ => {}

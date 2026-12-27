@@ -92,7 +92,7 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
     ("terminal.select_output", "Terminal: Select Output of Last Command"),
     ("terminal.copy_output", "Terminal: Copy Output of Last Command"),
     ("terminal.rerun", "Terminal: Run Last Command Again"),
-    ("terminal.history_search", "Terminal: Search History..."),
+    ("terminal.history_search", "Terminal: Run Recent Command..."),
     ("terminal.scroll_top", "Terminal: Scroll to Top"),
     ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
 ];
@@ -104,7 +104,7 @@ const MAX_URL_LEN: usize = 2048;
 /// Lines of captured task output echoed to the Output panel after a failed task.
 const FAILED_TASK_TAIL_LINES: usize = 40;
 
-/// A history line as one list row (control characters become spaces).
+/// A command as one list row (control characters become spaces).
 fn one_line(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -122,7 +122,7 @@ pub(super) enum PromptPurpose {
     RenamePane(TerminalTabId),
     /// Run a terminal command picked from the command list; entries are command names.
     Command(Vec<String>),
-    /// Put a history line on the prompt; entries are the lines in list order.
+    /// Put a command that ran before on the prompt; entries are the lines in list order.
     History(Vec<String>),
     /// Name a branch or a tag of a repository.
     Git(PathBuf, NameFor),
@@ -1128,12 +1128,12 @@ impl super::HexApp {
                 }
                 TerminalEvent::HistorySearchRequested { lines } => {
                     if lines.is_empty() {
-                        self.set_status("The terminal history is empty", false);
+                        self.set_status("Nothing was run in the open terminals yet", false);
                     } else {
                         let items = lines.iter().map(|l| one_line(l)).collect();
                         self.terminal_open_prompt(PromptRequest {
                             purpose: PromptPurpose::History(lines),
-                            title: "Search History".to_owned(),
+                            title: "Recent Commands".to_owned(),
                             message: "Put on the prompt:".to_owned(),
                             kind: PromptKind::Choice { items },
                         });

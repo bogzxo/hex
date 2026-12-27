@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use horizon_input::{Key, Modifiers};
 use horizon_terminal::sessions::SessionPane;
 use horizon_terminal::split_tree::SplitOrientation;
 
@@ -127,6 +128,14 @@ fn says_what_ran(part: Part) {
         }
         _ => {}
     }
+    // Ctrl+R is the shell's own search. What was run is also in Hex's list, for every shell that is open.
+    let ctrl = Modifiers { control: true, ..Modifiers::default() };
+    let ran = terminal(&mut window, |terminal| {
+        assert_eq!(terminal.match_shortcut(Key::R, ctrl), None);
+        terminal.recent_commands()
+    });
+    assert_eq!(ran.last().map(String::as_str), Some("echo hello"), "{ran:?}");
+    assert!(ran.iter().any(|line| line == "cd \"100% new\""), "{ran:?}");
     terminal(&mut window, |terminal| {
         let pane = terminal.active_pane().expect("a pane");
         assert!(pane.colours_line());

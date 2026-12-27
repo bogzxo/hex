@@ -19,6 +19,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - A program that was installed into a folder with an accent or an umlaut in its name is found without restarting Hex.
 - **Add Watch and Patch the Fault** open the Debug Console with the beginning of the command typed. They used to say in the status bar how it is done.
 - **Ctrl+Shift+B builds from the terminal too.** Three commands that the terminal offered and that did nothing are gone.
+- **Ctrl+R in the terminal is the shell's own search through its history.** Hex used to take the key for a list that was always empty. The command Terminal: Run Recent Command lists what was run in the terminals that are open and puts the line you pick on the prompt. The settings Command history and History size, which did nothing in Hex, are gone.
 
 ## Release 16, 27 December 2026
 

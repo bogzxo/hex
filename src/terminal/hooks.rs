@@ -117,8 +117,6 @@ pub struct TerminalOptions {
     pub font_size: f32,
     pub with_wsl: bool,
     pub close_on_exit: bool,
-    pub history_enabled: bool,
-    pub history_limit: usize,
     pub restore_sessions: bool,
     pub shell_integration: bool,
     pub allow_clipboard_write: bool,
@@ -155,8 +153,6 @@ impl Default for TerminalOptions {
             font_size: 13.5,
             with_wsl: cfg!(windows),
             close_on_exit: true,
-            history_enabled: true,
-            history_limit: 1000,
             restore_sessions: true,
             shell_integration: true,
             allow_clipboard_write: false,
@@ -194,8 +190,6 @@ impl TerminalOptions {
         };
         self.with_wsl = settings.wsl;
         self.close_on_exit = settings.close_on_exit;
-        self.history_enabled = settings.history;
-        self.history_limit = settings.history_size.max(10) as usize;
         self.restore_sessions = settings.restore_sessions;
         self.shell_integration = settings.shell_integration;
         self.allow_clipboard_write = settings.clipboard_write;
@@ -278,7 +272,7 @@ pub enum TerminalEvent {
     ChooseShellRequested,
     /// `list_commands` / `keys`: every command of the terminal as `(name, "title   key")`.
     CommandListRequested { entries: Vec<(String, String)> },
-    /// `history_search`: the history, newest first, to pick a line from for the prompt.
+    /// `history_search`: what was run in the terminals that are open, newest first, to pick a line from for the prompt.
     HistorySearchRequested { lines: Vec<String> },
     /// `open_keys`: the user wants to edit the terminal's `keys.hor`.
     OpenKeysRequested,
