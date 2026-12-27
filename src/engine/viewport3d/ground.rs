@@ -237,14 +237,18 @@ impl EngineWorkspaceView {
         view.free_place(&row)
     }
 
-    /// Lays the path of something new on what it stands on, with all its points. On an empty grid it stays as it is.
+    /// Lays the path of something new on what it stands on, with all its points. A path that is longer than the block below
+    /// its middle lies on the terrain as a whole, if there is one. On an empty grid it stays as it is.
     pub(super) fn lay_path(&mut self, index: usize, spot: Spot) {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         if spot.on == On::Grid {
             return;
         }
         let none = HashSet::new();
-        let height = |at: Vec3| Some(view.height_beside(spot, at, &none)? + ABOVE_GROUND);
+        let places: Vec<_> = path3d::Path::of(document, index).map_or(vec![], |path| path.places().collect());
+        let below_all = |on: On| places.iter().all(|at| view.height_beside(Spot { on, ..spot }, *at, &none).is_some());
+        let on = if !below_all(spot.on) && below_all(On::Terrain) { On::Terrain } else { spot.on };
+        let height = |at: Vec3| Some(view.height_beside(Spot { on, ..spot }, at, &none)? + ABOVE_GROUND);
         // It belongs to what was added, so one undo takes back both.
         let result = path3d::lay(document, index, height);
         self.result(result);
@@ -414,6 +418,29 @@ mod tests {
             }
             document.undo();
             assert_eq!(document.source, before, "one step back takes all of it away");
+        }
+    }
+
+    #[test]
+    fn a_brook_over_a_block_that_is_shorter_lies_on_the_terrain() {
+        let mut view = looking("scene 3d\n", Vec3::new(0.0, 10.0, 8.0), Vec3::new(0.0, 2.0, 0.0));
+        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        let area = Area::new(IVec2::splat(-128), IVec2::splat(129));
+        let mut land = Heights::new(0.5);
+        land.write(area, &vec![2.0; area.count()]);
+        raise(&mut view, &land);
+        view.select(None);
+        assert!(view.create_blocks("Block: Box"));
+        let block = stands(&view);
+        look(&mut view, block + Vec3::new(0.0, 6.0, 1.0), block);
+        for path in ["Water: Brook", "River3D", "Path3D"] {
+            view.select(None);
+            if !view.create_blocks(path) {
+                view.create_3d(None, Some(path), None, None);
+            }
+            let index = view.selected().unwrap();
+            let points: Vec<_> = path3d::Path::of(view.document.as_ref().unwrap(), index).unwrap().places().collect();
+            assert!(points.iter().all(|at| (at.y - 2.0 - ABOVE_GROUND).abs() < 0.02), "{path} goes over {points:?}");
         }
     }
 

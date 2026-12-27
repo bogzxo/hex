@@ -130,7 +130,6 @@ impl Path {
     }
 
     /// Its points in the world.
-    #[cfg(test)]
     pub fn places(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.path.points.iter().map(|point| self.place.transform_point3(*point))
     }
