@@ -473,7 +473,7 @@ impl WireProperty {
     }
 }
 
-/// `@range(0, 100)` and its like, on a component.
+/// `@options(low, high)` and its like, on a component.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireAnnotation {
     /// Without the `@`.
@@ -1518,8 +1518,8 @@ mod tests {
 
     #[test]
     fn annotation_arguments_split_outside_of_nesting() {
-        let annotation = WireAnnotation { name: "range".to_owned(), source: "@range(0, 100)".to_owned(), range: None };
-        assert_eq!(annotation.arguments(), vec!["0".to_owned(), "100".to_owned()]);
+        let annotation = WireAnnotation { name: "options".to_owned(), source: "@options(low, high)".to_owned(), range: None };
+        assert_eq!(annotation.arguments(), vec!["low".to_owned(), "high".to_owned()]);
         let nested = WireAnnotation { name: "enum".to_owned(), source: "@enum(\"a,b\", [1, 2], c)".to_owned(), range: None };
         assert_eq!(nested.arguments().len(), 3);
     }

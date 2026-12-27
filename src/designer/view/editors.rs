@@ -1,5 +1,5 @@
 //! The inspector's editors: what a property is edited with is decided by what the server's tree says about it (its
-//! type, its `@range`, its `@choices`) and then by what the property is called. A slider for a number with a range,
+//! type, its `@choices`) and then by what the property is called. A slider for a number with a range,
 //! a swatch and a colour picker for a colour, a drop-down for a word out of a few, a checkbox, a preview of what a
 //! `$key` says in the layout's language, a thumbnail of a picture, and a lock with the reason for what only running
 //! the layout can tell.

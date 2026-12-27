@@ -1,7 +1,7 @@
 //! What kind of editor a property of a component gets in the inspector, and the values behind them.
 //!
 //! The kind comes from, in order: what the server says the value is (its type and the annotations on the component:
-//! `@range(min, max)`, `@enum(...)`), what the property is called (colours, the words a property takes), and what is
+//! `@enum(...)`), what the property is called (colours, the words a property takes), and what is
 //! written now. A value that is only known by running the layout is [`Editor::Locked`]: it is shown, never written.
 //!
 //! The colour picker is pure geometry and colour maths here; the view paints and drives it.
@@ -94,50 +94,8 @@ fn unquote(text: &str) -> String {
     }
 }
 
-fn first_numeric_field(node: &WireNode) -> Option<&str> {
-    let mut found = node
-        .properties
-        .iter()
-        .filter(|property| property.is_field() && property.value.as_number().is_some());
-    let first = found.next()?;
-    found.next().is_none().then_some(first.name.as_str())
-}
-
-/// The ends a `@range(min, max)` on the component gives a property. Two arguments are for the component's `value` (or
-/// its only number); three are for the property the first names: `@range(opacity, 0, 1)`. A `@range(min, max, step)`
-/// with a number first is read as the two ends and a step.
-pub fn range_annotation(node: &WireNode, key: &str) -> Option<SliderSpec> {
-    for annotation in node.annotations.iter().filter(|annotation| annotation.name.eq_ignore_ascii_case("range")) {
-        let args = annotation.arguments();
-        let number = |text: &str| unquote(text).parse::<f64>().ok();
-        let read: Option<(f64, f64, Option<f64>, Option<String>)> = match args.as_slice() {
-            [min, max] => number(min).zip(number(max)).map(|(min, max)| (min, max, None, None)),
-            [a, b, c] => match (number(a), number(b), number(c)) {
-                (Some(min), Some(max), Some(step)) => Some((min, max, Some(step), None)),
-                _ => number(b).zip(number(c)).map(|(min, max)| (min, max, None, Some(unquote(a)))),
-            },
-            [name, min, max, step] => number(min)
-                .zip(number(max))
-                .map(|(min, max)| (min, max, number(step), Some(unquote(name)))),
-            _ => None,
-        };
-        let Some((min, max, step, target)) = read else {
-            continue;
-        };
-        let applies = match &target {
-            Some(name) => name == key,
-            None => key == "value" || node.property("value").is_none() && first_numeric_field(node) == Some(key),
-        };
-        if applies {
-            let integral = matches!(node.property(key).map(|property| &property.value), Some(WireValue::Int(_)))
-                && step.is_none_or(|step| step.fract() == 0.0);
-            return Some(SliderSpec { min, max, step, integral });
-        }
-    }
-    None
-}
-
-/// The words a `@enum(a, b, c)` or `@options(...)` on the component gives a property, named as for [`range_annotation`].
+/// The words a `@enum(a, b, c)` or `@options(...)` on the component gives a property. A first word that is the name
+/// of a property is the one that they are for.
 pub fn choices_annotation(node: &WireNode, key: &str) -> Option<Vec<String>> {
     for annotation in node
         .annotations
@@ -183,9 +141,6 @@ pub fn editor_for(ctx: &EditorContext) -> Editor {
     }
 
     if let Some(node) = ctx.node {
-        if let Some(spec) = range_annotation(node, ctx.key) {
-            return Editor::Slider(spec);
-        }
         if let Some(words) = choices_annotation(node, ctx.key) {
             return Editor::Choice(words);
         }
@@ -663,21 +618,11 @@ mod tests {
     }
 
     #[test]
-    fn range_annotation_is_for_value_or_the_named_property() {
-        let node = node_with("@range(0, 100)", vec![("value", WireValue::Int(40))]);
-        let spec = range_annotation(&node, "value").unwrap();
-        assert_eq!((spec.min, spec.max, spec.integral), (0.0, 100.0, true));
-        assert!(range_annotation(&node, "other").is_none());
-        let named = node_with("@range(opacity, 0, 1)", vec![("opacity", WireValue::Float(0.5))]);
-        assert_eq!(range_annotation(&named, "opacity").map(|spec| spec.max), Some(1.0));
-    }
-
-    #[test]
     fn editors_follow_the_type() {
-        let node = node_with("@range(0, 10)", vec![("value", WireValue::Int(3))]);
-        let typed = WireValue::Int(3);
+        let node = node_with("@options(low, high)", vec![("value", WireValue::Word("low".to_owned()))]);
+        let typed = WireValue::Word("low".to_owned());
         let editor = editor_for(&EditorContext { kind: "slider", key: "value", node: Some(&node), typed: Some(&typed), literal: None });
-        assert!(matches!(editor, Editor::Slider(_)));
+        assert_eq!(editor, Editor::Choice(vec!["low".to_owned(), "high".to_owned()]));
         let flag = WireValue::Bool(true);
         assert_eq!(
             editor_for(&EditorContext { kind: "toggle", key: "checked", node: None, typed: Some(&flag), literal: None }),
