@@ -102,6 +102,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use horizon::core::diagnostics::SlowRender;
 use horizon::desktop::DesktopCommandQueue;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
@@ -3802,8 +3803,14 @@ impl HexApp {
             self.nav_arm_landing(&AppAction::Undo);
         }
         self.forget_press(c.input);
-        c.update_ui(&mut self.ui, dt);
-        self.drain_ui_actions(c);
+        {
+            let _slow = SlowRender::scope("the interface of Hex", "take what was pressed");
+            c.update_ui(&mut self.ui, dt);
+        }
+        {
+            let _slow = SlowRender::scope("the actions of Hex", "do");
+            self.drain_ui_actions(c);
+        }
         self.shell_leave_closed_menu();
         self.live_edit_frame(c.input);
         if c.input.scroll.y != 0.0 || c.input.gestures().magnify() != 0.0 {
@@ -3825,6 +3832,7 @@ impl HexApp {
         }
         self.windows_update();
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
+            let _slow = SlowRender::scope("the HIDL project", "follow");
             self.hidl_project_tick();
             self.hidl_build_poll();
             self.script_runs_tick();
@@ -3960,6 +3968,7 @@ impl HexApp {
             self.single_instance_tick(desktop);
         }
         // Outline, breadcrumbs and the Dawn workflows read the editor while it is unmounted.
+        let slow = SlowRender::scope("the open files", "follow");
         self.outline_tick(dt);
         self.dawn_tick(dt, c.input);
         self.mount_active_editor();
@@ -3974,6 +3983,7 @@ impl HexApp {
         self.mount_active_editor();
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
         self.documents_tick(c.input);
+        drop(slow);
         self.guidance_tick(c.input, dt);
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Photos)
         {
@@ -4084,6 +4094,7 @@ impl Scene for HexApp {
             self.ui.theme.ground()
         };
         f.draw_ui(&mut self.ui);
+        let _slow = SlowRender::scope("the scene in Hex", "draw");
         self.engine_draw_3d(c.resources.get(), f);
     }
 
