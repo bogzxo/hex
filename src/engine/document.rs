@@ -2355,6 +2355,11 @@ impl Document {
         })
     }
 
+    /// Adds components that are written already as a scene has them, all of them as one edit.
+    pub(super) fn add_parts(&mut self, index: usize, parts: &[String]) -> Result<(), String> {
+        self.as_one_edit(|document| document.patch(document.append(&document.entities[index].block, parts), false))
+    }
+
     fn component_edits(&self, index: usize, kind: &str, fields: &[(&str, &str)]) -> Vec<Change> {
         let node = &self.entities[index];
         if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {

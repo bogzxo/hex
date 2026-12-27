@@ -147,6 +147,40 @@ impl Stroke {
         self.changed = self.changed.into_iter().chain(rect).reduce(PixelRect::union);
     }
 
+    /// The same for the ground of a whole place, which leaves the parts of the mask that are `kept`, red, green and blue, as they were
+    /// when the stroke began. So a path goes on through a wood.
+    #[expect(clippy::too_many_arguments, reason = "They are those of a dab")]
+    pub fn dab_beside(&mut self, document: &mut Document, places: &[Vec3], radius: f32, amount: f32, flow: f32, erase: bool, kept: [bool; 3]) {
+        let (layer, amount) = if erase { (GroundPart3D::Base, 1.0) } else { (self.layer, amount) };
+        let rect = document.masks.change(&self.path, next_revision(), |paint| {
+            let dabs = places.iter().filter_map(|place| {
+                let rect = paint.dab(self.frame.place(*place), radius, layer, amount, flow)?;
+                let mut pixels = paint.copy(rect);
+                for (pixel, was) in pixels.iter_mut().zip(self.old.copy(rect)) {
+                    let lay = (0..3).filter(|at| kept[*at]).map(|at| f32::from(was[at])).sum::<f32>() / 255.0;
+                    // Between an eighth of it and a half the two run into each other.
+                    let stays = ((lay - 0.125) / 0.375).clamp(0.0, 1.0);
+                    for (part, was) in pixel.iter_mut().zip(was).take(3) {
+                        *part = (f32::from(*part) + (f32::from(was) - f32::from(*part)) * stays).round() as u8;
+                    }
+                }
+                paint.put(rect, &pixels);
+                Some(rect)
+            });
+            dabs.reduce(PixelRect::union)
+        });
+        self.changed = self.changed.into_iter().chain(rect).reduce(PixelRect::union);
+    }
+
+    /// How much of base, red, green and blue lay at a place of the world when the stroke began.
+    pub fn lay(&self, place: Vec3) -> [f32; 4] {
+        self.old.at(self.frame.place(place))
+    }
+
+    pub fn has_changed(&self) -> bool {
+        self.changed.is_some()
+    }
+
     pub fn end(self, document: &mut Document, before: String, keep: bool) {
         let new = document.masks.get(&self.path).map(|mask| mask.paint.clone());
         let Some((rect, new)) = self.changed.zip(new) else { return document.cancel_edit(before) };

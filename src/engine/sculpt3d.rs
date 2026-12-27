@@ -73,6 +73,11 @@ impl Lies {
         Some(world.resources.get::<TerrainHeights3D>()?.get(&self.path)?.clone().with_cell(self.cell))
     }
 
+    /// How low and how high it goes, in metres of its own.
+    pub fn range(&self, world: &World) -> Option<(f32, f32)> {
+        Some(self.heights(world)?.range(self.area))
+    }
+
     /// Where a ray meets the land.
     pub fn touch(&self, world: &World, (from, along): (Vec3, Vec3), far: f32) -> Option<Vec3> {
         let back = self.place.inverse();

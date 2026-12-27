@@ -1382,7 +1382,12 @@ impl EngineWorkspaceView {
                 }
             }
             Chip::Axes => view.own_axes = !view.own_axes,
-            Chip::Paints(paints) => view.brush.paints = paints,
+            Chip::Paints(paints) => {
+                view.brush.paints = paints;
+                if let Paints::Biome(which) = paints {
+                    self.prepare_biome(which);
+                }
+            }
             Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
             Chip::Clip(press) => {
@@ -3780,6 +3785,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Brings the view up to date with its scene, with the heights of the land, and looks down on the middle of it.
+    fn see_land(view: &mut EngineWorkspaceView, root: &Path, path: &Path) {
+        view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(root), path)));
+        let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+        seen.scene.read(document);
+        assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+        document.lands.show(&mut seen.scene.world);
+        seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
+        let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let started = Instant::now();
+        loop {
+            seen.library.provide(&mut seen.scene.world);
+            seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
+            if !seen.stage.extractor.waits_for_heights() {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the heights never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let library = seen.library.clone();
+        seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
+    }
+
+    /// A click on a kind of place brings what it needs, and one stroke paints all of it beside a path that stays free. One step back takes
+    /// the stroke away, and the next one what the click brought.
+    #[test]
+    fn a_wood_is_painted_with_one_stroke_and_leaves_the_path_free() {
+        let root = std::env::temp_dir().join(format!("hex-wood-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        for model in ["models/fir_sapling.glb", "models/fern.glb"] {
+            std::fs::write(root.join(model), "").unwrap();
+        }
+        let path = root.join("Island.scene.hor");
+        std::fs::write(&path, "scene 3d\n").unwrap();
+        let mut view = view();
+        *view.view3d.get_mut() = None;
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
+        see_land(&mut view, &root, &path);
+        assert_eq!(view.paints(), Some(Paints::Land(horizon::terrain::Tool::Raise)), "nobody has chosen a place yet");
+
+        let area = view.layout(BOUNDS).view;
+        let brush = |view: &mut EngineWorkspaceView, paints: Paints, radius: f32| {
+            let brush = &mut view.view3d.get_mut().as_mut().unwrap().brush;
+            brush.paints = paints;
+            // From half a metre to a hundred times that.
+            brush.slide(paints, 0, (radius / 0.5).ln() / 100.0_f32.ln());
+            brush.slide(paints, 1, 1.0);
+        };
+        let stroke = |view: &mut EngineWorkspaceView, erase: bool| {
+            assert!(view.begin_stroke(area.center(), area, erase, false) && view.end_stroke(true));
+            see_land(view, &root, &path);
+        };
+        brush(&mut view, Paints::Layer(GroundPart3D::Red), 2.0);
+        stroke(&mut view, false);
+        let bare = view.document.as_ref().unwrap().source.clone();
+        let wood = Paints::Biome(1);
+        view.press_3d(Chip::Paints(wood));
+        let ready = view.document.as_ref().unwrap().source.clone();
+        for part in ["PlantField3D plants", "size: (128, 100, 128)", "TerrainLayer3D needles", "paint: green", "PlantKind3D firs", "scale: 6.5", "PlantKind3D ferns"] {
+            assert!(ready.contains(part), "no {part} in {ready}");
+        }
+        assert!(!ready.contains("shrubs"), "the project has none");
+        view.press_3d(Chip::Paints(wood));
+        assert_eq!(view.document.as_ref().unwrap().source, ready, "all of it is there");
+
+        see_land(&mut view, &root, &path);
+        brush(&mut view, wood, 8.0);
+        stroke(&mut view, false);
+        let laid = |view: &EngineWorkspaceView, x: f32| {
+            let masks = &view.document.as_ref().unwrap().masks;
+            masks.iter().next().unwrap().1.paint.at(Vec2::new(x, 0.0))
+        };
+        let grows = |view: &EngineWorkspaceView, name: &str, x: f32| {
+            let document = view.document.as_ref().unwrap();
+            let component = document.entities[0].components.iter().find(|component| component.name == name).unwrap();
+            let painted = document::field_value(&component.fields, &document.source, &["painted"]).map(document::unquote);
+            horizon::components3d::PlantPaint::read(&painted.unwrap_or_default()).unwrap().at(Vec2::new(x, 0.1)).unwrap_or(0.0)
+        };
+        assert!(laid(&view, 0.0)[1] > 0.9 && laid(&view, 4.0)[2] > 0.6, "{:?} {:?}", laid(&view, 0.0), laid(&view, 4.0));
+        for plant in ["plants", "firs", "ferns"] {
+            assert_eq!(grows(&view, plant, 0.1), 0.0, "{plant} on the path");
+        }
+        assert!(grows(&view, "firs", 4.1) > 0.6 && grows(&view, "ferns", 4.1) > 0.4 && grows(&view, "plants", 4.1) > 0.1);
+        assert!(grows(&view, "ferns", 2.4) > 0.4 && grows(&view, "firs", 2.4) == 0.0, "a fir keeps further off the path than a fern");
+
+        let document = view.document.as_mut().unwrap();
+        document.undo();
+        assert_eq!(document.source, ready);
+        assert_eq!(laid(&view, 4.0)[2], 0.0);
+        view.document.as_mut().unwrap().redo();
+        see_land(&mut view, &root, &path);
+        stroke(&mut view, true);
+        assert!(grows(&view, "ferns", 2.4) < 0.1 && laid(&view, 0.0)[1] > 0.9 && laid(&view, 1.0)[2] < 0.1, "Ctrl clears all but the path");
+        let document = view.document.as_mut().unwrap();
+        (0..3).for_each(|_| document.undo());
+        assert_eq!(document.source, bare);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// Land from the menu is sculpted while the button is held, one stroke is one step back, and its files have it once it is saved.
     #[test]
     fn land_is_sculpted_undone_saved_and_comes_back_after_a_crash() {
@@ -3795,27 +3902,7 @@ mod tests {
             view.load(path.clone());
             view
         };
-        let look = |view: &mut EngineWorkspaceView| {
-            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
-            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            seen.scene.read(document);
-            assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
-            document.lands.show(&mut seen.scene.world);
-            seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);
-            let camera = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
-            let started = Instant::now();
-            loop {
-                seen.library.provide(&mut seen.scene.world);
-                seen.stage.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&camera));
-                if !seen.stage.extractor.waits_for_heights() {
-                    break;
-                }
-                assert!(started.elapsed().as_secs() < 20, "the heights never came");
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let library = seen.library.clone();
-            seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), |world| library.provide(world));
-        };
+        let look = |view: &mut EngineWorkspaceView| see_land(view, &root, &path);
         let mut view = open();
         assert!(view.create_blocks("Terrain: Yard terrain, 128 m"));
         let fresh = view.document.as_ref().unwrap().source.clone();

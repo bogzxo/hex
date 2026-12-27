@@ -5,6 +5,7 @@ mod add_tests;
 mod anim_editor;
 mod assets_dock;
 mod beside;
+mod biomes3d;
 mod camera3d;
 mod clips;
 mod color_popover;
@@ -2547,9 +2548,13 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
-    /// What a new component can't do without. A map has no usual file, and a scene with a map of none is refused, so it starts with the
+    /// What a new component can't do without. Plants on a terrain grow all over it and on its base alone, so paths and bridges stay free.
+    /// A map has no usual file, and a scene with a map of none is refused, so it starts with the
     /// first one of the project. Without any the console says what is missing.
     fn first_fields(&mut self, kind: &str) -> Vec<(String, String)> {
+        if kind == grass3d::GRASS {
+            return self.field_on_land();
+        }
         if kind != "Tilemap2D" {
             return vec![];
         }

@@ -20,7 +20,7 @@ use super::gizmos::Tool;
 use super::ground3d::{self, GROUND};
 use super::sculpt3d::{self, Lies};
 use super::world3d::DocumentWorld3D;
-use super::EngineWorkspaceView;
+use super::{EngineWorkspaceView, biomes3d};
 
 pub(super) const GRASS: &str = "PlantField3D";
 pub(super) const KIND: &str = "PlantKind3D";
@@ -45,12 +45,14 @@ pub(super) enum Paints {
     Layer(GroundPart3D),
     /// How high the land is.
     Land(terrain::Tool),
+    /// All that belongs to a kind of place, by its place among [`BIOMES`](biomes3d::BIOMES).
+    Biome(usize),
 }
 
 impl Paints {
-    /// Whether it is about the ground itself, and not about what stands on it.
+    /// Whether it is about the ground itself, and not only about what stands on it.
     pub fn is_ground(self) -> bool {
-        matches!(self, Self::Layer(_) | Self::Land(_))
+        matches!(self, Self::Layer(_) | Self::Land(_) | Self::Biome(_))
     }
 }
 
@@ -63,7 +65,7 @@ pub(super) struct Tab {
 
 pub(super) struct Brush {
     pub paints: Paints,
-    /// Metres. Terrain has another one, because hills are larger than what grows on them.
+    /// Metres. Terrain and whole places have another one, because hills and woods are larger than a patch of flowers.
     radius: f32,
     wide: f32,
     /// How much of the way to its density it goes at each place of the pointer.
@@ -112,6 +114,7 @@ enum On {
     Plants { index: usize, size: Vec3, middle: Vec3, height: bool, painted: Vec<Painted> },
     Ground(ground3d::Stroke),
     Land(Box<sculpt3d::Stroke>),
+    Biome(Box<biomes3d::Stroke>),
 }
 
 /// What a stroke changes in one component.
@@ -129,11 +132,11 @@ impl Brush {
 
     /// How large it is for what it paints, in metres.
     pub fn radius(&self, paints: Paints) -> f32 {
-        if matches!(paints, Paints::Land(_)) { self.wide } else { self.radius }
+        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { self.wide } else { self.radius }
     }
 
     fn radius_mut(&mut self, paints: Paints) -> &mut f32 {
-        if matches!(paints, Paints::Land(_)) { &mut self.wide } else { &mut self.radius }
+        if matches!(paints, Paints::Land(_) | Paints::Biome(_)) { &mut self.wide } else { &mut self.radius }
     }
 
     fn resize(&mut self, paints: Paints, larger: bool) {
@@ -144,11 +147,13 @@ impl Brush {
         }
     }
 
-    /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with.
+    /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with, and a whole place is
+    /// painted only by somebody who has chosen one.
     pub fn active(&self, rows: &[Vec<Tab>]) -> Option<Paints> {
         let all = || rows.iter().flatten().map(|tab| tab.paints);
         let base = Paints::Layer(GroundPart3D::Base);
-        all().find(|paints| *paints == self.paints).or_else(|| all().find(|paints| *paints != base)).or_else(|| all().next())
+        let first = || all().find(|paints| *paints != base && !matches!(paints, Paints::Biome(_)));
+        all().find(|paints| *paints == self.paints).or_else(first).or_else(|| all().find(|paints| *paints == base))
     }
 
     /// Where its three sliders stand, from 0 to 1, and what they say.
@@ -160,7 +165,7 @@ impl Brush {
             (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
             match paints {
                 Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
-                Paints::Density | Paints::Everything | Paints::Kind(_) => {
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => {
                     (self.density, format!("Density  {:.0} %", self.density * 100.0))
                 }
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
@@ -178,7 +183,7 @@ impl Brush {
             1 => self.strength = share.max(0.05),
             _ => match paints {
                 Paints::Height => self.height = share,
-                Paints::Density | Paints::Everything | Paints::Kind(_) => self.density = share,
+                Paints::Density | Paints::Everything | Paints::Kind(_) | Paints::Biome(_) => self.density = share,
                 Paints::Layer(_) => self.amount = share,
                 Paints::Land(_) => self.edge = (share * 2.0).round() as usize,
             },
@@ -193,17 +198,22 @@ impl Brush {
             Paints::Everything | Paints::Kind(_) => "takes plants away",
             Paints::Height => "lets it grow again",
             Paints::Land(tool) => sculpt3d::undoes(tool),
+            Paints::Biome(_) => "clears the place",
         }
     }
 }
 
-/// What the brush can paint on an entity. First all of its plants at once, then its blades and each kind of plant, and then its
+/// What the brush can paint on an entity. First whole places if it is a terrain, then all of its plants at once, then its blades and each kind of plant, and then its
 /// ground. Names need room, so there are two in a row.
 pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -> Vec<Vec<Tab>> {
     let node = &document.entities[index];
     let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
     let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "What the brush paints".into() };
     let mut rows = vec![];
+    let terrain = scene.id_of(index).and_then(|id| scene.world.get::<Terrain3D>(id));
+    if has(GROUND) && terrain.is_some_and(|terrain| !terrain.heights.is_empty() && !terrain.vertex_colors) {
+        rows.push(biomes3d::tabs());
+    }
     if has(GRASS) {
         let models = node.components.iter().filter(|component| component.kind == KIND).map(|component| {
             let asset = document::field_value(&component.fields, &document.source, &["asset"]).map(document::unquote);
@@ -464,6 +474,9 @@ impl EngineWorkspaceView {
             self.hover = Some(point);
             return self.begin_sculpting(tool, point, area, erase);
         }
+        if let Paints::Biome(which) = paints {
+            return self.begin_place(index, which, point, area, erase);
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let of = |kind: &str| {
             let all = document.entities[index].components.iter().enumerate();
@@ -474,6 +487,7 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Height => of(GRASS).into_iter().take(1).collect(),
             Paints::Kind(at) => of(KIND).into_iter().skip(at).take(1).collect(),
             Paints::Everything => [of(GRASS).into_iter().take(1).collect(), of(KIND)].concat(),
+            Paints::Biome(_) => vec![],
         };
         let (Some(component), Some(id)) = (components.first().copied(), view.scene.id_of(index)) else { return false };
         let world = &view.scene.world;
@@ -517,10 +531,33 @@ impl EngineWorkspaceView {
             Paints::Density | Paints::Everything | Paints::Kind(_) => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
-            Paints::Layer(_) | Paints::Land(_) => amount,
+            Paints::Layer(_) | Paints::Land(_) | Paints::Biome(_) => amount,
         };
         view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
+        true
+    }
+
+    /// Begins a stroke with a whole kind of place. What the terrain lacks for it comes first, if somebody has taken it away again.
+    fn begin_place(&mut self, index: usize, which: usize, point: Vec2, area: Rect, erase: bool) -> bool {
+        self.prepare_biome(which);
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let world = &view.scene.world;
+        let Some(id) = view.scene.id_of(index) else { return false };
+        let Some(terrain) = world.get::<Terrain3D>(id).zip(world.world_matrix(id)) else { return false };
+        let before = document.source.clone();
+        let Brush { strength, density, .. } = view.brush;
+        match biomes3d::begin(document, index, which, density, (&view.library.root, world, terrain)) {
+            Ok(place) => {
+                let on = On::Biome(Box::new(place));
+                view.brush.stroke = Some(Stroke { on, erase, strength, wanted: 1.0, last: None, before });
+                self.stroke(point, area);
+            }
+            Err(error) => {
+                document.cancel_edit(before);
+                self.push_console(error, true);
+            }
+        }
         true
     }
 
@@ -532,16 +569,21 @@ impl EngineWorkspaceView {
         if matches!(&view.brush.stroke, Some(Stroke { on: On::Land(_), .. })) {
             return;
         }
-        let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
+        let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_) | On::Biome(_)));
         let ray = view.stage.eye.ray(point - area.min(), area.size());
         let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
-        let radius = view.brush.radius;
-        let Some(stroke) = &mut view.brush.stroke else { return };
+        let Brush { stroke, canvas, radius, wide, .. } = &mut view.brush;
+        let Some(stroke) = stroke else { return };
+        let radius = if matches!(stroke.on, On::Biome(_)) { *wide } else { *radius };
         let places = stroke.along(at, radius);
         let (wanted, strength) = (stroke.wanted, stroke.strength);
         match &mut stroke.on {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
             On::Land(_) => {}
+            On::Biome(place) => {
+                let result = place.dab(document, (&view.scene.world, canvas), &places, (radius, strength), stroke.erase);
+                self.result(result);
+            }
             On::Plants { index, size, middle, height, painted } => {
                 let mut result = Ok(());
                 for Painted { component, paint, usual } in painted {
@@ -571,6 +613,7 @@ impl EngineWorkspaceView {
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
+            On::Biome(place) => place.end(document, stroke.before, keep),
             On::Plants { .. } if keep => document.finish_edit(stroke.before),
             On::Plants { .. } => document.cancel_edit(stroke.before),
         }
