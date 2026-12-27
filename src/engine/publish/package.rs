@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -282,6 +282,20 @@ pub(super) fn add_compiler(folder: &Path, player: &Path) -> io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Puts the license texts of what the game has into its folder `licenses`, such as `models/figure.license.txt` that lies beside
+/// `models/figure.glb` in the project. Gives back how many there are.
+pub(super) fn add_licenses(folder: &Path, root: &Path, kept: &BTreeSet<String>) -> io::Result<usize> {
+    let texts: BTreeSet<_> = kept.iter().map(|path| Path::new(path).with_extension("license.txt")).collect();
+    let mut count = 0;
+    for text in texts.iter().filter(|text| root.join(text).is_file()) {
+        let to = folder.join("licenses").join(text);
+        fs::create_dir_all(to.parent().unwrap_or(folder))?;
+        fs::copy(root.join(text), to)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// Makes a Windows program one that has no console: two bytes in its header say so. Hex plays with the same player as

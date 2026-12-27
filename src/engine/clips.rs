@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use glam::Vec2;
 
 use horizon::assets3d::clips::{ClipList, TakenClip, bones_of, list_of};
-use horizon::motion::{self, Body, Carry, Mapping, Motion, MotionError, MotionFormat, Role, Way, carry_over};
+use horizon::motion::{self, Body, Carry, Mapping, Motion, MotionError, MotionFormat, Role, Way, carry_over, moved_bones};
 use horizon::render3d::nanite::mesh3d::import::FolderFiles;
 use horizon::render3d::nanite::mesh3d::rig::Clip;
 use horizon::rig3d::{RigFile, file_of};
@@ -27,6 +27,8 @@ use super::{Button, Hit, Region, label, pill, tool_button};
 
 /// Bones that a message names. The rest are counted.
 const NAMED: usize = 4;
+/// The same for bones that a clip moves and the figure doesn't have. All of them are in the log.
+const LOST: usize = 12;
 /// The panel over the view without what it says at its foot, and the lines of that.
 const PANEL: Vec2 = Vec2::new(300.0, 148.0);
 const LINE: f32 = 19.0;
@@ -281,11 +283,11 @@ fn place_of(root: &Path, file: &Path) -> Option<String> {
     Some(there.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
 }
 
-/// One clip of the file, as the figure would move by it.
-fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<Clip, String> {
+/// One clip of the file, as the figure would move by it, and which of the moved bones it can't take along.
+fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<(Clip, Option<String>), String> {
     let clip = pair.from.rig.clips.get(which).ok_or("there is no such clip")?;
     let [body, own] = pair.bodies(&pair.rigs_with(hand));
-    carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
+    let made = carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
         MotionError::Unknown { missing } => {
             let whose = if own.missing().is_empty() { "the file" } else { "the character" };
             let named: Vec<_> = missing.iter().take(NAMED).map(|role| role.says()).collect();
@@ -294,7 +296,8 @@ fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<Clip, Str
             format!("The bones of {whose} can't be mapped by their names. Missing: {}{more}", named.join(", "))
         }
         error => error.to_string(),
-    })
+    })?;
+    Ok((made, moved_bones(&pair.from, &body, clip, &pair.to, &own).says(LOST)))
 }
 
 /// Where the project keeps files with clips.
@@ -452,7 +455,7 @@ pub(super) struct Trial {
     pub index: usize,
     pub entity: String,
     reads: Option<Work<Pair>>,
-    makes: Option<Work<Clip>>,
+    makes: Option<Work<(Clip, Option<String>)>>,
     takes: Option<Work<Taken>>,
     pair: Option<Arc<Pair>>,
     which: usize,
@@ -463,6 +466,8 @@ pub(super) struct Trial {
     ask: Option<Ask>,
     /// The clip on the figure. The one before stays until the next is made.
     shown: Option<Arc<Clip>>,
+    /// Which bones of the file it does without, see [`make`].
+    lost: Option<String>,
     pub wrong: Option<String>,
 }
 
@@ -485,6 +490,7 @@ impl Trial {
             answers: vec![],
             ask: None,
             shown: None,
+            lost: None,
             wrong: None,
         }
     }
@@ -500,8 +506,8 @@ impl Trial {
             None => {}
         }
         match finished(&mut self.makes) {
-            Some(Ok(clip)) => (self.shown, self.wrong) = (Some(Arc::new(clip)), None),
-            Some(Err(why)) => (self.shown, self.wrong) = (None, Some(why)),
+            Some(Ok((clip, lost))) => (self.shown, self.lost, self.wrong) = (Some(Arc::new(clip)), lost, None),
+            Some(Err(why)) => (self.shown, self.lost, self.wrong) = (None, None, Some(why)),
             None => {}
         }
         match finished(&mut self.takes)? {
@@ -657,7 +663,8 @@ impl Trial {
             Some(clip) => {
                 let from = format!("{:.1} s, from {}", clip.seconds, name_of(&self.file));
                 let name = self.name(&clip.name);
-                (if name == clip.name { from } else { format!("{from}. The model calls it {name}") }, false)
+                let from = if name == clip.name { from } else { format!("{from}. The model calls it {name}") };
+                (self.lost.as_ref().map_or(from.clone(), |lost| format!("{from}. {lost}.")), false)
             }
             None => (format!("Reads {}...", name_of(&self.file)), false),
         }
@@ -791,6 +798,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
 mod tests {
     use std::time::{Duration, Instant};
 
+    use super::super::character::plain_figure;
     use super::*;
     use horizon::motion::Side;
 
@@ -849,7 +857,7 @@ mod tests {
         let (outside, project) = (Folder::new(&format!("{name}-from")), Folder::new(&format!("{name}-to")));
         std::fs::write(outside.0.join("wave.bvh"), wave()).unwrap();
         std::fs::create_dir_all(project.0.join("assets/models")).unwrap();
-        std::fs::write(project.0.join("assets/models/figure.glb"), include_bytes!("character/figure.glb")).unwrap();
+        std::fs::write(project.0.join("assets/models/figure.glb"), plain_figure()).unwrap();
         (outside, project)
     }
 
@@ -891,6 +899,23 @@ mod tests {
         assert_eq!(read.clips[0].how.way, Way::Root);
         assert!(taken.files.contains(&project.0.join(&model)), "the model is to be made anew");
         assert!(!list.with_added_extension("part").exists());
+    }
+
+    #[test]
+    fn a_face_comes_along_with_the_clip_of_another_file() {
+        let (outside, project) = project("face");
+        let file = outside.0.join("blinks.glb");
+        std::fs::write(&file, plain_figure()).unwrap();
+        let mut trial = Trial::new(&project.0, file, "assets/models/figure.glb".into(), 0, "Player".into());
+        wait(&mut trial);
+        while trial.shown().unwrap().name != "blink" {
+            trial.step(true);
+            wait(&mut trial);
+        }
+        let joints = &trial.pair.as_ref().unwrap().to.rig.joints;
+        let moved: Vec<_> = trial.shown().unwrap().tracks.iter().map(|(joint, _)| &*joints[*joint as usize].name).collect();
+        assert!(moved.contains(&"LeftUpperLid") && moved.contains(&"RightUpperLid"), "{moved:?}");
+        assert_eq!(trial.lost, None);
     }
 
     #[test]

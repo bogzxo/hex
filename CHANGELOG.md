@@ -10,6 +10,12 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in Hex** and shows this page.
 
+### New
+
+- **A new player character.** New projects have a much more realistic woman as their player, in a leather jacket, jeans and boots, with a long ponytail and a face, hands and hair that hold up from close by. She blinks, can smile and open her mouth, and has a more natural walk. She has the same bones and clips as the figure before her, so scripts work with her as they are. A project that you have already keeps its figure. To change it, copy `figure.glb` and `figure.license.txt` out of `models` of a new project into yours, and for the blinking the line with `play_layer` out of `scripts/PlayerController.hor`.
+- **Import clip takes faces along.** A clip from another file moves eyelids, brows, lips and jaw as well, and hair or cloth, wherever your character has a bone of the same name. Until now it was only the body, and nothing said so. If the file moves bones that your character doesn't have, the panel names them and says how many came along. The new character has a bone `Face` that holds her whole face, so one clip plays on it while she walks.
+- **The license of a model goes with the game.** A text such as `figure.license.txt` beside `figure.glb` is put into the folder `licenses` of a published game. The new player is under the MIT License and brings hers.
+
 ### Better
 
 - **The start screen shows what you worked on last.** The large card is your last project, with its scene or the lines you were at, what was open and how many changes Git had, and Enter goes on with it. The next three stand below it. Hex keeps one small image and a few words for each of the last projects in its own folder, and **Remove from Recent** in the menu of a card takes them away.
@@ -69,6 +75,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
 - **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
 - The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
+- **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
 
 ## Release 17
 

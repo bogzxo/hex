@@ -1029,6 +1029,17 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
             }
             (_, None) => return Err("No player to bundle".into()),
         }
+        let folder = match options.target {
+            Target::PackOnly => None,
+            Target::MacApp => Some(product.join("Contents/Resources")),
+            _ => Some(product.clone()),
+        };
+        if let Some(folder) = folder {
+            let licenses = package::add_licenses(&folder, root, &plan.kept).map_err(|e| e.to_string())?;
+            if licenses > 0 {
+                emit(Event::Log(format!("{licenses} license text(s) of its models go with it, in the folder licenses")));
+            }
+        }
         emit(Event::Log(format!("Wrote {}", product.display())));
         Ok(Some(product))
     })?
@@ -1791,6 +1802,24 @@ mod tests {
         let pack = |text: &str| [("scenes/Main.scene.hor".to_owned(), text.as_bytes().to_vec())].into_iter().collect();
         assert!(package::is_3d(&pack("// the hall\nscene 3d\n")));
         assert!(!package::is_3d(&pack("scene 2d\n// not scene 3d\n")));
+    }
+
+    #[test]
+    fn the_license_of_a_model_goes_with_the_game() {
+        let folder = std::env::temp_dir().join(format!("hex-publish-license-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        fs::create_dir_all(from.join("models")).unwrap();
+        for (name, text) in [("figure", "MIT"), ("tree", "CC0")] {
+            fs::write(from.join(format!("models/{name}.license.txt")), text).unwrap();
+        }
+        let kept = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(package::add_licenses(&to, &from, &kept(&["models/chair.glb", "project.hor"])).unwrap(), 0);
+        assert!(!to.exists(), "no empty folder");
+        let has = kept(&["models/figure.clips.hor", "models/figure.glb", "models/figure.png"]);
+        assert_eq!(package::add_licenses(&to, &from, &has).unwrap(), 1);
+        assert_eq!(fs::read_to_string(to.join("licenses/models/figure.license.txt")).unwrap(), "MIT");
+        assert!(!to.join("licenses/models/tree.license.txt").exists(), "the game has no tree");
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
