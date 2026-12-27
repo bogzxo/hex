@@ -103,6 +103,11 @@ fn differs(node: &Entity) -> bool {
     node.base.is_some() && (!node.components.is_empty() || node.fields.iter().any(|field| !is_place(&field.name)))
 }
 
+/// The icon of a kind of component, for one that says what an entity is.
+pub(super) fn sign_of_kind(kind: &str) -> Option<Icon> {
+    SIGNS.iter().find(|(own, _)| *own == kind).map(|(_, icon)| *icon)
+}
+
 /// The icon of an entity, in the tree and at the head of the Inspector.
 pub(super) fn sign(node: &Entity, is_parent: bool) -> Icon {
     if node.base.is_some() {

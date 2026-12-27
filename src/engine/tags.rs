@@ -151,7 +151,7 @@ impl EngineWorkspaceView {
     /// The lines of the list, as far as they have what was typed.
     pub(super) fn tag_menu(&self, names: &[String]) -> Vec<(String, Hit)> {
         let typed = match &self.edit {
-            Some(edit) if matches!(edit.kind, Edit::Tag) => edit.text.trim(),
+            Some(edit) if matches!(edit.kind, Edit::Tag) => edit.text().trim(),
             _ => "",
         };
         let filter = typed.to_lowercase();
@@ -257,15 +257,6 @@ impl EngineWorkspaceView {
         }
         doc.add_file_changes(&before, changes);
         Ok(())
-    }
-}
-
-/// Where the mark before a line of the list is: a check, or a dash when only some have it.
-pub(super) fn sign(has: Has) -> Option<(&'static str, &'static str)> {
-    match has {
-        Has::All => Some(("check", "\u{2713}")),
-        Has::Some => Some(("dash", "\u{2013}")),
-        Has::None => None,
     }
 }
 

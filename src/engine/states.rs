@@ -90,24 +90,6 @@ impl EngineWorkspaceView {
         self.play.states.iter().any(|state| state.name == name && state.why.is_none())
     }
 
-    /// The buttons at the end of a line of the list.
-    pub(super) fn paint_state_buttons(&self, ctx: &mut Paint<'_>, row: Rect, at: usize, hits: &mut Vec<Region>) {
-        let Some(state) = self.play.states.get(at) else {
-            return;
-        };
-        if let Some(why) = &state.why {
-            hits.push(Region::new(row, Hit::State(at, StateDo::Load), format!("It can't be loaded now: {why}")));
-        }
-        let buttons = [(StateDo::Delete, "trash", "x", "Delete"), (StateDo::Rename, "edit", "=", "Rename")];
-        for (place, (what, name, fallback, hint)) in buttons.into_iter().enumerate() {
-            let rect = Rect::new(row.right() - 26.0 * (place + 1) as f32, row.y, 24.0, row.height);
-            let over = self.hover.is_some_and(|point| rect.contains(point));
-            ctx.canvas.rounded_rect(rect, 4.0, if over { ctx.theme.elevated } else { ctx.theme.floating() });
-            icon(ctx.canvas, ctx.font, rect, name, fallback, if over { ctx.theme.text } else { ctx.theme.readable_muted() });
-            hits.push(Region::new(rect, Hit::State(at, what), hint));
-        }
-    }
-
     pub(super) fn press_state(&mut self, at: usize, what: StateDo, ctx: &mut EventCtx) {
         let Some(name) = self.play.states.get(at).map(|state| state.name.clone()) else {
             return;

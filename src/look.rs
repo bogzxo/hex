@@ -65,6 +65,8 @@ pub mod line {
     pub const THIN: f32 = 1.0;
     /// The line under the chosen tab, the ring of the keyboard, the frame of a chosen card.
     pub const MARK: f32 = 2.0;
+    /// Where the next letter goes.
+    pub const CARET: f32 = 1.5;
 }
 
 /// How high the parts are that don't follow the density.

@@ -729,7 +729,7 @@ entity Stone {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
         shown.click(part(shown.field("position"), 0.5));
         let editor = shown.view().edit.as_ref().unwrap();
-        assert_eq!((editor.text.as_str(), editor.differs), ("", true), "their heights differ");
+        assert_eq!((editor.text(), editor.differs), ("", true), "their heights differ");
 
         // Nothing typed is nothing written.
         shown.send(InputEvent::key(Key::Enter, true));

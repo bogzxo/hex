@@ -39,7 +39,7 @@ icons! {
         Pause "debug-pause", Stop "debug-stop", Step "debug-step-over", Back "debug-step-back", Continue "debug-continue",
         More "ellipsis", Gear "settings-gear", Warning "warning", Save "save", File "file", Layers "layers", Record "record",
         Reset "discard", Trash "trash", Edit "edit", Open "go-to-file", List "list-flat", Cards "gripper",
-        Dock "sign-in",
+        Dock "sign-in", Dash "dash",
     }
 }
 

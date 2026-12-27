@@ -8,6 +8,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::Theme;
+use horizon_ui::settings::LineEdit;
 use horizon_ui::theme::towards;
 
 use super::{Icon, Look, OFF, State, control, corner, height, icon, ink_on, line, space, text};
@@ -225,6 +226,29 @@ pub fn field(canvas: &mut Canvas, t: &Theme, area: Rect, is_set: bool, state: St
     if state == State::Pressed {
         canvas.stroke_rect(area, corner::FIELD, line::THIN, t.accent);
     }
+}
+
+/// What is being typed, with its caret and what is marked of it, or `hint` while nothing is there. `scroll` is how far the text
+/// was moved to the left when it was drawn last. Answers with how far it is now, so that the caret is in sight.
+pub fn typed(canvas: &mut Canvas, font: &Font, t: &Theme, room: Rect, line: &LineEdit, hint: &str, scroll: f32) -> f32 {
+    let mut typed = line.clone();
+    // Nothing is left empty at the right that text could stand in.
+    typed.scroll = scroll.min(typed.measure(font, text::NAME).x + line::MARK - room.width).max(0.0);
+    typed.keep_caret_in(font, text::NAME, room.width);
+    let x = room.x - typed.scroll;
+    let high = font.line_height(text::NAME);
+    let y = top(font, room, text::NAME);
+    if typed.is_empty() {
+        word(canvas, font, Rect::new(room.x + line::MARK, room.y, (room.width - line::MARK).max(0.0), room.height), hint, text::NAME, t.quiet());
+    }
+    canvas.clipped(Rect::new(room.x - line::THIN, room.y, room.width + line::MARK, room.height), |canvas| {
+        if let Some((from, to)) = typed.selection_span(font, text::NAME) {
+            canvas.rounded_rect(Rect::new(x + from, y, to - from, high), line::MARK, t.selection);
+        }
+        canvas.text(font, typed.text(), Vec2::new(x, y), text::NAME, t.ink());
+        canvas.fill_rect(Rect::new(x + typed.caret_x(font, text::NAME), y, line::CARET, high), t.accent);
+    });
+    typed.scroll
 }
 
 /// The ring around what has the keyboard.

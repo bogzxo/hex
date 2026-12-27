@@ -34,6 +34,7 @@ mod marker_list;
 mod markers3d;
 mod lands;
 mod masks;
+mod menus;
 pub(crate) mod morph;
 pub(crate) mod moved;
 mod particles3d;
@@ -63,6 +64,7 @@ pub(crate) mod thumbs;
 mod together;
 mod tools;
 mod trails;
+mod typing;
 mod viewport;
 mod viewport3d;
 mod world3d;
@@ -93,6 +95,7 @@ use scene_tree::{ROW, SceneTree};
 use selection::AlongFlat;
 use thumbs::ThumbCache;
 use together::Bases;
+use typing::{Editor, Typed};
 use viewport::{Ghost, Overlay, Viewport};
 
 /// The smallest an entity can be on screen for the travelling picture to land on it.
@@ -496,35 +499,6 @@ enum Pane {
     Dock,
 }
 
-struct Editor {
-    kind: Edit,
-    text: String,
-    all: bool,
-    /// Which number of a field with several is typed, and all of them as they were.
-    axis: Option<(usize, String)>,
-    /// Why the document didn't take the text.
-    fault: Option<String>,
-    /// Those that are chosen have different values there. Nothing is written until somebody types one.
-    differs: bool,
-}
-
-impl Editor {
-    /// The value of the whole field. Who types all numbers of one at once can do so in any of them.
-    fn value(&self, count: usize) -> String {
-        let text = self.text.trim();
-        match &self.axis {
-            Some((axis, raw)) if !text.contains(['(', ',']) => {
-                let mut values: Vec<_> = inspector::parts(raw).filter(|part| !part.is_empty()).collect();
-                values.resize(count.max(axis + 1), "0");
-                values[*axis] = text;
-                format!("({})", values.join(", "))
-            }
-            Some(_) if !text.starts_with('(') => format!("({text})"),
-            _ => self.text.clone(),
-        }
-    }
-}
-
 #[derive(Clone)]
 enum Popup {
     Scenes,
@@ -703,6 +677,12 @@ pub(crate) struct EngineWorkspaceView {
     hover: Option<Vec2>,
     /// Where the open list is, as it was painted last.
     popup_area: Cell<Option<Rect>>,
+    /// The entry of the open list that the keys are at.
+    menu_at: Cell<Option<usize>>,
+    /// How many entries of it there was room for.
+    menu_shown: Cell<usize>,
+    /// Where the text that is typed was drawn.
+    typed: Cell<Option<Typed>>,
     click: Option<(Hit, f64)>,
     space: bool,
     eject: bool,
@@ -805,6 +785,9 @@ impl EngineWorkspaceView {
             drag: None,
             hover: None,
             popup_area: Cell::default(),
+            menu_at: Cell::default(),
+            menu_shown: Cell::default(),
+            typed: Cell::default(),
             click: None,
             space: false,
             eject: false,
@@ -1749,10 +1732,10 @@ impl EngineWorkspaceView {
         match popup {
             Popup::Scenes => {
                 let mut items = vec![
-                    ("+ New 2D Scene".into(), Hit::NewFile { prefab: false, solid: false }),
-                    ("+ New 3D Scene".into(), Hit::NewFile { prefab: false, solid: true }),
-                    ("+ New Prefab".into(), Hit::NewFile { prefab: true, solid: false }),
-                    ("+ New 3D Prefab".into(), Hit::NewFile { prefab: true, solid: true }),
+                    ("New 2D Scene".into(), Hit::NewFile { prefab: false, solid: false }),
+                    ("New 3D Scene".into(), Hit::NewFile { prefab: false, solid: true }),
+                    ("New Prefab".into(), Hit::NewFile { prefab: true, solid: false }),
+                    ("New 3D Prefab".into(), Hit::NewFile { prefab: true, solid: true }),
                 ];
                 items.extend(
                     self.scenes
@@ -1773,7 +1756,7 @@ impl EngineWorkspaceView {
                 .collect(),
             Popup::Create => {
                 let filter = match &self.edit {
-                    Some(edit) if matches!(edit.kind, Edit::New) => edit.text.to_lowercase(),
+                    Some(edit) if matches!(edit.kind, Edit::New) => edit.text().to_lowercase(),
                     _ => String::new(),
                 };
                 let all = std::iter::once(("Empty entity".into(), Hit::Create(None)))
@@ -1787,14 +1770,14 @@ impl EngineWorkspaceView {
                 let filter = self
                     .edit
                     .as_ref()
-                    .map_or("", |edit| edit.text.as_str())
+                    .map_or("", |edit| edit.text())
                     .to_lowercase();
                 let all = self.component_kinds().into_iter().chain(self.scripts.iter().map(|(script, _)| script.name.clone()));
                 best_first(all.map(|name| (name.clone(), Hit::Component(name))), &filter)
             }
             Popup::Options(property, choices) => {
                 let filter = match &self.edit {
-                    Some(edit) if matches!(edit.kind, Edit::File) => edit.text.to_lowercase(),
+                    Some(edit) if matches!(edit.kind, Edit::File) => edit.text().to_lowercase(),
                     _ => String::new(),
                 };
                 choices
@@ -1844,208 +1827,6 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Where the box to type in is: over what is typed. `None` where that isn't on show.
-    fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
-        let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
-        match &editor.kind {
-            Edit::Name(id) => {
-                let row = find(&Hit::Entity(*id))?;
-                Some(Rect::new(row.x + 21.0, row.y + 1.0, (row.width - 63.0).max(40.0), row.height - 2.0))
-            }
-            Edit::Tree => find(&Hit::FilterTree),
-            Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component | Edit::New | Edit::File | Edit::State(_) | Edit::Tag => None,
-            Edit::Find => find(&Hit::Listed(marker_list::Press::Search)),
-            Edit::Rename(_, name) => find(&Hit::Listed(marker_list::Press::Show(marker_list::Show::Tag(name.clone())))),
-            Edit::DeclareTag => {
-                let plus = find(&Hit::Listed(marker_list::Press::DeclareTag))?;
-                Some(Rect::new(plus.right() - 200.0, plus.y, 200.0, plus.height))
-            }
-            Edit::Preset => {
-                let save = find(&Hit::Environment(environment3d::Press::SavePreset))?;
-                Some(Rect::new(save.right() - 200.0, save.y, 200.0, save.height))
-            }
-            Edit::Field(_, property) => {
-                let field = find(&Hit::Property(property.clone()))?;
-                let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
-                    return Some(field);
-                };
-                // Wider than the number was, for one with more digits.
-                let wide = (field.width / count as f32).max(84.0).min(field.width);
-                let x = field.x + axis as f32 * field.width / count as f32;
-                Some(Rect::new(x.min(field.right() - wide), field.y, wide, field.height))
-            }
-        }
-    }
-
-    fn paint_input(ctx: &mut Paint<'_>, editor: &Editor, input: Rect) {
-        // What was there doesn't shine through.
-        ctx.canvas.rounded_rect(input, 4.0, ctx.theme.floating());
-        ctx.canvas.rounded_rect(input, 4.0, if editor.all { ctx.theme.accent_tint() } else { ctx.theme.sunken() });
-        let edge = if editor.fault.is_some() { ctx.theme.danger } else { ctx.theme.accent };
-        ctx.canvas.stroke_rect(input, 4.0, 1.0, edge);
-        let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 12.0).max(0.0);
-        let y = input.y + (input.height - 20.0) * 0.5;
-        ctx.canvas.clipped(input, |canvas| {
-            label(canvas, ctx.font, &editor.text, input.x + 5.0 - shift, y, ctx.theme.text)
-        });
-    }
-
-    fn paint_popup(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        const TITLED: f32 = 64.0;
-        self.popup_area.set(None);
-        if let Some(editor) = &self.edit
-            && let Some(input) = self.edit_spot(editor, hits)
-        {
-            Self::paint_input(ctx, editor, input);
-            if let Some(fault) = &editor.fault {
-                let width = (ctx.font.measure(fault, 13.0).x + 16.0).min(area.width - 16.0);
-                let x = input.x.min(area.right() - 8.0 - width).max(area.x + 8.0);
-                let said = Rect::new(x, input.bottom() + 3.0, width, 25.0);
-                ctx.canvas.rounded_rect(said, 5.0, ctx.theme.floating());
-                ctx.canvas.stroke_rect(said, 5.0, 1.0, ctx.theme.danger);
-                ctx.canvas.clipped(said, |canvas| {
-                    label(canvas, ctx.font, fault, said.x + 8.0, said.y + 3.0, ctx.theme.text)
-                });
-            }
-            return;
-        }
-        let options = self.popup.as_ref().map(|popup| self.options(popup)).unwrap_or_default();
-        // A list opens at what was pressed.
-        let button = self.popup.as_ref().and_then(Popup::opened_by);
-        let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
-        let anchor = button.unwrap_or(Rect::new(area.x + 8.0, area.y, 0.0, 36.0));
-        let head = if self.edit.is_some() { TITLED + 4.0 } else { 0.0 };
-        // Below it, or above it when there is more room.
-        let below = area.bottom() - 12.0 - anchor.bottom() - 4.0 - head;
-        let above = anchor.y - 4.0 - area.y - 12.0 - head;
-        let up = below < above && 8.0 + options.len() as f32 * 25.0 > below;
-        let max_rows = ((if up { above } else { below } - 8.0) / 25.0).floor().max(1.0) as usize;
-        let columns = options.len().div_ceil(max_rows).clamp(1, 3);
-        // A line that only says something is read to its end.
-        let said = options.iter().filter(|(_, hit)| *hit == Hit::Note);
-        let said = said.map(|(text, _)| ctx.font.measure(text, 13.0).x + 20.0).fold(288.0, f32::max);
-        let width = ((area.width - 16.0) / columns as f32).min(said.min(560.0));
-        let height = head + if options.is_empty() { 0.0 } else { 8.0 + options.len().min(max_rows) as f32 * 25.0 };
-        let left = anchor.x.min(area.right() - 8.0 - width * columns as f32).max(area.x + 8.0);
-        let top = if up { anchor.y - 4.0 - height } else { anchor.bottom() + 4.0 };
-        self.popup_area.set(self.popup.as_ref().map(|_| Rect::new(left, top, width * columns as f32, height)));
-        if let Some(editor) = &self.edit {
-            let title = match &editor.kind {
-                Edit::Name(_) => "Entity name",
-                Edit::Tree => "Filter scene tree",
-                Edit::Assets => "Search assets",
-                Edit::Component => "Find component",
-                Edit::New => "Find what to make",
-                Edit::File => "Find file",
-                Edit::State(_) => "New name of the snapshot",
-                Edit::Tag => "Find or make a tag",
-                Edit::Find => "Search places",
-                Edit::Rename(..) => "New name in every file",
-                Edit::DeclareTag => "New tag",
-                Edit::Preset => "New preset",
-                Edit::Field(_, property) => &*property.key,
-            };
-            let rect = Rect::new(left, top, width, TITLED);
-            ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline_strong());
-            label(ctx.canvas, ctx.font, title, rect.x + 10.0, rect.y + 8.0, ctx.theme.text);
-            Self::paint_input(ctx, editor, Rect::new(rect.x + 9.0, rect.y + 29.0, width - 18.0, 27.0));
-        }
-        if options.is_empty() {
-            return;
-        }
-        let rect = Rect::new(left, top + head, width * columns as f32, height - head);
-        ctx.canvas.rounded_rect(rect, 7.0, ctx.theme.floating());
-        ctx.canvas
-            .stroke_rect(rect, 7.0, 1.0, ctx.theme.hairline_strong());
-        for (i, (text, hit)) in options.into_iter().take(max_rows * columns).enumerate() {
-            let row = Rect::new(
-                rect.x + 3.0 + (i / max_rows) as f32 * width,
-                rect.y + 4.0 + (i % max_rows) as f32 * 25.0,
-                width - 6.0,
-                24.0,
-            );
-            if hit == Hit::Note {
-                let muted = ctx.theme.readable_muted();
-                ctx.canvas.clipped(row, |canvas| label(canvas, ctx.font, &text, row.x + 7.0, row.y + 4.0, muted));
-                hits.push(Region::new(row, hit, text));
-                continue;
-            }
-            if self.hover.is_some_and(|p| row.contains(p)) {
-                ctx.canvas.rounded_rect(row, 4.0, ctx.theme.hover);
-            }
-            let file = self.option_file(&hit);
-            let theme = ctx.theme;
-            ctx.canvas.clipped(row, |c| {
-                let Some(file) = &file else {
-                    let picture = Rect::new(row.x + 5.0, row.y + 4.0, 16.0, 16.0);
-                    let indent = match &hit {
-                        Hit::Tag(_, has) => {
-                            if let Some((name, fallback)) = tags::sign(*has) {
-                                icon(c, ctx.font, picture, name, fallback, theme.accent_text());
-                            }
-                            22.0
-                        }
-                        Hit::PlaceKind(kind) => {
-                            if let Some(kind) = self.names.index.kind(kind) {
-                                let marker = &kind.kind.marker;
-                                let color = markers3d::color_of(marker.color);
-                                markers3d::paint_disc(c, ctx.font, picture, Some(marker.icon), color, false);
-                            }
-                            22.0
-                        }
-                        Hit::NewTag(_) | Hit::ManageTags | Hit::NewKind => 22.0,
-                        hit => match self.is_ticked(hit) {
-                            Some(is_on) => {
-                                if is_on {
-                                    parts::sign(c, picture, Icon::Check, look::icon::USUAL, theme.chosen_ink());
-                                }
-                                22.0
-                            }
-                            None => 0.0,
-                        },
-                    };
-                    label(c, ctx.font, &text, row.x + 7.0 + indent, row.y + 4.0, theme.text);
-                    return;
-                };
-                let picture = Rect::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0);
-                let thumb = self.thumbs.of(file);
-                thumbs::paint(c, theme, ctx.font, picture, &thumb, file, false, 1.0);
-                // The file name first, so that it is never the part cut off.
-                let (folder, name) = text.rsplit_once('/').unwrap_or(("", &text));
-                let x = picture.right() + 8.0;
-                label(c, ctx.font, name, x, row.y + 4.0, theme.text);
-                let after = x + ctx.font.measure(name, 13.0).x + 8.0;
-                label(
-                    c,
-                    ctx.font,
-                    folder,
-                    after,
-                    row.y + 4.0,
-                    theme.readable_muted(),
-                );
-            });
-            let state = if let Hit::State(at, _) = &hit { Some(*at) } else { None };
-            hits.push(Region::new(row, hit, text));
-            if let Some(at) = state {
-                self.paint_state_buttons(ctx, row, at, hits);
-            }
-        }
-    }
-
-    fn begin_edit(&mut self, kind: Edit, current: String) {
-        self.popover = None;
-        self.edit = Some(Editor {
-            kind,
-            text: current,
-            all: true,
-            axis: None,
-            fault: None,
-            differs: false,
-        });
-    }
-
     /// Types a field of the inspector, or the one number of it that `axis` names.
     fn edit_field(&mut self, id: usize, property: Property, value: &str, axis: Option<usize>) {
         self.popup = None;
@@ -2068,7 +1849,7 @@ impl EngineWorkspaceView {
         let (Edit::Field(id, property), Some((axis, _))) = (&editor.kind, &editor.axis) else { return };
         let (id, property) = (*id, property.clone());
         let next = if back { axis.checked_sub(1) } else { Some(axis + 1) };
-        self.edit_text(Some(Key::Enter), None);
+        self.take_typed();
         let next = next.filter(|next| property.kind.axes().is_some_and(|count| *next < count));
         // What is no number stays in its box.
         if self.edit.is_none()
@@ -2096,170 +1877,125 @@ impl EngineWorkspaceView {
     /// Something else was pressed. What was typed counts, as after Enter.
     fn leave_edit(&mut self) {
         let Some(editor) = &self.edit else { return };
-        if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..) | Edit::State(_)) {
-            self.edit_text(Some(Key::Enter), None);
+        if editor.is_touched && matches!(editor.kind, Edit::Name(_) | Edit::Field(..) | Edit::State(_)) {
+            self.take_typed();
         }
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
         let searched = |editor: &Editor| {
             use Edit::*;
             matches!(editor.kind, File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
         };
-        let done = |editor: &Editor| editor.fault.is_some() || editor.all || searched(editor);
+        let done = |editor: &Editor| editor.fault.is_some() || !editor.is_touched || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
             self.edit = None;
         }
     }
 
-    fn edit_text(&mut self, key: Option<Key>, text: Option<&str>) -> bool {
-        let Some(editor) = &mut self.edit else {
-            return false;
+    /// Writes what was typed where it belongs, as Enter does.
+    fn take_typed(&mut self) {
+        let Some(mut editor) = self.edit.take() else {
+            return;
         };
-        match (key, text) {
-            (Some(Key::Escape), _) => {
-                self.edit = None;
-                self.popup = None;
-                return true;
+        match editor.kind.clone() {
+            Edit::Name(id) => {
+                let result = self
+                    .document
+                    .as_mut()
+                    .map_or(Ok(()), |doc| doc.rename(id, editor.text()));
+                self.result(result);
             }
-            (Some(Key::Enter | Key::KeypadEnter), _) => {
-                let Some(mut editor) = self.edit.take() else {
-                    return false;
-                };
-                match editor.kind {
-                    Edit::Name(id) => {
-                        let result = self
-                            .document
-                            .as_mut()
-                            .map_or(Ok(()), |doc| doc.rename(id, &editor.text));
-                        self.result(result);
-                    }
-                    Edit::State(name) => {
-                        let new = editor.text.trim().to_owned();
-                        self.play.renamed = (!new.is_empty() && new != name).then_some((name, new));
-                    }
-                    Edit::Field(..) if editor.differs && editor.text.is_empty() => {}
-                    // Who empties a number that may be open wants it open again.
-                    Edit::Field(id, ref property) if editor.text.trim().is_empty() && self.may_be_open(id, property) => {
-                        self.reset_field(property);
-                    }
-                    Edit::Field(id, ref property) => {
-                        let part = editor.axis.as_ref().filter(|_| !editor.text.contains(['(', ',']));
-                        let part = part.map(|(axis, _)| *axis);
-                        let value = editor.value(property.kind.axes().unwrap_or(1));
-                        let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
-                        let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
-                        editor.fault = if wrong {
-                            Some(format!("{} is no number", editor.text.trim()))
-                        } else {
-                            self.write_part(id, property, &value, part)
-                        };
-                        // It stays open with what was typed, and says what is wrong with it.
-                        if editor.fault.is_some() {
-                            self.edit = Some(editor);
-                            return true;
-                        }
-                    }
-                    Edit::Component => {
-                        self.edit = Some(editor);
-                        let first = self.options(&Popup::Components).into_iter().next();
-                        self.edit = None;
-                        if let Some((_, Hit::Component(kind))) = first {
-                            self.add_component(&kind);
-                        }
-                    }
-                    Edit::New => {
-                        // The list is what the typed text leaves of it, so the text has to be there.
-                        let typed = !editor.text.is_empty();
-                        self.edit = Some(editor);
-                        let first = self.options(&Popup::Create).into_iter().next();
-                        self.edit = None;
-                        if let Some((_, Hit::Create(kind))) = first.filter(|_| typed) {
-                            self.create_beside(kind.as_deref());
-                        }
-                    }
-                    Edit::File => {
-                        let filter = editor.text.to_lowercase();
-                        if let Some(Popup::Options(property, files)) = self.popup.take()
-                            && let Some(id) = self.owner(&property)
-                            && !filter.is_empty()
-                            && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
-                        {
-                            self.write_property(id, &property, file);
-                        }
-                    }
-                    Edit::Tag => {
-                        let typed = !editor.text.trim().is_empty();
-                        self.edit = Some(editor);
-                        let first = self.popup.as_ref().and_then(|popup| self.options(popup).into_iter().next());
-                        match first.map(|(_, hit)| hit).filter(|_| typed) {
-                            Some(Hit::Tag(tag, has)) => self.press_tag(&tag, has),
-                            Some(Hit::NewTag(tag)) => self.make_tag(&tag),
-                            _ => (self.popup, self.edit) = (None, None),
-                        }
-                        // The list stays for the next one.
-                        return true;
-                    }
-                    Edit::Rename(ref what, ref from) => {
-                        let (what, from) = (what.clone(), from.clone());
-                        if let Err(why) = self.look_for_name(what, &from, editor.text.trim()) {
-                            editor.fault = Some(why);
-                            self.edit = Some(editor);
-                            return true;
-                        }
-                    }
-                    Edit::DeclareTag => {
-                        if let Err(why) = self.declare_tag(editor.text.trim()) {
-                            editor.fault = Some(why);
-                            self.edit = Some(editor);
-                            return true;
-                        }
-                    }
-                    Edit::Preset => {
-                        if let Err(why) = self.save_preset(&editor.text) {
-                            editor.fault = Some(why);
-                            self.edit = Some(editor);
-                            return true;
-                        }
-                    }
-                    Edit::Tree | Edit::Assets | Edit::Find => {}
-                }
-                self.popup = None;
-                return true;
+            Edit::State(name) => {
+                let new = editor.text().trim().to_owned();
+                self.play.renamed = (!new.is_empty() && new != name).then_some((name, new));
             }
-            (Some(Key::Backspace | Key::Delete), _) => {
-                if editor.all {
-                    editor.text.clear();
+            Edit::Field(..) if editor.differs && editor.text().is_empty() => {}
+            // Who empties a number that may be open wants it open again.
+            Edit::Field(id, ref property) if editor.text().trim().is_empty() && self.may_be_open(id, property) => {
+                self.reset_field(property);
+            }
+            Edit::Field(id, ref property) => {
+                let part = editor.axis.as_ref().filter(|_| !editor.text().contains(['(', ',']));
+                let part = part.map(|(axis, _)| *axis);
+                let value = editor.value(property.kind.axes().unwrap_or(1));
+                let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
+                let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
+                editor.fault = if wrong {
+                    Some(format!("{} is no number", editor.text().trim()))
                 } else {
-                    editor.text.pop();
+                    self.write_part(id, property, &value, part)
+                };
+                // It stays open with what was typed, and says what is wrong with it.
+                if editor.fault.is_some() {
+                    self.edit = Some(editor);
+                    return;
                 }
             }
-            (None, Some(text)) => {
-                if editor.all {
-                    editor.text.clear();
+            Edit::Component => {
+                let typed = !editor.text().trim().is_empty();
+                self.edit = Some(editor);
+                let first = self.options(&Popup::Components).into_iter().next();
+                self.edit = None;
+                if let Some((_, Hit::Component(kind))) = first.filter(|_| typed) {
+                    self.add_component(&kind);
                 }
-                editor
-                    .text
-                    .extend(text.chars().filter(|ch| !ch.is_control()).take(2048));
             }
-            _ => return false,
+            Edit::New => {
+                // The list is what the typed text leaves of it, so the text has to be there.
+                let typed = !editor.text().is_empty();
+                self.edit = Some(editor);
+                let first = self.options(&Popup::Create).into_iter().next();
+                self.edit = None;
+                if let Some((_, Hit::Create(kind))) = first.filter(|_| typed) {
+                    self.create_beside(kind.as_deref());
+                }
+            }
+            Edit::File => {
+                let filter = editor.text().to_lowercase();
+                if let Some(Popup::Options(property, files)) = self.popup.take()
+                    && let Some(id) = self.owner(&property)
+                    && !filter.is_empty()
+                    && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
+                {
+                    self.write_property(id, &property, file);
+                }
+            }
+            Edit::Tag => {
+                let typed = !editor.text().trim().is_empty();
+                self.edit = Some(editor);
+                let first = self.popup.as_ref().and_then(|popup| self.options(popup).into_iter().next());
+                match first.map(|(_, hit)| hit).filter(|_| typed) {
+                    Some(Hit::Tag(tag, has)) => self.press_tag(&tag, has),
+                    Some(Hit::NewTag(tag)) => self.make_tag(&tag),
+                    _ => (self.popup, self.edit) = (None, None),
+                }
+                // The list stays for the next one.
+                return;
+            }
+            Edit::Rename(ref what, ref from) => {
+                let (what, from) = (what.clone(), from.clone());
+                if let Err(why) = self.look_for_name(what, &from, editor.text().trim()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::DeclareTag => {
+                if let Err(why) = self.declare_tag(editor.text().trim()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::Preset => {
+                if let Err(why) = self.save_preset(editor.text()) {
+                    editor.fault = Some(why);
+                    self.edit = Some(editor);
+                    return;
+                }
+            }
+            Edit::Tree | Edit::Assets | Edit::Find => {}
         }
-        editor.all = false;
-        editor.fault = None;
-        match editor.kind {
-            Edit::Tree => {
-                self.tree.filter.clone_from(&editor.text);
-                self.tree.offset = 0.0;
-            }
-            Edit::Assets => {
-                self.dock.search.clone_from(&editor.text);
-                self.dock.offset = 0.0;
-            }
-            Edit::Find => {
-                self.list.search.clone_from(&editor.text);
-                self.dock.offset = 0.0;
-            }
-            _ => {}
-        }
-        true
+        self.popup = None;
     }
 
     /// Writes a field. Returns why it can't be written.
@@ -2428,6 +2164,7 @@ impl EngineWorkspaceView {
             .as_ref()
             .is_some_and(|(last, then)| *last == hit && (0.0..0.36).contains(&(time - then)));
         self.click = Some((hit.clone(), time));
+        self.menu_at.set(None);
         self.close_popover_for(&hit);
         match hit {
             Hit::Toolbar(action) => match action {
@@ -3679,6 +3416,9 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn cursor(&self, _: Rect, point: Vec2) -> Option<Cursor> {
+        if self.edit.is_some() && self.typed.get().is_some_and(|typed| typed.field.contains(point)) {
+            return Some(Cursor::Text);
+        }
         match self.drag {
             Some(Drag::Split(2)) => Some(Cursor::ResizeVertical),
             Some(Drag::Split(_) | Drag::Scrub { .. }) => Some(Cursor::ResizeHorizontal),
@@ -3889,6 +3629,9 @@ impl Widget for EngineWorkspaceView {
         if self.kind_dialog.is_some() {
             return self.kind_event(ctx, event);
         }
+        if self.point_at_text(ctx, event) {
+            return;
+        }
         let layout = self.layout(area);
         self.remember_choice();
         if self.event_in_front(ctx, event, &layout) || self.is_3d() && self.event_3d(ctx, event, layout.view) {
@@ -3897,6 +3640,7 @@ impl Widget for EngineWorkspaceView {
         match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Move => {
                 self.hover = area.contains(p.position).then_some(p.position);
+                self.menu_at.set(None);
                 if self.drag.is_some() {
                     self.move_drag(p.position, area, event.modifiers);
                     self.ask_rewind(ctx);
@@ -4140,19 +3884,20 @@ impl Widget for EngineWorkspaceView {
                 ctx.redraw();
             }
             InputEvent::Text(text) | InputEvent::Paste(text)
-                if self.edit_text(None, Some(text)) =>
+                if self.type_text(text) =>
             {
                 ctx.consume();
                 ctx.redraw();
             }
             InputEvent::Key { key, down, .. } => {
-                if let Some(edit) = &mut self.edit {
-                    if *down && event.modifiers.primary() && *key == Key::A {
-                        edit.all = true;
-                    } else if *down && *key == Key::Tab && edit.axis.is_some() {
-                        self.next_number(event.modifiers.shift);
-                    } else if *down {
-                        self.edit_text(Some(*key), None);
+                if *down && self.steer_menu(ctx, *key, event.time) {
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if self.edit.is_some() {
+                    if *down {
+                        self.type_key(ctx, *key, event.modifiers);
                     }
                     ctx.consume();
                     ctx.redraw();
@@ -4403,7 +4148,7 @@ mod script_saved_tests {
         let y = Vec2::new(position.x + position.width * 0.75, position.center().y);
         shown.click(y);
         let editor = shown.view().edit.as_ref().expect("one click is enough");
-        assert_eq!((editor.text.as_str(), editor.axis.as_ref().map(|axis| axis.0)), ("2", Some(1)));
+        assert_eq!((editor.text(), editor.axis.as_ref().map(|axis| axis.0)), ("2", Some(1)));
         let spot = shown.view().edit_spot(editor, &shown.view().hits.borrow()).unwrap();
         assert!(position.contains(spot.center()) && spot.contains(y), "{spot:?} over {position:?}");
 
@@ -4451,7 +4196,7 @@ mod script_saved_tests {
             Vec2::new(field.right() - 20.0, field.center().y)
         };
         shown.click(number(&shown));
-        assert_eq!(shown.view().edit.as_ref().expect("a box to write in").text, "");
+        assert_eq!(shown.view().edit.as_ref().expect("a field to write in").text(), "");
         shown.send(InputEvent::key(Key::Enter, true));
         assert!(shown.view().edit.is_none() && shown.source() == before, "nothing typed changes nothing");
 
@@ -4462,7 +4207,7 @@ mod script_saved_tests {
         assert!(!hint(&shown).contains("not set"), "{}", hint(&shown));
 
         shown.click(number(&shown));
-        assert_eq!(shown.view().edit.as_ref().expect("one click on the number is enough").text, "50");
+        assert_eq!(shown.view().edit.as_ref().expect("one click on the number is enough").text(), "50");
         shown.send(InputEvent::key(Key::Backspace, true));
         shown.send(InputEvent::key(Key::Enter, true));
         assert!(shown.view().edit.is_none(), "an empty box is no mistake here");
@@ -4534,10 +4279,10 @@ mod script_saved_tests {
         };
         let all = names(shown.view()).len();
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-        assert!(view.edit_text(None, Some("omnil")));
+        assert!(view.type_text("omnil"));
         let left = names(view);
         assert!(left.len() < all && left.contains(&"OmniLight3D".to_owned()) && !left.contains(&"One block".to_owned()), "{left:?}");
-        assert!(view.edit_text(Some(Key::Enter), None));
+        view.take_typed();
         assert!(view.popup.is_none() && view.edit.is_none());
         let document = view.document.as_ref().unwrap();
         assert!(document.entities.len() == 2 && document.source.contains("OmniLight3D"), "{}", document.source);
@@ -4564,12 +4309,12 @@ mod script_saved_tests {
         // Enter without a word makes nothing, and what was typed doesn't stay behind after a press beside the menu.
         shown.click(button.center());
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-        assert!(view.edit_text(Some(Key::Enter), None));
+        view.take_typed();
         assert_eq!(view.document.as_ref().unwrap().entities.len(), 2);
         assert!(view.edit.is_none());
         shown.click(button.center());
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-        assert!(view.edit_text(None, Some("smo")));
+        assert!(view.type_text("smo"));
         view.leave_edit();
         assert!(view.edit.is_none());
     }
@@ -4596,9 +4341,9 @@ mod script_saved_tests {
         };
         assert_eq!(offered(shown.view()), ["None", "maps/cobbles.png", "maps/moss.png"]);
         let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
-        assert!(view.edit_text(None, Some("MOS")));
+        assert!(view.type_text("MOS"));
         assert_eq!(offered(view), ["maps/moss.png"]);
-        assert!(view.edit_text(Some(Key::Enter), None));
+        view.take_typed();
         assert!(view.popup.is_none() && view.edit.is_none());
         let source = &view.document.as_ref().unwrap().source;
         // The colour that told the layer apart would tint the picture.
