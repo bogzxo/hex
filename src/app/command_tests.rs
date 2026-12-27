@@ -410,6 +410,45 @@ fn go_to_definition_on_the_definition_itself_lists_where_it_is_used() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// A server that is still starting, or at work on a large project, neither answers nor reads what it is sent. A pipe holds a
+/// few kilobytes, so whoever writes more into it than that waits as well.
+#[test]
+fn a_silent_server_keeps_no_frame_waiting() {
+    let (mut window, folder) = with_a_file("silent-server");
+    let file = folder.join("project").join("main.rs");
+    let lines = TEXT.split('\n').map(str::to_owned).collect();
+    let server = app(&mut window).tools.lsp.open_over_pipes(&file, lines);
+    let held = server.hold_back();
+    let long = "// A comment that the server doesn't get to read.\n".repeat(4000);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().replace(&format!("{TEXT}{long}")));
+    let mut longest = Duration::ZERO;
+    let mut timed = |window: &mut Window, does: &dyn Fn(&mut Window)| {
+        let start = Instant::now();
+        does(window);
+        longest = longest.max(start.elapsed());
+        for _ in 0..3 {
+            let start = Instant::now();
+            window.frame();
+            longest = longest.max(start.elapsed());
+        }
+    };
+    timed(&mut window, &|_| {});
+    for command in [
+        "lsp.go_to_definition", "lsp.go_to_implementation", "lsp.go_to_type_definition", "lsp.find_references", "lsp.hover",
+        "lsp.trigger_completion", "lsp.code_actions", "lsp.format_document", "lsp.organize_imports", "lsp.rename",
+    ] {
+        timed(&mut window, &|window| run(window, command));
+        timed(&mut window, &|window| window.key(Key::Escape, None));
+    }
+    timed(&mut window, &|window| window.types("q"));
+    assert!(window.text().contains('q') && !TEXT.contains('q'), "what is typed is there at once");
+    // Hex waits longer than this for an answer, so a frame that did would be longer too.
+    assert!(longest < Duration::from_secs(5), "{longest:?}");
+    drop(held);
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 /// Two commands with the same keys would leave one of them without any.
 #[test]
 fn the_shortcuts_taken_from_vs_code_belong_to_one_command_each() {
