@@ -20,11 +20,12 @@ pub fn request(provider: ProviderKind) -> TurnRequest {
         history: Vec::new(),
         local: LocalSetup::default(),
         effort: String::new(),
+        before: None,
     }
 }
 
 pub fn ask(text: &str, mode: PermissionMode) -> Ask {
-    Ask { text: text.into(), anew: text.into(), model: String::new(), effort: None, mode }
+    Ask { text: text.into(), anew: text.into(), model: String::new(), effort: None, mode, before: None }
 }
 
 pub fn tools() -> ToolsAccess {

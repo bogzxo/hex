@@ -19,9 +19,10 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 
-use super::driver::{self, DriverEvent, ToolsAccess, TurnRequest, Wake};
+use super::driver::{self, DriverEvent, TO_READ, ToolsAccess, TurnRequest, Wake};
 use super::model::{PermissionMode, ProviderKind};
 use super::providers;
+use super::undo::Reading;
 use crate::app::agent_tools::{ADDRESS, TICKET};
 use crate::tools::programs::{self, Bound};
 
@@ -85,6 +86,15 @@ pub struct Ask {
     pub model: String,
     pub effort: Option<String>,
     pub mode: PermissionMode,
+    /// The program hears it when this has been read.
+    pub before: Option<Reading>,
+}
+
+/// What goes to the program, in this order.
+enum Word {
+    Line(Value),
+    /// The lines of a message come next, and they wait for this.
+    Message(Option<Reading>),
 }
 
 /// What comes of a line, or of something the person did.
@@ -133,7 +143,7 @@ impl MadeFor {
 struct Talk {
     tongue: Box<dyn Tongue>,
     /// Goes to the program. Without it nobody speaks to it any more.
-    pen: Option<Sender<Value>>,
+    pen: Option<Sender<Word>>,
     turn: Option<Sender<DriverEvent>>,
     turns: u64,
     /// A turn that the program began by itself.
@@ -221,8 +231,10 @@ impl Talk {
         if !self.heard {
             self.said.push(ask.clone());
         }
+        if let Some(pen) = &self.pen {
+            let _ = pen.send(Word::Message(ask.before.clone()));
+        }
         self.does(|tongue, out| tongue.say(ask, out));
-        self.tell(DriverEvent::Heard);
     }
 
     /// Lets the tongue do something, and sends on what comes of it. Says whether nobody is signed in.
@@ -231,7 +243,7 @@ impl Talk {
         work(self.tongue.as_mut(), &mut out);
         if let Some(pen) = &self.pen {
             for line in out.lines {
-                let _ = pen.send(line);
+                let _ = pen.send(Word::Line(line));
             }
         }
         for event in out.events {
@@ -371,6 +383,7 @@ fn ask_of(request: &TurnRequest) -> Ask {
         model: request.model.clone(),
         effort: driver::effort_word(&request.effort),
         mode: request.mode,
+        before: request.before.clone(),
     }
 }
 
@@ -516,12 +529,20 @@ fn run(shared: &Arc<Shared>, request: &TurnRequest, program: &Path) -> End {
     *shared.child.lock().unwrap_or_else(PoisonError::into_inner) = Some(child);
 
     // Whoever writes may have to wait until the program reads, so a thread does it. It ends with the pen.
-    let (pen, lines) = mpsc::channel::<Value>();
+    let (pen, words) = mpsc::channel::<Word>();
     if let Some(mut stdin) = stdin {
+        let theirs = Arc::clone(shared);
         let _ = thread::Builder::new().name("agent-writer".to_owned()).spawn(move || {
-            for line in lines {
-                if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
-                    break;
+            for word in words {
+                match word {
+                    Word::Line(line) if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() => break,
+                    Word::Line(_) => {}
+                    Word::Message(before) => {
+                        if let Some(before) = before {
+                            before.wait(TO_READ);
+                        }
+                        theirs.talk().tell(DriverEvent::Heard);
+                    }
                 }
             }
         });

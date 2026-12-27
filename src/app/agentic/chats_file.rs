@@ -169,7 +169,7 @@ mod tests {
         let (chats, selected) = ChatsFile::load(&path).expect("chats");
         assert_eq!((chats[0].messages.len(), selected, file.trouble()), (60, Some(id), None));
         // A folder can't be written as a file, and whoever asks hears of it once.
-        file.keep(Job { path: folder.path().to_path_buf(), chats: fleet.chats, selected: None });
+        file.keep(Job { path: path.join("chats.json"), chats: fleet.chats, selected: None });
         file.finish(Duration::from_secs(20));
         assert!(file.trouble().is_some_and(|why| why.contains("not saved")) && file.trouble().is_none());
     }

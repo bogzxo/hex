@@ -12,13 +12,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
 use super::before::{Crlf, Project, key, lf};
-pub use super::before::{Before, Held, Stamp, read_held};
+pub use super::before::{Before, Held, Reading, Stamp, read_held};
 use crate::editor::write_atomic;
 use crate::vcs::line_diff::{self, GitHunk};
 
@@ -109,8 +108,8 @@ pub struct ActiveTurn {
     files: Vec<Touched>,
     /// What somebody else left in a file while the turn ran.
     others: HashMap<String, (PathBuf, Option<Held>)>,
-    /// The project before it, read by a thread.
-    before: Arc<OnceLock<Project>>,
+    /// The project before it.
+    pub before: Reading,
     began: SystemTime,
 }
 
@@ -159,16 +158,13 @@ impl ActiveTurn {
     /// Starts to follow a turn run in `folder`, for the request `asked`.
     #[must_use]
     pub fn begin(folder: &Path, asked: &str) -> Self {
-        let before = Arc::new(OnceLock::new());
-        let (filled, folder) = (Arc::clone(&before), folder.to_path_buf());
-        std::thread::spawn(move || filled.set(Project::read(&folder)));
         let first = asked.lines().map(str::trim).find(|line| !line.is_empty());
         Self {
             number: 1,
             label: first.unwrap_or("").chars().take(48).collect(),
             files: Vec::new(),
             others: HashMap::new(),
-            before,
+            before: Reading::of(folder),
             began: SystemTime::now(),
         }
     }
@@ -228,11 +224,7 @@ impl ActiveTurn {
     /// Works out what each file held before the turn and holds now. `open` is what Hex has of the files it has open, by
     /// [`Self::key_of`].
     pub fn settle(&self, open: &HashMap<String, Open>) -> Vec<Stored> {
-        let until = std::time::Instant::now() + TO_READ;
-        while self.before.get().is_none() && std::time::Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let project = self.before.get();
+        let project = self.before.wait(TO_READ);
         let differs = project.map(Project::differs).unwrap_or_default();
         let crlf: HashMap<String, Crlf> = differs.iter().map(|it| (key(&it.path), it.crlf)).collect();
         let crlf = |of: &str| crlf.get(of).copied().flatten();

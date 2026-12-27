@@ -526,7 +526,8 @@ mod tests {
     fn lines_break_between_words_and_code_stays_whole() {
         let fonts = fonts();
         let spans = [InlineSpan::Text("The speed comes from ".into()), InlineSpan::Code("this.sprint_speed now".into()), InlineSpan::Text(" and wins.".into())];
-        let wide = fonts.ui.measure("The speed comes from this.spr", text::NAME).x;
+        // As wide as the code and not wide enough for another word beside it.
+        let wide = fonts.ui.measure("The speed comes from", text::NAME).x.max(fonts.mono.measure("this.sprint_speed now", text::NAME).x) + 8.0;
         let rows = rows_of(&fonts, &spans, text::NAME, wide);
         assert_eq!(said(&rows), ["The speed comes from", "this.sprint_speed now", "and wins."]);
         assert!(rows[1][0].look == Look::Code && rows.iter().all(|row| row[0].x == 0.0));

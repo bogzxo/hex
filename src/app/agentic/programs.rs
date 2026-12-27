@@ -59,6 +59,7 @@ impl HexApp {
                 history: Vec::new(),
                 local: LocalSetup::default(),
                 effort,
+                before: None,
             };
             self.agentic_state.turns.get(&id).is_some_and(|turn| turn.say(&request))
         });

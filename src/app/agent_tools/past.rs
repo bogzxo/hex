@@ -25,10 +25,13 @@ const LONGEST_VALUE: usize = 200;
 /// Places of a trail that are shown.
 const PLACES: usize = 24;
 
-/// Words that Hex finds again in these answers, to know how a repair went.
 /// So long a game may take to go on after its script was repaired.
 const TO_GO_ON: Duration = Duration::from_secs(4);
-/// How the answer begins while the person's debugger still holds their game.
+/// What the game says when it is asked for another tick while it stands in one.
+const IN_A_TICK: &str = "stopped in the middle of a tick";
+
+/// Hex finds this and the next words again in these answers, to know how a repair went. An answer begins like this while the
+/// person's debugger still holds their game.
 pub(super) const HELD: &str = "The person's debugger holds their game where a script failed";
 pub(super) const NO_FAULT: &str = "No script has failed in it.";
 pub(super) const GOES_ON: &str = "The game goes on since then with other scripts.";
@@ -283,22 +286,29 @@ impl Desk {
             }
             // The tick isn't over as long as a debugger looks into it, so nothing can be played again yet.
             // A script that was repaired lets the game go on there, a moment after it was saved.
-            if held(&self.slot()).played.is_none() {
-                let until = Instant::now() + if asked.what == About::TryAgain { TO_GO_ON } else { Duration::ZERO };
-                while let Some(fault) = self.host.in_window(|hex| hex.agent_tools_held_fault())? {
+            let is_of_the_person = held(&self.slot()).played.is_none();
+            let until = Instant::now() + if asked.what == About::TryAgain { TO_GO_ON } else { Duration::ZERO };
+            let is_late = || cancel.is_stopped() || Instant::now() >= until;
+            loop {
+                while is_of_the_person && let Some(fault) = self.host.in_window(|hex| hex.agent_tools_held_fault())? {
                     if asked.what == About::Read {
                         return Ok(Answer::text(fault));
                     }
-                    if cancel.is_stopped() || Instant::now() >= until {
+                    if is_late() {
                         return Err(fault);
                     }
                     std::thread::sleep(Duration::from_millis(50));
                 }
-            }
-            match asked.what {
-                About::Read => self.read_crash(seconds, cancel),
-                About::TryAgain => self.try_again(seconds, cancel).map(Answer::text),
-                About::MakeTest => self.make_test(asked.name.as_deref(), cancel).map(Answer::text),
+                let answer = match asked.what {
+                    About::Read => self.read_crash(seconds, cancel),
+                    About::TryAgain => self.try_again(seconds, cancel).map(Answer::text),
+                    About::MakeTest => self.make_test(asked.name.as_deref(), cancel).map(Answer::text),
+                };
+                // The game stops a moment before the debugger of Hex hears of it.
+                match answer {
+                    Err(why) if is_of_the_person && why.contains(IN_A_TICK) && !is_late() => std::thread::sleep(Duration::from_millis(50)),
+                    answer => return answer,
+                }
             }
         };
         answer().unwrap_or_else(Answer::error)

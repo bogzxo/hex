@@ -31,10 +31,6 @@ impl ComposerFrame {
     pub(super) fn top(&self) -> f32 {
         self.waits.first().map_or(self.area.y, |first| first.y)
     }
-
-    pub(super) fn button(&self, hit: Hit) -> Option<Rect> {
-        self.buttons.iter().find(|(_, other)| *other == hit).map(|(place, _)| *place)
-    }
 }
 
 impl AgenticView {

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::vcs::process;
 
@@ -255,6 +256,28 @@ pub struct Project {
     files: HashMap<String, (PathBuf, Was)>,
     repositories: Vec<PathBuf>,
     in_part: bool,
+}
+
+/// A project that a thread reads, for everybody who waits for it.
+#[derive(Debug, Clone)]
+pub struct Reading(Arc<OnceLock<Project>>);
+
+impl Reading {
+    pub fn of(folder: &Path) -> Self {
+        let read = Arc::new(OnceLock::new());
+        let (filled, folder) = (Arc::clone(&read), folder.to_path_buf());
+        std::thread::spawn(move || filled.set(Project::read(&folder)));
+        Self(read)
+    }
+
+    /// The project as it was, once it has been read. `None` when that takes longer than `within`.
+    pub fn wait(&self, within: Duration) -> Option<&Project> {
+        let until = Instant::now() + within;
+        while self.0.get().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.0.get()
+    }
 }
 
 impl Project {
@@ -549,6 +572,6 @@ mod tests {
     #[test]
     fn many_answers_of_git_are_told_apart() {
         let said = b"aa blob 3\na\nb\nbb missing\ncc blob 0\n\ndd blob 9\nshort";
-        assert_eq!(read_batch(said), [("aa".to_owned(), Held::from("a\nb")), ("cc".to_owned(), Held::from(""))]);
+        assert_eq!(read_batch(said), [("aa".to_owned(), (Held::from("a\nb"), 3, Some(false))), ("cc".to_owned(), (Held::from(""), 0, None))]);
     }
 }

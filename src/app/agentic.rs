@@ -1972,12 +1972,14 @@ impl super::HexApp {
         if chat.title.is_empty() {
             chat.title = title_from(&text);
         }
-        let (mode, asked, project) = (chat.mode, text.clone(), folder.clone());
+        let (mode, asked) = (chat.mode, text.clone());
         chat.messages.push(Message::new(Role::User, text, now));
         chat.state = ChatState::Working;
         chat.turn_began_ms = Some(now);
         let model = chat.model.clone();
         let effort = self.agentic_effort(provider, &model);
+        // The project is read before the program hears anything.
+        let before = self.agentic_follow_turn(id, &folder, &asked);
         let request = TurnRequest {
             provider,
             program: info.and_then(|p| p.program),
@@ -1991,9 +1993,8 @@ impl super::HexApp {
             history: next.history,
             local,
             effort,
+            before: Some(before),
         };
-        // The project is read before the program hears anything.
-        self.agentic_follow_turn(id, &project, &asked);
         self.agentic_start_turn(id, request);
         self.agentic_state.dirty = true;
         self.agentic_save_chats();

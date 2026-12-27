@@ -5,7 +5,7 @@ use std::sync::mpsc::{TryRecvError, channel};
 use std::time::Instant;
 
 use super::*;
-use crate::agentic::undo::{Before, Held, Open, read_held};
+use crate::agentic::undo::{Before, Held, Open, Reading, read_held};
 use crate::app::HexApp;
 use crate::app::agent_tools::what_changed;
 
@@ -36,9 +36,10 @@ pub(super) struct Keeping {
 }
 
 impl HexApp {
-    /// Follows a turn of `chat` from now on.
-    pub(super) fn agentic_follow_turn(&mut self, chat: u64, folder: &Path, asked: &str) {
+    /// Follows a turn of `chat` from now on. The program may hear of it once the project has been read, which this gives.
+    pub(super) fn agentic_follow_turn(&mut self, chat: u64, folder: &Path, asked: &str) -> Reading {
         let mut journal = ActiveTurn::begin(folder, asked);
+        let before = journal.before.clone();
         let now = clock_ms();
         let honest = &mut self.agentic_state.honest;
         // The one before may not be kept yet.
@@ -47,6 +48,7 @@ impl HexApp {
         journal.number = *last;
         honest.keeping.insert(chat, Keeping { last_ms: now, next_ms: now + KEEP_MS, ..Keeping::default() });
         honest.journals.insert(chat, journal);
+        before
     }
 
     /// A file has this text now, from the person or from a tool. Each running turn hears of it, and knows its own. `None` when

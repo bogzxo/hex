@@ -19,6 +19,10 @@ use super::local::{self, Talk, Teller};
 use super::model::{PermissionMode, PlanItem, PlanState, ProviderKind};
 use super::models::{Command, Model};
 use super::providers::{self, LocalCheck, LocalSetup};
+use super::undo::Reading;
+
+/// So long a message waits at most until the project before it has been read.
+pub(super) const TO_READ: Duration = Duration::from_secs(10);
 
 /// What a turn says as it goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +130,9 @@ pub struct TurnRequest {
     pub local: LocalSetup,
     /// How hard the agent thinks: `low`, `medium`, `high`, empty for the program's own choice.
     pub effort: String,
+    /// The project before this turn. Nobody hears the prompt until it has been read, or a command could change a file before
+    /// Hex knows what was in it.
+    pub before: Option<Reading>,
 }
 
 /// Who answers in a turn.
@@ -229,7 +236,12 @@ pub fn start_turn(request: TurnRequest, program: &mut Option<Lasting>, wake: Opt
     let turn = Turn { events: rx, with: With::Local(Arc::clone(&talk)), done: false };
     let _ = thread::Builder::new()
         .name("agent-turn".to_owned())
-        .spawn(move || local::run(&request, &Teller { events: tx, wake }, &talk));
+        .spawn(move || {
+            if let Some(before) = &request.before {
+                before.wait(TO_READ);
+            }
+            local::run(&request, &Teller { events: tx, wake }, &talk);
+        });
     turn
 }
 
@@ -716,6 +728,7 @@ mod tests {
             history: Vec::new(),
             local: LocalSetup::default(),
             effort: String::new(),
+            before: None,
         }
     }
 
