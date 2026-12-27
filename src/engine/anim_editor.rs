@@ -10,7 +10,22 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Filter, Image};
 use horizon_ui::Paint;
 
-use super::{Hit, Region, label, thumbs};
+use super::{Hit, Region, thumbs};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Icon, Look, OFF, State as Touch, corner, line, space, text};
+
+/// How much of the width the playing frame takes at most, and the least that it and the sheet have.
+const PREVIEW_SHARE: f32 = 0.24;
+const PREVIEW: f32 = 48.0;
+const SHEET: f32 = 120.0;
+/// A number with its name, and how much of that is the name.
+const NUMBER: f32 = 190.0;
+const NAME_SHARE: f32 = 0.45;
+/// How many numbers stand below each other.
+const IN_A_COLUMN: usize = 4;
+/// How strongly the frames of the clip are colored, and the one that is shown.
+const IN_CLIP: f32 = OFF * 0.35;
+const NOW: f32 = OFF;
 
 /// The first line of a sheet this editor wrote; only such a file is written over.
 const HEADER: &str = "// Written by the Hex clip editor.";
@@ -264,59 +279,43 @@ impl AnimEditor {
         Ok((path, clip))
     }
 
+    /// `line` is what the tabs leave of their line.
     pub fn paint(
         &self,
         ctx: &mut Paint<'_>,
-        body: Rect,
+        (line, body): (Rect, Rect),
         path: Option<&Path>,
+        pointer: Option<Vec2>,
         hits: &mut Vec<Region>,
     ) {
         let t = ctx.theme;
-        let font = ctx.font;
-        let Some(path) = path else {
-            label(
-                ctx.canvas,
-                font,
-                "Select a sprite in Assets",
-                body.x,
-                body.y,
-                t.readable_muted(),
-            );
-            return;
+        let says = |ctx: &mut Paint<'_>, said: &str| {
+            let row = Rect::new(body.x, body.y, body.width, t.rows().list);
+            parts::word(ctx.canvas, ctx.font, row, said, text::NAME, t.quiet());
         };
+        let Some(path) = path else { return says(ctx, "Select a sprite in Assets") };
         self.open(path);
         let state = self.state.borrow();
-        let Some(image) = &state.image else {
-            label(
-                ctx.canvas,
-                font,
-                "No raster preview for this sprite",
-                body.x,
-                body.y,
-                t.readable_muted(),
-            );
-            return;
-        };
+        let Some(image) = &state.image else { return says(ctx, "This file can't be shown as frames") };
+        paint_tools(ctx, line, &state, pointer, hits);
+
         let cell = Vec2::new(state.cell.0 as f32, state.cell.1 as f32);
         // The playing frame.
-        let side = body.height.min(body.width * 0.24).max(48.0);
+        let side = body.height.min(body.width * PREVIEW_SHARE).max(PREVIEW);
         let preview = Rect::new(body.x, body.y, side, side);
         thumbs::checkerboard(ctx.canvas, t, preview);
         let frame = state.frame();
         let (x, y) = state.origin(state.first + frame);
-        ctx.canvas.sprite(
-            image,
-            Rect::from_min_size(Vec2::new(x as f32, y as f32), cell),
-            thumbs::fit(preview, cell),
-            Color::WHITE,
-        );
-        ctx.canvas.stroke_rect(preview, 0.0, 1.0, t.hairline());
+        let source = Rect::from_min_size(Vec2::new(x as f32, y as f32), cell);
+        ctx.canvas.sprite(image, source, thumbs::fit(preview, cell), Color::WHITE);
+        ctx.canvas.stroke_rect(preview, 0.0, line::THIN, t.line());
 
-        // The whole sheet with its grid; the frames of the clip are tinted.
+        // The whole sheet with its grid. The frames of the clip are colored.
+        let numbers = NUMBER * 2.0 + space::STEP;
         let room = Rect::new(
-            preview.right() + 12.0,
+            preview.right() + space::STEP,
             body.y,
-            (body.width - side - 12.0 - 440.0).max(120.0),
+            (body.width - side - numbers - space::STEP * 2.0).max(SHEET),
             body.height,
         );
         let size = image.size();
@@ -330,126 +329,32 @@ impl AnimEditor {
             for index in state.first..state.first + state.count.min(512) {
                 let (x, y) = state.origin(index);
                 let min = sheet.min() + Vec2::new(x as f32, y as f32) * scale;
-                let playing = index == state.first + frame;
-                canvas.fill_rect(
-                    Rect::from_min_size(min, shown),
-                    t.accent.with_alpha(if playing { 0.35 } else { 0.14 }),
-                );
+                let strength = if index == state.first + frame { NOW } else { IN_CLIP };
+                canvas.fill_rect(Rect::from_min_size(min, shown), t.accent.with_alpha(strength));
             }
-            if shown.x >= 4.0 && shown.y >= 4.0 {
+            if shown.min_element() >= space::TIGHT {
                 for column in 1..=columns.min(128) {
                     let x = sheet.x + column as f32 * shown.x;
-                    canvas.line(
-                        Vec2::new(x, sheet.y),
-                        Vec2::new(x, sheet.bottom()),
-                        1.0,
-                        t.hairline_strong(),
-                    );
+                    canvas.line(Vec2::new(x, sheet.y), Vec2::new(x, sheet.bottom()), line::THIN, t.line());
                 }
                 for row in 1..=rows.min(128) {
                     let y = sheet.y + row as f32 * shown.y;
-                    canvas.line(
-                        Vec2::new(sheet.x, y),
-                        Vec2::new(sheet.right(), y),
-                        1.0,
-                        t.hairline_strong(),
-                    );
+                    canvas.line(Vec2::new(sheet.x, y), Vec2::new(sheet.right(), y), line::THIN, t.line());
                 }
             }
         });
-        ctx.canvas.stroke_rect(sheet, 0.0, 1.0, t.accent);
+        ctx.canvas.stroke_rect(sheet, 0.0, line::THIN, t.line());
 
         // The numbers, in two columns.
-        let left = body.right() - 420.0;
+        let rows = t.rows();
+        let left = (body.right() - numbers).max(room.x + SHEET + space::STEP);
         for (slot, (control, title)) in Control::ALL.into_iter().enumerate() {
-            let origin = Vec2::new(
-                left + (slot / 4) as f32 * 210.0,
-                body.y + (slot % 4) as f32 * 26.0,
-            );
-            label(ctx.canvas, font, title, origin.x, origin.y + 4.0, t.text);
-            let less = Rect::new(origin.x + 92.0, origin.y, 24.0, 23.0);
-            let value = Rect::new(less.right() + 2.0, origin.y, 46.0, 23.0);
-            let more = Rect::new(value.right() + 2.0, origin.y, 24.0, 23.0);
-            for (rect, sign, by, hint) in [
-                (less, "\u{2212}", -1, "Less (Shift: by 8)"),
-                (more, "+", 1, "More (Shift: by 8)"),
-            ] {
-                ctx.canvas.rounded_rect(rect, 4.0, t.raised());
-                label(ctx.canvas, font, sign, rect.x + 8.0, rect.y + 3.0, t.text);
-                hits.push(Region::new(rect, Hit::ClipStep(control, by), hint));
-            }
-            ctx.canvas.rounded_rect(value, 4.0, t.sunken());
-            label(
-                ctx.canvas,
-                font,
-                &state.values[slot],
-                value.x + 6.0,
-                value.y + 3.0,
-                t.text,
-            );
+            let [column, row] = [slot / IN_A_COLUMN, slot % IN_A_COLUMN].map(|at| at as f32);
+            let place = Rect::new(left + column * (NUMBER + space::STEP), body.y + row * rows.line, NUMBER, rows.line);
+            paint_number(ctx, place, (control, title, &state.values[slot]), pointer, hits);
         }
-        let origin = Vec2::new(left + 210.0, body.y + 3.0 * 26.0);
-        let mut x = origin.x;
-        for (hit, text, hint, width) in [
-            (
-                Hit::ClipPlay,
-                if state.paused { "Play" } else { "Pause" },
-                "Play or pause the preview",
-                58.0,
-            ),
-            (
-                Hit::ClipLoop,
-                if state.looped {
-                    "Loop \u{2713}"
-                } else {
-                    "Loop"
-                },
-                "Repeat the clip",
-                66.0,
-            ),
-        ] {
-            let rect = Rect::new(x, origin.y, width, 23.0);
-            ctx.canvas.rounded_rect(rect, 4.0, t.raised());
-            label(ctx.canvas, font, text, rect.x + 8.0, rect.y + 3.0, t.text);
-            hits.push(Region::new(rect, hit, hint));
-            x += width + 4.0;
-        }
-        let mut x = left;
-        for (hit, text, hint, width) in [
-            (
-                Hit::ClipCopy,
-                "Copy .hor clip",
-                "Copy the sprite sheet with this clip",
-                112.0,
-            ),
-            (
-                Hit::ClipSave,
-                "Save sheet",
-                "Write <image>.sheet.hor beside the image",
-                92.0,
-            ),
-            (
-                Hit::ClipApply,
-                "Apply to entity",
-                "Save the sheet and give it to the selected entity's Sprite2D",
-                116.0,
-            ),
-        ] {
-            let rect = Rect::new(x, body.y + 4.0 * 26.0 + 2.0, width, 23.0);
-            ctx.canvas.rounded_rect(rect, 4.0, t.raised());
-            ctx.canvas.stroke_rect(rect, 4.0, 1.0, t.hairline_strong());
-            label(ctx.canvas, font, text, rect.x + 8.0, rect.y + 3.0, t.text);
-            hits.push(Region::new(rect, hit, hint));
-            x += width + 4.0;
-        }
-        label(
-            ctx.canvas,
-            font,
-            &state.size,
-            left,
-            body.y + 5.0 * 26.0 + 4.0,
-            t.readable_muted(),
-        );
+        let below = Rect::new(left, body.y + IN_A_COLUMN as f32 * rows.line, numbers, rows.line);
+        parts::word(ctx.canvas, ctx.font, below, &state.size, text::SIDE, t.quiet());
         if !state.paused && state.count > 1 {
             let elapsed =
                 state.started.map_or(0.0, |at| at.elapsed().as_secs_f32()) * state.fps as f32;
@@ -458,5 +363,56 @@ impl AnimEditor {
                 ctx.redraw_after((1.0 - elapsed.fract()) / state.fps as f32);
             }
         }
+    }
+}
+
+/// Play and Loop for the preview, and what is done with the clip.
+fn paint_tools(ctx: &mut Paint<'_>, mut line: Rect, state: &State, pointer: Option<Vec2>, hits: &mut Vec<Region>) {
+    let play = if state.paused { ("Play", Icon::Play) } else { ("Pause", Icon::Pause) };
+    let looped = if state.looped { Weight::Chosen } else { Weight::Plain };
+    for (hit, face, weight, hint) in [
+        (Hit::ClipApply, Face::text("Apply to Entity"), Weight::Filled, "Save the sheet and give it to the selected entity's Sprite2D"),
+        (Hit::ClipSave, Face::text("Save Sheet"), Weight::Filled, "Write <image>.sheet.hor beside the image"),
+        (Hit::ClipCopy, Face::text("Copy"), Weight::Plain, "Copy the sprite sheet with this clip"),
+        (Hit::ClipLoop, Face::text("Loop"), looped, "Repeat the clip"),
+        (Hit::ClipPlay, Face::text(play.0).with_icon(play.1), Weight::Plain, "Play or pause the preview"),
+    ] {
+        let wide = parts::button_width(ctx.font, face, weight);
+        if wide > line.width {
+            return;
+        }
+        let place = parts::at_end(&mut line, wide);
+        let state = Touch::over(pointer.is_some_and(|point| place.contains(point)));
+        parts::button(ctx.canvas, ctx.font, ctx.theme, place, face, weight, state);
+        hits.push(Region::new(place, hit, hint));
+    }
+}
+
+/// A number with its name before it, and a button at each end of its field.
+fn paint_number(
+    ctx: &mut Paint<'_>,
+    row: Rect,
+    (control, title, value): (Control, &str, &str),
+    pointer: Option<Vec2>,
+    hits: &mut Vec<Region>,
+) {
+    let (t, font) = (ctx.theme, ctx.font);
+    let high = t.rows().field;
+    let names = Rect::new(row.x, row.y, row.width * NAME_SHARE, row.height);
+    parts::word(ctx.canvas, font, names, title, text::NAME, t.quiet());
+    let field = Rect::new(names.right(), row.center().y - high * 0.5, row.width - names.width, high);
+    parts::field(ctx.canvas, t, field, true, Touch::Rest);
+    parts::word_in_middle(ctx.canvas, font, field, value, text::NAME, t.ink());
+    for (x, sign, by, hint) in [
+        (field.x, "\u{2212}", -1, "Less (Shift: by 8)"),
+        (field.right() - high, "+", 1, "More (Shift: by 8)"),
+    ] {
+        let place = Rect::new(x, field.y, high, high);
+        let is_over = pointer.is_some_and(|point| place.contains(point));
+        if is_over {
+            ctx.canvas.rounded_rect(place, corner::FIELD, t.filled());
+        }
+        parts::word_in_middle(ctx.canvas, font, place, sign, text::NAME, if is_over { t.ink() } else { t.quiet() });
+        hits.push(Region::new(place, Hit::ClipStep(control, by), hint));
     }
 }

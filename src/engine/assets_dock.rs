@@ -21,7 +21,6 @@ use super::thumbs::{self, Performer, ThumbCache};
 use super::{Hit, Region};
 use crate::look::parts;
 use crate::look::{Density, Look, Rows, State, height, space};
-use crate::words::counted;
 
 mod cards;
 mod clip_files;
@@ -722,7 +721,7 @@ impl AssetsDock {
             Tab::Animation => {
                 let selected = self.selected.and_then(|at| self.files.get(at));
                 let sprite = selected.filter(|path| Category::path(path) == Some(Category::Sprites));
-                self.anim.paint(ctx, body, sprite.map(PathBuf::as_path), hits);
+                self.anim.paint(ctx, (tools, body), sprite.map(PathBuf::as_path), around.pointer, hits);
             }
         }
     }

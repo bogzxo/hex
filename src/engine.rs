@@ -82,7 +82,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 
-use crate::look::{self, Icon, Look, parts};
+use crate::look::{Icon, Look, parts};
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
@@ -3392,7 +3392,7 @@ impl Widget for EngineWorkspaceView {
         if let Some(popover) = &self.popover
             && (selected == Some(popover.id) || popover.property.entity.is_some())
         {
-            popover.paint(ctx, area, &mut hits);
+            popover.paint(ctx, area, self.hover, &mut hits);
         }
         // Over the scene the ghost stands for the asset.
         if let Some(Drag::Asset { index, start }) = self.drag

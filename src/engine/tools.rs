@@ -1,4 +1,4 @@
-//! The authoring tools of the workspace: the colour and curve popover, the slider of a bounded
+//! The authoring tools of the workspace: the color and curve popover, the slider of a bounded
 //! field, dropping an asset into the scene or its tree, and the clip editor's commands.
 
 use std::path::{Path, PathBuf};

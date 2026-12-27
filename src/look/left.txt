@@ -31,7 +31,7 @@
 1 editor/split.rs
 6 engine.rs
 1 engine/assets_dock/cards.rs
-12 engine/color_popover.rs
+8 engine/color_popover.rs
 1 engine/gizmos3d.rs
 6 engine/markers3d.rs
 2 engine/path3d.rs

@@ -1,14 +1,27 @@
-//! The popover of an inspector field: a colour picker for a colour, and a curve editor for an
+//! The popover of an inspector field: a color picker for a color, and a curve editor for an
 //! easing. A drag in it previews the field, and letting go records one step of undo.
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Canvas;
-use horizon_ui::Paint;
+use horizon_ui::{Paint, Theme};
 
 use super::document::{number, unquote};
 use super::inspector::Property;
-use super::{Hit, Region, label, thumbs};
+use super::{Hit, Region, thumbs};
+use crate::look::parts::{self, Face, Weight};
+use crate::look::{Icon, Look, State, control, corner, height, line, space, text};
+
+/// How wide it is, and how high the square of a color, a track below it, a swatch and the ground of a curve are.
+const WIDE: f32 = 248.0;
+const SHADE: f32 = 132.0;
+const TRACK: f32 = 12.0;
+const GROUND: f32 = 164.0;
+/// How large a curve is on its ground. The rest is for one that overshoots.
+const PLOT: Vec2 = Vec2::new(160.0, 112.0);
+/// The part of a slider that is held, and how far around a point of a curve it can be pressed.
+const GRIP: f32 = 6.0;
+const REACH: f32 = 9.0;
 
 /// What of the popover is being dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,183 +288,147 @@ impl Popover {
     }
 
     fn frame(&self, area: Rect) -> Rect {
-        let size = match self.kind {
-            Kind::Color { .. } => Vec2::new(228.0, 252.0),
-            Kind::Curve { .. } => Vec2::new(228.0, 278.0),
+        let content = match self.kind {
+            Kind::Color { .. } => SHADE + (TRACK + space::GAP) * 2.0 + space::GAP + control::SWATCH,
+            Kind::Curve { .. } => GROUND + space::GAP + height::BUTTON,
         };
-        let mut x = self.anchor.x - size.x - 10.0;
-        if x < area.x + 8.0 {
-            x = (self.anchor.right() + 10.0).min(area.right() - size.x - 8.0);
+        let size = Vec2::new(WIDE, height::HEAD + content + space::GAP + height::BUTTON + space::GAP);
+        let edge = space::INNER;
+        let mut x = self.anchor.x - size.x - space::GAP;
+        if x < area.x + edge {
+            x = (self.anchor.right() + space::GAP).min(area.right() - size.x - edge);
         }
-        let y = (self.anchor.y - 24.0)
-            .min(area.bottom() - size.y - 8.0)
-            .max(area.y + 8.0);
-        Rect::new(x.max(area.x + 8.0).round(), y.round(), size.x, size.y)
+        let y = (self.anchor.y - space::APART).min(area.bottom() - size.y - edge).max(area.y + edge);
+        Rect::new(x.max(area.x + edge).round(), y.round(), size.x, size.y)
     }
 
-    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
-        let t = ctx.theme;
-        let font = ctx.font;
+    pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect, pointer: Option<Vec2>, hits: &mut Vec<Region>) {
+        let (t, font) = (ctx.theme, ctx.font);
+        let over = |place: Rect| State::over(pointer.is_some_and(|point| place.contains(point)));
         let frame = self.frame(area);
-        ctx.canvas.rounded_rect(frame, 8.0, t.floating());
-        ctx.canvas.stroke_rect(frame, 8.0, 1.0, t.hairline_strong());
+        parts::plate(ctx.canvas, t, frame);
         hits.push(Region::new(frame, Hit::PopoverBody, ""));
-        let inner = Rect::new(frame.x + 10.0, frame.y + 8.0, frame.width - 20.0, 0.0);
-        label(
-            ctx.canvas,
-            font,
-            match self.kind {
-                Kind::Color { .. } => "Color",
-                Kind::Curve { .. } => "Curve",
-            },
-            inner.x,
-            inner.y,
-            t.text,
-        );
-        let close = Rect::new(frame.right() - 28.0, frame.y + 5.0, 22.0, 22.0);
-        label(
-            ctx.canvas,
-            font,
-            "\u{d7}",
-            close.x + 6.0,
-            close.y + 3.0,
-            t.readable_muted(),
-        );
-        hits.push(Region::new(close, Hit::PopoverClose, "Close (Escape)"));
-        let mut y = inner.y + 24.0;
-        match &self.kind {
-            Kind::Color { hsva, .. } => {
-                let pure = Color::from_hsva(hsva[0], 1.0, 1.0, 1.0);
-                let shade = Rect::new(inner.x, y, inner.width, 120.0);
-                ctx.canvas.gradient(shade, 0.0, Color::WHITE, pure, true);
-                ctx.canvas.gradient(
-                    shade,
-                    0.0,
-                    Color::rgba(0.0, 0.0, 0.0, 0.0),
-                    Color::rgba(0.0, 0.0, 0.0, 1.0),
-                    false,
-                );
-                let at = Vec2::new(
-                    shade.x + hsva[1] * shade.width,
-                    shade.bottom() - hsva[2] * shade.height,
-                );
-                ctx.canvas.clipped(shade, |canvas| {
-                    canvas.stroke_circle(at, 5.0, 2.0, Color::WHITE);
-                    canvas.stroke_circle(at, 7.0, 1.0, Color::rgba(0.0, 0.0, 0.0, 0.8));
-                });
-                hits.push(Region::new(
-                    shade,
-                    Hit::Popover(Part::Shade),
-                    "Saturation and value",
-                ));
-                y = shade.bottom() + 8.0;
-                let hue = Rect::new(inner.x, y, inner.width, 12.0);
-                for part in 0..6 {
-                    let piece = hue.width / 6.0;
-                    let rect = Rect::new(hue.x + part as f32 * piece, hue.y, piece + 0.5, 12.0);
-                    ctx.canvas.gradient(
-                        rect,
-                        0.0,
-                        Color::from_hsva(part as f32 * 60.0, 1.0, 1.0, 1.0),
-                        Color::from_hsva((part + 1) as f32 * 60.0, 1.0, 1.0, 1.0),
-                        true,
-                    );
+
+        let inside = Rect::new(frame.x + space::GAP, frame.y, frame.width - space::GAP * 2.0, frame.height);
+        let head = Rect::new(inside.x, inside.y, inside.width - height::BUTTON, height::HEAD);
+        let title = match self.kind {
+            Kind::Color { .. } => "Color",
+            Kind::Curve { .. } => "Curve",
+        };
+        parts::word(ctx.canvas, parts::bold(), head, title, text::NAME, t.ink());
+        let edge = (height::HEAD - height::BUTTON) * 0.5;
+        let close = Rect::new(frame.right() - height::BUTTON - edge, frame.y + edge, height::BUTTON, height::BUTTON);
+        parts::button(ctx.canvas, font, t, close, Face::icon(Icon::Close), Weight::Plain, over(close));
+        hits.push(Region::new(close, Hit::PopoverClose, "Close (Esc)"));
+
+        let rest = Rect::new(inside.x, head.bottom(), inside.width, frame.bottom() - head.bottom());
+        let y = match &self.kind {
+            Kind::Color { hsva, .. } => self.paint_color(ctx, rest, *hsva, hits),
+            Kind::Curve { points, named } => self.paint_easing(ctx, rest, *points, *named, pointer, hits),
+        };
+        let field = Rect::new(inside.x, y + space::GAP, inside.width, height::BUTTON);
+        parts::field(ctx.canvas, t, field, true, over(field));
+        let room = Rect::new(field.x + space::INNER, field.y, field.width - space::INNER * 2.0, field.height);
+        parts::word(ctx.canvas, font, room, &self.text, text::SIDE, t.ink());
+        hits.push(Region::new(field, Hit::PopoverText, "Click to type the value. Ctrl+C copies it"));
+    }
+
+    /// The square, the hue, the opacity and the swatches. Answers where they end.
+    fn paint_color(&self, ctx: &mut Paint<'_>, area: Rect, hsva: [f32; 4], hits: &mut Vec<Region>) -> f32 {
+        let t = ctx.theme;
+        let shade = Rect::new(area.x, area.y, area.width, SHADE);
+        let pure = Color::from_hsva(hsva[0], 1.0, 1.0, 1.0);
+        ctx.canvas.gradient(shade, corner::FIELD, Color::WHITE, pure, true);
+        ctx.canvas.gradient(shade, corner::FIELD, Color::TRANSPARENT, Color::BLACK, false);
+        let at = Vec2::new(shade.x + hsva[1] * shade.width, shade.bottom() - hsva[2] * shade.height);
+        ctx.canvas.clipped(shade, |canvas| {
+            canvas.stroke_circle(at, GRIP + line::THIN, line::THIN, t.shade());
+            canvas.stroke_circle(at, GRIP, line::MARK, Color::WHITE);
+        });
+        hits.push(Region::new(shade, Hit::Popover(Part::Shade), "Saturation and value"));
+
+        let hue = Rect::new(area.x, shade.bottom() + space::GAP, area.width, TRACK);
+        let piece = hue.width / 6.0;
+        for part in 0..6 {
+            // They overlap a little, so that no gap shows between them.
+            let place = Rect::new(hue.x + part as f32 * piece, hue.y, piece + if part < 5 { line::THIN } else { 0.0 }, hue.height);
+            let [from, to] = [part, part + 1].map(|part| Color::from_hsva(part as f32 * 60.0, 1.0, 1.0, 1.0));
+            ctx.canvas.gradient(place, 0.0, from, to, true);
+        }
+        paint_grip(ctx.canvas, t, hue, hsva[0] / 360.0);
+        hits.push(Region::new(hue, Hit::Popover(Part::Hue), "Hue"));
+
+        let alpha = Rect::new(area.x, hue.bottom() + space::GAP, area.width, TRACK);
+        thumbs::checkerboard(ctx.canvas, t, alpha);
+        let solid = Color::from_hsva(hsva[0], hsva[1], hsva[2], 1.0);
+        ctx.canvas.gradient(alpha, 0.0, solid.with_alpha(0.0), solid, true);
+        paint_grip(ctx.canvas, t, alpha, hsva[3]);
+        hits.push(Region::new(alpha, Hit::Popover(Part::Alpha), "Opacity"));
+        self.plot.set([shade, hue, alpha]);
+
+        let y = alpha.bottom() + space::GAP;
+        let pitch = (area.width - control::SWATCH) / (SWATCHES.len() - 1) as f32;
+        for (index, &packed) in SWATCHES.iter().enumerate() {
+            let [red, green, blue] = [16, 8, 0].map(|shift| ((packed >> shift) & 0xFF) as u8);
+            let place = Rect::new(area.x + index as f32 * pitch, y, control::SWATCH, control::SWATCH);
+            ctx.canvas.rounded_rect(place, corner::FIELD, Color::rgb8(red, green, blue));
+            ctx.canvas.stroke_rect(place, corner::FIELD, line::THIN, t.line());
+            hits.push(Region::new(place, Hit::PopoverPreset(index), format!("#{packed:06X}")));
+        }
+        y + control::SWATCH
+    }
+
+    /// The curve with its two points, and the easings that have a name. Answers where they end.
+    fn paint_easing(
+        &self,
+        ctx: &mut Paint<'_>,
+        area: Rect,
+        points: [f32; 4],
+        named: bool,
+        pointer: Option<Vec2>,
+        hits: &mut Vec<Region>,
+    ) -> f32 {
+        let t = ctx.theme;
+        let ground = Rect::new(area.x, area.y, area.width, GROUND);
+        let plot = Rect::from_min_size(ground.center() - PLOT * 0.5, PLOT);
+        ctx.canvas.rounded_rect(ground, corner::FIELD, t.field());
+        ctx.canvas.stroke_rect(plot, 0.0, line::THIN, t.line());
+        let at = |x: f32, y: f32| Vec2::new(plot.x + x * plot.width, plot.bottom() - y * plot.height);
+        let handles = [at(points[0], points[1]), at(points[2], points[3])];
+        ctx.canvas.clipped(ground, |canvas| {
+            canvas.line(at(0.0, 0.0), at(1.0, 1.0), line::THIN, t.line());
+            paint_curve(canvas, plot, points, t.accent);
+            if !named {
+                for (handle, from) in handles.into_iter().zip([at(0.0, 0.0), at(1.0, 1.0)]) {
+                    canvas.line(from, handle, line::THIN, t.quiet());
+                    canvas.circle(handle, GRIP, t.accent);
                 }
-                let x = hue.x + hsva[0] / 360.0 * hue.width;
-                ctx.canvas.stroke_rect(
-                    Rect::new(x - 3.0, hue.y - 2.0, 6.0, 16.0),
-                    2.0,
-                    2.0,
-                    Color::WHITE,
-                );
-                hits.push(Region::new(hue, Hit::Popover(Part::Hue), "Hue"));
-                y = hue.bottom() + 8.0;
-                let alpha = Rect::new(inner.x, y, inner.width, 12.0);
-                thumbs::checkerboard(ctx.canvas, t, alpha);
-                let solid = Color::from_hsva(hsva[0], hsva[1], hsva[2], 1.0);
-                ctx.canvas
-                    .gradient(alpha, 0.0, solid.with_alpha(0.0), solid, true);
-                let x = alpha.x + hsva[3] * alpha.width;
-                ctx.canvas.stroke_rect(
-                    Rect::new(x - 3.0, alpha.y - 2.0, 6.0, 16.0),
-                    2.0,
-                    2.0,
-                    Color::WHITE,
-                );
-                hits.push(Region::new(alpha, Hit::Popover(Part::Alpha), "Opacity"));
-                self.plot.set([shade, hue, alpha]);
-                y = alpha.bottom() + 9.0;
-                for (index, &packed) in SWATCHES.iter().enumerate() {
-                    let part = |shift: u32| ((packed >> shift) & 0xFF) as u8;
-                    let rect = Rect::new(inner.x + index as f32 * 26.0, y, 22.0, 18.0);
-                    ctx.canvas
-                        .rounded_rect(rect, 4.0, Color::rgb8(part(16), part(8), part(0)));
-                    ctx.canvas.stroke_rect(rect, 4.0, 1.0, t.hairline());
-                    hits.push(Region::new(rect, Hit::PopoverPreset(index), "Swatch"));
-                }
-                y += 26.0;
             }
-            Kind::Curve { points, named } => {
-                // Room above and below for a curve that overshoots.
-                let plot = Rect::new(inner.x + 24.0, y + 24.0, 160.0, 112.0);
-                let back = Rect::new(inner.x, y, inner.width, 164.0);
-                ctx.canvas.rounded_rect(back, 4.0, t.sunken());
-                ctx.canvas.stroke_rect(plot, 0.0, 1.0, t.hairline());
-                let at = |x: f32, y: f32| {
-                    Vec2::new(plot.x + x * plot.width, plot.bottom() - y * plot.height)
-                };
-                let canvas = &mut *ctx.canvas;
-                canvas.clipped(back, |canvas| {
-                    canvas.line(at(0.0, 0.0), at(1.0, 1.0), 1.0, t.hairline());
-                    paint_curve(canvas, plot, *points, t.accent);
-                    if !*named {
-                        for (index, from) in [(0, Vec2::ZERO), (1, Vec2::ONE)] {
-                            let handle = at(points[index * 2], points[index * 2 + 1]);
-                            canvas.line(at(from.x, from.y), handle, 1.0, t.readable_muted());
-                            canvas.circle(handle, 5.0, t.accent);
-                        }
-                    }
-                });
-                if !*named {
-                    for index in 0..2 {
-                        let handle = at(points[index * 2], points[index * 2 + 1]);
-                        hits.push(Region::new(
-                            Rect::new(handle.x - 9.0, handle.y - 9.0, 18.0, 18.0),
-                            Hit::Popover(Part::Point(index)),
-                            "Drag to shape the curve",
-                        ));
-                    }
-                }
-                self.plot.set([plot, Rect::ZERO, Rect::ZERO]);
-                y = back.bottom() + 8.0;
-                for (index, title) in EASING_TITLES.iter().enumerate() {
-                    let rect = Rect::new(inner.x + index as f32 * 42.0, y, 40.0, 22.0);
-                    ctx.canvas.rounded_rect(rect, 4.0, t.raised());
-                    let width = font.measure(title, 11.0).x;
-                    ctx.canvas.text(
-                        font,
-                        title,
-                        Vec2::new(rect.center().x - width * 0.5, rect.y + 4.0),
-                        11.0,
-                        t.text,
-                    );
-                    hits.push(Region::new(
-                        rect,
-                        Hit::PopoverPreset(index),
-                        EASINGS[index].0,
-                    ));
-                }
-                y += 30.0;
+        });
+        if !named {
+            for (index, handle) in handles.into_iter().enumerate() {
+                let place = Rect::from_min_size(handle - Vec2::splat(REACH), Vec2::splat(REACH * 2.0));
+                hits.push(Region::new(place, Hit::Popover(Part::Point(index)), "Drag to shape the curve"));
             }
         }
-        let text = Rect::new(inner.x, y, inner.width, 20.0);
-        ctx.canvas.clipped(text, |canvas| {
-            label(canvas, font, &self.text, text.x, text.y, t.readable_muted())
-        });
-        hits.push(Region::new(
-            text,
-            Hit::PopoverText,
-            "Click to type the value; Ctrl+C copies it",
-        ));
+        self.plot.set([plot, Rect::ZERO, Rect::ZERO]);
+
+        let line = Rect::new(area.x, ground.bottom() + space::GAP, area.width, height::BUTTON);
+        let chosen = EASINGS.iter().position(|(_, known)| *known == points);
+        parts::segments(ctx.canvas, ctx.font, t, line, &EASING_TITLES, chosen.map(|at| at as f32), pointer);
+        let wide = line.width / EASINGS.len() as f32;
+        for (index, (name, _)) in EASINGS.iter().enumerate() {
+            let place = Rect::new(line.x + index as f32 * wide, line.y, wide, line.height);
+            hits.push(Region::new(place, Hit::PopoverPreset(index), *name));
+        }
+        line.bottom()
     }
+}
+
+/// What is held of a track at `share` of its width.
+fn paint_grip(canvas: &mut Canvas, t: &Theme, track: Rect, share: f32) {
+    let x = track.x + share.clamp(0.0, 1.0) * track.width;
+    let grip = Rect::new(x - GRIP * 0.5, track.y - line::MARK, GRIP, track.height + line::MARK * 2.0);
+    canvas.stroke_rect(grip.expand(line::THIN), line::MARK, line::THIN, t.shade());
+    canvas.stroke_rect(grip, line::MARK, line::MARK, Color::WHITE);
 }
