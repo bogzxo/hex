@@ -39,6 +39,10 @@ const TO_STOP: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 const TO_END: Duration = Duration::from_secs(2);
 /// How a line ends that says that a program asks its maker's service once more.
 pub const AGAIN: &str = "It tries again.";
+/// How many milliseconds Claude Code holds back the first message for the person's own servers of tools. A program that brings a server
+/// of its own, as Hex does, makes it wait for all others too, half a minute at most. Without that wait they join as soon as they are
+/// there, and Claude Code waits for the server of Hex all the same.
+const WAIT: &str = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS";
 /// How long a program has to say whether somebody is signed in.
 const TO_SAY_WHO: Duration = Duration::from_secs(20);
 
@@ -106,6 +110,8 @@ pub struct Out {
     pub events: Vec<DriverEvent>,
     /// The program says that nobody is signed in there.
     pub signed_out: bool,
+    /// It began a new session because it doesn't know the old one any more, and nobody has said anything yet.
+    pub forgot: bool,
 }
 
 /// How one kind of program speaks.
@@ -153,8 +159,14 @@ struct Talk {
     /// What it heard since it was started, until the first turn is over. It may have to be said again.
     said: Vec<Ask>,
     heard: bool,
+    /// The next message is said with the words before it, because the program has forgotten them.
+    forgot: bool,
     stops: bool,
     ended: bool,
+    /// What the program said of itself before anybody asked it something. It belongs to the first turn.
+    before: Vec<DriverEvent>,
+    /// It was started ahead and couldn't begin. The next message starts it anew, and the chat hears why.
+    useless: bool,
     wake: Option<Wake>,
 }
 
@@ -223,10 +235,43 @@ impl Shared {
 }
 
 impl Talk {
-    fn say(&mut self, ask: Ask) {
+    fn new(tongue: Box<dyn Tongue>, wake: Option<Wake>) -> Self {
+        Self {
+            tongue,
+            pen: None,
+            turn: None,
+            turns: 0,
+            own: None,
+            early: Vec::new(),
+            said: Vec::new(),
+            heard: false,
+            forgot: false,
+            stops: false,
+            ended: false,
+            before: Vec::new(),
+            useless: false,
+            wake,
+        }
+    }
+
+    /// Another turn begins. What happens in it is told to who listens there.
+    fn begins(&mut self) -> Receiver<DriverEvent> {
+        let (turn, events) = mpsc::channel();
+        for event in self.before.drain(..) {
+            let _ = turn.send(event);
+        }
+        (self.turn, self.stops) = (Some(turn), false);
+        self.turns += 1;
+        events
+    }
+
+    fn say(&mut self, mut ask: Ask) {
         if self.pen.is_none() {
             self.early.push(ask);
             return;
+        }
+        if std::mem::take(&mut self.forgot) {
+            ask.text.clone_from(&ask.anew);
         }
         if !self.heard {
             self.said.push(ask.clone());
@@ -249,11 +294,21 @@ impl Talk {
         for event in out.events {
             self.tell(event);
         }
+        self.forgot |= out.forgot;
         out.signed_out
     }
 
     fn tell(&mut self, event: DriverEvent) {
         let ends = matches!(event, DriverEvent::Finished { .. });
+        if self.turns == 0 {
+            // Nobody asked it anything, so nobody has to hear now that it can't answer.
+            self.useless |= ends || matches!(event, DriverEvent::Failed(_));
+            self.before.push(event);
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+            return;
+        }
         if self.turn.is_none() {
             // An agent that was waiting for something of its own goes on by itself.
             let begins = matches!(event, DriverEvent::Text(_) | DriverEvent::Tool(_) | DriverEvent::HexTool | DriverEvent::Asks(_) | DriverEvent::Failed(_));
@@ -289,14 +344,31 @@ pub struct Lasting {
 impl Lasting {
     /// Starts the program of `request` for its first turn.
     pub(super) fn start(request: &TurnRequest, wake: Option<Wake>) -> (Self, Receiver<DriverEvent>, Arc<Shared>) {
-        let (turn, events) = mpsc::channel();
-        let ask = ask_of(request);
-        let talk = Talk { tongue: tongue_of(request), pen: None, turn: Some(turn), turns: 1, own: None, early: vec![ask], said: Vec::new(), heard: false, stops: false, ended: false, wake };
+        let mut talk = Talk::new(tongue_of(request), wake);
+        let events = talk.begins();
+        talk.say(ask_of(request));
+        let lasting = Self::of(request, talk);
+        let shared = Arc::clone(&lasting.shared);
+        (lasting, events, shared)
+    }
+
+    /// Starts the program that a chat will need for `request`, before the person has sent anything. What it does until it can
+    /// listen, such as connecting to its servers, is over then when the message comes.
+    pub fn ahead(request: &TurnRequest, wake: Option<Wake>) -> Self {
+        Self::of(request, Talk::new(tongue_of(request), wake))
+    }
+
+    fn of(request: &TurnRequest, talk: Talk) -> Self {
         let shared = Arc::new(Shared { talk: Mutex::new(talk), child: Mutex::default() });
         let (theirs, request_of_it) = (Arc::clone(&shared), request.clone());
         let _ = thread::Builder::new().name("agent-program".to_owned()).spawn(move || live(&theirs, request_of_it));
-        let lasting = Self { shared: Arc::clone(&shared), made_for: MadeFor::of(request), used: Instant::now() };
-        (lasting, events, shared)
+        Self { shared, made_for: MadeFor::of(request), used: Instant::now() }
+    }
+
+    /// The models and the commands that a program named which was started ahead. The person may want them before the first
+    /// message is sent.
+    pub fn offers(&self) -> Vec<DriverEvent> {
+        self.shared.talk().before.extract_if(.., |event| matches!(event, DriverEvent::Models(_) | DriverEvent::Commands(_))).collect()
     }
 
     /// Whether the program can go on with `request`.
@@ -304,9 +376,10 @@ impl Lasting {
         !self.is_over() && self.made_for == MadeFor::of(request)
     }
 
-    /// Whether the program has ended.
+    /// Whether the program has ended, or can't begin.
     pub fn is_over(&self) -> bool {
-        self.shared.talk().ended
+        let talk = self.shared.talk();
+        talk.ended || talk.useless
     }
 
     /// Ends the program in the middle of what it does, as a crash of it would.
@@ -328,12 +401,10 @@ impl Lasting {
             return None;
         }
         let mut talk = self.shared.talk();
-        if talk.ended {
+        if talk.ended || talk.useless {
             return None;
         }
-        let (turn, events) = mpsc::channel();
-        (talk.turn, talk.stops) = (Some(turn), false);
-        talk.turns += 1;
+        let events = talk.begins();
         talk.say(ask_of(request));
         self.used = Instant::now();
         Some((events, Arc::clone(&self.shared)))
@@ -465,6 +536,8 @@ fn live(shared: &Arc<Shared>, mut request: TurnRequest) {
                     if let Some(first) = again.first_mut() {
                         first.text = first.anew.clone();
                     }
+                    // Nobody may have said anything yet.
+                    talk.forgot = again.is_empty() && talk.early.is_empty();
                     again.append(&mut talk.early);
                     talk.early = again;
                 }
@@ -504,6 +577,9 @@ fn start(request: &TurnRequest, program: &Path) -> std::io::Result<Child> {
     command.args(arguments(request)).current_dir(&request.folder).env("MSBUILDDISABLENODEREUSE", "1");
     if let Some(ToolsAccess { address, ticket, .. }) = &request.tools {
         command.env(ADDRESS, address).env(TICKET, ticket);
+    }
+    if request.provider == ProviderKind::ClaudeCode && std::env::var_os(WAIT).is_none() {
+        command.env(WAIT, "0");
     }
     programs::group(&mut command);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()

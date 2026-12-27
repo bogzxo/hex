@@ -6,7 +6,7 @@
 //! person writes, `Alt+2` to `Alt+4` show the tabs at the right.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -156,7 +156,10 @@ pub(super) struct AgenticState {
     versions: Option<Receiver<(ProviderKind, String)>>,
     turns: HashMap<u64, Turn>,
     /// The programs that stay with their chats.
-    programs: HashMap<u64, Lasting>,
+    pub(super) programs: HashMap<u64, Lasting>,
+    /// The chats whose programs were started ahead since the last message, so that one which can't begin isn't started with
+    /// each letter.
+    ahead: HashSet<u64>,
     /// What the person allowed the programs for the rest of a chat.
     allowed: HashMap<u64, Vec<About>>,
     /// The commands that they may run in a project without asking, for good.
@@ -176,7 +179,7 @@ pub(super) struct AgenticState {
     names: names::Search,
     fleet_hidden: bool,
     data_size: Option<Receiver<u64>>,
-    default_provider: Option<ProviderKind>,
+    pub(super) default_provider: Option<ProviderKind>,
     /// How often agents called a tool of Hex.
     harness_calls: usize,
     limits_loaded: bool,
@@ -593,6 +596,7 @@ impl super::HexApp {
             return;
         }
         self.agentic_handle_view_events();
+        self.agentic_start_ahead();
         self.agentic_poll_names();
         // How long something has worked stands in the view, so it hears of it also when nothing else happens.
         let every = if self.agentic_state.turns.is_empty() { AT_REST_MS } else { AT_WORK_MS };
@@ -1015,6 +1019,9 @@ impl super::HexApp {
         if chat.messages.is_empty() {
             chat.provider = kind;
             chat.model.clear();
+            if !chat.mode.is_for(kind) {
+                chat.mode = PermissionMode::default();
+            }
         } else if chat.provider != kind {
             self.agentic_new_chat();
         }
@@ -2041,6 +2048,7 @@ impl super::HexApp {
         let effort = self.agentic_effort(provider, &model);
         // The project is read before the program hears anything.
         let before = self.agentic_follow_turn(id, &folder, &asked);
+        self.agentic_state.ahead.remove(&id);
         let request = TurnRequest {
             provider,
             program: info.and_then(|p| p.program),

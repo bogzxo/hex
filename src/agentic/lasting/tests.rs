@@ -276,6 +276,48 @@ fn a_session_that_is_gone_begins_anew_with_the_words_before() {
     assert!(!seen.iter().any(|event| matches!(event, DriverEvent::Failed(_))), "{seen:?}");
 }
 
+/// Waits until `is_so`, for at most ten seconds.
+fn until(what: &str, mut is_so: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !is_so() {
+        assert!(Instant::now() < until, "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_program_that_was_started_ahead_answers_the_first_message() {
+    let stand_in = StandIn::new("ahead", "", true);
+    let ahead = Lasting::ahead(&stand_in.request(""), None);
+    until("it is started", || ahead.shared.talk().pen.is_some());
+    assert!(ahead.fits(&stand_in.request("one")) && !ahead.is_over());
+    let mut program = Some(ahead);
+    let first = all(&mut driver::start_turn(stand_in.request("one"), &mut program, None));
+    assert_eq!(first, [DriverEvent::Heard, DriverEvent::Session("s-1".into()), DriverEvent::Text("heard one. ".into()), DriverEvent::Finished { code: Some(0) }]);
+    assert_eq!(stand_in.starts().len(), 2, "it was asked who is signed in, and started once");
+}
+
+#[test]
+fn a_program_that_was_started_ahead_and_forgot_its_session_hears_the_words_before() {
+    let stand_in = StandIn::new("ahead-gone", "", true);
+    let gone = |prompt: &str| TurnRequest { session: Some("gone".into()), ..stand_in.request(prompt) };
+    let ahead = Lasting::ahead(&gone(""), None);
+    until("it is started without the session", || stand_in.starts().len() == 3 && ahead.shared.talk().pen.is_some());
+    let mut program = Some(ahead);
+    assert_eq!(said(&all(&mut driver::start_turn(gone("hello"), &mut program, None))), "heard before, hello. ");
+    assert_eq!(said(&all(&mut driver::start_turn(gone("on"), &mut program, None))), "heard on. ", "it knows them now");
+}
+
+#[test]
+fn a_program_that_could_not_be_started_ahead_says_so_with_the_first_message() {
+    let stand_in = StandIn::new("ahead-nobody", "", false);
+    let ahead = Lasting::ahead(&stand_in.request(""), None);
+    until("nobody is signed in", || ahead.is_over());
+    let mut program = Some(ahead);
+    let seen = all(&mut driver::start_turn(stand_in.request("hello"), &mut program, None));
+    assert_eq!(seen, [DriverEvent::SignedOut, DriverEvent::Finished { code: Some(1) }]);
+}
+
 #[test]
 fn without_a_sign_in_the_program_is_only_asked_whether_there_is_one() {
     let stand_in = StandIn::new("nobody", "", false);

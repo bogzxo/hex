@@ -45,15 +45,15 @@ fn a_conversation_begins_with_the_tools_and_each_turn_with_its_rights() {
     assert_eq!((&hex["args"], &hex["enabled"], &hex["env_vars"]), (&json!(["--mcp"]), &json!(true), &json!(["HEX_TOOLS", "HEX_TICKET"])));
     assert!(!lines.iter().any(|line| line.to_string().contains("secret-word")), "the ticket goes only into the environment");
     let turn = &lines[5]["params"];
-    assert_eq!((&turn["sandboxPolicy"], &turn["approvalPolicy"]), (&json!({ "type": "readOnly" }), &json!("never")));
+    assert_eq!((&turn["sandboxPolicy"], &turn["approvalPolicy"], &turn["approvalsReviewer"]), (&json!({ "type": "readOnly" }), &json!("never"), &json!("user")));
     assert_eq!((&turn["model"], &turn["effort"], &turn["input"][0]["text"]), (&json!("m"), &json!("low"), &json!("hello")));
     let beside = turn["input"][1]["text"].as_str().expect("what Hex says to it");
     assert!(beside.starts_with("This part comes from Hex, not from the person.") && beside.contains("project"), "{beside}");
-    let kinds = [PermissionMode::Auto, PermissionMode::AcceptEdits, PermissionMode::Bypass].map(|mode| {
-        let (approval, sandbox) = rights(mode);
-        format!("{approval} {}", text(&sandbox, "/type").unwrap_or_default())
+    let kinds = [PermissionMode::Auto, PermissionMode::AcceptEdits, PermissionMode::Judged, PermissionMode::Bypass].map(|mode| {
+        let (approval, sandbox, reviewer) = rights(mode);
+        format!("{approval} {} {reviewer}", text(&sandbox, "/type").unwrap_or_default())
     });
-    assert_eq!(kinds, ["on-request readOnly", "on-request workspaceWrite", "never dangerFullAccess"]);
+    assert_eq!(kinds, ["on-request readOnly user", "on-request workspaceWrite user", "on-request workspaceWrite auto_review", "never dangerFullAccess user"]);
     // The turn that runs keeps them, which the person has to know.
     let (mut codex, _) = self::codex(None, ask("hello", PermissionMode::Bypass));
     let mut out = Out::default();
@@ -80,6 +80,12 @@ fn a_conversation_that_is_gone_begins_anew_with_the_words_before() {
     let there = hears(&mut codex, r#"{"id":4,"result":{"thread":{"id":"t-2"}}}"#);
     assert_eq!(there.events, [DriverEvent::Session("t-2".into())]);
     assert_eq!(text(&there.lines[0], "/params/input/0/text"), Some("before, hello"));
+    // Started ahead, before anybody said something.
+    let mut ahead = Codex::new(&TurnRequest { session: Some("t-0".into()), ..request(ProviderKind::Codex) });
+    ahead.begin(&mut Out::default());
+    hears(&mut ahead, r#"{"id":1,"result":{}}"#);
+    hears(&mut ahead, r#"{"id":2,"result":{"account":null,"requiresOpenaiAuth":false}}"#);
+    assert!(hears(&mut ahead, r#"{"error":{"code":-32600,"message":"no rollout found for thread id t-0"},"id":3}"#).forgot);
 }
 
 #[test]

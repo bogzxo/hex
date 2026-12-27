@@ -60,13 +60,14 @@ pub struct Codex {
     stops: bool,
 }
 
-/// What a mode lets it do by itself, and when it asks.
-fn rights(mode: PermissionMode) -> (&'static str, Value) {
+/// What a mode lets it do by itself, when it asks, and whom. Left out, Codex may ask a second model and not the person.
+fn rights(mode: PermissionMode) -> (&'static str, Value, &'static str) {
     match mode {
-        PermissionMode::Plan => ("never", json!({ "type": "readOnly" })),
-        PermissionMode::Auto => ("on-request", json!({ "type": "readOnly" })),
-        PermissionMode::AcceptEdits => ("on-request", json!({ "type": "workspaceWrite" })),
-        PermissionMode::Bypass => ("never", json!({ "type": "dangerFullAccess" })),
+        PermissionMode::Plan => ("never", json!({ "type": "readOnly" }), "user"),
+        PermissionMode::Auto => ("on-request", json!({ "type": "readOnly" }), "user"),
+        PermissionMode::AcceptEdits => ("on-request", json!({ "type": "workspaceWrite" }), "user"),
+        PermissionMode::Judged => ("on-request", json!({ "type": "workspaceWrite" }), "auto_review"),
+        PermissionMode::Bypass => ("never", json!({ "type": "dangerFullAccess" }), "user"),
     }
 }
 
@@ -124,12 +125,13 @@ impl Codex {
 
     fn begin_turn(&mut self, ask: Ask, out: &mut Out) {
         self.mode = ask.mode;
-        let (approval, sandbox) = rights(ask.mode);
+        let (approval, sandbox, reviewer) = rights(ask.mode);
         let words = [Some(ask.text), self.about.take()].into_iter().flatten();
         let mut params = json!({
             "threadId": self.thread,
             "input": words.map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>(),
             "approvalPolicy": approval,
+            "approvalsReviewer": reviewer,
             "sandboxPolicy": sandbox,
         });
         if !ask.model.is_empty() {
@@ -218,8 +220,9 @@ impl Codex {
                     self.go_on(out);
                 }
                 (None, Some(why)) if carried_on && (why.contains("no rollout found") || why.contains("not found")) => {
-                    if let Some(first) = self.waiting.first_mut() {
-                        first.text = first.anew.clone();
+                    match self.waiting.first_mut() {
+                        Some(first) => first.text = first.anew.clone(),
+                        None => out.forgot = true,
                     }
                     self.begin_thread(out);
                 }

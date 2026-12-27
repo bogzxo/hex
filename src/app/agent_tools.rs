@@ -92,6 +92,9 @@ struct Asked {
 /// The command that shows the chat of a question, with its number behind it.
 pub(super) const SHOW_QUESTION: &str = "agentic.show_question.";
 
+/// The button whose yes holds for the rest of the chat.
+pub(super) const IN_THIS_CHAT: &str = "Allow in This Chat";
+
 /// An answer as a button, with what it covers as its tooltip.
 type Choice = (String, String, Said);
 
@@ -143,6 +146,7 @@ fn mode_of(mode: PermissionMode) -> Mode {
         PermissionMode::Plan => Mode::Plan,
         PermissionMode::Auto => Mode::Ask,
         PermissionMode::AcceptEdits => Mode::Edit,
+        PermissionMode::Judged => Mode::Judged,
         PermissionMode::Bypass => Mode::Free,
     }
 }
@@ -314,7 +318,7 @@ impl HexApp {
         let mut gate = Gate::new(mode_of(mode), trusted);
         if self.agentic_repairs(chat) {
             // The person has allowed it with the repair.
-            ["play", "run_tests"].into_iter().filter_map(catalog::find).for_each(|tool| gate.allow(tool));
+            ["play", "run_tests"].into_iter().filter_map(catalog::find).for_each(|tool| gate.allow(tool, horizon_agent::Does::Run));
         }
         let ticket = host.new_ticket(chat, gate);
         Some(ToolsAccess { program, config, address, ticket, trusted })
@@ -376,7 +380,7 @@ impl HexApp {
     fn agent_tools_ask(&mut self, chat: Option<u64>, wants: &str, once: bool, reply: Sender<Said>) -> u64 {
         let mut answers = vec![choice("Allow", "Only this time", Said::Yes)];
         if once && chat.is_some() {
-            answers.push(choice("Allow in This Chat", "Everything of this kind in this chat, until it or Hex is closed", Said::ForThisChat));
+            answers.push(choice(IN_THIS_CHAT, "Everything of this kind in this chat, until it or Hex is closed", Said::ForThisChat));
         }
         answers.push(no());
         // What it would run in the game stands behind a colon.
@@ -389,7 +393,7 @@ impl HexApp {
         let mut asks = asks_about(&question);
         let answers = match &question.about {
             About::Files => {
-                let all = choice("Allow in This Chat", "All changes to files of this project in this chat, until it or Hex is closed", Said::ForThisChat);
+                let all = choice(IN_THIS_CHAT, "All changes to files of this project in this chat, until it or Hex is closed", Said::ForThisChat);
                 vec![choice("Allow", "Only these changes", Said::Yes), all, no()]
             }
             About::Command(command) => {
@@ -397,7 +401,7 @@ impl HexApp {
                 if let Some(folder) = folder.as_ref().filter(|_| asks[2].is_empty()) {
                     asks[2] = format!("In {folder}");
                 }
-                let same = choice("Allow in This Chat", "Exactly this command, as often as this chat wants, until it or Hex is closed", Said::ForThisChat);
+                let same = choice(IN_THIS_CHAT, "Exactly this command, as often as this chat wants, until it or Hex is closed", Said::ForThisChat);
                 let mut answers = vec![choice("Run It Once", "Only this time", Said::Yes), same];
                 if let (Some(family), Some(folder)) = (self.agentic_family(command), folder) {
                     let covers = format!(

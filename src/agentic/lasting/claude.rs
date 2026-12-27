@@ -49,6 +49,7 @@ fn word(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Plan => "plan",
         PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Judged => "auto",
         PermissionMode::Auto | PermissionMode::Bypass => "default",
     }
 }
@@ -207,7 +208,9 @@ fn question_of(line: &Value, asked: &Asked, folder: &str, out: &mut Out) -> Opti
     Some(match asked.tool.as_str() {
         "Bash" | "PowerShell" => {
             let command = text(input, "/command").unwrap_or_default();
-            (format!("wants to run {}", quoted(command)), About::Command(command.to_owned()))
+            // Whoever judges the command has to know which shell reads it.
+            let shell = if asked.tool == "PowerShell" { "powershell -Command " } else { "" };
+            (format!("wants to run {}", quoted(command)), About::Command(format!("{shell}{command}")))
         }
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
             let file = text(line, "/request/description").or_else(|| text(input, "/file_path")).unwrap_or("a file");

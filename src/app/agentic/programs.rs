@@ -33,8 +33,54 @@ impl HexApp {
         }
     }
 
+    /// The person writes to an agent. Its program needs a few seconds until it can listen, most of them for the servers that it
+    /// connects to, so it is started now and hears the message as soon as it is sent. Nothing is asked and nothing is said about
+    /// it. What stands in the way is said when the message is sent.
+    pub(super) fn agentic_start_ahead(&mut self) {
+        let view = self.agentic_state.widget.and_then(|id| self.ui.get_mut::<AgenticView>(id));
+        if !view.is_some_and(AgenticView::take_written) {
+            return;
+        }
+        if self.agentic_state.fleet.selected_chat().is_none() {
+            self.agentic_new_chat();
+        }
+        let Some(chat) = self.agentic_state.fleet.selected_chat() else { return };
+        let (id, provider) = (chat.id, chat.provider);
+        if provider == ProviderKind::Local || self.agentic_state.turns.contains_key(&id) || self.agentic_state.ahead.contains(&id) {
+            return;
+        }
+        let info = self.agentic_state.providers.iter().find(|info| info.kind == provider && info.status.is_ready());
+        let Some(program) = info.and_then(|info| info.program.clone()) else { return };
+        let Some(folder) = self.primary_root().filter(|folder| self.tools.untrusted_folder_of(folder).is_none()) else { return };
+        let next = chat.next_turn("");
+        let mut request = TurnRequest {
+            provider,
+            program: Some(program),
+            prompt: String::new(),
+            anew: String::new(),
+            folder,
+            model: chat.model.clone(),
+            mode: chat.mode,
+            session: next.session,
+            tools: None,
+            history: Vec::new(),
+            local: LocalSetup::default(),
+            effort: self.agentic_effort(provider, &chat.model),
+            before: None,
+        };
+        if self.agentic_state.programs.get(&id).is_some_and(|program| program.fits(&request)) {
+            return;
+        }
+        self.agentic_end_program(id);
+        self.agentic_state.ahead.insert(id);
+        request.tools = self.agent_tools_access(id, request.mode);
+        let program = Lasting::ahead(&request, self.tools.debug.waker());
+        self.agentic_state.programs.insert(id, program);
+    }
+
     /// Ends the program of a chat, if it has one, and its way to the tools.
     pub(super) fn agentic_end_program(&mut self, chat: u64) {
+        self.agentic_state.ahead.remove(&chat);
         if self.agentic_state.programs.remove(&chat).is_some() {
             self.agent_tools_program_ended(chat);
         }
@@ -85,6 +131,8 @@ impl HexApp {
                 turn.mode(chat.mode);
             }
         }
+        let offers = state.ahead.iter().filter_map(|id| Some((state.fleet.chat(*id)?.provider, state.programs.get(id)?.offers())));
+        let offers: Vec<_> = offers.filter(|(_, offers)| !offers.is_empty()).collect();
         let mut over: Vec<u64> = Vec::new();
         let mut idle: Vec<(Duration, u64)> = Vec::new();
         for (id, program) in &mut state.programs {
@@ -101,7 +149,22 @@ impl HexApp {
         idle.sort_unstable();
         over.extend(idle.into_iter().skip(MOST_IDLE).map(|(_, id)| id));
         for id in over {
+            // One that can't begin waits for the message, and isn't tried again with the next letter.
+            let is_tried = self.agentic_state.programs.get(&id).is_some_and(Lasting::is_over) && self.agentic_state.ahead.contains(&id);
             self.agentic_end_program(id);
+            if is_tried {
+                self.agentic_state.ahead.insert(id);
+            }
+        }
+        for (provider, offers) in offers {
+            for offer in offers {
+                match offer {
+                    DriverEvent::Commands(commands) => drop(self.agentic_state.offered.insert(provider, commands)),
+                    DriverEvent::Models(models) => drop(self.agentic_state.models.learn(provider, models, Self::agentic_models_file().as_deref())),
+                    _ => {}
+                }
+            }
+            self.agentic_state.dirty = true;
         }
         let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         for (id, turn) in begun {

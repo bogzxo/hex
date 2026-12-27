@@ -80,7 +80,7 @@ impl AgenticView {
                 lines
             }
             Menu::Effort => snap.effort_options.iter().enumerate().map(|(at, name)| MenuLine::new(name, AgenticEvent::PickEffort(at)).chosen(at == snap.effort_index)).collect(),
-            Menu::Mode => PermissionMode::ALL.into_iter().map(|mode| MenuLine::new(mode.label(), AgenticEvent::PickMode(mode)).saying(mode.says()).chosen(mode == snap.mode_value)).collect(),
+            Menu::Mode => PermissionMode::ALL.into_iter().filter(|mode| mode.is_for(snap.provider)).map(|mode| MenuLine::new(mode.label(), AgenticEvent::PickMode(mode)).saying(mode.says()).chosen(mode == snap.mode_value)).collect(),
             Menu::Chat => {
                 let mut lines = Vec::new();
                 if let Some(chat) = snap.selected_chat {

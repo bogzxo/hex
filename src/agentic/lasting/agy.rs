@@ -61,7 +61,7 @@ fn word(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Plan => "plan",
         PermissionMode::AcceptEdits => "accept-edits",
-        PermissionMode::Auto | PermissionMode::Bypass => "default",
+        PermissionMode::Auto | PermissionMode::Judged | PermissionMode::Bypass => "default",
     }
 }
 
@@ -145,8 +145,9 @@ impl Agy {
             Sent::Hello => self.begin_session(out),
             Sent::Session { carried_on: true } if why.is_some() => {
                 self.session = None;
-                if let Some(first) = self.waiting.first_mut() {
-                    first.text = first.anew.clone();
+                match self.waiting.first_mut() {
+                    Some(first) => first.text = first.anew.clone(),
+                    None => out.forgot = true,
                 }
                 self.begin_session(out);
             }

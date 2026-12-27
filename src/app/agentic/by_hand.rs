@@ -1,6 +1,8 @@
 //! Chats for a program that uses Hex as a person does, such as `examples/drive.rs`: it begins one, says something, answers questions
 //! by a rule that was written down before, and reads afterwards what came of it.
 
+mod inside;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +12,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::agentic::looks;
 use crate::app::HexApp;
+use crate::app::agent_tools::IN_THIS_CHAT;
 
 /// What a question of an agent is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +44,7 @@ pub struct Asks {
     pub has_no: bool,
 }
 
-/// What is said to questions while nobody is there. Whatever it doesn't name is a no, and no yes holds for more than once.
+/// What is said to questions while nobody is there. Whatever it doesn't name is a no.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rule {
     folder: PathBuf,
@@ -51,10 +54,15 @@ pub struct Rule {
     plan: bool,
     choice: bool,
     commands: Vec<String>,
+    /// Every command that stays in the folder of the project by its words.
+    inside: bool,
+    /// A yes holds for the rest of the chat where there is one that does.
+    keeps: bool,
 }
 
 impl Rule {
-    /// Reads `tools files looks plan choice commands=cargo,npm`, for the project in `folder`.
+    /// Reads `tools files looks plan choice keeps commands=cargo,npm`, for the project in `folder`. `commands=inside` is for copies of
+    /// projects: a yes to every command that doesn't lead out of the copy.
     pub fn read(words: &str, folder: &Path) -> Result<Self, String> {
         let mut rule = Self { folder: folder.to_path_buf(), ..Self::default() };
         for word in words.split_whitespace() {
@@ -65,9 +73,11 @@ impl Rule {
                 "looks" => rule.looks = true,
                 "plan" => rule.plan = true,
                 "choice" => rule.choice = true,
+                "keeps" => rule.keeps = true,
+                "commands=inside" => rule.inside = true,
                 _ => match word.strip_prefix("commands=") {
                     Some(names) => rule.commands = names.split(',').map(str::to_ascii_lowercase).filter(|name| !name.is_empty()).collect(),
-                    None => return Err(format!("no rule {word}. There are nothing, tools, files, looks, plan, choice and commands=cargo,npm")),
+                    None => return Err(format!("no rule {word}. There are nothing, tools, files, looks, plan, choice, keeps, commands=cargo,npm and commands=inside")),
                 },
             }
         }
@@ -86,7 +96,7 @@ impl Rule {
             Kind::Other => false,
         };
         match (yes, asks.has_no) {
-            (true, _) => Some(0),
+            (true, _) => Some(asks.answers.iter().position(|answer| self.keeps && answer == IN_THIS_CHAT).unwrap_or(0)),
             (false, true) => Some(asks.answers.len() - 1),
             (false, false) => None,
         }
@@ -94,7 +104,7 @@ impl Rule {
 
     /// Whether every part of `command` is allowed and none of it reaches out of the project.
     fn allows(&self, command: &str) -> bool {
-        looks::is_made_of(command, &self.folder, |name, part| self.looks && looks::reads(name, part) || self.commands.iter().any(|known| known == name))
+        self.inside && inside::stays_inside(command, &self.folder) || looks::is_made_of(command, &self.folder, |name, part| self.looks && looks::reads(name, part) || self.commands.iter().any(|known| known == name))
     }
 }
 
@@ -120,14 +130,16 @@ impl HexApp {
     }
 
     /// Begins a chat with `program` (`claude_code`, `codex`, `antigravity`, `local`) and puts it in front. An empty model or effort
-    /// leaves it to the program. `mode` is `ask`, `edit` or `plan`: the one that asks nothing isn't for programs.
+    /// leaves it to the program. `mode` is `ask`, `edit`, `plan` or `auto`, where a second model of
+    /// the maker looks at what the agent wants to do. The one that asks nothing isn't for programs.
     pub fn chat_begins(&mut self, program: &str, model: &str, effort: &str, mode: &str) -> Result<u64, String> {
         let kind = ProviderKind::from_id(program).ok_or_else(|| format!("no program {program}. There are claude_code, codex, antigravity and local"))?;
         let mode = match mode {
             "ask" => PermissionMode::Auto,
             "edit" => PermissionMode::AcceptEdits,
             "plan" => PermissionMode::Plan,
-            _ => return Err(format!("no mode {mode}. There are ask, edit and plan")),
+            "auto" if PermissionMode::Judged.is_for(kind) => PermissionMode::Judged,
+            _ => return Err(format!("no mode {mode} for {program}. There are ask, edit and plan, and auto for claude_code and codex")),
         };
         self.agentic_set_active(true);
         if let Some(ProviderStatus::Missing(why)) = self.agentic_state.providers.iter().find(|provider| provider.kind == kind).map(|provider| &provider.status) {
@@ -303,6 +315,8 @@ mod tests {
         for command in ["rm -r scripts", "hidl test", "cargo test\ngit push", "cargo test --manifest-path=C:\\a\\Cargo.toml", "npm i https://example.com/a.tgz", "cargo run > a"] {
             assert_eq!(rule.answer(&asks(Kind::Command, command)), Some(2), "{command}");
         }
+        let keeps = Rule::read("tools keeps commands=inside", folder).expect("a rule");
+        assert_eq!([(Kind::Tool, ""), (Kind::Command, "cat > a <<EOF\nb\nEOF"), (Kind::Command, "cat ../a")].map(|(kind, code)| keeps.answer(&asks(kind, code))), [Some(1), Some(1), Some(2)]);
         assert!(Rule::read("everything", folder).is_err());
         assert_eq!(Rule::read("nothing", folder).expect("a rule").answer(&asks(Kind::Command, "ls")), Some(2));
     }

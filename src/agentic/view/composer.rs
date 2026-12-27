@@ -232,6 +232,7 @@ impl AgenticView {
     /// Puts what is typed or pasted where the caret is.
     pub fn paste_composer(&mut self, text: &str) {
         self.composer.insert(text, true);
+        self.written = true;
         self.composer_height = None;
         self.focus_composer();
         self.follow_word();

@@ -264,6 +264,42 @@ fn a_program_without_a_sign_in_is_only_opened_in_the_terminal() {
     });
 }
 
+/// The first letter of a message starts the program, so that it can listen when the message is sent. In a folder that nobody trusts
+/// it waits for the message and the question.
+#[test]
+fn an_agent_is_started_while_the_person_writes() {
+    alone("agents::an_agent_is_started_while_the_person_writes", &[], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let kind = ProviderKind::ClaudeCode;
+        let stand_in = StandIn::new("while-writing", "", true);
+        let hex = app(window);
+        hex.agentic_state.looked = true;
+        hex.agentic_state.default_provider = Some(kind);
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, program: Some(stand_in.program.clone()), ..ProviderInfo::checking(kind) }];
+        hex.tools.policy.set_trust(&project, false);
+        hex.dispatch(AppAction::RunCommand("agentic.write".to_owned()));
+        window.comes_to_rest();
+        window.types("on");
+        window.comes_to_rest();
+        assert!(app(window).agentic_state.programs.is_empty() && app(window).tools_state.after_trust.is_none(), "nobody is asked while they write");
+
+        app(window).tools.policy.set_trust(&project, true);
+        window.types("e");
+        wait(window, "the start of the program", |_| stand_in.starts().len() == 2);
+        assert!(stand_in.starts()[1].starts_with("[-p ") && !stand_in.starts()[1].ends_with("tools"), "it has the way to the tools: {:?}", stand_in.starts());
+        window.types(" more");
+        window.comes_to_rest();
+        let chat = app(window).agentic_state.fleet.selected.expect("a chat");
+        assert!(!app(window).chat_runs(chat) && app(window).agentic_state.fleet.chat(chat).is_some_and(|chat| chat.messages.is_empty()));
+        keys(window, "Enter");
+        wait(window, "the answer", |app| app.agentic_state.fleet.chat(chat).is_some_and(|chat| chat.messages.len() == 2 && !chat.is_running()));
+        let said = app(window).agentic_state.fleet.chat(chat).and_then(|chat| chat.messages.last().cloned()).expect("an answer");
+        assert_eq!(said.text.trim(), "heard one more.");
+        assert_eq!(stand_in.starts().len(), 2, "the same program goes on");
+    });
+}
+
 /// All files of a project with what is in them, but not what Hex keeps there for itself.
 fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut found = std::collections::BTreeMap::new();

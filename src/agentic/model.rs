@@ -168,17 +168,25 @@ pub enum PermissionMode {
     #[default]
     Auto,
     AcceptEdits,
+    /// Another model of the same maker looks at what the agent wants to do, and the person is asked only where that one says so.
+    Judged,
     Plan,
     Bypass,
 }
 
 impl PermissionMode {
-    pub const ALL: [Self; 4] = [Self::Auto, Self::AcceptEdits, Self::Plan, Self::Bypass];
+    pub const ALL: [Self; 5] = [Self::Auto, Self::AcceptEdits, Self::Judged, Self::Plan, Self::Bypass];
+
+    /// Whether an agent of this kind knows the mode.
+    pub const fn is_for(self, provider: ProviderKind) -> bool {
+        !matches!(self, Self::Judged) || matches!(provider, ProviderKind::ClaudeCode | ProviderKind::Codex)
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Auto => "Asks first",
             Self::AcceptEdits => "Asks before commands",
+            Self::Judged => "Asks a second model",
             Self::Plan => "Only plans",
             Self::Bypass => "Asks nothing",
         }
@@ -189,18 +197,9 @@ impl PermissionMode {
         match self {
             Self::Auto => "before it changes or runs something",
             Self::AcceptEdits => "changes files by itself",
+            Self::Judged => "its maker's own looks at its commands",
             Self::Plan => "reads and makes a plan",
             Self::Bypass => "changes and runs everything",
-        }
-    }
-
-    /// Claude Code's `--permission-mode` word.
-    pub const fn claude_word(self) -> &'static str {
-        match self {
-            Self::Auto => "default",
-            Self::AcceptEdits => "acceptEdits",
-            Self::Plan => "plan",
-            Self::Bypass => "bypassPermissions",
         }
     }
 

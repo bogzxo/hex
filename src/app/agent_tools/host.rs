@@ -206,7 +206,7 @@ impl Host {
     }
 
     /// Asks the person whether a call may go on, and waits for as long as they take.
-    fn ask(&self, chat: Option<u64>, tool: &'static Tool, arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
+    fn ask(&self, chat: Option<u64>, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
         let (reply, said) = mpsc::channel();
         let wants = tool.wants(arguments);
         let number = self.in_window(move |hex| hex.agent_tools_ask(chat, &wants, once, reply))?;
@@ -217,7 +217,7 @@ impl Host {
                     if let Some(chat) = chat
                         && let Some(gate) = self.open().gates.get_mut(&chat)
                     {
-                        gate.allow(tool);
+                        gate.allow(tool, does);
                     }
                     return Ok(());
                 }
@@ -328,7 +328,7 @@ impl Answers for Host {
         let allowed = match verdict {
             Verdict::Go => Ok(()),
             Verdict::No(why) => Err(why.to_owned()),
-            Verdict::Ask { once } => self.ask(chat, known, &arguments, once, cancel),
+            Verdict::Ask { once } => self.ask(chat, (known, does), &arguments, once, cancel),
         };
         let answer = match allowed {
             Ok(()) => {

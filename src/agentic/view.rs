@@ -508,6 +508,8 @@ pub struct AgenticView {
     files: Vec<Changed>,
     mono: Font,
     composer: Field,
+    /// The person has written in it since somebody asked.
+    written: bool,
     names: names::Names,
     filter: Field,
     focus: Option<Focus>,
@@ -621,6 +623,7 @@ impl AgenticView {
             files: Vec::new(),
             mono: Font::mono(),
             composer: Field::default(),
+            written: false,
             filter: Field::default(),
             focus: None,
             hover: None,
@@ -715,6 +718,11 @@ impl AgenticView {
 
     pub fn composer_text(&self) -> &str {
         &self.composer.text
+    }
+
+    /// Whether the person has written a message since this was asked last.
+    pub fn take_written(&mut self) -> bool {
+        std::mem::take(&mut self.written) && !self.composer.text.trim().is_empty()
     }
 
     pub fn focus_composer(&mut self) {
