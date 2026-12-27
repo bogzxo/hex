@@ -1232,6 +1232,9 @@ impl super::HexApp {
                 self.set_status("Copied code block.", false);
             }
             other => {
+                if matches!(other, PreviewEvent::ShowSource { .. }) {
+                    self.previews_reveal_source();
+                }
                 if let Some(action) = other.into_app_action() {
                     self.queue.push(action);
                 }
@@ -1463,7 +1466,6 @@ impl super::HexApp {
     /// Shows the code of the active Markdown tab when only the page is up: for a goto-line or a
     /// search hit that would otherwise land behind the page. Side by side and source are left as
     /// they are.
-    #[allow(dead_code)] // called by the host from its goto-line path
     pub(super) fn previews_reveal_source(&mut self) {
         let alone = match self.previews_view() {
             View::Markdown { id, .. } => {

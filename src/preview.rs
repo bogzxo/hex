@@ -91,6 +91,8 @@ pub enum PreviewEvent {
     Status { text: String, is_error: bool },
     /// The user asked for the picture view to close (Escape).
     Close,
+    /// Show the text of the document at this line, counted from 0, in place of the page.
+    ShowSource { line: usize },
     /// Put this text on the clipboard (a code block's Copy button). The host owns the clipboard.
     CopyText(String),
 }
@@ -107,6 +109,7 @@ impl PreviewEvent {
             } else {
                 AppAction::OpenFileAt { path, line, column }
             }),
+            Self::ShowSource { line } => Some(AppAction::GoToLine(line + 1)),
             Self::OpenExternal(_) => None,
             Self::Status { text, is_error } => Some(AppAction::StatusMessage { text, is_error }),
             Self::Close => Some(AppAction::CloseActiveTab),

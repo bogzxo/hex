@@ -7,6 +7,7 @@
 //! * text, lists, quotes, tables, rules, fenced code and links by Horizon's `RichText`;
 //! * local pictures, shown at their size (or the `width=` asked for), never wider than the page,
 //!   with a framed alt-text card for missing, remote and blocked ones;
+//! * formulas in LaTeX, whose mistakes lead to their line;
 //! * collapsible `<details>` sections;
 //! * links: `#heading` scrolls, web and mail links go to the host, local files open at `:line`,
 //!   `:line:col` or `#L42`, all confined to the [`PreviewScope`];
@@ -24,7 +25,7 @@ use horizon_ui::controls::Button;
 use horizon_ui::display::{ImageFit, ImageView};
 use horizon_ui::panels::{Panel, ScrollPanel};
 use horizon_ui::rich_text::{RichText, rich_plain};
-use horizon_ui::{Action, Ui, Widget, WidgetId};
+use horizon_ui::{Action, FormulaView, Ui, Widget, WidgetId};
 
 use crate::theme::Theme;
 
@@ -79,6 +80,7 @@ enum Node {
     Details(DetailsNode),
     Code(CodeNode),
     Table(TableNode),
+    Formula(WidgetId),
 }
 
 /// A YAML frontmatter metadata card (`--- ... ---`).
@@ -197,6 +199,8 @@ pub struct MarkdownPreview {
     link_buttons: HashMap<WidgetId, String>,
     copy_buttons: HashMap<WidgetId, String>,
     toc_buttons: Vec<(WidgetId, String)>,
+    /// The formulas with a place of their own, and the lines they are written in.
+    formulas: HashMap<WidgetId, usize>,
     placed: HashMap<WidgetId, (f32, f32)>,
     source_version: Option<u64>,
     pending: Option<String>,
@@ -227,6 +231,7 @@ impl MarkdownPreview {
             link_buttons: HashMap::new(),
             copy_buttons: HashMap::new(),
             toc_buttons: Vec::new(),
+            formulas: HashMap::new(),
             placed: HashMap::new(),
             source_version: None,
             pending: None,
@@ -521,6 +526,9 @@ impl MarkdownPreview {
                 if let Some(url) = self.link_buttons.get(&id).cloned() {
                     return self.follow(ui, &url);
                 }
+                if let Some(&line) = self.formulas.get(&id) {
+                    return Some(PreviewEvent::ShowSource { line });
+                }
                 if let Some((_, slug)) = self.toc_buttons.iter().find(|(b, _)| *b == id).cloned() {
                     let _ = self.scroll_to_anchor(ui, &slug);
                     return None;
@@ -572,6 +580,7 @@ impl MarkdownPreview {
         self.link_buttons.clear();
         self.copy_buttons.clear();
         self.toc_buttons.clear();
+        self.formulas.clear();
         self.placed.clear();
         self.pictures_in_page = 0;
     }
@@ -733,6 +742,13 @@ impl MarkdownPreview {
                         copy: copy_id,
                         body: body_id,
                     }));
+                }
+                Block::Formula { latex, line } => {
+                    let formula = FormulaView::new(latex.clone()).with_place(format!("line {}", line + 1));
+                    if let Some(id) = self.adopt(ui, formula) {
+                        self.formulas.insert(id, *line);
+                        nodes.push(Node::Formula(id));
+                    }
                 }
                 Block::Table(table) => {
                     if let Some(node) = self.build_table(ui, table) {
@@ -942,6 +958,11 @@ impl MarkdownPreview {
                 t.color = Some(c.text);
             }
         }
+        for &id in self.formulas.keys() {
+            if let Some(formula) = ui.get_mut::<FormulaView>(id) {
+                formula.font_size = body;
+            }
+        }
         for (id, is_note) in texts {
             if let Some(t) = ui.get_mut::<RichText>(id) {
                 t.font_size = if is_note { caption } else { body };
@@ -1126,6 +1147,12 @@ fn layout_nodes(ctx: &mut LayoutCtx<'_>, nodes: &[Node], x: f32, mut y: f32, wid
                     .ceil();
                 place(ctx.ui, *id, x, y, width, height);
                 ctx.placed.insert(*id, (y, width));
+                y += height + SPACING;
+            }
+            Node::Formula(id) => {
+                let formula = ctx.ui.get::<FormulaView>(*id);
+                let height = formula.map_or(0.0, |f| f.measure(ctx.font, Vec2::new(width, 0.0)).y).ceil();
+                place(ctx.ui, *id, x, y, width, height);
                 y += height + SPACING;
             }
             Node::Images(items) => {
@@ -1443,7 +1470,7 @@ fn show_nodes(ui: &mut Ui, nodes: &[Node], visible: bool) {
                 ui.set_visible(alert.title, visible);
                 show_nodes(ui, &alert.body, visible);
             }
-            Node::Text(id) => ui.set_visible(*id, visible),
+            Node::Text(id) | Node::Formula(id) => ui.set_visible(*id, visible),
             Node::Images(items) => {
                 for item in items {
                     match &item.kind {
@@ -1512,7 +1539,7 @@ fn collect_styled(
                     lines,
                 );
             }
-            Node::Text(_) => {}
+            Node::Text(_) | Node::Formula(_) => {}
             Node::Images(items) => {
                 for item in items {
                     if let ImageKind::Fallback { frame, alt, note } = &item.kind {
@@ -1580,5 +1607,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_formula_has_its_place_and_its_mistake_leads_to_its_line() {
+        let theme = Theme::default();
+        let mut ui = Ui::new();
+        let mut page = MarkdownPreview::new();
+        page.mount(&mut ui, None, &theme);
+        page.set_visible(&mut ui, true);
+        page.layout(&mut ui, Rect::new(0.0, 0.0, 1000.0, 800.0), &theme);
+        page.set_source(&mut ui, "One\n\n$$\\frac{a}{b}$$\n\nTwo\n\n$$\\foo$$\n", &theme);
+        let of_line = |line: usize| *page.formulas.iter().find(|(_, at)| **at == line).expect("a formula").0;
+        let (good, wrong) = (of_line(2), of_line(6));
+        ui.update(&horizon_input::InputState::default(), Rect::new(0.0, 0.0, 1000.0, 800.0), 0.0);
+        let height = |id: WidgetId| ui.bounds(id).expect("placed").height;
+        assert!(height(good) > 30.0 && height(wrong) > 30.0, "{} {}", height(good), height(wrong));
+        let event = page.handle_action(&mut ui, wrong, &Action::Pressed, &theme);
+        assert_eq!(event, Some(PreviewEvent::ShowSource { line: 6 }));
     }
 }

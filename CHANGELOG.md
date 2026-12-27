@@ -10,6 +10,10 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **Your settings come along by themselves.** At its first start HexRS copies what Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
 - **Help: Release Notes** is **New in HexRS** and shows this page.
 
+### New
+
+- **Formulas in Markdown pages.** LaTeX between dollars, between `$$` or in a fence with the language `math` is drawn as a formula, by the same rules as on GitHub, in the cards over a name and beside a completion too. It is as sharp as the text at every zoom. A right click or the button on a large formula copies its LaTeX. One with a mistake shows its source, says what is wrong and leads to its line.
+
 ### Better
 
 - **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. HexRS keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
