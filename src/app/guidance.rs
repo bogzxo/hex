@@ -346,7 +346,8 @@ impl HexApp {
     }
 
     /// Shows the bar while there is something to say and the code is on screen, under the
-    /// breadcrumbs and the time ribbon. It comes and goes when no button is held on the code.
+    /// breadcrumbs and the time ribbon. It comes and goes when no button is held on the code and no card stands over it,
+    /// or a press on the button of the card would miss.
     fn guidance_place_bar(&mut self) {
         let Some(bar) = self.guidance.bar else {
             return;
@@ -362,7 +363,8 @@ impl HexApp {
         if shown == self.guidance.bar_shown && (!shown || y == self.guidance.bar_y) {
             return;
         }
-        if self.documents_text_stays() {
+        let card = self.with_mounted_editor(|ed| ed.services().hover_card()).flatten();
+        if self.documents_text_stays() || card.is_some() {
             return;
         }
         self.guidance.bar_shown = shown;

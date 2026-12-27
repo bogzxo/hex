@@ -3208,6 +3208,52 @@ mod hover_walk_tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// The search for the tools of a language can end while somebody reads a card or is on the way to its button.
+    #[test]
+    fn the_line_above_the_text_comes_when_the_card_is_gone() {
+        let folder = std::env::temp_dir().join(format!("hex-hover-line-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
+        let file = folder.join("front.rs");
+        std::fs::write(&file, "// one\n".repeat(12) + "let word = 1;\n").expect("the file");
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(app);
+        window.frame();
+        window.app().open_file_at(file.clone(), None, None);
+        window.app().guidance_found(&file, true);
+        for _ in 0..4 {
+            window.frame();
+        }
+        assert_eq!(window.app().guidance_bar_height(), 0.0);
+
+        let at = |column| horizon_text::TextPosition::new(12, column);
+        let range = horizon::ui::editor_services::TextRange::new(at(4), at(8));
+        let word = |window: &mut Window| window.app().with_mounted_editor(|ed| ed.word_bounds(range)).flatten().expect("on screen");
+        let before = word(&mut window);
+        window.rest_at(before.center());
+        let card = window.card().expect("the card");
+        window.app().guidance_found(&file, false);
+        for _ in 0..4 {
+            window.frame();
+        }
+        assert_eq!((window.card(), word(&mut window)), (Some(card), before), "nothing moves below the pointer");
+        assert_eq!(window.app().guidance_bar_height(), 0.0);
+
+        // Far away from the word and its card.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while window.app().guidance_bar_height() == 0.0 {
+            window.move_to(before.center() + Vec2::new(500.0, 250.0));
+            window.frame();
+            assert!(std::time::Instant::now() < end, "the line never comes, the card is at {:?}", window.card());
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(window.card().is_none() && word(&mut window).y > before.y);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     #[test]
     fn the_card_stays_while_the_pointer_crosses_a_room_to_reach_it() {
         let folder = std::env::temp_dir().join(format!("hex-hover-walk-{}", std::process::id()));
