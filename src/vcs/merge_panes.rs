@@ -63,6 +63,8 @@ fn reader() -> CodeEditor {
     let mut code = CodeEditor::new("");
     code.read_only = true;
     code.check_syntax = false;
+    // The texts stay level with each other while one of them is searched.
+    code.set_find_over_text(true);
     code
 }
 

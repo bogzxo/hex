@@ -211,6 +211,8 @@ impl SideBySideDiff {
         let path_str = path.to_string_lossy().into_owned();
         let editor = |text: &str, read_only: bool| {
             let mut editor = CodeEditor::new(text);
+            // Both sides stay level while one of them is searched.
+            editor.set_find_over_text(true);
             editor.read_only = read_only;
             editor.check_syntax = false;
             // A fold on one side would have to be one on the other, where the lines may be others.
