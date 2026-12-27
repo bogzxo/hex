@@ -7,6 +7,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 ### New
 
 - **Whole places with one stroke:** the brush for a terrain has Meadow, Fir wood and Shore. A click adds the plants and the ground that the terrain lacks, taken from the models and pictures of the project, and a stroke paints all of it together. A project with the nature set gets its firs, bushes, flowers, reeds and stones. Paths, bridges and water stay free, and a shore goes down into the water, with patches of reeds along it. Ctrl clears a place, and a stroke is one step of undo.
+- **The brush for a terrain has three modes at its top:** sculpting the land, painting its ground, and what grows on it. Each place to paint is a tile with a picture of it. The single plants of a terrain are behind All plants, for whoever wants more ferns in one corner.
+- **A stroke is seen while it is painted.** The brush gives its plants straight to the viewport, and only what lies under it grows anew. The scene gets the text once, at the end of the stroke. On a land of 256 by 256 m Hex used to stop for moments with each move of the brush.
 - **A field of plants that is added to a terrain is as large as the terrain** and grows on its base alone, so paths stay free.
 
 ## Release 16

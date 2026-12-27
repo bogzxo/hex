@@ -496,6 +496,8 @@ pub(super) struct Viewport3D {
     pub(super) brush: Brush,
     /// Physics knows the colliders of the scene as they are, with the shapes of all models.
     ground_known: bool,
+    /// Whether the scene was read since the last frame, by somebody who couldn't wait for the next one.
+    was_read: bool,
     /// Land is another one since then. What stands on it follows when the brush is let go.
     sculpted: bool,
     path: PathBuf,
@@ -564,6 +566,7 @@ impl Viewport3D {
             library,
             brush: Brush::default(),
             ground_known: false,
+            was_read: false,
             sculpted: false,
             kept: HashMap::new(),
             presets: None,
@@ -728,6 +731,15 @@ impl Viewport3D {
         self.let_go();
     }
 
+    /// Lets the scene show the document as it is now.
+    pub(super) fn read_now(&mut self, document: &Document) {
+        self.was_read |= self.scene.read(document);
+        // It has the text of the last stroke then.
+        if let Some(plants) = self.scene.world.resources.get_mut::<Plants3D>().filter(|_| !self.brush.is_painting()) {
+            plants.let_go();
+        }
+    }
+
     fn draw(
         &mut self,
         document: &Document,
@@ -739,7 +751,8 @@ impl Viewport3D {
         card: Option<&Card>,
         frame: &mut Frame,
     ) {
-        let read = self.scene.read(document);
+        self.read_now(document);
+        let read = std::mem::take(&mut self.was_read);
         document.masks.show(&mut self.scene.world);
         self.sculpted |= document.lands.show(&mut self.scene.world);
         let held = self.dragged.as_ref().map(|dragged| dragged.index);
@@ -2767,7 +2780,7 @@ mod tests {
         view.select(Some(0));
         view.viewport.tool = Tool::Move;
         let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-        seen.scene.read(document);
+        seen.read_now(document);
         seen.stage.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
         let on = |at: Vec3| area.min() + seen.stage.eye.on_screen(at, area.size()).unwrap();
         let (from, to) = (on(Vec3::new(-0.8, 1.0, -4.5)), on(Vec3::new(0.71, 1.37, -4.9)) + Vec2::new(4.0, -3.0));
@@ -2894,7 +2907,7 @@ mod tests {
         };
         let shown = |view: &mut EngineWorkspaceView| {
             let (document, held) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            held.scene.read(document);
+            held.read_now(document);
             let at = Vec3::from(held.scene.world.world_matrix(held.scene.id_of(0).unwrap()).unwrap().translation);
             assert!(held.stand(document, 0).at.distance(at) < 1e-3, "the handles go along");
             at.x
@@ -3053,7 +3066,7 @@ mod tests {
         let index = view.selected().unwrap();
         assert_eq!(document.entities[index].name, "leaf");
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
-        seen.scene.read(document);
+        seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
@@ -3161,7 +3174,7 @@ mod tests {
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         let document = view.document.as_mut().unwrap();
         let before = document.source.clone();
-        seen.scene.read(document);
+        seen.read_now(document);
         // Nobody is chosen, and there is only one figure. It has no animator yet, so it isn't known as one.
         assert_eq!(seen.whom_to_try(&[], document.entities.len()), None);
         let (whom, model) = seen.whom_to_try(&[index], document.entities.len()).unwrap();
@@ -3198,7 +3211,7 @@ mod tests {
         let document = view.document.as_mut().unwrap();
         let name = document.entities[index].name.clone();
         seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
-        seen.scene.read(document);
+        seen.read_now(document);
         seen.library.models.borrow_mut().read(stage3d::SCENE, document);
         let started = Instant::now();
         while seen.landing.is_some() {
@@ -3211,7 +3224,7 @@ mod tests {
         let (whose, clip) = seen.idle.take().unwrap();
         assert_eq!((whose, &*clip), (index, "idle"));
         document.bring_component(index, "Animator3D", &[("clip", &document::quoted(&clip))], false).unwrap();
-        seen.scene.read(document);
+        seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         let id = seen.scene.id_of(index).unwrap();
         let time = |seen: &Viewport3D| seen.scene.world.get::<Animator3D>(id).unwrap().time();
@@ -3263,7 +3276,7 @@ mod tests {
         let document = view.document.as_ref().unwrap();
         let mut seen = Viewport3D::new(Library3D::new(&root), Path::new("Test.scene.hor"));
         seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
-        seen.scene.read(document);
+        seen.read_now(document);
         let look = ViewRequest3D { camera: Some(seen.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
         let at = loop {
@@ -3596,7 +3609,7 @@ mod tests {
         let show = |view: &mut EngineWorkspaceView| {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             let mut changed = true;
             for _ in 0..50 {
@@ -3693,7 +3706,7 @@ mod tests {
             view.document = Some(Document::parse("Test.scene.hor".into(), text).unwrap());
             view.select(Some(0));
             let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-            seen.scene.read(document);
+            seen.read_now(document);
             assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
             seen.library.models.borrow_mut().read(stage3d::SCENE, document);
             seen.stage.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
@@ -3753,7 +3766,7 @@ mod tests {
         {
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             let look = ViewRequest3D { camera: Some(held.stage.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
             held.stage.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
             grass3d::grow(&mut held.scene, held.stage.extractor.grass(), true, |_| {});
@@ -3816,7 +3829,7 @@ mod tests {
             view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(&root), &path)));
             let document = view.document.as_ref().unwrap();
             let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(document);
+            held.read_now(document);
             document.masks.show(&mut held.scene.world);
             grass3d::grow(&mut held.scene, &[], true, |_| {});
             held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
@@ -3899,7 +3912,7 @@ mod tests {
     fn see_land(view: &mut EngineWorkspaceView, root: &Path, path: &Path) {
         view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(Library3D::new(root), path)));
         let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
-        seen.scene.read(document);
+        seen.read_now(document);
         assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
         document.lands.show(&mut seen.scene.world);
         seen.stage.eye = Eye::towards(Vec3::new(0.0, 40.0, 30.0), Vec3::ZERO);

@@ -1,21 +1,23 @@
 //! Whole kinds of places for the brush of the 3D view. One stroke lays the ground, lets the blades grow and sets every plant that
 //! belongs there, and it keeps off paths, bridges and water. The brush is the one of [`grass3d`](super::grass3d).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
 
 use glam::{IVec2, Vec2, Vec3};
-use horizon::components3d::{GroundPart3D, PlantPaint, River3D, Terrain3D, Water3D};
+use horizon::components3d::{GroundPart3D, PlantPaint, Plants3D, River3D, Terrain3D, Water3D};
+use horizon::core::diagnostics::SlowRender;
 use horizon::nature::Waters;
 use horizon::physics3d::{Filter, Physics3D};
-use horizon::scene::{EntityId, World};
+use horizon::scene::{ComponentId, EntityId, World};
 
 use super::EngineWorkspaceView;
 use super::document::{self, Document, block_text, quoted};
-use super::grass3d::{Canvas3D, GRASS, KIND, Paints, Tab};
+use super::grass3d::{self, Canvas3D, GRASS, KIND, Paints, Tab};
 use super::ground3d::{self, GROUND};
 use super::sculpt3d::Lies;
+use super::world3d::DocumentWorld3D;
 
 /// A kind of place.
 pub(super) struct Biome {
@@ -742,30 +744,46 @@ enum Finds {
 }
 
 /// Where plants may stand. What was found out about a cell is known until the stroke ends.
-#[derive(Default)]
 struct Rules {
-    cells: HashMap<IVec2, Finds>,
+    /// Cells to each side of the middle of the field, and what is at each of them, row by row. `None` for one that nobody has asked for.
+    half: IVec2,
+    cells: Vec<Option<Finds>>,
     waters: Waters,
 }
 
+/// Metres around a field in which paths and water count as well.
+const BESIDE: f32 = 4.0;
+
 impl Rules {
-    fn of(world: &World) -> Self {
+    fn new(size: Vec2, waters: Waters) -> Self {
+        let half = ((size.abs() * 0.5 + BESIDE) / CELL).ceil().min(Vec2::splat(4096.0)).as_ivec2();
+        Self { half, cells: vec![None; (4 * half.x * half.y) as usize], waters }
+    }
+
+    fn of(world: &World, size: Vec2) -> Self {
         let mut waters = Waters::default();
         let lakes = world.query::<Water3D>().map(|(id, _)| id);
         let mut ids: Vec<_> = lakes.chain(world.query::<River3D>().map(|(id, _)| id)).collect();
         ids.sort_unstable();
         ids.dedup();
         waters.settle(world, &ids, None);
-        Self { cells: HashMap::new(), waters }
+        Self::new(size, waters)
+    }
+
+    fn at(&self, cell: IVec2) -> Option<usize> {
+        let place = cell + self.half;
+        let is_inside = place.cmpge(IVec2::ZERO).all() && place.cmplt(2 * self.half).all();
+        is_inside.then(|| (place.y * 2 * self.half.x + place.x) as usize)
     }
 
     /// Finds out about cells that nobody has asked for yet. `middle` is that of the field, and `path` says how much of one there is.
-    fn look(&mut self, cells: &HashSet<IVec2>, middle: Vec3, world: &World, land: Option<&Lies>, path: impl Fn(Vec3) -> f32) {
-        let new: Vec<_> = cells.iter().copied().filter(|cell| !self.cells.contains_key(cell)).collect();
+    fn look(&mut self, cells: &[(IVec2, f32)], middle: Vec3, world: &World, land: Option<&Lies>, path: impl Fn(Vec3) -> f32) {
+        let new = cells.iter().filter_map(|(cell, _)| Some((*cell, self.at(*cell)?))).filter(|(_, at)| self.cells[*at].is_none());
+        let new: Vec<_> = new.collect();
         if new.is_empty() {
             return;
         }
-        let at = |cell: &IVec2| {
+        let at = |(cell, _): &(IVec2, usize)| {
             let place = (cell.as_vec2() + 0.5) * CELL;
             Vec3::new(middle.x + place.x, middle.y, middle.z + place.y)
         };
@@ -778,7 +796,7 @@ impl Rules {
                 new.iter().map(at).map(|place| ground(place).map_or(place, |hit| hit.point)).collect()
             }
         };
-        for (cell, on) in new.into_iter().zip(on) {
+        for ((_, at), on) in new.into_iter().zip(on) {
             let deep = self.waters.surface(on).map(|level| level - on.y).filter(|deep| *deep > 0.0);
             let above = || physics?.raycast(on + Vec3::Y * OVER.1, Vec3::NEG_Y, OVER.1 - OVER.0, Filter::default());
             let lies = match deep {
@@ -786,13 +804,13 @@ impl Rules {
                 None if path(on) >= PATH || above().is_some() => Finds::Taken,
                 None => Finds::Free,
             };
-            self.cells.insert(cell, lies);
+            self.cells[at] = Some(lies);
         }
     }
 
     /// Whether something may stand in a cell.
     fn allow(&self, cell: IVec2, keeps: &Keeps) -> bool {
-        let lies = |cell: IVec2| self.cells.get(&cell).copied().unwrap_or(Finds::Free);
+        let lies = |cell: IVec2| self.at(cell).and_then(|at| self.cells[at]).unwrap_or(Finds::Free);
         let around = |metres: f32, what: fn(Finds) -> bool| {
             let ring = |metres: f32| (0..8).map(move |step| Vec2::from_angle(step as f32 * std::f32::consts::FRAC_PI_4) * (metres / CELL));
             metres > 0.0 && ring(metres).chain(ring(metres * 0.5)).any(|way| what(lies(cell + way.round().as_ivec2())))
@@ -808,6 +826,19 @@ impl Rules {
             && !around(keeps.off[0], is_water)
             && !around(keeps.off[1], |finds| finds == Finds::Taken)
     }
+}
+
+/// The cells that are nearer than `reach` to one of `places`, and how far away the nearest of these is.
+fn around(places: &[Vec2], reach: f32) -> Vec<(IVec2, f32)> {
+    let corners = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    let (low, high) = places.iter().fold(corners, |(low, high), place| (low.min(*place), high.max(*place)));
+    let (low, high) = (((low - reach) / CELL).floor().as_ivec2(), ((high + reach) / CELL).floor().as_ivec2());
+    let square = (low.y..=high.y).flat_map(|z| (low.x..=high.x).map(move |x| IVec2::new(x, z)));
+    let nearest = |cell: IVec2| {
+        let middle = (cell.as_vec2() + 0.5) * CELL;
+        places.iter().map(|place| middle.distance_squared(*place)).fold(f32::INFINITY, f32::min).sqrt()
+    };
+    square.map(|cell| (cell, nearest(cell))).filter(|(_, far)| *far < reach).collect()
 }
 
 /// Whether a cell lies in one of the patches that some plants grow in. About half of all do, and the same ones in each stroke.
@@ -843,20 +874,17 @@ pub(super) struct Stroke {
     weights: HashMap<IVec2, f32>,
     /// The trees that stood in the middle of such a place before the stroke, and how dense they are where nobody has painted. A stroke
     /// that begins at the edge of a wood and goes along inside of it makes no second edge there.
-    stood: Option<(PlantPaint, f32)>,
-    /// When the scene last got what was painted, and what it hasn't got yet.
-    shown: Option<Instant>,
+    stood: Option<(Arc<PlantPaint>, f32)>,
 }
-
-/// Seconds between two looks at a stroke. A biome has dozens of plants, and each look is as much work for all of them.
-const LOOKS: f32 = 0.12;
 
 /// What a stroke changes in the blades, or in the kinds of a plant that were painted alike so far.
 struct Sown {
+    /// Their places in the document, and the same ones in the world of the view.
     components: Vec<usize>,
-    paint: PlantPaint,
+    ids: Vec<ComponentId>,
+    paint: Arc<PlantPaint>,
     /// What was painted before the stroke.
-    before: PlantPaint,
+    before: Arc<PlantPaint>,
     zone: Zone,
     /// How dense it is where nobody has painted.
     usual: f32,
@@ -864,8 +892,6 @@ struct Sown {
     density: f32,
     tall: Option<f32>,
     keeps: Keeps,
-    /// Whether the scene doesn't have all of it yet.
-    is_new: bool,
 }
 
 /// Gets everything ready that a biome paints. `density` thins out all of its plants.
@@ -874,7 +900,7 @@ pub(super) fn begin(
     index: usize,
     which: usize,
     density: f32,
-    (root, world, terrain): (&Path, &World, (&Terrain3D, glam::Affine3)),
+    (root, scene, terrain): (&Path, &DocumentWorld3D, (&Terrain3D, glam::Affine3)),
 ) -> Result<Stroke, String> {
     let biome = &BIOMES[which];
     let field = all_of(document, index, GRASS).next().ok_or("There is no field of plants to paint in")?;
@@ -882,11 +908,13 @@ pub(super) fn begin(
         let usual = text(document, (index, component), "density").and_then(|text| document::number(&text)).unwrap_or(1.0);
         (text(document, (index, component), "painted").unwrap_or_default(), usual)
     };
+    let known = scene.components_of(document, index);
     let read = |components: Vec<usize>, (own, zone): (f32, Zone), tall, keeps| {
         let (painted, usual) = painted(components[0]);
         let paint = PlantPaint::read(&painted).ok_or("What was painted in this field can't be read, so it isn't painted over")?;
-        let before = paint.clone();
-        Ok::<_, String>(Sown { components, paint, before, zone, usual, density: own * density, tall, keeps, is_new: false })
+        let paint = Arc::new(paint);
+        let ids = components.iter().filter_map(|component| known[*component]).collect();
+        Ok::<_, String>(Sown { components, ids, before: paint.clone(), paint, zone, usual, density: own * density, tall, keeps })
     };
     let goes = if biome.grass == Zone::Rim { GOES } else { ALL };
     let mut sown = vec![read(vec![field], (biome.blades[0], biome.grass), Some(biome.blades[1]), Keeps::off(0.0, 0.0))?];
@@ -930,13 +958,12 @@ pub(super) fn begin(
         sown,
         ground,
         kept,
-        rules: Rules::of(world),
+        rules: Rules::of(&scene.world, Vec2::new(size.x, size.z)),
         is_base,
         amount,
         floor: biome.floor,
         weights: HashMap::new(),
         stood,
-        shown: None,
     })
 }
 
@@ -945,11 +972,15 @@ impl Stroke {
     pub fn dab(
         &mut self,
         document: &mut Document,
-        (world, canvas): (&World, &Canvas3D),
+        (world, canvas): (&mut World, &Canvas3D),
         places: &[Vec3],
         (radius, strength): (f32, f32),
         erase: bool,
-    ) -> Result<(), String> {
+    ) {
+        if places.is_empty() {
+            return;
+        }
+        let _slow = SlowRender::scope("a stroke with a biome", "paint");
         let kept = self.kept;
         if let Some(ground) = &mut self.ground {
             let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
@@ -958,19 +989,9 @@ impl Stroke {
         }
         let middle = self.middle;
         let own: Vec<_> = places.iter().map(|place| Vec2::new(place.x - middle.x, place.z - middle.z)).collect();
-        let around = |reach: f32| {
-            let mut cells = HashSet::new();
-            for place in &own {
-                let (low, high) = (((place - reach) / CELL).floor().as_ivec2(), ((place + reach) / CELL).floor().as_ivec2());
-                let square = (low.y..=high.y).flat_map(|z| (low.x..=high.x).map(move |x| IVec2::new(x, z)));
-                cells.extend(square.filter(|cell| ((cell.as_vec2() + 0.5) * CELL).distance_squared(*place) < reach * reach));
-            }
-            cells
-        };
         // What has got more weight now. Going over a place again doesn't widen it, so its edge stays soft.
         let mut under = vec![];
-        for cell in around(radius) {
-            let far = own.iter().map(|place| ((cell.as_vec2() + 0.5) * CELL).distance(*place)).fold(f32::INFINITY, f32::min);
+        for (cell, far) in around(&own, radius) {
             let weight = self.weights.entry(cell).or_default();
             let more = (weight_at(far / radius) - *weight).max(0.0) * strength.clamp(0.0, 1.0);
             *weight += more;
@@ -986,7 +1007,8 @@ impl Stroke {
                 let lies = ground.map_or([1.0, 0.0, 0.0, 0.0], |ground| ground.lay(place));
                 (0..3).filter(|at| kept[*at]).map(|at| lies[at + 1]).sum::<f32>()
             };
-            self.rules.look(&around(radius + furthest + CELL), middle, world, canvas.land.as_ref(), path);
+            let _slow = SlowRender::scope("where plants may stand", "find out");
+            self.rules.look(&around(&own, radius + furthest + CELL), middle, world, canvas.land.as_ref(), path);
         }
         let stood = self.stood.as_ref().filter(|_| !erase);
         let known = |(cell, weight): &(IVec2, f32)| {
@@ -996,7 +1018,10 @@ impl Stroke {
         let weights: Vec<_> = under.iter().map(known).collect();
         // Where something may stand, for each way of keeping off.
         let mut free: Vec<(Keeps, Vec<bool>)> = vec![];
-        for Sown { paint, before, zone, usual, density, tall, keeps, is_new, .. } in &mut self.sown {
+        let mut shown = std::mem::take(world.resources.get_or_default::<Plants3D>());
+        for Sown { ids, paint, before, zone, usual, density, tall, keeps, .. } in &mut self.sown {
+            let mut is_new = false;
+            let painted = Arc::make_mut(paint);
             let (zone, density) = if erase { (ALL, 0.0) } else { (*zone, *density) };
             // What goes away goes everywhere.
             let known = (density > 0.0).then(|| {
@@ -1010,39 +1035,29 @@ impl Stroke {
                 let old = before.at(place).unwrap_or(*usual);
                 let weight = if zone == Zone::Edge { weights[at] } else { *own };
                 let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight) } else { 0.0 };
-                *is_new |= paint.dab(self.size, *usual, place, SPOT, new, 1.0);
+                is_new |= painted.dab(self.size, *usual, place, SPOT, new, 1.0);
                 if let Some(tall) = tall.filter(|_| !erase) {
-                    *is_new |= paint.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight), 1.0);
+                    is_new |= painted.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight), 1.0);
                 }
             }
+            if is_new {
+                ids.iter().for_each(|id| shown.paint(*id, paint.clone()));
+            }
         }
-        if self.shown.is_none_or(|shown| shown.elapsed().as_secs_f32() >= LOOKS) { self.show(document) } else { Ok(()) }
-    }
-
-    /// Gives the scene what was painted since the last time.
-    fn show(&mut self, document: &mut Document) -> Result<(), String> {
-        self.shown = Some(Instant::now());
-        let new: Vec<_> = self.sown.iter().filter(|sown| sown.is_new).collect();
-        // Making the text takes milliseconds for each, and there are more than a dozen.
-        let texts: Vec<_> = std::thread::scope(|scope| {
-            let all: Vec<_> = new.iter().map(|sown| scope.spawn(|| format!("\"{}\"", sown.paint.text()))).collect();
-            all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
-        });
-        let values = new.iter().zip(texts).flat_map(|(sown, text)| sown.components.iter().map(move |component| (*component, text.clone())));
-        let values = values.collect();
-        self.sown.iter_mut().for_each(|sown| sown.is_new = false);
-        document.preview_fields(self.index, "painted", values)
+        *world.resources.get_or_default::<Plants3D>() = shown;
     }
 
     /// All of it is one step of undo, the text and the mask.
-    pub fn end(mut self, document: &mut Document, before: String, keep: bool) -> Result<(), String> {
-        let shown = if keep { self.show(document) } else { Ok(()) };
+    pub fn end(self, document: &mut Document, before: String, keep: bool) -> Result<(), String> {
+        let new = self.sown.iter().filter(|sown| sown.paint != sown.before);
+        let texts = new.map(|sown| (&*sown.paint, sown.components.clone())).collect();
+        let written = if keep { grass3d::write(document, self.index, texts) } else { Ok(()) };
         match self.ground.filter(ground3d::Stroke::has_changed) {
             Some(ground) => ground.end(document, before, keep),
             None if keep => document.finish_edit(before),
             None => document.cancel_edit(before),
         }
-        shown
+        written
     }
 }
 
@@ -1161,7 +1176,11 @@ mod tests {
             let lies = if x < -10 { Finds::Water((-10 - x) as f32 * 0.1) } else if x > 10 { Finds::Taken } else { Finds::Free };
             (IVec2::new(x, 0), lies)
         });
-        let rules = Rules { cells: cells.collect(), waters: Waters::default() };
+        let mut rules = Rules::new(Vec2::splat(20.0), Waters::default());
+        for (cell, lies) in cells {
+            let at = rules.at(cell).unwrap();
+            rules.cells[at] = Some(lies);
+        }
         let first = |keeps: Keeps| (-20..20).find(|x| rules.allow(IVec2::new(*x, 0), &keeps)).unwrap();
         let last = |keeps: Keeps| (-20..20).rev().find(|x| rules.allow(IVec2::new(*x, 0), &keeps)).unwrap();
         let blades = Keeps::off(0.0, 0.0);

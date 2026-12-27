@@ -1,13 +1,18 @@
 //! Paints grass and other plants on the ground in the 3D view, and lets them grow there. The tool that pulls the faces of
 //! blocks is a brush where a field of plants, a [ground of layers](super::ground3d) or [land](super::sculpt3d) is chosen.
+//!
+//! While the brush is down the view shows its paint without a word in the document, which gets the text once at the end.
+
+use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3};
 use horizon::components3d::{
     AssetPath, Collider3D, ColliderShape3D, Terrain3D, GroundPart3D, Mesh3D, PlantField3D, PlantKind3D, PlantPaint,
     Plants3D,
 };
+use horizon::core::diagnostics::SlowRender;
 use horizon::physics3d::{Filter, Physics3D};
-use horizon::scene::{EntityId, Spatial, Transform3D, World};
+use horizon::scene::{ComponentId, EntityId, Spatial, Transform3D, World};
 use horizon::terrain;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -155,7 +160,9 @@ enum On {
 /// What a stroke changes in one component.
 struct Painted {
     component: usize,
-    paint: PlantPaint,
+    /// The same component in the world of the view.
+    id: ComponentId,
+    paint: Arc<PlantPaint>,
     /// How dense it is where nobody has painted.
     usual: f32,
 }
@@ -331,6 +338,7 @@ pub(super) fn grow(
     changed: bool,
     provide: impl FnOnce(&mut horizon::scene::World),
 ) -> bool {
+    let _slow = SlowRender::scope("plants of the scene", "grow");
     let world = &mut scene.world;
     if changed || !world.resources.contains::<Physics3D>() {
         provide(world);
@@ -558,6 +566,7 @@ impl EngineWorkspaceView {
             Paints::Everything => [of(GRASS).into_iter().take(1).collect(), of(KIND)].concat(),
             Paints::Biome(_) => vec![],
         };
+        view.read_now(document);
         let (Some(component), Some(id)) = (components.first().copied(), view.scene.id_of(index)) else { return false };
         let world = &view.scene.world;
         let Some(place) = world.world_matrix(id) else { return false };
@@ -568,20 +577,15 @@ impl EngineWorkspaceView {
             begun.map(On::Ground)
         } else {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
-            let kinds = world.entity(id).into_iter().flat_map(|it| it.components::<PlantKind3D>());
-            let kinds: Vec<f32> = kinds.map(|kind| kind.density).collect();
-            let all = of(KIND);
+            let known = view.scene.components_of(document, index);
             let read = |component: usize| {
-                // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
                 let fields = &document.entities[index].components[component].fields;
                 let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
                 let paint = PlantPaint::read(&painted.unwrap_or_default())
                     .ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
-                let usual = match all.iter().position(|at| *at == component) {
-                    Some(at) => kinds.get(at).copied().unwrap_or(1.0),
-                    None => field.density,
-                };
-                Ok::<_, String>(Painted { component, paint, usual })
+                let id = known[component].ok_or("The view doesn't show these plants")?;
+                let usual = world.component::<PlantKind3D>(id).map_or(field.density, |kind| kind.density);
+                Ok::<_, String>(Painted { component, id, paint: Arc::new(paint), usual })
             };
             let (middle, height, size) = (place.translation.into(), paints == Paints::Height, field.size);
             let painted: Result<Vec<_>, _> = components.iter().map(|component| read(*component)).collect();
@@ -611,12 +615,13 @@ impl EngineWorkspaceView {
     fn begin_place(&mut self, index: usize, which: usize, point: Vec2, area: Rect, erase: bool) -> bool {
         self.prepare_biome(which);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        view.read_now(document);
         let world = &view.scene.world;
         let Some(id) = view.scene.id_of(index) else { return false };
         let Some(terrain) = world.get::<Terrain3D>(id).zip(world.world_matrix(id)) else { return false };
         let before = document.source.clone();
         let Brush { strength, density, .. } = view.brush;
-        match biomes3d::begin(document, index, which, density, (&view.library.root, world, terrain)) {
+        match biomes3d::begin(document, index, which, density, (&view.library.root, &view.scene, terrain)) {
             Ok(place) => {
                 let on = On::Biome(Box::new(place));
                 view.brush.stroke = Some(Stroke { on, erase, strength, wanted: 1.0, last: None, before });
@@ -650,27 +655,24 @@ impl EngineWorkspaceView {
             On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
             On::Land(_) => {}
             On::Biome(place) => {
-                let result = place.dab(document, (&view.scene.world, canvas), &places, (radius, strength), stroke.erase);
-                self.result(result);
+                place.dab(document, (&mut view.scene.world, canvas), &places, (radius, strength), stroke.erase);
             }
-            On::Plants { index, size, middle, height, painted } => {
-                let mut result = Ok(());
-                for Painted { component, paint, usual } in painted {
+            On::Plants { size, middle, height, painted, .. } => {
+                for Painted { id, paint, usual, .. } in painted {
                     let mut changed = false;
+                    let shown = Arc::make_mut(paint);
                     for place in &places {
                         let place = Vec2::new(place.x - middle.x, place.z - middle.z);
                         changed |= if *height {
-                            paint.trim(*size, place, radius, wanted, strength)
+                            shown.trim(*size, place, radius, wanted, strength)
                         } else {
-                            paint.dab(*size, *usual, place, radius, wanted, strength)
+                            shown.dab(*size, *usual, place, radius, wanted, strength)
                         };
                     }
-                    if changed && result.is_ok() {
-                        let text = format!("\"{}\"", paint.text());
-                        result = document.preview_field(*index, Some(*component), "painted", text);
+                    if changed {
+                        view.scene.world.resources.get_or_default::<Plants3D>().paint(*id, paint.clone());
                     }
                 }
-                self.result(result);
             }
         }
     }
@@ -684,7 +686,10 @@ impl EngineWorkspaceView {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
             On::Biome(place) => result = place.end(document, stroke.before, keep),
-            On::Plants { .. } if keep => document.finish_edit(stroke.before),
+            On::Plants { index, painted, .. } if keep => {
+                result = write(document, index, painted.iter().map(|painted| (&*painted.paint, vec![painted.component])).collect());
+                document.finish_edit(stroke.before);
+            }
             On::Plants { .. } => document.cancel_edit(stroke.before),
         }
         self.result(result);
@@ -701,6 +706,23 @@ impl EngineWorkspaceView {
         view.brush.resize(paints, *key == Key::RightBracket);
         true
     }
+}
+
+/// Writes what is painted into the components of an entity that have it. Those whose text is the same already stay as they are.
+pub(super) fn write(document: &mut Document, index: usize, painted: Vec<(&PlantPaint, Vec<usize>)>) -> Result<(), String> {
+    let _slow = SlowRender::scope("what was painted", "write as text");
+    // Each of them takes milliseconds, and a wood has dozens of kinds.
+    let texts: Vec<_> = std::thread::scope(|scope| {
+        let all: Vec<_> = painted.iter().map(|(paint, _)| scope.spawn(|| format!("\"{}\"", paint.text()))).collect();
+        all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
+    });
+    let is_there = |component: usize, text: &str| {
+        let fields = &document.entities[index].components[component].fields;
+        document::field_value(fields, &document.source, &["painted"]).unwrap_or("\"\"") == text
+    };
+    let all = painted.into_iter().zip(&texts).flat_map(|((_, components), text)| components.into_iter().map(move |at| (at, text.clone())));
+    let new: Vec<_> = all.filter(|(component, text)| !is_there(*component, text)).collect();
+    if new.is_empty() { Ok(()) } else { document.preview_fields(index, "painted", new) }
 }
 
 impl Stroke {
@@ -766,10 +788,8 @@ mod tests {
         assert_eq!(brush.active(&land), Some(Paints::Everything), "nobody would see which one it paints");
     }
 
-    /// All kinds at once are painted in one stroke, and one step back takes all of it away. The brush for one of them leaves the
-    /// others as they are, and with Ctrl it takes them away.
-    #[test]
-    fn a_stroke_paints_the_blades_and_every_kind_of_plant() {
+    /// A floor with a field on it, in which nothing grows yet, two kinds of plants, and the brush out for it.
+    fn meadow() -> EngineWorkspaceView {
         let source = "scene 3d\nentity Ground {\n  position: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\n\
                       entity Meadow {\n  PlantField3D grass { size: (16, 4, 16), density: 0 },\n}\n";
         let mut view = EngineWorkspaceView::new();
@@ -781,17 +801,86 @@ mod tests {
         view.spawn_3d(Path::new("fern.glb"), None, Some(Vec3::ZERO));
         assert_eq!(view.view3d.get_mut().as_ref().unwrap().brush.chosen[Mode::Foliage as usize], Some(Paints::Kind(0)));
         view.spawn_3d(Path::new("stone.glb"), None, Some(Vec3::ZERO));
+        view
+    }
+
+    /// Looks down at the middle of the field with this brush.
+    fn take(view: &mut EngineWorkspaceView, paints: Paints) {
+        let held = view.view3d.get_mut().as_mut().unwrap();
+        held.read_now(view.document.as_ref().unwrap());
+        grow(&mut held.scene, &[], true, |_| {});
+        held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        held.brush.choose(paints);
+        held.brush.strength = 1.0;
+    }
+
+    /// What the brush paints is seen while it is down, without a word in the document. That gets the text once at the end, and then nothing
+    /// grows anew, because each kind of plant stays the component it was.
+    #[test]
+    fn a_stroke_is_seen_before_the_document_has_it() {
+        let mut view = meadow();
+        let area = Rect::new(0.0, 0.0, 640.0, 480.0);
+        let ids = |view: &mut EngineWorkspaceView| {
+            let scene = &view.view3d.get_mut().as_ref().unwrap().scene;
+            scene.components_of(view.document.as_ref().unwrap(), 1).into_iter().map(Option::unwrap).collect::<Vec<_>>()
+        };
+        let shown = |view: &mut EngineWorkspaceView, field| {
+            let scene = &mut view.view3d.get_mut().as_mut().unwrap().scene;
+            let mut frames = 0;
+            while grow(scene, &[(field, Vec3::ZERO)], false, |_| {}) {
+                frames += 1;
+            }
+            frames
+        };
+        let sown = |view: &mut EngineWorkspaceView, id| {
+            let plants = view.view3d.get_mut().as_ref().unwrap().scene.world.resources.get::<Plants3D>().unwrap();
+            plants.sown(id).unwrap().clone()
+        };
+        let let_go = |view: &mut EngineWorkspaceView| {
+            view.view3d.get_mut().as_mut().unwrap().read_now(view.document.as_ref().unwrap());
+        };
+        take(&mut view, Paints::Everything);
+        let (bare, own) = (view.document.as_ref().unwrap().source.clone(), ids(&mut view));
+        shown(&mut view, own[0]);
+        assert!(sown(&mut view, own[1]).places.is_empty());
+
+        assert!(view.begin_stroke(area.center(), area, false, false));
+        assert_eq!(view.document.as_ref().unwrap().source, bare);
+        assert_eq!(shown(&mut view, own[0]), 1);
+        let painted = sown(&mut view, own[1]);
+        assert!(!painted.places.is_empty());
+        view.end_stroke(true);
+        assert_eq!(view.document.as_ref().unwrap().source.matches("painted: \"").count(), 3);
+        let_go(&mut view);
+        assert_eq!((ids(&mut view), shown(&mut view, own[0])), (own.clone(), 0));
+        assert!(Arc::ptr_eq(&painted, &sown(&mut view, own[1])));
+
+        // One that is broken off goes back to what the document says.
+        assert!(view.begin_stroke(area.center(), area, true, false));
+        shown(&mut view, own[0]);
+        assert!(sown(&mut view, own[1]).places.len() < painted.places.len());
+        view.end_stroke(false);
+        let_go(&mut view);
+        shown(&mut view, own[0]);
+        assert_eq!(sown(&mut view, own[1]), painted);
+        // And so does a step back, where the text goes away as a whole.
+        view.document.as_mut().unwrap().undo();
+        let_go(&mut view);
+        shown(&mut view, own[0]);
+        assert!(ids(&mut view) == own && sown(&mut view, own[1]).places.is_empty());
+    }
+
+    /// All kinds at once are painted in one stroke, and one step back takes all of it away. The brush for one of them leaves the
+    /// others as they are, and with Ctrl it takes them away.
+    #[test]
+    fn a_stroke_paints_the_blades_and_every_kind_of_plant() {
+        let mut view = meadow();
         let bare = view.document.as_ref().unwrap().source.clone();
         assert_eq!(view.document.as_ref().unwrap().entities.len(), 2, "they are kinds of plants and no entities");
 
         let area = Rect::new(0.0, 0.0, 640.0, 480.0);
         let paint = |view: &mut EngineWorkspaceView, paints, erase| {
-            let held = view.view3d.get_mut().as_mut().unwrap();
-            held.scene.read(view.document.as_ref().unwrap());
-            grow(&mut held.scene, &[], true, |_| {});
-            held.stage.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
-            held.brush.choose(paints);
-            held.brush.strength = 1.0;
+            take(view, paints);
             assert!(view.begin_stroke(area.center(), area, erase, false));
             view.end_stroke(true);
             let document = view.document.as_ref().unwrap();
