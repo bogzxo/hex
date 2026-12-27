@@ -27,6 +27,7 @@ use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
+use crate::look::files::kind_of;
 use crate::look::parts::{Joins, Weight};
 use crate::look::{Button, Icon, Look, Shape, Tone, choose, height, icon, line, say, space, text};
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
@@ -406,14 +407,12 @@ impl HexApp {
             && tab_rect.height > 8.0
             && tab_rect.width >= 420.0;
         let entity_open = self.module_enabled(crate::modules::ModuleId::Engine)
-            && matches!(
-                self.editor
-                    .active_tab()
-                    .filter(|tab| !tab.is_diff())
-                    .and_then(|tab| tab.path())
-                    .and_then(crate::workspace::hor_kind_icon),
-                Some("layers" | "package")
-            );
+            && self
+                .editor
+                .active_tab()
+                .filter(|tab| !tab.is_diff())
+                .and_then(|tab| tab.path())
+                .is_some_and(|path| kind_of(path).0.is_scene());
         let tkey = (
             [
                 tab_rect.x.round().to_bits(),

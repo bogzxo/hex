@@ -19,7 +19,8 @@ use horizon_ui::Theme;
 
 use super::document::Document;
 use super::{prefab_picture, prefabs};
-use crate::look::{Family, Icon, Look, card, icon, parts, space};
+use crate::look::files::{self, Kind, ends_with};
+use crate::look::{Look, card, icon, space};
 
 /// The longest side of a thumbnail in a row, a list or the gutter.
 const SMALL: u32 = 64;
@@ -302,12 +303,6 @@ impl Drop for ThumbCache {
     }
 }
 
-/// Whether `text` ends with `ending`, whatever its case.
-fn ends_with(text: &str, ending: &str) -> bool {
-    text.len() >= ending.len()
-        && text.as_bytes()[text.len() - ending.len()..].eq_ignore_ascii_case(ending.as_bytes())
-}
-
 /// Whether a picture can be made of the file.
 pub(super) fn drawable(path: &Path) -> bool {
     path.file_name()
@@ -319,56 +314,10 @@ pub(super) fn drawable(path: &Path) -> bool {
         })
 }
 
-/// What a file is, by its ending.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Kind {
-    pub icon: Icon,
-    pub family: Family,
-    /// What a card says below its name.
-    pub word: &'static str,
-}
-
-/// The endings of the files of a project, the longer ones first.
-const KINDS: [(&str, Icon, Family, &str); 28] = [
-    ("project.hor", Icon::Gear, Family::Other, "project settings"),
-    (".prefab.hor", Icon::Prefab, Family::Model, "prefab"),
-    (".scene.hor", Icon::Scene, Family::Scene, "scene"),
-    (".layout.hor", Icon::Layout, Family::Other, "layout"),
-    (super::presets3d::ENDING, Icon::Cloud, Family::Weather, "environment"),
-    (".sheet.hor", Icon::Sprite, Family::Motion, "sprite sheet"),
-    (".tiles.hor", Icon::Layers, Family::Scene, "tile set"),
-    (".hor", Icon::Script, Family::Script, "script"),
-    (".png", Icon::Sprite, Family::Material, "sprite"),
-    (".jpg", Icon::Sprite, Family::Material, "sprite"),
-    (".jpeg", Icon::Sprite, Family::Material, "sprite"),
-    (".ase", Icon::Sprite, Family::Material, "sprite"),
-    (".aseprite", Icon::Sprite, Family::Material, "sprite"),
-    (".glb", Icon::Mesh, Family::Model, "model"),
-    (".gltf", Icon::Mesh, Family::Model, "model"),
-    (".obj", Icon::Mesh, Family::Model, "model"),
-    (".fbx", Icon::Mesh, Family::Model, "model"),
-    (".ogg", Icon::Sound, Family::Sound, "sound"),
-    (".wav", Icon::Sound, Family::Sound, "sound"),
-    (".mp3", Icon::Sound, Family::Sound, "sound"),
-    (".flac", Icon::Sound, Family::Sound, "sound"),
-    (".tmx", Icon::Layers, Family::Scene, "tilemap"),
-    (".tsx", Icon::Layers, Family::Scene, "tile set"),
-    (".ldtk", Icon::Layers, Family::Scene, "tilemap"),
-    (".ttf", Icon::File, Family::Other, "font"),
-    (".otf", Icon::File, Family::Other, "font"),
-    (".wgsl", Icon::Script, Family::Material, "shader"),
-    (".json", Icon::File, Family::Other, "file"),
-];
-
-/// What the file is, and its name without the ending that says so.
+/// What a file is and its name without its ending, as [`files::kind_of`] says it. Among the assets a `.tsx` is a tile set and no code.
 pub(super) fn kind_of(path: &Path) -> (Kind, &str) {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let is_one = |ending: &str| if ending.starts_with('.') { ends_with(name, ending) } else { name.eq_ignore_ascii_case(ending) };
-    let known = KINDS.iter().find(|(ending, ..)| is_one(ending));
-    let &(ending, icon, family, word) = known.unwrap_or(&("", Icon::File, Family::Other, "file"));
-    let short = &name[..name.len() - ending.len()];
-    // One that is nothing but its ending keeps it.
-    (Kind { icon, family, word }, if short.is_empty() { name } else { short })
+    let (kind, short) = files::kind_of(path);
+    (if ends_with(path.to_str().unwrap_or_default(), ".tsx") { files::TILE_SET } else { kind }, short)
 }
 
 /// How much of its square the icon of a type fills. Beside the thumbnails of other files a smaller one looks lost.
@@ -380,7 +329,7 @@ const LARGEST_ICON: f32 = 40.0;
 fn paint_kind(canvas: &mut Canvas, theme: &Theme, area: Rect, path: &Path, opacity: f32) {
     let (kind, _) = kind_of(path);
     let px = (area.width.min(area.height) * ICON_SHARE).round().clamp(icon::ARROW, LARGEST_ICON);
-    parts::sign(canvas, area, kind.icon, px, theme.kind(kind.family).with_alpha(opacity));
+    kind.paint(canvas, area, px, kind.color(theme).with_alpha(opacity));
 }
 
 /// A checkerboard behind pictures, so that clear and dark texels are told apart.

@@ -1022,10 +1022,7 @@ impl super::HexApp {
             fits.then(|| NavRow {
                 text: name.to_string(),
                 detail,
-                icon: tab
-                    .path()
-                    .and_then(crate::workspace::hor_kind_icon)
-                    .unwrap_or("file"),
+                icon: "file",
                 target: NavTarget::Tab(tab.id()),
             })
         })
@@ -2133,7 +2130,7 @@ impl super::HexApp {
                 .map(|file| NavRow {
                     detail: folder_of(&file.relative).to_owned(),
                     text: file.file_name,
-                    icon: crate::workspace::hor_kind_icon(&file.path).unwrap_or("file"),
+                    icon: "file",
                     target: NavTarget::File {
                         path: file.path,
                         line,
@@ -2165,7 +2162,7 @@ impl super::HexApp {
                         .file_name()
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| relative.clone()),
-                    icon: crate::workspace::hor_kind_icon(path).unwrap_or("file"),
+                    icon: "file",
                     target: NavTarget::File {
                         path: path.clone(),
                         line: None,
@@ -2217,7 +2214,7 @@ impl super::HexApp {
             rows.push(NavRow {
                 detail: folder_of(&relative).to_owned(),
                 text: name,
-                icon: crate::workspace::hor_kind_icon(path).unwrap_or("file"),
+                icon: "file",
                 target: NavTarget::File {
                     path: path.clone(),
                     line,

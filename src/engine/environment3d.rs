@@ -506,13 +506,13 @@ impl Control {
                 parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), &says, text::SIDE, t.quiet());
                 let track = Rect::new(area.x, head.bottom() + space::TIGHT, area.width, height::BUTTON - line::MARK);
                 let names = STATIONS.map(|(name, _)| name);
-                parts::segments(canvas, font, t, track, &names, is_one_of_it.then_some(along), pointer);
+                parts::segments(canvas, font, t, track, &names, is_one_of_it.then_some(along.round() as usize), pointer);
                 let hint = "From a clear day to a storm: wind, clouds, rain and thunder together. Pull for what is in between. Below 0 \u{b0}C it snows";
                 press(track, Press::Weather, hint);
             }
             Self::Looks(now) => {
                 let track = Rect::new(area.x, area.y, area.width, height::BUTTON - line::MARK);
-                parts::segments(canvas, font, t, track, &LOOKS.map(|(name, _)| name), now.map(|at| at as f32), pointer);
+                parts::segments(canvas, font, t, track, &LOOKS.map(|(name, _)| name), now, pointer);
                 let wide = track.width / LOOKS.len() as f32;
                 for at in 0..LOOKS.len() {
                     let one = Rect::new(track.x + at as f32 * wide, track.y, wide, track.height);

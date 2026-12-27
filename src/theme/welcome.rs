@@ -1301,29 +1301,10 @@ pub fn has_layouts_near(folders: &[PathBuf]) -> bool {
     false
 }
 
-/// Codicon name for a recent path entry (directories vs common code/asset extensions).
+/// The icon of a path in a list. A list of the palette shows a file by its kind.
 #[must_use]
 pub fn file_icon_for_path(path: &Path) -> &'static str {
-    if path.is_dir() {
-        return "folder";
-    }
-    if let Some(icon) = crate::workspace::hor_kind_icon(path) {
-        return icon;
-    }
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some(
-            "rs" | "cs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "cpp" | "h" | "hpp"
-            | "hor",
-        ) => "file_code",
-        Some("md" | "txt") => "book",
-        Some("toml" | "json" | "yaml" | "yml") => "settings_gear",
-        _ => "file",
-    }
+    if path.is_dir() { "folder" } else { "file" }
 }
 
 /// Truncate long names/paths from the middle with `…` (matching C# `HexText.MiddleOf`).

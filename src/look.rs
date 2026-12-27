@@ -10,8 +10,10 @@
 
 mod icons;
 mod button;
+pub mod files;
 pub mod mark;
 pub mod parts;
+pub mod tabs;
 #[cfg(test)]
 mod tests;
 
@@ -258,7 +260,7 @@ pub trait Look {
     /// Something went wrong.
     fn wrong(&self) -> Color;
     /// The ink of a small text that is about this.
-    fn tone(&self, tone: Tone) -> Color {
+    fn of_tone(&self, tone: Tone) -> Color {
         match tone {
             Tone::Quiet => self.quiet(),
             Tone::Go => self.go(),
@@ -410,9 +412,9 @@ impl Look for Theme {
     fn kind(&self, kind: Family) -> Color {
         let [hue, saturation] = match kind {
             Family::Script => [265.0, 0.42],
-            Family::Scene => [24.0, 0.55],
+            Family::Scene => [145.0, 0.4],
             Family::Model => [213.0, 0.4],
-            Family::Motion => [150.0, 0.4],
+            Family::Motion => [180.0, 0.4],
             Family::Material => [340.0, 0.42],
             Family::Sound => [48.0, 0.52],
             Family::Weather => [205.0, 0.5],

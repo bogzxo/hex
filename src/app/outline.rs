@@ -24,19 +24,23 @@ use horizon_ui::{Action, WidgetId};
 mod crumb_piece;
 mod symbol_list;
 
-use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator, Glyph};
+use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator};
 use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
 use super::HexApp;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
+use crate::look::files::kind_of;
+use crate::look::{Tone, height, space};
+use crate::tools::output::count_diagnostics;
+use crate::words::counted;
 use crate::search::{SymbolKind, first_document_symbols};
 
 /// How long the typing has to stop before the outline is worked out again.
 const SETTLE_SECS: f32 = 0.3;
 /// Height of the breadcrumbs row, in the UI's units.
-pub(super) const CRUMB_H: f32 = 26.0;
-/// Room before the first crumb, and above and below each crumb pill (20 px high).
-const CRUMB_LEFT: f32 = 12.0;
-const CRUMB_PAD_Y: f32 = 3.0;
+pub(super) const CRUMB_H: f32 = 28.0;
+/// Room before the first crumb.
+const CRUMB_LEFT: f32 = space::EDGE - space::HAIR;
+const CRUMB_PAD_Y: f32 = (CRUMB_H - height::CHIP) * 0.5;
 /// Room the unified pane header, filter box and the sort buttons take at the top of the outline.
 const HEADER_H: f32 = 102.0;
 /// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
@@ -85,19 +89,6 @@ struct Widgets {
     filter: WidgetId,
     list: WidgetId,
     sorts: [WidgetId; 3],
-}
-
-/// The badge of the file's own crumb: the Devicon logo of its language when it has one, else the
-/// file glyph the Explorer shows for it, tinted the way the Explorer tints it.
-fn file_glyph(name: &str) -> Glyph {
-    let path = Path::new(name);
-    if let Some((logo, color)) = crate::workspace::file_logo(path) {
-        return Glyph::Devicon(logo, color);
-    }
-    Glyph::Codicon(
-        crate::workspace::file_icon_name(path),
-        crate::workspace::file_tint(path),
-    )
 }
 
 /// One button or separator of the breadcrumbs row.
@@ -158,6 +149,8 @@ struct CrumbProbe {
     group: usize,
     /// The tab that the other group shows, and its name.
     beside: Option<(TabId, String)>,
+    /// Which list of problems it was.
+    problems: usize,
 }
 
 fn contains_ci(text: &str, query: &str) -> bool {
@@ -390,6 +383,7 @@ impl HexApp {
             possible: eligible && self.outline_crumbs_possible(),
             group,
             beside: beside.map(|(_, tab)| (tab.id(), tab.name().to_owned())),
+            problems: self.editor.shared_diagnostics().as_ptr() as usize,
         };
         if settled || self.outline_state.crumb_probe.as_ref() != Some(&probe) {
             self.outline_state.crumb_probe = Some(probe);
@@ -715,7 +709,29 @@ impl HexApp {
         if !is_named {
             self.outline_set_crumbs(1 - here, &crumbs.unwrap_or_default());
         }
+        for group in [0, 1] {
+            self.outline_say_problems(group);
+        }
         self.outline_show_crumbs(true);
+    }
+
+    /// Says at the end of the row how much is wrong in the file of the group.
+    fn outline_say_problems(&mut self, group: usize) {
+        let Some(ground) = self.outline_state.crumbs[group].background else { return };
+        let tab = self.editor.shown_in_group(group).and_then(|id| self.editor.tab_by_id(id));
+        let path = tab.and_then(|(_, tab)| tab.path());
+        let here = self.editor.shared_diagnostics().iter().filter(|item| path == Some(&*item.path)).cloned();
+        let says = match count_diagnostics(&here.collect::<Vec<_>>()) {
+            (0, 0) => Default::default(),
+            (0, warnings) => (counted(warnings, "warning"), Tone::Held),
+            (errors, _) => (counted(errors, "error"), Tone::Wrong),
+        };
+        // Only to look at it doesn't draw anything again.
+        if self.ui.get::<CrumbGround>(ground).is_some_and(|ground| ground.says != says)
+            && let Some(ground) = self.ui.get_mut::<CrumbGround>(ground)
+        {
+            ground.says = says;
+        }
     }
 
     /// Puts the crumbs of a group there, unless they are the ones that are there.
@@ -738,39 +754,28 @@ impl HexApp {
             self.ui.remove(id);
         }
         if self.outline_state.crumbs[group].background.is_none() {
-            let background = self.ui.add(CrumbGround);
+            let background = self.ui.add(CrumbGround::default());
             self.outline_state.crumbs[group].background = Some(background);
         }
         let font = self.ui.font.clone();
-        let px = self.theme.typography().body_px(&font) - 1.0;
-        let count = crumbs.len();
-        for (i, crumb) in crumbs.iter().enumerate() {
-            let last = i + 1 == count;
-            // the file's own crumb is semibold with its language badge in front, the others have
-            // their symbol's glyph
-            let active = crumb.kind == CrumbKind::File;
-            let glyph = if active {
-                Some(file_glyph(&crumb.text))
-            } else {
-                crumb.kind.icon().map(|name| Glyph::Codicon(name, None))
-            };
-            let piece = CrumbPiece::new(&crumb.text, glyph, active, px);
-            // 8 px of room each side of the words
+        // The folders are one place, and a press of it shows the file in the Explorer.
+        let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
+        let way = crumbs[..folders].iter().map(|crumb| &*crumb.text).collect::<Vec<_>>().join(" / ");
+        let way = (!way.is_empty()).then(|| (way.as_str(), Some(crumbs[0].target.clone())));
+        let rest = crumbs[folders..].iter().map(|crumb| match crumb.kind {
+            CrumbKind::File => (kind_of(Path::new(&crumb.text)).1, None),
+            _ => (&*crumb.text, Some(crumb.target.clone())),
+        });
+        let words: Vec<_> = way.into_iter().chain(rest).collect();
+        let last = words.len().saturating_sub(1);
+        for (at, (text, target)) in words.into_iter().enumerate() {
+            let piece = CrumbPiece::new(text, at == last);
             let width = piece.width(&font);
             let id = self.ui.add(piece);
-            let target = match crumb.kind {
-                CrumbKind::File => None,
-                _ => Some(crumb.target.clone()),
-            };
-            self.outline_state.crumbs[group].pieces.push(Piece { id, target, width });
-            if !last {
-                // a passive Codicon chevron: a disabled `Button` paints no glyph at all
-                let sep = self.ui.add(CrumbSeparator);
-                self.outline_state.crumbs[group].pieces.push(Piece {
-                    id: sep,
-                    target: None,
-                    width: 20.0,
-                });
+            let pieces = &mut self.outline_state.crumbs[group].pieces;
+            pieces.push(Piece { id, target, width });
+            if at != last {
+                pieces.push(Piece { id: self.ui.add(CrumbSeparator), target: None, width: CrumbSeparator::WIDE });
             }
         }
         self.outline_state.crumbs[group].placed = None;

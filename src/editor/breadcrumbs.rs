@@ -28,18 +28,6 @@ pub enum CrumbKind {
     Field,
 }
 
-impl CrumbKind {
-    /// The icon name C# uses for this piece (`$(symbol-variable)` and the like). The file's own
-    /// icon is the explorer's for that file, so [`CrumbKind::File`] answers `None`.
-    pub const fn icon(self) -> Option<&'static str> {
-        match self {
-            Self::Folder | Self::File => None,
-            Self::Declaration => Some("symbol-variable"),
-            Self::Field => Some("symbol-field"),
-        }
-    }
-}
-
 /// One piece of the breadcrumbs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Crumb {

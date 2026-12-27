@@ -82,9 +82,14 @@ fn shortened(font: &Font, value: &str, room: f32) -> String {
 
 /// An icon in the middle of an area, at a size of [`icon`].
 pub fn sign(canvas: &mut Canvas, area: Rect, icon: Icon, px: f32, ink: Color) {
-    let (font, glyph) = icon.glyph();
+    let (font, character) = icon.glyph();
+    glyph(canvas, area, font, character, px, ink);
+}
+
+/// The same with a character of any font of icons.
+pub(super) fn glyph(canvas: &mut Canvas, area: Rect, font: &Font, character: char, px: f32, ink: Color) {
     let mut bytes = [0; 4];
-    let glyph: &str = glyph.encode_utf8(&mut bytes);
+    let glyph: &str = character.encode_utf8(&mut bytes);
     let size = Vec2::new(font.measure(glyph, px).x, font.line_height(px));
     // On whole pixels, or a thin line is spread over two of them.
     let at = canvas.pixel_scale().max(1.0);
@@ -396,17 +401,17 @@ pub fn tab(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, name: &str, 
     }
 }
 
-/// Names beside each other of which one is chosen. `at` is where the filled one is, between two of them for what is in between.
-pub fn segments(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, names: &[&str], at: Option<f32>, pointer: Option<Vec2>) {
+/// Names beside each other of which one is chosen.
+pub fn segments(canvas: &mut Canvas, font: &Font, t: &Theme, area: Rect, names: &[&str], chosen: Option<usize>, pointer: Option<Vec2>) {
     canvas.rounded_rect(area, corner::BUTTON, t.field());
     let wide = area.width / names.len().max(1) as f32;
-    let one = |at: f32| Rect::new(area.x + at * wide, area.y, wide, area.height);
-    if let Some(at) = at {
+    let one = |at: usize| Rect::new(area.x + at as f32 * wide, area.y, wide, area.height);
+    if let Some(at) = chosen {
         canvas.rounded_rect(one(at).expand(-line::MARK), corner::FIELD, t.filled());
     }
     for (index, name) in names.iter().enumerate() {
-        let place = one(index as f32);
-        let is_chosen = at.is_some_and(|at| at.round() as usize == index);
+        let place = one(index);
+        let is_chosen = chosen == Some(index);
         let ink = if is_chosen || pointer.is_some_and(|point| place.contains(point)) { t.ink() } else { t.quiet() };
         // As large as there is room for all of them.
         let px = if names.iter().all(|name| font.measure(name, text::NAME).x + space::NEAR <= wide) { text::NAME } else { text::SIDE };

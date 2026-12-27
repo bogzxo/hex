@@ -1345,9 +1345,9 @@ impl HexApp {
             return;
         }
         let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
-            let btabs = pane_ui.add(TabStripView::from_labels(
-                BottomTab::ALL.iter().map(|t| t.label()),
-            ));
+            let mut tabs = TabStripView::from_labels(BottomTab::ALL.iter().map(|t| t.label()));
+            tabs.strip.set_face(crate::look::tabs::WORDS);
+            let btabs = pane_ui.add(tabs);
             pane_ui.set_style(
                 btabs,
                 Style {
@@ -2985,22 +2985,15 @@ impl HexApp {
             })
             .collect();
         let item = |s: &crate::editor::TabSummary| {
-            // Scenes, prefabs, layouts and the manifest are told apart on the tab.
-            let icon = s.path.as_deref().and_then(crate::workspace::hor_kind_icon);
             let mut label = s.name.clone();
             if s.external_change == Some(ExternalChangeKind::Deleted) {
                 label.push_str(" (deleted)");
             }
-            if s.dirty {
-                label.push_str(" *");
-            }
-            let item = TabItem::new(format!("tab-{}", s.id.0), label)
+            TabItem::new(format!("tab-{}", s.id.0), label)
+                .with_icon(s.name.clone())
+                .with_unsaved(s.dirty)
                 .with_closable(!s.pinned)
-                .with_slanted(s.preview);
-            match icon {
-                Some(icon) => item.with_icon(icon),
-                None => item,
-            }
+                .with_slanted(s.preview)
         };
         let rows = [0, 1].map(|group| {
             let tabs: Vec<_> = self.editor.tabs_of_group(group).into_iter().map(|place| &summaries[place]).collect();

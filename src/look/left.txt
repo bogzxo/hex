@@ -9,14 +9,11 @@
 2 app/dawn_extras/note.rs
 3 app/documents.rs
 1 app/live_edit.rs
-3 app/outline/crumb_piece.rs
 4 app/outline/symbol_list.rs
 1 app/rename.rs
 1 app/rooms.rs
 1 app/rooms/calls.rs
-1 app/shell/engine_pill.rs
 2 app/shell/frame.rs
-1 app/shell/modes.rs
 1 app/shell/status.rs
 2 app/subwindows.rs
 1 app/terminal.rs
@@ -69,5 +66,5 @@
 1 vcs/merge_widget.rs
 7 vcs/rebase.rs
 31 vcs/widget.rs
-18 workspace/panel.rs
+14 workspace/panel.rs
 6 workspace/quicklook.rs

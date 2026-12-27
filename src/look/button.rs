@@ -196,7 +196,7 @@ impl Button {
         let room = Rect::new(area.x + space::GAP, area.y, (area.width - space::GAP * 2.0).max(0.0), area.height);
         let end = parts::word(ctx.canvas, ctx.font, room, &self.text, text::NAME, ink) + space::NEAR;
         let room = Rect::new(end, area.y, (area.right() - end).max(0.0), area.height);
-        parts::word(ctx.canvas, ctx.font, room, &self.says, text::SIDE, t.tone(self.tone));
+        parts::word(ctx.canvas, ctx.font, room, &self.says, text::SIDE, t.of_tone(self.tone));
     }
 }
 

@@ -12,6 +12,7 @@ use horizon_ui::lists::middle_cut;
 use super::super::thumbs::{self, Shot, Thumb, kind_of};
 use super::super::{Hint, Hit, Region};
 use super::{Around, AssetsDock, Card, Category, Clips, MAP_ENDINGS};
+use crate::look::files::Kind;
 use crate::look::parts::{self, Face, Weight};
 use crate::look::{Icon, Look, OFF, State, card, corner, height, icon, line, space, text};
 use crate::words::counted;
@@ -245,9 +246,9 @@ impl AssetsDock {
                 (Thumb::Ready(shot), _) if row.category == Some(Category::Textures) => brush.fill(picture, shot),
                 (Thumb::Ready(shot), _) => thumbs::paint_shot(brush.canvas, room, shot, 1.0),
                 (thumb, _) => {
-                    let ink = brush.t.kind(row.kind.family);
+                    let ink = row.kind.color(brush.t);
                     let ink = if matches!(thumb, Thumb::Loading) { ink.with_alpha(OFF) } else { ink };
-                    parts::sign(brush.canvas, picture, row.kind.icon, (picture.height * card::SIGN).round(), ink);
+                    row.kind.paint(brush.canvas, picture, (picture.height * card::SIGN).round(), ink);
                 }
             }
             brush.edge(picture, is_chosen);
@@ -360,7 +361,7 @@ impl Brush<'_, '_> {
 }
 
 /// What a file is and how a card names it.
-pub(super) fn named(path: &std::path::Path) -> (thumbs::Kind, Rc<str>) {
+pub(super) fn named(path: &std::path::Path) -> (Kind, Rc<str>) {
     let (kind, short) = kind_of(path);
     (kind, short.into())
 }

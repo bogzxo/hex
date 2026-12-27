@@ -582,12 +582,12 @@ fn the_window_is_named_after_its_file_and_its_folder() {
     let _ = fs::remove_dir_all(&folder);
 }
 
-/// The names in the row of tabs.
+/// The names in the row of tabs, with a star behind those that aren't saved.
 pub(super) fn names(window: &mut Window) -> Vec<String> {
     let app = app(window);
     let host = app.workbench_host.expect("the row of tabs");
     let row = app.ui.get_mut::<DockWorkbenchHost>(host).expect("the row of tabs").center_tabs_mut().expect("the row");
-    row.strip.tabs().iter().map(|tab| tab.label.clone()).collect()
+    row.strip.tabs().iter().map(|tab| format!("{}{}", tab.label, if tab.unsaved { " *" } else { "" })).collect()
 }
 
 fn until_named(window: &mut Window, wanted: &[&str]) {

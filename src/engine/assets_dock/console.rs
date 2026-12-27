@@ -48,7 +48,7 @@ impl AssetsDock {
             Some(count) => format!("{name} {count}"),
         });
         let names = names.each_ref().map(String::as_str);
-        let at = KINDS.iter().position(|(kind, _)| *kind == self.severity).map(|at| at as f32);
+        let at = KINDS.iter().position(|(kind, _)| *kind == self.severity);
         parts::segments(ctx.canvas, font, t, all, &names, at, around.pointer);
         for (at, (kind, name)) in KINDS.into_iter().enumerate() {
             hits.push(Region::new(Rect::new(all.x + at as f32 * one, all.y, one, all.height), Hit::Severity(kind), name));

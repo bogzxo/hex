@@ -855,27 +855,6 @@ impl Widget for CommandPaletteView {
     }
 }
 
-fn file_icon_for_name(name: &str) -> &'static str {
-    let ext = std::path::Path::new(name.trim())
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some(
-            "rs" | "cs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "c" | "cpp" | "h" | "hpp"
-            | "hor" | "java" | "kt",
-        ) => "file-code",
-        Some("md" | "mdx" | "txt" | "rst") => "book",
-        Some("json" | "toml" | "yaml" | "yml" | "ini" | "cfg") => "settings-gear",
-        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "bmp" | "ico") => "file-media",
-        Some("csv" | "tsv" | "xlsx" | "db" | "sqlite") => "table",
-        Some("ipynb") => "notebook",
-        Some("zip" | "tar" | "gz" | "7z" | "rar") => "file-zip",
-        Some("pdf") => "file-pdf",
-        _ => "file",
-    }
-}
-
 fn is_printable_text(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| !c.is_control())
 }
@@ -1300,36 +1279,20 @@ impl CommandPaletteView {
                     t.muted
                 };
 
-                // Leading shared Codicon glyph (with extension-aware file icons for Quick Open).
-                let resolved_icon = if choice.icon == "file" {
-                    file_icon_for_name(&choice.text)
-                } else {
-                    choice.icon.as_str()
-                };
                 // Hosted rows keep their labels in one column, icon or not.
                 let mut text_left = if self.hosted {
                     icon_x + ICON_SLOT_W
                 } else {
                     icon_x
                 };
-                // A file looks as it does in the Explorer, its logo or the tint of its kind.
-                let file = Path::new(&choice.text);
-                let is_file = choice.icon == "file" || crate::workspace::hor_kind_icon(file).is_some_and(|icon| icon == choice.icon);
-                let look = is_file.then(|| crate::workspace::file_look(file)).filter(|_| row.enabled);
-                if let Some((Some(logo), tint)) = look {
-                    let side = ICON_SIZE;
-                    let rect = Rect::new(icon_x, (rr.y + (rr.height - side) * 0.5).round(), side, side);
-                    crate::workspace::ExplorerPanel::draw_devicon_glyph(c, logo, rect, tint.unwrap_or(icon_color), scale);
+                let place = Rect::new(icon_x, rr.y + (rr.height - ICON_SIZE) * 0.5, ICON_SIZE, ICON_SIZE);
+                if choice.icon == "file" {
+                    // A file looks as it does in the Explorer.
+                    let (kind, _) = crate::look::files::kind_of(Path::new(choice.text.trim()));
+                    kind.paint(c, place, ICON_SIZE, if row.enabled { kind.color(t) } else { icon_color });
                     text_left = icon_x + ICON_SLOT_W;
-                } else if let Some(ch) = codicon_char(resolved_icon) {
-                    let icon_color = look.and_then(|(_, tint)| tint).unwrap_or(icon_color);
-                    let icon_rect = Rect::new(
-                        icon_x,
-                        rr.y + (rr.height - ICON_SIZE) * 0.5,
-                        ICON_SIZE,
-                        ICON_SIZE,
-                    );
-                    paint_icon_glyph(c, ch, icon_rect, icon_color, scale, icon_clock());
+                } else if let Some(ch) = codicon_char(&choice.icon) {
+                    paint_icon_glyph(c, ch, place, icon_color, scale, icon_clock());
                     text_left = icon_x + ICON_SLOT_W;
                 }
 

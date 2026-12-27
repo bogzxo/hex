@@ -415,7 +415,7 @@ impl Popover {
 
         let line = Rect::new(area.x, ground.bottom() + space::GAP, area.width, height::BUTTON);
         let chosen = EASINGS.iter().position(|(_, known)| *known == points);
-        parts::segments(ctx.canvas, ctx.font, t, line, &EASING_TITLES, chosen.map(|at| at as f32), pointer);
+        parts::segments(ctx.canvas, ctx.font, t, line, &EASING_TITLES, chosen, pointer);
         let wide = line.width / EASINGS.len() as f32;
         for (index, (name, _)) in EASINGS.iter().enumerate() {
             let place = Rect::new(line.x + index as f32 * wide, line.y, wide, line.height);

@@ -462,8 +462,7 @@ impl EngineWorkspaceView {
             }
         }
         let sides = parts::at_end(&mut area, SIDE * 2.0);
-        let at = if self.list.of_project { 1.0 } else { 0.0 };
-        parts::segments(ctx.canvas, font, t, sides, &["Scene", "Project"], Some(at), pointer);
+        parts::segments(ctx.canvas, font, t, sides, &["Scene", "Project"], Some(usize::from(self.list.of_project)), pointer);
         for (at, hint) in
             ["The places of the open scene, with those that its prefabs bring", "The places of every scene and prefab"].into_iter().enumerate()
         {

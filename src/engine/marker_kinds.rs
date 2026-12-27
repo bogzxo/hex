@@ -1232,7 +1232,7 @@ impl Page<'_> {
         let sides = Rect::new(from, area.y + CELL + space::NEAR, wide.min(area.right() - from).max(0.0), height::BUTTON);
         let chosen = shapes.iter().position(|(shape, ..)| kind.shape == *shape);
         let pointer = self.pointer.filter(|_| self.dialog.types.is_none());
-        parts::segments(self.canvas, self.font, self.t, sides, &shapes.map(|(_, name, _)| name), chosen.map(|at| at as f32), pointer);
+        parts::segments(self.canvas, self.font, self.t, sides, &shapes.map(|(_, name, _)| name), chosen, pointer);
         let wide = sides.width / shapes.len() as f32;
         for (at, (shape, _, hint)) in shapes.into_iter().enumerate() {
             self.press(Rect::new(sides.x + at as f32 * wide, sides.y, wide, sides.height), Press::Shape(shape), hint);

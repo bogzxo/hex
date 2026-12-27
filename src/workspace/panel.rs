@@ -24,10 +24,11 @@ use horizon_ui::theme::TextRole;
 use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
 use crate::bridge::{ActionQueue, AppAction};
+use crate::look::files::{Kind, kind_of};
 use crate::theme::{icon_char, icon_names};
 use crate::vcs::{GitChange, GitStatus};
 use crate::workspace::Workspace;
-use crate::workspace::paths::{file_name_str, file_stem_dotnet, full_path, paths_same};
+use crate::workspace::paths::{file_name_str, full_path, paths_same};
 use crate::workspace::tags::FinderTags;
 use crate::workspace::tree::{ExplorerViewMode, NodeKind, TreeRow};
 use crate::workspace::watch::WorkspaceEvent;
@@ -2134,10 +2135,14 @@ impl ExplorerPanel {
             NodeKind::ProjectPackagesGroup => "package",
             NodeKind::ProjectReference => "project",
             NodeKind::PackageReference => "package",
-            NodeKind::File | NodeKind::NestedFile | NodeKind::SolutionItem => {
-                file_icon_name(row.path.as_deref().unwrap_or_else(|| Path::new(&row.label)))
-            }
+            NodeKind::File | NodeKind::NestedFile | NodeKind::SolutionItem => icon_names::FILE,
         }
+    }
+
+    /// What a row with a file is.
+    fn kind_of_file(row: &TreeRow) -> Option<Kind> {
+        let is_file = matches!(row.kind, NodeKind::File | NodeKind::NestedFile | NodeKind::SolutionItem);
+        is_file.then(|| kind_of(row.path.as_deref().unwrap_or_else(|| Path::new(&row.label))).0)
     }
 
     fn draw_codicon_glyph(
@@ -2158,30 +2163,6 @@ impl ExplorerPanel {
         let pos = rect.min() + (rect.size() - layout.size) * 0.5;
         canvas.draw_text(
             &icons,
-            &layout,
-            Vec2::new(pos.x.round(), pos.y.round()),
-            px,
-            scale.max(1.0),
-            color,
-        );
-    }
-
-    /// A logo of the Devicon font, `glyph` its character, centred in `rect`.
-    pub(crate) fn draw_devicon_glyph(
-        canvas: &mut horizon_graphics::Canvas,
-        glyph: char,
-        rect: Rect,
-        color: Color,
-        scale: f32,
-    ) {
-        let mut buf = [0u8; 4];
-        let text = glyph.encode_utf8(&mut buf);
-        let px = rect.width.min(rect.height).max(1.0);
-        let font = Font::devicons();
-        let layout = font.layout_shared(text, px, &TextOptions::default());
-        let pos = rect.min() + (rect.size() - layout.size) * 0.5;
-        canvas.draw_text(
-            &font,
             &layout,
             Vec2::new(pos.x.round(), pos.y.round()),
             px,
@@ -2461,29 +2442,11 @@ impl ExplorerPanel {
                 } else {
                     ctx.theme.accent.with_alpha(0.9 * alpha)
                 };
-                let logo = (!row.kind.is_folder() && !row.is_leftover)
-                    .then(|| row.path.as_deref().and_then(file_logo))
-                    .flatten();
-                if let Some((glyph, tint)) = logo {
-                    Self::draw_devicon_glyph(
-                        canvas,
-                        glyph,
-                        icon_rect,
-                        tint.with_alpha(alpha),
-                        ctx.scale,
-                    );
+                if let Some(kind) = Self::kind_of_file(row) {
+                    let ink = if row.is_leftover { icon_color } else { kind.color(ctx.theme).with_alpha(alpha) };
+                    kind.paint(canvas, icon_rect, ICON_SIZE, ink);
                 } else {
-                    let tinted = (!row.kind.is_folder() && !row.is_leftover)
-                        .then(|| row.path.as_deref().and_then(file_tint))
-                        .flatten()
-                        .map_or(icon_color, |t| t.with_alpha(0.9 * alpha));
-                    Self::draw_codicon_glyph(
-                        canvas,
-                        Self::row_icon(row),
-                        icon_rect,
-                        tinted,
-                        ctx.scale,
-                    );
+                    Self::draw_codicon_glyph(canvas, Self::row_icon(row), icon_rect, icon_color, ctx.scale);
                 }
 
                 // What git says: the label takes its colour; only active non-clean states
@@ -3313,145 +3276,6 @@ fn git_dot_color(change: GitChange, theme: &Theme) -> Option<Color> {
     }
 }
 
-/// The Devicon logo and colour of a file of a language that has one (C# `HexExplorer`'s
-/// Devicon glyphs), `None` for any other file, which keeps the plain file glyph.
-pub(crate) fn file_logo(path: &Path) -> Option<(char, Color)> {
-    let name = file_name_str(path);
-    let lower = name.to_ascii_lowercase();
-    let (logo, rgb): (&str, [f32; 3]) = match lower.as_str() {
-        "cargo.toml" | "cargo.lock" => ("rust", [0.87, 0.65, 0.52]),
-        "dockerfile" | "docker-compose.yml" | "docker-compose.yaml" => {
-            ("docker", [0.20, 0.58, 0.92])
-        }
-        ".gitignore" | ".gitattributes" | ".gitmodules" => ("git", [0.94, 0.33, 0.20]),
-        "package.json" => ("nodejs", [0.45, 0.73, 0.36]),
-        _ => {
-            let (_, ext) = file_stem_dotnet(&name);
-            match ext.to_ascii_lowercase().as_str() {
-                ".rs" => ("rust", [0.87, 0.65, 0.52]),
-                ".cs" | ".csx" => ("csharp", [0.69, 0.48, 0.85]),
-                ".fs" | ".fsx" => ("fsharp", [0.36, 0.69, 0.82]),
-                ".csproj" | ".fsproj" | ".vbproj" | ".sln" | ".slnx" => {
-                    ("visualstudio", [0.62, 0.42, 0.87])
-                }
-                ".py" | ".pyw" => ("python", [0.36, 0.60, 0.85]),
-                ".md" | ".markdown" => ("markdown", [0.45, 0.70, 0.88]),
-                ".ts" | ".tsx" => ("typescript", [0.29, 0.56, 0.89]),
-                ".js" | ".jsx" | ".mjs" | ".cjs" => ("javascript", [0.95, 0.85, 0.30]),
-                ".html" | ".htm" => ("html", [0.90, 0.38, 0.22]),
-                ".css" => ("css", [0.30, 0.65, 0.95]),
-                ".scss" | ".sass" => ("sass", [0.80, 0.40, 0.60]),
-                ".yaml" | ".yml" => ("yaml", [0.85, 0.40, 0.45]),
-                ".go" => ("go", [0.00, 0.68, 0.85]),
-                ".c" | ".h" => ("c", [0.36, 0.55, 0.74]),
-                ".cpp" | ".hpp" | ".cc" | ".cxx" => ("cpp", [0.36, 0.55, 0.74]),
-                ".java" => ("java", [0.90, 0.45, 0.20]),
-                ".kt" | ".kts" => ("kotlin", [0.62, 0.45, 0.90]),
-                ".php" => ("php", [0.50, 0.55, 0.80]),
-                ".rb" => ("ruby", [0.85, 0.25, 0.25]),
-                ".swift" => ("swift", [0.95, 0.45, 0.25]),
-                ".lua" => ("lua", [0.30, 0.45, 0.85]),
-                ".sh" | ".bash" | ".zsh" => ("bash", [0.54, 0.88, 0.32]),
-                ".ps1" | ".psm1" => ("powershell", [0.33, 0.57, 1.00]),
-                ".vue" => ("vue", [0.25, 0.72, 0.52]),
-                ".svelte" => ("svelte", [0.95, 0.35, 0.20]),
-                ".dart" => ("dart", [0.30, 0.70, 0.90]),
-                ".sql" | ".sqlite" | ".db" => ("sqlite", [0.35, 0.65, 0.85]),
-                _ => return None,
-            }
-        }
-    };
-    Some((
-        horizon_graphics::devicon_char(logo)?,
-        Color::rgba(rgb[0], rgb[1], rgb[2], 1.0),
-    ))
-}
-
-/// How a file is told apart in a list: the logo of its language with its colour, or without one the tint of its kind.
-pub(crate) fn file_look(path: &Path) -> (Option<char>, Option<Color>) {
-    match file_logo(path) {
-        Some((logo, tint)) => (Some(logo), Some(tint)),
-        None => (None, file_tint(path)),
-    }
-}
-
-/// Icon and tint of the `.hor` documents that have a look of their own, told apart by the whole
-/// ending, not the extension. `None` for every other file, a plain `.hor` included.
-fn hor_kind(name: &str) -> Option<(&'static str, [f32; 3])> {
-    let ends_with = |ending: &str| {
-        name.len() >= ending.len()
-            && name.as_bytes()[name.len() - ending.len()..].eq_ignore_ascii_case(ending.as_bytes())
-    };
-    if ends_with(".scene.hor") {
-        Some(("layers", [0.30, 0.58, 0.93]))
-    } else if ends_with(".prefab.hor") {
-        Some(("package", [0.66, 0.47, 0.90]))
-    } else if ends_with(".layout.hor") {
-        Some(("layout", [0.12, 0.66, 0.62]))
-    } else if ends_with(".environment.hor") {
-        Some(("cloud", [0.36, 0.68, 0.86]))
-    } else if name.eq_ignore_ascii_case("project.hor") {
-        Some(("project", [0.55, 0.59, 0.66]))
-    } else {
-        None
-    }
-}
-
-/// The icon of a `.scene.hor`, `.prefab.hor`, `.layout.hor`, `.environment.hor` or `project.hor` document.
-pub(crate) fn hor_kind_icon(path: &Path) -> Option<&'static str> {
-    // Borrowed, not copied: the toolbar asks on every frame.
-    let name = path.file_name()?.to_str()?;
-    hor_kind(name).map(|(icon, _)| icon)
-}
-
-/// A tint for the files that have no Devicon logo but a kind worth telling apart.
-pub(crate) fn file_tint(path: &Path) -> Option<Color> {
-    let name = file_name_str(path);
-    if let Some((_, [r, g, b])) = hor_kind(&name) {
-        return Some(Color::rgba(r, g, b, 1.0));
-    }
-    let (_, ext) = file_stem_dotnet(&name);
-    let rgb = match ext.to_ascii_lowercase().as_str() {
-        ".hor" => [0.96, 0.55, 0.25],
-        ".toml" | ".ini" | ".cfg" | ".props" | ".targets" => [0.62, 0.65, 0.72],
-        ".json" | ".jsonc" => [0.95, 0.80, 0.35],
-        ".xml" | ".xaml" | ".axaml" => [0.55, 0.75, 0.55],
-        ".png" | ".jpg" | ".jpeg" | ".gif" | ".bmp" | ".webp" | ".ico" | ".svg" => {
-            [0.60, 0.80, 0.60]
-        }
-        ".txt" | ".log" => [0.65, 0.68, 0.72],
-        _ => return None,
-    };
-    Some(Color::rgba(rgb[0], rgb[1], rgb[2], 1.0))
-}
-
-/// Map a file path to its Codicon name consistent with `src/theme.rs` and C# `HexExplorer.FileIcon`.
-pub(crate) fn file_icon_name(path: &Path) -> &'static str {
-    let name = file_name_str(path);
-    if let Some((icon, _)) = hor_kind(&name) {
-        return icon;
-    }
-    let (_, ext) = file_stem_dotnet(&name);
-    if ext.eq_ignore_ascii_case(".hex-workspace") {
-        return "folder-library";
-    }
-    if name.eq_ignore_ascii_case("skin.hor") {
-        return "paintcan";
-    }
-    if name.eq_ignore_ascii_case("Cargo.toml") || name.eq_ignore_ascii_case("Cargo.lock") {
-        return "package";
-    }
-    match ext.to_ascii_lowercase().as_str() {
-        ".rs" | ".cs" | ".fs" | ".vb" | ".ts" | ".tsx" | ".js" | ".jsx" | ".py" | ".go" | ".c"
-        | ".cpp" | ".h" | ".hpp" | ".hor" => "file-code",
-        ".json" | ".toml" | ".yaml" | ".yml" | ".xml" | ".props" | ".targets" => "json",
-        ".md" | ".txt" => "file-text",
-        ".sln" | ".slnx" | ".csproj" | ".fsproj" | ".vbproj" => "project",
-        ".png" | ".jpg" | ".jpeg" | ".gif" | ".bmp" | ".webp" | ".ico" | ".svg" => "file-media",
-        _ => icon_names::FILE,
-    }
-}
-
 #[cfg(test)]
 mod name_tests {
     use super::*;
@@ -3536,26 +3360,6 @@ mod empty_state_tests {
                 assert!(stack.description >= stack.heading + EMPTY_HEADING_H);
                 assert!(stack.buttons >= stack.description + EMPTY_DESCRIPTION_H);
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod hor_kind_tests {
-    use super::*;
-
-    #[test]
-    fn scenes_prefabs_layouts_and_the_manifest_look_different() {
-        let icon = |name: &str| file_icon_name(Path::new(name));
-        assert_eq!(icon("levels/Main.scene.hor"), "layers");
-        assert_eq!(icon("coin.Prefab.HOR"), "package");
-        assert_eq!(icon("hud.layout.hor"), "layout");
-        assert_eq!(icon("project.hor"), "project");
-        assert_eq!(icon("theme.hor"), "file-code");
-        assert_eq!(hor_kind_icon(Path::new("theme.hor")), None);
-        for name in ["a.scene.hor", "a.prefab.hor", "a.layout.hor", "project.hor"] {
-            let glyph = hor_kind_icon(Path::new(name)).and_then(icon_char);
-            assert!(glyph.is_some(), "{name} has no glyph");
         }
     }
 }

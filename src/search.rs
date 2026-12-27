@@ -1841,13 +1841,8 @@ impl SearchPanel {
         let path = Path::new(name);
         let side = Self::CHEVRON_PX;
         let icon = Rect::new(place.x, (place.y + (place.height - side) * 0.5).round(), side, side);
-        let (logo, tint) = crate::workspace::file_look(path);
-        let ink = tint.unwrap_or(theme.muted);
-        if let Some(logo) = logo {
-            crate::workspace::ExplorerPanel::draw_devicon_glyph(canvas, logo, icon, ink, scale);
-        } else if let Some(glyph) = crate::theme::Theme::codicon(crate::workspace::file_icon_name(path)) {
-            canvas.text(&self.icon_font, glyph.encode_utf8(&mut [0; 4]), icon.min(), side, ink);
-        }
+        let (kind, _) = crate::look::files::kind_of(path);
+        kind.paint(canvas, icon, side, kind.color(theme));
         let mut x = place.x + side + 5.0;
         for (text, ink) in [(name, theme.text), (folder, theme.muted)] {
             let text = crate::vcs::widget::fit_text(font, text, Self::SMALL_PX, place.right() - x);

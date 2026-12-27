@@ -77,7 +77,8 @@ struct TabRow {
 }
 
 impl TabRow {
-    fn new(strip: TabStripView, theme: Option<Theme>, scales: Option<(f32, f32)>) -> Self {
+    fn new(mut strip: TabStripView, theme: Option<Theme>, scales: Option<(f32, f32)>) -> Self {
+        strip.strip.set_face(crate::look::tabs::FILES);
         let mut ui = Ui::new();
         if let Some(theme) = theme {
             ui.set_theme(theme);

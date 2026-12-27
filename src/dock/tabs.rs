@@ -447,16 +447,8 @@ fn tab_item_for_doc(doc: &DocumentRef) -> TabItem<String> {
         label.push_str("[P] ");
     }
     label.push_str(&doc.title);
-    if doc.modified {
-        label.push_str(" •");
-    }
-    let item = TabItem::new(doc.key.clone(), label).with_closable(!doc.pinned);
-    match doc
-        .path
-        .as_deref()
-        .and_then(crate::workspace::hor_kind_icon)
-    {
-        Some(icon) => item.with_icon(icon),
-        None => item,
-    }
+    TabItem::new(doc.key.clone(), label)
+        .with_icon(doc.title.clone())
+        .with_unsaved(doc.modified)
+        .with_closable(!doc.pinned)
 }

@@ -19,6 +19,7 @@ use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, ThumbCache};
 use super::{Hit, Region};
+use crate::look::files::Kind;
 use crate::look::parts;
 use crate::look::{Density, Look, Rows, State, height, space};
 
@@ -169,7 +170,7 @@ const MAP_ENDINGS: [(&str, &str); 3] = [("_n", "N"), ("_orm", "ORM"), ("_e", "E"
 /// What a card or row shows of a file, made once when the file list changes.
 struct Row {
     /// What the file is by its ending, and its name without that.
-    kind: thumbs::Kind,
+    kind: Kind,
     short: Rc<str>,
     /// The path inside the workspace, with `/`.
     relative: Rc<str>,
