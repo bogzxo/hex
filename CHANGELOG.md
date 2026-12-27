@@ -2,6 +2,12 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 17
+
+### New
+
+- **A new terrain begins with four real grounds:** grass, an earth path to paint, rock that comes by itself where it is steeper than 36 degrees, and the floor of a forest. Hex copies their textures into `textures/grounds` of the project, 19 MB, and nothing is downloaded. Until they come with Hex they are read from the folder in `HEX_GROUNDS`. If they aren't there, the terrain has plain colors as before and the Console says why.
+
 ## Release 16, 27 December 2026
 
 ### What to know first

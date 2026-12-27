@@ -18,6 +18,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod ground3d;
+mod grounds3d;
 mod model_picture;
 mod prefab_picture;
 mod models;

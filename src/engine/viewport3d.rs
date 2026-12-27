@@ -26,7 +26,7 @@ use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
-use super::{blockout, clips, environment3d, particles3d};
+use super::{blockout, clips, environment3d, grounds3d, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::library3d::Library3D;
@@ -1770,6 +1770,8 @@ impl EngineWorkspaceView {
         let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
+        // Why a new terrain has no textures.
+        let mut plain = None;
         // In a prefab it is below the root.
         let top = document.place_for(None);
         let result = if what == "Block" {
@@ -1808,7 +1810,10 @@ impl EngineWorkspaceView {
         } else if what == "Terrain" {
             let Some((_, side)) = sculpt3d::LANDS.iter().find(|(known, _)| *known == name) else { return false };
             let name = document.free_name(top, "Terrain");
-            let parts = sculpt3d::components(document, &root, &name, *side);
+            // A scene without a project has no folder to copy them to.
+            let has_textures = !root.as_os_str().is_empty()
+                && grounds3d::bring(&grounds3d::folder(), &root).map_err(|why| plain = Some(why)).is_ok();
+            let parts = sculpt3d::components(document, &root, &name, *side, has_textures);
             // The brush is what one wants next.
             self.viewport.tool = super::Tool::Rect;
             document.create_group(&name, Vec3::ZERO, parts)
@@ -1837,6 +1842,9 @@ impl EngineWorkspaceView {
             view.go_on_with_row(&name);
         }
         self.result(result);
+        if let Some(why) = plain {
+            self.push_console(why, true);
+        }
         if let Some(index) = added {
             self.lay_path(index, spot);
             self.select(added);
