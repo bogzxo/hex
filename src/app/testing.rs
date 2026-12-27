@@ -137,9 +137,9 @@ impl super::HexApp {
             "test.debug_context" | "test.debug_here" => self.testing_run_here(true),
             "test.run_failed" => self.testing_run_failed(),
             "test.watch_it_fail" => {
-                let path = self.editor.active_path().map(Path::to_path_buf);
-                match path.and_then(|path| Some((self.testing_state.controller.hidl_failure(&path)?, path))) {
-                    Some((function, path)) => self.testing_watch_it_fail(&path, &function),
+                let controller = &self.testing_state.controller;
+                match self.editor.active_path().and_then(|path| controller.hidl_failure(path)) {
+                    Some(request) => self.testing_start(request),
                     None => self.set_status("This file has no failed HIDL test to debug.", true),
                 }
             }
@@ -217,27 +217,6 @@ impl super::HexApp {
         match picked {
             Some(action) => self.testing_apply_panel_action(action),
             None => self.set_status(otherwise, true),
-        }
-    }
-
-    /// Debugs a HIDL test with its history recorded, so it stops at the failure and can
-    /// be stepped back from there. It runs the workspace's code, so it needs a trusted folder.
-    fn testing_watch_it_fail(&mut self, file: &Path, function: &str) {
-        let again = (file.to_owned(), function.to_owned());
-        if !self.testing_may_run(move |app| app.testing_watch_it_fail(&again.0, &again.1)) {
-            return;
-        }
-        let Some(hidl) = crate::tools::hidl::resolve_hidl_binary(None) else {
-            self.set_status("hidl was not found, so the test cannot be debugged.", true);
-            return;
-        };
-        match self
-            .tools
-            .debug
-            .watch_it_fail(hidl, file, Some(function))
-        {
-            Ok(()) => self.set_status(format!("Running {function} under the debugger..."), false),
-            Err(error) => self.set_status(error, true),
         }
     }
 
@@ -599,7 +578,6 @@ impl super::HexApp {
         match action {
             TestPanelAction::RunAll => self.testing_run_all(),
             TestPanelAction::RunFailed => self.testing_run_failed(),
-            TestPanelAction::WatchItFail { path, function } => self.testing_watch_it_fail(&path, &function),
             TestPanelAction::Refresh => self.testing_refresh(),
             TestPanelAction::Cancel => self.testing_state.controller.cancel(),
             TestPanelAction::Run {
@@ -649,7 +627,7 @@ fn under_attributes(lines: &[String], line: usize) -> usize {
 mod tests {
     #[test]
     fn an_attribute_belongs_to_the_test_below_it() {
-        let lines = "func test_a(): bool => true;\n@scene(scenes.Level)\n@slow\nfunc test_b(): bool => true;\n@scene(scenes.Level) func test_c(): bool => true;\n#[test]\nfn d() {}\n@end";
+        let lines = "test \"a\" { }\n@scene(scenes.Level)\n@slow\ntest \"b\" { }\n@scene(scenes.Level) test \"c\" { }\n#[test]\nfn d() {}\n@end";
         let lines: Vec<String> = lines.lines().map(str::to_owned).collect();
         let found: Vec<_> = (1..=9).map(|line| super::under_attributes(&lines, line)).collect();
         assert_eq!(found, [1, 4, 4, 4, 5, 7, 7, 9, 9]);

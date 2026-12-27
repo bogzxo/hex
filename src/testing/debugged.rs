@@ -6,7 +6,6 @@
 use std::io::{BufRead as _, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -17,7 +16,7 @@ use super::model::{TestCase, TestKind, TestProject};
 use super::runners::{find_python, hidl_program};
 use super::{javascript, native};
 use crate::tools::catalog::locate_on_path;
-use crate::tools::debug::watch_harness;
+use crate::tools::hidl::{HIDL_ADAPTER_ID, HIDL_DAP_KIND};
 use crate::tools::programs::{self, Started};
 
 /// How long building the test may take.
@@ -31,57 +30,15 @@ pub enum Ready {
     Program { adapter: &'static str, options: LaunchOptions },
     /// A process that does nothing until a debugger looks into it, by its number. The other one has started it.
     Waits { adapter: &'static str, process: u32, runner: Started },
-    /// A test of HIDL as a program of its own.
-    Script(Harness),
     /// A test of HIDL that plays in a scene, by the scene's path in the project.
     Scene { root: PathBuf, scene: String, test: String },
 }
 
-/// The lines of a HIDL test file, unchanged, with a `main` behind them that calls the test. What the debugger says of it belongs to
-/// the file itself. It is deleted when this is dropped.
-pub struct Harness {
-    pub original: PathBuf,
-    pub file: PathBuf,
-    /// Of the original. What stands behind them is nobody's code.
-    pub lines: u32,
-    /// The line of the test, from 0.
-    pub header: u32,
-}
-
-impl Harness {
-    /// Writes it beside the file if that imports something, because imports are found from there, and else into a folder for files
-    /// that nobody keeps.
-    pub fn write(file: &Path, function: &str) -> Result<Self, String> {
-        let source = std::fs::read_to_string(file).map_err(|why| format!("{} can't be read: {why}", file.display()))?;
-        let text = watch_harness(&source, Some(function)).ok_or_else(|| format!("{} has no function {function}.", file.display()))?;
-        let header = crate::tools::debug::hidl_test_functions(&source).into_iter().find(|(_, name)| *name == function).map_or(0, |(line, _)| line);
-        let stem = file.file_stem().map(|stem| stem.to_string_lossy().replace('.', "-")).unwrap_or_default();
-        let imports = source.lines().map(str::trim_start).any(|line| line.starts_with("import ") || line.starts_with("use "));
-        // Two chats may debug the same file.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let number = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let to = if imports {
-            file.with_file_name(format!(".hex-debug-{stem}-{number}.hor"))
-        } else {
-            let folder = std::env::temp_dir().join("hex-debug");
-            std::fs::create_dir_all(&folder).map_err(|why| why.to_string())?;
-            folder.join(format!("{stem}-{number}.hor"))
-        };
-        std::fs::write(&to, text).map_err(|why| format!("{} can't be written: {why}", to.display()))?;
-        Ok(Self { original: file.to_path_buf(), file: to, lines: source.lines().count() as u32, header })
-    }
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
-    }
-}
-
-/// Builds the test and says how a debugger runs it. `stop` ends the build.
-pub fn ready(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
+/// Builds the test and says how a debugger runs it. With the `seed` that it failed with it gets the same values again. `stop` ends
+/// the build.
+pub fn ready(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
     match project.kind {
-        TestKind::Hidl => hidl(project, test, stop),
+        TestKind::Hidl => hidl(project, test, seed, stop),
         TestKind::Rust => rust(project, test, stop),
         TestKind::Python => python(project, test),
         TestKind::Dotnet => dotnet(project, test, stop),
@@ -116,12 +73,16 @@ fn options(program: impl Into<String>, args: Vec<String>, folder: &Path) -> Laun
 
 // ---------------------------------------------------------------------------------------------
 
-fn hidl(project: &TestProject, test: &TestCase, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
+fn hidl(project: &TestProject, test: &TestCase, seed: Option<u64>, stop: &dyn Fn() -> bool) -> Result<Ready, String> {
     let file = test.file.as_deref().ok_or("The file of the test isn't known.")?;
+    let name = dunce::simplified(file).to_string_lossy();
     if test.scene.is_none() {
-        return Harness::write(file, &test.name).map(Ready::Script);
+        let mut options = options(name, Vec::new(), dunce::simplified(&project.root));
+        options.kind = HIDL_DAP_KIND.to_owned();
+        options.more.push(("test".to_owned(), test.name.as_str().into()));
+        options.more.extend(seed.map(|seed| ("seed".to_owned(), seed.into())));
+        return Ok(Ready::Program { adapter: HIDL_ADAPTER_ID, options });
     }
-    let name = file.to_string_lossy();
     let args = ["test", "--list", "--message-format", "json", "--only", test.name.as_str(), &name];
     let (_, out, err) = said_by(&project.root, &hidl_program(), &args, TO_BUILD, stop)?;
     let scene = out.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|it| it["test"] == test.name.as_str());
@@ -355,17 +316,17 @@ mod tests {
     }
 
     #[test]
-    fn a_harness_has_the_lines_of_its_file_and_goes_away() {
-        let folder = tempfile::tempdir().expect("a folder");
-        let file = folder.path().join("Doors.hor");
-        std::fs::write(&file, "func help(): bool => true;\nfunc test_door(): bool => help();\n").expect("written");
-        let harness = Harness::write(&file, "test_door").expect("a harness");
-        let text = std::fs::read_to_string(&harness.file).expect("it is there");
-        assert!(text.starts_with("func help(): bool => true;\nfunc test_door()") && text.contains("func main()"), "{text}");
-        assert_eq!((harness.lines, harness.header), (2, 1));
-        let path = harness.file.clone();
-        drop(harness);
-        assert!(!path.exists());
-        assert!(Harness::write(&file, "test_window").is_err());
+    fn a_test_of_hidl_is_started_by_its_sentence() {
+        let root = Path::new("game");
+        let test = crate::testing::hidl::tests_in("test \"it adds\" (a: int in 0 to 9) { assert a + 1 > a; }\n", &root.join("Sums.hor"), "Sums.hor").remove(0);
+        let project = TestProject { id: String::new(), name: String::new(), kind: TestKind::Hidl, root: root.to_path_buf(), manifest: root.join("project.hor"), tests: Vec::new() };
+        let of = |seed| match ready(&project, &test, seed, &|| false) {
+            Ok(Ready::Program { adapter, options }) => (adapter, options.program, options.more),
+            _ => panic!("it is no program"),
+        };
+        let (adapter, program, more) = of(Some(4711));
+        assert_eq!((adapter, Path::new(&program)), (HIDL_ADAPTER_ID, root.join("Sums.hor").as_path()));
+        assert_eq!(more, [("test".to_owned(), Value::from("it adds")), ("seed".to_owned(), Value::from(4711))]);
+        assert_eq!(of(None).2.len(), 1);
     }
 }

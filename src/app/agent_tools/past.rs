@@ -424,19 +424,18 @@ impl Desk {
             }
             let scene = game.scene.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".scene.hor"));
             let scene = scene.filter(|name| name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_')).ok_or("The scene has no name that a test could use.")?;
-            let name = name.map_or_else(|| format!("{}_does_not_fail", text(&told["fault"], "typeName").to_lowercase()), str::to_owned);
-            let name = word(&name);
+            let name = sentence(name).unwrap_or_else(|| format!("{} doesn't fail", text(&told["fault"], "typeName")));
             Ok((test_of(&told, &name, scene, tick), name, game.root.clone()))
         })?;
         let (path, before) = self.place_for_tests(&root)?;
         let after = match &before {
-            Some(before) if before.contains(&format!("func {name}(")) => return Err(format!("{} has a test {name} already. Give another name.", self.folders().show(&path))),
+            Some(before) if before.contains(&format!("test \"{name}\"")) => return Err(format!("{} has a test \"{name}\" already. Give another sentence.", self.folders().show(&path))),
             Some(before) => format!("{}\n\n{source}", before.trim_end()),
             None => format!("// Crashes that were repaired, played again.\n\n{source}"),
         };
         let changed = self.change(Change::Texts(vec![NewText { path: path.clone(), before, text: after }]))?;
         let saved = if changed.not_saved.is_empty() { "" } else { " The file isn't saved yet." };
-        Ok(format!("{name} stands in {}.{saved}\n{source}Run it with run_tests. It is worth something only if it fails without your repair, so try that too.", self.folders().show(&path)))
+        Ok(format!("The test \"{name}\" stands in {}.{saved}\n{source}Run it with run_tests. It is worth something only if it fails without your repair, so try that too.", self.folders().show(&path)))
     }
 
     /// The file for tests of crashes, beside the other scripts, and what is in it.
@@ -533,18 +532,17 @@ fn pressed_of(pressed: &Value, crashed: u64) -> String {
     lines.join("\n")
 }
 
-/// A name that a function can have, with `test_` before it.
-fn word(name: &str) -> String {
-    let word: String = name.trim().chars().map(|letter| if letter.is_ascii_alphanumeric() { letter.to_ascii_lowercase() } else { '_' }).collect();
-    let word = word.trim_matches('_');
-    if word.starts_with("test_") { word.to_owned() } else { format!("test_{word}") }
+/// What a test can have as its sentence, if anything was said.
+fn sentence(name: Option<&str>) -> Option<String> {
+    let words: Vec<&str> = name?.split_whitespace().collect();
+    Some(words.join(" ").replace('"', "'").replace('\\', "")).filter(|name| !name.is_empty())
 }
 
-/// The source of a scene test that presses the same as before a crash, each in its tick.
+/// The source of a scene test that presses the same as before a crash, each in its tick. It is good when nothing fails in it.
 fn test_of(told: &Value, name: &str, scene: &str, crashed: u64) -> String {
     let fault = &told["fault"];
-    let mut source = format!("// It failed in {}:{}: {}\n@scene(scenes.{scene})\nfunc {name}(): bool {{\n", text(fault, "path"), fault["line"], short(&text(fault, "message").replace('\n', " "), 160));
-    // The function begins at the end of the first tick, and what it presses is there in the next one.
+    let mut source = format!("// It failed in {}:{}: {}\n@scene(scenes.{scene})\ntest \"{name}\" {{\n", text(fault, "path"), fault["line"], short(&text(fault, "message").replace('\n', " "), 160));
+    // The test begins at the end of the first tick, and what it presses is there in the next one.
     let mut now = 2;
     let wait = |source: &mut String, now: &mut u64, tick: u64| {
         if tick > *now {
@@ -575,7 +573,7 @@ fn test_of(told: &Value, name: &str, scene: &str, crashed: u64) -> String {
     if left_out {
         source.push_str("    // Buttons of a layout were pressed too, which a test can't do yet.\n");
     }
-    source.push_str("    return true;\n}\n");
+    source.push_str("}\n");
     source
 }
 
@@ -593,13 +591,13 @@ mod tests {
                 { "tick": 20, "held": [] },
             ],
         });
-        let source = test_of(&told, "test_gate", "Yard", 40);
+        let source = test_of(&told, "the gate opens", "Yard", 40);
         assert_eq!(
             source,
-            "// It failed in scripts/Gate.hor:12: index 3 is outside of a list of 3\n@scene(scenes.Yard)\nfunc test_gate(): bool {\n    await 8fr;\n    input.press(jump);\n    await 4fr;\n    input.release(jump);\n    input.press(move_x, -1.0);\n    await 6fr;\n    input.release(move_x);\n    await 50fr;\n    return true;\n}\n"
+            "// It failed in scripts/Gate.hor:12: index 3 is outside of a list of 3\n@scene(scenes.Yard)\ntest \"the gate opens\" {\n    await 8fr;\n    input.press(jump);\n    await 4fr;\n    input.release(jump);\n    input.press(move_x, -1.0);\n    await 6fr;\n    input.release(move_x);\n    await 50fr;\n}\n"
         );
-        assert_eq!(word("The gate: opens!"), "test_the_gate__opens");
-        assert_eq!(word("test_gate"), "test_gate");
+        assert_eq!(sentence(Some(" the \"gate\"\n opens\\ ")).as_deref(), Some("the 'gate' opens"));
+        assert_eq!((sentence(Some("  ")), sentence(None)), (None, None));
     }
 
     #[test]

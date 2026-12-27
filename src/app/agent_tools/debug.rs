@@ -23,10 +23,9 @@ use super::game::Game;
 use super::play::{Slot, end_of_test, held, new_lines, table};
 use super::run::Step;
 use crate::app::HexApp;
-use crate::testing::debugged::{self, Harness, Ready};
+use crate::testing::debugged::{self, Ready};
 use crate::testing::{TestCase, TestProject};
 use crate::tools::catalog::DebugAdapterSpec;
-use crate::tools::debug::same_debug_source;
 use crate::tools::launch::{LaunchConfiguration, LaunchRefusal};
 use crate::tools::programs::Started;
 
@@ -133,7 +132,6 @@ pub(super) struct Debugged {
     frame: usize,
     said: VecDeque<String>,
     left_out: usize,
-    harness: Option<Harness>,
     /// What started the process, such as `dotnet test`.
     _runner: Option<Started>,
 }
@@ -154,25 +152,18 @@ fn plain(path: &Path) -> String {
     dunce::simplified(path).to_string_lossy().into_owned()
 }
 
+/// Where the breakpoints are, as a debugger takes them.
+fn placed(stops: &Stops) -> Vec<(String, Vec<DebugBreakpoint>)> {
+    stops.iter().map(|(path, set)| (plain(path), set.clone())).collect()
+}
+
 impl Debugged {
     fn new(session: DebugSession, whose: Whose, what: String) -> Self {
-        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, harness: None, _runner: None }
+        Self { session: Arc::new(session), whose, what, stand: Stand::default(), frame: 0, said: VecDeque::new(), left_out: 0, _runner: None }
     }
 
     pub(super) const fn is_in_own_game(&self) -> bool {
         matches!(self.whose, Whose::Game)
-    }
-
-    /// The name that the debugger knows a file by.
-    fn to_debugger(&self, path: &Path) -> String {
-        match &self.harness {
-            Some(harness) if same_debug_source(path, &harness.original) => plain(&harness.file),
-            _ => plain(path),
-        }
-    }
-
-    fn placed(&self, stops: &Stops) -> Vec<(String, Vec<DebugBreakpoint>)> {
-        stops.iter().map(|(path, set)| (self.to_debugger(path), set.clone())).collect()
     }
 
     fn say(&mut self, text: &str) {
@@ -187,15 +178,6 @@ impl Debugged {
         while let Some(event) = self.session.take_event() {
             match event.kind {
                 DebugEventKind::Stopped => {
-                    let mut frames = event.frames;
-                    if let Some(harness) = &self.harness {
-                        for frame in frames.iter_mut().filter(|frame| frame.file.as_deref().is_some_and(|file| same_debug_source(Path::new(file), &harness.file))) {
-                            frame.file = Some(plain(&harness.original));
-                            if frame.line >= harness.lines {
-                                frame.line = harness.header;
-                            }
-                        }
-                    }
                     let fault = event.exception.map(|fault| match (fault.type_name.as_str(), fault.message.as_str()) {
                         ("", message) => message.to_owned(),
                         (name, "") => name.to_owned(),
@@ -206,7 +188,7 @@ impl Debugged {
                         None => event.text,
                     };
                     let entity = event.entity.map(|entity| entity.name);
-                    self.stand = Stand { stops: self.stand.stops + 1, reason, frames, fault, entity, is_stopped: true, ended: None };
+                    self.stand = Stand { stops: self.stand.stops + 1, reason, frames: event.frames, fault, entity, is_stopped: true, ended: None };
                     self.frame = 0;
                 }
                 DebugEventKind::Continued => {
@@ -494,7 +476,7 @@ impl Hand<'_> {
 
     /// Tells the debugger which breakpoints a file has now, and says what came of the one in `line`, counted from 0.
     fn set_stops(&mut self, path: &Path, set: Vec<DebugBreakpoint>, line: Option<u32>) -> Result<String, String> {
-        let file = self.debugged.to_debugger(path);
+        let file = plain(path);
         self.debugged.session.set_breakpoints(&file, set);
         let Some(line) = line else { return Ok(String::new()) };
         let end = Instant::now() + Duration::from_secs(3);
@@ -561,7 +543,7 @@ impl Hand<'_> {
 
     /// Notes values each time a line of the program is reached, without stopping there.
     fn watch_line(&mut self, stops: &Stops, path: &Path, line: u32, expressions: &[String], times: u32) -> Result<String, String> {
-        let file = self.debugged.to_debugger(path);
+        let file = plain(path);
         let own = stops.get(path).cloned().unwrap_or_default();
         let mut set: Vec<DebugBreakpoint> = own.iter().filter(|stop| stop.line != line).cloned().collect();
         let log = expressions.iter().map(|it| format!("{{{it}}}")).collect::<Vec<_>>().join(NEXT);
@@ -888,7 +870,7 @@ impl Desk {
             let mut options = AttachOptions::new(0);
             options.kind = HIDL_KIND.to_owned();
             options.patient = true;
-            debugged.session.attach(options, debugged.placed(&slot.stops));
+            debugged.session.attach(options, placed(&slot.stops));
             let mut hand = Hand { desk: self, debugged: &mut debugged, game: Some(game), cancel };
             hand.until_begun()?;
             return Ok(debugged);
@@ -903,7 +885,6 @@ impl Desk {
             frame: 0,
             said: VecDeque::new(),
             left_out: 0,
-            harness: None,
             _runner: None,
         };
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
@@ -975,19 +956,16 @@ impl Desk {
             slot.debugged = None;
         }
         let target = self.target(asked.target.as_deref(), cancel)?;
-        let (adapter, options, what, harness, waits) = match target {
+        let (adapter, options, what, waits) = match target {
             Target::Scene(name) => return self.start_scene(slot, name.as_deref(), None, asked, cancel),
             Target::Test(project, test) => {
                 let what = format!("The test {}", test.full_name);
-                match debugged::ready(&project, &test, &|| cancel.is_stopped())? {
+                let (of, name) = (project.id.clone(), test.full_name.clone());
+                let seed = self.host.in_window(move |hex| hex.testing_controller().seed_of(&of, &name))?;
+                match debugged::ready(&project, &test, seed, &|| cancel.is_stopped())? {
                     Ready::Scene { root, scene, test } => return self.start_scene(slot, Some(&root.join(scene).to_string_lossy()), Some(&test), asked, cancel),
-                    Ready::Program { adapter, options } => (adapter.to_owned(), options, what, None, None),
-                    Ready::Waits { adapter, process, runner } => (adapter.to_owned(), LaunchOptions::new("", ""), what, None, Some((process, runner))),
-                    Ready::Script(harness) => {
-                        let folder = harness.file.parent().map(plain).unwrap_or_default();
-                        let options = LaunchOptions::new(plain(&harness.file), folder);
-                        (crate::tools::hidl::HIDL_ADAPTER_ID.to_owned(), options, what, Some(harness), None)
-                    }
+                    Ready::Program { adapter, options } => (adapter.to_owned(), options, what, None),
+                    Ready::Waits { adapter, process, runner } => (adapter.to_owned(), LaunchOptions::new("", ""), what, Some((process, runner))),
                 }
             }
             Target::Program(config) => {
@@ -998,11 +976,11 @@ impl Desk {
                 if !given.is_empty() {
                     options.arguments = given;
                 }
-                return self.launch(slot, &plan.launch.adapter, options, name, None, None, cancel);
+                return self.launch(slot, &plan.launch.adapter, options, name, None, cancel);
             }
         };
         let spec = self.host.in_window(move |hex| hex.tools.resolve_adapter(&adapter))?.map_err(|refusal| self.no_debugger(refusal))?;
-        self.launch(slot, &spec, options, what, harness, waits, cancel)
+        self.launch(slot, &spec, options, what, waits, cancel)
     }
 
     /// Why there is no debugger. When Hex can get it, the person is asked whether it should.
@@ -1032,23 +1010,17 @@ impl Desk {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)] // Each is a part of what starts, and only this function takes them.
-    fn launch(&self, slot: &mut Slot, spec: &DebugAdapterSpec, mut options: LaunchOptions, what: String, harness: Option<Harness>, waits: Option<(u32, Started)>, cancel: &Cancel) -> Result<String, String> {
+    fn launch(&self, slot: &mut Slot, spec: &DebugAdapterSpec, mut options: LaunchOptions, what: String, waits: Option<(u32, Started)>, cancel: &Cancel) -> Result<String, String> {
         if spec.id == crate::tools::hidl::HIDL_ADAPTER_ID {
             options.kind = HIDL_KIND.to_owned();
         } else {
             options.kind.clone_from(&spec.dap_kind);
         }
-        let mut args = spec.args.clone();
-        if let Some(harness) = &harness {
-            args = crate::tools::hidl::with_embedded_prefix(Path::new(&spec.command), vec!["debug".to_owned(), plain(&harness.file)]);
-        }
         // debugpy is a part of the Python that has it, and that is the one the tests run with.
         let command = options.interpreter.as_ref().unwrap_or(&spec.command);
-        let session = DebugSession::start(command, &args, true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
+        let session = DebugSession::start(command, &spec.args, true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
         let mut debugged = Debugged::new(session, Whose::Program, what);
-        debugged.harness = harness;
-        let stops = debugged.placed(&slot.stops);
+        let stops = placed(&slot.stops);
         let waited = waits.is_some();
         match waits {
             Some((process, runner)) => {

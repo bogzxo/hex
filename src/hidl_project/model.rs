@@ -567,7 +567,7 @@ func add(a: int, b: int): int => a + b;\n"
                 .map_err(|e| format!("Failed to write src/lib.hor: {e}"))?;
             fs::write(
                 root.join("tests/smoke.hor"),
-                format!("namespace {ns}.Tests;\n\nusing {ns};\n\nfunc test_add(): bool => add(2, 3) == 5;\n"),
+                format!("namespace {ns}.Tests;\n\nusing {ns};\n\ntest \"two and three are five\" {{ assert add(2, 3) == 5; }}\n"),
             )
             .ok();
         }

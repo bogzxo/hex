@@ -716,17 +716,17 @@ mod tests {
         fs::create_dir_all(folder.join("scripts")).expect("a folder");
         for (path, text) in [
             ("project.hor", "project { name: \"Tests\" }\n"),
-            ("scripts/Points.hor", "namespace Tests.Points;\n\nfunc sum(a: int): int => a;\n\nfunc test_sum(): bool => sum(1) == 1;\n"),
-            ("scripts/More.test.hor", "func test_one(): bool => true;\nfunc test_two(): bool => true;\n"),
+            ("scripts/Points.hor", "namespace Tests.Points;\n\nfunc sum(a: int): int => a;\n\ntest \"a sum of one\" { assert sum(1) == 1; }\n"),
+            ("scripts/More.test.hor", "test \"one\" { assert true; }\ntest \"two\" { assert true; }\n"),
             ("scripts/None.hor", "func tested(): bool => true;\n"),
-            ("scripts/Main.scene.hor", "func test_scene(): bool => true;\n"),
+            ("scripts/Main.scene.hor", "test \"no script\" { assert true; }\n"),
         ] {
             fs::write(folder.join(path), text).expect("a file");
         }
         let found = discover_projects(std::slice::from_ref(&folder));
         let tests: Vec<_> = found.iter().flat_map(|project| &project.tests).map(|test| (test.name.as_str(), test.line)).collect();
         assert_eq!(found.len(), 1);
-        assert_eq!(tests, [("test_one", 1), ("test_two", 2), ("test_sum", 5)]);
+        assert_eq!(tests, [("one", 1), ("two", 2), ("a sum of one", 5)]);
         let _ = fs::remove_dir_all(folder);
     }
 

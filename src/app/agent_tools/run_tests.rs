@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::desk::Desk;
 use crate::bridge::Severity;
-use crate::testing::{Order, RunDone, RunRequest, TestCase, TestOutcome, TestProject, format_duration};
+use crate::testing::{CaseResult, Order, RunDone, RunRequest, TestCase, TestOutcome, TestProject, format_duration};
 use crate::tools::problems::read_build_problems;
 
 /// How long looking for tests may take.
@@ -163,6 +163,10 @@ fn told(project: &TestProject, done: &RunDone, folders: &Folders) -> String {
             part_of(&case.result.printed, 40, true, &mut lines);
         }
     }
+    let has_seed = |(_, case): &(TestCase, CaseResult)| case.result.outcome == TestOutcome::Failed && case.result.seed.is_some();
+    if done.results.iter().any(has_seed) {
+        lines.note("It ran for values that are made up. only_failed runs it with the same ones again.");
+    }
     // Whoever waits for a test wants to know which one it was.
     let timed = done.results.iter().filter_map(|(_, case)| Some((case.result.duration?, &case.name)));
     if let Some((took, slowest)) = timed.max().filter(|(took, _)| *took > SLOW && done.results.len() > 1) {
@@ -261,7 +265,7 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{CaseResult, StackFrame, TestKind, TestResult};
+    use crate::testing::{StackFrame, TestKind, TestResult};
 
     fn project(root: &Path, id: &str, tests: &[(&str, &str)]) -> TestProject {
         let folder = root.join(id);
@@ -330,7 +334,9 @@ mod tests {
         for part in ["FAILED cart::adds (shop/src/cart.rs:3), after 9.0 s", "cart::adds took the longest, 9.0 s.", "left: 3", "at shop/src/cart.rs:12", "the cart has 3"] {
             assert!(said.contains(part), "{part} in {said}");
         }
-        assert!(!said.contains("till::adds"), "{said}");
+        assert!(!said.contains("till::adds") && !said.contains("only_failed"), "{said}");
+        done.results[0].1.result.seed = Some(4711);
+        assert!(told(&shop, &done, &folders).contains("only_failed runs it with the same ones again"));
 
         done.results.clear();
         done.output = vec!["error[E0308]: mismatched types".to_owned(), "  --> src/cart.rs:7:5".to_owned()];

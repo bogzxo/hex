@@ -180,84 +180,6 @@ pub fn parse_causal_write(body: &serde_json::Value) -> Result<CausalWrite, Strin
     })
 }
 
-/// A failed HIDL test that is being watched: the debugger runs a harness that is the test file
-/// with a `main` added, and every path and line is shown as the test file's own.
-#[derive(Debug, Clone)]
-struct WatchedTest {
-    original: PathBuf,
-    harness: PathBuf,
-    function: Option<String>,
-    command: PathBuf,
-    /// The lines of the original file, past which a frame is in the added `main`.
-    lines: u32,
-    /// Where a frame in the added `main` is shown: the test's own header.
-    header: u32,
-}
-
-impl WatchedTest {
-    fn to_harness<'a>(&'a self, path: &'a Path) -> &'a Path {
-        if same_debug_source(path, &self.original) {
-            &self.harness
-        } else {
-            path
-        }
-    }
-
-    fn show_frames(&self, frames: &mut [DebugFrame]) {
-        for frame in frames {
-            if frame
-                .file
-                .as_deref()
-                .is_some_and(|file| same_debug_source(Path::new(file), &self.harness))
-            {
-                frame.file = Some(self.original.to_string_lossy().into_owned());
-                if frame.line >= self.lines {
-                    frame.line = self.header;
-                    frame.column = 0;
-                }
-            }
-        }
-    }
-}
-
-/// The `test_*` functions of a HIDL source, with their 0-based header lines.
-pub fn hidl_test_functions(source: &str) -> Vec<(u32, &str)> {
-    source
-        .lines()
-        .enumerate()
-        .filter_map(|(at, line)| {
-            let name = function_header(line)?;
-            name.starts_with("test_")
-                .then_some((u32::try_from(at).ok()?, name))
-        })
-        .collect()
-}
-
-/// The harness of a test file: its own lines unchanged, with a `main` after them that calls the
-/// test and faults where it answers `false`. `None` when there is no such test.
-pub fn watch_harness(source: &str, function: Option<&str>) -> Option<String> {
-    let tests: Vec<&str> = hidl_test_functions(source)
-        .into_iter()
-        .map(|(_, name)| name)
-        .filter(|name| function.is_none_or(|wanted| wanted == *name))
-        .collect();
-    if tests.is_empty() {
-        return None;
-    }
-    let mut harness = source.replace("func main(", "func hex_watched_main(");
-    if !harness.ends_with('\n') {
-        harness.push('\n');
-    }
-    harness.push_str("\nfunc main(): int {\n    var zero = 0;\n");
-    for name in tests {
-        harness.push_str("    if (!");
-        harness.push_str(name);
-        harness.push_str("()) { return 1 / zero; }\n");
-    }
-    harness.push_str("    return 0;\n}\n");
-    Some(harness)
-}
-
 /// What one function of a file cost, in counts. Time is not measured, so it is never shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionCost {
@@ -305,9 +227,14 @@ pub(crate) fn without_attributes(line: &str) -> &str {
     rest
 }
 
-/// The name a line declares a function with, `None` for any other line.
+/// The name a line declares a function with, or the sentence of a test of HIDL, `None` for any other line.
 pub(crate) fn function_header(line: &str) -> Option<&str> {
-    let mut words = without_attributes(line)
+    let line = without_attributes(line);
+    if let Some(sentence) = line.strip_prefix("test").and_then(|rest| rest.trim_start().strip_prefix('"')) {
+        let is_end = |(at, _): &(usize, &str)| sentence[..*at].bytes().rev().take_while(|&byte| byte == b'\\').count() % 2 == 0;
+        return sentence.match_indices('"').find(is_end).map(|(at, _)| &sentence[..at]);
+    }
+    let mut words = line
         .split(|c: char| c.is_whitespace() || c == '(' || c == '<')
         .filter(|word| !word.is_empty())
         .skip_while(|word| matches!(*word, "pub" | "private" | "export" | "async" | "once" | "static" | "extern"));
@@ -692,7 +619,6 @@ pub struct DebugManager {
     /// Marks waiting for the timeline to say where they happened.
     pending_stop_mark: Option<MarkKind>,
     pending_print_mark: bool,
-    watched: Option<WatchedTest>,
     /// What started the test host that is debugged, and whether that went on from where it waited.
     runner: Option<(Started, bool)>,
     /// The session looks into the scripts of the game that runs.
@@ -802,7 +728,6 @@ impl DebugManager {
             position_known: false,
             pending_stop_mark: None,
             pending_print_mark: false,
-            watched: None,
             runner: None,
             game: false,
             game_asked: None,
@@ -1321,78 +1246,6 @@ impl DebugManager {
         self.start(config)
     }
 
-    /// Runs one failed test of a HIDL test file under the debugger. The session records its
-    /// history, so it stops at the failure ready to step back. `function` is the failed `test_*`
-    /// function, or `None` to run the file's tests until one fails.
-    pub fn watch_it_fail(
-        &mut self,
-        command: PathBuf,
-        file: &Path,
-        function: Option<&str>,
-    ) -> Result<(), String> {
-        let source = std::fs::read_to_string(file)
-            .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-        let function = function.filter(|name| {
-            hidl_test_functions(&source)
-                .iter()
-                .any(|(_, known)| known == name)
-        });
-        let harness_text = watch_harness(&source, function)
-            .ok_or_else(|| format!("{} has no test_ function to watch", file.display()))?;
-        let header = hidl_test_functions(&source)
-            .into_iter()
-            .find(|(_, name)| function.is_none_or(|wanted| wanted == *name))
-            .map_or(0, |(line, _)| line);
-        let folder = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let stem = file
-            .file_stem()
-            .map(|stem| stem.to_string_lossy().replace('.', "-"))
-            .unwrap_or_default();
-        // Imports are found from the program's folder, so only a file without any can move away
-        let imports = source.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("import ") || line.starts_with("use ")
-        });
-        let harness = if imports {
-            folder.join(format!(".hex-watch-{stem}.hor"))
-        } else {
-            let temp = std::env::temp_dir().join("hex-watch");
-            std::fs::create_dir_all(&temp).map_err(|e| format!("cannot make {temp:?}: {e}"))?;
-            temp.join(format!("{}-{stem}.hor", std::process::id()))
-        };
-        self.stop();
-        std::fs::write(&harness, harness_text)
-            .map_err(|e| format!("cannot write {}: {e}", harness.display()))?;
-        let mut adapter = crate::tools::hidl::hidl_adapter(command.to_string_lossy());
-        adapter.args = crate::tools::hidl::with_embedded_prefix(&command, adapter.args);
-        let mut options = LaunchOptions::new(harness.to_string_lossy(), folder.to_string_lossy());
-        options.kind = crate::tools::hidl::HIDL_DAP_KIND.to_owned();
-        self.watched = Some(WatchedTest {
-            original: file.to_path_buf(),
-            harness,
-            function: function.map(str::to_owned),
-            command,
-            lines: u32::try_from(source.lines().count()).unwrap_or(u32::MAX),
-            header,
-        });
-        let started = self.start(DebugLaunchConfig {
-            adapter,
-            options,
-            terminate_on_stop: true,
-        });
-        if started.is_err() {
-            self.forget_watched();
-        }
-        started
-    }
-
-    fn forget_watched(&mut self) {
-        if let Some(watched) = self.watched.take() {
-            // Only ever the harness this session wrote
-            let _ = std::fs::remove_file(watched.harness);
-        }
-    }
-
     fn start(&mut self, config: DebugLaunchConfig) -> Result<(), String> {
         let session = DebugSession::start(
             &config.adapter.command,
@@ -1416,10 +1269,7 @@ impl DebugManager {
         let mut options = config.options.clone();
         options.just_my_code = self.just_my_code;
         session.launch(options, initial_bps);
-        // A watched test is restarted from its file, not from the harness that is removed
-        if self.watched.is_none() {
-            self.last_launch = Some(config);
-        }
+        self.last_launch = Some(config);
         self.sessions += 1;
         self.session = Some(session);
         Ok(())
@@ -1563,13 +1413,6 @@ impl DebugManager {
     }
 
     pub fn restart(&mut self) -> Result<(), String> {
-        if let Some(watched) = self.watched.clone() {
-            return self.watch_it_fail(
-                watched.command,
-                &watched.original,
-                watched.function.as_deref(),
-            );
-        }
         let Some(cfg) = self.last_launch.clone() else {
             return Err("no previous debug launch configuration".to_owned());
         };
@@ -1633,7 +1476,7 @@ impl DebugManager {
 
     pub fn run_to_cursor(&mut self, path: &Path, line: u32) -> Option<i64> {
         let s = self.session.clone()?;
-        let pending = s.run_to(&self.adapter_path(path).to_string_lossy(), line);
+        let pending = s.run_to(&path.to_string_lossy(), line);
         let id = pending.id();
         self.in_flight.push(InFlightDebug {
             kind: DebugRequestKind::RunTo,
@@ -2066,15 +1909,7 @@ impl DebugManager {
             .clone()
             .ok_or_else(|| "no active debug session".to_owned())?;
         self.last_fix_failure = None;
-        // A fix of a watched test replaces the harness, which needs its added `main`
-        let pending = match &self.watched {
-            Some(watched) if same_debug_source(path, &watched.original) => {
-                let harness = watch_harness(source, watched.function.as_deref())
-                    .ok_or("the watched test is no longer in the file")?;
-                s.fix_and_resume(&watched.harness.to_string_lossy(), &harness)
-            }
-            _ => s.fix_and_resume(&path.to_string_lossy(), source),
-        };
+        let pending = s.fix_and_resume(&path.to_string_lossy(), source);
         let id = pending.id();
         self.in_flight.push(InFlightDebug {
             kind: DebugRequestKind::FixAndResume(path.to_path_buf()),
@@ -2157,7 +1992,7 @@ impl DebugManager {
             return None;
         }
         let mut args = serde_json::json!({
-            "path": self.adapter_path(path).to_string_lossy(),
+            "path": path.to_string_lossy(),
         });
         if let Some(step) = up_to {
             args["upTo"] = serde_json::json!(step);
@@ -2314,14 +2149,7 @@ impl DebugManager {
             Ok(write) if why.before_step.is_some_and(|before| write.step >= before) => {
                 WhyOutcome::NotFound("No earlier change is recorded.".to_owned())
             }
-            Ok(mut write) => {
-                if let Some(watched) = &self.watched
-                    && same_debug_source(&write.path, &watched.harness)
-                {
-                    write.path = watched.original.clone();
-                }
-                WhyOutcome::Found(write)
-            }
+            Ok(write) => WhyOutcome::Found(write),
             Err(message) => WhyOutcome::NotFound(message),
         };
         self.debug_revision += 1;
@@ -2338,7 +2166,7 @@ impl DebugManager {
         }
         if let Ok(id) = self.extension_request(
             "hidl/functionCosts",
-            serde_json::json!({ "path": self.adapter_path(path).to_string_lossy() }),
+            serde_json::json!({ "path": path.to_string_lossy() }),
         ) {
             self.costs_request = Some((id, path.to_path_buf()));
         }
@@ -2688,10 +2516,6 @@ impl DebugManager {
                         session.continue_execution();
                     }
                     DebugEventKind::Stopped => {
-                        let mut ev = ev;
-                        if let Some(watched) = &self.watched {
-                            watched.show_frames(&mut ev.frames);
-                        }
                         self.frames = ev.frames.clone();
                         self.active_frame_index = 0;
                         self.active_thread_id = session.selected_thread();
@@ -2806,9 +2630,6 @@ impl DebugManager {
                         DebugAnswer::ThreadSelected(Some(frames)),
                     ) if current_frame => {
                         self.frames = frames.clone();
-                        if let Some(watched) = &self.watched {
-                            watched.show_frames(&mut self.frames);
-                        }
                         self.active_frame_index = 0;
                         load_scopes = self.frames.first().map(|frame| frame.id);
                     }
@@ -3072,13 +2893,6 @@ impl DebugManager {
         events
     }
 
-    /// The name the adapter knows a file by: the harness for a watched test.
-    fn adapter_path<'a>(&'a self, path: &'a Path) -> &'a Path {
-        self.watched
-            .as_ref()
-            .map_or(path, |watched| watched.to_harness(path))
-    }
-
     fn breakpoint_mut(&mut self, path: &Path, line: u32) -> Option<&mut BreakpointSpec> {
         self.breakpoints
             .get_mut(path)?
@@ -3096,7 +2910,7 @@ impl DebugManager {
                     .map(BreakpointSpec::to_dap)
                     .collect();
                 (
-                    self.adapter_path(path).to_string_lossy().into_owned(),
+                    path.to_string_lossy().into_owned(),
                     enabled,
                 )
             })
@@ -3115,11 +2929,11 @@ impl DebugManager {
             .filter(|b| b.enabled)
             .map(BreakpointSpec::to_dap)
             .collect();
-        session.set_breakpoints(&self.adapter_path(path).to_string_lossy(), enabled);
+        session.set_breakpoints(&path.to_string_lossy(), enabled);
     }
 
     fn refresh_breakpoint_statuses(&mut self, session: &DebugSession, path: &Path) {
-        let file_str = self.adapter_path(path).to_string_lossy().into_owned();
+        let file_str = path.to_string_lossy().into_owned();
         if let Some(list) = self.breakpoints.get_mut(path) {
             for bp in list.iter_mut() {
                 if let Some(status) = session.breakpoint_status(&file_str, bp.line) {
@@ -3134,7 +2948,6 @@ impl DebugManager {
     }
 
     fn clear_runtime_state(&mut self) {
-        self.forget_watched();
         self.runner = None;
         self.threads.clear();
         self.frames.clear();
@@ -3269,17 +3082,6 @@ mod tests {
             )),
             PathBuf::from("missing-debug-source.hor"),
         );
-    }
-
-    #[test]
-    fn the_watch_harness_keeps_the_file_lines_and_calls_the_failed_test() {
-        let source =
-            "var total = 0;\nfunc test_one(): bool => true;\nfunc test_two(): bool => false;\n";
-        let harness = watch_harness(source, Some("test_two")).expect("a harness");
-        assert!(harness.starts_with(source));
-        assert!(harness.contains("if (!test_two()) { return 1 / zero; }"));
-        assert!(!harness.contains("!test_one()"));
-        assert_eq!(watch_harness("var x = 1;", None), None);
     }
 
     #[test]

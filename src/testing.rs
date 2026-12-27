@@ -445,7 +445,9 @@ impl TestController {
         if project.kind == TestKind::Python && python.is_none() {
             return Err("Python is required to run these tests.".to_owned());
         }
-        let commands = runners::plan(&project, request.names.as_deref(), &reports, python.as_deref())?;
+        // One that failed is asked for again to see whether it fails still, so it gets the values that it failed with.
+        let seeds = request.names.iter().flatten().filter_map(|name| Some((name.clone(), self.seed_of(&project.id, name)?))).collect();
+        let commands = runners::plan(&project, request.names.as_deref(), &seeds, &reports, python.as_deref())?;
 
         let covered: Vec<&TestCase> = match &request.names {
             None => project.tests.iter().collect(),
@@ -719,17 +721,23 @@ impl TestController {
         nearest
     }
 
-    /// The first failed test of a HIDL script that the debugger can run. One in a scene needs the engine.
+    /// What made up the values that a test failed with when it ran last.
     #[must_use]
-    pub fn hidl_failure(&self, file: &Path) -> Option<String> {
+    pub fn seed_of(&self, project: &str, full_name: &str) -> Option<u64> {
+        let cases = self.results.get(&test_key(project, full_name))?;
+        cases.iter().find(|case| case.result.outcome == TestOutcome::Failed)?.result.seed
+    }
+
+    /// What debugs the first failed test of a HIDL script.
+    #[must_use]
+    pub fn hidl_failure(&self, file: &Path) -> Option<RunRequest> {
         let failed = |project: &TestProject, test: &TestCase| {
             let cases = self.results.get(&test_key(&project.id, &test.full_name));
             cases.is_some_and(|cases| cases.iter().any(|case| case.result.outcome == TestOutcome::Failed))
         };
         self.projects.iter().filter(|project| project.kind == TestKind::Hidl).find_map(|project| {
-            let mut tests = project.tests.iter().filter(|test| test.scene.is_none());
-            let test = tests.find(|test| test.file.as_deref().is_some_and(|f| same_path(f, file)) && failed(project, test))?;
-            Some(test.name.clone())
+            let test = project.tests.iter().find(|test| test.file.as_deref().is_some_and(|f| same_path(f, file)) && failed(project, test))?;
+            Some(RunRequest { project: project.id.clone(), names: Some(vec![test.full_name.clone()]), what: test.name.clone(), debug: true })
         })
     }
 
@@ -770,6 +778,7 @@ impl TestController {
                         existing.result.duration = parsed.result.duration;
                     }
                     existing.result.ticks = parsed.result.ticks.or(existing.result.ticks);
+                    (existing.result.cases, existing.result.seed) = (parsed.result.cases, parsed.result.seed);
                     if !parsed.result.message.is_empty() {
                         existing.result.message = parsed.result.message;
                     }
@@ -839,6 +848,8 @@ impl TestController {
         }
         let (suite, name) = match kind {
             TestKind::Dotnet | TestKind::Java | TestKind::CTest => base.rsplit_once('.').unwrap_or(("", base.as_str())),
+            // Anything may stand in a sentence.
+            TestKind::Hidl => base.split_once("::").unwrap_or(("", base.as_str())),
             _ => base.rsplit_once("::").unwrap_or(("", base.as_str())),
         };
         let (suite, name) = (suite.to_owned(), name.to_owned());
@@ -1298,7 +1309,7 @@ mod evidence_tests {
             ("project.hor", "project { name: \"Doors\", namespace: Doors, version: 1.0.0, entry_scene: \"scenes/Level.scene.hor\" }\n"),
             ("scenes/Level.scene.hor", "scene 2d\nentity Gate { Door door {} }\n"),
             ("scripts/Door.hor", "namespace Doors;\nbehaviour Door {\n    var is_open: bool = false;\n    on tick(dt) { this.is_open = true; }\n}\n"),
-            ("scripts/Tests.hor", "namespace Doors;\nfunc test_sum(): bool => 1 + 1 == 2;\n\n@scene(scenes.Level)\nfunc test_gate_opens(): bool {\n    await 1s;\n    return scene.Gate.door.is_open;\n}\n\n@scene(scenes.Level)\nfunc test_gate_stays_shut(): bool {\n    await 1s;\n    if scene.Gate.door.is_open { throw \"the gate is open\"; }\n    return true;\n}\n"),
+            ("scripts/Tests.hor", "namespace Doors;\ntest \"one and one\" { assert 1 + 1 == 2; }\n\n@scene(scenes.Level)\ntest \"the gate opens\" {\n    await 1s;\n    assert scene.Gate.door.is_open;\n}\n\n@scene(scenes.Level)\ntest \"the gate stays shut\" {\n    await 1s;\n    if scene.Gate.door.is_open { throw \"the gate is open\"; }\n}\n\ntest \"a sum stays small\" (a: int in 0 to 9000, b: int in 0 to 9000) { assert a + b < 9000; }\n"),
         ] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1326,17 +1337,24 @@ mod evidence_tests {
             tests.results.get(&key).map(|cases| cases[0].result.clone())
         };
         let outcome = |name: &str| how(&tests, name).map(|result| result.outcome);
-        assert_eq!(outcome("test_sum"), Some(TestOutcome::Passed), "{said}");
-        assert_eq!(outcome("test_gate_opens"), Some(TestOutcome::Passed), "{said}");
-        let shut = how(&tests, "test_gate_stays_shut").expect("a result");
+        assert_eq!(outcome("one and one"), Some(TestOutcome::Passed), "{said}");
+        assert_eq!(outcome("the gate opens"), Some(TestOutcome::Passed), "{said}");
+        let small = how(&tests, "a sum stays small").expect("a result");
+        assert!(small.outcome == TestOutcome::Failed && small.seed.is_some() && small.message.contains("given: "), "{small:?}");
+        let shut = how(&tests, "the gate stays shut").expect("a result");
         assert_eq!((shut.outcome, shut.message.as_str()), (TestOutcome::Failed, "the gate is open"), "{said}");
         assert_eq!((shut.frames[0].file.as_deref(), shut.frames[0].line), (Some(root.join("scripts/Tests.hor").as_path()), 13));
 
         let project = tests.projects[0].id.clone();
-        let names = Some(vec!["scripts/Tests.hor::test_gate_opens".to_owned()]);
-        tests.run(RunRequest { project, names, what: "one".to_owned(), debug: false });
+        let names = Some(vec!["scripts/Tests.hor::the gate opens".to_owned()]);
+        tests.run(RunRequest { project: project.clone(), names, what: "one".to_owned(), debug: false });
         let said = until_done(&mut tests);
-        assert!(said.contains("ok scripts/Tests.hor test_gate_opens in ") && said.contains("1 passed, 0 failed, 0 skipped"), "{said}");
+        assert!(said.contains("ok scripts/Tests.hor the gate opens in ") && said.contains("1 passed, 0 failed, 0 skipped"), "{said}");
+        let names = Some(vec!["scripts/Tests.hor::a sum stays small".to_owned()]);
+        tests.run(RunRequest { project, names, what: "one".to_owned(), debug: false });
+        until_done(&mut tests);
+        let again = how(&tests, "a sum stays small").expect("a result");
+        assert_eq!((again.seed, again.message), (small.seed, small.message), "it gets the same values again");
         let _ = std::fs::remove_dir_all(&root);
     }
 

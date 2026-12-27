@@ -105,11 +105,12 @@ impl PlannedCommand {
     }
 }
 
-/// The commands that run `names` (all of the project for `None`), or what is missing for it. Files with results go
-/// into `reports`.
+/// The commands that run `names` (all of the project for `None`), or what is missing for it. Tests of HIDL with a seed among the
+/// `seeds` get the same values again. Files with results go into `reports`.
 pub fn plan(
     project: &TestProject,
     names: Option<&[String]>,
+    seeds: &super::hidl::Seeds,
     reports: &Path,
     python: Option<&str>,
 ) -> Result<Vec<PlannedCommand>, String> {
@@ -156,7 +157,7 @@ pub fn plan(
             }
             vec![PlannedCommand::new(python.unwrap_or("python"), args, &project.root)]
         }
-        TestKind::Hidl => super::hidl::commands(project, names),
+        TestKind::Hidl => super::hidl::commands(project, names, seeds),
         TestKind::JavaScript => javascript::commands(project, names, reports)?,
         TestKind::Go => go::commands(project, names),
         TestKind::Java => java::commands(project, names)?,

@@ -50,10 +50,10 @@ pub(in crate::app) enum Tried {
 /// What a test did with the repair and without it.
 fn proof(name: &str, with: &Result<bool, String>, without: &Result<bool, String>) -> String {
     match (with, without) {
-        (Ok(true), Ok(false)) => format!("The new test {name} passes, and without the repair it fails."),
-        (Ok(true), Ok(true)) => format!("The new test {name} passes without the repair too, so it shows nothing."),
-        (Ok(false), _) => format!("The new test {name} doesn't pass."),
-        (Err(why), _) | (_, Err(why)) => format!("The new test {name} couldn't be tried: {}", why.lines().next().unwrap_or_default()),
+        (Ok(true), Ok(false)) => format!("The new test \"{name}\" passes, and without the repair it fails."),
+        (Ok(true), Ok(true)) => format!("The new test \"{name}\" passes without the repair too, so it shows nothing."),
+        (Ok(false), _) => format!("The new test \"{name}\" doesn't pass."),
+        (Err(why), _) | (_, Err(why)) => format!("The new test \"{name}\" couldn't be tried: {}", why.lines().next().unwrap_or_default()),
     }
 }
 
@@ -204,7 +204,7 @@ impl HexApp {
 mod tests {
     use super::*;
 
-    const TEST: &str = "// It failed\n@scene(scenes.Main)\nfunc test_the_door(): bool {\n    return true;\n}\n";
+    const TEST: &str = "// It failed\n@scene(scenes.Main)\ntest \"the door opens\" {\n    await 1s;\n}\n";
 
     #[test]
     fn a_new_test_is_tried_only_where_nothing_of_the_repair_stands_beside_it() {
@@ -212,18 +212,18 @@ mod tests {
         let script = "namespace Yard;\nfunc open(): bool => true;\n";
         let before = texts(&[("scripts/Door.hor", script)]);
         let found = |now: &[(&str, &str)]| new_tests(&before, &texts(now)).into_iter().map(|(path, name, scene)| format!("{} {name} {scene}", path.display())).collect::<Vec<_>>();
-        assert_eq!(found(&[("scripts/Door.hor", script), ("scripts/CrashTests.hor", TEST)]), ["scripts/CrashTests.hor test_the_door scenes.Main"]);
+        assert_eq!(found(&[("scripts/Door.hor", script), ("scripts/CrashTests.hor", TEST)]), ["scripts/CrashTests.hor the door opens scenes.Main"]);
         assert!(found(&[("scripts/Door.hor", &format!("{script}{TEST}"))]).is_empty(), "the repair may stand there too");
         assert!(found(&[("scripts/CrashTests.hor", &TEST.replace("@scene(scenes.Main)\n", ""))]).is_empty(), "it plays in no scene");
         let had_it = texts(&[("scripts/CrashTests.hor", TEST)]);
-        let more = format!("{TEST}\n{}", TEST.replace("the_door", "the_gate"));
+        let more = format!("{TEST}\n{}", TEST.replace("the door", "the gate"));
         assert_eq!(new_tests(&had_it, &texts(&[("scripts/CrashTests.hor", &more)])).len(), 1);
     }
 
     #[test]
     fn a_test_shows_something_only_if_it_fails_without_the_repair() {
-        let said = |with, without| proof("test_x", &with, &without);
-        assert_eq!(said(Ok(true), Ok(false)), "The new test test_x passes, and without the repair it fails.");
+        let said = |with, without| proof("it opens", &with, &without);
+        assert_eq!(said(Ok(true), Ok(false)), "The new test \"it opens\" passes, and without the repair it fails.");
         assert!(said(Ok(true), Ok(true)).ends_with("so it shows nothing."));
         assert!(said(Ok(false), Ok(false)).ends_with("doesn't pass."));
         assert!(said(Ok(true), Err("no scene\nmore".to_owned())).ends_with("couldn't be tried: no scene"));

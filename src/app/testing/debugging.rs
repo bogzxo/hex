@@ -11,7 +11,7 @@ use horizon_tooling::LaunchOptions;
 use crate::app::HexApp;
 use crate::engine::publish::{Target, locate_player};
 use crate::testing::debugged::{self, Ready};
-use crate::testing::{RunRequest, TestCase, TestKind, TestProject};
+use crate::testing::{RunRequest, TestCase, TestProject};
 use crate::tools::LaunchRefusal;
 use crate::tools::catalog::DebugAdapterSpec;
 use crate::tools::debug::DebugLaunchConfig;
@@ -54,6 +54,7 @@ impl HexApp {
             Some([name]) => project.tests.iter().find(|test| test.full_name == *name).cloned(),
             _ => None,
         };
+        let seed = test.as_ref().and_then(|test| self.testing_state.controller.seed_of(&project.id, &test.full_name));
         let project = TestProject { tests: Vec::new(), ..project.clone() };
         let Some(test) = test else {
             self.set_status("Hex debugs one test at a time. Put the caret into one, or pick one in the list.", true);
@@ -64,18 +65,11 @@ impl HexApp {
             return;
         }
         self.save_all_now();
-        if project.kind == TestKind::Hidl
-            && test.scene.is_none()
-            && let Some(file) = &test.file
-        {
-            self.testing_watch_it_fail(file, &test.name);
-            return;
-        }
         let (says, said) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (is_stopped, woken, wanted) = (Arc::clone(&stop), self.tools.debug.waker(), test.clone());
         std::thread::spawn(move || {
-            let _ = says.send(debugged::ready(&project, &wanted, &|| is_stopped.load(Ordering::Relaxed)));
+            let _ = says.send(debugged::ready(&project, &wanted, seed, &|| is_stopped.load(Ordering::Relaxed)));
             if let Some(woken) = woken {
                 woken();
             }
@@ -113,11 +107,6 @@ impl HexApp {
     fn testing_begin_session(&mut self, test: &TestCase, ready: Ready) -> Result<(), String> {
         let name = &test.name;
         match ready {
-            Ready::Script(harness) => {
-                let file = harness.original.clone();
-                drop(harness);
-                self.testing_watch_it_fail(&file, name);
-            }
             Ready::Program { adapter, mut options } => {
                 let Some(mut adapter) = self.testing_debugger(adapter)? else { return Ok(()) };
                 options.kind.clone_from(&adapter.dap_kind);

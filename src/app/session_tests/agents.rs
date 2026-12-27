@@ -153,13 +153,13 @@ fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
         says(&agent.call(window, "send_input", walks(20)), &["A fault stopped it", "scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "call crash with try_again"]);
         says(&agent.call(window, "crash", json!({})), &["scripts/Walker.hor:12", "this.doors[this.passed]", "What was pressed before it", "move_x"]);
         says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["NOT REPAIRED", "in the same tick"]);
-        says(&agent.call(window, "crash", json!({ "do": "make_test", "name": "the fourth door" })), &["test_the_fourth_door", "CrashTests.hor", "input.press(move_x)"]);
-        let answer = agent.asks(window, "run_tests", json!({ "name": "fourth_door" }), |_| {});
-        says(&answer.said(), &["test_the_fourth_door", "failed"]);
+        says(&agent.call(window, "crash", json!({ "do": "make_test", "name": "the fourth door" })), &["test \"the fourth door\"", "CrashTests.hor", "input.press(move_x)"]);
+        let answer = agent.asks(window, "run_tests", json!({ "name": "fourth door" }), |_| {});
+        says(&answer.said(), &["the fourth door", "failed"]);
 
         agent.call(window, "edit_file", json!({ "path": "scripts/Walker.hor", "edits": [{ "old": NEXT_DOOR, "new": REPAIRED }] }));
         says(&agent.call(window, "crash", json!({ "do": "try_again" })), &["PASSED"]);
-        says(&agent.call(window, "run_tests", json!({ "name": "fourth_door" })), &["1 passed"]);
+        says(&agent.call(window, "run_tests", json!({ "name": "fourth door" })), &["1 passed"]);
         says(&agent.call(window, "send_input", walks(20)), &["door 20"]);
         says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
         assert!(fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script").contains(REPAIRED));

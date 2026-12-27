@@ -102,11 +102,6 @@ pub enum TestPanelAction {
     RunFailed,
     Refresh,
     Cancel,
-    /// Debug this failed HIDL test with its history recorded, to stop at the failure.
-    WatchItFail {
-        path: PathBuf,
-        function: String,
-    },
     /// Run these tests (`None` for the whole project).
     Run {
         project: String,
@@ -463,19 +458,10 @@ impl TestExplorerPanel {
         Some(if debug { TestPanelAction::Debug { project, names, what } } else { TestPanelAction::Run { project, names, what } })
     }
 
-    /// The debugger for a row with a test. One of HIDL that failed is stopped at the failure, one in a scene can't be debugged.
+    /// The debugger for a row with a test.
     fn debug_of(&self, row: usize) -> Option<TestPanelAction> {
-        let (Target::Test(p, s, t) | Target::Case(p, s, t, _)) = self.rows.get(row)?.target else {
-            return None;
-        };
-        let (kind, test) = (self.projects.get(p)?.kind, self.test(p, s, t)?);
-        if kind == TestKind::Hidl && test.scene.is_some() {
-            return None;
-        }
-        if kind == TestKind::Hidl && test.outcome == TestOutcome::Failed {
-            return Some(TestPanelAction::WatchItFail { path: test.file.clone()?, function: test.name.clone() });
-        }
-        self.run_of(row, true)
+        let is_test = matches!(self.rows.get(row)?.target, Target::Test(..) | Target::Case(..));
+        is_test.then(|| self.run_of(row, true)).flatten()
     }
 
     fn test(&self, project: usize, suite: usize, test: usize) -> Option<&TestView> {
@@ -1254,7 +1240,7 @@ fn finish_group(rows: &mut Vec<Row>, at: usize, count: usize, is_it: impl Fn(Tar
 /// The name without what each test of a language begins with.
 fn shown_name(kind: TestKind, name: &str) -> &str {
     match kind {
-        TestKind::Hidl | TestKind::Python => name.strip_prefix("test_").filter(|rest| !rest.is_empty()).unwrap_or(name),
+        TestKind::Python => name.strip_prefix("test_").filter(|rest| !rest.is_empty()).unwrap_or(name),
         _ => name,
     }
 }
@@ -1401,9 +1387,9 @@ impl Widget for TestExplorerPanel {
             },
             Under::Play(_) => Some("Run (Enter)".to_owned()),
             Under::Does(Does::Debug) => {
-                let action = self.debug_of(self.selected_row()?)?;
-                let is_watched = matches!(action, TestPanelAction::WatchItFail { .. });
-                Some(if is_watched { "Runs it to the line where it fails, from there you can step back" } else { "Runs it in the debugger" }.to_owned())
+                let (Target::Test(p, s, t) | Target::Case(p, s, t, _)) = self.rows.get(self.selected_row()?)?.target else { return None };
+                let goes_back = self.projects.get(p)?.kind == TestKind::Hidl && self.test(p, s, t)?.outcome == TestOutcome::Failed;
+                Some(if goes_back { "Runs it to the line where it fails, from there you can step back" } else { "Runs it in the debugger" }.to_owned())
             }
             Under::Does(Does::Again) | Under::Place | Under::Frame(_) => None,
         }
@@ -1606,7 +1592,7 @@ mod tests {
 
     #[test]
     fn what_failed_stands_first_with_what_it_said() {
-        let one = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed), ("test_lock", Skipped), ("test_key", NotRun)])]);
+        let one = project(&[(DOORS, &[("open", Passed), ("shut", Failed), ("lock", Skipped), ("key", NotRun)])]);
         let mut shown = Shown::new(vec![one.clone()], true);
         shown.told(vec![one], false);
         let all = ["Failed | 1", "*shut | 400 ms", "Passed | 1 in 400 ms", "open | 400 ms", "Skipped | 1", "lock | 400 ms", "Not Run | 1", "key"];
@@ -1621,7 +1607,7 @@ mod tests {
 
     #[test]
     fn a_test_in_a_scene_says_how_far_the_game_came_and_has_no_debugger() {
-        let mut one = project(&[(DOORS, &[("test_shut", Failed)])]);
+        let mut one = project(&[(DOORS, &[("shut", Failed)])]);
         let test = &mut one.suites[0].tests[0];
         (test.scene, test.ticks) = (Some("scenes.Level".to_owned()), Some(384));
         let mut shown = Shown::new(vec![one.clone()], true);
@@ -1634,16 +1620,16 @@ mod tests {
 
     #[test]
     fn a_test_goes_to_the_part_of_its_result_and_stays_chosen() {
-        let mut shown = Shown::new(vec![project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)])])], true);
-        shown.told(vec![project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)])])], false);
+        let mut shown = Shown::new(vec![project(&[(DOORS, &[("open", Passed), ("shut", Failed)])])], true);
+        shown.told(vec![project(&[(DOORS, &[("open", Passed), ("shut", Failed)])])], false);
         assert_eq!(shown.reads()[1], "*shut | 400 ms");
-        shown.told(vec![project(&[(DOORS, &[("test_open", Passed), ("test_shut", Passed)])])], false);
+        shown.told(vec![project(&[(DOORS, &[("open", Passed), ("shut", Passed)])])], false);
         assert_eq!(shown.reads(), ["Passed | 2 in 800 ms", "open | 400 ms", "*shut | 400 ms"]);
     }
 
     #[test]
     fn files_have_a_row_only_where_there_are_several() {
-        let two = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)]), ("scripts/ui/Bar.hor", &[("test_full", Passed)])]);
+        let two = project(&[(DOORS, &[("open", Passed), ("shut", Failed)]), ("scripts/ui/Bar.hor", &[("full", Passed)])]);
         let mut shown = Shown::new(vec![two], false);
         let expected = [
             "Failed | 1",
@@ -1666,9 +1652,9 @@ mod tests {
 
     #[test]
     fn the_filter_finds_a_test_in_what_is_folded() {
-        let names: Vec<(String, TestOutcome)> = (0..20).map(|at| (format!("test_{at}_of_many"), Passed)).collect();
+        let names: Vec<(String, TestOutcome)> = (0..20).map(|at| (format!("{at}_of_many"), Passed)).collect();
         let tests: Vec<(&str, TestOutcome)> = names.iter().map(|(name, outcome)| (name.as_str(), *outcome)).collect();
-        let mut shown = Shown::new(vec![project(&[(DOORS, &tests), ("Bar.hor", &[("test_full", Passed)])])], false);
+        let mut shown = Shown::new(vec![project(&[(DOORS, &tests), ("Bar.hor", &[("full", Passed)])])], false);
         assert!(shown.places().filter.is_some(), "so many need a field");
         shown.panel().collapse_all();
         shown.panel().focus_filter();
@@ -1684,7 +1670,7 @@ mod tests {
 
     #[test]
     fn what_is_pressed_is_done() {
-        let one = project(&[(DOORS, &[("test_open", Passed), ("test_shut", Failed)])]);
+        let one = project(&[(DOORS, &[("open", Passed), ("shut", Failed)])]);
         let mut shown = Shown::new(vec![one.clone()], true);
         let stop = shown.places().buttons[0];
         assert_eq!((stop.0, shown.click(stop.1.center())), (Press::Stop, vec![TestPanelAction::Cancel]));
@@ -1699,9 +1685,10 @@ mod tests {
         let chosen = panel.told(list).expect("what failed is chosen");
         let area = panel.told_place(list, &chosen);
         let (buttons, place) = (chosen.1.buttons(area), chosen.1.place_at(area, chosen.1.lines.len()));
-        let watch = TestPanelAction::WatchItFail { path: DOORS.into(), function: "test_shut".to_owned() };
-        assert_eq!(shown.click(buttons[0].1.center()), [watch]);
-        let run = TestPanelAction::Run { project: "game".to_owned(), names: Some(vec![format!("{DOORS}::test_shut")]), what: "test_shut".to_owned() };
+        let (project, names, what) = ("game".to_owned(), Some(vec![format!("{DOORS}::shut")]), "shut".to_owned());
+        let debug = TestPanelAction::Debug { project: project.clone(), names: names.clone(), what: what.clone() };
+        assert_eq!(shown.click(buttons[0].1.center()), [debug]);
+        let run = TestPanelAction::Run { project, names, what };
         assert_eq!(shown.click(buttons[1].1.center()), [run.clone()]);
         assert_eq!(shown.click(Vec2::new(place.x + 4.0, place.center().y)), [TestPanelAction::Open { path: DOORS.into(), line: 19 }]);
         shown.key(Key::Enter);
@@ -1714,7 +1701,7 @@ mod tests {
 
     #[test]
     fn what_somebody_reads_stays_when_tests_come_in_above() {
-        let names: Vec<String> = (0..60).map(|at| format!("test_{at}")).collect();
+        let names: Vec<String> = (0..60).map(|at| format!("{at}")).collect();
         let with = |failed: usize| {
             let tests: Vec<_> = names.iter().enumerate().map(|(at, name)| (name.as_str(), if at < failed { Failed } else { Passed })).collect();
             vec![project(&[(DOORS, &tests)])]
@@ -1728,12 +1715,12 @@ mod tests {
 
     #[test]
     fn nothing_lies_over_anything_else() {
-        let many: Vec<(&str, TestOutcome)> = vec![("test_a_name_that_is_much_longer_than_any_panel_is_wide", Failed); 14];
+        let many: Vec<(&str, TestOutcome)> = vec![("a_name_that_is_much_longer_than_any_panel_is_wide", Failed); 14];
         for (projects, running) in [
             (Vec::new(), false),
             (vec![project(&[(DOORS, &many)])], false),
             (vec![project(&[(DOORS, &many)])], true),
-            (vec![project(&[(DOORS, &[("test_key", NotRun)])])], false),
+            (vec![project(&[(DOORS, &[("key", NotRun)])])], false),
         ] {
             for wide in [220.0, 372.0, 700.0] {
                 let mut shown = Shown::new(projects.clone(), true);

@@ -167,9 +167,11 @@ When Hex wants to know something, such as whether it may run the code of a folde
 
 ## Try the rules of a game
 
-**Test Explorer** (Ctrl+E T) lists every function whose name begins with `test_`. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
+**Test Explorer** (Ctrl+E T) lists every test, `test "the gate opens" { … }`, by its sentence. One with `@scene(scenes.Level)` in front of it plays in that scene, without a window, and has the scene behind its name. **Ctrl+R A** runs all tests, **Ctrl+R T** the one with the caret in it. Behind a test that failed stands why, and a click on the place opens the line.
 
-**Debug Failed Test** in the command palette runs a test without a scene again and stops where it went wrong.
+A test with parameters runs for many values. If it fails, what it says has the simplest ones that do, and when you run it again it gets the same ones until it passes.
+
+**Debug Failed Test** in the command palette runs a test again, with the values that it failed with, and stops where it went wrong. From there you can step back.
 
 ## Several things in a scene
 

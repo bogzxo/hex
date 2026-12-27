@@ -72,7 +72,7 @@ pub enum TestOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestCase {
     /// The name a run is asked for and results come back by (`ns.Class.Method`, `a::b::name`,
-    /// `dir/test_x.py::Class::name`, `scripts/Doors.hor::test_door`).
+    /// `dir/test_x.py::Class::name`, `scripts/Doors.hor::the door opens`).
     pub full_name: String,
     /// The group it is shown under (namespace and class, module path, Python class, script).
     pub suite: String,
@@ -115,6 +115,10 @@ pub struct TestResult {
     pub duration: Option<Duration>,
     /// How many ticks of the game it took, for a test that plays in a scene.
     pub ticks: Option<u64>,
+    /// For how many values it ran, if it has parameters.
+    pub cases: Option<u64>,
+    /// What makes up the same values again.
+    pub seed: Option<u64>,
     pub message: String,
     pub frames: Vec<StackFrame>,
     /// What the test wrote itself, where the output tells it apart from the failure.
@@ -128,6 +132,8 @@ impl TestResult {
             outcome,
             duration: None,
             ticks: None,
+            cases: None,
+            seed: None,
             message: String::new(),
             frames: Vec::new(),
             printed: String::new(),
