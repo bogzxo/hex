@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+mod engine_pill;
 mod frame;
 mod modes;
 mod status;
@@ -34,6 +35,7 @@ use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
 use horizon_ui::menus::MenuBar;
 use horizon_ui::{Action, WidgetId};
 
+use crate::app::engine_mode::window::{front_ui, picker_ui};
 use super::HexApp;
 use super::commands::{
     self, CHORD_WAIT_SECONDS, CommandContext, CommandOutcome, CommandRouter, canonical_command_id,
@@ -93,6 +95,7 @@ pub(super) struct ShellState {
     status: status::StatusState,
     /// The mode pills and the title on the top bar.
     modes: modes::ModeState,
+    engine_pill: engine_pill::EnginePill,
     /// The notice cards and the history behind them.
     toasts: toasts::ToastState,
     /// What waits for the text of the clipboard, in the order it was asked for, and how much of that the desktop hasn't been asked yet.
@@ -294,14 +297,17 @@ impl HexApp {
     /// ```
     /// with `self.shell_poll_shortcuts(c.input);`.
     pub(super) fn shell_poll_shortcuts(&mut self, input: &InputState) {
-        self.shell_poll_tab_menu(input);
+        let in_the_code = !self.engine_state.windows.at_work;
+        if in_the_code {
+            self.shell_poll_tab_menu(input);
+        }
         let ctx = self.shell_command_context();
 
         // The overlay is modal and blocks commands, so its own toggle keys are handled here.
-        if self.shell_state.palette.is_open()
+        if self.shell_command_palette_open()
             && let Some(stroke) = key_strokes(input).find(|stroke| is_palette_toggle(*stroke))
         {
-            self.ui.take_key(stroke.key);
+            front_ui!(self).take_key(stroke.key);
             self.shell_close_command_palette();
             return;
         }
@@ -352,7 +358,7 @@ impl HexApp {
             {
                 continue;
             }
-            if self.shell_state.router.pending().is_none() && self.vcs_merge_takes(stroke) {
+            if in_the_code && self.shell_state.router.pending().is_none() && self.vcs_merge_takes(stroke) {
                 continue;
             }
             let outcome = self.shell_state.router.handle_stroke(
@@ -364,7 +370,7 @@ impl HexApp {
             );
             // The text would otherwise do something with the key as well, such as cut the line.
             if !matches!(outcome, CommandOutcome::None) {
-                self.ui.take_key(stroke.key);
+                front_ui!(self).take_key(stroke.key);
             }
             match outcome {
                 CommandOutcome::Action(action) => {
@@ -391,7 +397,7 @@ impl HexApp {
                 }
                 CommandOutcome::None => {
                     if stroke == KeyStroke::new(Key::F1, false, false, false) {
-                        self.ui.take_key(stroke.key);
+                        front_ui!(self).take_key(stroke.key);
                         fired = Some(AppAction::ToggleCommandPalette);
                         break;
                     }
@@ -410,17 +416,17 @@ impl HexApp {
                         && ctx.now_seconds - at <= CHORD_WAIT_SECONDS
                         && let Some(action) = match_extension(exts, first, Some(stroke))
                     {
-                        self.ui.take_key(stroke.key);
+                        front_ui!(self).take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if let Some(action) = match_extension(exts, stroke, None) {
-                        self.ui.take_key(stroke.key);
+                        front_ui!(self).take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if extension_chord_starts(exts, stroke) {
-                        self.ui.take_key(stroke.key);
+                        front_ui!(self).take_key(stroke.key);
                         self.shell_state.ext_pending = Some((stroke, ctx.now_seconds));
                     }
                 }
@@ -505,17 +511,23 @@ impl HexApp {
 
     /// Live focus and workbench state for the router (mirrors C# `DawnScene.Keys.cs`).
     pub(super) fn shell_command_context(&mut self) -> CommandContext {
-        let focus = self.shell_probe_focus();
+        let in_the_code = !self.engine_state.windows.at_work;
+        let focus = if in_the_code {
+            self.shell_probe_focus()
+        } else {
+            FocusProbe { text: front_ui!(self).wants_text_input(), ..FocusProbe::default() }
+        };
         let find_bar_focused = focus.find;
         // The keyboard is mostly in a box of the dialog, not in the dialog itself.
-        let mut around = std::iter::successors(self.ui.focused(), |id| self.ui.parent(*id));
-        let modal_open = focus.capturing_key || around.any(|id| self.ui.is_modal(id));
+        let ui = front_ui!(self);
+        let mut around = std::iter::successors(ui.focused(), |id| ui.parent(*id));
+        let modal_open = focus.capturing_key || around.any(|id| ui.is_modal(id));
         CommandContext {
             modal_open,
             palette_open: self.nav_picker_open()
-                || self.shell_state.palette.is_open()
-                || self.shell_picker_open(),
-            popup_open: self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open(),
+                || self.shell_command_palette_open()
+                || in_the_code && self.shell_picker_open(),
+            popup_open: in_the_code && (self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()),
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
             find_bar_focused,
@@ -527,7 +539,7 @@ impl HexApp {
             has_folder: self.read_workspace_folders(|folders| !folders.is_empty()).unwrap_or(false),
             is_debugging: self.tools.debug.is_debugging(),
             game_running: self.engine_has_child(),
-            engine_active: self.engine_active(),
+            engine_active: self.engine_has_keys(),
             notebook_active: self.notebooks_is_active(),
             ai_editing: self.ai_edit_busy(),
             has_results: self.nav_has_results(),
@@ -749,7 +761,7 @@ impl HexApp {
             self.shell_state.palette_dirty = false;
             self.shell_refresh_palette_sources();
             let ctx = self.shell_palette_context();
-            self.shell_state.palette.refresh_open(&mut self.ui, &ctx);
+            self.shell_state.palette.refresh_open(picker_ui!(self), &ctx);
         }
     }
 
@@ -855,7 +867,17 @@ impl HexApp {
 
     /// Whether the command palette overlay is open.
     pub(super) fn shell_command_palette_open(&self) -> bool {
-        self.shell_state.palette.is_open()
+        self.shell_state.palette.is_open() && self.list_is_here()
+    }
+
+    /// The window that has the palette is gone, and the palette with it.
+    pub(super) fn shell_forget_palette(&mut self) {
+        self.shell_state.palette.forget();
+    }
+
+    /// The palette doesn't wait for its card to fade.
+    pub(super) fn shell_palette_is_gone(&mut self) {
+        self.shell_state.palette.close_at_once(picker_ui!(self));
     }
 
     /// Open the palette, or close it when it is already open.
@@ -864,7 +886,7 @@ impl HexApp {
     /// `self.shell_toggle_command_palette()`, and the `PaletteMode::Commands` branch of
     /// `open_palette` is no longer reached.
     pub(super) fn shell_toggle_command_palette(&mut self) {
-        if self.shell_state.palette.is_open() {
+        if self.shell_command_palette_open() {
             self.shell_close_command_palette();
         } else {
             self.shell_open_command_palette("");
@@ -876,22 +898,23 @@ impl HexApp {
     pub(super) fn shell_open_command_palette(&mut self, initial_query: &str) {
         self.nav_close_picker();
         self.shell_close_picker();
+        self.list_opens_here();
         self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
         self.shell_refresh_palette_sources();
         let ctx = self.shell_palette_context();
         let top = self.shell_frame_insets().top + PALETTE_GAP;
         let palette = &mut self.shell_state.palette;
         palette.set_top_offset(top);
-        let widget = palette.open_with_query(&mut self.ui, &ctx, initial_query);
+        let widget = palette.open_with_query(picker_ui!(self), &ctx, initial_query);
         // In front of the bars and the breadcrumbs, like the other pickers.
-        self.ui.set_z(widget, super::navigation::PICKER_Z);
+        picker_ui!(self).set_z(widget, super::navigation::PICKER_Z);
         self.shell_state.palette_dirty = false;
     }
 
     /// Close the palette overlay (restores the previously focused widget). **Call** at the start of
     /// `open_palette` so Quick Open / Go to Symbol / Go to Line never stack on top of it.
     pub(super) fn shell_close_command_palette(&mut self) {
-        self.shell_state.palette.close(&mut self.ui);
+        self.shell_state.palette.close(picker_ui!(self));
     }
 
     /// Route an action emitted by the palette overlay. Returns `true` when `widget` is the palette
@@ -900,16 +923,16 @@ impl HexApp {
     /// **Add** to `drain_ui_actions` before the existing `// Command palette overlay` block:
     /// `if self.shell_route_palette_action(widget, &action) { continue; }`.
     pub(super) fn shell_route_palette_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if self.shell_route_picker_action(widget, action) {
+        if !self.engine_state.windows.at_work && self.shell_route_picker_action(widget, action) {
             return true;
         }
-        if self.shell_state.palette.widget_id() != Some(widget) {
+        if !self.list_is_here() || self.shell_state.palette.widget_id() != Some(widget) {
             return false;
         }
         match self
             .shell_state
             .palette
-            .handle_ui_action(&mut self.ui, widget, action)
+            .handle_ui_action(picker_ui!(self), widget, action)
         {
             Some(PaletteOutcome::Executed { action, .. }) => self.queue.push(action),
             Some(PaletteOutcome::Copied { text }) => {

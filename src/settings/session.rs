@@ -156,15 +156,16 @@ impl WindowBounds {
     }
 }
 
-/// Persisted state for a floating auxiliary editor window (`AuxiliaryWindowState`).
+/// The window of the Engine workspace for a project: where it was the last time, and whether the workspace was in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AuxiliaryWindowSnapshot {
-    pub id: i32,
-    pub document_key: String,
-    pub title: String,
+pub struct EngineWindowPlace {
+    pub project: PathBuf,
+    pub is_out: bool,
     pub bounds: WindowBounds,
-    pub always_on_top: bool,
 }
+
+/// So many projects have a place for that window. The one used longest ago gives way.
+const MOST_ENGINE_WINDOWS: usize = 30;
 
 // ---- Open document references (Editor owns live documents) --------------------------------------
 
@@ -526,7 +527,8 @@ pub struct SessionState {
     pub active_document_index: Option<usize>,
     pub window_bounds: Option<WindowBounds>,
     pub ui_scale: Option<f32>,
-    pub auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
+    /// Where the window of the Engine workspace is, for the projects used last. The latest is the first.
+    pub engine_windows: Vec<EngineWindowPlace>,
     /// The split editor, `None` for one pane.
     pub split: Option<SplitSnapshot>,
     pub dock: DockSnapshot,
@@ -553,7 +555,7 @@ impl Default for SessionState {
             active_document_index: None,
             window_bounds: None,
             ui_scale: None,
-            auxiliary_windows: Vec::new(),
+            engine_windows: Vec::new(),
             split: None,
             dock: DockSnapshot::default(),
             dock_layout_json: None,
@@ -622,7 +624,7 @@ impl SessionState {
             active_document_index,
             window_bounds: None,
             ui_scale: None,
-            auxiliary_windows: Vec::new(),
+            engine_windows: Vec::new(),
             split: None,
             dock,
             dock_layout_json: None,
@@ -700,22 +702,14 @@ impl SessionState {
             })
             .collect();
 
-        let aux: Vec<HidlObject> = self
-            .auxiliary_windows
+        let engine_windows: Vec<HidlObject> = self
+            .engine_windows
             .iter()
-            .map(|win| {
-                let b = HidlObject::new()
-                    .add("x", win.bounds.x)
-                    .add("y", win.bounds.y)
-                    .add("width", win.bounds.width)
-                    .add("height", win.bounds.height)
-                    .add("maximized", win.bounds.maximized);
+            .map(|window| {
                 HidlObject::new()
-                    .add("id", win.id)
-                    .add("document_key", win.document_key.as_str())
-                    .add("title", win.title.as_str())
-                    .add("always_on_top", win.always_on_top)
-                    .add("bounds", b)
+                    .add("project", window.project.to_string_lossy().as_ref())
+                    .add("is_out", window.is_out)
+                    .add("bounds", bounds_object(&window.bounds))
             })
             .collect();
 
@@ -751,7 +745,7 @@ impl SessionState {
                 "active_document_index",
                 self.active_document_index.map(|i| i as i32).unwrap_or(-1),
             )
-            .add("auxiliary_windows", aux)
+            .add("engine_windows", engine_windows)
             .add("dock", dock)
             .add("active_sidebar_view", sidebar_view_key(self.active_sidebar_view))
             .add("active_bottom_tab", bottom_tab_key(self.active_bottom_tab))
@@ -784,12 +778,7 @@ impl SessionState {
         if let Some(wb) = self.window_bounds {
             root = root.add(
                 "window_bounds",
-                HidlObject::new()
-                    .add("x", wb.x)
-                    .add("y", wb.y)
-                    .add("width", wb.width)
-                    .add("height", wb.height)
-                    .add("maximized", wb.maximized),
+                bounds_object(&wb),
             );
         }
 
@@ -974,50 +963,19 @@ impl SessionState {
             _ => None,
         };
 
-        let mut auxiliary_windows = Vec::new();
-        if let Some(Value::Array(items)) = get("auxiliary_windows") {
+        let mut engine_windows = Vec::new();
+        if let Some(Value::Array(items)) = get("engine_windows") {
             for item in items {
                 let Value::Object(props) = item else {
                     continue;
                 };
-                let id = props
-                    .iter()
-                    .find(|(k, _)| k == "id")
-                    .and_then(|(_, v)| v.as_f64())
-                    .map(|n| n as i32)
-                    .unwrap_or(0);
-                let document_key = props
-                    .iter()
-                    .find(|(k, _)| k == "document_key")
-                    .and_then(|(_, v)| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                if document_key.is_empty() {
-                    continue;
+                let of = |name: &str| props.iter().find(|(key, _)| key == name).map(|(_, value)| value);
+                let project = of("project").and_then(Value::as_str).filter(|project| !project.is_empty());
+                let bounds = of("bounds").and_then(parse_bounds_value).filter(WindowBounds::is_valid);
+                if let (Some(project), Some(bounds)) = (project, bounds) {
+                    let is_out = of("is_out").and_then(Value::as_bool).unwrap_or(false);
+                    engine_windows.push(EngineWindowPlace { project: PathBuf::from(project), is_out, bounds });
                 }
-                let title = props
-                    .iter()
-                    .find(|(k, _)| k == "title")
-                    .and_then(|(_, v)| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let always_on_top = props
-                    .iter()
-                    .find(|(k, _)| k == "always_on_top")
-                    .and_then(|(_, v)| v.as_bool())
-                    .unwrap_or(false);
-                let bounds = props
-                    .iter()
-                    .find(|(k, _)| k == "bounds")
-                    .and_then(|(_, v)| parse_bounds_value(v))
-                    .unwrap_or_default();
-                auxiliary_windows.push(AuxiliaryWindowSnapshot {
-                    id,
-                    document_key,
-                    title,
-                    bounds,
-                    always_on_top,
-                });
             }
         }
 
@@ -1079,7 +1037,7 @@ impl SessionState {
             active_document_index,
             window_bounds,
             ui_scale,
-            auxiliary_windows,
+            engine_windows,
             split,
             dock,
             dock_layout_json,
@@ -1131,6 +1089,15 @@ fn worth_keeping(texts: Recalled) -> Vec<String> {
     let mut texts = texts.all();
     texts.retain(|text| text.len() <= 1000);
     texts
+}
+
+fn bounds_object(bounds: &WindowBounds) -> HidlObject {
+    HidlObject::new()
+        .add("x", bounds.x)
+        .add("y", bounds.y)
+        .add("width", bounds.width)
+        .add("height", bounds.height)
+        .add("maximized", bounds.maximized)
 }
 
 fn parse_bounds_value(value: &Value) -> Option<WindowBounds> {
@@ -1258,8 +1225,6 @@ pub struct StartupReport {
     /// What became of the unsaved text of a Hex that did not end properly.
     pub backups: BackupRestoreReport,
     pub window_bounds: Option<WindowBounds>,
-    /// Floating editor windows of the last run, for the host to open again.
-    pub auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
     /// Which panels were open in the last run and how wide they were (`None` without a session, then the settings say it).
     pub panels: Option<DockSnapshot>,
     /// The side bar view and bottom panel tab of the last run (`None` without a session).
@@ -1328,8 +1293,7 @@ pub struct SessionController {
     /// Pictures shown in tabs of their own that have no path of their own in the editor (the host
     /// sets them with [`Self::set_picture_tabs`]).
     pictures: Vec<(TabId, PathBuf)>,
-    /// Floating editor windows, set by the host with [`Self::set_auxiliary_windows`].
-    auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
+    engine_windows: Vec<EngineWindowPlace>,
     dirty: bool,
 }
 
@@ -1358,7 +1322,7 @@ impl SessionController {
             last_saved_session: None,
             last_saved_dock_json: None,
             pictures: Vec::new(),
-            auxiliary_windows: Vec::new(),
+            engine_windows: Vec::new(),
             dirty: false,
         }
     }
@@ -1425,9 +1389,18 @@ impl SessionController {
         self.pictures = pictures;
     }
 
-    /// The floating editor windows open now, saved with the session.
-    pub fn set_auxiliary_windows(&mut self, windows: Vec<AuxiliaryWindowSnapshot>) {
-        self.auxiliary_windows = windows;
+    /// The window of the Engine workspace for a project, as it was the last time.
+    pub fn engine_window(&self, project: &Path) -> Option<&EngineWindowPlace> {
+        self.engine_windows.iter().find(|window| window.project == project)
+    }
+
+    pub fn keep_engine_window(&mut self, window: EngineWindowPlace) {
+        if self.engine_window(&window.project) != Some(&window) {
+            self.engine_windows.retain(|kept| kept.project != window.project);
+            self.engine_windows.insert(0, window);
+            self.engine_windows.truncate(MOST_ENGINE_WINDOWS);
+            self.dirty = true;
+        }
     }
 
     pub fn remember_file(&mut self, path: impl Into<PathBuf>) {
@@ -1552,7 +1525,7 @@ impl SessionController {
             active_document_index,
             window_bounds,
             ui_scale: resolved_scale,
-            auxiliary_windows: self.auxiliary_windows.clone(),
+            engine_windows: self.engine_windows.clone(),
             split,
             dock: dock_snap,
             dock_layout_json,
@@ -1644,9 +1617,14 @@ impl SessionController {
 
         // 5. Session restore (only when settings.reopen_last is enabled).
         let mut session_loaded: Option<SessionState> = None;
-        if settings.reopen_last || !has_folders {
+        {
             match SessionState::load_from(storage.as_ref(), &paths.session_file) {
                 Ok(Some(session)) => {
+                    self.engine_windows = session.engine_windows.clone();
+                    if self.is_beside() {
+                        // Where they were is worth knowing, but they belong to the other Hex.
+                        self.engine_windows.iter_mut().for_each(|window| window.is_out = false);
+                    }
                     if !has_folders {
                         for folder in session.recent_folders.iter().rev() {
                             self.recent_folders.remember(folder.clone());
@@ -1671,11 +1649,9 @@ impl SessionController {
                     .push(format!("session dock layout ignored: {err}"));
             }
             report.window_bounds = session.window_bounds;
-            report.auxiliary_windows = session.auxiliary_windows.clone();
             report.sidebar_view = Some(session.active_sidebar_view);
             report.bottom_tab = Some(session.active_bottom_tab);
             report.engine_open = session.engine_open;
-            self.auxiliary_windows = session.auxiliary_windows.clone();
             Recalled::Searches.restore(session.searches.clone());
             Recalled::Replacements.restore(session.replacements.clone());
             if let Some(scale) = session.ui_scale {

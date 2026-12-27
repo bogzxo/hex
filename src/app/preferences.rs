@@ -475,6 +475,7 @@ impl super::HexApp {
             .apply_backdrop_alphas(&material, focused, reduce_transparency);
         if self.theme.backdrop_translucent() != before {
             self.theme.apply_to_ui(&mut self.ui);
+            self.engine_window_dress();
             self.chrome_sync_activity_surface();
             self.ui.request_redraw();
         }
@@ -999,6 +1000,7 @@ impl super::HexApp {
         self.theme = theme;
         // The dock host hands the theme to its pane UIs (`Widget::theme_changed`).
         self.theme.apply_to_ui(&mut self.ui);
+        self.engine_window_dress();
         self.chrome_sync_activity_surface();
 
         // The center UI paints its editors with its own font; prose pages take the interface's.

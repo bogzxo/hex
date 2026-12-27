@@ -303,7 +303,7 @@ impl HexApp {
                             self.queue.push(AppAction::OpenFolder(root));
                             self.queue.push(AppAction::OpenFile(entry));
                             // A game begins with its scene, which the Engine shows. It has just done so if it was open.
-                            if is_scene && !self.engine_active() && self.module_enabled(crate::modules::ModuleId::Engine) {
+                            if is_scene && !self.engine_on_show() && self.module_enabled(crate::modules::ModuleId::Engine) {
                                 self.queue.push(AppAction::RunCommand("engine.open_in_engine".to_owned()));
                             }
                             self.set_status(format!("Created HIDL project '{name}'."), false);

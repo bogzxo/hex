@@ -70,6 +70,7 @@ use horizon_text::TextPosition;
 use unicode_segmentation::UnicodeSegmentation;
 use web_time::Instant;
 
+use crate::app::engine_mode::window::picker_ui;
 use crate::bridge::{AppAction, SidebarView};
 use crate::dock::SIDEBAR_ID;
 use crate::editor::{Editor, TabId};
@@ -797,13 +798,21 @@ impl super::HexApp {
 
     /// Whether the picker overlay is on screen (it is modal, so shortcuts must leave it alone).
     pub(super) fn nav_picker_open(&self) -> bool {
-        self.navigation_state.picker.is_some()
+        self.navigation_state.picker.is_some() && self.list_is_here()
+    }
+
+    /// The window that has the picker is gone, and the picker with it.
+    pub(super) fn nav_forget_picker(&mut self) {
+        if let Some(picker) = self.navigation_state.picker.take() {
+            picker.cancel.store(true, Ordering::Relaxed);
+        }
+        (self.navigation_state.leaving, self.navigation_state.walk) = (None, None);
     }
 
     /// Where the card of the picker is.
     #[cfg(test)]
     pub(super) fn nav_picker_bounds(&self) -> Option<horizon_core::Rect> {
-        self.ui
+        picker_ui!(ref self)
             .bounds(self.navigation_state.picker.as_ref()?.widget)
     }
 
@@ -880,7 +889,7 @@ impl super::HexApp {
         let Some(widget) = self.navigation_state.picker.as_ref().map(|p| p.widget) else {
             return;
         };
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(widget) {
             card.move_selection(at as isize);
         }
     }
@@ -942,7 +951,7 @@ impl super::HexApp {
         let Some(widget) = self.navigation_state.picker.as_ref().map(|p| p.widget) else {
             return;
         };
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(widget) {
             let last = card.filtered_count().saturating_sub(1);
             match card.selected_index() {
                 Some(row) if forward && row >= last => card.select_edge(false),
@@ -961,7 +970,7 @@ impl super::HexApp {
         if walk.listed {
             // The arrow keys and the mouse move the light as well.
             chosen = self.navigation_state.picker.as_ref().and_then(|picker| {
-                let card = self.ui.get::<CommandPaletteView>(picker.widget)?;
+                let card = picker_ui!(ref self).get::<CommandPaletteView>(picker.widget)?;
                 match target_of(picker, card.selected_id()?)? {
                     NavTarget::Tab(id) => Some(*id),
                     _ => None,
@@ -1023,12 +1032,26 @@ impl super::HexApp {
         .collect()
     }
 
+    /// The next list opens in the window at work. One that still fades in the other window is gone at once, since its number
+    /// means something else here.
+    pub(super) fn list_opens_here(&mut self) {
+        if self.list_is_here() {
+            return;
+        }
+        if let Some(old) = self.navigation_state.leaving.take() {
+            picker_ui!(self).remove(old);
+        }
+        self.shell_palette_is_gone();
+        self.engine_list_is_here();
+    }
+
     /// The one Spotlight card of files, lines and symbols, with `query` already typed.
     fn nav_open_spotlight(&mut self, picker: NavPicker, query: &str) {
         self.nav_close_picker_inner(false);
         self.shell_close_command_palette();
+        self.list_opens_here();
         if let Some(old) = self.navigation_state.leaving.take() {
-            self.ui.remove(old);
+            picker_ui!(self).remove(old);
         }
 
         if picker != NavPicker::OpenTabs {
@@ -1036,7 +1059,7 @@ impl super::HexApp {
             self.nav_ensure_file_index(&roots);
         }
 
-        let previous_focus = self.ui.focused();
+        let previous_focus = picker_ui!(self).focused();
         let (origin, origin_scroll) = self.with_editor(|ed| {
             let origin = ed
                 .active_tab()
@@ -1048,11 +1071,11 @@ impl super::HexApp {
         self.mount_active_editor();
         let mut card = CommandPaletteView::new_hosted(picker.placeholder());
         card.set_max_visible(12);
-        let widget = self.ui.add(card);
-        self.ui.set_z(widget, PICKER_Z);
+        let widget = picker_ui!(self).add(card);
+        picker_ui!(self).set_z(widget, PICKER_Z);
         self.nav_fit_picker(widget);
-        self.ui.set_modal(widget, true);
-        self.ui.set_keyboard_focus(Some(widget));
+        picker_ui!(self).set_modal(widget, true);
+        picker_ui!(self).set_keyboard_focus(Some(widget));
 
         let (tx, rx) = mpsc::channel();
         self.navigation_state.picker = Some(PickerState {
@@ -1069,7 +1092,7 @@ impl super::HexApp {
             last_selected: None,
             tabs: picker == NavPicker::OpenTabs,
         });
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(widget) {
             card.set_query(query);
         }
         self.nav_refresh_picker();
@@ -1078,15 +1101,15 @@ impl super::HexApp {
     /// The card is as tall as what it lists.
     fn nav_fit_picker(&mut self, widget: WidgetId) {
         let top = self.shell_frame_insets().top + SPOTLIGHT_GAP;
-        let viewport = self.ui.viewport();
-        let Some(card) = self.ui.get::<CommandPaletteView>(widget) else {
+        let viewport = picker_ui!(self).viewport();
+        let Some(card) = picker_ui!(self).get::<CommandPaletteView>(widget) else {
             return;
         };
         let width = SPOTLIGHT_WIDTH.min((viewport.width - 24.0).max(320.0));
         let height = card
             .desired_height()
             .min((viewport.height - top - 16.0).max(160.0));
-        self.ui.set_style(
+        picker_ui!(self).set_style(
             widget,
             Style {
                 anchor: Origin::Top,
@@ -1112,16 +1135,16 @@ impl super::HexApp {
         }
         picker.cancel.store(true, Ordering::Relaxed);
         // The keyboard and the pointer are free at once; the card fades and says when it is gone.
-        self.ui.set_modal(picker.widget, false);
-        match self.ui.get_mut::<CommandPaletteView>(picker.widget) {
+        picker_ui!(self).set_modal(picker.widget, false);
+        match picker_ui!(self).get_mut::<CommandPaletteView>(picker.widget) {
             Some(card) => {
                 card.close();
                 if let Some(old) = self.navigation_state.leaving.replace(picker.widget) {
-                    self.ui.remove(old);
+                    picker_ui!(self).remove(old);
                 }
             }
             None => {
-                self.ui.remove(picker.widget);
+                picker_ui!(self).remove(picker.widget);
             }
         }
         if picker.previewed {
@@ -1130,15 +1153,18 @@ impl super::HexApp {
             }
         }
         if restore_focus {
-            self.ui.set_keyboard_focus(picker.previous_focus);
+            picker_ui!(self).set_keyboard_focus(picker.previous_focus);
         }
     }
 
     /// Routes the actions of the picker overlay. Returns `true` when `widget` is the picker.
     pub(super) fn nav_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if !self.list_is_here() {
+            return false;
+        }
         if self.navigation_state.leaving == Some(widget) {
             if matches!(action, Action::Custom(name) if name == "faded") {
-                self.ui.remove(widget);
+                picker_ui!(self).remove(widget);
                 self.navigation_state.leaving = None;
             }
             return true;
@@ -1156,7 +1182,7 @@ impl super::HexApp {
             Action::Submitted(id) => {
                 let picker = self.navigation_state.picker.as_ref();
                 let target = picker.and_then(|picker| target_of(picker, id)).cloned();
-                let beside = self.ui.get::<CommandPaletteView>(widget).is_some_and(CommandPaletteView::goes_beside);
+                let beside = picker_ui!(self).get::<CommandPaletteView>(widget).is_some_and(CommandPaletteView::goes_beside);
                 // The caret goes back to where it was first, so the place left is the one
                 // remembered for going back, not the row that was arrowed over.
                 self.nav_close_picker();
@@ -1212,6 +1238,7 @@ impl super::HexApp {
                     return;
                 }
                 self.select_tab(index);
+                self.engine_code_to_front();
             }
             NavTarget::Line { line, column } => {
                 self.navigation_state.landing = Some(PendingLanding {
@@ -1221,6 +1248,7 @@ impl super::HexApp {
                 self.with_editor(|ed| ed.go_to_position(line, column));
                 self.mount_active_editor();
                 self.focus_editor_slot();
+                self.engine_code_to_front();
             }
         }
     }
@@ -1353,6 +1381,8 @@ impl super::HexApp {
     /// Puts the caret on a place that is only looked at, and shows it beneath the picker's card.
     fn nav_move_caret(&mut self, line: usize, column: usize) {
         let card = self.navigation_state.picker.as_ref().map(|p| p.widget);
+        // In the window of the Engine it covers nothing of the code.
+        let card = card.filter(|_| self.engine_state.out.as_ref().is_none_or(|out| !out.has_picker));
         let card = card.and_then(|card| self.ui.bounds(card));
         let slot = self.editor_slot;
         let slot = slot.and_then(|slot| self.read_center_ui(|ui| ui.bounds(slot)).flatten());
@@ -1390,8 +1420,7 @@ impl super::HexApp {
         let Some(picker) = self.navigation_state.picker.as_ref() else {
             return;
         };
-        let lit = self
-            .ui
+        let lit = picker_ui!(ref self)
             .get::<CommandPaletteView>(picker.widget)
             .and_then(CommandPaletteView::selected_id);
         if lit == picker.last_selected.as_deref() {
@@ -1639,7 +1668,7 @@ impl super::HexApp {
     fn nav_lists_an_index(&self) -> bool {
         let picker = self.navigation_state.picker.as_ref();
         picker.is_some_and(|picker| {
-            let card = self.ui.get::<CommandPaletteView>(picker.widget);
+            let card = picker_ui!(ref self).get::<CommandPaletteView>(picker.widget);
             let of_the_document =
                 |card: &CommandPaletteView| card.query().trim_start().starts_with([':', '@']);
             !picker.tabs && !card.is_some_and(of_the_document)
@@ -1677,8 +1706,7 @@ impl super::HexApp {
         let cancel = picker.cancel.clone();
         let tx = picker.tx.clone();
 
-        let Some(typed) = self
-            .ui
+        let Some(typed) = picker_ui!(ref self)
             .get::<CommandPaletteView>(widget)
             .map(|card| card.query().to_owned())
         else {
@@ -1741,7 +1769,7 @@ impl super::HexApp {
     pub(super) fn nav_list_due(&self) -> bool {
         let state = &self.navigation_state;
         state.picker.as_ref().is_some_and(|picker| {
-            let card = self.ui.get::<CommandPaletteView>(picker.widget);
+            let card = picker_ui!(ref self).get::<CommandPaletteView>(picker.widget);
             let symbols = card.is_some_and(|card| card.query().trim_start().starts_with('#'));
             let none_yet =
                 || state.files.building.is_some() || symbols && state.symbols.building.is_some();
@@ -1755,14 +1783,21 @@ impl super::HexApp {
     #[cfg(test)]
     pub(super) fn nav_picker_hint(&self) -> Option<String> {
         let picker = self.navigation_state.picker.as_ref()?;
-        let card = self.ui.get::<CommandPaletteView>(picker.widget)?;
+        let card = picker_ui!(ref self).get::<CommandPaletteView>(picker.widget)?;
         Some(card.hint().to_owned())
+    }
+
+    #[cfg(test)]
+    pub(super) fn nav_picker_query(&self) -> Option<String> {
+        let picker = self.navigation_state.picker.as_ref()?;
+        let card = picker_ui!(ref self).get::<CommandPaletteView>(picker.widget)?;
+        Some(card.query().to_owned())
     }
 
     #[cfg(test)]
     pub(super) fn nav_picker_type(&mut self, query: &str) {
         let picker = self.navigation_state.picker.as_ref().expect("a picker");
-        let card = self.ui.get_mut::<CommandPaletteView>(picker.widget);
+        let card = picker_ui!(self).get_mut::<CommandPaletteView>(picker.widget);
         card.expect("its card").set_query(query);
     }
 
@@ -1844,10 +1879,10 @@ impl super::HexApp {
         };
         let widget = picker.widget;
         let said = |card: &CommandPaletteView| card.hint() == STILL_SEARCHING;
-        if self.ui.get(widget).is_some_and(said) {
+        if picker_ui!(self).get(widget).is_some_and(said) {
             return;
         }
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(widget) {
             card.set_hint(STILL_SEARCHING);
         }
     }
@@ -1867,7 +1902,7 @@ impl super::HexApp {
             .collect();
         picker.targets = rows.into_iter().map(|row| row.target).collect();
         picker.last_selected = None;
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(widget) {
             card.set_rows(choices, hint);
         }
         self.nav_fit_picker(widget);
@@ -1889,7 +1924,7 @@ impl super::HexApp {
         let Some(picker) = self.navigation_state.picker.as_mut() else {
             return;
         };
-        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(picker.widget) {
+        if let Some(card) = picker_ui!(self).get_mut::<CommandPaletteView>(picker.widget) {
             card.move_selection(row as isize);
             picker.last_selected = card.selected_id().map(str::to_owned);
         }

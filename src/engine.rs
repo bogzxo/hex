@@ -61,6 +61,7 @@ mod tools;
 mod trails;
 mod viewport;
 mod viewport3d;
+pub(crate) mod window_bar;
 mod world3d;
 
 use std::cell::{Cell, RefCell};
@@ -94,6 +95,8 @@ use viewport::{Ghost, Overlay, Viewport};
 const ICON_MIN: f32 = 16.0;
 
 const TOOLBAR: f32 = 40.0;
+const DETAIL_HINT: &str = "How fine the 3D view is: pixel error, triangle budget and distance of full detail";
+const PIPELINE_HINT: &str = "How the scene is rendered: lighting, path tracing, bloom. The preview follows";
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
@@ -330,10 +333,14 @@ enum Button {
     /// A lesser action that is still a button to look at: Publish.
     Secondary,
     Plain,
+    /// Like it, and nothing around it until the pointer is there.
+    Quiet,
     /// A toggle that is on, filled neutrally.
     On,
     /// It can't be used now.
     Off,
+    /// The same of one that has nothing around it.
+    Faint,
 }
 
 fn tool_button(ctx: &mut Paint<'_>, rect: Rect, text: &str, look: Button, hovered: bool) {
@@ -377,12 +384,14 @@ fn icon_button(
             t.text,
         ),
         Button::Plain => (hovered.then_some(t.hover), Some(t.hairline()), t.text),
+        Button::Quiet => (hovered.then_some(t.hover), None, t.text),
         Button::On => (
             Some(t.text.with_alpha(0.12)),
             Some(t.hairline_strong()),
             t.text,
         ),
         Button::Off => (None, Some(t.hairline()), t.text.with_alpha(0.45)),
+        Button::Faint => (None, None, t.text.with_alpha(0.45)),
     };
     if let Some(fill) = fill {
         ctx.canvas.rounded_rect(rect, 5.0, fill);
@@ -649,6 +658,8 @@ pub(crate) struct FolderNews {
 }
 
 pub(crate) struct EngineWorkspaceView {
+    /// The row at the top while the workspace has a window of its own.
+    own_window: Option<window_bar::WindowBar>,
     root: Option<PathBuf>,
     document: Option<Document>,
     open_documents: HashMap<PathBuf, Document>,
@@ -752,6 +763,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 impl EngineWorkspaceView {
     pub(crate) fn new() -> Self {
         Self {
+            own_window: None,
             root: None,
             document: None,
             open_documents: HashMap::new(),
@@ -1616,12 +1628,13 @@ impl EngineWorkspaceView {
     }
 
     fn layout(&self, bounds: Rect) -> Regions {
-        let head = bounds.y + TOOLBAR;
-        let bottom = self.widths[2].min((bounds.height - TOOLBAR - 135.0).max(48.0));
+        let above = self.head();
+        let head = bounds.y + above;
+        let bottom = self.widths[2].min((bounds.height - above - 135.0).max(48.0));
         let available = (bounds.width - 140.0).max(20.0);
         let left = self.widths[0].min(available * 0.45);
         let right = self.widths[1].min(available - left);
-        let height = (bounds.height - TOOLBAR - bottom).max(0.0);
+        let height = (bounds.height - above - bottom).max(0.0);
         let view = Rect::new(
             bounds.x + left,
             head,
@@ -1699,19 +1712,23 @@ impl EngineWorkspaceView {
         self.document.as_ref()?.entities.get(id).map(|_| id)
     }
 
+    /// What the button says that opens the list of scenes.
+    fn scene_title(&self) -> String {
+        let shown = self.editors.title().or_else(|| {
+            let document = self.document.as_ref()?;
+            Some((document.path.file_name()?.to_string_lossy().into_owned(), document.dirty()))
+        });
+        let (name, dirty) = shown.unwrap_or_else(|| ("Scene / Prefab".into(), false));
+        format!("{name}{} ⌄", if dirty { " *" } else { "" })
+    }
+
     fn paint_toolbar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
         ctx.canvas.fill_rect(
             Rect::new(bounds.x, bounds.y, bounds.width, TOOLBAR),
             ctx.theme.surface,
         );
         let mut x = bounds.x + 7.0;
-        let document = self.document.as_ref();
-        let shown = self.editors.title().or_else(|| {
-            let document = document?;
-            Some((document.path.file_name()?.to_string_lossy().into_owned(), document.dirty()))
-        });
-        let (name, dirty) = shown.unwrap_or_else(|| ("Scene / Prefab".into(), false));
-        let title = format!("{name}{} ⌄", if dirty { " *" } else { "" });
+        let title = self.scene_title();
         // Wide enough for the name with room around it, within reason.
         let wide = (ctx.font.measure(&title, 13.0).x + 28.0)
             .clamp(140.0, 250.0)
@@ -1846,7 +1863,7 @@ impl EngineWorkspaceView {
                 hits.push(Region::new(
                     render,
                     Hit::View3D(viewport3d::Chip::Detail),
-                    "How fine the 3D view is: pixel error, triangle budget and distance of full detail",
+                    DETAIL_HINT,
                 ));
             } else {
                 let preset = self.document.as_ref().and_then(pipeline::label);
@@ -1860,7 +1877,7 @@ impl EngineWorkspaceView {
                 hits.push(Region::new(
                     render,
                     Hit::PipelineMenu,
-                    "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
+                    PIPELINE_HINT,
                 ));
             }
             x = render.right() + 4.0;
@@ -3746,10 +3763,14 @@ impl Widget for EngineWorkspaceView {
     fn accepts_scroll(&self) -> bool {
         true
     }
+    fn contains_hit_point(&self, bounds: Rect, _: &Font, point: Vec2) -> bool {
+        self.is_of_the_workspace(bounds, point)
+    }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let area = ctx.bounds;
-        ctx.canvas.fill_rect(area, ctx.theme.ground());
+        let head = if self.own_window.is_some() { self.head() } else { 0.0 };
+        ctx.canvas.fill_rect(Rect::new(area.x, area.y + head, area.width, area.height - head), ctx.theme.ground());
         let layout = self.layout(area);
         self.thumbs.poll();
         // The list of the last frame is filled again, so that a steady frame grows nothing.
@@ -3763,13 +3784,17 @@ impl Widget for EngineWorkspaceView {
         let dragged = self.hover.filter(|_| self.ghost.is_some());
         self.view_area.set(layout.view);
         self.tree_area.set(layout.tree);
-        self.paint_toolbar(ctx, area, &mut hits);
+        match &self.own_window {
+            Some(bar) => self.paint_window_bar(ctx, area, bar, &mut hits),
+            None => self.paint_toolbar(ctx, area, &mut hits),
+        }
         let in_front = self.editors.is_in_front();
         if in_front {
             self.editors.paint(ctx, Self::room_in_front(&layout));
         } else {
             self.paint_document(ctx, &layout, drag, dragged, &mut hits);
         }
+        self.paint_stopped(ctx, layout.view, &mut hits);
         self.dock
             .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
         if self.dock.tab == Tab::Markers {

@@ -1089,6 +1089,7 @@ impl HexApp {
                 .apply_backdrop_alphas(&material, self.window_focused, reduce);
             if self.theme.backdrop_translucent() != before_translucent {
                 self.theme.apply_to_ui(&mut self.ui);
+                self.engine_window_dress();
                 self.chrome_sync_activity_surface();
                 self.ui.request_redraw();
             }

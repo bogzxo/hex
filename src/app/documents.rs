@@ -2174,6 +2174,9 @@ impl super::HexApp {
     }
 
     fn documents_show_changed(&mut self, changed: Changed, name: String) {
+        if matches!(changed, Changed::Scene(_)) {
+            self.engine_asks_beside_the_code();
+        }
         let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
         let mut sheet = if gone {
             DirtyCloseSheetWidget::new(

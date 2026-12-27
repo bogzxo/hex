@@ -21,9 +21,21 @@ const OPEN: &str = "scripts.how_they_run";
 const HELPS: [(&str, Help); 3] =
     [("scripts.rename_field", Help::Rename), ("scripts.open_project_file", Help::OpenFile), ("scripts.take_fields_out", Help::TakeUnknownOut)];
 
+/// The Ui that has the window.
+macro_rules! runs_ui {
+    ($app:expr) => {
+        match &mut $app.engine_state.out {
+            Some(out) if $app.script_runs.is_with_the_engine => &mut out.ui,
+            _ => &mut $app.ui,
+        }
+    };
+}
+
 #[derive(Default)]
 pub(super) struct ScriptRunsState {
     window: Option<Mounted>,
+    /// Whether it is in the window of the Engine.
+    is_with_the_engine: bool,
     /// The file and its text, or why there is none, as the window shows it.
     shown: Option<(PathBuf, Result<String, String>)>,
     look_due: Option<Instant>,
@@ -56,6 +68,13 @@ impl HexApp {
 
     /// Opens the window with the keyboard in the values for playing or for a finished build.
     pub(super) fn script_runs_open(&mut self, half: Place) {
+        let here = self.engine_state.windows.at_work;
+        if self.script_runs.is_with_the_engine != here
+            && let Some(old) = self.script_runs.window.take()
+        {
+            runs_ui!(self).remove(old.frame);
+        }
+        self.script_runs.is_with_the_engine = here;
         let window = match self.script_runs.window {
             Some(window) => window,
             None => {
@@ -65,17 +84,28 @@ impl HexApp {
                     .with_height(HEIGHT)
                     .with_body_padding(0.0)
                     .with_resizable(glam::vec2(480.0, 380.0));
-                let window = mount_window(&mut self.ui, frame, ScriptRunsWindow::default());
+                let window = mount_window(runs_ui!(self), frame, ScriptRunsWindow::default());
                 self.script_runs.window = Some(window);
                 window
             }
         };
         self.script_runs.shown = None;
         self.script_runs_look();
-        if let Some(body) = self.ui.get_mut::<ScriptRunsWindow>(window.body) {
+        if let Some(body) = runs_ui!(self).get_mut::<ScriptRunsWindow>(window.body) {
             body.open_at(half);
         }
-        self.window_show(window);
+        if here {
+            self.engine_dialog_show(window);
+        } else {
+            self.window_show(window);
+        }
+    }
+
+    /// The window of the Engine is gone, and this one with it if it was there.
+    pub(super) fn script_runs_window_is_gone(&mut self) {
+        if std::mem::take(&mut self.script_runs.is_with_the_engine) {
+            self.script_runs.window = None;
+        }
     }
 
     fn script_runs_file(&self) -> Option<PathBuf> {
@@ -98,7 +128,7 @@ impl HexApp {
         if self.script_runs.said.is_some() && self.script_runs.said != trouble.map(|trouble| trouble.why) {
             self.script_runs_take_back();
         }
-        let body = self.script_runs.window.and_then(|window| self.ui.get_mut::<ScriptRunsWindow>(window.body));
+        let body = self.script_runs.window.and_then(|window| runs_ui!(self).get_mut::<ScriptRunsWindow>(window.body));
         if let (Some(body), Some((_, text))) = (body, &now) {
             let (rows, trouble) = match text {
                 Ok(text) => file::read(text),
@@ -108,7 +138,7 @@ impl HexApp {
                 }
             };
             body.show(rows, trouble);
-            self.ui.request_redraw();
+            runs_ui!(self).request_redraw();
         }
         self.script_runs.shown = now;
         self.hidl_build_values_changed();
@@ -116,19 +146,25 @@ impl HexApp {
 
     /// Once a frame.
     pub(super) fn script_runs_tick(&mut self) {
-        let window = self.script_runs.window.filter(|window| self.window_is_open(*window));
+        let window = self.script_runs.window.filter(|window| {
+            let ui = match &self.engine_state.out {
+                Some(out) if self.script_runs.is_with_the_engine => &out.ui,
+                _ => &self.ui,
+            };
+            ui.get::<FloatingWindow>(window.frame).is_some_and(FloatingWindow::is_open)
+        });
         if window.is_none() && self.script_runs.said.is_none() {
             return;
         }
         if let Some(window) = window {
             let game = self.engine_child_id().is_some();
             let measured = self.engine_measured().filter(|_| game);
-            let Some(body) = self.ui.get_mut::<ScriptRunsWindow>(window.body) else {
+            let Some(body) = runs_ui!(self).get_mut::<ScriptRunsWindow>(window.body) else {
                 return;
             };
             let (changes, help, is_news) = (body.take_changes(), body.take_help(), body.measure_game(game, measured));
             if is_news {
-                self.ui.request_redraw();
+                runs_ui!(self).request_redraw();
             }
             if !changes.is_empty() {
                 self.script_runs_write(|text| Ok((file::changed(text, &changes)?, "Saved in project.hor".to_owned())));
@@ -181,7 +217,11 @@ impl HexApp {
         let trouble = fs::read_to_string(&path).ok().and_then(|text| file::trouble(&text));
         let (line, column) = trouble.map_or((0, 0), |trouble| (trouble.line, trouble.column));
         if let Some(window) = self.script_runs.window {
-            self.window_hide(window);
+            if self.script_runs.is_with_the_engine {
+                self.engine_dialog_hide(window);
+            } else {
+                self.window_hide(window);
+            }
         }
         // The other workspaces would cover the page.
         self.shell_switch_mode(WorkspaceMode::Dawn);

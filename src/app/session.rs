@@ -18,13 +18,13 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use horizon::ui::lists::TabStripView;
 
+use super::engine_mode::window::workspace_mut;
 use super::shell::NoticeSeverity;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
-use crate::engine::EngineWorkspaceView;
 use crate::settings::{
-    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot,
+    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace,
     KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
@@ -38,8 +38,6 @@ pub(super) struct SessionState {
     pub(super) storage: Option<Rc<dyn SettingsStorage>>,
     /// The main window as last said ([`super::HexApp::session_on_window_changed`]) or restored.
     pub(super) window_bounds: Option<WindowBounds>,
-    /// Floating editor windows of the last run, for the host to open again (taken once).
-    pub(super) restored_auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
     pub(super) resolved_ui_scale: Option<f32>,
     pub(super) last_solution: Option<PathBuf>,
     pub(super) initialized: bool,
@@ -65,7 +63,6 @@ impl Default for SessionState {
             controller: SessionController::new(),
             storage: None,
             window_bounds: None,
-            restored_auxiliary_windows: Vec::new(),
             resolved_ui_scale: None,
             last_solution: None,
             initialized: false,
@@ -263,7 +260,6 @@ impl super::HexApp {
         self.session_state.storage = Some(Rc::clone(&storage));
         self.session_state.terminal_file = Some(root.join(TERMINAL_SESSIONS_FILE));
         self.session_state.window_bounds = report.window_bounds;
-        self.session_state.restored_auxiliary_windows = report.auxiliary_windows.clone();
         self.session_state.resolved_ui_scale = Some(report.ui_scale);
         self.session_state.last_solution = report.resolved_solution.clone();
         self.session_state.controller = controller;
@@ -589,17 +585,6 @@ impl super::HexApp {
         self.session_state.window_bounds
     }
 
-    /// The floating editor windows of the last run, once: the host opens each again.
-    #[allow(
-        dead_code,
-        reason = "a hook for the shell, the previews and the window host to call"
-    )]
-    pub(super) fn session_take_restored_auxiliary_windows(
-        &mut self,
-    ) -> Vec<AuxiliaryWindowSnapshot> {
-        std::mem::take(&mut self.session_state.restored_auxiliary_windows)
-    }
-
     /// Call when a picture opens or closes in its own tab: `(tab, file)` for each one open now.
     /// Such a tab has no path in the editor, so this is how the session knows to reopen it.
     #[allow(
@@ -611,14 +596,16 @@ impl super::HexApp {
         self.session_state.controller.mark_dirty();
     }
 
-    /// Call when a floating editor window opens, moves, resizes or closes: all of them now.
-    #[allow(
-        dead_code,
-        reason = "a hook for the shell, the previews and the window host to call"
-    )]
-    pub(super) fn session_set_auxiliary_windows(&mut self, windows: Vec<AuxiliaryWindowSnapshot>) {
-        self.session_state.controller.set_auxiliary_windows(windows);
-        self.session_state.controller.mark_dirty();
+    /// Where the window of the Engine workspace was for this project, and whether the workspace was in it.
+    pub(super) fn session_engine_window(&self) -> Option<&EngineWindowPlace> {
+        self.session_state.controller.engine_window(&self.primary_root()?)
+    }
+
+    /// Keeps where that window is now.
+    pub(super) fn session_keep_engine_window(&mut self, is_out: bool, bounds: WindowBounds) {
+        if let Some(project) = self.primary_root() {
+            self.session_state.controller.keep_engine_window(EngineWindowPlace { project, is_out, bounds });
+        }
     }
 
     /// Attaches the restored workspace folder into Explorer, VCS, Tools, and Terminal
@@ -946,7 +933,6 @@ impl super::HexApp {
     /// Copies the unsaved scenes a second after one was changed or saved. How long until the next copy is due.
     fn session_copy_scenes(&mut self, now: Instant) -> Option<Duration> {
         let state = self.engine_texts_state();
-        let widget = self.engine_state_widget();
         let (seen, due) = &mut self.session_state.scenes_copied;
         if *seen != state {
             *seen = state;
@@ -960,7 +946,7 @@ impl super::HexApp {
             return Some(at - now);
         }
         *due = None;
-        if let Some(view) = widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+        if let Some(view) = workspace_mut!(self) {
             // One at a time, and the text of the scene names those that are there.
             if view.copy_strokes() {
                 *due = Some(now + BACKUP_AFTER);

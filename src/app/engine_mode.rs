@@ -1,6 +1,7 @@
 //! Host integration for the Engine workspace and the external game preview runner.
 
 mod morph;
+pub(super) mod window;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -21,8 +22,10 @@ use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 use serde_json::json;
 
 use super::documents::{Changed, SheetOutcome};
+use super::navigation::NavPicker;
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
+use self::window::{engine_ui, workspace, workspace_mut};
 use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
 use crate::engine::moved::{Moved, Names};
@@ -84,9 +87,13 @@ const LONGEST_LINE: usize = 4_000;
 
 #[derive(Default)]
 pub(super) struct EngineState {
+    /// Whether the workspace covers the first window.
     active: bool,
+    /// The window of its own that has the workspace.
+    pub(super) out: Option<Box<window::Out>>,
+    pub(super) windows: window::Windows,
     project_files: crate::engine::listing::ProjectFiles,
-    widget: Option<WidgetId>,
+    pub(super) widget: Option<WidgetId>,
     child: Option<Child>,
     /// Held by the thread that waits for the last stopped game. Its files are free when the
     /// thread has let go.
@@ -150,6 +157,13 @@ pub(super) struct EngineState {
     /// Files that were let go over the window, and when the last one was.
     dropped: Vec<PathBuf>,
     dropped_at: Option<Instant>,
+}
+
+#[cfg(test)]
+impl EngineState {
+    pub(super) fn publish_window(&self) -> Option<Mounted> {
+        self.publish
+    }
 }
 
 /// Keeps a line of the game that may be the reason why it ends. The player's own verdict counts more than what the
@@ -395,11 +409,7 @@ impl super::HexApp {
                 "Engine: Pause / Resume Game Preview",
                 "F8",
             ),
-            command(
-                "engine.pop_out",
-                "Engine: Pop Out Game Window (1280\u{d7}800)",
-                "",
-            ),
+            command("engine.pop_out", "Engine: Open in Its Own Window", "Ctrl+F11"),
             command(
                 "engine.side_preview",
                 "Engine: Toggle Live Scene Preview",
@@ -429,9 +439,19 @@ impl super::HexApp {
         ]
     }
 
-    /// Whether the Engine workspace is the one on show.
+    /// Whether the Engine workspace is the one on show in the first window.
     pub(super) fn engine_active(&self) -> bool {
         self.engine_state.active
+    }
+
+    /// Whether the Engine workspace is on show, there or in a window of its own.
+    pub(super) fn engine_on_show(&self) -> bool {
+        self.engine_state.active || self.engine_state.out.is_some()
+    }
+
+    /// Whether what is pressed now is pressed in the Engine workspace.
+    pub(super) fn engine_has_keys(&self) -> bool {
+        self.engine_state.active || self.engine_state.windows.at_work
     }
 
     /// Whether the Engine workspace covers the entire workbench body rect.
@@ -491,9 +511,16 @@ impl super::HexApp {
         }
     }
 
-    /// Routes actions emitted by `EngineWorkspaceView`.
-    #[allow(dead_code)] // for action routing in `app.rs`
+    /// Routes what the parts of the Engine in the first window have to say.
     pub(super) fn engine_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        self.engine_side_action(widget, action)
+            || self.engine_state.out.is_none()
+                && (self.engine_publish_action(widget, action)
+                    || self.engine_state.widget == Some(widget) && self.engine_workspace_action(action))
+    }
+
+    /// The same for the dialog that publishes the game, which is over the workspace.
+    pub(super) fn engine_publish_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         if let Some(window) = self.engine_state.publish
             && (widget == window.frame || widget == window.body)
         {
@@ -501,15 +528,20 @@ impl super::HexApp {
                 return false;
             };
             if name == publish::CLOSE {
-                self.window_hide(window);
+                self.engine_dialog_hide(window);
             } else if name != WINDOW_CLOSING {
                 return false;
             }
-            if let Some(dialog) = self.ui.get_mut::<PublishDialog>(window.body) {
+            if let Some(dialog) = engine_ui!(self).get_mut::<PublishDialog>(window.body) {
                 dialog.closed();
             }
             return true;
         }
+        false
+    }
+
+    /// The same for the live picture beside the text of a scene.
+    fn engine_side_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         if self.engine_state.side == Some(widget) {
             let Action::Custom(name) = action else {
                 return false;
@@ -525,15 +557,26 @@ impl super::HexApp {
             }
             return true;
         }
-        if self.engine_state.widget != Some(widget) {
-            return false;
-        }
+        false
+    }
+
+    /// What was pressed in the Engine workspace.
+    pub(super) fn engine_workspace_action(&mut self, action: &Action) -> bool {
         let Action::Custom(name) = action else {
             return false;
         };
         match name.as_str() {
             "engine:publish_game" => self.engine_publish_open(),
-            "engine:new_game" => self.hidl_project_open_game_wizard(),
+            "engine:new_game" => {
+                self.hidl_project_open_game_wizard();
+                self.engine_code_to_front();
+            }
+            "engine:continue" => self.tools.debug.continue_execution(),
+            "engine:show_stop" => {
+                if let Some(place) = self.tools.debug.active_location() {
+                    self.queue.push(AppAction::OpenFileAt { path: place.path, line: place.line, column: place.column });
+                }
+            }
             "engine:back" => {
                 if !self
                     .engine_state
@@ -588,7 +631,8 @@ impl super::HexApp {
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
-            "engine:pop_out" => self.engine_pop_out(),
+            "engine:dock" => self.engine_dock(),
+            "engine:search" => self.nav_open_picker(NavPicker::Files),
             other if other.starts_with("engine:open_sample:") => {
                 let slug = &other["engine:open_sample:".len()..];
                 self.engine_open_sample(slug);
@@ -641,10 +685,7 @@ impl super::HexApp {
     /// Scenes and prefabs changed in the Engine workspace are asked about as files are. Returns
     /// whether the window may close.
     pub(super) fn confirm_engine_documents_for_exit(&mut self) -> bool {
-        let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        let Some(view) = workspace_mut!(self)
         else {
             return true;
         };
@@ -669,31 +710,32 @@ impl super::HexApp {
 
     /// Another number once a scene was changed or saved.
     pub(super) fn engine_texts_state(&self) -> u64 {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         view.map_or(0, EngineWorkspaceView::texts_state)
     }
 
     /// Whether a scene file has its text from the Engine workspace of this window.
     pub(super) fn engine_has_written(&self, path: &Path, text: &str) -> bool {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         view.is_some_and(|view| view.has_written(path, text))
     }
 
     /// Gives a scene the unsaved text of a Hex before this one back.
     pub(super) fn engine_take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
-        let id = self.engine_mount();
-        self.ui.get_mut::<EngineWorkspaceView>(id).ok_or("No Engine workspace")?.take_back(path, text)
+        self.engine_mount();
+        workspace_mut!(self).ok_or("No Engine workspace")?.take_back(path, text)
     }
 
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
     pub(super) fn engine_saves_tick(&mut self) -> bool {
-        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
+        let Some(view) = workspace_mut!(self) else {
             return false;
         };
-        let turned = view.window_in_front(self.window_focused);
+        let has_keyboard = self.window_focused || self.engine_state.windows.has_keyboard;
+        let turned = view.window_in_front(has_keyboard);
         let (news, busy) = view.saves_tick();
         if turned {
-            self.ui.request_redraw();
+            engine_ui!(self).request_redraw();
         }
         for news in news {
             match news {
@@ -707,26 +749,26 @@ impl super::HexApp {
                     self.set_status(format!("{name} was deleted. It stays open here, and Ctrl+S writes it again."), true);
                 }
             }
-            self.ui.request_redraw();
+            engine_ui!(self).request_redraw();
         }
         busy
     }
 
     /// Whether a scene or prefab has changes that aren't in its file.
     pub(super) fn engine_is_unsaved(&self, path: &Path) -> bool {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         view.is_some_and(|view| view.is_unsaved(path))
     }
 
     /// Hands all unsaved scenes and prefabs to the disk. How many they are, or `None` if one failed.
     pub(super) fn engine_save_all(&mut self) -> Option<usize> {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let view = workspace_mut!(self);
         view.map_or(Some(0), EngineWorkspaceView::save_all_aside)
     }
 
     /// Whether an editor of the engine, such as the Rig Editor, has unsaved changes for this file.
     pub(super) fn engine_edits(&self, path: &Path) -> bool {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         view.is_some_and(|view| view.editor_has_changes_for(path))
     }
 
@@ -735,7 +777,7 @@ impl super::HexApp {
         if outcome == SheetOutcome::SaveAs {
             return self.engine_save_as(path);
         }
-        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
+        let Some(view) = workspace_mut!(self) else {
             return;
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -746,7 +788,7 @@ impl super::HexApp {
         } else if view.take_other(path) {
             self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
         }
-        self.ui.request_redraw();
+        engine_ui!(self).request_redraw();
     }
 
     /// Asks for a name and goes on with a scene or prefab in that file.
@@ -758,10 +800,10 @@ impl super::HexApp {
         let free = free.into_iter().find(|name| !path.with_file_name(name).exists()).unwrap_or_default();
         let request = FileDialogRequest::save("Save File As", folder, free);
         let Some(target) = PlatformDialogs::save_file(&request) else { return };
-        if let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+        if let Some(view) = workspace_mut!(self) {
             view.save_as(path, Path::new(&target));
         }
-        self.ui.request_redraw();
+        engine_ui!(self).request_redraw();
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -801,7 +843,7 @@ impl super::HexApp {
 
     /// The game loaded nothing, which may be because it can't keep what is going on. Then the user decides.
     fn engine_state_not_loaded(&mut self, name: &str, why: String) {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let view = workspace_mut!(self);
         if !view.is_some_and(|view| view.state_fits(name)) {
             self.set_status(why, true);
             return;
@@ -833,15 +875,12 @@ impl super::HexApp {
             return;
         }
         self.engine_state.paused = true;
-        if let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        if let Some(view) = workspace_mut!(self)
         {
             view.rewound_to(tick);
         }
         self.engine_sync_view();
-        self.ui.request_redraw();
+        engine_ui!(self).request_redraw();
     }
 
     /// Keeps the game's editor camera the same as the ejected view's.
@@ -853,10 +892,7 @@ impl super::HexApp {
         if !runtime.connected() {
             return;
         }
-        let wanted = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+        let wanted = workspace!(self)
             .and_then(EngineWorkspaceView::editor_camera);
         if wanted == self.engine_state.eject_camera {
             return;
@@ -873,13 +909,10 @@ impl super::HexApp {
 
     /// Opens the Inspector's curve editor. `false` when it shows no curve.
     fn engine_edit_curve(&mut self) -> bool {
-        let opened = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        let opened = workspace_mut!(self)
             .is_some_and(EngineWorkspaceView::edit_curve);
         if opened {
-            self.ui.request_redraw();
+            engine_ui!(self).request_redraw();
         }
         opened
     }
@@ -1116,11 +1149,8 @@ impl super::HexApp {
             return;
         }
         self.engine_state.scanned_root = root.clone();
-        let Some(id) = self.engine_state.widget else {
-            return;
-        };
         let preferred = self.editor.active_path().map(Path::to_owned);
-        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) {
+        if let Some(view) = workspace_mut!(self) {
             view.set_workspace_data(root, preferred);
         }
     }
@@ -1129,8 +1159,11 @@ impl super::HexApp {
     /// Resume while the Engine workspace is up.
     pub(super) fn engine_run_command(&mut self, id: &str) -> bool {
         match id {
+            "engine.enter" if self.engine_state.out.is_some() => self.engine_window_to_front(),
             "engine.enter" => self.engine_enter(),
+            "engine.leave" if self.engine_state.out.is_some() => self.engine_code_window_to_front(),
             "engine.leave" => self.engine_leave(),
+            id if self.shell_run_engine_window_command(id) => {}
             // F5 goes on from a breakpoint in this workspace as well.
             "engine.run" if self.tools.debug.is_game() && self.tools.debug.is_stopped() => {
                 self.tools.debug.continue_execution();
@@ -1140,7 +1173,7 @@ impl super::HexApp {
                 self.tools_stop_debugging();
                 self.engine_run();
             }
-            "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
+            "engine.run" if self.engine_has_keys() && self.engine_state.child.is_some() => {
                 self.engine_stop_or_let_end()
             }
             "engine.run" => self.engine_run(),
@@ -1151,40 +1184,35 @@ impl super::HexApp {
             "engine.stop" => self.engine_stop_or_let_end(),
             "engine.step" => self.engine_step(),
             "engine.save_document" | "engine.undo_document" | "engine.redo_document" => {
-                if let Some(view) = self
-                    .engine_state
-                    .widget
-                    .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+                if let Some(view) = workspace_mut!(self)
                 {
                     if id == "engine.save_document" {
                         view.save_aside();
                     } else {
                         view.history(id == "engine.redo_document");
                     }
-                    self.ui.request_redraw();
+                    engine_ui!(self).request_redraw();
                 }
             }
             "engine.save_document_as" => {
-                let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+                let view = workspace!(self);
                 if let Some(path) = view.and_then(EngineWorkspaceView::shown_path) {
                     self.engine_save_as(&path);
                 }
             }
             "engine.duplicate_character" => {
                 self.engine_enter();
-                if let Some(view) = self
-                    .engine_state
-                    .widget
-                    .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+                if let Some(view) = workspace_mut!(self)
                 {
                     view.add_character();
-                    self.ui.request_redraw();
+                    engine_ui!(self).request_redraw();
                 }
             }
             "engine.publish_game" => self.engine_publish_open(),
             "engine.open_in_engine" => self.engine_open_in_engine(),
             "engine.hot_reload" => self.engine_hot_reload(),
             "engine.pause_resume" => self.engine_pause_resume(),
+            "engine.pop_out" if self.engine_state.out.is_some() => self.engine_dock(),
             "engine.pop_out" => self.engine_pop_out(),
             "engine.side_preview" => self.engine_side_toggle(),
             "engine.edit_curve" => {
@@ -1196,8 +1224,8 @@ impl super::HexApp {
                 }
             }
             // F9 is the curve editor while the Inspector has a curve to edit.
-            "debug.toggle_breakpoint" if self.engine_state.active && self.engine_edit_curve() => {}
-            "dawn.next_problem" if self.engine_state.active => self.engine_pause_resume(),
+            "debug.toggle_breakpoint" if self.engine_has_keys() && self.engine_edit_curve() => {}
+            "dawn.next_problem" if self.engine_has_keys() => self.engine_pause_resume(),
             other if crate::hidl_project::samples::find_sample_by_command(other).is_some() => {
                 if let Some(sample) = crate::hidl_project::samples::find_sample_by_command(other) {
                     self.engine_open_sample(sample.slug);
@@ -1233,10 +1261,7 @@ impl super::HexApp {
         self.engine_state.scanned_root = None;
         self.engine_enter();
         if scene.is_file()
-            && let Some(view) = self
-                .engine_state
-                .widget
-                .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+            && let Some(view) = workspace_mut!(self)
         {
             view.focus_document(scene, 0);
         }
@@ -1245,13 +1270,17 @@ impl super::HexApp {
             said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
         }
         self.set_status(said, false);
-        self.ui.request_redraw();
+        engine_ui!(self).request_redraw();
     }
 
     /// The Engine pill: the workspace is the game's.
     pub(super) fn engine_enter(&mut self) {
         if !self.module_enabled(crate::modules::ModuleId::Engine) {
             self.set_status("Engine module is disabled.", true);
+            return;
+        }
+        if self.engine_state.out.is_some() {
+            self.engine_window_up();
             return;
         }
         if self.dusk_active() {
@@ -1284,14 +1313,14 @@ impl super::HexApp {
     /// Where the dialog for publishing has its buttons for the browser.
     #[cfg(test)]
     pub(super) fn publish_buttons(&self) -> [Option<Vec2>; 2] {
-        let dialog = self.engine_state.publish.and_then(|window| self.ui.get::<PublishDialog>(window.body));
+        let dialog = self.engine_state.publish.and_then(|window| engine_ui!(ref self).get::<PublishDialog>(window.body));
         dialog.map_or([None; 2], PublishDialog::browser_buttons)
     }
 
     /// The scene or prefab that the workspace shows.
     #[cfg(test)]
     pub(super) fn engine_shown(&self) -> Option<&Path> {
-        self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::document_path)
+        workspace!(self).and_then(EngineWorkspaceView::document_path)
     }
 
     /// Whether a game preview child process is still running.
@@ -1343,14 +1372,11 @@ impl super::HexApp {
         let Some((path, line)) = self.engine_state.dawn_focus.take() else {
             return;
         };
-        if let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        if let Some(view) = workspace_mut!(self)
         {
             view.focus_document(path, line);
             self.engine_state.carried = view.document_path().map(Path::to_path_buf);
-            self.ui.request_redraw();
+            engine_ui!(self).request_redraw();
         }
     }
 
@@ -1360,10 +1386,7 @@ impl super::HexApp {
         let Some(carried) = self.engine_state.carried.take() else {
             return;
         };
-        let shown = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+        let shown = workspace!(self)
             .and_then(EngineWorkspaceView::document_path);
         if let Some(path) = shown.filter(|path| *path != carried) {
             let path = path.to_path_buf();
@@ -1374,17 +1397,14 @@ impl super::HexApp {
     /// A file was chosen while the Engine is in front. A scene or prefab is shown there, on the entity at `line` when
     /// one is given. True when it was; anything else is text, and the code workspace comes to the front for it.
     pub(super) fn engine_show_chosen(&mut self, path: &Path, line: Option<usize>) -> bool {
-        if !self.engine_state.active {
+        if !self.engine_has_keys() {
             return false;
         }
         if !is_entity_document(path) {
             self.engine_leave();
             return false;
         }
-        let Some(id) = self.engine_state.widget else {
-            return false;
-        };
-        let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) else {
+        let Some(view) = workspace_mut!(self) else {
             return false;
         };
         view.focus_document(path.to_owned(), line.unwrap_or(0));
@@ -1401,23 +1421,24 @@ impl super::HexApp {
             },
             !shown,
         );
-        self.ui.set_focus(Some(id));
-        self.ui.request_redraw();
+        self.engine_take_keyboard();
         true
     }
 
     /// "Open in Engine": the scene or prefab in the editor is shown in the Engine workspace.
     fn engine_open_in_engine(&mut self) {
+        self.engine_track_dawn_focus();
         if !self.engine_state.active {
-            self.engine_track_dawn_focus();
             if self.engine_state.dawn_focus.is_none() {
                 self.set_status("Open a .scene.hor or .prefab.hor file first", false);
                 return;
             }
             self.engine_enter();
-            return;
+            if self.engine_state.out.is_none() {
+                return;
+            }
+            self.engine_window_to_front();
         }
-        self.engine_track_dawn_focus();
         self.engine_apply_dawn_focus();
     }
 
@@ -1427,10 +1448,7 @@ impl super::HexApp {
             self.set_status("Open the game's folder first", true);
             return;
         };
-        if let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
             self.set_status("Save the Engine document before publishing", true);
@@ -1442,8 +1460,9 @@ impl super::HexApp {
         let scene = publish::entry_scene(&root);
         let window = match self.engine_state.publish {
             Some(window) => {
-                if !self.window_is_open(window)
-                    && let Some(dialog) = self.ui.get_mut::<PublishDialog>(window.body)
+                let ui = engine_ui!(self);
+                if !ui.get::<FloatingWindow>(window.frame).is_some_and(FloatingWindow::is_open)
+                    && let Some(dialog) = ui.get_mut::<PublishDialog>(window.body)
                 {
                     dialog.reopen(&root, scene);
                 }
@@ -1452,27 +1471,28 @@ impl super::HexApp {
             None => {
                 let mut dialog = PublishDialog::new(&root, scene);
                 dialog.set_icon_font(self.theme.icon_font());
-                // A click outside must not throw away a run or the chosen options.
-                let frame = FloatingWindow::new("Publish Game")
-                    .with_icon("package")
-                    .with_size(WindowSize::Medium)
-                    .with_fixed_height(700.0)
-                    .with_body_padding(0.0)
-                    .with_dismiss_outside(false);
-                let window = mount_window(&mut self.ui, frame, dialog);
+                let window = mount_window(engine_ui!(self), Self::engine_publish_frame(), dialog);
                 self.engine_state.publish = Some(window);
                 window
             }
         };
-        if let Some(project) = self
-            .ui
-            .get::<PublishDialog>(window.body)
-            .map(PublishDialog::project)
-            && let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame)
+        let ui = engine_ui!(self);
+        if let Some(project) = ui.get::<PublishDialog>(window.body).map(PublishDialog::project)
+            && let Some(frame) = ui.get_mut::<FloatingWindow>(window.frame)
         {
             frame.set_subtitle(project);
         }
-        self.window_show(window);
+        self.engine_dialog_show(window);
+    }
+
+    fn engine_publish_frame() -> FloatingWindow {
+        // A click outside must not throw away a run or the chosen options.
+        FloatingWindow::new("Publish Game")
+            .with_icon("package")
+            .with_size(WindowSize::Medium)
+            .with_fixed_height(700.0)
+            .with_body_padding(0.0)
+            .with_dismiss_outside(false)
     }
 
     /// What the running game calls the script at `path`: its path below the game's folder.
@@ -1517,10 +1537,7 @@ impl super::HexApp {
 
     /// Tells the Engine view that `path` was written, for it to read a script's defaults again.
     pub(super) fn engine_script_saved(&mut self, path: &Path, text: Option<&str>) {
-        let Some(id) = self.engine_state.widget else {
-            return;
-        };
-        let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) else {
+        let Some(view) = workspace_mut!(self) else {
             return;
         };
         match text {
@@ -1531,7 +1548,7 @@ impl super::HexApp {
                 }
             }
         }
-        self.ui.request_redraw();
+        engine_ui!(self).request_redraw();
     }
 
     /// Hot reloads one script of the running game from `text`. With `replay`, the path the
@@ -1539,9 +1556,7 @@ impl super::HexApp {
     pub(super) fn engine_reload_script(&mut self, name: &str, text: &str, replay: bool) {
         let place = replay
             .then(|| {
-                self.engine_state
-                    .widget
-                    .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+                workspace!(self)
                     .and_then(EngineWorkspaceView::followed_place)
             })
             .flatten();
@@ -1563,10 +1578,7 @@ impl super::HexApp {
             .as_mut()
             .is_some_and(|runtime| runtime.pick_at(world));
         if !asked
-            && let Some(view) = self
-                .engine_state
-                .widget
-                .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+            && let Some(view) = workspace_mut!(self)
         {
             view.picked(Picked::default());
         }
@@ -1602,22 +1614,11 @@ impl super::HexApp {
         self.engine_sync_view();
     }
 
-    fn engine_pop_out(&mut self) {
-        self.set_status(
-            "Engine: external 1280\u{d7}800 game window requested (launching preview).",
-            false,
-        );
-        if self.engine_state.child.is_none() {
-            self.engine_run();
-        }
-    }
-
     fn engine_sync_view(&mut self) {
         let running = self.engine_state.child.is_some();
         let paused = self.engine_state.paused;
         let frame_ms = self.engine_state.frame_ms;
-        if let Some(id) = self.engine_state.widget
-            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        if let Some(view) = workspace_mut!(self)
         {
             view.set_runtime(running, paused);
             view.frame_ms = frame_ms;
@@ -1643,7 +1644,7 @@ impl super::HexApp {
     /// The same without the debugger, so that nothing stops the scripts and they run as fast as in a published game. While
     /// a marker is chosen the game begins there.
     pub(super) fn engine_run_undebugged(&mut self) {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         if let Some(place) = view.and_then(EngineWorkspaceView::place_to_play) {
             return self.engine_run_from(place);
         }
@@ -1677,8 +1678,7 @@ impl super::HexApp {
             return;
         }
         let from_first = self.engine_state.from_first;
-        let view = self.engine_state.widget.filter(|_| !from_first);
-        let open = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::open_scene);
+        let open = workspace!(self).filter(|_| !from_first).and_then(EngineWorkspaceView::open_scene);
         let Some(root) = self.engine_root() else {
             self.set_status("Open the game's folder first", true);
             return;
@@ -1695,19 +1695,13 @@ impl super::HexApp {
             );
             return;
         };
-        if let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        if let Some(view) = workspace_mut!(self)
             && !view.save()
         {
             self.set_status("Save the Engine document before starting preview", true);
             return;
         }
-        if let Some(view) = self
-            .engine_state
-            .widget
-            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        if let Some(view) = workspace_mut!(self)
         {
             view.warn_before_play();
         }
@@ -1774,8 +1768,7 @@ impl super::HexApp {
                     OutputStream::System,
                     false,
                 );
-                if let Some(id) = self.engine_state.widget
-                    && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+                if let Some(view) = workspace_mut!(self)
                 {
                     view.push_console(banner, false);
                 }
@@ -1784,9 +1777,7 @@ impl super::HexApp {
                 // What is edited while the game runs shows in it at once.
                 if let (Some(scene), Some(view)) = (
                     scene,
-                    self.engine_state
-                        .widget
-                        .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)),
+                    workspace_mut!(self),
                 ) {
                     view.follow_scene(&root.join(scene));
                 }
@@ -1818,8 +1809,7 @@ impl super::HexApp {
 
     /// A script of this entity stands still, so the workspace shows it when somebody goes there.
     pub(super) fn engine_show_stopped(&mut self, entity: u64) {
-        let widget = self.engine_state.widget;
-        if let Some(view) = widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+        if let Some(view) = workspace_mut!(self) {
             view.stopped_in(entity);
         }
     }
@@ -1890,13 +1880,16 @@ impl super::HexApp {
     /// Hands the files that were let go to the Engine, all of them together. While files are dragged over it, a window
     /// doesn't hear where the pointer is, so the first movement after that is waited for.
     pub(super) fn engine_take_dropped(&mut self, mouse: glam::Vec2) {
+        // The mouse of the other window says nothing here.
+        if self.engine_state.out.is_some() && !self.engine_state.windows.at_work {
+            return;
+        }
         if self.engine_state.dropped_at.is_none_or(|at| at.elapsed() < DROP_SETTLES) {
             return;
         }
         self.engine_state.dropped_at = None;
         let files = std::mem::take(&mut self.engine_state.dropped);
-        if let Some(id) = self.engine_state.widget
-            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        if let Some(view) = workspace_mut!(self)
         {
             view.take_files(files, mouse);
         }
@@ -1909,14 +1902,14 @@ impl super::HexApp {
         }
         let game = poll_delay(
             self.engine_state.child.is_some(),
-            self.engine_state.active,
+            self.engine_has_keys(),
             self.engine_state.paused,
         );
         // Without a game the window still comes back for what was found in the project's folder.
-        let view = self.engine_state.widget.filter(|_| self.engine_state.active);
-        let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
+        let view = workspace!(self).filter(|_| self.engine_has_keys());
+        let folder = view.and_then(EngineWorkspaceView::folder_delay);
         let code = self.engine_state.project_files.delay();
-        let taking = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).is_some_and(EngineWorkspaceView::is_taking_files);
+        let taking = view.is_some_and(EngineWorkspaceView::is_taking_files);
         let files = (taking || !self.engine_state.dropped.is_empty()).then_some(DROP_SETTLES / 4);
         game.into_iter().chain(folder).chain(code).chain(files).min()
     }
@@ -2003,7 +1996,7 @@ impl super::HexApp {
 
     /// `Ctrl+Alt+R` in the Engine workspace.
     fn engine_hot_reload(&mut self) {
-        if !self.engine_state.active {
+        if !self.engine_on_show() {
             self.set_status(
                 "Hot Reload Assets works in the Engine workspace",
                 false,
@@ -2071,7 +2064,7 @@ impl super::HexApp {
             return;
         };
         self.editor.finish_saves();
-        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let view = workspace_mut!(self);
         let mut taken = view.map(|view| view.take_names(&names)).unwrap_or_default();
         self.unmount_active_editor();
         let unsaved: Vec<PathBuf> = (self.editor.tabs().iter().filter(|tab| tab.is_dirty()))
@@ -2116,7 +2109,7 @@ impl super::HexApp {
             (None, _) => {}
         }
         for (text, is_error) in said {
-            let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+            let view = workspace_mut!(self);
             if let Some(view) = view {
                 view.push_console(text.clone(), is_error);
             }
@@ -2187,8 +2180,15 @@ impl super::HexApp {
         }
         self.engine_follow_project();
         self.engine_side_sync();
-        let view = self.engine_state.widget.filter(|_| self.engine_state.active);
-        let view = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        // A window of its own looks after the workspace itself, for as long as it draws.
+        if !self.engine_window_draws() {
+            self.engine_tick_workspace();
+        }
+    }
+
+    /// The part of this that the window does which shows the workspace.
+    pub(super) fn engine_tick_workspace(&mut self) {
+        let view = workspace!(self).filter(|_| self.engine_on_show());
         let unreadable = view.map_or_else(Vec::new, EngineWorkspaceView::unreadable_places);
         if unreadable != self.engine_state.unreadable {
             self.engine_state.unreadable = unreadable;
@@ -2198,11 +2198,11 @@ impl super::HexApp {
             self.engine_run_again();
         }
         self.engine_follow_refusal();
-        if !self.engine_state.active && self.engine_state.child.is_none() {
+        if !self.engine_on_show() && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
             return;
         }
-        if self.engine_state.active {
+        if self.engine_has_keys() {
             let pending = self.engine_state.pending_shortcut.take();
             let actions: Vec<_> = self.queue.drain().collect();
             let mut queued = false;
@@ -2229,7 +2229,7 @@ impl super::HexApp {
         let shows_heat = self.tools_state.extras.heatmap.enabled
             && !self.engine_state.active
             && self.editor.active_path().is_some_and(|path| path.extension().is_some_and(|kind| kind == "hor"));
-        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let view = workspace!(self);
         let shows_drawings = view.is_none_or(EngineWorkspaceView::shows_drawings);
         if let Some(runtime) = &mut self.engine_state.runtime {
             runtime.show_heat(shows_heat);
@@ -2249,7 +2249,7 @@ impl super::HexApp {
         if let Some((name, why)) = sample.as_mut().and_then(|sample| sample.not_loaded.take()) {
             self.engine_state_not_loaded(&name, why);
         }
-        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let view = workspace_mut!(self);
         if let Some((name, new)) = view.and_then(EngineWorkspaceView::take_renamed_state) {
             if new == BEFORE_LOADING {
                 self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a snapshot is loaded. Take another name."), true);
@@ -2308,14 +2308,13 @@ impl super::HexApp {
         }
         let mut open = Vec::new();
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
-        let bounds = self.engine_state.widget.and_then(|id| self.ui.bounds(id));
+        let bounds = self.engine_workspace_bounds();
         // A name that changes in every file leaves those alone.
         let unsaved: Vec<PathBuf> = (self.editor.tabs().iter().filter(|tab| tab.is_dirty()))
             .filter_map(|tab| tab.path().map(Path::to_path_buf))
             .collect();
-        if (self.engine_state.active || !collected.is_empty() || sample.is_some())
-            && let Some(id) = self.engine_state.widget
-            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        if (self.engine_on_show() || !collected.is_empty() || sample.is_some())
+            && let Some(view) = workspace_mut!(self)
         {
             for line in collected {
                 view.grow_console(&line.text, line.stderr, line.whole.is_some());
@@ -2371,7 +2370,7 @@ impl super::HexApp {
                 }
             }
             if wrote || refreshed {
-                self.ui.request_redraw();
+                engine_ui!(self).request_redraw();
             }
         }
         for (path, text) in rewritten {
@@ -2411,7 +2410,7 @@ impl super::HexApp {
                 if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
                     note_fault(&mut self.engine_state.last_fault, whole);
                 }
-                let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+                let view = workspace_mut!(self);
                 if let Some(view) = view {
                     view.grow_console(&line.text, line.stderr, line.whole.is_some());
                 }

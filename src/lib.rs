@@ -35,7 +35,7 @@ pub mod vcs;
 mod words;
 pub mod workspace;
 
-pub use app::{HexApp, LaunchOptions};
+pub use app::{CodeWindow, EngineWindow, HexApp, LaunchOptions};
 pub use bridge::{
     ActionQueue, AppAction, AppSnapshot, BottomTab, CommandDescriptor, DiagnosticItem,
     DocumentLocation, Severity, SidebarView, StatusInfo,
