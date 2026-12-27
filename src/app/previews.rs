@@ -45,7 +45,7 @@ use horizon::prelude::*;
 use horizon::ui::controls::Button;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs};
-use horizon::ui::{Action, Elevation, Paint, Ui, Widget, WidgetId, paint_elevation};
+use horizon::ui::{Action, Elevation, Paint, Ui, Widget, WidgetId};
 
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
@@ -244,14 +244,7 @@ impl Widget for ToolbarBackdrop {
         if b.is_empty() {
             return;
         }
-        paint_elevation(
-            ctx.canvas,
-            b,
-            8.0,
-            ctx.theme.elevated,
-            Elevation::E2,
-            ctx.theme,
-        );
+        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, b, 8.0, ctx.theme.elevated, Elevation::E2);
         if self.segmented {
             let track = Rect::new(
                 b.x + 3.0,
@@ -259,17 +252,10 @@ impl Widget for ToolbarBackdrop {
                 (b.width - 6.0).max(0.0),
                 (b.height - 6.0).max(0.0),
             );
-            ctx.canvas.rounded_rect(track, 6.0, ctx.theme.sunken());
+            ctx.canvas.rounded_rect(track, 6.0, ctx.theme.field());
             if let Some(active) = self.active_rect {
                 let thumb = Rect::new(b.x + active.x, b.y + active.y, active.width, active.height);
-                paint_elevation(
-                    ctx.canvas,
-                    thumb,
-                    5.0,
-                    ctx.theme.raised(),
-                    Elevation::E1,
-                    ctx.theme,
-                );
+                horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, thumb, 5.0, ctx.theme.filled(), Elevation::E1);
             }
         }
     }
@@ -296,8 +282,7 @@ impl Toolbar {
         let mut height = 0.0f32;
         for &tool in tools {
             let mut button = Button::new(tool.label());
-            button.set_flat(true);
-            button.set_animated(false);
+            button.set_variant(horizon_ui::look::Variant::Ghost);
             if segmented {
                 button.set_suppress_selected_fill(true);
             }
@@ -628,7 +613,7 @@ impl Parts<'_> {
                 let rect = rects.and_then(|r| r.preview).unwrap_or(body);
                 st.markdown.set_zoom(ui, zoom, theme);
                 if st.markdown_rect != Some(rect) {
-                    st.markdown.layout(ui, rect, theme);
+                    st.markdown.layout(ui, rect);
                     st.markdown_rect = Some(rect);
                     relayout = true;
                 }
@@ -1205,7 +1190,7 @@ impl super::HexApp {
                 Some(
                     p.state
                         .markdown
-                        .handle_action(p.ui, widget, action, p.theme),
+                        .handle_action(p.ui, widget, action),
                 )
             } else {
                 p.state

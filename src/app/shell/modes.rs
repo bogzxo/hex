@@ -1,6 +1,7 @@
 //! What the shell puts on the title bar: the mark and the menu at its left, and the tabs of the four workspaces in front of the
 //! buttons of the window.
 
+use horizon_ui::look::text;
 use glam::vec2;
 use horizon::SceneContext;
 use horizon::desktop::{DesktopSnapshot, FrameInsets};
@@ -13,8 +14,10 @@ use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use super::engine_pill;
-use crate::look::parts::{Face, Weight, button_width};
-use crate::look::{Button, Icon, Mark, choose, height, space, time};
+use horizon_ui::look::parts::{Face, Variant, button_width};
+use crate::look::Mark;
+use horizon_ui::controls::Button;
+use horizon_ui::look::{Icon, height, space, time};
 use crate::theme::MainMenuController;
 
 const ICON_ONLY_BREAKPOINT: f32 = 1280.0;
@@ -53,17 +56,17 @@ impl WorkspaceMode {
 
     const fn icon(self) -> Icon {
         match self {
-            Self::Dawn => Icon::Code,
-            Self::Engine => Icon::Package,
-            Self::Agentic => Icon::Agent,
-            Self::Dusk => Icon::Terminal,
+            Self::Dawn => Icon::CODE,
+            Self::Engine => Icon::PACKAGE,
+            Self::Agentic => Icon::AGENT,
+            Self::Dusk => Icon::TERMINAL,
         }
     }
 
     /// How wide its tab is, `is_short` without its name.
     fn width(self, font: &horizon_graphics::Font, is_short: bool) -> f32 {
         let face = if is_short { Face::icon(self.icon()) } else { Face::text(self.label()).with_icon(self.icon()) };
-        button_width(font, face, Weight::Plain)
+        button_width(font, face, Variant::Ghost)
     }
 
     pub(super) const fn tooltip(self) -> &'static str {
@@ -205,10 +208,7 @@ impl HexApp {
         self.shell_state.modes.placed_for = Some(key);
 
         let font = self.ui.font.clone();
-        let px = self
-            .theme
-            .typography()
-            .ui_px(&font, horizon_ui::theme::TextRole::Body);
+        let px = text::NAME;
         let pills = self.shell_state.modes.pills.clone();
         let icon_only = self.last_viewport.x > 0.0 && self.last_viewport.x < ICON_ONLY_BREAKPOINT;
         // Short of room for every menu: the pills that are not active drop their words first.
@@ -235,9 +235,9 @@ impl HexApp {
                     ..Style::default()
                 },
             );
-            choose(&mut self.ui, id, mode == active);
+            Button::select(&mut self.ui, id, mode == active);
             if let Some(button) = self.ui.get_mut::<Button>(id) {
-                button.set_text(if is_short { "" } else { mode.label() });
+                button.label = if is_short { "" } else { mode.label() }.to_owned();
             }
             from_right += width + space::TIGHT;
         }
@@ -445,10 +445,7 @@ impl HexApp {
             Some(0)
         } else {
             let font = self.ui.font.clone();
-            let px = self
-                .theme
-                .typography()
-                .ui_px(&font, horizon_ui::theme::TextRole::Body);
+            let px = text::NAME;
             let widths: Vec<f32> = self
                 .shell_state
                 .menus
@@ -645,7 +642,7 @@ impl HexApp {
                         id
                     }
                     None => {
-                        let id = self.ui.add(Button::new(mode.label()).with_icon(mode.icon()));
+                        let id = self.ui.add(Button::tool(mode.label()).with_sign(mode.icon()));
                         self.ui.set_z(id, PILL_Z);
                         self.ui.set_tooltip(id, Some(mode.tooltip()));
                         id

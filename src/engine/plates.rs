@@ -3,9 +3,11 @@
 //! The viewports of 2D and 3D say what is on them, and here is how it looks and where it goes. In a narrow viewport the right plate
 //! goes below the left one, and what doesn't fit then is in the menus and has its keys as before.
 
+use horizon_ui::look::Icon;
+use horizon_ui::look::parts;
 use super::*;
-use crate::look::parts::{Face, Weight};
-use crate::look::{State, height, line, space};
+use horizon_ui::look::parts::{Face, Variant};
+use horizon_ui::look::{State, height, line, space};
 
 /// Between the edge of the viewport and a plate, and between a plate and what opens below it.
 const AWAY: f32 = space::GAP + space::HAIR;
@@ -36,7 +38,7 @@ impl<'a> Item<'a> {
 
     fn width(&self, font: &Font) -> f32 {
         match self {
-            Self::Button { face, .. } => parts::button_width(font, *face, Weight::Plain),
+            Self::Button { face, .. } => parts::button_width(font, *face, Variant::Ghost),
             Self::Line => space::NEAR * 2.0 + line::THIN,
         }
     }
@@ -101,7 +103,7 @@ impl EngineWorkspaceView {
             };
             // What opened the menu that is on show stays lit as long as it is.
             let is_open = self.popup.as_ref().and_then(Popup::opened_by).as_ref() == Some(hit);
-            let weight = if *is_on || is_open { Weight::Chosen } else { Weight::Plain };
+            let weight = if *is_on || is_open { Variant::Chosen } else { Variant::Ghost };
             let state = State::over(self.hover.is_some_and(|point| place.contains(point)));
             parts::button(ctx.canvas, ctx.font, ctx.theme, place, *face, weight, state);
             hits.push(Region::new(place, hit.clone(), *hint));
@@ -112,7 +114,7 @@ impl EngineWorkspaceView {
     pub(super) fn paint_plates_2d(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) -> f32 {
         let mut left: Vec<Item<'_>> = Tool::ALL.into_iter().map(|(tool, ..)| tool_item(tool, self.viewport.tool, Works::Flat)).collect();
         let snap = self.viewport.snap.map(|step| format!("{step} px"));
-        let face = Face::text(snap.as_deref().unwrap_or("No snap")).with_icon(Icon::Snap);
+        let face = Face::text(snap.as_deref().unwrap_or("No snap")).with_icon(Icon::SNAP);
         let hint = "Cycle pixel or grid snapping. Hold the primary modifier to invert.";
         left.extend([Item::Line, Item::Button { face, is_on: snap.is_some(), hit: Hit::Toolbar("snap"), hint }]);
 
@@ -171,18 +173,18 @@ pub(super) enum Works {
 pub(super) fn tool_item(tool: Tool, chosen: Tool, works: Works) -> Item<'static> {
     let is_flat = works == Works::Flat;
     let (icon, hint) = match tool {
-        Tool::Hand => (Icon::Hand, "Hand / Pan (Q)"),
-        Tool::Move if is_flat => (Icon::Move, "Move (W)"),
-        Tool::Move => (Icon::Move, "Move (W). Hold V for vertex snapping"),
-        Tool::Rotate => (Icon::Rotate, "Rotate (E)"),
-        Tool::Scale => (Icon::Scale, "Scale (R)"),
-        Tool::Rect if is_flat => (Icon::Frame, "Rect and pivot (T)"),
+        Tool::Hand => (Icon::HAND, "Hand / Pan (Q)"),
+        Tool::Move if is_flat => (Icon::MOVE, "Move (W)"),
+        Tool::Move => (Icon::MOVE, "Move (W). Hold V for vertex snapping"),
+        Tool::Rotate => (Icon::ROTATE, "Rotate (E)"),
+        Tool::Scale => (Icon::SCALE, "Scale (R)"),
+        Tool::Rect if is_flat => (Icon::FRAME, "Rect and pivot (T)"),
         Tool::Rect => {
-            let icon = if works == Works::Painted { Icon::Brush } else { Icon::Frame };
+            let icon = if works == Works::Painted { Icon::BRUSH } else { Icon::FRAME };
             (icon, "Paint a terrain or a plant field, or edit the faces of a block (T)")
         }
-        Tool::Transform if is_flat => (Icon::Transform, "Transform (Y)"),
-        Tool::Transform => (Icon::Transform, "Move and rotate (Y)"),
+        Tool::Transform if is_flat => (Icon::TRANSFORM, "Transform (Y)"),
+        Tool::Transform => (Icon::TRANSFORM, "Move and rotate (Y)"),
     };
     Item::sign(icon, tool == chosen, Hit::Tool(tool), hint)
 }
@@ -193,7 +195,7 @@ mod tests {
 
     fn items() -> Vec<Item<'static>> {
         let sign = |icon| Item::sign(icon, false, Hit::Note, "");
-        vec![sign(Icon::Hand), sign(Icon::Move), Item::Line, sign(Icon::Snap)]
+        vec![sign(Icon::HAND), sign(Icon::MOVE), Item::Line, sign(Icon::SNAP)]
     }
 
     #[test]

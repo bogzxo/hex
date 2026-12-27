@@ -11,8 +11,8 @@ use horizon_graphics::{Filter, Image};
 use horizon_ui::Paint;
 
 use super::{Hit, Region, thumbs};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, OFF, State as Touch, corner, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, OFF, State as Touch, corner, line, space, text};
 use crate::words::counted;
 
 /// How much of the width the playing frame takes at most, and the least that it and the sheet have.
@@ -369,14 +369,14 @@ impl AnimEditor {
 
 /// Play and Loop for the preview, and what is done with the clip.
 fn paint_tools(ctx: &mut Paint<'_>, mut line: Rect, state: &State, pointer: Option<Vec2>, hits: &mut Vec<Region>) {
-    let play = if state.paused { ("Play", Icon::Play) } else { ("Pause", Icon::Pause) };
-    let looped = if state.looped { Weight::Chosen } else { Weight::Plain };
+    let play = if state.paused { ("Play", Icon::PLAY) } else { ("Pause", Icon::PAUSE) };
+    let looped = if state.looped { Variant::Chosen } else { Variant::Ghost };
     for (hit, face, weight, hint) in [
-        (Hit::ClipApply, Face::text("Apply to Entity"), Weight::Filled, "Save the sheet and give it to the selected entity's Sprite2D"),
-        (Hit::ClipSave, Face::text("Save Sheet"), Weight::Filled, "Write <image>.sheet.hor beside the image"),
-        (Hit::ClipCopy, Face::text("Copy"), Weight::Plain, "Copy the sprite sheet with this clip"),
+        (Hit::ClipApply, Face::text("Apply to Entity"), Variant::Secondary, "Save the sheet and give it to the selected entity's Sprite2D"),
+        (Hit::ClipSave, Face::text("Save Sheet"), Variant::Secondary, "Write <image>.sheet.hor beside the image"),
+        (Hit::ClipCopy, Face::text("Copy"), Variant::Ghost, "Copy the sprite sheet with this clip"),
         (Hit::ClipLoop, Face::text("Loop"), looped, "Repeat the clip"),
-        (Hit::ClipPlay, Face::text(play.0).with_icon(play.1), Weight::Plain, "Play or pause the preview"),
+        (Hit::ClipPlay, Face::text(play.0).with_icon(play.1), Variant::Ghost, "Play or pause the preview"),
     ] {
         let wide = parts::button_width(ctx.font, face, weight);
         if wide > line.width {

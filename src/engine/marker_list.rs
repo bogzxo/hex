@@ -18,8 +18,8 @@ use super::document::{Document, FileChange, unquote};
 use super::markers3d::{color_of, paint_disc};
 use super::project_names::{Listed, Renaming, What, why_no_name, with_tag, without_tag};
 use super::{Edit, EngineWorkspaceView, Hit, Region, same_file, tags};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, height, icon, line, space, text};
 use crate::words::counted;
 
 /// The kinds and tags at the left, which never take more than this share of a narrow window.
@@ -324,9 +324,9 @@ impl EngineWorkspaceView {
             _ => (t.held(), "What is in a wall, below the ground, in the air or there twice"),
         };
         let all = Line { ink: t.ink(), ..Line::new(Show::All, "All markers and tags", listing.rows.len(), "Every place with a kind or a tag") };
-        self.paint_line(ctx, (next(), area), all, |canvas, spot| parts::sign(canvas, spot, Icon::List, icon::USUAL, t.quiet()), hits);
+        self.paint_line(ctx, (next(), area), all, |canvas, spot| parts::sign(canvas, spot, Icon::LIST, icon::USUAL, t.quiet()), hits);
         let faulty = Line { ink, ..Line::new(Show::Wrong, "Problems", wrong, hint) };
-        self.paint_line(ctx, (next(), area), faulty, |canvas, spot| parts::sign(canvas, spot, Icon::Warning, icon::USUAL, ink), hits);
+        self.paint_line(ctx, (next(), area), faulty, |canvas, spot| parts::sign(canvas, spot, Icon::WARNING, icon::USUAL, ink), hits);
 
         self.paint_heading(ctx, (next(), area), "Kinds", Hit::NewKind, "Make a new kind of marker", hits);
         for kind in &index.kinds {
@@ -341,12 +341,12 @@ impl EngineWorkspaceView {
                 None if !is_asked => format!("No script asks for {name}. Twice opens the kind"),
                 None => format!("{name}. Twice opens the kind"),
             };
-            let eye = if is_hidden { (Icon::EyeOff, "Show them in the viewport") } else { (Icon::Eye, "Hide them in the viewport") };
+            let eye = if is_hidden { (Icon::EYE_OFF, "Show them in the viewport") } else { (Icon::EYE, "Hide them in the viewport") };
             let lock = if is_locked { "Let clicks choose them" } else { "Let clicks go through them" };
             let buttons = vec![
-                (Icon::Lock, is_locked, Press::Lock(name.clone()), lock.to_owned()),
+                (Icon::LOCK, is_locked, Press::Lock(name.clone()), lock.to_owned()),
                 (eye.0, is_hidden, Press::Eye(name.clone()), eye.1.to_owned()),
-                (Icon::Edit, false, Press::EditKind(name.clone()), format!("Change {name}")),
+                (Icon::EDIT, false, Press::EditKind(name.clone()), format!("Change {name}")),
             ];
             let count = listing.of_kind.get(name).copied().unwrap_or(0);
             let one = Line { ink, buttons, ..Line::new(Show::Kind(name.clone()), name, count, hint) };
@@ -368,9 +368,9 @@ impl EngineWorkspaceView {
             } else {
                 format!("No script asks for {tag}. {places} in scenes and prefabs")
             };
-            let mut buttons = vec![(Icon::Edit, false, Press::RenameTag(tag.clone()), format!("Rename {tag} in every file"))];
+            let mut buttons = vec![(Icon::EDIT, false, Press::RenameTag(tag.clone()), format!("Rename {tag} in every file"))];
             if places + scripts + count == 0 {
-                buttons.insert(0, (Icon::Trash, false, Press::DropTag(tag.clone()), format!("Take {tag} out of the project. Nothing has it")));
+                buttons.insert(0, (Icon::TRASH, false, Press::DropTag(tag.clone()), format!("Take {tag} out of the project. Nothing has it")));
             }
             let ink = if is_asked { t.ink() } else { t.quiet() };
             let one = Line { ink, buttons, ..Line::new(Show::Tag(tag.clone()), tag, count, hint) };
@@ -387,7 +387,7 @@ impl EngineWorkspaceView {
         ctx.canvas.clipped(seen, |canvas| {
             let words = Rect::new(row.x + space::INNER, row.y, (plus.x - row.x - space::INNER).max(0.0), row.height);
             parts::word(canvas, parts::bold(), words, said, text::NAME, t.ink());
-            parts::button(canvas, ctx.font, t, plus, Face::icon(Icon::Add), Weight::Plain, State::over(is_over));
+            parts::button(canvas, ctx.font, t, plus, Face::icon(Icon::ADD), Variant::Ghost, State::over(is_over));
         });
         if let Some(seen) = plus.intersection(area) {
             hits.push(Region::new(seen, hit, hint));
@@ -440,8 +440,8 @@ impl EngineWorkspaceView {
         let pointer = self.pointer();
         let over = |place: Rect| State::over(pointer.is_some_and(|point| place.contains(point)));
         if self.is_3d() {
-            let face = Face::text("Place").with_icon(Icon::Marker).with_keys("M");
-            let weight = if self.places_marks() { Weight::Chosen } else { Weight::Filled };
+            let face = Face::text("Place").with_icon(Icon::MARKER).with_keys("M");
+            let weight = if self.places_marks() { Variant::Chosen } else { Variant::Secondary };
             let button = parts::at_end(&mut area, parts::button_width(font, face, weight));
             parts::button(ctx.canvas, font, t, button, face, weight, over(button));
             hits.push(Region::new(button, Hit::PlaceMarks, "Put down markers in the viewport (M)"));
@@ -456,8 +456,8 @@ impl EngineWorkspaceView {
         ] {
             if is_shown {
                 let face = Face::text(&said);
-                let button = parts::at_end(&mut area, parts::button_width(font, face, Weight::Plain));
-                parts::button(ctx.canvas, font, t, button, face, Weight::Plain, over(button));
+                let button = parts::at_end(&mut area, parts::button_width(font, face, Variant::Ghost));
+                parts::button(ctx.canvas, font, t, button, face, Variant::Ghost, over(button));
                 hits.push(Region::new(button, Hit::Listed(press), hint));
             }
         }
@@ -571,10 +571,10 @@ impl EngineWorkspaceView {
             [(Press::Rename, "Rename", "Writes all these files. One undo takes it back"), (Press::Dismiss, "Cancel", "Nothing is changed")]
         {
             let face = Face::text(said);
-            let wide = parts::button_width(font, face, Weight::Filled);
+            let wide = parts::button_width(font, face, Variant::Secondary);
             let button = Rect::new(right - wide, head.y, wide, head.height);
             let is_over = self.pointer().is_some_and(|point| button.contains(point));
-            parts::button(ctx.canvas, font, t, button, face, Weight::Filled, State::over(is_over));
+            parts::button(ctx.canvas, font, t, button, face, Variant::Secondary, State::over(is_over));
             hits.push(Region::new(button, Hit::Listed(press), hint));
             right = button.x - space::NEAR;
         }

@@ -9,8 +9,8 @@ use horizon_ui::{Paint, Theme};
 use super::document::{number, unquote};
 use super::inspector::Property;
 use super::{Hit, Region, thumbs};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, control, corner, height, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, control, corner, height, line, space, text};
 
 /// How wide it is, and how high the square of a color, a track below it, a swatch and the ground of a curve are.
 const WIDE: f32 = 248.0;
@@ -325,7 +325,7 @@ impl Popover {
         parts::word(ctx.canvas, parts::bold(), head, title, text::NAME, t.ink());
         let edge = (height::HEAD - height::BUTTON) * 0.5;
         let close = Rect::new(frame.right() - height::BUTTON - edge, frame.y + edge, height::BUTTON, height::BUTTON);
-        parts::button(ctx.canvas, font, t, close, Face::icon(Icon::Close), Weight::Plain, over(close));
+        parts::button(ctx.canvas, font, t, close, Face::icon(Icon::CLOSE), Variant::Ghost, over(close));
         hits.push(Region::new(close, Hit::PopoverClose, "Close (Esc)"));
 
         let rest = Rect::new(inside.x, head.bottom(), inside.width, frame.bottom() - head.bottom());

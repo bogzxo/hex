@@ -263,7 +263,7 @@ impl AgenticView {
             chip,
             6.0,
             if lit {
-                theme.accent_tint()
+                theme.chosen()
             } else {
                 theme.surface
             },
@@ -291,7 +291,7 @@ impl AgenticView {
             height,
         );
         ribbon.panel.set(panel);
-        ctx.canvas.rounded_rect(panel, 8.0, theme.hairline());
+        ctx.canvas.rounded_rect(panel, 8.0, theme.line());
         ctx.canvas.rounded_rect(
             Rect::new(panel.x + 1.0, panel.y + 1.0, width - 2.0, height - 2.0),
             7.0,
@@ -314,7 +314,7 @@ impl AgenticView {
                     button,
                     5.0,
                     if ribbon.hover == Some(hit) {
-                        theme.accent_tint()
+                        theme.chosen()
                     } else {
                         theme.hover
                     },
@@ -335,7 +335,7 @@ impl AgenticView {
             let colour = if row.muted {
                 theme.muted
             } else if row.main.is_some() && ribbon.hover == row.main {
-                theme.accent_text()
+                theme.chosen_ink()
             } else {
                 theme.text
             };

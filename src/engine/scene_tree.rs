@@ -16,8 +16,8 @@ use super::document::{Document, Entity, is_place};
 use super::tags;
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hint, Hit, Region};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Density, Icon, Look, OFF, State, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Density, Icon, OFF, State, height, icon, line, space, text};
 
 static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
     EmptyState::new(
@@ -60,42 +60,42 @@ struct Rows {
 /// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
 /// player.
 const SIGNS: &[(&str, Icon)] = &[
-    ("Camera3D", Icon::Camera),
-    ("Camera2D", Icon::Camera),
-    ("DirectionalLight3D", Icon::Sun),
-    ("Environment3D", Icon::Sky),
-    ("EnvironmentVolume3D", Icon::Cloud),
-    ("Water3D", Icon::Water),
-    ("River3D", Icon::Water),
-    ("Path3D", Icon::Path),
-    ("OmniLight3D", Icon::Light),
-    ("SpotLight3D", Icon::Light),
-    ("Light2D", Icon::Light),
-    ("LightProbeVolume3D", Icon::Probe),
-    ("ReflectionProbe3D", Icon::Probe),
-    ("CharacterBody3D", Icon::Person),
-    ("CharacterBody2D", Icon::Person),
-    ("Terrain3D", Icon::Terrain),
-    ("PlantField3D", Icon::Plants),
-    ("ParticleEmitter3D", Icon::Particles),
-    ("Mesh3D", Icon::Mesh),
-    ("PrototypeBlock3D", Icon::Block),
-    ("Sprite2D", Icon::Sprite),
-    ("SpriteRenderer", Icon::Sprite),
-    ("Tilemap2D", Icon::Layout),
-    ("CanvasLayer", Icon::Layers),
-    ("AudioSource3D", Icon::Sound),
-    ("AudioSource2D", Icon::Sound),
-    ("AudioListener3D", Icon::Sound),
-    ("Footsteps3D", Icon::Sound),
-    ("FootstepSound3D", Icon::Sound),
-    ("RigidBody3D", Icon::Body),
-    ("RigidBody2D", Icon::Body),
-    ("SpringArm3D", Icon::Joint),
-    ("Joint3D", Icon::Joint),
-    ("Ragdoll3D", Icon::Person),
-    ("BoneAttachment3D", Icon::Joint),
-    ("Collider3D", Icon::Collider),
+    ("Camera3D", Icon::CAMERA),
+    ("Camera2D", Icon::CAMERA),
+    ("DirectionalLight3D", Icon::SUN),
+    ("Environment3D", Icon::SKY),
+    ("EnvironmentVolume3D", Icon::CLOUD),
+    ("Water3D", Icon::WATER),
+    ("River3D", Icon::WATER),
+    ("Path3D", Icon::PATH),
+    ("OmniLight3D", Icon::LIGHT),
+    ("SpotLight3D", Icon::LIGHT),
+    ("Light2D", Icon::LIGHT),
+    ("LightProbeVolume3D", Icon::PROBE),
+    ("ReflectionProbe3D", Icon::PROBE),
+    ("CharacterBody3D", Icon::PERSON),
+    ("CharacterBody2D", Icon::PERSON),
+    ("Terrain3D", Icon::TERRAIN),
+    ("PlantField3D", Icon::PLANTS),
+    ("ParticleEmitter3D", Icon::PARTICLES),
+    ("Mesh3D", Icon::MESH),
+    ("PrototypeBlock3D", Icon::BLOCK),
+    ("Sprite2D", Icon::SPRITE),
+    ("SpriteRenderer", Icon::SPRITE),
+    ("Tilemap2D", Icon::LAYOUT),
+    ("CanvasLayer", Icon::LAYERS),
+    ("AudioSource3D", Icon::SOUND),
+    ("AudioSource2D", Icon::SOUND),
+    ("AudioListener3D", Icon::SOUND),
+    ("Footsteps3D", Icon::SOUND),
+    ("FootstepSound3D", Icon::SOUND),
+    ("RigidBody3D", Icon::BODY),
+    ("RigidBody2D", Icon::BODY),
+    ("SpringArm3D", Icon::JOINT),
+    ("Joint3D", Icon::JOINT),
+    ("Ragdoll3D", Icon::PERSON),
+    ("BoneAttachment3D", Icon::JOINT),
+    ("Collider3D", Icon::COLLIDER),
 ];
 
 /// Whether a copy of a prefab says something else than the prefab. Where it stands, its name and its lock are its own anyway.
@@ -117,14 +117,14 @@ pub(super) fn main_kind(node: &Entity) -> Option<&str> {
 /// The icon of an entity, in the tree and at the head of the Inspector.
 pub(super) fn sign(node: &Entity, is_parent: bool) -> Icon {
     if node.base.is_some() {
-        return Icon::Prefab;
+        return Icon::PREFAB;
     }
     let has = |wanted: &str| node.components.iter().any(|part| part.kind.rsplit('.').next() == Some(wanted));
     match SIGNS.iter().find(|(kind, _)| has(kind)) {
         Some((_, icon)) => *icon,
         // Only there to hold the others together.
-        None if is_parent && node.components.is_empty() => Icon::Group,
-        None => Icon::Entity,
+        None if is_parent && node.components.is_empty() => Icon::GROUP,
+        None => Icon::ENTITY,
     }
 }
 
@@ -414,7 +414,7 @@ impl SceneTree {
         let button = |right: f32| Rect::new(right - height::BUTTON, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
         let over = |area: Rect| State::over(shown.pointer.is_some_and(|point| area.contains(point)));
         let add = button(head.right() - space::NEAR);
-        parts::button(ctx.canvas, ctx.font, t, add, Face::icon(Icon::Add), Weight::Plain, over(add));
+        parts::button(ctx.canvas, ctx.font, t, add, Face::icon(Icon::ADD), Variant::Ghost, over(add));
         hits.push(Region::new(add, Hit::AddEntity, "Add an entity"));
         const FILTER: &str = "Search by name, t:Component or tag:value";
         if shown.searching || !self.filter.is_empty() {
@@ -425,7 +425,7 @@ impl SceneTree {
             return;
         }
         let find = button(add.x);
-        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::Search), Weight::Plain, over(find));
+        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::SEARCH), Variant::Ghost, over(find));
         hits.push(Region::new(find, Hit::FilterTree, FILTER));
         let mut right = find.x - space::TIGHT;
         if shown.playing {
@@ -434,10 +434,10 @@ impl SceneTree {
                 (false, "Local", "The entities of the scene file"),
             ];
             for (remote, name, hint) in choices {
-                let wide = parts::button_width(ctx.font, Face::text(name), Weight::Plain);
+                let wide = parts::button_width(ctx.font, Face::text(name), Variant::Ghost);
                 let area = Rect::new(right - wide, head.center().y - height::CHIP * 0.5, wide, height::CHIP);
                 right = area.x - space::HAIR;
-                let weight = if self.remote == remote { Weight::Chosen } else { Weight::Plain };
+                let weight = if self.remote == remote { Variant::Chosen } else { Variant::Ghost };
                 parts::button(ctx.canvas, ctx.font, t, area, Face::text(name), weight, over(area));
                 hits.push(Region::new(area, Hit::Remote(remote), hint));
             }
@@ -476,7 +476,7 @@ impl SceneTree {
         let (t, font, high) = (ctx.theme, ctx.font, self.row());
         let rows = self.rows(doc);
         if rows.is_empty() && self.filter.is_empty() {
-            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, false, ctx.scale);
+            NO_ENTITIES.paint_at(ctx.canvas, font, t, list, State::Rest);
         }
         let offset = self.offset.min((rows.len() as f32 * high - list.height).max(0.0));
         let is_chosen = |id: usize| shown.selected == Some(id) || shown.also.contains(&id);
@@ -493,7 +493,7 @@ impl SceneTree {
                 let name_at = picture.right() + space::INNER;
                 if shown.drop.is_some_and(|point| row.contains(point) && list.contains(point)) {
                     parts::row(canvas, t, row, true, 1.0);
-                    canvas.stroke_rect(row, crate::look::corner::FIELD, line::THIN, t.ring());
+                    canvas.stroke_rect(row, horizon_ui::look::corner::FIELD, line::THIN, t.ring());
                 }
                 let (id, name) = match entry {
                     Row::Entity { id, name, .. } => (*id, name),
@@ -502,7 +502,7 @@ impl SceneTree {
                         let holds = !*open && members.iter().any(|id| is_chosen(*id));
                         let ink = if holds { t.chosen_ink() } else { t.ink() };
                         parts::fold(canvas, t, arrow, *open);
-                        parts::sign(canvas, picture, Icon::Group, icon::USUAL, if holds { ink } else { t.quiet() });
+                        parts::sign(canvas, picture, Icon::GROUP, icon::USUAL, if holds { ink } else { t.quiet() });
                         let room = Rect::new(name_at, row.y, (row.right() - space::INNER - name_at).max(0.0), high);
                         let end = parts::word(canvas, font, room, name, text::NAME, ink) + space::INNER;
                         let room = Rect::new(end, row.y, (room.right() - end).max(0.0), high);
@@ -544,10 +544,10 @@ impl SceneTree {
                 let (shows_eye, shows_lock) = (is_near || !is_seen, is_near || is_locked);
                 let quiet = if is_chosen { t.chosen_ink() } else { t.quiet() };
                 if shows_eye {
-                    parts::sign(canvas, eye, if is_seen { Icon::Eye } else { Icon::EyeOff }, icon::USUAL, quiet);
+                    parts::sign(canvas, eye, if is_seen { Icon::EYE } else { Icon::EYE_OFF }, icon::USUAL, quiet);
                 }
                 if shows_lock {
-                    parts::sign(canvas, lock, Icon::Lock, icon::USUAL, quiet.with_alpha(quiet.a * if is_locked { 1.0 } else { OFF }));
+                    parts::sign(canvas, lock, Icon::LOCK, icon::USUAL, quiet.with_alpha(quiet.a * if is_locked { 1.0 } else { OFF }));
                 }
                 let end = if shows_eye { eye.x } else if shows_lock { lock.x } else { row.right() - space::INNER };
                 let marks = if differs(node) { space::INNER } else { 0.0 };
@@ -616,7 +616,7 @@ mod tests {
             })
             .collect();
         let wanted =
-            [("Yard", Icon::Group), ("Wall", Icon::Block), ("Lantern", Icon::Light), ("Spot", Icon::Entity), ("Coin", Icon::Prefab)];
+            [("Yard", Icon::GROUP), ("Wall", Icon::BLOCK), ("Lantern", Icon::LIGHT), ("Spot", Icon::ENTITY), ("Coin", Icon::PREFAB)];
         assert_eq!(signs, wanted);
     }
 }

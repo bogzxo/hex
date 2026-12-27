@@ -6,7 +6,7 @@ use std::time::Instant;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
-use crate::look::{Look, corner, height, line, parts, space, text};
+use horizon_ui::look::{corner, height, line, parts, space, text};
 
 /// After so many seconds it begins to speak.
 const PATIENCE: f32 = 0.5;

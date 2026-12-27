@@ -9,7 +9,8 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
-use horizon_ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_ui::motion::ScrollEase;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
@@ -130,7 +131,7 @@ impl HidlProjectConfigWindow {
         let f = Font::ui();
         let fs = f.semibold();
         let mono = Font::mono();
-        let hairline = t.hairline();
+        let hairline = t.line();
 
         // Left 190px navigation rail
         c.fill_rect(
@@ -205,10 +206,8 @@ impl HidlProjectConfigWindow {
                 let what = "How strict types are, how scripts are compiled, and how far back in time a game can go.";
                 c.text(&f, what, Vec2::new(cx, y), 12.0, t.muted);
                 let rect = Self::scripts_rect(b);
-                ButtonFace::primary_if("Script Execution Settings...", true)
-                    .hovered(self.hover.is_some_and(|point| rect.contains(point)))
-                    .px(12.5)
-                    .paint(c, &f, t, rect);
+                let state = State::over(self.hover.is_some_and(|point| rect.contains(point)));
+                parts::button(c, &f, t, rect, Face::text("Script Execution Settings..."), Variant::Secondary, state);
             }
             2 => {
                 let caps = [

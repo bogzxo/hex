@@ -8,14 +8,13 @@ use std::rc::Rc;
 
 use glam::{Vec2, vec2};
 use horizon_core::{Origin, Rect};
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, InputState, Key, MouseButton, Phase};
+use horizon_input::{InputEvent, InputState, Key, MouseButton, Phase};
 use horizon_layout::Style;
 use horizon_text::TextPosition;
 use horizon_ui::commands::MenuModel;
 use horizon_ui::editor::CodeEditor;
-use horizon_ui::menus::MenuBar;
-use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
+use horizon_ui::menus::ContextMenu;
+use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
 use crate::bridge::{AppAction, SidebarView};
@@ -27,99 +26,6 @@ use crate::theme::{
 
 /// In front of everything the main `Ui` holds, like a popup.
 const MENU_Z: i32 = 60;
-
-/// Pointer-anchored host for Horizon's shared popup painter and menu interaction.
-struct ContextMenu {
-    bar: MenuBar,
-    anchor: Rect,
-}
-
-impl ContextMenu {
-    fn new(model: MenuModel) -> Self {
-        let mut bar = MenuBar::new();
-        bar.add_menu(model);
-        Self {
-            bar,
-            anchor: Rect::ZERO,
-        }
-    }
-
-    fn set_menu(&mut self, model: MenuModel) {
-        self.bar = Self::new(model).bar;
-    }
-
-    fn open_at(&mut self, point: Vec2, font: &Font) {
-        // The hidden title bounds place the popup's top edge at the context click.
-        self.anchor = Rect::new(point.x, point.y - 28.0, 40.0, 28.0);
-        self.bar.prepare_measure(font);
-        self.bar.open_menu(0);
-    }
-
-    /// Beneath `place`, or above it where there is no room.
-    fn open_beside(&mut self, place: Rect, font: &Font) {
-        self.anchor = Rect::new(place.x, place.y, 40.0, place.height);
-        self.bar.prepare_measure(font);
-        self.bar.open_menu(0);
-    }
-
-    fn is_open(&self) -> bool {
-        self.bar.is_open()
-    }
-
-    fn close(&mut self) {
-        self.bar = MenuBar::new();
-    }
-}
-
-impl Widget for ContextMenu {
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::ONE
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
-
-    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.bar.overlay_bounds(self.anchor, viewport)
-    }
-
-    fn overlay_hit_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
-        self.bar.overlay_hit_bounds(self.anchor, viewport)
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        let original = std::mem::replace(&mut ctx.bounds, self.anchor);
-        self.bar.tick(ctx, dt);
-        ctx.bounds = original;
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if !self.is_open()
-            || matches!(&event.event, InputEvent::Pointer(pointer)
-            if pointer.button == MouseButton::Right)
-        {
-            return;
-        }
-        let original = std::mem::replace(&mut ctx.bounds, self.anchor);
-        if let InputEvent::MouseMotion(point) = &event.event {
-            let mut moved = event.clone();
-            moved.event = InputEvent::moved(*point);
-            self.bar.event(ctx, &moved);
-        } else {
-            self.bar.event(ctx, event);
-        }
-        ctx.bounds = original;
-    }
-
-    fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        let original = std::mem::replace(&mut ctx.bounds, self.anchor);
-        self.bar.paint_overlay(ctx);
-        ctx.bounds = original;
-    }
-}
 
 /// Per-instance tab menu state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
@@ -270,12 +176,11 @@ impl HexApp {
         drop(keybindings);
 
         // Whatever else was up (the menu bar's popup) gives way.
-        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        self.shell_state.menus.dismiss(&mut self.ui);
         let widget = self.shell_tab_menu_widget(&model, false);
-        let font = self.ui.font.clone();
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(widget) {
             menu.set_menu(model);
-            menu.open_at(at, &font);
+            menu.open_at(at);
         }
         self.ui.set_focus(Some(widget));
         self.shell_state.tabs.actions = actions;
@@ -331,12 +236,11 @@ impl HexApp {
     }
 
     pub(super) fn shell_open_menu_at(&mut self, at: Vec2, model: MenuModel, actions: HashMap<u64, AppAction>) {
-        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        self.shell_state.menus.dismiss(&mut self.ui);
         let id = self.shell_tab_menu_widget(&model, true);
-        let font = self.ui.font.clone();
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
             menu.set_menu(model);
-            menu.open_at(at, &font);
+            menu.open_at(at);
         }
         self.ui.set_focus(Some(id));
         self.shell_state.tabs.editor_actions = actions;
@@ -357,12 +261,11 @@ impl HexApp {
             Some(Rect::new(code.x + code.width * 0.5, code.y, 1.0, 1.0))
         });
         let Some(place) = place else { return };
-        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        self.shell_state.menus.dismiss(&mut self.ui);
         let id = self.shell_tab_menu_widget(&model, true);
-        let font = self.ui.font.clone();
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
             menu.set_menu(model);
-            menu.open_beside(place, &font);
+            menu.open_beside(place);
         }
         self.ui.set_focus(Some(id));
         self.shell_state.tabs.editor_actions = actions;

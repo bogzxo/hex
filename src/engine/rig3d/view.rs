@@ -65,7 +65,7 @@ impl RigEditor {
                 let generic = edit.anatomy().four_legs;
                 bones::paint(ctx.canvas, &self.lines(), world, eye, view, |joint| {
                     let role = mapping.role_of(joint as usize).filter(|_| !generic);
-                    let fill = role.map_or(theme.text_dim().with_alpha(0.35), |role| sign(mapping.state(role), &theme).0.with_alpha(0.8));
+                    let fill = role.map_or(theme.quiet().with_alpha(0.35), |role| sign(mapping.state(role), &theme).0.with_alpha(0.8));
                     let edge = if chosen == Some(joint) { Some(theme.text) } else { (hot == Some(joint)).then_some(theme.accent) };
                     bones::Look { fill, edge }
                 });

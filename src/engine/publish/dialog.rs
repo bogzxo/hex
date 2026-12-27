@@ -10,14 +10,15 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use glam::Vec2;
-use horizon::ui::controls::ButtonFace;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use crate::testing::format_duration;
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 use super::reach::bytes;
 use super::{Event as Progress, Manifest, Options, Readiness, Report, STAGES, Stage, Target, Tier};
 
@@ -359,11 +360,9 @@ impl PublishDialog {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        ButtonFace::primary_if(label, primary)
-            .hovered(self.hover == Some(hit))
-            .enabled(enabled)
-            .px(PX)
-            .paint(ctx.canvas, &Font::ui(), ctx.theme, rect);
+        let variant = if primary { Variant::Primary } else { Variant::Secondary };
+        let face = Face::text(label).at(PX);
+        parts::button(ctx.canvas, &Font::ui(), ctx.theme, rect, face, variant, State::over(self.hover == Some(hit)).unless_off(!enabled));
         if enabled {
             hits.push((rect, hit));
         }
@@ -376,7 +375,7 @@ impl PublishDialog {
             title,
             Vec2::new(x, y),
             SMALL,
-            ctx.theme.readable_muted(),
+            ctx.theme.quiet(),
         );
         y + 20.0
     }
@@ -385,7 +384,7 @@ impl PublishDialog {
     fn paint_readiness(&self, ctx: &mut Paint<'_>, panel: Rect) {
         let t = ctx.theme;
         let ui = Font::ui();
-        let muted = t.readable_muted();
+        let muted = t.quiet();
         let mut lines: Vec<(String, Color)> = Vec::new();
         match &self.readiness {
             None if self.preview_rx.is_some() || self.running() => {
@@ -430,7 +429,7 @@ impl PublishDialog {
         let r = 6.5;
         let rect = Rect::new(center.x - r, center.y - r, r * 2.0, r * 2.0);
         match stage {
-            None => ctx.canvas.stroke_rect(rect, r, 1.5, t.hairline_strong()),
+            None => ctx.canvas.stroke_rect(rect, r, 1.5, t.line()),
             Some(Stage::Running) => {
                 let pulse = 0.55 + 0.45 * (self.spin * 6.0).sin().abs();
                 ctx.canvas.rounded_rect(rect, r, t.accent.with_alpha(pulse));
@@ -446,10 +445,10 @@ impl PublishDialog {
                 );
             }
             Some(Stage::Skipped) => {
-                ctx.canvas.stroke_rect(rect, r, 1.5, t.hairline_strong());
+                ctx.canvas.stroke_rect(rect, r, 1.5, t.line());
                 ctx.canvas.fill_rect(
                     Rect::new(center.x - 3.0, center.y - 0.5, 6.0, 1.0),
-                    t.readable_muted(),
+                    t.quiet(),
                 );
             }
             Some(Stage::Failed) => {
@@ -492,18 +491,18 @@ impl PublishDialog {
             let selected = self.options.target == target;
             let hit = Hit::Target(target);
             let fill = if selected {
-                t.accent_tint()
+                t.chosen()
             } else if self.hover == Some(hit) && !running {
                 t.hover
             } else {
-                t.raised()
+                t.filled()
             };
             ctx.canvas.rounded_rect(rect, 6.0, fill);
             ctx.canvas.stroke_rect(
                 rect,
                 6.0,
                 if selected { 1.5 } else { 1.0 },
-                if selected { t.accent } else { t.hairline() },
+                if selected { t.accent } else { t.line() },
             );
             ctx.canvas.text(
                 &ui,
@@ -513,7 +512,7 @@ impl PublishDialog {
                     (rect.y + (28.0 - ui.line_height(PX)) * 0.5).round(),
                 ),
                 PX,
-                if selected { t.accent_text() } else { t.text },
+                if selected { t.chosen_ink() } else { t.text },
             );
             if !running {
                 hits.push((rect, hit));
@@ -526,7 +525,7 @@ impl PublishDialog {
             &fit(&ui, self.options.target.detail(), SMALL, width),
             Vec2::new(x, y),
             SMALL,
-            t.readable_muted(),
+            t.quiet(),
         );
         y += 24.0;
 
@@ -554,18 +553,18 @@ impl PublishDialog {
             let selected = self.options.tier == tier;
             let hit = Hit::Tier(tier);
             let fill = if selected {
-                t.accent_tint()
+                t.chosen()
             } else if self.hover == Some(hit) && !running {
                 t.hover
             } else {
-                t.raised()
+                t.filled()
             };
             ctx.canvas.rounded_rect(rect, 8.0, fill);
             ctx.canvas.stroke_rect(
                 rect,
                 8.0,
                 if selected { 1.5 } else { 1.0 },
-                if selected { t.accent } else { t.hairline() },
+                if selected { t.accent } else { t.line() },
             );
             let lines = wrap(&semi, title, PX, card_w - 28.0);
             for (n, line) in lines.iter().take(2).enumerate() {
@@ -587,7 +586,7 @@ impl PublishDialog {
                 &fit(&ui, &badge, SMALL, card_w - 40.0),
                 Vec2::new(rect.x + 26.0, rect.bottom() - 26.0),
                 SMALL,
-                t.readable_muted(),
+                t.quiet(),
             );
             if !running {
                 hits.push((rect, hit));
@@ -607,7 +606,7 @@ impl PublishDialog {
             if self.editing {
                 t.accent
             } else {
-                t.hairline_strong()
+                t.line()
             },
         );
         let shown = if self.output.is_empty() {
@@ -630,7 +629,7 @@ impl PublishDialog {
                     ),
                     PX,
                     if self.output.is_empty() {
-                        t.text_faint()
+                        t.quiet()
                     } else {
                         t.text
                     },
@@ -656,7 +655,7 @@ impl PublishDialog {
             if on {
                 self.icon(ctx, "check", Vec2::new(square.x + 2.5, square.y + 2.0), 11.0, t.on_accent);
             } else {
-                let line = if self.hover == Some(Hit::Light) && !running { t.accent } else { t.hairline_strong() };
+                let line = if self.hover == Some(Hit::Light) && !running { t.accent } else { t.line() };
                 ctx.canvas.stroke_rect(square, 4.0, 1.0, line);
             }
             let label = "Bake the light of the scenes first. It can take minutes, and without it players see the light build up";
@@ -685,7 +684,7 @@ impl PublishDialog {
                 if selected || self.hover == Some(Hit::Pane(pane)) {
                     t.text
                 } else {
-                    t.readable_muted()
+                    t.quiet()
                 },
             );
             if selected {
@@ -707,8 +706,8 @@ impl PublishDialog {
         );
         y += 24.0;
         let panel = Rect::new(x, y, width, 92.0);
-        ctx.canvas.rounded_rect(panel, 8.0, t.sunken());
-        ctx.canvas.stroke_rect(panel, 8.0, 1.0, t.hairline());
+        ctx.canvas.rounded_rect(panel, 8.0, t.field());
+        ctx.canvas.stroke_rect(panel, 8.0, 1.0, t.line());
         match &self.preview {
             _ if self.performance_pane => self.paint_readiness(ctx, panel),
             Preview::Loading => {
@@ -717,7 +716,7 @@ impl PublishDialog {
                     "Scanning the project\u{2026}",
                     Vec2::new(panel.x + 14.0, panel.y + 14.0),
                     PX,
-                    t.readable_muted(),
+                    t.quiet(),
                 );
             }
             Preview::Failed(error) => {
@@ -748,7 +747,7 @@ impl PublishDialog {
                     (
                         m.stripped.to_string(),
                         format!("Excluded \u{b7} {} saved", bytes(m.stripped_bytes)),
-                        t.accent_text(),
+                        t.chosen_ink(),
                     ),
                 ];
                 let widths = [0.15, 0.15, 0.15, 0.275, 0.275];
@@ -762,7 +761,7 @@ impl PublishDialog {
                         &fit(&ui, &caption, SMALL, w - 8.0),
                         Vec2::new(tx, panel.y + 38.0),
                         SMALL,
-                        t.readable_muted(),
+                        t.quiet(),
                     );
                     tx += w;
                 }
@@ -800,7 +799,7 @@ impl PublishDialog {
                     &fit(&ui, &note, SMALL, panel.width - 28.0),
                     Vec2::new(panel.x + 14.0, panel.y + 66.0),
                     SMALL,
-                    if missing.is_some() { t.danger } else { t.readable_muted() },
+                    if missing.is_some() { t.danger } else { t.quiet() },
                 );
             }
         }
@@ -809,7 +808,7 @@ impl PublishDialog {
         // Footer first, so the log takes what is left.
         let footer_y = win.bottom() - 52.0;
         ctx.canvas
-            .fill_rect(Rect::new(win.x, footer_y, win.width, 1.0), t.hairline());
+            .fill_rect(Rect::new(win.x, footer_y, win.width, 1.0), t.line());
         let by = footer_y + 11.0;
         let mut bx = win.right() - PAD;
         let mut place = |w: f32| {
@@ -837,7 +836,7 @@ impl PublishDialog {
         }
         let status_w = (bx - x).max(0.0);
         let (status, tone) = match &self.result {
-            _ if running => ("Publishing\u{2026}".to_owned(), t.readable_muted()),
+            _ if running => ("Publishing\u{2026}".to_owned(), t.quiet()),
             Some(Ok(report)) => (
                 format!(
                     "Published {} \u{b7} {} \u{b7} {}",
@@ -854,7 +853,7 @@ impl PublishDialog {
             None => (
                 "Packages the game and all it needs into one folder"
                     .to_owned(),
-                t.readable_muted(),
+                t.quiet(),
             ),
         };
         ctx.canvas.text(
@@ -880,7 +879,7 @@ impl PublishDialog {
                 if self.stages[i].is_some() {
                     t.text
                 } else {
-                    t.readable_muted()
+                    t.quiet()
                 },
             );
             if let Some(Stage::Passed(ms)) = &self.stages[i] {
@@ -891,7 +890,7 @@ impl PublishDialog {
                     &text,
                     Vec2::new(cx + column - 24.0 - w, cy + 2.0),
                     SMALL,
-                    t.readable_muted(),
+                    t.quiet(),
                 );
             }
         }
@@ -924,8 +923,8 @@ impl PublishDialog {
         // Log.
         let log = Rect::new(x, y, width, (footer_y - y - 12.0).max(0.0));
         if log.height >= 30.0 {
-            ctx.canvas.rounded_rect(log, 6.0, t.sunken());
-            ctx.canvas.stroke_rect(log, 6.0, 1.0, t.hairline());
+            ctx.canvas.rounded_rect(log, 6.0, t.field());
+            ctx.canvas.stroke_rect(log, 6.0, 1.0, t.line());
             let rows = ((log.height - 12.0) / 16.0).floor().max(1.0) as usize;
             let first = self.log.len().saturating_sub(rows);
             ctx.canvas.clipped(log, |canvas| {

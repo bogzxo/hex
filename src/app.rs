@@ -131,7 +131,8 @@ use crate::editor::{
     ClosePromptChoice, Editor, EditorTab, ExternalChangeKind, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
 };
 use crate::extensions::Extensions;
-use crate::look::{Button, Icon, Shape, height, space, width};
+use horizon_ui::controls::{Button, Shape};
+use horizon_ui::look::{Icon, height, space, width};
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
@@ -1026,10 +1027,10 @@ impl HexApp {
         let Some(button) = self.bottom_maximize else {
             return;
         };
-        let (icon, says) = if is_large { (Icon::Usual, "Restore Panel Size") } else { (Icon::Whole, "Maximize Panel") };
+        let (icon, says) = if is_large { (Icon::USUAL, "Restore Panel Size") } else { (Icon::WHOLE, "Maximize Panel") };
         self.with_bottom_ui(|pane_ui| {
             if let Some(button) = pane_ui.get_mut::<Button>(button) {
-                button.set_icon(icon);
+                button.set_sign(icon);
             }
             pane_ui.set_tooltip(button, Some(says));
         });
@@ -1348,7 +1349,7 @@ impl HexApp {
         }
         let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
             let mut tabs = TabStripView::from_labels(BottomTab::ALL.iter().map(|t| t.label()));
-            tabs.strip.set_face(crate::look::tabs::WORDS);
+            tabs.strip.set_face(horizon_ui::look::tabs::WORDS);
             let btabs = pane_ui.add(tabs);
             pane_ui.set_style(
                 btabs,
@@ -1362,7 +1363,7 @@ impl HexApp {
                 },
             );
             let mut add_button = |icon: Icon, says: &str, from_the_right: f32| {
-                let button = pane_ui.add(Button::of(icon));
+                let button = pane_ui.add(Button::icon_tool(icon));
                 pane_ui.set_tooltip(button, Some(says));
                 pane_ui.set_z(button, 2);
                 pane_ui.set_style(
@@ -1377,8 +1378,8 @@ impl HexApp {
                 );
                 button
             };
-            let bcollapse = add_button(Icon::Down, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
-            let bmaximize = add_button(Icon::Whole, "Maximize Panel", space::NEAR + height::BUTTON);
+            let bcollapse = add_button(Icon::DOWN, &crate::settings::keys_shown("Hide Panel (Ctrl+J)"), space::NEAR);
+            let bmaximize = add_button(Icon::WHOLE, "Maximize Panel", space::NEAR + height::BUTTON);
             let term_w = pane_ui.add(Terminal::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
             let out_w = pane_ui.add(OutputPanel::new());
@@ -1509,7 +1510,7 @@ impl HexApp {
                 "settings",
             )));
         for (view, icon, tooltip, id) in rail {
-            let btn = self.ui.add(Button::of(icon).shaped(Shape::Rail));
+            let btn = self.ui.add(Button::icon_tool(icon).shaped(Shape::Rail));
             self.ui
                 .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
             self.ui.set_style(
@@ -4017,7 +4018,7 @@ impl Scene for HexApp {
         f.clear_color = if self.theme.backdrop_translucent() {
             horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.0)
         } else {
-            self.ui.theme.ground()
+            self.ui.theme.window()
         };
         f.draw_ui(&mut self.ui);
         let _slow = SlowRender::scope("the scene in Hex", "draw");

@@ -7,7 +7,8 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
-use crate::look::{Icon, Look, Tone, corner, height, icon, parts, space, text};
+use horizon_ui::look::{Icon, corner, height, icon, parts, space, text};
+use horizon_ui::theme::Tone;
 
 /// Room at each side of a word, so that it is easy to hit.
 const PAD: f32 = space::TIGHT;
@@ -94,7 +95,7 @@ impl Widget for CrumbSeparator {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        parts::sign(ctx.canvas, ctx.bounds, Icon::Right, icon::ARROW, ctx.theme.quiet());
+        parts::sign(ctx.canvas, ctx.bounds, Icon::RIGHT, icon::ARROW, ctx.theme.quiet());
     }
 }
 
@@ -120,7 +121,7 @@ impl Widget for CrumbGround {
         let (says, tone) = &self.says;
         if !says.is_empty() {
             let room = Rect::new(area.x, area.y, area.width - space::EDGE, area.height);
-            parts::word_at_end(ctx.canvas, ctx.font, room, says, text::SIDE, t.of_tone(*tone));
+            parts::word_at_end(ctx.canvas, ctx.font, room, says, text::SIDE, t.ink_of(*tone));
         }
     }
 }

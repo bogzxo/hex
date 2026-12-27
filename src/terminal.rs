@@ -25,6 +25,10 @@ mod summary;
 mod tab;
 mod tasks;
 
+use horizon_ui::look::Icon;
+use horizon_ui::look::State;
+use horizon_ui::look::parts;
+use horizon_ui::look::parts::Variant;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -2863,26 +2867,8 @@ impl Widget for Terminal {
             );
 
             let hot = ctx.hovered && button.contains(self.last_pointer);
-            let fill = if hot {
-                ctx.theme.accent
-            } else {
-                ctx.theme.accent.with_alpha(0.20)
-            };
-            let ink = if hot {
-                ctx.theme.on_accent_for()
-            } else {
-                ctx.theme.text
-            };
-            ctx.canvas.rounded_rect(button, ctx.theme.radius(6.0), fill);
-            let label = "+ New Terminal";
-            let size = ctx.font.measure(label, TAB_BAR_FONT_SIZE);
-            ctx.canvas.text(
-                ctx.font,
-                label,
-                button.center() - size * 0.5,
-                TAB_BAR_FONT_SIZE,
-                ink,
-            );
+            let face = parts::Face::text("New Terminal").with_icon(Icon::ADD);
+            parts::button(ctx.canvas, ctx.font, ctx.theme, button, face, Variant::Primary, State::over(hot));
         }
     }
 }

@@ -23,7 +23,7 @@ use horizon_text::TextDocument;
 use horizon_ui::compositor::UiFit;
 use horizon_ui::layout_script::Design;
 use horizon_ui::motion::ScrollEase;
-use horizon_ui::{Cursor, Elevation, EventCtx, Paint, Theme, Widget, paint_elevation};
+use horizon_ui::{Cursor, Elevation, EventCtx, Paint, Theme, Widget};
 use serde_json::Value;
 use web_time::Instant;
 
@@ -2453,7 +2453,7 @@ fn put(canvas: &mut Canvas, font: &Font, text: &str, x: f32, middle: f32, px: f3
 }
 
 fn put_in(canvas: &mut Canvas, font: &Font, text: &str, rect: Rect, px: f32, color: Color) {
-    let fitted = crate::theme::fit(font, text, px, rect.width);
+    let fitted = horizon_ui::look::parts::fit(font, text, px, rect.width);
     put(
         canvas,
         font,
@@ -2776,7 +2776,7 @@ impl DesignerView {
         canvas.fill_rect(head, theme.surface);
         canvas.fill_rect(
             Rect::new(head.x, head.y + head.height - 1.0, head.width, 1.0),
-            theme.hairline(),
+            theme.line(),
         );
         put(
             canvas,
@@ -3266,13 +3266,13 @@ impl DesignerView {
         // Why the engine's build isn't what is shown
         let reason = self.surface_reason(&cache);
         let (pill, pct_r, fit_r, one_r) = Self::zoom_pill_rects(area, reason.is_some());
-        paint_elevation(canvas, pill, 7.0, theme.raised(), Elevation::E1, theme);
+        horizon_ui::look::parts::lifted(canvas, theme, pill, 7.0, theme.filled(), Elevation::E1);
         let mono = Font::mono();
         let pct_label = format!("{:.0}%", zoom * 100.0);
         centered(canvas, &mono, &pct_label, pct_r, SMALL_PX, theme.text);
         canvas.fill_rect(
             Rect::new(fit_r.x, pill.y + 6.0, 1.0, pill.height - 12.0),
-            theme.hairline(),
+            theme.line(),
         );
         centered(
             canvas,
@@ -3281,14 +3281,14 @@ impl DesignerView {
             fit_r,
             SMALL_PX,
             if self.zoom <= 0.0 {
-                theme.accent_text()
+                theme.chosen_ink()
             } else {
                 theme.muted
             },
         );
         canvas.fill_rect(
             Rect::new(one_r.x, pill.y + 6.0, 1.0, pill.height - 12.0),
-            theme.hairline(),
+            theme.line(),
         );
         centered(
             canvas,
@@ -3297,7 +3297,7 @@ impl DesignerView {
             one_r,
             SMALL_PX,
             if (zoom - 1.0).abs() < 0.01 && self.zoom > 0.0 {
-                theme.accent_text()
+                theme.chosen_ink()
             } else {
                 theme.muted
             },
@@ -3501,7 +3501,7 @@ impl DesignerView {
         let mut inner = Rect::new(cell.x + 6.0, cell.y, cell.width - 10.0, cell.height);
         match editing {
             Some(edit) => {
-                c.rounded_rect(cell, 6.0, theme.sunken());
+                c.rounded_rect(cell, 6.0, theme.field());
                 c.stroke_rect(cell, 6.0, 1.0, theme.accent);
                 let (from, to) = edit.selection();
                 if edit.anchor.is_some() && from != to {
@@ -3530,8 +3530,8 @@ impl DesignerView {
                 );
             }
             None => {
-                c.rounded_rect(cell, 6.0, theme.sunken());
-                c.stroke_rect(cell, 6.0, 1.0, theme.hairline_strong());
+                c.rounded_rect(cell, 6.0, theme.field());
+                c.stroke_rect(cell, 6.0, 1.0, theme.line());
                 if let Some(tint) = tint {
                     let chip = Rect::new(inner.x, cell.y + 5.0, 12.0, cell.height - 10.0);
                     c.rounded_rect(chip, 2.0, tint);
@@ -3571,7 +3571,7 @@ impl DesignerView {
         menu: &Menu,
     ) {
         let rect = Self::menu_rect(menu, bounds);
-        paint_elevation(canvas, rect, 12.0, theme.elevated, Elevation::E2, theme);
+        horizon_ui::look::parts::lifted(canvas, theme, rect, 12.0, theme.elevated, Elevation::E2);
         canvas.clipped(rect, |c| {
             for (index, item) in menu.items.iter().enumerate() {
                 let y = rect.y + index as f32 * MENU_ROW_H - menu.scroll;

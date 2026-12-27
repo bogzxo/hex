@@ -20,7 +20,6 @@ use crate::editor::{ChangeAction, DiffLook};
 use crate::palette::{CommandSource, PaletteCommand};
 use crate::settings::{RecentFiles, SHOWN_RECENT};
 
-use super::Theme;
 use super::catalog::AVAILABLE_THEMES;
 
 /// Live workbench context snapshot used to compute menu enablement, checkmarks,
@@ -398,13 +397,12 @@ impl MainMenuController {
     }
 
     /// Build a fresh [`MenuBar`] widget ready to mount in the title bar or header band.
-    /// Does not modify `ui`; call [`Self::mount`] or [`Self::attach`] to bind it.
+    /// Does not modify `ui`; call [`Self::mount`] to bind it.
     #[must_use]
-    pub fn build_widget(&mut self, state: &MenuState, theme: &Theme) -> MenuBar {
+    pub fn build_widget(&mut self, state: &MenuState) -> MenuBar {
         self.rebuild_registry(state);
         let mut bar = MenuBar::new().with_transparent_background(true);
-        let font = theme.ui_font();
-        self.apply_to_bar(&mut bar, state, theme, &font);
+        self.apply_to_bar(&mut bar, state);
         self.last_state = Some(state.clone());
         bar
     }
@@ -415,30 +413,17 @@ impl MainMenuController {
         ui: &mut Ui,
         parent: Option<WidgetId>,
         state: &MenuState,
-        theme: &Theme,
     ) -> WidgetId {
         if let Some(existing) = self.widget {
             return existing;
         }
-        let bar = self.build_widget(state, theme);
+        let bar = self.build_widget(state);
         let id = match parent {
             Some(p) => ui.add_child(p, bar),
             None => ui.add(bar),
         };
         self.widget = Some(id);
         id
-    }
-
-    /// Attach this controller to an already-mounted [`MenuBar`] widget (e.g. `app.rs`'s existing slot).
-    pub fn attach(&mut self, ui: &mut Ui, menu_bar_id: WidgetId, state: &MenuState, theme: &Theme) {
-        self.widget = Some(menu_bar_id);
-        self.rebuild_registry(state);
-        let font = ui.font.clone();
-        if let Some(bar) = ui.get_mut::<MenuBar>(menu_bar_id) {
-            bar.set_transparent_background(true);
-            self.apply_to_bar(bar, state, theme, &font);
-        }
-        self.last_state = Some(state.clone());
     }
 
     /// Detach and optionally remove the widget from `ui`.
@@ -451,7 +436,7 @@ impl MainMenuController {
 
     /// Push updated active command state (enabled/checked/recent files) into the [`MenuBar`].
     /// No-op when `state` is unchanged since the last sync.
-    pub fn sync_state(&mut self, ui: &mut Ui, state: &MenuState, theme: &Theme) {
+    pub fn sync_state(&mut self, ui: &mut Ui, state: &MenuState) {
         let Some(id) = self.widget else {
             return;
         };
@@ -462,22 +447,10 @@ impl MainMenuController {
         if self.last_recent != state.recent_files || self.last_shape.as_ref() != Some(&shape) {
             self.rebuild_registry(state);
         }
-        let font = ui.font.clone();
         if let Some(bar) = ui.get_mut::<MenuBar>(id) {
-            self.apply_to_bar(bar, state, theme, &font);
+            self.apply_to_bar(bar, state);
         }
         self.last_state = Some(state.clone());
-    }
-
-    /// Sync [`MenuBar`] text scale to match the active Hex [`Theme`].
-    pub fn apply_theme(&self, ui: &mut Ui, theme: &Theme) {
-        let Some(id) = self.widget else {
-            return;
-        };
-        let scale = menu_text_scale(ui, theme);
-        if let Some(bar) = ui.get_mut::<MenuBar>(id) {
-            bar.set_text_scale(scale);
-        }
     }
 
     /// Whether any dropdown menu on the bar is currently open.
@@ -496,7 +469,7 @@ impl MainMenuController {
     }
 
     /// Close any open dropdown menu cleanly (re-syncs the bar snapshot to reset open state).
-    pub fn dismiss(&self, ui: &mut Ui, theme: &Theme) {
+    pub fn dismiss(&self, ui: &mut Ui) {
         let Some(id) = self.widget else {
             return;
         };
@@ -504,7 +477,6 @@ impl MainMenuController {
             return;
         }
         let state = self.last_state.clone().unwrap_or_default();
-        let scale = menu_text_scale(ui, theme);
         if let Some(bar) = ui.get_mut::<MenuBar>(id) {
             let entries = &self.entries;
             bar.set_commands(
@@ -513,7 +485,6 @@ impl MainMenuController {
                 |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_checked(&state)),
                 |_| true,
             );
-            bar.set_text_scale(scale);
         }
     }
 
@@ -571,8 +542,6 @@ impl MainMenuController {
         &self,
         bar: &mut MenuBar,
         state: &MenuState,
-        theme: &Theme,
-        font: &horizon_graphics::Font,
     ) {
         let entries = &self.entries;
         bar.set_commands(
@@ -581,12 +550,6 @@ impl MainMenuController {
             |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_checked(state)),
             |_| true,
         );
-        let px = theme
-            .typography()
-            .ui_px(font, horizon_ui::theme::TextRole::Body);
-        if px.is_finite() && px > 0.0 {
-            bar.set_text_scale((px / 14.0).clamp(0.75, 1.5));
-        }
     }
 
     fn shape_of(&self, state: &MenuState) -> MenuShape {
@@ -3222,13 +3185,3 @@ pub fn build_tab_context_menu(
     (model, actions)
 }
 
-fn menu_text_scale(ui: &Ui, theme: &Theme) -> f32 {
-    let px = theme
-        .typography()
-        .ui_px(&ui.font, horizon_ui::theme::TextRole::Body);
-    if px.is_finite() && px > 0.0 {
-        (px / 14.0).clamp(0.75, 1.5)
-    } else {
-        1.0
-    }
-}

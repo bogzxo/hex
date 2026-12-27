@@ -7,12 +7,13 @@
 //! Keys: arrows, Tab and Enter move; typing or F2 or a second click edits a cell, Enter keeps the
 //! edit, Escape drops it; Delete empties a cell; Ctrl+C copies a cell.
 
+use horizon_ui::look::corner;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::motion::ScrollEase;
-use horizon_ui::{Elevation, EventCtx, Paint, Theme, Widget, paint_elevation};
+use horizon_ui::{Elevation, EventCtx, Paint, Theme, Widget};
 
 use super::table::TableDocument;
 
@@ -364,10 +365,10 @@ impl TableView {
         );
         for ((_, rect), (_, label, _)) in Self::tool_rects(bounds).into_iter().zip(TOOLS) {
             let hovered = self.hover.is_some_and(|p| rect.contains(p));
-            let bg = if hovered { theme.hover } else { theme.sunken() };
-            let radius = theme.radius(6.0);
+            let bg = if hovered { theme.hover } else { theme.field() };
+            let radius = theme.radius(corner::BUTTON);
             canvas.rounded_rect(rect, radius, bg);
-            canvas.stroke_rect(rect, radius, 1.0, theme.hairline_strong());
+            canvas.stroke_rect(rect, radius, 1.0, theme.line());
             let w = ui_font.measure(label, 12.0).x;
             canvas.text(
                 &ui_font,
@@ -382,9 +383,9 @@ impl TableView {
         }
         // Clean "Table | Source" segmented toggle pill on the right.
         let (track, table_r, source_r) = Self::mode_toggle_rects(bounds);
-        canvas.rounded_rect(track, 6.0, theme.sunken());
-        canvas.stroke_rect(track, 6.0, 1.0, theme.hairline());
-        paint_elevation(canvas, table_r, 5.0, theme.raised(), Elevation::E1, theme);
+        canvas.rounded_rect(track, 6.0, theme.field());
+        canvas.stroke_rect(track, 6.0, 1.0, theme.line());
+        horizon_ui::look::parts::lifted(canvas, theme, table_r, 5.0, theme.filled(), Elevation::E1);
         let tw = ui_semi.measure("Table", 11.5).x;
         canvas.text(
             &ui_semi,
@@ -434,7 +435,7 @@ impl TableView {
         }
         canvas.fill_rect(
             Rect::new(bounds.x, bounds.y + TOOLBAR_H - 1.0, bounds.width, 1.0),
-            theme.hairline(),
+            theme.line(),
         );
     }
 }
@@ -526,7 +527,7 @@ impl Widget for TableView {
             // Header: drawn over the body, sticky.
             c.fill_rect(
                 Rect::new(grid.x, grid.y, grid.width, HEADER_H),
-                theme.raised(),
+                theme.filled(),
             );
             let mut x = grid.x + GUTTER_W - self.scroll.x;
             if let Some(header) = self.doc.rows().first() {
@@ -555,13 +556,13 @@ impl Widget for TableView {
                             theme.text,
                         );
                     });
-                    c.fill_rect(Rect::new(x + w, grid.y, 1.0, HEADER_H), theme.hairline());
+                    c.fill_rect(Rect::new(x + w, grid.y, 1.0, HEADER_H), theme.line());
                     x += w;
                 }
             }
             c.fill_rect(
                 Rect::new(grid.x, grid.y + HEADER_H - 1.0, grid.width, 1.0),
-                theme.hairline(),
+                theme.line(),
             );
         });
     }

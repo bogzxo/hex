@@ -12,9 +12,9 @@ use horizon_ui::lists::middle_cut;
 use super::super::thumbs::{self, Shot, Thumb, ThumbCache, kind_of};
 use super::super::{Hint, Hit, Region};
 use super::{Around, AssetsDock, Card, Category, Clips, MAP_ENDINGS};
-use crate::look::files::Kind;
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, OFF, State, card, corner, height, icon, line, space, text};
+use horizon_ui::look::files::Kind;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, OFF, State, card, corner, height, icon, line, space, text};
 use crate::words::counted;
 
 /// How large cards are at both ends of the slider, and up to where of it they are the rows of a list.
@@ -114,7 +114,7 @@ impl AssetsDock {
             hits.push(Region::new(slider, Hit::AssetSize, "The size of the cards. At its left end they are a list"));
         }
         let kinds = Face::text(self.category.title()).that_opens();
-        let weight = if self.category == Category::All { Weight::Plain } else { Weight::Chosen };
+        let weight = if self.category == Category::All { Variant::Ghost } else { Variant::Chosen };
         let button = parts::at_end(&mut area, parts::button_width(font, kinds, weight));
         parts::button(ctx.canvas, font, t, button, kinds, weight, over(button));
         hits.push(Region::new(button, Hit::AssetKinds, "Which kind of files is shown"));
@@ -190,12 +190,12 @@ impl AssetsDock {
                         let said = counted(*count, "file");
                         if grid.is_list {
                             brush.row(place, is_chosen, name, "", &said, |brush, spot| {
-                                parts::sign(brush.canvas, spot, Icon::Group, icon::USUAL, brush.t.quiet());
+                                parts::sign(brush.canvas, spot, Icon::GROUP, icon::USUAL, brush.t.quiet());
                             });
                         } else {
                             let picture = brush.card(place, is_chosen, name, &said, false);
                             let px = (picture.height * card::SIGN).round();
-                            parts::sign(brush.canvas, picture, Icon::Group, px, brush.t.quiet());
+                            parts::sign(brush.canvas, picture, Icon::GROUP, px, brush.t.quiet());
                             brush.edge(picture, is_chosen);
                         }
                         let hint = format!("{path}, {said}. Twice opens it");
@@ -276,7 +276,7 @@ impl AssetsDock {
             brush.edge(picture, is_chosen);
             if is_wrong {
                 let spot = Rect::new(picture.x + space::NEAR, picture.y + space::NEAR, icon::USUAL, icon::USUAL);
-                parts::sign(brush.canvas, spot, Icon::Warning, icon::USUAL, brush.t.held());
+                parts::sign(brush.canvas, spot, Icon::WARNING, icon::USUAL, brush.t.held());
             }
             maps.map(|(said, is_open)| {
                 (parts::badge(brush.canvas, brush.font, brush.t, picture.right() - space::NEAR, picture.y + space::NEAR, &said), is_open)

@@ -14,7 +14,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Vec2;
-use horizon::ui::controls::{ButtonFace, ButtonVariant, ListRow};
+use horizon::ui::controls::ListRow;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::State;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -22,7 +24,7 @@ use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
 use crate::engine::publish::dialog::wrap;
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 use crate::tools::Tools;
 use crate::tools::debug::{
     BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset, shown_value,
@@ -83,11 +85,8 @@ fn paint_button(
     enabled: bool,
     hovered: bool,
 ) {
-    ButtonFace::new(label, ButtonVariant::Ghost)
-        .hovered(hovered)
-        .enabled(enabled)
-        .px(SMALL_PX)
-        .paint(canvas, font, theme, rect);
+    let state = State::over(hovered).unless_off(!enabled);
+    parts::button(canvas, font, theme, rect, Face::text(label).at(SMALL_PX), Variant::Ghost, state);
 }
 
 // ===========================================================================

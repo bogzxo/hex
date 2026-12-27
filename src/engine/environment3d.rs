@@ -19,8 +19,8 @@ use super::presets3d::{self, Preset, Presets, Sky, sky_at};
 use super::project_names::why_no_name;
 use super::units::clock;
 use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, schema3d};
-use crate::look::parts::{self, Face, Weight};
-use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
 /// The component that has all of it but the sun and the lens.
 pub(super) const ENVIRONMENT: &str = "Environment3D";
@@ -323,7 +323,7 @@ impl Control {
                     canvas.rounded_rect(new, corner::BUTTON, t.card());
                 }
                 canvas.stroke_rect(new, corner::BUTTON, line::THIN, t.line());
-                parts::sign(canvas, new, Icon::Add, icon::USUAL, if state == State::Over { t.ink() } else { t.quiet() });
+                parts::sign(canvas, new, Icon::ADD, icon::USUAL, if state == State::Over { t.ink() } else { t.quiet() });
                 parts::word_in_middle(canvas, font, below(new), "Save", text::SMALL, t.quiet());
                 press(new, Press::SavePreset, "Makes a preset of the environment that the scene has now. Scripts can go over to it");
                 for (at, chip) in chips.iter().enumerate() {
@@ -336,7 +336,7 @@ impl Control {
                         None => {
                             canvas.rounded_rect(sky, corner::BUTTON, t.field());
                             canvas.stroke_rect(sky, corner::BUTTON, line::THIN, t.wrong());
-                            parts::sign(canvas, sky, Icon::Warning, icon::USUAL, t.wrong());
+                            parts::sign(canvas, sky, Icon::WARNING, icon::USUAL, t.wrong());
                         }
                     }
                     let is_now = now == Some(at);
@@ -362,7 +362,7 @@ impl Control {
                     parts::field(canvas, t, time, true, State::Rest);
                     parts::word_in_middle(canvas, font, time, &clock(hours), text::NAME, t.ink());
                     let none = Rect::new(time.x - height::BUTTON, head.y, height::BUTTON, height::BUTTON);
-                    parts::sign(canvas, none, Icon::Close, icon::USUAL, if over(none) == State::Over { t.ink() } else { t.quiet() });
+                    parts::sign(canvas, none, Icon::CLOSE, icon::USUAL, if over(none) == State::Over { t.ink() } else { t.quiet() });
                     press(none, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again");
                 } else {
                     parts::word_at_end(canvas, font, Rect::new(end, head.y, head.right() - end, head.height), "Not set", text::SIDE, t.quiet());
@@ -419,7 +419,7 @@ impl Control {
             Self::Add => {
                 parts::word(canvas, font, head, "This scene has no environment", text::NAME, t.quiet());
                 let button = Rect::new(area.x, area.y + height::HEAD, area.width, height::BUTTON);
-                parts::button(canvas, font, t, button, Face::text("Add Environment"), Weight::Main, over(button));
+                parts::button(canvas, font, t, button, Face::text("Add Environment"), Variant::Primary, over(button));
                 press(button, Press::Add, "Adds an entity with an Environment3D");
             }
         }
@@ -781,7 +781,7 @@ impl EngineWorkspaceView {
         }
         let find = Rect::new(head.right() - height::BUTTON - space::NEAR, head.center().y - height::BUTTON * 0.5, height::BUTTON, height::BUTTON);
         let state = State::over(self.pointer().is_some_and(|point| find.contains(point)));
-        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::Search), Weight::Plain, state);
+        parts::button(ctx.canvas, ctx.font, t, find, Face::icon(Icon::SEARCH), Variant::Ghost, state);
         hits.push(Region::new(find, Hit::FindValues, HINT));
     }
 

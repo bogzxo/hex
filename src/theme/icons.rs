@@ -3,7 +3,7 @@
 use horizon_ui::display::codicon_char;
 
 use crate::bridge::SidebarView;
-use crate::look::Icon;
+use horizon_ui::look::Icon;
 
 /// One button of the activity bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,38 +21,38 @@ pub struct ActivityEntry {
 pub const ACTIVITY_ENTRIES: [ActivityEntry; 5] = [
     ActivityEntry {
         id: "explorer",
-        icon: Icon::Files,
+        icon: Icon::FILES,
         tooltip: "Explorer (Ctrl+Shift+E)",
         view: Some(SidebarView::Explorer),
     },
     ActivityEntry {
         id: "search",
-        icon: Icon::Search,
+        icon: Icon::SEARCH,
         tooltip: "Search (Ctrl+Shift+F)",
         view: Some(SidebarView::Search),
     },
     ActivityEntry {
         id: "source_control",
-        icon: Icon::Git,
+        icon: Icon::GIT,
         tooltip: "Source Control (Ctrl+Shift+G)",
         view: Some(SidebarView::SourceControl),
     },
     ActivityEntry {
         id: "run",
-        icon: Icon::Debug,
+        icon: Icon::DEBUG,
         tooltip: "Run & Debug (Ctrl+Shift+D)",
         view: Some(SidebarView::Tools),
     },
     ActivityEntry {
         id: "testing",
-        icon: Icon::Tests,
+        icon: Icon::TESTS,
         tooltip: "Testing",
         view: None,
     },
 ];
 
 /// The Settings gear at the bottom of the activity bar.
-pub const ACTIVITY_SETTINGS_ICON: Icon = Icon::Gear;
+pub const ACTIVITY_SETTINGS_ICON: Icon = Icon::GEAR;
 
 /// Standard workbench Codicon names used across menus, toolbars, trees, and status bar.
 pub mod names {

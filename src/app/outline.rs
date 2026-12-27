@@ -28,10 +28,12 @@ use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator};
 use super::sections::{Line, LineList, Part};
 use super::HexApp;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
-use crate::look::files::kind_of;
+use horizon_ui::look::files::kind_of;
 use crate::bridge::SidebarView;
-use crate::look::parts::Weight;
-use crate::look::{Button, Look, Tone, height, space};
+use horizon_ui::look::parts::Variant;
+use horizon_ui::controls::Button;
+use horizon_ui::look::{height, space};
+use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
 use crate::search::{SymbolKind, first_document_symbols};
@@ -242,7 +244,7 @@ impl HexApp {
                     ..corner(Origin::TopLeft)
                 },
             );
-            let button = ui.add_child(root, Button::new(order.label()).weighing(Weight::Plain));
+            let button = ui.add_child(root, Button::tool(order.label()).with_variant(Variant::Ghost));
             ui.set_style(button, Style { size: vec2(ORDER_W, height::BUTTON - space::HAIR), margin: Insets::new(0.0, 0.0, space::NEAR, 0.0), ..corner(Origin::TopRight) });
             ui.set_tooltip(button, Some("As in the file, by name or by kind"));
             let list = ui.add_child(root, LineList::new("Nothing in this file has a name", None));
@@ -460,7 +462,7 @@ impl HexApp {
                 Line {
                     sign: Some(if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) }),
                     name: it.name.clone(),
-                    says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Quiet)],
+                    says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Neutral)],
                     depth: if flat { 0 } else { it.depth },
                 }
             })
@@ -474,7 +476,7 @@ impl HexApp {
         self.outline_state.rows = rows;
         self.with_sidebar_ui(|ui| {
             if let Some(button) = ui.get_mut::<Button>(widgets.order) {
-                button.set_text(order.label());
+                button.label = order.label().to_owned();
             }
             if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
                 list.set_lines(lines);
@@ -682,9 +684,9 @@ impl HexApp {
         let path = tab.and_then(|(_, tab)| tab.path());
         let here = self.editor.shared_diagnostics().iter().filter(|item| path == Some(&*item.path)).cloned();
         let says = match count_diagnostics(&here.collect::<Vec<_>>()) {
-            (0, 0) => (self.outline_uses(group, path).unwrap_or_default().to_owned(), Tone::Quiet),
-            (0, warnings) => (counted(warnings, "warning"), Tone::Held),
-            (errors, _) => (counted(errors, "error"), Tone::Wrong),
+            (0, 0) => (self.outline_uses(group, path).unwrap_or_default().to_owned(), Tone::Neutral),
+            (0, warnings) => (counted(warnings, "warning"), Tone::Warning),
+            (errors, _) => (counted(errors, "error"), Tone::Danger),
         };
         // Only to look at it doesn't draw anything again.
         if self.ui.get::<CrumbGround>(ground).is_some_and(|ground| ground.says != says)
@@ -925,7 +927,7 @@ mod tests {
             Some(hex.ui.get::<CrumbGround>(ground)?.says.clone())
         };
         let end = Instant::now() + Duration::from_secs(20);
-        while said(&mut window) != Some(("2 references".to_owned(), Tone::Quiet)) {
+        while said(&mut window) != Some(("2 references".to_owned(), Tone::Neutral)) {
             assert!(Instant::now() < end, "{:?}, {:?}", said(&mut window), app(&mut window).outline_crumbs_of(0));
             window.frame();
             std::thread::sleep(Duration::from_millis(5));
@@ -942,7 +944,7 @@ mod tests {
         let hex = app(&mut window);
         hex.with_editor(|ed| ed.set_shared_diagnostics(vec![wrong].into()));
         hex.outline_say_at_end(hex.editor.group_in_use());
-        assert_eq!(said(&mut window), Some(("1 error".to_owned(), Tone::Wrong)));
+        assert_eq!(said(&mut window), Some(("1 error".to_owned(), Tone::Danger)));
         let _ = std::fs::remove_dir_all(folder);
     }
 }

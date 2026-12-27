@@ -10,7 +10,7 @@ use super::super::publish::dialog::wrap;
 use super::super::{Button, icon, label, pill, tool_button};
 use super::humanoid::{self, Shape};
 use super::{Part, Press, RigEditor, Row, Slider, Spot, Stage, title};
-use crate::theme::fit;
+use horizon_ui::look::parts::fit;
 
 const BAR: f32 = 38.0;
 const FOOT: f32 = 26.0;
@@ -59,7 +59,7 @@ pub(super) fn sign(state: MappingState, theme: &Theme) -> (Color, &'static str, 
         MappingState::Mapped => (theme.success, "check", "\u{2713}"),
         MappingState::NeedsReview => (theme.warning(), "question", "?"),
         MappingState::Missing => (theme.danger, "error", "!"),
-        MappingState::Optional => (theme.text_dim(), "dash", "\u{2013}"),
+        MappingState::Optional => (theme.quiet(), "dash", "\u{2013}"),
     }
 }
 
@@ -113,7 +113,7 @@ impl Column<'_, '_, '_> {
         let rect = self.row(LINE + 6.0);
         let text = fit(self.ctx.font, text, 13.0, rect.width);
         label(self.ctx.canvas, self.ctx.font, &text, rect.x, rect.y, self.ctx.theme.text);
-        self.ctx.canvas.fill_rect(Rect::new(rect.x, rect.bottom() - 4.0, rect.width, 1.0), self.ctx.theme.hairline());
+        self.ctx.canvas.fill_rect(Rect::new(rect.x, rect.bottom() - 4.0, rect.width, 1.0), self.ctx.theme.line());
     }
 
     fn text(&mut self, text: &str, ink: Color) {
@@ -134,11 +134,11 @@ impl Column<'_, '_, '_> {
     fn slider(&mut self, name: &str, slider: Slider, says: &str, share: f32, hint: &str) {
         let rect = self.row(SLIDE);
         let (font, theme) = (self.ctx.font, self.ctx.theme);
-        label(self.ctx.canvas, font, name, rect.x, rect.y, theme.text_dim());
+        label(self.ctx.canvas, font, name, rect.x, rect.y, theme.quiet());
         let wide = font.measure(says, 13.0).x;
         label(self.ctx.canvas, font, says, rect.right() - wide, rect.y, theme.text);
         let track = Rect::new(rect.x, rect.y + 24.0, rect.width, 4.0);
-        self.ctx.canvas.rounded_rect(track, 2.0, theme.raised());
+        self.ctx.canvas.rounded_rect(track, 2.0, theme.filled());
         let filled = Rect::new(track.x, track.y, track.width * share, track.height);
         self.ctx.canvas.rounded_rect(filled, 2.0, theme.accent);
         self.ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 6.0, theme.text);
@@ -157,7 +157,7 @@ impl RigEditor {
             ctx.canvas.fill_rect(side, ctx.theme.surface);
         }
         let (says, is_bad) = self.wrong.as_ref().map_or_else(|| self.status(), |why| (format!("{why}."), true));
-        let ink = if is_bad { ctx.theme.danger } else { ctx.theme.text_dim() };
+        let ink = if is_bad { ctx.theme.danger } else { ctx.theme.quiet() };
         ctx.canvas.fill_rect(parts.foot, ctx.theme.surface);
         let says = fit(ctx.font, &says, 13.0, parts.foot.width - PAD * 2.0);
         label(ctx.canvas, ctx.font, &says, parts.foot.x + PAD, parts.foot.y + 5.0, ink);
@@ -205,7 +205,7 @@ impl RigEditor {
         spots.push(Spot { area: save, press: Press::Save, hint: format!("Writes {file}, with only what is different from auto-mapping. Ctrl+S") });
         let name = fit(ctx.font, file.rsplit('/').next().unwrap_or(&file), 13.0, (save.x - x - 16.0).max(0.0));
         let wide = ctx.font.measure(&name, 13.0).x;
-        label(ctx.canvas, ctx.font, &name, save.x - wide - 8.0, bar.y + 11.0, ctx.theme.text_dim());
+        label(ctx.canvas, ctx.font, &name, save.x - wide - 8.0, bar.y + 11.0, ctx.theme.quiet());
     }
 
     fn is_generic(&self) -> bool {
@@ -213,7 +213,7 @@ impl RigEditor {
     }
 
     fn paint_left(&self, ctx: &mut Paint<'_>, area: Rect, spots: &mut Vec<Spot>) {
-        let (dim, theme) = (ctx.theme.text_dim(), *ctx.theme);
+        let (dim, theme) = (ctx.theme.quiet(), *ctx.theme);
         let mut column = Column { ctx, spots, area, y: area.y };
         let generic = self.is_generic();
         column.heading(match self.stage {
@@ -264,7 +264,7 @@ impl RigEditor {
         let is_named = matches!(row.part, Part::Role(_));
         if is_named {
             let bone = fit(ctx.font, &row.bone, 13.0, rect.right() - x - half - 6.0);
-            label(ctx.canvas, ctx.font, &bone, x + half, rect.y + 4.0, ctx.theme.text_dim());
+            label(ctx.canvas, ctx.font, &bone, x + half, rect.y + 4.0, ctx.theme.quiet());
         }
         let hint = match (self.stage, row.bone.is_empty()) {
             (Stage::BoneMapping, true) => format!("{}, {}", row.title, word(row.state)),
@@ -279,7 +279,7 @@ impl RigEditor {
         let Some(edit) = &self.edit else { return };
         let mapping = edit.mapping();
         for (text, x) in [("right", room.x), ("left", room.right() - ctx.font.measure("left", 13.0).x)] {
-            label(ctx.canvas, ctx.font, text, x, room.y, ctx.theme.text_dim());
+            label(ctx.canvas, ctx.font, text, x, room.y, ctx.theme.quiet());
         }
         let has_collider =
             |role: Role| mapping.body.get(role).is_some_and(|joint| edit.shapes().iter().any(|shape| shape.joint as usize == joint));
@@ -290,7 +290,7 @@ impl RigEditor {
             let color = match self.stage {
                 Stage::BoneMapping => sign(state, ctx.theme).0,
                 Stage::Ragdoll if has_shape => ctx.theme.accent,
-                Stage::Ragdoll => ctx.theme.text_dim(),
+                Stage::Ragdoll => ctx.theme.quiet(),
             };
             let is_faint = state == MappingState::Optional || self.stage == Stage::Ragdoll && !has_shape;
             let chosen = self.part == Some(Part::Role(role));
@@ -350,7 +350,7 @@ impl RigEditor {
         column.heading(&self.part.map_or_else(|| self.stage.name().to_owned(), |part| self.title_of(part)));
         match (self.stage, self.part) {
             (Stage::BoneMapping, None) if !self.is_generic() => {
-                column.text("HexRS maps all bones when a model is opened. Only what is yellow or red needs you.", theme.text_dim());
+                column.text("HexRS maps all bones when a model is opened. Only what is yellow or red needs you.", theme.quiet());
                 let review = self.to_review().iter().filter(|role| edit.mapping().state(**role) == MappingState::NeedsReview).count();
                 if review > 0 {
                     let text = if review == 1 { "Confirm 1 Bone".into() } else { format!("Confirm All {review} Bones") };
@@ -361,7 +361,7 @@ impl RigEditor {
             (Stage::BoneMapping, _) => {}
             (Stage::Ragdoll, None) => {
                 let says = "Colliders are fitted to the skin weights of each bone. Edit only what looks wrong.";
-                column.text(says, theme.text_dim());
+                column.text(says, theme.quiet());
             }
             (Stage::Ragdoll, Some(_)) => self.paint_ragdoll(&mut column),
         }
@@ -382,7 +382,7 @@ impl RigEditor {
         let state = mapping.state(role);
         let theme = *column.ctx.theme;
         let (color, ..) = sign(state, &theme);
-        column.text(&mapping.says(role), if state == MappingState::Mapped || state == MappingState::Optional { theme.text_dim() } else { color });
+        column.text(&mapping.says(role), if state == MappingState::Mapped || state == MappingState::Optional { theme.quiet() } else { color });
         if state == MappingState::NeedsReview && mapping.body.get(role).is_some() {
             column.button("Confirm", Button::Secondary, Press::Confirm, "It is right. Goes on to the next bone that needs review. Enter");
         }
@@ -395,14 +395,14 @@ impl RigEditor {
         let spots = &mut *column.spots;
         self.paint_list(column.ctx, list, 1, rig.joints.len() + 1, chosen, |ctx, at, rect| {
             let Some(joint) = at.checked_sub(1) else {
-                label(ctx.canvas, ctx.font, "None", rect.x + 6.0, rect.y + 4.0, ctx.theme.text_dim());
+                label(ctx.canvas, ctx.font, "None", rect.x + 6.0, rect.y + 4.0, ctx.theme.quiet());
                 return spots.push(Spot { area: rect, press: Press::Bone(None), hint: "The model has no such bone".into() });
             };
             let above = |at: &u32| rig.joints[*at as usize].parent;
             let deep = std::iter::successors(rig.joints[joint].parent, above).take(DEEPEST).count();
             let x = rect.x + 6.0 + deep as f32 * STEP;
             let other = mapping.role_of(joint);
-            let ink = if other.is_some_and(|other| other != role) { ctx.theme.text_dim() } else { ctx.theme.text };
+            let ink = if other.is_some_and(|other| other != role) { ctx.theme.quiet() } else { ctx.theme.text };
             let name = fit(ctx.font, &rig.joints[joint].name, 13.0, rect.right() - x - 6.0);
             label(ctx.canvas, ctx.font, &name, x, rect.y + 4.0, ink);
             let hint = match (other, other.and_then(|other| mapping.by.get(&other))) {
@@ -417,7 +417,7 @@ impl RigEditor {
     fn paint_ragdoll(&self, column: &mut Column<'_, '_, '_>) {
         let theme = *column.ctx.theme;
         let Some(shape) = self.shape().copied() else {
-            return column.text("This bone has no collider of its own. It goes along with the bone above it.", theme.text_dim());
+            return column.text("This bone has no collider of its own. It goes along with the bone above it.", theme.quiet());
         };
         let slider = |column: &mut Column<'_, '_, '_>, name: &str, slider: Slider, hint: &str| {
             let Some((value, [low, high])) = self.value(slider) else { return };
@@ -442,7 +442,7 @@ impl RigEditor {
             }
             None => {
                 column.heading("Joint Limits");
-                column.text("The ragdoll begins at this bone, so it has no joint.", theme.text_dim());
+                column.text("The ragdoll begins at this bone, so it has no joint.", theme.quiet());
             }
         }
         if self.edit.as_ref().is_some_and(|edit| edit.is_edited(shape.joint)) {

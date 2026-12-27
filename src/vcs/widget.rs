@@ -10,6 +10,7 @@
 //! - Destructive operations (`Discard`, `StashDrop`) always route through an explicit confirmation
 //!   prompt inside the sidebar before invoking Git.
 
+use horizon_ui::look::corner;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -22,8 +23,9 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::controls::TextBox;
 use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph};
+use horizon_ui::menus::{InnerMenu, MenuAnswer, MenuEntries};
 use horizon_ui::theme::{READABLE_CONTRAST, TextRole, composite, ensure_contrast};
-use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
+use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 use super::SourceControl;
 use super::blame::{format_relative_time, now_unix_secs};
@@ -39,7 +41,7 @@ use super::view::{
 /// Shared controller handle allowing `app.rs` and [`SourceControlView`] to share one `SourceControl`.
 pub type SharedSourceControl = Rc<RefCell<SourceControl>>;
 
-const HEADER_HEIGHT: f32 = crate::look::height::HEAD;
+const HEADER_HEIGHT: f32 = horizon_ui::look::height::HEAD;
 /// The room the header keeps for its title: the inset, "Source Control" at 15px and a gap.
 const HEADER_TITLE_ROOM: f32 = 134.0;
 const MODE_BAR_HEIGHT: f32 = 26.0;
@@ -64,8 +66,6 @@ const GRAPH_LEFT_PAD: f32 = 14.0;
 const GRAPH_NODE_RADIUS: f32 = 4.2;
 const GRAPH_STROKE_WIDTH: f32 = 2.0;
 const GRAPH_BEZIER_STEPS: usize = 14;
-const MENU_ROW_HEIGHT: f32 = 24.0;
-const MENU_MIN_WIDTH: f32 = 176.0;
 const STASH_ROW_HEIGHT: f32 = 40.0;
 const STORY_HEAD_HEIGHT: f32 = 18.0;
 const STORY_ROW_HEIGHT: f32 = 24.0;
@@ -131,13 +131,6 @@ impl Paper {
 }
 
 #[derive(Clone, Debug)]
-struct ContextMenu {
-    position: Vec2,
-    items: Vec<ContextMenuItem>,
-    hovered: Option<usize>,
-}
-
-#[derive(Clone, Debug)]
 struct LayoutRects {
     header: Rect,
     header_buttons: Vec<(Rect, HeaderButton)>,
@@ -191,7 +184,7 @@ pub struct SourceControlView {
     graph_scroll: f32,
     scroll_ease: horizon_ui::motion::ScrollEase,
     graph_ease: horizon_ui::motion::ScrollEase,
-    menu: Option<ContextMenu>,
+    menu: Option<InnerMenu<SourceControlAction>>,
     pending_confirm: Option<PendingConfirm>,
     stories: StoryBoard,
     last_row_height: Cell<f32>,
@@ -835,17 +828,18 @@ impl SourceControlView {
         }
     }
 
-    fn open_context_menu(&mut self, pos: Vec2, row: &SourceControlRow) {
-        let items = context_menu_for_row(row);
-        if items.is_empty() {
-            self.menu = None;
-            return;
+    /// Opens what is offered at `pos`, nothing where that is nothing.
+    fn open_menu(&mut self, pos: Vec2, items: Vec<ContextMenuItem>) {
+        let mut entries = MenuEntries::new();
+        for item in items {
+            if item.separator_before {
+                entries.add_separator();
+            }
+            let entry = entries.add(item.label, item.action);
+            entry.icon = item.icon.to_owned();
+            entry.is_destructive = item.destructive;
         }
-        self.menu = Some(ContextMenu {
-            position: pos,
-            items,
-            hovered: None,
-        });
+        self.menu = InnerMenu::open_at(entries, pos);
     }
 
     /// The Commit button's right click: the other ways of committing, the remote work, and the
@@ -906,11 +900,7 @@ impl SourceControlView {
             SourceControlAction::PopLatestStash { repo: repo.clone() },
             false,
         ));
-        self.menu = Some(ContextMenu {
-            position: pos,
-            items,
-            hovered: None,
-        });
+        self.open_menu(pos, items);
     }
 
     /// A click on the failure notice: the buttons its failure offers and all of git's words.
@@ -937,11 +927,7 @@ impl SourceControlView {
             separator_before: !items.is_empty(),
             action: SourceControlAction::ShowFailureDetails,
         });
-        self.menu = Some(ContextMenu {
-            position: pos,
-            items,
-            hovered: None,
-        });
+        self.open_menu(pos, items);
         true
     }
 
@@ -949,33 +935,7 @@ impl SourceControlView {
         ctx.focus();
         let rects = self.compute_rects(ctx.bounds);
 
-        // 1. Active context menu intercepts clicks first.
-        if let Some(menu) = self.menu.take() {
-            let mrect = compute_menu_rect(
-                &menu,
-                &ctx.font,
-                self.last_font_px.get(),
-                ctx.bounds,
-                ctx.viewport,
-            );
-            if let Some(idx) = menu_item_at(&menu, mrect, pos) {
-                if button == MouseButton::Left {
-                    let action = menu.items[idx].action.clone();
-                    self.trigger_action(action, ctx);
-                }
-                ctx.consume();
-                return;
-            }
-            if button == MouseButton::Right && rects.body.contains(pos) {
-                // Fall through to open menu on the newly right-clicked row.
-            } else {
-                ctx.redraw();
-                ctx.consume();
-                return;
-            }
-        }
-
-        // 2. Pending confirmation bar intercepts its buttons.
+        // A question that waits has its buttons first.
         if let Some((_, ok_rect, cancel_rect)) = rects.confirm_bar {
             if button == MouseButton::Left {
                 if ok_rect.contains(pos) {
@@ -1172,7 +1132,7 @@ impl SourceControlView {
         self.selected_row_id = Some(item.row.id.clone());
 
         if button == MouseButton::Right {
-            self.open_context_menu(pos, &item.row);
+            self.open_menu(pos, context_menu_for_row(&item.row));
             ctx.redraw();
             return;
         }
@@ -1238,7 +1198,7 @@ impl SourceControlView {
                 ctrl.select_graph_row(Some(idx));
                 repo.map_or_else(Vec::new, |repo| commit_row_menu(&repo, &ctrl.graph().rows[idx].commit))
             };
-            self.menu = (!items.is_empty()).then_some(ContextMenu { position: pos, items, hovered: None });
+            self.open_menu(pos, items);
             ctx.redraw();
             return;
         }
@@ -1320,7 +1280,7 @@ impl SourceControlView {
     /// Does what a key asks for in the panel. Says whether the key belongs to the field with the caret instead.
     fn handle_key(&mut self, ctx: &mut EventCtx, key: Key, mods: horizon_input::Modifiers) -> bool {
         if key == Key::Escape {
-            if self.menu.take().is_some() || self.pending_confirm.take().is_some() {
+            if self.pending_confirm.take().is_some() {
                 ctx.redraw();
                 ctx.consume();
                 return false;
@@ -1584,6 +1544,9 @@ impl Widget for SourceControlView {
         if self.controller.borrow_mut().pump() {
             ctx.redraw();
         }
+        if let Some(menu) = &mut self.menu {
+            menu.tick(ctx, dt);
+        }
         self.show_texts();
         let bounds = ctx.bounds;
         if self.mode != SidebarMode::Graph {
@@ -1614,6 +1577,19 @@ impl Widget for SourceControlView {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         self.show_texts();
+        if let Some(menu) = &mut self.menu {
+            let answer = menu.event(ctx, event);
+            if matches!(answer, MenuAnswer::Open) {
+                return;
+            }
+            self.menu = None;
+            ctx.redraw();
+            match answer {
+                MenuAnswer::Picked(action) => return self.trigger_action(action, ctx),
+                MenuAnswer::Passed => {}
+                MenuAnswer::Open | MenuAnswer::Closed => return,
+            }
+        }
         match &event.event {
             InputEvent::Pointer(ptr) => match ptr.phase {
                 Phase::Down if ptr.button != MouseButton::Middle => {
@@ -1624,16 +1600,7 @@ impl Widget for SourceControlView {
                     let prev_in = self.hover_pos.is_some_and(|p| ctx.bounds.contains(p));
                     let next_in = ctx.bounds.contains(ptr.position);
                     self.hover_pos = next_in.then_some(ptr.position);
-                    let mut menu_changed = false;
-                    let font_px = self.last_font_px.get();
-                    if let Some(menu) = &mut self.menu {
-                        let mrect =
-                            compute_menu_rect(menu, &ctx.font, font_px, ctx.bounds, ctx.viewport);
-                        let next_item = menu_item_at(menu, mrect, ptr.position);
-                        menu_changed = next_item != menu.hovered;
-                        menu.hovered = next_item;
-                    }
-                    if prev_in || next_in || menu_changed {
+                    if prev_in || next_in {
                         ctx.redraw();
                     }
                 }
@@ -1689,7 +1656,6 @@ impl Widget for SourceControlView {
             InputEvent::Focus(false) => {
                 self.left_from = self.focus_target;
                 self.leave_field(ctx, event);
-                self.menu = None;
                 ctx.redraw();
             }
             InputEvent::Focus(true) => {
@@ -1740,76 +1706,13 @@ impl Widget for SourceControlView {
         None
     }
 
-    fn overlay_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
-        if self.menu.is_some() {
-            Some(if viewport.is_empty() {
-                bounds
-            } else {
-                viewport
-            })
-        } else {
-            None
-        }
+    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
+        self.menu.as_ref()?.bounds(viewport)
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {
-        let Some(menu) = &self.menu else {
-            return;
-        };
-        let rect = compute_menu_rect(
-            menu,
-            ctx.font,
-            self.last_font_px.get(),
-            ctx.bounds,
-            ctx.viewport,
-        );
-        let radius = ctx.theme.radius(6.0);
-        ctx.canvas
-            .shadow(rect, radius, 12.0, Color::rgba(0.0, 0.0, 0.0, 0.42));
-        ctx.canvas.rounded_rect(rect, radius, ctx.theme.elevated);
-        ctx.canvas.stroke_rect(rect, radius, 1.0, ctx.theme.border);
-
-        let px = ctx.theme.text_size(12.5, TextRole::Caption);
-        let mut y = rect.y + 4.0;
-        for (idx, item) in menu.items.iter().enumerate() {
-            if item.separator_before {
-                let sy = y + 3.0;
-                ctx.canvas.line(
-                    Vec2::new(rect.x + 8.0, sy),
-                    Vec2::new(rect.right() - 8.0, sy),
-                    1.0,
-                    ctx.theme.border.with_alpha(0.7),
-                );
-                y += 7.0;
-            }
-            let item_rect = Rect::new(rect.x + 4.0, y, rect.width - 8.0, MENU_ROW_HEIGHT);
-            if menu.hovered == Some(idx) {
-                ctx.canvas
-                    .rounded_rect(item_rect, 4.0, ctx.theme.hover.with_alpha(0.55));
-            }
-            let ink = if item.destructive {
-                ctx.theme.danger
-            } else {
-                ctx.theme.text
-            };
-            draw_icon_glyph(
-                ctx.canvas,
-                ctx.font,
-                item.icon,
-                Vec2::new(item_rect.x + 12.0, item_rect.center().y),
-                px,
-                ink,
-            );
-            draw_text_centered_y(
-                ctx.canvas,
-                ctx.font,
-                &item.label,
-                item_rect.x + 26.0,
-                item_rect.center().y,
-                px,
-                ink,
-            );
-            y += MENU_ROW_HEIGHT;
+        if let Some(menu) = &self.menu {
+            menu.paint(ctx);
         }
     }
 
@@ -1842,7 +1745,7 @@ impl Widget for SourceControlView {
         let font = ctx.font;
         let body_px = theme.text_size(12.5, TextRole::Body);
         let caption_px = theme.text_size(11.5, TextRole::Caption);
-        let radius = theme.radius(5.0);
+        let radius = theme.radius(corner::BUTTON);
         let row_h = theme.row_height(24.0);
         self.last_row_height.set(row_h);
         self.last_font_px.set(caption_px);
@@ -1857,7 +1760,7 @@ impl Widget for SourceControlView {
             .last()
             .map(|(r, _)| r.x - 8.0)
             .unwrap_or(rects.header.right() - 10.0);
-        let title_end = SidebarHeader::paint_bar(ctx, rects.header, "Source Control", right_limit);
+        let title_end = horizon_ui::look::parts::head(ctx.canvas, ctx.theme, rects.header, "Source Control", right_limit);
         if !active_branch.is_empty() && right_limit - title_end > 48.0 {
             let chip_x = title_end + 8.0;
             let max_w = (right_limit - chip_x - 4.0).max(0.0);
@@ -1870,7 +1773,7 @@ impl Widget for SourceControlView {
                     (tw + 16.0).min(max_w),
                     20.0,
                 );
-                ctx.canvas.rounded_rect(chip, 5.0, theme.accent_tint());
+                ctx.canvas.rounded_rect(chip, 5.0, theme.chosen());
                 draw_text_centered_y(
                     ctx.canvas,
                     font,
@@ -1878,7 +1781,7 @@ impl Widget for SourceControlView {
                     chip.x + 8.0,
                     chip.center().y,
                     caption_px,
-                    theme.accent_text(),
+                    theme.chosen_ink(),
                 );
             }
         }
@@ -1907,9 +1810,9 @@ impl Widget for SourceControlView {
                 rect.center(),
                 16.0,
                 if active {
-                    theme.accent_text()
+                    theme.chosen_ink()
                 } else {
-                    theme.text_dim()
+                    theme.quiet()
                 },
             );
         }
@@ -2371,57 +2274,6 @@ impl Widget for GitGraphWidget {
     }
 }
 
-fn compute_menu_rect(
-    menu: &ContextMenu,
-    font: &Font,
-    font_px: f32,
-    bounds: Rect,
-    viewport: Rect,
-) -> Rect {
-    let max_label = menu
-        .items
-        .iter()
-        .map(|i| font.measure(&i.label, font_px).x)
-        .fold(0.0f32, f32::max);
-    let width = (max_label + 44.0)
-        .max(MENU_MIN_WIDTH)
-        .min(bounds.width.max(MENU_MIN_WIDTH));
-    let sep_count = menu.items.iter().filter(|i| i.separator_before).count();
-    let height = menu.items.len() as f32 * MENU_ROW_HEIGHT + sep_count as f32 * 7.0 + 8.0;
-    let limit = if viewport.is_empty() {
-        bounds
-    } else {
-        viewport
-    };
-    let x = menu
-        .position
-        .x
-        .min((limit.right() - width - 4.0).max(limit.x));
-    let y = menu
-        .position
-        .y
-        .min((limit.bottom() - height - 4.0).max(limit.y));
-    Rect::new(x, y, width, height)
-}
-
-fn menu_item_at(menu: &ContextMenu, rect: Rect, point: Vec2) -> Option<usize> {
-    if !rect.contains(point) {
-        return None;
-    }
-    let mut y = rect.y + 4.0;
-    for (idx, item) in menu.items.iter().enumerate() {
-        if item.separator_before {
-            y += 7.0;
-        }
-        let item_rect = Rect::new(rect.x + 2.0, y, rect.width - 4.0, MENU_ROW_HEIGHT);
-        if item_rect.contains(point) {
-            return Some(idx);
-        }
-        y += MENU_ROW_HEIGHT;
-    }
-    None
-}
-
 /* ---------- Painting helpers ---------- */
 
 /// What the graph writes a hash or a badge label in: `tint`, moved toward black or white as far as
@@ -2571,7 +2423,7 @@ fn paint_changes_tree(
             "source_control",
             Vec2::new(cx, cy - 30.0),
             32.0,
-            theme.text_dim().with_alpha(0.65),
+            theme.quiet().with_alpha(0.65),
         );
         let title_font = font.semibold();
         let title = "No changes";
@@ -2594,7 +2446,7 @@ fn paint_changes_tree(
                 line,
                 Vec2::new((cx - lw * 0.5).round(), hy.round()),
                 12.5,
-                theme.text_dim(),
+                theme.quiet(),
             );
             hy += font.line_height(12.5) + 2.0;
         }
@@ -2625,7 +2477,7 @@ fn paint_changes_tree(
             } else {
                 theme.elevated
             };
-            canvas.rounded_rect(btn, theme.radius(4.0), bg);
+            canvas.rounded_rect(btn, theme.radius(corner::FIELD), bg);
             let ink = if row.tone == RowTone::Accent {
                 theme.on_accent
             } else {
@@ -2977,7 +2829,7 @@ fn paint_graph_rows(
                 cx,
                 cy,
                 caption_px,
-                graph_ink(theme.accent_text(), ground).with_alpha(dim),
+                graph_ink(theme.chosen_ink(), ground).with_alpha(dim),
             );
             cx += hash_w + 6.0;
         }
@@ -3177,7 +3029,7 @@ fn paint_scrollbar(canvas: &mut Canvas, theme: &Theme, body: Rect, content_h: f3
     let t = (scroll / max_scroll).clamp(0.0, 1.0);
     let y = body.y + 2.0 + t * (body.height - thumb_h - 4.0).max(0.0);
     let thumb = Rect::new(body.right() - 5.0, y, 3.0, thumb_h);
-    canvas.rounded_rect(thumb, 1.5, theme.muted.with_alpha(0.45));
+    horizon_ui::look::parts::scroll(canvas, theme, thumb, horizon_ui::look::State::Rest);
 }
 
 fn row_action_rects(row_rect: Rect, row: &SourceControlRow) -> Vec<(Rect, usize)> {
@@ -3728,7 +3580,7 @@ mod graph_contrast_tests {
             let ui = theme.ui_theme();
             for selected in [false, true] {
                 let ground = graph_row_ground(ui, selected).with_alpha(1.0);
-                let ink = graph_ink(ui.accent_text(), ground);
+                let ink = graph_ink(ui.chosen_ink(), ground);
                 let ratio = contrast_ratio(ink, ground);
                 assert!(
                     ratio >= READABLE_CONTRAST,

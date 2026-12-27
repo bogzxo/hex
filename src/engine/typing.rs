@@ -10,8 +10,8 @@ use horizon_ui::settings::LineEdit;
 use horizon_ui::{EventCtx, Paint, Theme};
 
 use super::{Edit, EngineWorkspaceView, Hit, Region, environment3d, inspector, marker_list};
-use crate::look::parts;
-use crate::look::{Icon, Look, State, corner, height, icon, line, space, text};
+use horizon_ui::look::parts;
+use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 
 /// Two presses closer together than this are one that picks a word.
 const AGAIN: f64 = 0.36;
@@ -160,7 +160,7 @@ impl Field {
         }
         let mut x = area.x + space::NEAR;
         if looks.searches {
-            parts::sign(canvas, Rect::new(x, area.y, icon::USUAL, area.height), Icon::Search, icon::USUAL, t.quiet());
+            parts::sign(canvas, Rect::new(x, area.y, icon::USUAL, area.height), Icon::SEARCH, icon::USUAL, t.quiet());
             x += icon::USUAL + space::NEAR;
         }
         let room = Rect::new(x, area.y, (area.right() - space::NEAR - x).max(0.0), area.height);

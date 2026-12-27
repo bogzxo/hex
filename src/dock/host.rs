@@ -25,10 +25,10 @@ use crate::editor::{SPLIT_GAP, SideBySideDiff};
 use super::layout::FocusRegion;
 
 /// Default height of the center document tab strip in logical pixels.
-pub const CENTER_TAB_BAR_HEIGHT: f32 = crate::look::height::HEAD;
+pub const CENTER_TAB_BAR_HEIGHT: f32 = horizon_ui::look::height::HEAD;
 
 /// Room before the first editor tab (the tab row is not flush against the sidebar divider).
-const TAB_LEFT_INSET: f32 = crate::look::space::TIGHT;
+const TAB_LEFT_INSET: f32 = horizon_ui::look::space::TIGHT;
 
 /// The part of a tab row that its strip uses. The strip leaves room for the buttons at the right
 /// by itself ([`TabStripView::set_trailing_inset`]), so it's not taken off here as well.
@@ -78,7 +78,7 @@ struct TabRow {
 
 impl TabRow {
     fn new(mut strip: TabStripView, theme: Option<Theme>, scales: Option<(f32, f32)>) -> Self {
-        strip.strip.set_face(crate::look::tabs::FILES);
+        strip.strip.set_face(horizon_ui::look::tabs::FILES);
         let mut ui = Ui::new();
         if let Some(theme) = theme {
             ui.set_theme(theme);

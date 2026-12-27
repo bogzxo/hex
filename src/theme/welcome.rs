@@ -10,6 +10,13 @@
 //! [`WelcomeView::new`] is cheap and side-effect-free (no widget creation, no image decode,
 //! no disk I/O). Call [`WelcomeView::mount`] to attach under any host container.
 
+use horizon_ui::look::text;
+use horizon_ui::look::space;
+use horizon_ui::look::height;
+use horizon_ui::look::Icon;
+use horizon_ui::look::parts;
+use horizon_ui::look::parts::Face;
+use horizon_ui::look::parts::Variant;
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
@@ -101,7 +108,6 @@ struct ChecklistRow {
     button: WidgetId,
     /// The visible button that does the step (`Pick Theme`, `Run First Program`, ...).
     go: WidgetId,
-    go_label: String,
     detail: WidgetId,
     action: AppAction,
 }
@@ -110,7 +116,6 @@ struct ChecklistRow {
 #[derive(Debug, Clone)]
 struct CardButton {
     id: WidgetId,
-    label: &'static str,
     action: AppAction,
 }
 
@@ -289,7 +294,7 @@ impl WelcomeView {
         self.plain_mode = plain;
         self.apply_theme(ui, theme);
         if self.last_bounds.width > 0.0 {
-            self.layout(ui, self.last_bounds, theme);
+            self.layout(ui, self.last_bounds);
         }
     }
 
@@ -323,11 +328,11 @@ impl WelcomeView {
         self.checklist_hidden
     }
 
-    pub fn set_checklist_hidden(&mut self, ui: &mut Ui, hidden: bool, theme: &Theme) {
+    pub fn set_checklist_hidden(&mut self, ui: &mut Ui, hidden: bool) {
         self.checklist_hidden = hidden;
         self.sync_checklist_toggle(ui);
         if self.last_bounds.width > 0.0 {
-            self.layout(ui, self.last_bounds, theme);
+            self.layout(ui, self.last_bounds);
         }
     }
 
@@ -600,7 +605,7 @@ impl WelcomeView {
     }
 
     /// Show or hide the right-column Agents card (hidden when `ModuleId::Agentic` is disabled).
-    pub fn set_agents_visible(&mut self, ui: &mut Ui, visible: bool, theme: &Theme) {
+    pub fn set_agents_visible(&mut self, ui: &mut Ui, visible: bool) {
         if self.agents_visible == visible {
             return;
         }
@@ -610,7 +615,7 @@ impl WelcomeView {
             ui.set_visible(m.agents_new, visible);
         }
         if self.last_bounds.width > 0.0 {
-            self.layout(ui, self.last_bounds, theme);
+            self.layout(ui, self.last_bounds);
         }
     }
 
@@ -624,7 +629,7 @@ impl WelcomeView {
         self.rebuild_recent_rows(ui);
         self.apply_theme(ui, theme);
         if self.last_bounds.width > 0.0 {
-            self.layout(ui, self.last_bounds, theme);
+            self.layout(ui, self.last_bounds);
         }
     }
 
@@ -659,7 +664,7 @@ impl WelcomeView {
         self.rebuild_checklist_rows(ui);
         self.apply_theme(ui, theme);
         if self.last_bounds.width > 0.0 {
-            self.layout(ui, self.last_bounds, theme);
+            self.layout(ui, self.last_bounds);
         }
     }
 
@@ -669,8 +674,6 @@ impl WelcomeView {
             return;
         };
         let c = theme.colors();
-        let ty = theme.typography();
-        let ui_font = ui.font.clone();
         let has_history = !self.recent.is_empty();
 
         if let Some(panel) = ui.get_mut::<Panel>(m.root) {
@@ -681,21 +684,21 @@ impl WelcomeView {
             ui,
             m.title_hex,
             c.text,
-            ty.ui_px(&ui_font, horizon_ui::theme::TextRole::Title),
+            text::PAGE,
         );
         set_label_style(
             ui,
             m.title_rs,
             c.accent,
-            ty.ui_px(&ui_font, horizon_ui::theme::TextRole::Title),
+            text::PAGE,
         );
-        set_label_style(ui, m.release_name, c.text, ty.caption_px(&ui_font));
-        set_label_style(ui, m.release_version, c.dim_text, ty.caption_px(&ui_font));
+        set_label_style(ui, m.release_name, c.text, text::SMALL);
+        set_label_style(ui, m.release_version, c.dim_text, text::SMALL);
         set_label_style(
             ui,
             m.subtitle,
             c.text,
-            ty.ui_px(&ui_font, horizon_ui::theme::TextRole::Heading),
+            text::HEAD,
         );
         for card in &m.cards {
             if let Some(panel) = ui.get_mut::<Panel>(card.back) {
@@ -703,15 +706,15 @@ impl WelcomeView {
                 panel.outline = Some(c.subtle_border);
                 panel.radius = 10.0;
             }
-            set_label_style(ui, card.title, c.text, ty.heading_px(&ui_font));
-            set_label_style(ui, card.blurb, c.dim_text, ty.caption_px(&ui_font));
+            set_label_style(ui, card.title, c.text, text::HEAD);
+            set_label_style(ui, card.blurb, c.dim_text, text::SMALL);
         }
-        set_label_style(ui, m.recent_title, c.text, ty.heading_px(&ui_font));
-        set_label_style(ui, m.checklist_title, c.text, ty.heading_px(&ui_font));
-        set_label_style(ui, m.checklist_count, c.dim_text, ty.caption_px(&ui_font));
-        set_label_style(ui, m.agents_title, c.text, ty.heading_px(&ui_font));
-        set_label_style(ui, m.news_title, c.text, ty.heading_px(&ui_font));
-        set_label_style(ui, m.news_text, c.dim_text, ty.caption_px(&ui_font));
+        set_label_style(ui, m.recent_title, c.text, text::HEAD);
+        set_label_style(ui, m.checklist_title, c.text, text::HEAD);
+        set_label_style(ui, m.checklist_count, c.dim_text, text::SMALL);
+        set_label_style(ui, m.agents_title, c.text, text::HEAD);
+        set_label_style(ui, m.news_title, c.text, text::HEAD);
+        set_label_style(ui, m.news_text, c.dim_text, text::SMALL);
         for (segment, step) in m.progress.iter().zip(self.steps.iter()) {
             if let Some(panel) = ui.get_mut::<Panel>(*segment) {
                 panel.color = Some(if step.done {
@@ -727,14 +730,14 @@ impl WelcomeView {
         if let Some(button) = m.cards[2].buttons.first()
             && let Some(btn) = ui.get_mut::<Button>(button.id)
         {
-            btn.primary = !has_history;
+            btn.set_variant(if has_history { Variant::Secondary } else { Variant::Primary });
         }
         ui.set_visible(m.recent_title, has_history);
 
         for row in &m.recent_rows {
             if let Some(lbl) = ui.get_mut::<Label>(row.folder_label) {
                 lbl.color = Some(c.dim_text);
-                lbl.size = ty.caption_px(&ui_font);
+                lbl.size = text::SMALL;
             }
         }
         for (row, step) in m.checklist_rows.iter().zip(self.steps.iter()) {
@@ -742,18 +745,18 @@ impl WelcomeView {
                 btn.set_icon_color(Some(if step.done { c.success } else { c.dim_text }));
             }
             if let Some(btn) = ui.get_mut::<Button>(row.go) {
-                btn.primary = false;
+                btn.set_variant(Variant::Secondary);
             }
             if let Some(lbl) = ui.get_mut::<Label>(row.detail) {
                 lbl.color = Some(c.dim_text);
-                lbl.size = ty.caption_px(&ui_font);
+                lbl.size = text::SMALL;
             }
         }
         self.sync_checklist_toggle(ui);
     }
 
     /// Perform responsive C# `WelcomeSizing.Fit` layout inside `bounds`.
-    pub fn layout(&mut self, ui: &mut Ui, bounds: Rect, theme: &Theme) {
+    pub fn layout(&mut self, ui: &mut Ui, bounds: Rect) {
         self.last_bounds = bounds;
         let Some(m) = &self.mounted else {
             return;
@@ -774,7 +777,6 @@ impl WelcomeView {
         place(ui, m.scroll, 0.0, 0.0, bounds.width, bounds.height);
 
         let font = ui.font.clone();
-        let ty = theme.typography();
         let margin = (bounds.width * 0.05).clamp(16.0, 56.0).round();
         let content_w = (bounds.width - margin * 2.0 - 12.0).clamp(160.0, WIDEST);
         let left_x = ((bounds.width - content_w) * 0.5).max(margin).round();
@@ -786,10 +788,7 @@ impl WelcomeView {
         // Brand row: icon + Hex3 + release line
         let icon_side = if narrow { 40.0 } else { ICON_SIDE };
         place(ui, m.icon, left_x, y, icon_side, icon_side);
-        let title_px = horizon_ui::theme::authored_height_to_em(
-            ty.ui_font_size * if narrow { 0.34 } else { 0.44 },
-            &font,
-        );
+        let title_px = if narrow { text::PAGE } else { text::PAGE * 1.5 };
         let text_x = left_x + icon_side + 16.0;
         let hex_w = font.measure("Hex", title_px).x.ceil();
         let rs_w = font.measure("RS", title_px).x.ceil();
@@ -803,7 +802,7 @@ impl WelcomeView {
         place(ui, m.title_hex, text_x, y, hex_w + 2.0, title_h);
         place(ui, m.title_rs, text_x + hex_w, y, rs_w + 4.0, title_h);
 
-        let rel_px = ty.caption_px(&font);
+        let rel_px = text::SMALL;
         let rel_h = font.line_height(rel_px).ceil();
         let rel_y = y + title_h + 2.0;
         let mut rx = text_x;
@@ -820,23 +819,23 @@ impl WelcomeView {
 
         // The one question the page asks.
         let sub_w = content_w;
-        let sub_px = ty.ui_px(&font, horizon_ui::theme::TextRole::Heading);
+        let sub_px = text::HEAD;
         let sub_lines = font.wrap(QUESTION, sub_px, sub_w).len().max(1);
         let sub_h = (sub_lines as f32 * font.line_height(sub_px)).ceil();
         place(ui, m.subtitle, left_x, y, sub_w, sub_h);
         y += sub_h + 14.0;
-        y = layout_cards(ui, &m.cards, &font, theme, left_x, y, content_w, stacked) + 26.0;
+        y = layout_cards(ui, &m.cards, &font, left_x, y, content_w, stacked) + 26.0;
 
         // Recent projects/files (leads page when non-empty)
         let recent_rows = m.recent_rows.clone();
         let recent_w = content_w.min(RECENT_WIDEST);
         if !recent_rows.is_empty() {
-            let h_px = ty.heading_px(&font);
+            let h_px = text::HEAD;
             let h_h = font.line_height(h_px).ceil();
             place(ui, m.recent_title, left_x, y, recent_w, h_h);
             y += h_h + 6.0;
-            let body_px = ty.body_px(&font);
-            let cap_px = ty.caption_px(&font);
+            let body_px = text::NAME;
+            let cap_px = text::SMALL;
             for row in &recent_rows {
                 let row_h = 44.0;
                 let file_name = row
@@ -846,8 +845,9 @@ impl WelcomeView {
                     .map(str::to_owned)
                     .unwrap_or_else(|| row.path.display().to_string());
                 let folder = shortened_parent(&row.path);
-                let pad_x = button_text_offset(&font, body_px);
                 let name_w = font.measure(&file_name, body_px).x;
+                let face = Face::text(&file_name).with_icon(Icon::FILE);
+                let pad_x = parts::button_width(&font, face, Variant::Ghost) - name_w - face.side();
                 let gap = 10.0;
                 let max_name_chars = if name_w + pad_x + 12.0 > recent_w {
                     ((file_name.chars().count() as f32) * (recent_w - pad_x - 12.0).max(40.0)
@@ -892,24 +892,12 @@ impl WelcomeView {
         }
 
         // Quieter secondary row (ordering depends on plain_mode, matching C# DawnScene.Welcome.cs:291)
-        let body_px = ty.body_px(&font);
-        let secondary: [(WidgetId, &str); 3] = if self.plain_mode {
-            [
-                (m.new_file, "New File"),
-                (m.new_project, "New Project..."),
-                (m.new_layout, "New Layout"),
-            ]
+        let secondary = if self.plain_mode {
+            [m.new_file, m.new_project, m.new_layout]
         } else {
-            [
-                (m.new_layout, "New Layout"),
-                (m.new_file, "New File"),
-                (m.new_project, "New Project..."),
-            ]
+            [m.new_layout, m.new_file, m.new_project]
         };
-        let icon_extra = icon_button_extra(&font, body_px, 12.0);
-        y = layout_button_row(
-            ui, &font, &secondary, left_x, y, content_w, 32.0, 6.0, body_px, icon_extra,
-        );
+        y = layout_button_row(ui, &font, &secondary, left_x, y, content_w, height::BUTTON, space::NEAR);
         y += 28.0;
 
         // Getting Started checklist on the left, Agents and What's New in a column beside it
@@ -927,18 +915,13 @@ impl WelcomeView {
             (col_room * 0.56).floor()
         };
         let block_top = y;
-        let h_px = ty.heading_px(&font);
+        let h_px = text::HEAD;
         let h_h = font.line_height(h_px).ceil();
-        let cap_px = ty.caption_px(&font);
+        let cap_px = text::SMALL;
         let cap_h = font.line_height(cap_px).ceil();
         let mut left_y = y;
         if has_steps {
-            let toggle_label = if self.checklist_hidden {
-                "Show"
-            } else {
-                "Hide"
-            };
-            let toggle_w = plain_button_width(&font, toggle_label, body_px, 12.0);
+            let toggle_w = width_of(ui, &font, m.checklist_toggle);
             let title_w = font.measure("Getting started", h_px).x.ceil() + 8.0;
             place(ui, m.checklist_title, left_x, left_y, title_w, h_h);
             let count_text = format!(
@@ -986,7 +969,7 @@ impl WelcomeView {
                 ui.set_visible(row.go, !self.checklist_hidden);
                 ui.set_visible(row.detail, !self.checklist_hidden);
                 if !self.checklist_hidden {
-                    let go_w = plain_button_width(&font, &row.go_label, body_px, 16.0)
+                    let go_w = width_of(ui, &font, row.go)
                         .min((col_w * 0.5).floor());
                     place(
                         ui,
@@ -1025,6 +1008,7 @@ impl WelcomeView {
         ui.set_visible(m.agents_title, self.agents_visible);
         ui.set_visible(m.agents_new, self.agents_visible);
         if self.agents_visible {
+            let agents_w = width_of(ui, &font, m.agents_new).min(side_w);
             place(ui, m.agents_title, side_x, side_y, side_w, h_h);
             side_y += h_h + 6.0;
             place(
@@ -1032,7 +1016,7 @@ impl WelcomeView {
                 m.agents_new,
                 side_x,
                 side_y,
-                icon_button_width(&font, "New Agent", body_px, 12.0).min(side_w),
+                agents_w,
                 30.0,
             );
             side_y += 30.0 + 18.0;
@@ -1043,14 +1027,8 @@ impl WelcomeView {
         let news_h = (news_lines as f32 * font.line_height(cap_px)).ceil();
         place(ui, m.news_text, side_x, side_y, side_w, news_h);
         side_y += news_h + 8.0;
-        place(
-            ui,
-            m.news_open,
-            side_x,
-            side_y,
-            icon_button_width(&font, "Open Appearance", body_px, 12.0).min(side_w),
-            30.0,
-        );
+        let open_w = width_of(ui, &font, m.news_open).min(side_w);
+        place(ui, m.news_open, side_x, side_y, open_w, 30.0);
         side_y += 30.0 + 20.0;
         // With the checklist collapsed the left column is short while the right one (Agents, what is
         // new) is tall: the help row sits under the left column, not under the tallest of the two.
@@ -1058,25 +1036,9 @@ impl WelcomeView {
         y = if beside { left_y - 12.0 } else { side_y };
 
         // Footer help row
-        let commands = crate::settings::keys_shown("Command Palette (Ctrl+Shift+P)");
-        let footer: [(WidgetId, &str); 4] = [
-            (m.footer_commands, &commands),
-            (m.footer_keys, "Keyboard Shortcuts"),
-            (m.footer_language, "HIDL Reference"),
-            (m.footer_changes, "Release Notes"),
-        ];
-        let footer_end = layout_button_row(
-            ui,
-            &font,
-            &footer,
-            left_x,
-            y,
-            if beside { col_w } else { content_w },
-            30.0,
-            8.0,
-            body_px,
-            icon_extra,
-        );
+        let footer = [m.footer_commands, m.footer_keys, m.footer_language, m.footer_changes];
+        let room = if beside { col_w } else { content_w };
+        let footer_end = layout_button_row(ui, &font, &footer, left_x, y, room, height::BUTTON, space::INNER);
         y = if beside {
             footer_end.max(side_y)
         } else {
@@ -1139,7 +1101,7 @@ impl WelcomeView {
         }
         if widget == m.checklist_toggle {
             let next = !self.checklist_hidden;
-            self.set_checklist_hidden(ui, next, theme);
+            self.set_checklist_hidden(ui, next);
             return None;
         }
         if let Some(row) = m.recent_rows.iter().find(|r| r.button == widget) {
@@ -1223,7 +1185,6 @@ impl WelcomeView {
             m.checklist_rows.push(ChecklistRow {
                 button,
                 go,
-                go_label: step.action_label.clone(),
                 detail,
                 action: step.action.clone(),
             });
@@ -1411,7 +1372,6 @@ fn add_card(
         .enumerate()
         .map(|(index, (label, action))| CardButton {
             id: add_action_button(ui, parent, "", label, false, index == 0, Origin::Center),
-            label: *label,
             action: action.clone(),
         })
         .collect();
@@ -1431,7 +1391,6 @@ fn layout_cards(
     ui: &mut Ui,
     cards: &[GoalCard; 3],
     font: &Font,
-    theme: &Theme,
     left_x: f32,
     top: f32,
     content_w: f32,
@@ -1442,10 +1401,8 @@ fn layout_cards(
     const BUTTON_H: f32 = 30.0;
     const BUTTON_GAP: f32 = 6.0;
 
-    let ty = theme.typography();
-    let title_h = font.line_height(ty.heading_px(font)).ceil();
-    let cap_px = ty.caption_px(font);
-    let body_px = ty.body_px(font);
+    let title_h = font.line_height(text::HEAD).ceil();
+    let cap_px = text::SMALL;
     let card_w = if stacked {
         content_w
     } else {
@@ -1457,11 +1414,14 @@ fn layout_cards(
         (font.wrap(card.blurb_text, cap_px, inner_w).len().max(1) as f32 * font.line_height(cap_px))
             .ceil()
     };
-    let button_rows = |card: &GoalCard| {
+    let widths = cards.each_ref().map(|card| {
+        let wide = card.buttons.iter().map(|button| width_of(ui, font, button.id).min(inner_w));
+        wide.collect::<Vec<_>>()
+    });
+    let button_rows = |index: usize| {
         let mut x = 0.0;
         let mut rows = 1usize;
-        for button in &card.buttons {
-            let w = plain_button_width(font, button.label, body_px, 8.0).min(inner_w);
+        for &w in &widths[index] {
             if x > 0.0 && x + w > inner_w {
                 rows += 1;
                 x = 0.0;
@@ -1470,8 +1430,8 @@ fn layout_cards(
         }
         rows as f32
     };
-    let height_of = |card: &GoalCard| {
-        let rows = button_rows(card);
+    let height_of = |index: usize| {
+        let (card, rows) = (&cards[index], button_rows(index));
         PAD + title_h
             + 6.0
             + blurb_h(card)
@@ -1480,7 +1440,7 @@ fn layout_cards(
             + (rows - 1.0) * BUTTON_GAP
             + PAD
     };
-    let tallest = cards.iter().map(height_of).fold(0.0f32, f32::max);
+    let tallest = (0..cards.len()).map(height_of).fold(0.0f32, f32::max);
 
     let mut y = top;
     for (index, card) in cards.iter().enumerate() {
@@ -1489,17 +1449,16 @@ fn layout_cards(
         } else {
             left_x + index as f32 * (card_w + GAP)
         };
-        let height = if stacked { height_of(card) } else { tallest };
+        let height = if stacked { height_of(index) } else { tallest };
         place(ui, card.back, x, y, card_w, height);
         place(ui, card.title, x + PAD, y + PAD, inner_w, title_h);
         let blurb_y = y + PAD + title_h + 6.0;
         place(ui, card.blurb, x + PAD, blurb_y, inner_w, blurb_h(card));
         // Buttons sit on the card's bottom edge so they line up across the three.
-        let rows = button_rows(card);
+        let rows = button_rows(index);
         let mut by = y + height - PAD - rows * BUTTON_H - (rows - 1.0) * BUTTON_GAP;
         let mut bx = 0.0;
-        for button in &card.buttons {
-            let w = plain_button_width(font, button.label, body_px, 8.0).min(inner_w);
+        for (button, &w) in card.buttons.iter().zip(&widths[index]) {
             if bx > 0.0 && bx + w > inner_w {
                 bx = 0.0;
                 by += BUTTON_H + BUTTON_GAP;
@@ -1544,9 +1503,11 @@ fn add_action_button(
     align: Origin,
 ) -> WidgetId {
     let mut btn = Button::new(label);
-    btn.primary = primary;
-    btn.set_flat(flat);
-    btn.set_animated(false);
+    btn.set_variant(match (primary, flat) {
+        (true, _) => Variant::Primary,
+        (_, true) => Variant::Ghost,
+        _ => Variant::Secondary,
+    });
     btn.set_align_origin(align);
     if !icon.is_empty() {
         let _ = btn.set_icon(icon);
@@ -1561,50 +1522,26 @@ fn set_label_style(ui: &mut Ui, id: WidgetId, color: horizon_core::Color, size: 
     }
 }
 
-/// Matches `horizon_ui::controls::Button` overhead for a Codicon + label button:
-/// `pad.left (12) + pad.right (12) + icon_room(line) + ICON_LABEL_GAP_PX (7)`.
-fn button_icon_room(font: &Font, px: f32) -> f32 {
-    (font.line_height(px) * (0.9 + 0.22 * 2.0)).round()
-}
-
-/// X offset where a left-aligned icon `Button`'s label text begins (`12 + icon_room + 7`).
-fn button_text_offset(font: &Font, px: f32) -> f32 {
-    12.0 + button_icon_room(font, px) + 7.0
-}
-
-fn icon_button_extra(font: &Font, px: f32, safety: f32) -> f32 {
-    24.0 + button_icon_room(font, px) + 7.0 + safety
-}
-
-fn icon_button_width(font: &Font, label: &str, px: f32, safety: f32) -> f32 {
-    button_width(font, label, px, icon_button_extra(font, px, safety))
-}
-
-fn plain_button_width(font: &Font, label: &str, px: f32, safety: f32) -> f32 {
-    button_width(font, label, px, 24.0 + safety)
-}
-
-fn button_width(font: &Font, label: &str, px: f32, extra: f32) -> f32 {
-    (font.measure(label, px).x + extra).ceil()
+/// How wide the button `id` is with all it says.
+fn width_of(ui: &Ui, font: &Font, id: WidgetId) -> f32 {
+    ui.get::<Button>(id).map_or(0.0, |button| button.width(font))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn layout_button_row(
     ui: &mut Ui,
     font: &Font,
-    items: &[(WidgetId, &str)],
+    items: &[WidgetId],
     left_x: f32,
     y: f32,
     max_w: f32,
     height: f32,
     gap: f32,
-    px: f32,
-    extra: f32,
 ) -> f32 {
     let mut x = left_x;
     let mut row_y = y;
-    for &(id, lbl) in items {
-        let w = button_width(font, lbl, px, extra).min(max_w);
+    for &id in items {
+        let w = width_of(ui, font, id).min(max_w);
         if x > left_x && x + w > left_x + max_w {
             x = left_x;
             row_y += height + gap;

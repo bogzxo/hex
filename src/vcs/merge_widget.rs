@@ -7,6 +7,7 @@
 //! - Never writes files directly or executes Git: clicking Save or pressing `Ctrl+S` emits an
 //!   explicit [`MergeSaveRequest`] drained via [`MergeConflictView::take_save_requests`].
 
+use horizon_ui::look::corner;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -1014,7 +1015,7 @@ impl Widget for MergeConflictView {
         let font = &Font::ui();
         let body_px = theme.text_size(12.5, TextRole::Body);
         let caption_px = theme.text_size(11.5, TextRole::Caption);
-        let radius = theme.radius(4.0);
+        let radius = theme.radius(corner::FIELD);
 
         ctx.canvas.fill_rect(ctx.bounds, theme.background);
 
