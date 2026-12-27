@@ -42,8 +42,12 @@ pub(super) struct Biome {
 enum Zone {
     /// From the first weight on, and all of it from the second one on.
     Inside(f32, f32),
-    /// Most of it where the weight is a half, and little further in.
-    Edge,
+    /// The same for old trees, which leave gaps where light gets in.
+    Trees,
+    /// The same for what grows below them, and there is more of it in the gaps.
+    Below,
+    /// Most of it where the weight is a half and in the gaps, and this part of it in the middle.
+    Edge(f32),
     /// Most of it close to the outside, so that a place runs into the one beside it, and what the place has itself further in.
     Rim,
 }
@@ -51,10 +55,10 @@ enum Zone {
 const ALL: Zone = Zone::Inside(0.1, 0.6);
 /// What was there before goes away a little further in than the first young trees stand.
 const GOES: Zone = Zone::Inside(0.25, 0.6);
-const TREES: Zone = Zone::Inside(0.55, 0.8);
-const BELOW: Zone = Zone::Inside(0.45, 0.65);
-/// How much of an edge there is in the middle of a place, and how much grass grows at its rim.
-const FEW: f32 = 0.15;
+/// Where the trees of a wood stand, and what lies between them.
+const OLD: (f32, f32) = (0.55, 0.8);
+const DEAD: Zone = Zone::Inside(OLD.0, OLD.1);
+/// How much grass grows at the rim of a place.
 const RIM: f32 = 0.85;
 
 fn smooth(from: f32, to: f32, at: f32) -> f32 {
@@ -63,16 +67,19 @@ fn smooth(from: f32, to: f32, at: f32) -> f32 {
 }
 
 impl Zone {
-    /// How much there is of something that is to get `share`, where there was `old` of it before the stroke.
-    fn grows(self, old: f32, share: f32, weight: f32) -> f32 {
+    /// How much there is of something that is to get `share`, where there was `old` of it before the stroke. `gap` says how much light
+    /// comes in between the trees, from 0 to 1.
+    fn grows(self, old: f32, share: f32, weight: f32, gap: f32) -> f32 {
         let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
         match self {
             Self::Inside(from, to) => mix(old, share, smooth(from, to, weight)),
-            Self::Edge => {
+            Self::Trees => mix(old, share * (1.0 - 0.93 * gap), smooth(OLD.0, OLD.1, weight)),
+            Self::Below => mix(old, share * (0.45 + 0.55 * gap), smooth(0.45, 0.7, weight)),
+            Self::Edge(few) => {
                 let rises = old.max(share * smooth(0.12, 0.5, weight));
-                mix(rises, share * mix(1.0, FEW, smooth(0.6, 0.98, weight)), smooth(0.5, 0.8, weight))
+                mix(rises, share * mix(1.0, few.max(0.8 * gap), smooth(0.6, 0.98, weight)), smooth(0.5, 0.8, weight))
             }
-            Self::Rim => mix(old.max(RIM * smooth(0.0, 0.25, weight)), share, smooth(0.4, 0.75, weight)),
+            Self::Rim => mix(old.max(RIM * smooth(0.0, 0.25, weight)), share.max(0.7 * gap), smooth(0.4, 0.75, weight)),
         }
     }
 }
@@ -92,15 +99,23 @@ pub(super) const BIOMES: [Biome; 3] = [
         floor: ALL,
         grass: ALL,
         plants: &[
-            ("shrubs", 0.07, ALL),
-            ("hedges", 1.0, ALL),
-            ("undergrowth", 0.33, ALL),
+            ("daisies", 1.0, ALL),
+            ("poppies", 1.0, ALL),
+            ("cornflowers", 1.0, ALL),
+            ("buttercups", 1.0, ALL),
+            ("sage", 1.0, ALL),
             ("dandelions", 1.0, ALL),
             ("periwinkles", 1.0, ALL),
             ("tall_grass", 1.0, ALL),
             ("weeds", 1.0, ALL),
+            ("hedges", 1.0, ALL),
+            ("boulders", 1.0, ALL),
             ("broadleaves", 1.0, ALL),
-            ("boulders", 0.1, ALL),
+            ("steep_grass", 1.0, ALL),
+            ("steep_shrubs", 1.0, ALL),
+            ("steep_stones", 1.0, ALL),
+            ("fallen_stones", 1.0, ALL),
+            ("fallen_rocks", 1.0, ALL),
         ],
     },
     Biome {
@@ -112,15 +127,27 @@ pub(super) const BIOMES: [Biome; 3] = [
         floor: Zone::Inside(0.4, 0.75),
         grass: Zone::Rim,
         plants: &[
-            ("firs", 1.0, TREES),
-            ("young_firs", 1.0, Zone::Edge),
-            ("saplings", 1.0, BELOW),
-            ("ferns", 0.75, BELOW),
-            ("shrubs", 1.0, Zone::Edge),
-            ("undergrowth", 1.0, BELOW),
-            ("boulders", 0.4, BELOW),
-            ("dead_wood", 1.0, TREES),
-            ("branches", 1.0, BELOW),
+            ("firs", 1.0, Zone::Trees),
+            ("cone_firs", 1.0, Zone::Edge(0.45)),
+            ("small_firs", 1.0, Zone::Edge(0.1)),
+            ("young_firs", 1.0, Zone::Edge(0.5)),
+            ("saplings", 1.0, Zone::Edge(0.1)),
+            ("small_broadleaves", 1.0, Zone::Edge(0.0)),
+            ("shrubs", 1.0, Zone::Edge(0.1)),
+            ("nettles", 1.0, Zone::Edge(0.1)),
+            ("seedlings", 1.0, Zone::Below),
+            ("ferns", 1.0, Zone::Below),
+            ("low_ferns", 1.0, Zone::Below),
+            ("undergrowth", 1.0, Zone::Below),
+            ("mossy_stones", 1.0, DEAD),
+            ("dead_wood", 1.0, DEAD),
+            ("branches", 1.0, Zone::Below),
+            ("steep_firs", 1.0, ALL),
+            ("steep_grass", 1.0, ALL),
+            ("steep_shrubs", 1.0, ALL),
+            ("steep_stones", 1.0, ALL),
+            ("fallen_stones", 1.0, ALL),
+            ("fallen_rocks", 1.0, ALL),
         ],
     },
     Biome {
@@ -132,14 +159,13 @@ pub(super) const BIOMES: [Biome; 3] = [
         floor: ALL,
         grass: ALL,
         plants: &[
-            ("ferns", 0.35, ALL),
             ("shrubs", 0.2, ALL),
-            ("tall_grass", 0.5, ALL),
-            ("boulders", 1.0, ALL),
-            ("branches", 0.3, ALL),
+            ("tall_grass", 1.0, ALL),
             ("reeds", 1.0, ALL),
             ("pebbles", 1.0, ALL),
             ("stones", 1.0, ALL),
+            ("shore_boulders", 1.0, ALL),
+            ("driftwood", 1.0, ALL),
         ],
     },
 ];
@@ -159,7 +185,7 @@ struct Ground {
 
 const GROUNDS: [Ground; 2] = [
     Ground {
-        name: "needles",
+        name: "forest",
         set: "forest_floor",
         lies: &[("tile_size", "3"), ("variation", "0.5"), ("height", "1.5")],
         words: &["needles", "forest", "forrest"],
@@ -188,11 +214,13 @@ struct Keeps {
     beside: Option<f32>,
     /// Whether it grows in patches with free ground between them.
     is_patchy: bool,
+    /// Whether it has fallen down a slope and lies at its foot.
+    is_at_foot: bool,
 }
 
 impl Keeps {
     const fn off(water: f32, path: f32) -> Self {
-        Self { off: [water, path], wades: 0.0, beside: None, is_patchy: false }
+        Self { off: [water, path], wades: 0.0, beside: None, is_patchy: false, is_at_foot: false }
     }
 }
 
@@ -202,304 +230,415 @@ struct Plant {
     name: &'static str,
     /// One of them is in the name of that model. Without any only the nature set has it.
     words: &'static [&'static str],
-    fields: &'static [(&'static str, &'static str)],
+    /// What it has then, as a scene has it.
+    fields: &'static str,
     /// How much larger a sapling is made, to stand for a tree.
     sapling: Option<&'static str>,
     /// What stands for it in a project with the nature set: the name of each component, its model, and what it alone has.
-    set: &'static [(&'static str, &'static str, &'static [(&'static str, &'static str)])],
+    set: &'static [(&'static str, &'static str, &'static str)],
     /// What all of those have.
-    all: &'static [(&'static str, &'static str)],
+    all: &'static str,
     keeps: Keeps,
 }
 
-const NONE: Plant = Plant { name: "", words: &[], fields: &[], sapling: None, set: &[], all: &[], keeps: Keeps::off(0.0, 0.0) };
+const NONE: Plant = Plant { name: "", words: &[], fields: "", sapling: None, set: &[], all: "", keeps: Keeps::off(0.0, 0.0) };
 
 /// The numbers of the nature set are those that its scenes were made with.
-const PLANTS: [Plant; 18] = [
+const PLANTS: [Plant; 38] = [
     Plant {
         name: "firs",
         words: &["fir", "spruce", "pine"],
-        fields: &[
-            ("spacing", "3.6"),
-            ("weight", "0.85"),
-            ("scale_spread", "0.45"),
-            ("random_tilt", "3deg"),
-            ("draw_distance", "260"),
-            ("wind", "tree"),
-        ],
+        fields: "spacing: 3.6, weight: 0.85, scale_spread: 0.45, random_tilt: 3deg, draw_distance: 260, wind: tree",
         sapling: Some("6.5"),
-        set: &[("fir_a", "fir_a.gltf", &[]), ("fir_b", "fir_b.gltf", &[]), ("fir_c", "fir_c.gltf", &[])],
-        all: &[
-            ("spacing", "6.4"),
-            ("weight", "0.33"),
-            ("scale_spread", "0.16"),
-            ("draw_distance", "900"),
-            ("wind", "tree"),
-            ("slope_limit", "33deg"),
-            ("random_tilt", "2deg"),
-            ("ground_offset", "-0.32"),
+        set: &[
+            ("fir_a", "fir_a.gltf", "weight: 0.34"),
+            ("fir_b", "fir_b.gltf", "weight: 0.32, scale: 1.1"),
+            ("fir_c", "fir_c.gltf", "weight: 0.26, scale: 1.05"),
         ],
+        all: "spacing: 6, scale_spread: 0.18, draw_distance: 900, wind: tree, slope_limit: 36deg, random_tilt: 2deg, ground_offset: -0.32",
         keeps: Keeps::off(2.0, 1.5),
+    },
+    Plant {
+        name: "cone_firs",
+        set: &[("fir_d", "fir_d.gltf", "")],
+        all: "spacing: 6.5, weight: 0.36, scale: 0.95, scale_spread: 0.3, draw_distance: 900, wind: tree, slope_limit: 40deg, \
+            random_tilt: 2deg, ground_offset: -0.05",
+        keeps: Keeps::off(2.0, 1.5),
+        ..NONE
+    },
+    Plant {
+        name: "small_firs",
+        set: &[("fir_e", "fir_e.gltf", "")],
+        all: "spacing: 5, weight: 0.55, scale: 0.85, scale_spread: 0.4, draw_distance: 700, wind: tree, slope_limit: 42deg, \
+            random_tilt: 3deg, ground_offset: -0.03",
+        keeps: Keeps::off(1.5, 1.5),
+        ..NONE
     },
     Plant {
         name: "young_firs",
         set: &[
-            ("fir_young1", "fir_young.gltf#Young1", &[]),
-            ("fir_young2", "fir_young.gltf#Young2", &[]),
-            ("fir_young3", "fir_young.gltf#Young3", &[]),
+            ("fir_young1", "fir_young.gltf#Young1", ""),
+            ("fir_young2", "fir_young.gltf#Young2", ""),
+            ("fir_young3", "fir_young.gltf#Young3", ""),
         ],
-        all: &[
-            ("spacing", "5"),
-            ("weight", "0.28"),
-            ("scale_spread", "0.2"),
-            ("draw_distance", "600"),
-            ("wind", "tree"),
-            ("slope_limit", "34deg"),
-            ("random_tilt", "3deg"),
-        ],
+        all: "spacing: 5, weight: 0.24, scale: 0.9, scale_spread: 0.35, draw_distance: 600, wind: tree, slope_limit: 40deg, \
+            random_tilt: 3deg",
         keeps: Keeps::off(1.5, 1.5),
         ..NONE
     },
     Plant {
         name: "saplings",
         set: &[
-            ("fir_sapling1", "fir_sapling.gltf#Sapling1", &[]),
-            ("fir_sapling2", "fir_sapling.gltf#Sapling2", &[]),
-            ("fir_sapling3", "fir_sapling.gltf#Sapling3", &[]),
+            ("fir_sapling1", "fir_sapling.gltf#Sapling1", ""),
+            ("fir_sapling2", "fir_sapling.gltf#Sapling2", ""),
+            ("fir_sapling3", "fir_sapling.gltf#Sapling3", ""),
         ],
-        all: &[
-            ("spacing", "3.1"),
-            ("weight", "0.13"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "110"),
-            ("wind", "tree"),
-            ("random_tilt", "5deg"),
-        ],
+        all: "spacing: 2.2, weight: 0.22, scale: 1.1, scale_spread: 0.45, draw_distance: 160, wind: tree, patch_size: 11, \
+            patch_cover: 0.5, random_tilt: 5deg",
         keeps: Keeps::off(1.0, 1.0),
+        ..NONE
+    },
+    Plant {
+        name: "seedlings",
+        set: &[
+            ("fir_seedling1", "fir_sapling.gltf#Sapling1", ""),
+            ("fir_seedling2", "fir_sapling.gltf#Sapling2", ""),
+            ("fir_seedling3", "fir_sapling.gltf#Sapling3", ""),
+        ],
+        all: "spacing: 1.5, weight: 0.35, scale: 0.5, scale_spread: 0.5, draw_distance: 90, wind: tree, patch_size: 8, \
+            patch_cover: 0.45, random_tilt: 6deg",
+        keeps: Keeps::off(0.5, 0.5),
         ..NONE
     },
     Plant {
         name: "ferns",
         words: &["fern"],
-        fields: &[("spacing", "1.1"), ("weight", "0.6"), ("scale", "1.3"), ("draw_distance", "70"), ("wind", "grass")],
-        set: &[("fern1", "fern.gltf#Fern1", &[]), ("fern2", "fern.gltf#Fern2", &[]), ("fern_patch", "fern.gltf#FernPatch", &[])],
-        all: &[
-            ("spacing", "1.5"),
-            ("weight", "0.29"),
-            ("scale", "1.1"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "70"),
-            ("wind", "bush"),
-        ],
+        fields: "spacing: 1.1, weight: 0.6, scale: 1.3, draw_distance: 70, wind: grass",
+        set: &[("fern1", "fern.gltf#Fern1", ""), ("fern2", "fern.gltf#Fern2", ""), ("fern_patch", "fern.gltf#FernPatch", "")],
+        all: "spacing: 0.95, weight: 0.7, scale: 1.35, scale_spread: 0.4, draw_distance: 90, wind: bush, patch_size: 7, patch_cover: 0.58",
+        keeps: Keeps::off(0.5, 0.5),
+        ..NONE
+    },
+    Plant {
+        name: "low_ferns",
+        set: &[("fern3", "fern.gltf#Fern3", ""), ("fern4", "fern.gltf#Fern4", "")],
+        all: "spacing: 0.9, weight: 0.45, scale: 1.2, scale_spread: 0.35, draw_distance: 60, wind: bush",
+        keeps: Keeps::off(0.5, 0.3),
+        ..NONE
+    },
+    Plant {
+        name: "nettles",
+        set: &[("nettle1", "nettle.gltf#Nettle1", ""), ("nettle2", "nettle.gltf#Nettle2", ""), ("nettle3", "nettle.gltf#Nettle3", "")],
+        all: "spacing: 1, weight: 0.45, scale: 1.8, scale_spread: 0.35, draw_distance: 70, wind: bush, patch_size: 8, patch_cover: 0.4",
         keeps: Keeps::off(0.5, 0.5),
         ..NONE
     },
     Plant {
         name: "shrubs",
         words: &["shrub", "bush"],
-        fields: &[("spacing", "3"), ("weight", "0.5"), ("scale", "1.1"), ("draw_distance", "120"), ("wind", "bush")],
-        set: &[("shrub1", "hedge.gltf#Hedge3", &[]), ("shrub2", "hedge.gltf#Hedge5", &[])],
-        all: &[
-            ("spacing", "4.5"),
-            ("weight", "0.3"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "200"),
-            ("wind", "bush"),
-            ("ground_offset", "-0.12"),
+        fields: "spacing: 3, weight: 0.5, scale: 1.1, draw_distance: 120, wind: bush",
+        set: &[
+            ("shrub1", "hedge.gltf#Hedge1", ""),
+            ("shrub2", "hedge.gltf#Hedge2", ""),
+            ("shrub3", "hedge.gltf#Hedge3", ""),
+            ("shrub4", "hedge.gltf#Hedge4", ""),
         ],
+        all: "spacing: 4.5, weight: 0.2, scale: 1.1, scale_spread: 0.35, draw_distance: 300, wind: bush, ground_offset: -0.12, \
+            slope_limit: 42deg",
         keeps: Keeps::off(0.5, 1.0),
         ..NONE
     },
     Plant {
         name: "hedges",
-        set: &[("hedge1", "hedge.gltf#Hedge1", &[]), ("hedge2", "hedge.gltf#Hedge2", &[]), ("hedge4", "hedge.gltf#Hedge4", &[])],
-        all: &[
-            ("spacing", "17"),
-            ("weight", "0.2"),
-            ("scale", "1.1"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "400"),
-            ("wind", "bush"),
-            ("ground_offset", "-0.12"),
+        set: &[
+            ("hedge1", "hedge.gltf#Hedge1", ""),
+            ("hedge2", "hedge.gltf#Hedge2", ""),
+            ("hedge3", "hedge.gltf#Hedge3", ""),
+            ("hedge5", "hedge.gltf#Hedge5", ""),
         ],
+        all: "spacing: 4.5, weight: 0.3, scale: 1.1, scale_spread: 0.35, draw_distance: 400, wind: bush, ground_offset: -0.12, \
+            patch_size: 34, patch_cover: 0.09",
         keeps: Keeps::off(1.0, 1.5),
         ..NONE
     },
     Plant {
         name: "undergrowth",
-        set: &[
-            ("undergrowth1", "undergrowth.gltf#Undergrowth1", &[]),
-            ("undergrowth2", "undergrowth.gltf#Undergrowth2", &[]),
-            ("undergrowth3", "undergrowth.gltf#Undergrowth3", &[]),
-        ],
-        all: &[("spacing", "1.3"), ("weight", "0.12"), ("scale_spread", "0.3"), ("draw_distance", "50"), ("wind", "bush")],
+        set: &[("undergrowth1", "undergrowth.gltf#Undergrowth1", ""), ("undergrowth2", "undergrowth.gltf#Undergrowth2", "")],
+        all: "spacing: 0.9, weight: 0.5, scale: 1.1, scale_spread: 0.35, draw_distance: 60, wind: bush, patch_size: 6, patch_cover: 0.5",
         keeps: Keeps::off(0.5, 0.3),
         ..NONE
     },
     Plant {
-        name: "dandelions",
+        name: "daisies",
+        set: &[("daisy1", "flowers.gltf#Daisy1", ""), ("daisy2", "flowers.gltf#Daisy2", ""), ("daisy3", "flowers.gltf#Daisy3", "")],
+        all: "spacing: 0.8, weight: 0.6, patch_size: 9, patch_cover: 0.1, scale_spread: 0.2, draw_distance: 170, wind: grass",
+        keeps: Keeps::off(0.3, 0.2),
+        ..NONE
+    },
+    Plant {
+        name: "poppies",
+        set: &[("poppy1", "flowers.gltf#Poppy1", ""), ("poppy2", "flowers.gltf#Poppy2", ""), ("poppy3", "flowers.gltf#Poppy3", "")],
+        all: "spacing: 0.9, weight: 0.5, patch_size: 12, patch_cover: 0.09, scale_spread: 0.2, draw_distance: 170, wind: grass",
+        keeps: Keeps::off(0.3, 0.2),
+        ..NONE
+    },
+    Plant {
+        name: "cornflowers",
         set: &[
-            ("dandelion1", "dandelion.gltf#Dandelion1", &[]),
-            ("dandelion2", "dandelion.gltf#Dandelion2", &[]),
-            ("dandelion3", "dandelion.gltf#Dandelion3", &[]),
+            ("cornflower1", "flowers.gltf#Cornflower1", ""),
+            ("cornflower2", "flowers.gltf#Cornflower2", ""),
+            ("cornflower3", "flowers.gltf#Cornflower3", ""),
         ],
-        all: &[
-            ("spacing", "1.3"),
-            ("weight", "0.24"),
-            ("scale", "1.3"),
-            ("scale_spread", "0.25"),
-            ("draw_distance", "70"),
-            ("wind", "bush"),
+        all: "spacing: 0.9, weight: 0.5, patch_size: 8, patch_cover: 0.07, scale_spread: 0.2, draw_distance: 170, wind: grass",
+        keeps: Keeps::off(0.3, 0.2),
+        ..NONE
+    },
+    Plant {
+        name: "buttercups",
+        set: &[
+            ("buttercup1", "flowers.gltf#Buttercup1", ""),
+            ("buttercup2", "flowers.gltf#Buttercup2", ""),
+            ("buttercup3", "flowers.gltf#Buttercup3", ""),
         ],
+        all: "spacing: 0.8, weight: 0.6, patch_size: 11, patch_cover: 0.11, scale_spread: 0.2, draw_distance: 170, wind: grass",
+        keeps: Keeps::off(0.3, 0.2),
+        ..NONE
+    },
+    Plant {
+        name: "sage",
+        set: &[("sage1", "flowers.gltf#Sage1", ""), ("sage2", "flowers.gltf#Sage2", ""), ("sage3", "flowers.gltf#Sage3", "")],
+        all: "spacing: 1, weight: 0.5, patch_size: 10, patch_cover: 0.07, scale_spread: 0.2, draw_distance: 170, wind: grass",
+        keeps: Keeps::off(0.3, 0.2),
+        ..NONE
+    },
+    Plant {
+        name: "dandelions",
+        set: &[("dandelion1", "dandelion.gltf#Dandelion1", ""), ("dandelion2", "dandelion.gltf#Dandelion2", "")],
+        all: "spacing: 1.2, weight: 0.35, scale: 1.2, scale_spread: 0.25, draw_distance: 60, wind: bush, patch_size: 7, patch_cover: 0.2",
         keeps: Keeps::off(0.5, 0.0),
         ..NONE
     },
     Plant {
         name: "periwinkles",
-        set: &[("periwinkle1", "periwinkle.gltf#Periwinkle1", &[]), ("periwinkle3", "periwinkle.gltf#Periwinkle3", &[])],
-        all: &[
-            ("spacing", "2"),
-            ("weight", "0.2"),
-            ("scale", "1.3"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "80"),
-            ("wind", "bush"),
-        ],
+        set: &[("periwinkle1", "periwinkle.gltf#Periwinkle1", ""), ("periwinkle3", "periwinkle.gltf#Periwinkle3", "")],
+        all: "spacing: 1.2, weight: 0.4, scale: 1.3, scale_spread: 0.3, draw_distance: 80, wind: bush, patch_size: 8, patch_cover: 0.15",
         keeps: Keeps::off(0.5, 0.3),
         ..NONE
     },
     Plant {
         name: "tall_grass",
-        set: &[("tall_grass1", "tall_grass.gltf#TallGrass1", &[]), ("tall_grass2", "tall_grass.gltf#TallGrass2", &[])],
-        all: &[
-            ("spacing", "1.6"),
-            ("weight", "0.2"),
-            ("scale", "1.5"),
-            ("scale_spread", "0.35"),
-            ("draw_distance", "80"),
-            ("wind", "grass"),
+        set: &[
+            ("tall_grass1", "tall_grass.gltf#TallGrass1", ""),
+            ("tall_grass2", "tall_grass.gltf#TallGrass2", ""),
+            ("tall_grass3", "tall_grass.gltf#TallGrass3", ""),
         ],
+        all: "spacing: 0.9, weight: 0.5, scale: 1.5, scale_spread: 0.35, draw_distance: 110, wind: grass, patch_size: 9, patch_cover: 0.14",
         keeps: Keeps::off(0.0, 0.3),
         ..NONE
     },
     Plant {
         name: "weeds",
-        set: &[("weed1", "weed.gltf#Weed1", &[])],
-        all: &[("spacing", "2.4"), ("weight", "0.1"), ("scale_spread", "0.3"), ("draw_distance", "50"), ("wind", "bush")],
+        set: &[("weed1", "weed.gltf#Weed1", "")],
+        all: "spacing: 1.6, weight: 0.3, scale: 1.1, scale_spread: 0.3, draw_distance: 50, wind: bush, patch_size: 6, patch_cover: 0.3",
         keeps: Keeps::off(0.5, 0.0),
         ..NONE
     },
     Plant {
         name: "broadleaves",
         set: &[
-            ("broadleaf", "broadleaf.gltf", &[("spacing", "34"), ("weight", "0.4"), ("scale", "2.3"), ("draw_distance", "900")]),
-            ("broadleaf_young", "broadleaf.gltf", &[("spacing", "40"), ("weight", "0.3"), ("scale", "1.15"), ("draw_distance", "700")]),
+            ("broadleaf_full", "broadleaf_full.gltf", "weight: 0.5, scale: 1.15"),
+            ("broadleaf", "broadleaf.gltf", "weight: 0.2, scale: 2.2"),
         ],
-        all: &[("scale_spread", "0.2"), ("wind", "tree"), ("random_tilt", "2deg"), ("slope_limit", "25deg")],
+        all: "spacing: 34, scale_spread: 0.2, draw_distance: 900, wind: tree, random_tilt: 2deg, slope_limit: 25deg",
         keeps: Keeps::off(3.0, 2.0),
+        ..NONE
+    },
+    Plant {
+        name: "small_broadleaves",
+        set: &[
+            ("small_broadleaf_full", "broadleaf_full.gltf", "spacing: 15, weight: 0.35, scale: 0.8"),
+            ("small_broadleaf", "broadleaf.gltf", "spacing: 18, weight: 0.2, scale: 1.4"),
+        ],
+        all: "scale_spread: 0.3, draw_distance: 700, wind: tree, random_tilt: 3deg, slope_limit: 30deg",
+        keeps: Keeps::off(2.0, 1.5),
         ..NONE
     },
     Plant {
         name: "boulders",
         set: &[
-            ("mossy_stone2", "mossy_stone.gltf#MossyStone2", &[]),
-            ("mossy_stone4", "mossy_stone.gltf#MossyStone4", &[]),
-            ("mossy_stone6", "mossy_stone.gltf#MossyStone6", &[]),
+            ("boulder1", "mossy_stone.gltf#MossyStone1", ""),
+            ("boulder4", "mossy_stone.gltf#MossyStone4", ""),
+            ("boulder6", "mossy_stone.gltf#MossyStone6", ""),
         ],
-        all: &[
-            ("spacing", "12"),
-            ("weight", "0.3"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "200"),
-            ("wind", "none"),
-            ("ground_offset", "-0.18"),
-            ("random_tilt", "5deg"),
+        all: "spacing: 5, weight: 0.25, scale: 0.9, scale_spread: 0.4, draw_distance: 220, wind: none, ground_offset: -0.15, \
+            random_tilt: 8deg, patch_size: 30, patch_cover: 0.12",
+        keeps: Keeps::off(0.0, 1.5),
+        ..NONE
+    },
+    Plant {
+        name: "mossy_stones",
+        set: &[
+            ("mossy_stone2", "mossy_stone.gltf#MossyStone2", ""),
+            ("mossy_stone5", "mossy_stone.gltf#MossyStone5", ""),
+            ("mossy_rock3", "mossy_rock.gltf#MossyRock3", ""),
         ],
-        keeps: Keeps { wades: 0.4, ..Keeps::off(0.0, 1.5) },
+        all: "spacing: 6, weight: 0.2, scale_spread: 0.35, draw_distance: 160, wind: none, ground_offset: -0.1, random_tilt: 6deg, \
+            patch_size: 22, patch_cover: 0.45",
+        keeps: Keeps::off(0.0, 1.0),
         ..NONE
     },
     Plant {
         name: "dead_wood",
-        set: &[("stump1", "stump1.gltf", &[]), ("trunk", "trunk.gltf", &[("ground_offset", "0.1")])],
-        all: &[
-            ("spacing", "14"),
-            ("weight", "0.2"),
-            ("scale_spread", "0.15"),
-            ("draw_distance", "160"),
-            ("wind", "none"),
-            ("random_tilt", "4deg"),
-        ],
+        set: &[("stump1", "stump1.gltf", ""), ("stump2", "stump2.gltf", ""), ("trunk", "trunk.gltf", "ground_offset: 0.1")],
+        all: "spacing: 7, weight: 0.24, scale_spread: 0.25, draw_distance: 160, wind: none, random_tilt: 4deg",
         keeps: Keeps::off(1.0, 2.0),
         ..NONE
     },
     Plant {
         name: "branches",
         set: &[
-            ("branch1", "branches.gltf#Branch1", &[]),
-            ("branch2", "branches.gltf#Branch2", &[]),
-            ("branch_pile", "branches.gltf#BranchPile", &[]),
+            ("branch1", "branches.gltf#Branch1", ""),
+            ("branch2", "branches.gltf#Branch2", ""),
+            ("branch3", "branches.gltf#Branch3", ""),
+            ("branch_pile", "branches.gltf#BranchPile", ""),
         ],
-        all: &[
-            ("spacing", "4.5"),
-            ("weight", "0.25"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "50"),
-            ("wind", "none"),
-            ("ground_offset", "0.02"),
-        ],
+        all: "spacing: 1.6, weight: 0.42, scale: 1.15, scale_spread: 0.4, draw_distance: 70, wind: none, ground_offset: 0.02",
         keeps: Keeps::off(0.3, 0.8),
         ..NONE
     },
     Plant {
         name: "reeds",
         set: &[
-            ("reed1", "reed.gltf#Reed1", &[("spacing", "1.15"), ("weight", "0.5")]),
-            ("reed2", "reed.gltf#Reed2", &[("spacing", "1.15"), ("weight", "0.5")]),
-            ("reed3", "reed.gltf#Reed3", &[("spacing", "1.15"), ("weight", "0.5")]),
-            ("cattail1", "reed.gltf#Cattail1", &[("spacing", "1.3"), ("weight", "0.22")]),
-            ("cattail2", "reed.gltf#Cattail2", &[("spacing", "1.3"), ("weight", "0.22")]),
+            ("reed1", "reed.gltf#Reed1", "spacing: 1.15, weight: 0.5"),
+            ("reed2", "reed.gltf#Reed2", "spacing: 1.15, weight: 0.5"),
+            ("reed3", "reed.gltf#Reed3", "spacing: 1.15, weight: 0.5"),
+            ("cattail1", "reed.gltf#Cattail1", "spacing: 1.3, weight: 0.22"),
+            ("cattail2", "reed.gltf#Cattail2", "spacing: 1.3, weight: 0.22"),
         ],
-        all: &[("scale_spread", "0.2"), ("draw_distance", "200"), ("wind", "grass"), ("random_tilt", "3deg")],
-        keeps: Keeps { off: [0.0, 1.0], wades: 0.57, beside: Some(1.2), is_patchy: true },
+        all: "scale_spread: 0.2, draw_distance: 200, wind: grass, random_tilt: 3deg",
+        keeps: Keeps { off: [0.0, 1.0], wades: 0.57, beside: Some(1.2), is_patchy: true, ..Keeps::off(0.0, 0.0) },
         ..NONE
     },
     Plant {
         name: "pebbles",
         set: &[
-            ("pebbles1", "pebble.gltf#Pebbles1", &[]),
-            ("pebbles2", "pebble.gltf#Pebbles2", &[]),
-            ("pebbles3", "pebble.gltf#Pebbles3", &[]),
+            ("pebbles1", "pebble.gltf#Pebbles1", ""),
+            ("pebbles2", "pebble.gltf#Pebbles2", ""),
+            ("pebbles3", "pebble.gltf#Pebbles3", ""),
         ],
-        all: &[
-            ("spacing", "1.5"),
-            ("weight", "0.62"),
-            ("scale", "1.1"),
-            ("scale_spread", "0.4"),
-            ("draw_distance", "90"),
-            ("wind", "none"),
-            ("random_tilt", "3deg"),
-        ],
+        all: "spacing: 1.5, weight: 0.62, scale: 1.1, scale_spread: 0.4, draw_distance: 90, wind: none, random_tilt: 3deg",
         keeps: Keeps { wades: 0.55, ..Keeps::off(0.0, 0.0) },
         ..NONE
     },
     Plant {
         name: "stones",
         set: &[
-            ("stone1", "pebble.gltf#Stone1", &[]),
-            ("stone2", "pebble.gltf#Stone2", &[]),
-            ("stone3", "pebble.gltf#Stone3", &[]),
-            ("shore_stones1", "shore_stones.gltf#ShoreStones1", &[]),
-            ("shore_stones2", "shore_stones.gltf#ShoreStones2", &[]),
+            ("stone1", "pebble.gltf#Stone1", "spacing: 5, weight: 0.3, scale_spread: 0.4, ground_offset: 0.02, random_tilt: 12deg"),
+            ("stone2", "pebble.gltf#Stone2", "spacing: 5, weight: 0.3, scale_spread: 0.4, ground_offset: 0.02, random_tilt: 12deg"),
+            ("stone3", "pebble.gltf#Stone3", "spacing: 5, weight: 0.3, scale_spread: 0.4, ground_offset: 0.02, random_tilt: 12deg"),
+            (
+                "shore_stones1",
+                "shore_stones.gltf#ShoreStones1",
+                "spacing: 5.5, weight: 0.35, scale_spread: 0.2, ground_offset: -0.03, random_tilt: 2deg",
+            ),
+            (
+                "shore_stones2",
+                "shore_stones.gltf#ShoreStones2",
+                "spacing: 5.5, weight: 0.35, scale_spread: 0.2, ground_offset: -0.03, random_tilt: 2deg",
+            ),
         ],
-        all: &[
-            ("spacing", "5"),
-            ("weight", "0.3"),
-            ("scale_spread", "0.3"),
-            ("draw_distance", "120"),
-            ("wind", "none"),
-            ("random_tilt", "4deg"),
-        ],
+        all: "draw_distance: 120, wind: none",
         keeps: Keeps { wades: 0.55, ..Keeps::off(0.0, 0.5) },
+        ..NONE
+    },
+    Plant {
+        name: "shore_boulders",
+        set: &[
+            ("shore_boulder2", "mossy_stone.gltf#MossyStone2", ""),
+            ("shore_boulder4", "mossy_stone.gltf#MossyStone4", ""),
+            ("shore_boulder6", "mossy_stone.gltf#MossyStone6", ""),
+        ],
+        all: "spacing: 12, weight: 0.3, scale_spread: 0.3, draw_distance: 200, wind: none, ground_offset: -0.2, random_tilt: 5deg",
+        keeps: Keeps { wades: 0.55, ..Keeps::off(0.0, 1.5) },
+        ..NONE
+    },
+    Plant {
+        name: "driftwood",
+        set: &[
+            ("drift_trunk", "trunk.gltf", "spacing: 24, weight: 0.4, scale_spread: 0.1, draw_distance: 200, ground_offset: 0.12"),
+            ("drift_pile", "branches.gltf#BranchPile", "spacing: 6, weight: 0.3, scale_spread: 0.3, draw_distance: 80"),
+        ],
+        all: "wind: none",
+        keeps: Keeps { wades: 0.2, ..Keeps::off(0.0, 1.5) },
+        ..NONE
+    },
+    Plant {
+        name: "steep_grass",
+        set: &[
+            ("steep_grass1", "tall_grass.gltf#TallGrass1", ""),
+            ("steep_grass2", "tall_grass.gltf#TallGrass2", ""),
+            ("steep_grass3", "tall_grass.gltf#TallGrass3", ""),
+        ],
+        all: "spacing: 0.8, weight: 0.6, scale: 2.3, scale_spread: 0.45, draw_distance: 160, wind: grass, slope_min: 30deg, \
+            slope_limit: 68deg, patch_size: 5, patch_cover: 0.34, random_tilt: 5deg",
+        keeps: Keeps::off(0.0, 0.3),
+        ..NONE
+    },
+    Plant {
+        name: "steep_shrubs",
+        set: &[
+            ("steep_shrub2", "hedge.gltf#Hedge2", ""),
+            ("steep_shrub4", "hedge.gltf#Hedge4", ""),
+            ("steep_shrub5", "hedge.gltf#Hedge5", ""),
+        ],
+        all: "spacing: 2.4, weight: 0.3, scale: 0.8, scale_spread: 0.45, draw_distance: 300, wind: bush, slope_min: 27deg, \
+            slope_limit: 66deg, patch_size: 11, patch_cover: 0.38, ground_offset: -0.15",
+        keeps: Keeps::off(0.5, 0.5),
+        ..NONE
+    },
+    Plant {
+        name: "steep_firs",
+        set: &[("steep_fir1", "fir_young.gltf#Young1", ""), ("steep_fir3", "fir_young.gltf#Young3", "")],
+        all: "spacing: 4.5, weight: 0.3, scale: 0.75, scale_spread: 0.4, draw_distance: 600, wind: tree, slope_min: 30deg, \
+            slope_limit: 60deg, patch_size: 26, patch_cover: 0.35, random_tilt: 4deg, ground_offset: -0.1",
+        keeps: Keeps::off(1.0, 1.0),
+        ..NONE
+    },
+    Plant {
+        name: "steep_stones",
+        set: &[
+            ("steep_stone1", "mossy_stone.gltf#MossyStone1", ""),
+            ("steep_stone3", "mossy_stone.gltf#MossyStone3", ""),
+            ("steep_stone7", "mossy_stone.gltf#MossyStone7", ""),
+        ],
+        all: "spacing: 2, weight: 0.35, scale: 0.8, scale_spread: 0.5, draw_distance: 200, wind: none, slope_min: 20deg, \
+            slope_limit: 44deg, patch_size: 9, patch_cover: 0.4, ground_offset: -0.15, random_tilt: 12deg",
+        keeps: Keeps::off(0.0, 0.5),
+        ..NONE
+    },
+    Plant {
+        name: "fallen_stones",
+        set: &[
+            ("fallen_stone1", "mossy_stone.gltf#MossyStone1", ""),
+            ("fallen_stone4", "mossy_stone.gltf#MossyStone4", ""),
+            ("fallen_stone6", "mossy_stone.gltf#MossyStone6", ""),
+            ("fallen_stone7", "mossy_stone.gltf#MossyStone7", ""),
+        ],
+        all: "spacing: 1.7, weight: 0.4, scale: 0.75, scale_spread: 0.6, draw_distance: 220, wind: none, ground_offset: -0.12, \
+            random_tilt: 14deg, patch_size: 7, patch_cover: 0.6",
+        keeps: Keeps { is_at_foot: true, ..Keeps::off(0.0, 0.5) },
+        ..NONE
+    },
+    Plant {
+        name: "fallen_rocks",
+        set: &[
+            ("fallen_rock1", "mossy_rock.gltf#MossyRock1", ""),
+            ("fallen_rock2", "mossy_rock.gltf#MossyRock2", ""),
+            ("fallen_rock3", "mossy_rock.gltf#MossyRock3", ""),
+        ],
+        all: "spacing: 5, weight: 0.35, scale: 1.1, scale_spread: 0.4, draw_distance: 300, wind: none, ground_offset: -0.3, \
+            random_tilt: 10deg",
+        keeps: Keeps { is_at_foot: true, ..Keeps::off(0.0, 0.5) },
         ..NONE
     },
 ];
@@ -630,6 +769,14 @@ fn looks_of(root: &Path, ground: &Ground) -> Vec<(&'static str, String)> {
     }
 }
 
+/// The blades between the flowers of the nature set.
+const MEADOW: &str = "blades: 600, blade_height: 0.3, slope_limit: 50deg, patch_size: 13, patch_height: 0.6, patch_color: 0.75";
+
+/// Each of the fields in one of these texts.
+fn each(fields: &str) -> impl Iterator<Item = &str> {
+    fields.split(',').map(str::trim).filter(|field| !field.is_empty())
+}
+
 /// The components that an entity lacks for a biome, as a scene has them, and what the project can't give.
 fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: Vec3) -> (Vec<String>, Vec<String>) {
     let (mut parts, mut lacks) = (vec![], vec![]);
@@ -637,9 +784,11 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
     let set = nature_set(root);
     if document.entities[index].component(GRASS).is_none() {
         let size = document::triple(size);
-        // Nothing grows until somebody paints, and the brush knows better than the field where nothing may. Flowers are seen in low grass.
-        let blades = if set.is_some() { &[("blades", "620"), ("blade_height", "0.23")][..] } else { &[("blades", "500")] };
-        parts.push(block_text(&format!("{GRASS} plants"), &written(&[&[("size", &*size), ("density", "0")], blades].concat())));
+        // Nothing grows until somebody paints, and the brush knows better than the field where nothing may. Flowers are seen in low grass,
+        // which is higher in some places and has another color there.
+        let blades = if set.is_some() { MEADOW } else { "blades: 500" };
+        let all = [format!("size: {size}"), "density: 0".into()].into_iter().chain(each(blades).map(str::to_owned)).collect::<Vec<_>>();
+        parts.push(block_text(&format!("{GRASS} plants"), &all));
     }
     let ground = biome.ground.map(|ground| &GROUNDS[ground]);
     if let Some(ground) = ground.filter(|ground| lies_on(document, index, ground).is_none()) {
@@ -654,9 +803,10 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
             None => lacks.push(format!("This terrain has no layer left for {}, so the ground stays as it is.", ground.name)),
         }
     }
-    let mut kind = |name: &str, asset: &str, fields: &[&[(&str, &str)]]| {
-        let own = quoted(asset);
-        parts.push(block_text(&format!("{KIND} {name}"), &written(&[&[("asset", &*own), ("density", "0")], &*fields.concat()].concat())));
+    let mut kind = |name: &str, asset: &str, fields: Vec<&str>| {
+        let first = [format!("asset: {}", quoted(asset)), "density: 0".into()];
+        let all: Vec<_> = first.into_iter().chain(fields.into_iter().map(str::to_owned)).collect();
+        parts.push(block_text(&format!("{KIND} {name}"), &all));
     };
     for (name, ..) in biome.plants {
         let plant = PLANTS.iter().find(|plant| plant.name == *name).expect("a biome has plants that there are");
@@ -667,8 +817,9 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
         let of_set: Vec<_> = plant.set.iter().filter(|(_, file, _)| is_there(file)).collect();
         for (name, file, own) in &of_set {
             // What one says about itself counts for it, and the rest is that of all.
-            let shared: Vec<_> = plant.all.iter().filter(|(field, _)| own.iter().all(|(name, _)| name != field)).copied().collect();
-            kind(name, &format!("{}{file}", set.as_deref().unwrap_or_default()), &[own, &shared]);
+            let name_of = |field: &str| field.split(':').next().unwrap_or_default().to_owned();
+            let shared = each(plant.all).filter(|field| each(own).all(|own| name_of(own) != name_of(field)));
+            kind(name, &format!("{}{file}", set.as_deref().unwrap_or_default()), each(own).chain(shared).collect());
         }
         if !of_set.is_empty() || plant.words.is_empty() {
             continue;
@@ -680,8 +831,8 @@ fn missing(document: &Document, index: usize, root: &Path, biome: &Biome, size: 
             ));
             continue;
         };
-        let scale = plant.sapling.filter(|_| asset.to_ascii_lowercase().contains("sapling")).map(|scale| [("scale", scale)]);
-        kind(plant.name, &asset, &[plant.fields, scale.as_ref().map_or(&[], |scale| &scale[..])]);
+        let scale = plant.sapling.filter(|_| asset.to_ascii_lowercase().contains("sapling")).map(|scale| format!("scale: {scale}"));
+        kind(plant.name, &asset, each(plant.fields).chain(scale.as_deref()).collect());
     }
     (parts, lacks)
 }
@@ -730,6 +881,12 @@ const PATH: f32 = 0.4;
 /// How much of its own ground a biome lays where plants grow on the base alone. With more of it they would get fewer.
 const THIN: f32 = 0.3;
 
+/// Metres from the foot of a slope up to which stones have rolled.
+const ROLLS: f32 = 5.0;
+/// The slopes, as metres up on each metre, from which stones fall and on which they stay: 42 and 32 degrees.
+const FALLS: f32 = 0.9;
+const STAYS: f32 = 0.62;
+
 /// Metres from one patch of reeds to the next.
 const PATCHES: f32 = 16.0;
 
@@ -748,6 +905,8 @@ struct Rules {
     /// Cells to each side of the middle of the field, and what is at each of them, row by row. `None` for one that nobody has asked for.
     half: IVec2,
     cells: Vec<Option<Finds>>,
+    /// How high the ground is in each of them.
+    heights: Vec<f32>,
     waters: Waters,
 }
 
@@ -757,7 +916,8 @@ const BESIDE: f32 = 4.0;
 impl Rules {
     fn new(size: Vec2, waters: Waters) -> Self {
         let half = ((size.abs() * 0.5 + BESIDE) / CELL).ceil().min(Vec2::splat(4096.0)).as_ivec2();
-        Self { half, cells: vec![None; (4 * half.x * half.y) as usize], waters }
+        let many = (4 * half.x * half.y) as usize;
+        Self { half, cells: vec![None; many], heights: vec![0.0; many], waters }
     }
 
     fn of(world: &World, size: Vec2) -> Self {
@@ -804,8 +964,26 @@ impl Rules {
                 None if path(on) >= PATH || above().is_some() => Finds::Taken,
                 None => Finds::Free,
             };
-            self.cells[at] = Some(lies);
+            (self.cells[at], self.heights[at]) = (Some(lies), on.y);
         }
+    }
+
+    /// How steep the ground is, as metres up on each metre. `None` where nobody has looked.
+    fn slope(&self, cell: IVec2) -> Option<f32> {
+        let height = |way: IVec2| self.at(cell + way).filter(|at| self.cells[*at].is_some()).map(|at| self.heights[at]);
+        let along = |way: IVec2| Some((height(way)? - height(-way)?) / (2.0 * CELL));
+        Some(Vec2::new(along(IVec2::X)?, along(IVec2::Y)?).length())
+    }
+
+    /// Whether a cell lies at the foot of a slope from which stones fall.
+    fn is_at_foot(&self, cell: IVec2) -> bool {
+        let is_above = |way: IVec2| {
+            let [Some(own), Some(other)] = [cell, cell + way].map(|cell| self.at(cell)) else { return false };
+            self.heights[other] > self.heights[own] + 0.3 && self.slope(cell + way).is_some_and(|slope| slope > FALLS)
+        };
+        let ring = |metres: f32| (0..8).map(move |step| Vec2::from_angle(step as f32 * std::f32::consts::FRAC_PI_4) * (metres / CELL));
+        let ways = ring(ROLLS * 0.3).chain(ring(ROLLS * 0.6)).chain(ring(ROLLS));
+        self.slope(cell).is_some_and(|slope| slope < STAYS) && ways.map(|way| way.round().as_ivec2()).any(is_above)
     }
 
     /// Whether something may stand in a cell.
@@ -823,6 +1001,7 @@ impl Rules {
         };
         stands
             && (!keeps.is_patchy || is_in_patch(cell))
+            && (!keeps.is_at_foot || self.is_at_foot(cell))
             && !around(keeps.off[0], is_water)
             && !around(keeps.off[1], |finds| finds == Finds::Taken)
     }
@@ -841,18 +1020,28 @@ fn around(places: &[Vec2], reach: f32) -> Vec<(IVec2, f32)> {
     square.map(|cell| (cell, nearest(cell))).filter(|(_, far)| *far < reach).collect()
 }
 
-/// Whether a cell lies in one of the patches that some plants grow in. About half of all do, and the same ones in each stroke.
-fn is_in_patch(cell: IVec2) -> bool {
-    let place = cell.as_vec2() * (CELL / PATCHES);
+/// Even noise from 0 to 1, the same in each stroke. `metres` is the way from one hill of it to the next.
+fn noise(cell: IVec2, metres: f32, seed: u32) -> f32 {
+    let place = cell.as_vec2() * (CELL / metres);
     let (from, part) = (place.floor(), place - place.floor());
     let part = part * part * (3.0 - 2.0 * part);
     let corner = |x: i32, z: i32| {
         let at = from.as_ivec2() + IVec2::new(x, z);
-        let mixed = (at.x as u32).wrapping_mul(0x9E37_79B1) ^ (at.y as u32).wrapping_mul(0x85EB_CA77);
+        let mixed = (at.x as u32).wrapping_mul(0x9E37_79B1) ^ (at.y as u32).wrapping_mul(0x85EB_CA77) ^ seed;
         ((mixed ^ (mixed >> 15)).wrapping_mul(0x2C1B_3C6D) >> 16) as f32 / 65_535.0
     };
     let row = |z: i32| corner(0, z) + (corner(1, z) - corner(0, z)) * part.x;
-    row(0) + (row(1) - row(0)) * part.y > 0.5
+    row(0) + (row(1) - row(0)) * part.y
+}
+
+/// Whether a cell lies in one of the patches that some plants grow in. About half of all do.
+fn is_in_patch(cell: IVec2) -> bool {
+    noise(cell, PATCHES, 0) > 0.5
+}
+
+/// How much light comes in between the trees of a wood, from 0 to 1. It has a gap every 20 m or so.
+fn gap_at(cell: IVec2) -> f32 {
+    smooth(0.61, 0.75, noise(cell, 19.0, 0x5BD1_E995))
 }
 
 /// One stroke with a biome.
@@ -950,7 +1139,7 @@ pub(super) fn begin(
     };
     let kept = [GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue].map(|part| !own.contains(&part));
     let is_base = part == Some(GroundPart3D::Base);
-    let stood = sown.iter().find(|sown| sown.zone == TREES).map(|sown| (sown.before.clone(), sown.usual));
+    let stood = sown.iter().find(|sown| sown.zone == Zone::Trees).map(|sown| (sown.before.clone(), sown.usual));
     Ok(Stroke {
         index,
         size,
@@ -984,7 +1173,7 @@ impl Stroke {
         let kept = self.kept;
         if let Some(ground) = &mut self.ground {
             let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
-            let lies = |part: f32| amount * zone.grows(0.0, 1.0, weight_at(part));
+            let lies = |part: f32| amount * zone.grows(0.0, 1.0, weight_at(part), 0.0);
             ground.lay_around(document, places, (radius, strength), lies, erase || self.is_base, kept);
         }
         let middle = self.middle;
@@ -1001,7 +1190,7 @@ impl Stroke {
         }
         if !erase {
             let furthest = PLANTS.iter().flat_map(|plant| [plant.keeps.off[0], plant.keeps.off[1], plant.keeps.beside.unwrap_or(0.0)]);
-            let furthest = furthest.fold(0.0, f32::max);
+            let furthest = furthest.fold(ROLLS, f32::max);
             let ground = self.ground.as_ref();
             let path = |place: Vec3| {
                 let lies = ground.map_or([1.0, 0.0, 0.0, 0.0], |ground| ground.lay(place));
@@ -1016,6 +1205,7 @@ impl Stroke {
             weight.max(trees.filter(|trees| *trees > 0.0).map_or(0.0, |trees| 0.6 + 0.4 * trees))
         };
         let weights: Vec<_> = under.iter().map(known).collect();
+        let gaps: Vec<_> = under.iter().map(|(cell, _)| gap_at(*cell)).collect();
         // Where something may stand, for each way of keeping off.
         let mut free: Vec<(Keeps, Vec<bool>)> = vec![];
         let mut shown = std::mem::take(world.resources.get_or_default::<Plants3D>());
@@ -1033,11 +1223,11 @@ impl Stroke {
             for (at, (cell, own)) in under.iter().enumerate() {
                 let place = (cell.as_vec2() + 0.5) * CELL;
                 let old = before.at(place).unwrap_or(*usual);
-                let weight = if zone == Zone::Edge { weights[at] } else { *own };
-                let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight) } else { 0.0 };
+                let weight = if matches!(zone, Zone::Edge(_)) { weights[at] } else { *own };
+                let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight, gaps[at]) } else { 0.0 };
                 is_new |= painted.dab(self.size, *usual, place, SPOT, new, 1.0);
                 if let Some(tall) = tall.filter(|_| !erase) {
-                    is_new |= painted.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight), 1.0);
+                    is_new |= painted.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight, gaps[at]), 1.0);
                 }
             }
             if is_new {
@@ -1103,15 +1293,27 @@ mod tests {
         assert!(lacks.is_empty(), "{lacks:?}");
         document.add_parts(0, &parts).unwrap();
         let has = |text: &str| assert!(document.source.contains(text), "no {text} in {}", document.source);
-        has("blade_height: 0.23");
+        has("blade_height: 0.3");
+        has("patch_height: 0.6");
         has("height_map: \"assets/textures/grounds/forest_floor_height.jpg\"");
         has("asset: \"assets/models/nature/fir_young.gltf#Young2\"");
         assert!(!document.source.contains("fir.glb") && !document.source.contains("Branch"));
         let trunk = &document.source[document.source.find("PlantKind3D trunk").unwrap()..];
-        assert!(trunk[..trunk.find('}').unwrap()].contains("ground_offset: 0.1") && trunk.contains("spacing: 14"), "{trunk}");
+        assert!(trunk[..trunk.find('}').unwrap()].contains("ground_offset: 0.1") && trunk.contains("spacing: 7"), "{trunk}");
         assert_eq!(stands_in(&document, 0, named("firs")).len(), 3);
         assert!(missing(&document, 0, &root, &BIOMES[1], Vec3::ONE).0.is_empty(), "all of it is there");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A field of a component that somebody has misspelled here would be an error in the scene of everybody who paints.
+    #[test]
+    fn every_plant_has_fields_that_a_scene_knows() {
+        let texts = PLANTS.iter().flat_map(|plant| [plant.fields, plant.all].into_iter().chain(plant.set.iter().map(|(.., own)| *own)));
+        let registry = horizon::assets2d::Registry::standard();
+        for (kind, field) in texts.flat_map(each).map(|field| (KIND, field)).chain(each(MEADOW).map(|field| (GRASS, field))) {
+            let (name, value) = field.split_once(':').unwrap_or_else(|| panic!("{field} has no value"));
+            assert!(registry.component_knows(kind, name) && !value.trim().is_empty(), "{kind} has no field {name}");
+        }
     }
 
     #[test]
@@ -1143,20 +1345,26 @@ mod tests {
     /// Reeds leave free beach between them, and stand in the same places whoever paints.
     #[test]
     fn a_wood_has_its_edge_around_it() {
-        let (trees, young) = (|weight| TREES.grows(0.0, 1.0, weight), |weight| Zone::Edge.grows(0.0, 1.0, weight));
+        let edge = Zone::Edge(0.15);
+        let (trees, young) = (|weight| Zone::Trees.grows(0.0, 1.0, weight, 0.0), |weight| edge.grows(0.0, 1.0, weight, 0.0));
         assert_eq!([trees(0.5), trees(0.9)], [0.0, 1.0], "old trees stand in the middle alone");
         assert!(young(0.5) > 0.99 && young(1.0) < 0.2, "young ones stand around them, {} and {}", young(0.5), young(1.0));
         assert!((1..100).all(|at| (young(at as f32 / 100.0) - young((at - 1) as f32 / 100.0)).abs() < 0.1), "without a line where it ends");
         assert_eq!(young(0.0), 0.0);
         // Another stroke that ends inside of the wood finds what the first one has left, and brings no second edge.
         let inside = young(1.0);
-        assert!((Zone::Edge.grows(inside, 1.0, 1.0) - inside).abs() < 1e-6);
+        assert!((edge.grows(inside, 1.0, 1.0, 0.0) - inside).abs() < 1e-6);
         // One beside it leaves the young trees that stand there.
-        assert_eq!(Zone::Edge.grows(1.0, 1.0, 0.2), 1.0);
-        assert!(GOES.grows(1.0, 0.0, 0.2) > 0.99 && GOES.grows(1.0, 0.0, 0.7) == 0.0, "the meadow ends below the young trees");
-        let grass = |old, weight| Zone::Rim.grows(old, 0.2, weight);
+        assert_eq!(edge.grows(1.0, 1.0, 0.2, 0.0), 1.0);
+        assert!(GOES.grows(1.0, 0.0, 0.2, 0.0) > 0.99 && GOES.grows(1.0, 0.0, 0.7, 0.0) == 0.0, "the meadow ends below the young trees");
+        let grass = |old, weight| Zone::Rim.grows(old, 0.2, weight, 0.0);
         assert!(grass(0.0, 0.3) > 0.8 && grass(1.0, 0.3) == 1.0, "grass grows around it, whatever was there before");
         assert!((grass(0.0, 1.0) - 0.2).abs() < 1e-6 && (grass(1.0, 1.0) - 0.2).abs() < 1e-6, "and little of it below the trees");
+        // Where light comes in stand young trees and ferns, and few old ones.
+        let in_gap = |zone: Zone| (zone.grows(0.0, 1.0, 1.0, 1.0), zone.grows(0.0, 1.0, 1.0, 0.0));
+        assert!(in_gap(Zone::Trees).0 < 0.1 && in_gap(Zone::Below).0 > 2.0 * in_gap(Zone::Below).1 && in_gap(edge).0 > 0.7);
+        let gaps = (0..90_000).filter(|at| gap_at(IVec2::new(at % 300, at / 300)) > 0.5).count();
+        assert!((0.08..0.35).contains(&(gaps as f32 / 90_000.0)), "{gaps}");
         assert!(weight_at(0.0) == 1.0 && weight_at(1.0) == 0.0 && (weight_at(0.7) - 0.5).abs() < 1e-3);
     }
 
@@ -1187,6 +1395,15 @@ mod tests {
         assert_eq!((first(blades), last(blades)), (-10, 10));
         let firs = PLANTS[0].keeps;
         assert_eq!((first(firs), last(firs)), (-6, 7), "2 m from the water and 1.5 m from the path");
+        // What has rolled down a slope lies below it, not on it and not above it.
+        let mut hill = Rules::new(Vec2::splat(40.0), Waters::default());
+        for (at, cell) in (0..hill.cells.len()).zip(0..) {
+            let x = (cell % (2 * hill.half.x) - hill.half.x) as f32 * CELL;
+            (hill.cells[at], hill.heights[at]) = (Some(Finds::Free), x.clamp(0.0, 6.0) * 1.2);
+        }
+        let stones = named("fallen_stones").keeps;
+        let lies: Vec<_> = (-30..30).filter(|x| hill.allow(IVec2::new(*x, 0), &stones)).collect();
+        assert!(lies.first().is_some_and(|x| (-11..=-9).contains(x)) && lies.last().is_some_and(|x| (-2..=0).contains(x)), "{lies:?}");
         // Reeds stand in the water where it is shallow, and near it on the land.
         let reeds = Keeps { is_patchy: false, ..named("reeds").keeps };
         assert_eq!((first(reeds), last(reeds)), (-15, -9));
