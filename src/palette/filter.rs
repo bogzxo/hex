@@ -42,11 +42,11 @@ fn rank_words(text: &str, query: &str) -> Option<i32> {
     (count > 1).then_some(worst + 1)
 }
 
-/// A command is still found by the name it had before, behind those that have the query in their name now.
-fn rank_old_name(id: &str, query: &str) -> Option<i32> {
-    let name = super::old_names::of(id)?;
-    let rank = rank_match(name, query).or_else(|| rank_words(name, query))?;
-    Some(if rank < 4 { 4 } else { rank })
+/// A command is still found by the name it had before and by other words for it, behind those that have the query in their
+/// name now.
+fn rank_other_words(id: &str, query: &str) -> Option<i32> {
+    let rank = |words| rank_match(words, query).or_else(|| rank_words(words, query));
+    super::old_names::of(id).filter_map(rank).min().map(|rank| rank.max(4))
 }
 
 /// Filter and rank `commands` against `query`, reusing [`horizon_ui::commands::rank_match`].
@@ -87,7 +87,7 @@ pub fn filter_and_rank(
             let best_full = rank_match(&full, trimmed);
             let now = best_label.into_iter().chain(best_full).min().or_else(|| rank_words(&full, trimmed));
             // Letters that are only somewhere in the new name say less than the old name itself.
-            let before = if now.is_some_and(|rank| rank < 5) { None } else { rank_old_name(&cmd.id, trimmed) };
+            let before = if now.is_some_and(|rank| rank < 5) { None } else { rank_other_words(&cmd.id, trimmed) };
             match now.into_iter().chain(before).min() {
                 Some(rank) => rank,
                 None => continue,

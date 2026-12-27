@@ -807,6 +807,22 @@ fn a_command_is_found_by_its_earlier_name() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// Words that aren't in the label find a command too. "Dock" is what the button of the Engine window says.
+#[test]
+fn the_engine_window_is_found_by_what_people_call_it() {
+    let (mut window, folder) = with_a_file("other-words");
+    let app = app(&mut window);
+    app.shell_open_command_palette("");
+    let commands = app.shell_state.palette.all_commands();
+    for query in ["dock", "undock", "pop out", "detach", "window", "own window", "display", "monitor", "second window"] {
+        let found = crate::palette::filter_and_rank(&commands, &Default::default(), query, &Default::default(), true).rows;
+        let names: Vec<&str> = found.iter().take(8).map(|row| commands[row.command_index].label.as_str()).collect();
+        assert!(found.iter().take(8).any(|row| commands[row.command_index].id == "engine.pop_out"), "{query} finds {names:?}");
+    }
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn the_palette_runs_the_commands_of_the_terminal() {
     let (mut window, folder) = with_a_file("terminal-commands");

@@ -228,9 +228,12 @@ impl EngineWorkspaceView {
                 pieces.push(piece(Face::icon(Icon::Pause), Weight::Filled, toolbar("engine:pause"), with_keys("Pause", &keys.pause)));
             }
             pieces.push(piece(Face::icon(Icon::Stop), Weight::Filled, toolbar("engine:stop"), with_keys("Stop the game", &keys.play)));
-            let weight = if self.eject { Weight::Chosen } else { Weight::Plain };
-            let hint = if self.eject { "Back to the camera of the game" } else { "Leave the camera of the game and fly through the scene" };
-            pieces.push(piece(Face::text("Fly Around"), weight, toolbar("eject"), hint.into()));
+            // A 3D game doesn't take the editor's camera, so the button would do nothing there.
+            if !self.is_3d() {
+                let weight = if self.eject { Weight::Chosen } else { Weight::Plain };
+                let hint = if self.eject { "Back to the camera of the game" } else { "Leave the camera of the game and fly through the scene" };
+                pieces.push(piece(Face::text("Fly Around"), weight, toolbar("eject"), hint.into()));
+            }
             pieces.push(piece(Face::icon(Icon::More), Weight::Plain, Hit::PlayMenu, "Snapshots, and what stays of this run".into()));
         }
         let width = |piece: &Piece<'_>| parts::button_width(ctx.font, piece.face, piece.weight);

@@ -1,4 +1,5 @@
-//! What a command was called before it got the name that other editors have for it, as one more word to search for in the palette.
+//! Further words that find a command in the palette. What it was called before it got the name that other editors have for it, and
+//! what people look for who don't know its name.
 
 /// The command and its earlier label.
 pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
@@ -82,6 +83,12 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("view.tools", "Show Tools / Debug Sidebar"),
 ];
 
-pub(super) fn of(id: &str) -> Option<&'static str> {
-    OLD_NAMES.iter().find(|(command, _)| *command == id).map(|(_, name)| *name)
+/// The command and what else it may be looked for by. The palette shows its label only.
+const OTHER_WORDS: &[(&str, &str)] = &[
+    ("engine.pop_out", "Dock, Undock, Pop Out, Detach, Second Window, Display, Monitor, Screen"),
+];
+
+/// The earlier label of a command and its other words, whichever it has.
+pub(super) fn of(id: &str) -> impl Iterator<Item = &'static str> {
+    OLD_NAMES.iter().chain(OTHER_WORDS).filter(move |(command, _)| *command == id).map(|(_, words)| *words)
 }
