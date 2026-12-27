@@ -291,7 +291,7 @@ mod tests {
         assert!(SCRIPT.contains(r#"play_layer("Eyelids", "blink""#) && has.contains(&"blink"), "{has:?}");
         // The guide says how she smiles.
         assert!(["smile", "mouth_open"].iter().all(|name| has.contains(name)), "{has:?}");
-        assert!(["Eyelids", "Mouth"].iter().all(|bone| rig.joints.iter().any(|joint| &*joint.name == *bone)));
+        assert!(["Face", "Eyelids", "Mouth"].iter().all(|bone| rig.joints.iter().any(|joint| &*joint.name == *bone)));
         for name in ["up_from_back", "up_from_front"] {
             assert!(PREFAB.contains(&format!("{name}: \"{name}\"")) && has.contains(&name), "{name} {has:?}");
         }
