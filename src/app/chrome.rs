@@ -46,7 +46,7 @@ pub(super) struct ChromeState {
     strip_expand: Option<WidgetId>,
     strip_shown: bool,
     /// What the words of the strip were last written for.
-    strip_says: Option<[usize; 5]>,
+    strip_says: Option<[usize; 6]>,
     work_slot: Option<usize>,
     work_text: String,
     taskbar_busy: bool,
@@ -815,10 +815,8 @@ impl HexApp {
         // The rail highlight is mutually exclusive across all Activity Bar buttons.
         let agents_on = self.agentic_is_active();
         let testing_on = !agents_on && self.sidebar_visible && self.testing_sidebar_active();
-        let outline_on = !agents_on && !testing_on && self.outline_covers_sidebar();
         for &(view, id) in &self.activity_buttons {
-            let selected = !outline_on
-                && !testing_on
+            let selected = !testing_on
                 && !agents_on
                 && self.sidebar_visible
                 && self.sidebar_view == view;
@@ -826,7 +824,6 @@ impl HexApp {
         }
         for &(entry_id, id) in &self.activity_extra {
             let selected = match entry_id {
-                "structure" => outline_on,
                 "testing" => testing_on,
                 "agents" => agents_on,
                 _ => false,
@@ -856,11 +853,17 @@ impl HexApp {
     fn chrome_say_what_holds(&mut self) {
         let (errors, warnings) = (self.status.errors, self.status.warnings);
         let (passed, failed) = self.testing_ran();
-        let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended];
+        let changes = self.vcs_changes();
+        let holds = [errors, warnings, passed, failed, self.terminal_state.tasks_ended, changes];
         if self.chrome.strip_says == Some(holds) {
             return;
         }
         self.chrome.strip_says = Some(holds);
+        let git = self.activity_buttons.iter().find(|(view, _)| *view == SidebarView::SourceControl).map(|(_, id)| *id);
+        if let Some(git) = git {
+            let says = if changes == 0 { String::new() } else { changes.to_string() };
+            say(&mut self.ui, git, &says, Tone::Quiet);
+        }
         for &(word, id) in &self.chrome.strip {
             let (says, tone) = match word {
                 StripWord::Panel(BottomTab::Problems) if errors > 0 => ((errors + warnings).to_string(), Tone::Wrong),

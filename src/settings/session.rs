@@ -535,6 +535,8 @@ pub struct SessionState {
     /// Optional serialized JSON from [`Dock::save_layout_json`].
     pub dock_layout_json: Option<String>,
     pub active_sidebar_view: SidebarView,
+    /// The parts below the Explorer that are open, by name.
+    pub open_parts: Vec<String>,
     pub active_bottom_tab: BottomTab,
     /// Hex was closed in the Engine workspace.
     pub engine_open: bool,
@@ -560,6 +562,7 @@ impl Default for SessionState {
             dock: DockSnapshot::default(),
             dock_layout_json: None,
             active_sidebar_view: SidebarView::Explorer,
+            open_parts: Vec::new(),
             active_bottom_tab: BottomTab::Terminal,
             engine_open: false,
             searches: Vec::new(),
@@ -629,6 +632,7 @@ impl SessionState {
             dock,
             dock_layout_json: None,
             active_sidebar_view: snapshot.sidebar_view,
+            open_parts: snapshot.open_parts.clone(),
             active_bottom_tab: snapshot.bottom_tab,
             engine_open: snapshot.engine_open,
             searches: Vec::new(),
@@ -660,6 +664,7 @@ impl SessionState {
             active_file,
             open_files,
             sidebar_view: self.active_sidebar_view,
+            open_parts: self.open_parts.clone(),
             sidebar_visible: self.dock.sidebar_visible,
             bottom_tab: self.active_bottom_tab,
             bottom_visible: self.dock.bottom_visible,
@@ -758,7 +763,7 @@ impl SessionState {
         if let Some(layout_json) = &self.dock_layout_json {
             root = root.add("dock_layout_json", layout_json.as_str());
         }
-        for (key, texts) in [("searches", &self.searches), ("replacements", &self.replacements)] {
+        for (key, texts) in [("searches", &self.searches), ("replacements", &self.replacements), ("open_parts", &self.open_parts)] {
             if !texts.is_empty() {
                 root = root.add(key, texts.clone());
             }
@@ -1042,6 +1047,7 @@ impl SessionState {
             dock,
             dock_layout_json,
             active_sidebar_view,
+            open_parts: texts("open_parts"),
             active_bottom_tab,
             engine_open,
             searches: texts("searches"),
@@ -1229,6 +1235,7 @@ pub struct StartupReport {
     pub panels: Option<DockSnapshot>,
     /// The side bar view and bottom panel tab of the last run (`None` without a session).
     pub sidebar_view: Option<SidebarView>,
+    pub open_parts: Vec<String>,
     pub bottom_tab: Option<BottomTab>,
     /// The last run ended in the Engine workspace.
     pub engine_open: bool,
@@ -1530,6 +1537,7 @@ impl SessionController {
             dock: dock_snap,
             dock_layout_json,
             active_sidebar_view: snapshot.sidebar_view,
+            open_parts: snapshot.open_parts.clone(),
             active_bottom_tab: snapshot.bottom_tab,
             engine_open: snapshot.engine_open,
             searches: worth_keeping(Recalled::Searches),
@@ -1650,6 +1658,7 @@ impl SessionController {
             }
             report.window_bounds = session.window_bounds;
             report.sidebar_view = Some(session.active_sidebar_view);
+            report.open_parts.clone_from(&session.open_parts);
             report.bottom_tab = Some(session.active_bottom_tab);
             report.engine_open = session.engine_open;
             Recalled::Searches.restore(session.searches.clone());

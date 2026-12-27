@@ -9,27 +9,29 @@
 //!   workspace folder down (a click reveals the file), the file, then the declarations the caret
 //!   is inside of (a click puts the caret there).
 //!
-//! The outline is an overlay on the side bar, not a `SidebarView` of its own, so no exhaustive
-//! match on `SidebarView` elsewhere (dock layout, session) is touched: while it is shown the
-//! other panes of the side bar are hidden, and choosing any rail view hides it again.
+//! The outline is a part of the Explorer below its tree, see `sections.rs`.
 
 use std::path::Path;
 
 use horizon::prelude::*;
 use horizon_core::Insets;
+use horizon_graphics::Font;
+use horizon_input::{InputEvent, Key};
 use horizon_layout::{Fill, Style};
-use horizon_ui::controls::{Button, TextBox};
-use horizon_ui::{Action, WidgetId};
+use horizon_syntax::SyntaxKind;
+use horizon_ui::controls::TextBox;
+use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
 
 mod crumb_piece;
-mod symbol_list;
 
 use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator};
-use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
+use super::sections::{Line, LineList, Part};
 use super::HexApp;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
 use crate::look::files::kind_of;
-use crate::look::{Tone, height, space};
+use crate::bridge::SidebarView;
+use crate::look::parts::Weight;
+use crate::look::{Button, Tone, height, space};
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
 use crate::search::{SymbolKind, first_document_symbols};
@@ -41,8 +43,10 @@ pub(super) const CRUMB_H: f32 = 28.0;
 /// Room before the first crumb.
 const CRUMB_LEFT: f32 = space::EDGE - space::HAIR;
 const CRUMB_PAD_Y: f32 = (CRUMB_H - height::CHIP) * 0.5;
-/// Room the unified pane header, filter box and the sort buttons take at the top of the outline.
-const HEADER_H: f32 = 102.0;
+/// Room for the line above the names, with the field for a name and the button for their order.
+pub(super) const FILTER_H: f32 = height::BUTTON + space::NEAR;
+/// The button is as wide as this for each of its words, or the field would change with them.
+const ORDER_W: f32 = 84.0;
 /// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
 const MOST_ITEMS: usize = 3000;
 /// Longer files show their outline a moment after their text.
@@ -65,10 +69,14 @@ impl OutlineSort {
 
     const fn label(self) -> &'static str {
         match self {
-            Self::Position => "Position",
-            Self::Name => "Name",
-            Self::Kind => "Kind",
+            Self::Position => "In order",
+            Self::Name => "By name",
+            Self::Kind => "By kind",
         }
+    }
+
+    fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 }
 
@@ -88,7 +96,7 @@ struct Widgets {
     root: WidgetId,
     filter: WidgetId,
     list: WidgetId,
-    sorts: [WidgetId; 3],
+    order: WidgetId,
 }
 
 /// One button or separator of the breadcrumbs row.
@@ -115,8 +123,6 @@ struct CrumbBar {
 /// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct OutlineState {
-    /// Whether the outline is what the side bar shows.
-    pub(super) shown: bool,
     widgets: Option<Widgets>,
     sort: OutlineSort,
     filter: String,
@@ -153,6 +159,60 @@ struct CrumbProbe {
     problems: usize,
 }
 
+/// The icon of a kind of declaration, and the color its name has in the code.
+const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
+    match kind {
+        SymbolKind::Class => ("symbol-class", SyntaxKind::Class),
+        SymbolKind::Interface | SymbolKind::Trait => ("symbol-interface", SyntaxKind::Interface),
+        SymbolKind::Struct => ("symbol-struct", SyntaxKind::Struct),
+        SymbolKind::Enum => ("symbol-enum", SyntaxKind::Enum),
+        SymbolKind::Function | SymbolKind::Method => ("symbol-method", SyntaxKind::Call),
+        SymbolKind::Property => ("symbol-property", SyntaxKind::Property),
+        SymbolKind::Field => ("symbol-field", SyntaxKind::Property),
+        SymbolKind::Constant => ("symbol-constant", SyntaxKind::Constant),
+        SymbolKind::Variable => ("symbol-variable", SyntaxKind::Name),
+        SymbolKind::Module => ("symbol-module", SyntaxKind::Type),
+        SymbolKind::Entity => ("symbol-object", SyntaxKind::Class),
+        SymbolKind::Event => ("symbol-event", SyntaxKind::Call),
+        SymbolKind::Implementation => ("symbol-structure", SyntaxKind::Type),
+        SymbolKind::Other => ("symbol-misc", SyntaxKind::Name),
+    }
+}
+
+/// What holds the parts of the outline: the arrows move the light in the list and Escape leaves while a name is typed in the field
+/// above it.
+pub(super) struct OutlineKeys;
+
+impl OutlineKeys {
+    const UP: &str = "up";
+    const DOWN: &str = "down";
+    const LEAVE: &str = "leave";
+}
+
+impl Widget for OutlineKeys {
+    fn hit_test_visible(&self) -> bool {
+        false
+    }
+
+    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
+        Vec2::ZERO
+    }
+
+    fn paint(&self, _ctx: &mut Paint<'_>) {}
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &horizon_input::Event) {
+        let InputEvent::Key { key, down: true, .. } = &event.event else { return };
+        let does = match key {
+            Key::Up => Self::UP,
+            Key::Down => Self::DOWN,
+            Key::Escape => Self::LEAVE,
+            _ => return,
+        };
+        ctx.emit(Action::Custom(does.to_owned()));
+        ctx.consume();
+    }
+}
+
 fn contains_ci(text: &str, query: &str) -> bool {
     query.is_empty() || text.to_lowercase().contains(&query.to_lowercase())
 }
@@ -162,109 +222,62 @@ impl HexApp {
     /* Build                                                                                    */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// Makes the outline pane in the side bar (hidden until asked for). Called once by `build_ui`
-    /// after the other side bar panes.
-    pub(super) fn outline_build(&mut self) {
-        if self.outline_state.widgets.is_some() {
-            return;
-        }
-        let current_sort = self.outline_state.sort;
+    /// Puts what the outline is made of into `root`, its place in the side bar.
+    pub(super) fn outline_build(&mut self, root: WidgetId) {
+        let order = self.outline_state.sort;
         let built = self.with_sidebar_ui(|ui| {
-            let root = ui.add(OutlineKeys);
-            ui.set_style(
-                root,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    fill: Fill::Both,
-                    ..Style::default()
-                },
-            );
-            let header = ui.add_child(root, horizon_ui::panels::PaneHeader::new("Outline"));
-            ui.set_style(
-                header,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(0.0, 0.0),
-                    fill: Fill::Horizontal,
-                    size: vec2(0.0, crate::look::height::HEAD),
-                    ..Style::default()
-                },
-            );
+            let corner = |anchor: Origin| Style { anchor, pivot: Some(anchor), ..Style::default() };
             let mut filter = TextBox::new("").with_clear_on_escape(true);
-            filter.placeholder = "Filter symbols".to_owned();
+            filter.placeholder = "Search names".to_owned();
             let filter = ui.add_child(root, filter);
+            let beside = ORDER_W + space::NEAR + space::TIGHT;
             ui.set_style(
                 filter,
                 Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    position: vec2(0.0, 44.0),
                     fill: Fill::Horizontal,
-                    size: vec2(0.0, 26.0),
-                    margin: Insets::new(8.0, 0.0, 8.0, 0.0),
-                    ..Style::default()
+                    size: vec2(0.0, height::BUTTON - space::HAIR),
+                    margin: Insets::new(space::INNER, 0.0, beside, 0.0),
+                    ..corner(Origin::TopLeft)
                 },
             );
-            let mut sorts = [filter; 3];
-            for (i, sort) in OutlineSort::ALL.into_iter().enumerate() {
-                let mut button = Button::new(sort.label());
-                button.set_flat(true);
-                button.set_selected(sort == current_sort);
-                let id = ui.add_child(root, button);
-                ui.set_style(
-                    id,
-                    Style {
-                        anchor: Origin::TopLeft,
-                        pivot: Some(Origin::TopLeft),
-                        position: vec2(8.0 + i as f32 * 70.0, 74.0),
-                        size: vec2(66.0, 22.0),
-                        ..Style::default()
-                    },
-                );
-                sorts[i] = id;
-            }
-            let list = ui.add_child(root, OutlineList::new());
-            ui.set_style(list, super::below_header(HEADER_H));
-            ui.set_visible(root, false);
-            // Put away or brought back, the pane slides with the side bar as `Horizon.UI`'s drawers do.
-            let _ = ui.set_visual_property(root, "slide", horizon::ui::VisualValue::Text("left"));
-            Widgets {
-                root,
-                filter,
-                list,
-                sorts,
-            }
+            let button = ui.add_child(root, Button::new(order.label()).weighing(Weight::Plain));
+            ui.set_style(button, Style { size: vec2(ORDER_W, height::BUTTON - space::HAIR), margin: Insets::new(0.0, 0.0, space::NEAR, 0.0), ..corner(Origin::TopRight) });
+            ui.set_tooltip(button, Some("As in the file, by name or by kind"));
+            let list = ui.add_child(root, LineList::new("Nothing in this file has a name", None));
+            ui.set_style(list, super::below_header(FILTER_H));
+            Widgets { root, filter, list, order: button }
         });
         self.outline_state.widgets = built;
+        self.outline_state.rows_stale = true;
+    }
+
+    pub(super) fn outline_list(&self) -> Option<WidgetId> {
+        self.outline_state.widgets.map(|widgets| widgets.list)
+    }
+
+    /// What the caret is in, for the line that the outline is folded into.
+    pub(super) fn outline_says(&self) -> String {
+        let outline = &self.outline_state;
+        outline.follow.and_then(|at| outline.items.get(at)).map(|item| item.name.clone()).unwrap_or_default()
     }
 
     /* ---------------------------------------------------------------------------------------- */
     /* Show / hide                                                                              */
     /* ---------------------------------------------------------------------------------------- */
 
-    /// `Ctrl+Shift+O`: shows the outline in the side bar, or closes the side bar when it is what
-    /// it already shows.
+    /// `Ctrl+Shift+O`: opens the outline below the Explorer, or folds it.
     pub(super) fn outline_toggle(&mut self) {
-        if self.outline_state.shown && self.sidebar_visible {
-            self.outline_state.shown = false;
-            self.sidebar_visible = false;
+        if self.sections_shows(Part::Outline) {
+            self.sections_open(Part::Outline, false);
             self.focus_center();
-        } else {
-            self.outline_state.shown = true;
-            self.sidebar_visible = true;
-            self.outline_state.rows_stale = true;
-            self.outline_state.dirty = true;
-            self.outline_state.settle = SETTLE_SECS;
+            return;
         }
-        self.dock
-            .set_tool_panel_visible(crate::dock::SIDEBAR_ID, self.sidebar_visible);
-        self.sync_sidebar_visibility();
-        if self.outline_state.shown {
-            self.outline_take_keyboard();
-        }
-        self.layout_dirty = true;
+        self.reveal_sidebar_view(SidebarView::Explorer);
+        self.sections_open(Part::Outline, true);
+        self.outline_state.rows_stale = true;
+        // What it is about is on its way with the next frame, and a name can be typed before.
+        self.sections_tick();
+        self.outline_take_keyboard();
     }
 
     /// A name can be typed at once.
@@ -276,35 +289,6 @@ impl HexApp {
                 filter.select_all();
             }
         });
-    }
-
-    /// A rail view or another way of showing the side bar was chosen: the outline gives way.
-    pub(super) fn outline_hide(&mut self) {
-        if self.outline_state.shown {
-            self.outline_state.shown = false;
-            self.sync_sidebar_visibility();
-        }
-    }
-
-    /// Shows the outline pane and hides it from `sync_sidebar_visibility`'s point of view: called
-    /// by it with the visibility the other panes ended up with. Returns whether the outline is
-    /// what the side bar shows, so the caller hides the other panes.
-    pub(super) fn outline_covers_sidebar(&self) -> bool {
-        self.outline_state.shown && self.sidebar_visible
-    }
-
-    #[allow(dead_code)]
-    pub(super) fn outline_crumbs_visible(&self) -> bool {
-        self.outline_state.crumbs_shown
-    }
-
-    /// Puts the outline pane's visibility right (called by `sync_sidebar_visibility`).
-    pub(super) fn outline_sync_visibility(&mut self) {
-        let Some(widgets) = self.outline_state.widgets else {
-            return;
-        };
-        let shown = self.outline_state.shown;
-        self.with_sidebar_ui(|ui| ui.set_visible(widgets.root, shown));
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -370,7 +354,6 @@ impl HexApp {
             self.outline_follow();
         }
         self.outline_sync_list();
-        self.outline_sync_rail();
         // With two editors in view each says which file it has, whatever that is.
         let eligible = eligible || self.editor.is_split();
         let group = self.editor.group_in_use();
@@ -461,23 +444,22 @@ impl HexApp {
         let Some(widgets) = self.outline_state.widgets else {
             return;
         };
-        if !self.outline_state.shown || !self.outline_state.rows_stale {
+        if !self.outline_state.rows_stale || !self.sections_shows(Part::Outline) {
             return;
         }
         self.outline_state.rows_stale = false;
         let rows = self.outline_rows();
         let flat = self.outline_state.sort != OutlineSort::Position;
-        let display_rows: Vec<SymbolRow> = rows
+        let lines: Vec<Line> = rows
             .iter()
             .map(|&i| {
                 let it = &self.outline_state.items[i];
                 let is_impl = it.name.starts_with("impl ") || it.name == "impl";
-                SymbolRow {
+                Line {
+                    sign: Some(if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) }),
                     name: it.name.clone(),
-                    kind: it.kind,
-                    kind_label: if is_impl { "impl" } else { it.kind.label() },
+                    says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Quiet)],
                     depth: if flat { 0 } else { it.depth },
-                    is_impl,
                 }
             })
             .collect();
@@ -486,35 +468,18 @@ impl HexApp {
             .follow
             .and_then(|f| rows.iter().position(|&i| i == f));
         let filtered = !self.outline_state.filter.is_empty();
-        let sort_active = self.outline_state.sort;
+        let order = self.outline_state.sort;
         self.outline_state.rows = rows;
         self.with_sidebar_ui(|ui| {
-            for (i, sort) in OutlineSort::ALL.into_iter().enumerate() {
-                if let Some(btn) = ui.get_mut::<Button>(widgets.sorts[i]) {
-                    btn.set_selected(sort == sort_active);
-                }
+            if let Some(button) = ui.get_mut::<Button>(widgets.order) {
+                button.set_text(order.label());
             }
-            if let Some(view) = ui.get_mut::<OutlineList>(widgets.list) {
-                view.set_rows(display_rows);
+            if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
+                list.set_lines(lines);
                 // Of the names that are left the first is lit, for Enter.
-                if let Some(row) = if filtered { Some(0) } else { follow_row } {
-                    view.select_only(row);
-                }
+                list.choose(if filtered { Some(0) } else { follow_row });
             }
         });
-    }
-
-    /// Marks the rail's Structure button as selected while the outline is what the side bar shows.
-    fn outline_sync_rail(&mut self) {
-        let on = self.outline_state.shown && self.sidebar_visible;
-        for &(id, widget) in &self.activity_extra {
-            let want = match id {
-                "structure" => on,
-                "extensions" => self.extensions_is_open(),
-                _ => continue,
-            };
-            crate::look::choose(&mut self.ui, widget, want);
-        }
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -543,14 +508,14 @@ impl HexApp {
             if matches!(action, Action::Submitted(_)) {
                 self.outline_sync_list();
                 let lit =
-                    self.with_sidebar_ui(|ui| ui.get::<OutlineList>(widgets.list)?.selected());
+                    self.with_sidebar_ui(|ui| ui.get::<LineList>(widgets.list)?.chosen());
                 self.outline_go_to_row(lit.flatten());
             }
             return true;
         }
-        if let Some(i) = widgets.sorts.iter().position(|&s| s == widget) {
+        if widget == widgets.order {
             if matches!(action, Action::Pressed) {
-                self.outline_state.sort = OutlineSort::ALL[i];
+                self.outline_state.sort = self.outline_state.sort.next();
                 self.outline_state.rows_stale = true;
             }
             return true;
@@ -574,7 +539,7 @@ impl HexApp {
                 }
             };
             self.with_sidebar_ui(|ui| {
-                if let Some(list) = ui.get_mut::<OutlineList>(widgets.list) {
+                if let Some(list) = ui.get_mut::<LineList>(widgets.list) {
                     list.step(down);
                 }
             });
@@ -617,13 +582,7 @@ impl HexApp {
             match target {
                 Some(CrumbTarget::RevealFile) => {
                     // The explorer, shown (never toggled away), with the file selected in it.
-                    self.outline_state.shown = false;
-                    self.sidebar_view = crate::bridge::SidebarView::Explorer;
-                    self.sidebar_visible = true;
-                    self.dock
-                        .set_tool_panel_visible(crate::dock::SIDEBAR_ID, true);
-                    self.sync_sidebar_visibility();
-                    self.layout_dirty = true;
+                    self.reveal_sidebar_view(SidebarView::Explorer);
                     self.workspace_reveal_active_file();
                 }
                 Some(CrumbTarget::Symbol { line, column }) => self.outline_go(line, column),
@@ -647,7 +606,7 @@ impl HexApp {
                     _ => OutlineSort::Position,
                 };
                 self.outline_state.rows_stale = true;
-                if !self.outline_state.shown {
+                if !self.sections_shows(Part::Outline) {
                     self.outline_toggle();
                 }
                 true

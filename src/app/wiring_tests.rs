@@ -81,7 +81,7 @@ fn a_new_user_gets_the_minimap_with_the_first_long_file() {
 
     app.open_file_at(long, None, None);
     app.guidance_tick(&InputState::default(), 2.0);
-    for feature in [Feature::Outline, Feature::Minimap, Feature::Breadcrumbs] {
+    for feature in [Feature::Minimap, Feature::Breadcrumbs] {
         assert!(app.guidance_is_visible(feature), "{}", feature.key());
     }
     assert!(!app.guidance_is_visible(Feature::Remote));

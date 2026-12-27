@@ -111,7 +111,6 @@ impl HexApp {
             Part::Panel if self.bottom_visible => self.bottom_take_keyboard(),
             Part::Panel => self.dispatch(AppAction::ShowBottomTab(self.bottom_tab)),
             Part::SideBar if self.keyboard_pane().as_deref() == Some(SIDEBAR_ID) => {}
-            Part::SideBar if self.sidebar_visible && self.outline_state.shown => self.outline_take_keyboard(),
             Part::SideBar => {
                 let view = if self.sidebar_view == SidebarView::Settings { SidebarView::Explorer } else { self.sidebar_view };
                 self.dispatch(AppAction::ShowSidebarView(view));

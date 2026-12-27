@@ -42,6 +42,7 @@ mod multibuffer;
 mod navigation;
 mod notebooks;
 mod outline;
+mod sections;
 mod preferences;
 mod preview_tabs;
 mod previews;
@@ -264,6 +265,8 @@ pub struct HexApp {
     designer_state: designer::DesignerState,
     terminal_state: terminal::TerminalState,
     outline_state: outline::OutlineState,
+    /// What stands below the tree of the Explorer.
+    sections: sections::Sections,
     dawn_state: dawn_extras::DawnState,
     testing_state: testing::TestingState,
     dusk_mode_state: dusk_mode::DuskModeState,
@@ -480,6 +483,7 @@ impl HexApp {
             designer_state: designer::DesignerState::default(),
             terminal_state: terminal::TerminalState::default(),
             outline_state: outline::OutlineState::default(),
+            sections: sections::Sections::default(),
             dawn_state: dawn_extras::DawnState::default(),
             testing_state: testing::TestingState::default(),
             dusk_mode_state: dusk_mode::DuskModeState::default(),
@@ -588,6 +592,13 @@ impl HexApp {
         Some(f(&mut pane_ui))
     }
 
+    /// Only looks at what is in the side bar, which doesn't draw anything again.
+    fn read_sidebar_ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
+        let host = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
+        let pane_ui = host.dock_host.ensure_pane_ui(SIDEBAR_ID);
+        Some(f(&pane_ui))
+    }
+
     /// Gives the keyboard to `widget` of the side bar: the side pane of the workbench, then the
     /// widget in it. Without the first the keys keep going to the editor in the centre.
     fn sidebar_take_keyboard(&mut self, widget: Option<WidgetId>) {
@@ -601,14 +612,13 @@ impl HexApp {
         self.with_sidebar_ui(|pane_ui| pane_ui.set_keyboard_focus(widget));
     }
 
-    /// Whether the side bar shows `view` and nothing in front of it.
+    /// Whether the side bar shows `view`.
     fn sidebar_shows(&self, view: SidebarView) -> bool {
-        self.sidebar_visible && self.sidebar_view == view && !self.outline_state.shown
+        self.sidebar_visible && self.sidebar_view == view
     }
 
-    /// Brings a view of the side bar up, also from behind the outline and a mode that hid the panels.
+    /// Brings a view of the side bar up, also from behind a mode that hid the panels.
     fn reveal_sidebar_view(&mut self, view: SidebarView) {
-        self.outline_state.shown = false;
         self.dawn_leave_focus_modes();
         self.sidebar_view = view;
         self.sidebar_visible = true;
@@ -775,6 +785,7 @@ impl HexApp {
             open_files: self.editor.open_paths(),
             sidebar_view: self.sidebar_view,
             sidebar_visible: self.sidebar_visible,
+            open_parts: self.sections.said_open(),
             bottom_tab: self.bottom_tab,
             bottom_visible: self.bottom_visible,
             engine_open: self.engine_has_keys(),
@@ -1257,21 +1268,7 @@ impl HexApp {
     pub(super) fn ensure_sidebar_page_mounted(&mut self, view: SidebarView) {
         match view {
             SidebarView::Explorer if self.explorer_panel.is_none() => {
-                if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let w = pane_ui.add(ExplorerPanel::new(Workspace::default()));
-                    pane_ui.set_style(
-                        w,
-                        Style {
-                            anchor: Origin::TopLeft,
-                            pivot: Some(Origin::TopLeft),
-                            fill: Fill::Both,
-                            ..Default::default()
-                        },
-                    );
-                    w
-                }) {
-                    self.explorer_panel = Some(w);
-                }
+                self.sections_mount();
             }
             SidebarView::Search if self.search_panel.is_none() => {
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
@@ -1330,7 +1327,6 @@ impl HexApp {
             }
             _ => {}
         }
-        self.outline_build();
     }
 
     /// Lazily mounts the bottom dock widgets (`Terminal`, `ProblemsPanel`, `OutputPanel`) on
@@ -1691,7 +1687,6 @@ impl HexApp {
     /// user asks for, not for the ones startup restores.
     fn reveal_explorer_sidebar(&mut self) {
         self.dawn_leave_focus_modes();
-        self.outline_state.shown = false;
         self.sidebar_view = SidebarView::Explorer;
         self.sidebar_visible = true;
         self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
@@ -2643,7 +2638,6 @@ impl HexApp {
             }
             AppAction::NewTerminal => self.terminal_new_tab(None),
             AppAction::RefreshVcs => {
-                self.outline_state.shown = false;
                 self.dawn_leave_focus_modes();
                 self.sidebar_view = SidebarView::SourceControl;
                 self.sidebar_visible = true;
@@ -2890,9 +2884,8 @@ impl HexApp {
         }
         let view = self.sidebar_view;
         self.ensure_sidebar_page_mounted(view);
-        let cover = self.outline_covers_sidebar();
         let (exp, srch, vcs, dbg, set) = (
-            self.explorer_panel,
+            self.sections_page(),
             self.search_panel,
             self.vcs_panel,
             self.debug_panel,
@@ -2900,22 +2893,21 @@ impl HexApp {
         );
         self.with_sidebar_ui(|pane_ui| {
             if let Some(w) = exp {
-                pane_ui.set_visible(w, !cover && view == SidebarView::Explorer);
+                pane_ui.set_visible(w, view == SidebarView::Explorer);
             }
             if let Some(w) = srch {
-                pane_ui.set_visible(w, !cover && view == SidebarView::Search);
+                pane_ui.set_visible(w, view == SidebarView::Search);
             }
             if let Some(w) = vcs {
-                pane_ui.set_visible(w, !cover && view == SidebarView::SourceControl);
+                pane_ui.set_visible(w, view == SidebarView::SourceControl);
             }
             if let Some(w) = dbg {
-                pane_ui.set_visible(w, !cover && view == SidebarView::Tools);
+                pane_ui.set_visible(w, view == SidebarView::Tools);
             }
             if let Some(w) = set {
-                pane_ui.set_visible(w, !cover && view == SidebarView::Settings);
+                pane_ui.set_visible(w, view == SidebarView::Settings);
             }
         });
-        self.outline_sync_visibility();
         self.testing_sync_sidebar_visibility();
         self.shell_sync_dock_panels();
     }
@@ -3508,7 +3500,6 @@ impl HexApp {
                     }
                     let command = match id {
                         "extensions" => Some("extensions.manager"),
-                        "structure" => Some("dawn.outline"),
                         "agents" => Some("agentic.toggle"),
                         _ => None,
                     };
@@ -3590,7 +3581,7 @@ impl HexApp {
                     }
                 }
                 ActionOrigin::Pane(pane) if pane == SIDEBAR_ID => {
-                    if self.outline_handle_pane_action(widget, &action) {
+                    if self.outline_handle_pane_action(widget, &action) || self.sections_handle_action(widget, &action) {
                         continue;
                     }
                     // Source control / graph / merge widgets emit `vcs:*` custom actions.
@@ -3935,6 +3926,7 @@ impl HexApp {
         // Outline, breadcrumbs and the Dawn workflows read the editor while it is unmounted.
         let slow = SlowRender::scope("the open files", "follow");
         self.outline_tick(dt);
+        self.sections_tick();
         self.dawn_tick(dt, c.input);
         self.mount_active_editor();
         self.fit_layout(c.viewport);

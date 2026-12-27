@@ -19,6 +19,9 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **The status bar says things in words:** "2 errors", "Line 64, column 33", "main, 3 changes", what is selected and how many entities the scene has. The bell is there once a notification went away without being read.
 - **The Explorer says more and shows less.** A changed file has the number of lines that came and went, a new one says so, and one with errors says how many. A folded folder says how much is in it. With only one folder open its files begin at the top. The search, and a plus for a file or a folder, are in the head. What else there is for the whole tree, such as Collapse All, Refresh and Show Solution, is behind the three dots that come up under the pointer, and in the menu of a right click below the files.
 - The name of a new file is typed where the file will be, and no longer at the end of the tree.
+- **The Outline and the Time Machine stand below the files,** each folded into a line that says what the caret is in and when the file was saved last. Ctrl+Shift+O opens the Outline and folds it again, and the tree stays in view beside it. Its button in the activity bar is gone. The Time Machine lists the saves of the file with the lines that came and went with each. A click compares one with what you have now, and **Put Back** takes it.
+- The activity bar says at Git how many files are changed.
+- A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
 
 ## Release 17

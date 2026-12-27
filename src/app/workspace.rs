@@ -608,7 +608,6 @@ impl super::HexApp {
             state.set_scope_expanded(!scope.is_empty());
         });
         // Not `ShowSidebarView`, which closes the search when it is what already shows.
-        self.outline_hide();
         self.dawn_leave_focus_modes();
         self.nav_show_search(false);
     }

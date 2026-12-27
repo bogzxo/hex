@@ -144,10 +144,11 @@ fn restore_lines<'a>(
 }
 
 /// One snapshot on disk.
-struct Snapshot {
-    file: PathBuf,
-    when: u64,
-    bytes: u64,
+pub(in crate::app) struct Kept {
+    pub(in crate::app) file: PathBuf,
+    /// When it was saved, in Unix milliseconds.
+    pub(in crate::app) when: u64,
+    pub(in crate::app) bytes: u64,
 }
 
 /// The folder of a file's snapshots.
@@ -157,14 +158,14 @@ fn folder_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// A file's snapshots, the newest first.
-fn snapshots_of(path: &Path) -> Vec<Snapshot> {
+pub(in crate::app) fn kept_of(path: &Path) -> Vec<Kept> {
     let Some(dir) = folder_of(path) else {
         return Vec::new();
     };
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut out: Vec<Snapshot> = entries
+    let mut out: Vec<Kept> = entries
         .flatten()
         .filter_map(|e| {
             let file = e.path();
@@ -172,7 +173,7 @@ fn snapshots_of(path: &Path) -> Vec<Snapshot> {
                 return None;
             }
             let when = file.file_stem()?.to_str()?.parse::<u64>().ok()?;
-            Some(Snapshot {
+            Some(Kept {
                 bytes: e.metadata().map_or(0, |m| m.len()),
                 file,
                 when,
@@ -198,7 +199,7 @@ fn store(path: &Path, text: &str) {
     if !marker.exists() {
         let _ = fs::write(marker, path.to_string_lossy().as_bytes());
     }
-    let existing = snapshots_of(path);
+    let existing = kept_of(path);
     if let Some(newest) = existing.first() {
         if newest.bytes == text.len() as u64
             && fs::read_to_string(&newest.file).is_ok_and(|old| old == text)
@@ -234,6 +235,7 @@ impl HexApp {
                 }
             }
         }
+        self.sections_saved(path);
     }
 
     /// `Ctrl+Alt+H`: looked at again on the next tick, because keys that stay held travel through
@@ -252,7 +254,7 @@ impl HexApp {
             self.set_status("Time Machine needs a saved file", false);
             return;
         };
-        let snapshots = snapshots_of(&path);
+        let snapshots = kept_of(&path);
         if snapshots.is_empty() {
             self.set_status(
                 "No history of this file yet: it is kept from the next save on",
@@ -350,6 +352,7 @@ impl HexApp {
     fn dawn_history_apply(&mut self, path: &Path, text: String, said: &str) {
         if let Some(current) = self.dawn_history_buffer(path) {
             store(path, &current);
+            self.sections_saved(path);
         }
         let done = self.with_editor(|ed| {
             let index = ed
@@ -431,7 +434,7 @@ impl HexApp {
             self.set_status("Time Machine needs a saved file", false);
             return;
         };
-        let snapshots: Vec<(u64, PathBuf)> = snapshots_of(&path)
+        let snapshots: Vec<(u64, PathBuf)> = kept_of(&path)
             .into_iter()
             .map(|s| (s.when, s.file))
             .collect();

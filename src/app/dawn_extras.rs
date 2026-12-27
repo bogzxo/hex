@@ -21,6 +21,7 @@ mod bookmarks;
 mod clips;
 mod focus;
 mod history;
+pub(super) use self::history::{Kept, kept_of};
 // The lesson and the scratchpad's evaluator are self-contained modules of their own; they are
 // declared here, by path, because this module is their only user.
 #[path = "lessons.rs"]
@@ -69,7 +70,7 @@ fn now_unix_ms() -> u64 {
 }
 
 /// `5 min ago`, `2 h ago`, `3 days ago` for a time in Unix milliseconds (C# `HexGit.Ago`).
-fn ago(ms: u64) -> String {
+pub(super) fn ago(ms: u64) -> String {
     let secs = now_unix_ms().saturating_sub(ms) / 1000;
     match secs {
         0..=59 => "just now".to_owned(),

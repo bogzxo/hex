@@ -9,7 +9,6 @@
 2 app/dawn_extras/note.rs
 3 app/documents.rs
 1 app/live_edit.rs
-4 app/outline/symbol_list.rs
 1 app/rename.rs
 1 app/rooms.rs
 1 app/rooms/calls.rs

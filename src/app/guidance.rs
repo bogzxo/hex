@@ -107,7 +107,6 @@ pub(super) fn rail_feature(id: &str) -> Option<Feature> {
         "search" => Some(Feature::SearchView),
         "source_control" => Some(Feature::SourceControl),
         "agents" => Some(Feature::Assistant),
-        "structure" => Some(Feature::Outline),
         "run" => Some(Feature::DebugPanel),
         "testing" => Some(Feature::Testing),
         "extensions" => Some(Feature::Extensions),
@@ -208,9 +207,6 @@ impl HexApp {
         if self.testing_sidebar_active() {
             self.guidance_reveal(Feature::Testing);
         }
-        if self.outline_covers_sidebar() {
-            self.guidance_reveal(Feature::Outline);
-        }
         if self.agentic_is_active() {
             self.guidance_reveal(Feature::Assistant);
         }
@@ -244,8 +240,7 @@ impl HexApp {
         if !self.settings.borrow().minimap {
             self.guidance_reveal(Feature::Minimap);
         }
-        const OF_A_LONG_FILE: [Feature; 3] =
-            [Feature::Outline, Feature::Minimap, Feature::Breadcrumbs];
+        const OF_A_LONG_FILE: [Feature; 2] = [Feature::Minimap, Feature::Breadcrumbs];
         if OF_A_LONG_FILE
             .iter()
             .any(|&feature| !self.guidance_is_visible(feature))

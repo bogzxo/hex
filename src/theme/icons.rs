@@ -18,7 +18,7 @@ pub struct ActivityEntry {
 }
 
 /// The views in the order of the activity bar, from top to bottom.
-pub const ACTIVITY_ENTRIES: [ActivityEntry; 8] = [
+pub const ACTIVITY_ENTRIES: [ActivityEntry; 7] = [
     ActivityEntry {
         id: "explorer",
         icon: Icon::Files,
@@ -41,12 +41,6 @@ pub const ACTIVITY_ENTRIES: [ActivityEntry; 8] = [
         id: "agents",
         icon: Icon::Agent,
         tooltip: "Agents (Ctrl+Alt+A)",
-        view: None,
-    },
-    ActivityEntry {
-        id: "structure",
-        icon: Icon::Outline,
-        tooltip: "Outline (Ctrl+Shift+O)",
         view: None,
     },
     ActivityEntry {

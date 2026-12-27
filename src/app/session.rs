@@ -311,6 +311,7 @@ impl super::HexApp {
         {
             self.sidebar_view = view;
         }
+        self.sections.open_said(&report.open_parts);
         if let Some(tab) = report.bottom_tab {
             self.session_select_bottom_tab(tab);
         }

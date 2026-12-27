@@ -306,6 +306,8 @@ pub struct AppSnapshot {
     pub open_files: Vec<PathBuf>,
     pub sidebar_view: SidebarView,
     pub sidebar_visible: bool,
+    /// The parts below the Explorer that are open, by name.
+    pub open_parts: Vec<String>,
     pub bottom_tab: BottomTab,
     pub bottom_visible: bool,
     /// The Engine workspace is in front and not Dawn.
@@ -321,6 +323,7 @@ impl Default for AppSnapshot {
             open_files: Vec::new(),
             sidebar_view: SidebarView::Explorer,
             sidebar_visible: true,
+            open_parts: Vec::new(),
             bottom_tab: BottomTab::Terminal,
             bottom_visible: false,
             engine_open: false,

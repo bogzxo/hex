@@ -360,6 +360,15 @@ impl super::HexApp {
         self.vcs_state.ci_checks.summary(root.as_deref()).to_owned()
     }
 
+    /// How many files are changed in the repository that is in use.
+    pub(super) fn vcs_changes(&self) -> usize {
+        let vcs = self.vcs.borrow();
+        let active = vcs.active_repository();
+        let used = active.and_then(|root| vcs.repositories().iter().find(|repository| repository.root == root));
+        let used = used.or_else(|| vcs.repositories().first());
+        used.and_then(|repository| repository.status.as_ref()).map_or(0, GitStatus::changed_files)
+    }
+
     /// Returns the active repository's branch label for the status bar (handles detached HEAD).
     pub(super) fn vcs_branch_label(&self) -> String {
         let vcs = self.vcs.borrow();
