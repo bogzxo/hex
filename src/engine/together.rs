@@ -219,7 +219,7 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
     let next = match property.range {
         // Who typed a value beyond the slider doesn't lose it at the first touch.
         Some(range) => {
-            let next = property.unit.even(value + by, range, inspector::whole(&property.key));
+            let next = property.unit.even(f64::from(value + by), [range.0, range.1].map(f64::from), inspector::whole(&property.key)) as f32;
             next.clamp(range.0.min(value), range.1.max(value))
         }
         None if solid => round(value + by, 1000.0),

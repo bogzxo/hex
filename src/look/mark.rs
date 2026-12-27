@@ -7,7 +7,8 @@ use glam::Vec2;
 use horizon::desktop::icon_frame;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
-use horizon_ui::{Paint, Widget};
+use horizon_input::{Event, InputEvent, MouseButton, Phase};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 /// An icon file of Windows with a drawing for each size. The program and its windows have the same one.
 pub const FILE: &[u8] = include_bytes!("../../assets/mark/hexrs.ico");
@@ -33,7 +34,11 @@ pub fn paint(canvas: &mut Canvas, area: Rect, opacity: f32) {
 }
 
 /// The mark as a widget of its own.
-pub struct Mark;
+#[derive(Default)]
+pub struct Mark {
+    /// Whether a press on it is for something, and says [`Action::Pressed`].
+    pub opens: bool,
+}
 
 impl Widget for Mark {
     fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
@@ -42,6 +47,29 @@ impl Widget for Mark {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         paint(ctx.canvas, ctx.bounds, 1.0);
+    }
+
+    fn hit_test_visible(&self) -> bool {
+        self.opens
+    }
+
+    fn leaves_focus(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
+        self.opens.then_some(Cursor::Pointer)
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        if let InputEvent::Pointer(pointer) = &event.event
+            && pointer.phase == Phase::Down
+            && pointer.button == MouseButton::Left
+            && ctx.bounds.contains(pointer.position)
+        {
+            ctx.emit(Action::Pressed);
+            ctx.consume();
+        }
     }
 }
 

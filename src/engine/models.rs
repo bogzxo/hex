@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::Affine3;
+use horizon::assets3d::thumbnails::{ThumbnailScene, ThumbnailStore, too_large, triangles};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
 use horizon::render3d::GpuLayer;
@@ -16,9 +17,7 @@ use horizon::render3d::nanite::{CollisionMesh, CookOptions};
 use horizon_graphics::Image;
 
 use super::document::{Document, field_value, unquote};
-use super::model_picture::Shape;
-use super::model_thumbs::{is_large, triangles};
-use super::thumb_store::ThumbStore;
+use super::thumbs;
 
 const MESH: &str = "Mesh3D";
 
@@ -34,7 +33,7 @@ pub(super) struct Models {
     models: HashMap<String, Model>,
     /// Which of them each viewport has, by its layer.
     needed: HashMap<GpuLayer, Vec<String>>,
-    kept: ThumbStore,
+    kept: ThumbnailStore,
     /// The text they were found in.
     revision: Option<u64>,
     /// Pictures of models that are too large to be read for their cards alone, drawn on a thread of their own.
@@ -102,7 +101,7 @@ impl Models {
             root: root.to_owned(),
             models: HashMap::new(),
             needed: HashMap::new(),
-            kept: ThumbStore::of_hex(),
+            kept: thumbs::kept(),
             revision: None,
             pictures: channel(),
             drawing: 0,
@@ -202,7 +201,7 @@ impl Models {
             let file = self.root.join(AssetPath::new(path).file());
             match library.update(model.ticket).or_else(|| library.state(model.ticket)) {
                 Some(CookState::Ready(cooked)) => {
-                    if is_large(&file).is_some() {
+                    if too_large(&file).is_some() {
                         let says = triangles(cooked.mesh.header().source_triangles);
                         news.push(News::Says(file.clone(), says.clone()));
                         ready.push((file, says, cooked.clone()));
@@ -221,9 +220,9 @@ impl Models {
             let (count, send, kept) = (ready.len(), self.pictures.0.clone(), self.kept.clone());
             let draw = move || {
                 for (file, says, cooked) in ready {
-                    let mut shape = Shape::default();
-                    shape.add_model(Affine3::IDENTITY, &cooked, None);
-                    let picture = shape.draw();
+                    let mut scene = ThumbnailScene::new(thumbs::LARGE);
+                    scene.add_model(Affine3::IDENTITY, &cooked, None);
+                    let picture = scene.draw();
                     if let Some(picture) = &picture {
                         kept.keep(&file, vec![file.clone(), file.with_extension("bin")], &says, picture);
                     }

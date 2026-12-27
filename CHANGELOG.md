@@ -33,6 +33,7 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - The line between the text and its preview, between two editors, and the bar over a preview go with the arrow keys too. Text and preview one below the other can be given other sizes as well.
 - **Notifications say first what it is about, then the reason, then what can be done.** Of several questions one is there at a time. What only tells something goes after five seconds, and not while the pointer is on it.
 - **A question whether code may run says the whole path of its folder,** and none of its answers stands out. Ctrl+Shift+A brings the keyboard to it, where Enter is **Not Now** and the arrow keys go to the other answer. It used to say yes right away.
+- **The row above the text always shows where you are.** In a narrow window the first folders make room for an ellipsis, where it used to leave out the name the caret is in. The arrow keys go along it, and Enter goes to a part.
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.

@@ -1031,7 +1031,7 @@ impl Out {
         );
         let view = ui.add(EngineWorkspaceView::new());
         ui.set_z(view, 1);
-        let mark = ui.add(Mark);
+        let mark = ui.add(Mark::default());
         ui.set_z(mark, 2);
         ui.set_style(
             mark,

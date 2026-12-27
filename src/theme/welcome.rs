@@ -351,7 +351,7 @@ impl WelcomeView {
         let scroll = ui.add_child(root, ScrollPanel::new());
 
         // Sized from the first frame on, so that it never fills the page.
-        let icon = ui.add_child(scroll, Mark);
+        let icon = ui.add_child(scroll, Mark::default());
         place(ui, icon, 0.0, 0.0, ICON_SIDE, ICON_SIDE);
 
         let mut lbl_hex = Label::new("Hex");

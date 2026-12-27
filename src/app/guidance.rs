@@ -6,11 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use glam::Vec2;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon_input::{Event, InputEvent, InputState, MouseButton, Phase};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget, WidgetId};
+use horizon_input::{InputState, MouseButton};
+use horizon_ui::{Action, WidgetId};
 
 use super::HexApp;
 use super::lightness::{ACTION_CLOSE, CARD_W, Helper, Lightness, LightnessCard};
@@ -21,8 +20,6 @@ use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
 
 /// The terminal tab an install started from the readiness line runs in.
 pub(super) const INSTALL_TAB: &str = "readiness\ninstall";
-/// [`Action::Custom`] the Hex mark emits.
-const ACTION_OPEN_CARD: &str = "lightness.open";
 /// Where the card stands among the widgets of the window: above every floating window.
 const CARD_Z: i32 = 900;
 
@@ -58,32 +55,6 @@ impl Default for GuidanceState {
             data_dir: None,
             problems: Vec::new().into(),
             explanations: Vec::new(),
-        }
-    }
-}
-
-/// The clickable area over the Hex mark in the title bar. It paints nothing.
-struct MarkButton;
-
-impl Widget for MarkButton {
-    fn measure(&self, _font: &horizon_graphics::Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<Cursor> {
-        Some(Cursor::Pointer)
-    }
-
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if let InputEvent::Pointer(p) = &event.event
-            && p.phase == Phase::Down
-            && p.button == MouseButton::Left
-            && ctx.bounds.contains(p.position)
-        {
-            ctx.emit(Action::Custom(ACTION_OPEN_CARD.to_owned()));
-            ctx.consume();
         }
     }
 }
@@ -298,35 +269,14 @@ impl HexApp {
     // Proof of Lightness
     // ------------------------------------------------------------------------------------------
 
-    /// Puts the clickable area over the Hex mark, `side` wide at `position`.
-    pub(super) fn guidance_mount_mark(&mut self, position: Vec2, side: f32, z: i32) {
-        if let Some(id) = self.guidance.mark {
-            if let Some(style) = self.ui.style_mut(id) {
-                style.position = position;
-            }
-            return;
-        }
-        let id = self.ui.add(MarkButton);
-        self.ui.set_style(
-            id,
-            Style {
-                anchor: Origin::TopLeft,
-                pivot: Some(Origin::TopLeft),
-                position,
-                size: vec2(side, side),
-                ..Style::default()
-            },
-        );
-        self.ui.set_z(id, z);
-        self.ui.set_tooltip(id, Some("Performance Overview"));
-        self.guidance.mark = Some(id);
+    /// The mark in the title bar opens the card.
+    pub(super) fn guidance_take_mark(&mut self, mark: WidgetId) {
+        self.ui.set_tooltip(mark, Some("Performance Overview"));
+        self.guidance.mark = Some(mark);
     }
 
     pub(super) fn guidance_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Action::Custom(name) = action else {
-            return false;
-        };
-        if self.guidance.mark == Some(widget) && name == ACTION_OPEN_CARD {
+        if self.guidance.mark == Some(widget) && *action == Action::Pressed {
             if self.guidance.lightness.is_open() {
                 self.guidance_close_card();
             } else {
@@ -334,7 +284,7 @@ impl HexApp {
             }
             return true;
         }
-        if self.guidance.card == Some(widget) && name == ACTION_CLOSE {
+        if self.guidance.card == Some(widget) && matches!(action, Action::Custom(name) if name == ACTION_CLOSE) {
             self.guidance_close_card();
             return true;
         }

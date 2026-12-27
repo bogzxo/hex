@@ -9,18 +9,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::Vec2;
+use horizon::assets3d::thumbnails::{ModelThumbnail, ModelThumbnails};
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
-use self::cards::Grid;
 use self::clip_files::{ClipFiles, Clips};
 use super::anim_editor::AnimEditor;
 use super::listing::{Stamp, stamp};
-use super::model_thumbs::{About, ModelThumbs};
 use super::runtime::WorkerTaskSpan;
-use super::thumb_store::ThumbStore;
-use super::thumbs::{Performer, ThumbCache};
+use super::thumbs::{self, Performer, ThumbCache};
 use super::{Hit, Region};
+use horizon_ui::lists::CardLayout;
 use horizon_ui::look::files::{self, Kind};
 use horizon_ui::look::parts;
 use horizon_ui::look::{Density, Rows, State, height, space};
@@ -353,7 +352,7 @@ pub(super) struct AssetsDock {
     reasons: HashMap<PathBuf, Rc<str>>,
     clips: ClipFiles,
     /// The thumbnails of the models of the project, from its folder on.
-    models: Option<(PathBuf, ModelThumbs)>,
+    models: Option<(PathBuf, ModelThumbnails)>,
     /// The models without a thumbnail that are on show, or if all of those have one, the next ones of the folder.
     bare: RefCell<Vec<PathBuf>>,
     /// How far the list of markers can be scrolled.
@@ -371,7 +370,7 @@ impl Default for AssetsDock {
             project: String::new(),
             is_deep: false,
             chosen_folder: None,
-            size: cards::USUAL,
+            size: CardLayout::USUAL,
             rows_now: Cell::new(Rows { line: row, field: row, list: row, part: row }),
             offset: 0.0,
             files: Vec::new(),
@@ -440,12 +439,12 @@ impl AssetsDock {
         let is_new = !news.is_empty();
         for (file, about) in news {
             match about {
-                About::Picture(picture, says) => {
+                ModelThumbnail::Drawn(picture, says) => {
                     self.say(file.clone(), &says);
                     thumbs.give(file, picture);
                 }
-                About::Says(says) => self.say(file, &says),
-                About::Broken(why) => self.cannot_show(file, &why),
+                ModelThumbnail::Says(says) => self.say(file, &says),
+                ModelThumbnail::Broken(why) => self.cannot_show(file, &why),
             }
         }
         (is_new, more)
@@ -580,7 +579,7 @@ impl AssetsDock {
         self.chosen_folder = None;
         self.files = files;
         if self.models.as_ref().map(|(of, _)| of.as_path()) != root {
-            self.models = root.map(|root| (root.to_owned(), ModelThumbs::new(root, ThumbStore::of_hex())));
+            self.models = root.map(|root| (root.to_owned(), ModelThumbnails::new(root, thumbs::LARGE, thumbs::kept())));
             self.notes.clear();
             self.reasons.clear();
         }
@@ -730,7 +729,7 @@ impl AssetsDock {
             Tab::Markers => self.over.get(),
             Tab::Assets => {
                 let count = self.shown().len();
-                Grid::new(self.size, count, body.size(), rows.list).overflow(count, body.height)
+                CardLayout::new(self.size, count, body.size(), rows.list).overflow(count, body.height)
             }
             Tab::Console => self.console_overflow(rows, body.height),
             Tab::Profiler => self.profiler_overflow(rows, body.height),

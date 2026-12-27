@@ -295,8 +295,6 @@ impl HexApp {
                 .is_some_and(|style| style.position.x != start);
             if let Some(style) = icon.filter(|_| moved).and_then(|id| self.ui.style_mut(id)) {
                 style.position.x = start;
-                let at = style.position;
-                self.guidance_mount_mark(at, 0.0, 0);
                 if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
                     bar.leading_inset = start + 30.0;
                 }
@@ -313,8 +311,8 @@ impl HexApp {
             bar.leading_inset = start + 30.0;
         }
         let y = ((height - MARK) * 0.5).max(0.0).round();
-        self.guidance_mount_mark(vec2(start, y), MARK, PILL_Z + 1);
-        let id = self.ui.add(Mark);
+        let id = self.ui.add(Mark { opens: true });
+        self.guidance_take_mark(id);
         self.ui.set_style(
             id,
             Style {

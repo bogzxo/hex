@@ -6,19 +6,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use horizon::prelude::*;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_layout::{Direction, Fill, Layout, Style};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Ui, Widget, WidgetId};
+use horizon_ui::containers::Group;
+use horizon_ui::lists::{LineList, ListLine};
+use horizon_ui::panels::Collapsible;
+use horizon_ui::{Action, Ui, WidgetId};
 
-mod lines;
-
-pub(super) use self::lines::{Line, LineList};
 use super::HexApp;
 use super::dawn_extras::{Kept, ago, kept_of};
 use crate::bridge::SidebarView;
-use horizon_ui::look::parts;
-use horizon_ui::look::{corner, height, line, space};
+use horizon_ui::look::{height, line};
 use horizon_ui::theme::Tone;
 use crate::vcs::diff::{diff_lines, split_diff_lines};
 use crate::workspace::{ExplorerPanel, Workspace};
@@ -146,72 +143,6 @@ fn lines_of_each(kept: &[Kept]) -> Vec<Option<[usize; 2]>> {
     lines
 }
 
-/// What holds parts one below the other and is nothing to see itself.
-struct Page;
-
-impl Widget for Page {
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
-        Vec2::ZERO
-    }
-
-    fn paint(&self, _ctx: &mut Paint<'_>) {}
-}
-
-/// The line with the name of a part, which folds it.
-struct Head {
-    part: Part,
-    says: String,
-    is_open: bool,
-}
-
-impl Widget for Head {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        Vec2::new(available.x, height::HEAD + line::THIN)
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        bounds.contains(point).then_some(Cursor::Pointer)
-    }
-
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (t, area) = (ctx.theme, ctx.bounds);
-        ctx.canvas.fill_rect(area, t.panel());
-        parts::rule(ctx.canvas, t, area.x, area.y, area.width);
-        let place = Rect::new(area.x + space::NEAR, area.y + line::THIN + space::TIGHT, area.width - space::NEAR * 2.0, area.height - line::THIN - space::TIGHT * 2.0);
-        if ctx.hovered {
-            parts::row(ctx.canvas, t, place, false, 1.0);
-        }
-        if ctx.focus_visible() {
-            parts::ring(ctx.canvas, t, place, corner::FIELD);
-        }
-        let words = Rect::new(area.x + space::EDGE, place.y, (area.width - space::EDGE * 2.0).max(0.0), place.height);
-        parts::part(ctx.canvas, ctx.font, t, words, self.part.name(), &self.says, self.is_open);
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        let is_pressed = match &event.event {
-            InputEvent::Pointer(pointer) => {
-                pointer.phase == Phase::Down && pointer.button == MouseButton::Left && ctx.bounds.contains(pointer.position)
-            }
-            InputEvent::Key { key: Key::Enter | Key::KeypadEnter | Key::Space, down: true, .. } => ctx.focused,
-            _ => false,
-        };
-        if is_pressed {
-            ctx.emit(Action::Pressed);
-            ctx.consume();
-            ctx.redraw();
-        }
-    }
-}
-
 /// One below the other, as wide as the page and `high`.
 fn below(high: f32) -> Style {
     Style { anchor: Origin::TopLeft, pivot: Some(Origin::TopLeft), fill: Fill::Horizontal, size: vec2(0.0, high), ..Style::default() }
@@ -222,7 +153,7 @@ impl HexApp {
     pub(super) fn sections_mount(&mut self) {
         let open = self.sections.open;
         let made = self.with_sidebar_ui(|ui| {
-            let page = ui.add(Page);
+            let page = ui.add(Group);
             let stack = Layout::Stack { direction: Direction::Vertical, spacing: 0.0, stretch: true };
             ui.set_style(
                 page,
@@ -232,14 +163,16 @@ impl HexApp {
             // It has the room that the parts leave, however many files it shows.
             ui.set_style(tree, Style { grow: 1.0, ..below(1.0) });
             let part = |ui: &mut Ui, part: Part| {
-                let head = ui.add_child(page, Head { part, says: String::new(), is_open: open[part as usize] });
+                // The lines are a list of their own beside it, which scrolls, so it has nothing in it to fold.
+                let head = Collapsible::new(part.name()).with_rule().with_expanded(open[part as usize]);
+                let head = ui.add_child(page, head);
                 ui.set_style(head, below(height::HEAD + line::THIN));
                 head
             };
             let outline_head = part(ui, Part::Outline);
             let outline = ui.add_child(page, super::outline::OutlineKeys);
             let saves_head = part(ui, Part::TimeMachine);
-            let saves = ui.add_child(page, LineList::new("It is kept from the next save on", Some("Put Back")));
+            let saves = ui.add_child(page, LineList::new("It is kept from the next save on").with_offer("Put Back"));
             for body in [outline, saves] {
                 ui.set_style(body, below(1.0));
                 ui.set_visible(body, false);
@@ -317,7 +250,7 @@ impl HexApp {
                 ui.is_visible(widgets.heads[at]) == has_file
                     && ui.is_visible(widgets.bodies[at]) == is_seen[at]
                     && ui.style(widgets.bodies[at]).is_some_and(|style| style.size.y == high(ui, at))
-                    && ui.get::<Head>(widgets.heads[at]).is_some_and(|head| head.says == says[at] && head.is_open == open[at])
+                    && ui.get::<Collapsible>(widgets.heads[at]).is_some_and(|head| head.says == says[at] && head.is_expanded() == open[at])
             })
         });
         // A window whose widgets nobody touches isn't drawn again.
@@ -337,9 +270,9 @@ impl HexApp {
                 if let Some(style) = ui.style_mut(widgets.bodies[at]) {
                     style.size.y = high;
                 }
-                if let Some(head) = ui.get_mut::<Head>(widgets.heads[at]) {
+                if let Some(head) = ui.get_mut::<Collapsible>(widgets.heads[at]) {
                     head.says.clone_from(&says[at]);
-                    head.is_open = open[at];
+                    head.set_expanded(open[at]);
                 }
             }
         });
@@ -349,8 +282,10 @@ impl HexApp {
     pub(super) fn sections_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
         let Some(widgets) = self.sections.widgets else { return false };
         if let Some(part) = Part::ALL.into_iter().find(|part| widgets.heads[*part as usize] == widget) {
-            if matches!(action, Action::Pressed) {
-                self.sections_open(part, !self.sections.is_open(part));
+            let head = widget;
+            let is_open = self.read_sidebar_ui(|ui| ui.get::<Collapsible>(head).map(Collapsible::is_expanded)).flatten();
+            if let Some(is_open) = is_open.filter(|_| matches!(action, Action::Changed)) {
+                self.sections_open(part, is_open);
             }
             return true;
         }
@@ -375,7 +310,7 @@ impl HexApp {
     }
 }
 
-fn save_line(kept: &Kept, lines: Option<[usize; 2]>) -> Line {
+fn save_line(kept: &Kept, lines: Option<[usize; 2]>) -> ListLine {
     let says = match lines {
         Some([came, went]) => [(came, '+', Tone::Success), (went, '\u{2212}', Tone::Danger)]
             .into_iter()
@@ -384,7 +319,7 @@ fn save_line(kept: &Kept, lines: Option<[usize; 2]>) -> Line {
             .collect(),
         None => Vec::new(),
     };
-    Line { sign: None, name: ago(kept.when), says, depth: 0 }
+    ListLine { name: ago(kept.when), says, ..ListLine::default() }
 }
 
 #[cfg(test)]

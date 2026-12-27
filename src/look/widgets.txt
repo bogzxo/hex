@@ -22,6 +22,7 @@ hex HidlProjectConfigWindow, the settings of a HIDL project
 hex HidlRefWindow, the reference of HIDL
 hex HidlValuesPanel, the values of a running script
 hex LightnessCard, what the program itself takes in memory and time
+hex LocalAiWindow, the models on this computer that Hex can write with, drawn with the controls of Horizon UI
 hex Mark, the mark of HexRS
 hex MergeConflictView, the versions of a conflict
 hex MorphPicture, a picture that travels from the assets to the scene
@@ -33,6 +34,7 @@ hex PublishDialog, a game made ready to be passed on
 hex QuickLookView, a file from the Explorer without opening it
 hex ReadinessBar, a tool that is missing for the open file
 hex RebaseView, the commits of a rebase
+hex RenameCard, a new name for a symbol with the places that will have it
 hex ScriptRunsWindow, the scripts of the Command Palette and what they did
 hex SearchPanel, hits in the files of a project
 hex SettingsPanel, the settings of Hex
@@ -46,15 +48,6 @@ hex Terminal, the tabs and panes around the terminal of Horizon UI
 hex TestExplorerPanel, the tests of a project
 hex TimelineBar, the ticks of a debugged game
 horizon CommandPaletteView, the better one of two, takes the place of the older one there
-horizon CrumbGround, part of a path whose folders can be pressed
-horizon CrumbPiece, part of a path whose folders can be pressed
-horizon CrumbSeparator, part of a path whose folders can be pressed
-horizon Head, the name of a part that folds
-horizon LineList, a list with signs, depth and numbers at the right
-horizon LocalAiWindow, nothing to do with an editor but its texts
-horizon MarkButton, a place to press over something that is drawn already
-horizon Page, holds parts one below the other
 horizon PairView, two versions of an image
 horizon PictureView, goes into the image view that is there
 horizon PromptWidget, a question with a field or a list
-horizon RenameCard, a name typed where it stands

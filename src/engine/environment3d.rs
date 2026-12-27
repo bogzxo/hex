@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use glam::{Vec2, Vec3};
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
+use horizon_ui::units::clock;
 use horizon_ui::{Paint, Theme};
 
 use super::document::{Document, FileChange, Write, entries_of, field_value, measure, quoted};
 use super::inspector::{self, Inspector, Item, Property};
 use super::presets3d::{self, Preset, Presets, Sky, sky_at};
 use super::project_names::why_no_name;
-use super::units::clock;
 use super::{Drag, Edit, EngineWorkspaceView, Hit, Region, schema3d};
 use horizon_ui::look::parts::{self, Face, Variant};
 use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
@@ -360,7 +360,7 @@ impl Control {
                 let time = Rect::new(head.right() - CLOCK, head.center().y - height::CHIP * 0.5, CLOCK, height::CHIP);
                 if let Some(hours) = hours {
                     parts::field(canvas, t, time, true, State::Rest);
-                    parts::word_in_middle(canvas, font, time, &clock(hours), text::NAME, t.ink());
+                    parts::word_in_middle(canvas, font, time, &clock(f64::from(hours)), text::NAME, t.ink());
                     let none = Rect::new(time.x - height::BUTTON, head.y, height::BUTTON, height::BUTTON);
                     parts::sign(canvas, none, Icon::CLOSE, icon::USUAL, if over(none) == State::Over { t.ink() } else { t.quiet() });
                     press(none, Press::NoTime, "Takes the time of day out. The scene's DirectionalLight3D is its sun again");
@@ -1043,7 +1043,6 @@ mod tests {
     use horizon_input::{InputEvent, MouseButton};
 
     use super::super::script_saved_tests::Shown;
-    use super::super::units;
     use super::*;
 
     const SCENE: &str = "scene 3d\n\nentity Block {\n    position: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n\n\
@@ -1099,7 +1098,7 @@ mod tests {
                 Of::Rest => {}
             }
         }
-        assert!(WEATHER.iter().chain(&LOOK).all(|key| units::of(ENVIRONMENT, key).is_some()));
+        assert!(WEATHER.iter().chain(&LOOK).all(|key| horizon::components3d::field_measure(ENVIRONMENT, key).is_some()));
     }
 
     #[test]
