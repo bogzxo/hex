@@ -85,6 +85,7 @@ use horizon_tooling::{
     SemanticKind, SemanticModifiers,
 };
 
+use super::commands::shortcut_for_command_id;
 use super::rename::RenamePrompt;
 use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
@@ -92,6 +93,7 @@ use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestM
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::editor::TabId;
 use crate::engine::thumbs::{Thumb, ThumbCache};
+use crate::settings::keys_shown;
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
 use crate::tools::lsp::{LspCompleted, RequestId};
@@ -702,8 +704,12 @@ impl super::HexApp {
             .map(|(age, label)| (label.clone(), (RECENT_COMPLETIONS - age) as i64))
             .collect();
         let language = language_of(&snap.path);
+        let card_keys = shortcut_for_command_id("lsp.trigger_completion", &self.keybindings.borrow())
+            .map(keys_shown)
+            .unwrap_or_default();
         let fed = self
             .with_mounted_editor(|ed| {
+                ed.services_mut().set_completion_card_keys(card_keys);
                 feed_completions(ed, &items, encoding, caret, &recent, language)
             })
             .unwrap_or(false);

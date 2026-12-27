@@ -605,7 +605,7 @@ impl super::super::HexApp {
         // the center: toolbar and scrubber
         // The breadcrumb bar covers the top of the editor area, so the time ribbon goes under it
         // and the toolbar under the ribbon
-        let under_crumbs = if self.outline_crumbs_visible() {
+        let under_crumbs = if self.outline_crumbs_height() > 0.0 {
             CRUMB_H
         } else {
             0.0

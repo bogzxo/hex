@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Font, TextOptions};
+use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, PointerKind, ScrollUnit};
 use horizon_ui::settings::LineEdit;
 use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
@@ -2215,32 +2215,6 @@ impl ExplorerPanel {
         }
     }
 
-    fn draw_codicon_glyph(
-        canvas: &mut horizon_graphics::Canvas,
-        name: &str,
-        rect: Rect,
-        color: Color,
-        scale: f32,
-    ) {
-        let Some(ch) = icon_char(name).or_else(|| icon_char(icon_names::FILE)) else {
-            return;
-        };
-        let mut buf = [0u8; 4];
-        let glyph = ch.encode_utf8(&mut buf);
-        let px = rect.width.min(rect.height).max(1.0);
-        let icons = Font::icons();
-        let layout = icons.layout_shared(glyph, px, &TextOptions::default());
-        let pos = rect.min() + (rect.size() - layout.size) * 0.5;
-        canvas.draw_text(
-            &icons,
-            &layout,
-            Vec2::new(pos.x.round(), pos.y.round()),
-            px,
-            scale.max(1.0),
-            color,
-        );
-    }
-
     fn paint_header(&self, ctx: &mut Paint<'_>) {
         let header = self.header_rect(ctx.bounds);
         let title = match self.workspace.view_mode() {
@@ -2911,8 +2885,7 @@ impl Widget for ExplorerPanel {
                     let strength = if *enabled { 1.0 } else { OFF };
                     let faded = |ink: Color| if is_over { t.chosen_ink() } else { ink.with_alpha(ink.a * strength) };
                     let sign = Rect::new(row_rect.x + space::INNER, y, icon::USUAL, h);
-                    let sign = Rect::new(sign.x, sign.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                    Self::draw_codicon_glyph(ctx.canvas, icon, sign, faded(t.quiet()), ctx.scale);
+                    parts::codicon(ctx.canvas, sign, icon, icon::USUAL, faded(t.quiet()));
                     let x = sign.right() + space::INNER;
                     let words = Rect::new(x, y, (row_rect.right() - space::INNER - x).max(0.0), h);
                     let end = if shortcut.is_empty() {
@@ -2951,13 +2924,7 @@ impl Widget for ExplorerPanel {
                     } else {
                         t.quiet()
                     };
-                    Self::draw_codicon_glyph(
-                        ctx.canvas,
-                        icon_names::CLOSE,
-                        clear_rect,
-                        clear_color,
-                        ctx.scale,
-                    );
+                    parts::sign(ctx.canvas, clear_rect, Icon::Close, icon::ARROW, clear_color);
                 }
             }
             y += h;

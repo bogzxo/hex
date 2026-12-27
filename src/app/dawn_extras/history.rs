@@ -312,7 +312,7 @@ impl HexApp {
     }
 
     /// A snapshot opened side by side with the buffer of its file, the snapshot on the left.
-    pub(super) fn dawn_history_compare(&mut self, snapshot: &Path) {
+    pub(in crate::app) fn dawn_history_compare(&mut self, snapshot: &Path) {
         let Some(path) = self.dawn_history_target() else {
             return;
         };
@@ -337,7 +337,7 @@ impl HexApp {
 
     /// A snapshot put in the buffer of its file. What was in the buffer is kept as a snapshot first,
     /// so the restore can be taken back.
-    pub(super) fn dawn_history_restore(&mut self, snapshot: &Path) {
+    pub(in crate::app) fn dawn_history_restore(&mut self, snapshot: &Path) {
         let Some(path) = self.dawn_history_target() else {
             return;
         };

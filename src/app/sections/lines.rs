@@ -110,11 +110,8 @@ impl LineList {
         let ink = if is_chosen { t.chosen_ink() } else { t.ink() };
         let mut x = place.x + space::INNER + line.depth as f32 * space::STEP;
         if let Some((sign, kind)) = line.sign {
-            if let Some(sign) = crate::theme::icon_char(sign) {
-                let ink = if kind == SyntaxKind::Name { ink } else { syntax_color(t, kind) };
-                let area = Rect::new(x, place.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-                horizon_ui::display::draw_codicon(canvas, sign, area, ink, 1.0);
-            }
+            let ink = if kind == SyntaxKind::Name { ink } else { syntax_color(t, kind) };
+            parts::codicon(canvas, Rect::new(x, place.y, icon::USUAL, place.height), sign, icon::USUAL, ink);
             x += icon::USUAL + space::INNER;
         }
         let mut room = Rect::new(x, place.y, (place.right() - space::INNER - x).max(0.0), place.height);

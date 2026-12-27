@@ -86,6 +86,13 @@ pub fn sign(canvas: &mut Canvas, area: Rect, icon: Icon, px: f32, ink: Color) {
     glyph(canvas, area, font, character, px, ink);
 }
 
+/// The same with a Codicon by its name, for what a language server or a theme calls it.
+pub fn codicon(canvas: &mut Canvas, area: Rect, name: &str, px: f32, ink: Color) {
+    if let Some(character) = horizon_ui::display::codicon_char(name) {
+        glyph(canvas, area, &Font::icons(), character, px, ink);
+    }
+}
+
 /// The same with a character of any font of icons.
 pub(super) fn glyph(canvas: &mut Canvas, area: Rect, font: &Font, character: char, px: f32, ink: Color) {
     let mut bytes = [0; 4];
