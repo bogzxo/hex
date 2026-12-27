@@ -72,11 +72,11 @@ PicturePreview::new() -> Self
 PictureSummary { name, width, height, bytes }.status() -> String     // "{name}, {w} by {h}"
 LoadedPicture::open(&Path, max_edge: Option<u32>) / open_in_scope(&Path, &PreviewScope, Option<u32>)
 PictureError::{NotAPicture, Outside, TooLarge, Unreadable}
-PictureTransform  // pure zoom/pan model: fit_scale, shown, percent, fit, actual, cover, zoom_by, pan_by, smart_zoom, image_rect
+PictureView::view() -> &ImageView        // zoom, pan and turns are horizon_ui::image_view
 ```
 
 Controls: wheel zooms round the pointer, `+`/`-`, `0` fit, `1` actual size, arrows pan 40 px, drag pans,
-double click / smart zoom toggles fit and 1:1, zoom 5 %..3200 %. `PictureView::close_on_escape` (default false)
+double click / smart zoom toggles fit and 1:1, zoom 5 %..3200 %. The corner says the color under the pointer. `PictureView::close_on_escape` (default false)
 makes Escape send `Action::Custom(PICTURE_CLOSE)`.
 
 ## PreviewScope (path confinement)

@@ -23,7 +23,7 @@ use horizon_core::{Insets, Origin, Rect};
 use horizon_graphics::Font;
 use horizon_layout::Style;
 use horizon_ui::controls::Button;
-use horizon_ui::display::{ImageFit, ImageView};
+use horizon_ui::image_view::{ImageFit, ImageView};
 use horizon_ui::panels::{Panel, ScrollPanel};
 use horizon_ui::rich_text::{RichText, rich_plain};
 use horizon_ui::{Action, Ui, Widget, WidgetId};

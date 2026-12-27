@@ -7,15 +7,15 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+use horizon_ui::image_view::{GRID_FROM, Zoom, check_colors, paint_checks, paint_grid, room_in};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
-use super::picture::{
-    DOUBLE_CLICK_SECONDS, DOUBLE_CLICK_SLOP, GRID_FROM_ZOOM, HUD_MARGIN, LoadedPicture, PictureTransform, SMOOTH_FROM,
-    VIEW_PADDING, file_size_text, look_round, paint_checkerboard, paint_pixel_grid, paint_wipe, room_in, wheel_zoom,
-};
+use super::picture::{HUD_MARGIN, LoadedPicture, SMOOTH_FROM, file_size_text, paint_wipe};
 
 /// Two images of more pixels than this together aren't compared pixel by pixel.
 const MOST_COMPARED: u64 = 1 << 26;
+/// The room around an image.
+const PADDING: f32 = 24.0;
 /// How near the pointer has to be to the line between two versions to take hold of it.
 const WIPE_REACH: f32 = 10.0;
 /// The space between two versions that stand beside each other.
@@ -172,15 +172,12 @@ impl PicturePair {
 pub struct PairView {
     pair: Option<PicturePair>,
     mode: PairMode,
-    transform: PictureTransform,
+    zoom: Zoom,
     /// Where the line of [`PairMode::Swipe`] is, as a part of the width.
     wipe: f32,
     is_wiping: bool,
-    drag_last: Option<Vec2>,
-    last_down: Option<(f64, Vec2)>,
     pub checkerboard: bool,
     pub pixel_grid: bool,
-    pub checker_colors: (Color, Color),
     pub info_px: f32,
 }
 
@@ -189,14 +186,11 @@ impl Default for PairView {
         Self {
             pair: None,
             mode: PairMode::default(),
-            transform: PictureTransform::new(),
+            zoom: Zoom::new(),
             wipe: 0.5,
             is_wiping: false,
-            drag_last: None,
-            last_down: None,
             checkerboard: false,
             pixel_grid: true,
-            checker_colors: (Color::WHITE, Color::WHITE),
             info_px: 12.0,
         }
     }
@@ -222,15 +216,15 @@ impl PairView {
     }
 
     pub fn fit(&mut self) {
-        self.transform.fit();
+        self.zoom.fit();
     }
 
     pub fn actual(&mut self) {
-        self.transform.actual();
+        self.zoom.real_size();
     }
 
     pub fn zoom_by(&mut self, bounds: Rect, factor: f32) {
-        self.transform.zoom_by(factor, None, self.extent(), self.room(bounds));
+        self.zoom.zoom_by(factor, Vec2::ZERO, self.extent(), self.room(bounds));
     }
 
     fn extent(&self) -> Vec2 {
@@ -253,12 +247,12 @@ impl PairView {
     }
 
     fn room(&self, bounds: Rect) -> Vec2 {
-        room_in(self.parts(bounds)[0], VIEW_PADDING).size()
+        room_in(self.parts(bounds)[0], PADDING).size()
     }
 
     /// Where both versions together are in `part`.
     fn frame(&self, part: Rect) -> Rect {
-        self.transform.image_rect(self.extent(), room_in(part, VIEW_PADDING))
+        self.zoom.image_rect(self.extent(), room_in(part, PADDING))
     }
 
     /// The size and the zoom for the status bar.
@@ -270,7 +264,7 @@ impl PairView {
             [_, Some(size)] | [Some(size), None] => size,
             [None, None] => return None,
         };
-        Some(format!("{sizes}   {}%", self.transform.percent(pair.extent(), self.room(bounds))))
+        Some(format!("{sizes}   {}%", self.zoom.percent(pair.extent(), self.room(bounds))))
     }
 
     fn wipe_at(&self, bounds: Rect) -> Option<f32> {
@@ -282,14 +276,8 @@ impl PairView {
         self.wipe_at(bounds).is_some_and(|x| (point.x - x).abs() <= WIPE_REACH && bounds.contains(point))
     }
 
-    fn zoom_at(&mut self, bounds: Rect, factor: f32, pointer: Vec2) {
-        let part = self.parts(bounds).into_iter().find(|part| part.contains(pointer));
-        let around = part.map(|part| pointer - part.center());
-        self.transform.zoom_by(factor, around, self.extent(), self.room(bounds));
-    }
-
     /// Paints one version where it belongs in `frame`, as far as `seen` shows.
-    fn paint_side(&self, canvas: &mut Canvas, side: &Side, frame: Rect, seen: Rect, border: Color) {
+    fn paint_side(&self, canvas: &mut Canvas, theme: &Theme, side: &Side, frame: Rect, seen: Rect) {
         let Some(picture) = side.image() else {
             return;
         };
@@ -297,12 +285,12 @@ impl PairView {
         let rect = Rect::from_min_size(frame.min(), side.size() * shown);
         canvas.clipped(seen, |canvas| {
             if self.checkerboard {
-                paint_checkerboard(canvas, rect, seen, self.checker_colors);
+                paint_checks(canvas, rect, seen, check_colors(theme));
             }
             canvas.image(&picture.image, rect, Color::WHITE);
-            canvas.stroke_rect(rect, 0.0, 1.0, border);
-            if self.pixel_grid && shown >= GRID_FROM_ZOOM {
-                paint_pixel_grid(canvas, rect, seen, shown, side.size());
+            canvas.stroke_rect(rect, 0.0, 1.0, theme.line());
+            if self.pixel_grid && shown >= GRID_FROM {
+                paint_grid(canvas, rect, seen, side.size());
             }
         });
     }
@@ -350,9 +338,9 @@ impl Widget for PairView {
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         self.pair.as_ref()?;
-        Some(if self.is_wiping || self.drag_last.is_none() && self.holds_wipe(bounds, point) {
+        Some(if self.is_wiping || !self.zoom.is_held() && self.holds_wipe(bounds, point) {
             Cursor::ResizeHorizontal
-        } else if self.drag_last.is_some() {
+        } else if self.zoom.is_held() {
             Cursor::Grabbing
         } else {
             Cursor::Grab
@@ -369,7 +357,6 @@ impl Widget for PairView {
             self.paint_reason(ctx, bounds, "Reading both versions...");
             return;
         };
-        let border = ctx.theme.border.with_alpha(0.7);
         let parts = self.parts(bounds);
         let alone = pair.only();
         let is_marked = alone.is_none() && self.mode == PairMode::Difference;
@@ -389,7 +376,7 @@ impl Widget for PairView {
                 None => part,
             };
             if !seen.is_empty() {
-                self.paint_side(ctx.canvas, side, self.frame(part), seen, border);
+                self.paint_side(ctx.canvas, ctx.theme, side, self.frame(part), seen);
             }
             if let Some(Err(why)) = &side.picture {
                 self.paint_reason(ctx, if wipe.is_some() { seen } else { part }, why);
@@ -424,80 +411,51 @@ impl Widget for PairView {
         }
         let bounds = ctx.bounds;
         match &event.event {
-            InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                if let Some(factor) = wheel_zoom(scroll, bounds.size()) {
-                    self.zoom_at(bounds, factor, event.mouse);
-                    Self::changed(ctx);
-                }
-            }
-            InputEvent::Magnify(amount) if bounds.contains(event.mouse) => {
-                self.zoom_at(bounds, (1.0 + *amount).clamp(0.25, 4.0), event.mouse);
-                Self::changed(ctx);
-            }
-            InputEvent::SmartMagnify if bounds.contains(event.mouse) => {
-                self.transform.smart_zoom();
-                Self::changed(ctx);
-            }
             InputEvent::Pointer(p) => match p.phase {
                 Phase::Down
-                    if matches!(p.button, MouseButton::Left | MouseButton::Middle) && bounds.contains(p.position) =>
+                    if matches!(p.button, MouseButton::Left | MouseButton::Middle)
+                        && self.holds_wipe(bounds, p.position) =>
                 {
                     ctx.focus();
                     ctx.capture();
                     ctx.consume();
-                    if self.holds_wipe(bounds, p.position) {
-                        self.is_wiping = true;
-                        return;
-                    }
-                    let is_second = self.last_down.is_some_and(|(time, at)| {
-                        event.time - time < DOUBLE_CLICK_SECONDS && at.distance(p.position) < DOUBLE_CLICK_SLOP
-                    });
-                    if is_second {
-                        self.last_down = None;
-                        self.transform.smart_zoom();
-                        Self::changed(ctx);
-                        return;
-                    }
-                    self.last_down = Some((event.time, p.position));
-                    self.drag_last = Some(p.position);
+                    self.is_wiping = true;
+                    return;
                 }
                 Phase::Move if self.is_wiping => {
                     let frame = self.frame(bounds);
                     self.wipe = ((p.position.x - frame.x) / frame.width.max(1.0)).clamp(0.0, 1.0);
-                    Self::changed(ctx);
+                    return Self::changed(ctx);
                 }
-                Phase::Move => {
-                    if let Some(last) = self.drag_last {
-                        self.transform.pan_by(p.position - last);
-                        self.drag_last = Some(p.position);
-                        Self::changed(ctx);
-                    }
-                }
-                Phase::Up | Phase::Cancel if self.is_wiping || self.drag_last.is_some() => {
+                Phase::Up | Phase::Cancel if self.is_wiping => {
                     self.is_wiping = false;
-                    self.drag_last = None;
                     ctx.release();
-                    ctx.redraw();
+                    return ctx.redraw();
                 }
                 _ => {}
             },
             InputEvent::Key { key, down: true, .. }
                 if ctx.focused && !event.modifiers.primary() && !event.modifiers.alt =>
             {
-                let (extent, room) = (self.extent(), self.room(bounds));
+                let is_mine = matches!(key, Key::S | Key::W | Key::D | Key::B | Key::G);
                 match key {
-                    _ if look_round(&mut self.transform, key, extent, room) => {}
                     Key::S => self.mode = PairMode::SideBySide,
                     Key::W => self.mode = PairMode::Swipe,
                     Key::D => self.mode = PairMode::Difference,
                     Key::B => self.checkerboard = !self.checkerboard,
                     Key::G => self.pixel_grid = !self.pixel_grid,
-                    _ => return,
+                    _ => {}
                 }
-                Self::changed(ctx);
+                if is_mine {
+                    return Self::changed(ctx);
+                }
             }
             _ => {}
         }
+        let parts = self.parts(bounds);
+        let part = parts.into_iter().find(|part| part.contains(event.mouse)).unwrap_or(parts[0]);
+        let extent = self.extent();
+        self.zoom.event(ctx, event, extent, room_in(part, PADDING));
     }
 }
 
@@ -571,7 +529,8 @@ mod tests {
         let bounds = Rect::new(10.0, 20.0, 401.0, 300.0);
         let [left, right] = view.parts(bounds);
         assert_eq!((left.width, right.x - left.right(), right.right()), (200.0, GAP, bounds.right()));
-        view.zoom_at(bounds, 4.0, Vec2::new(40.0, 60.0));
+        let room = view.room(bounds);
+        view.zoom.zoom_by(4.0, Vec2::new(-70.0, 30.0), Vec2::new(8.0, 4.0), room);
         assert_eq!(view.frame(right).min() - view.frame(left).min(), right.min() - left.min());
         assert_eq!(view.info(bounds).as_deref(), Some("4 × 4 → 8 × 4   400%"));
 
