@@ -16,6 +16,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The Inspector says what holds where a number isn't set,** such as "From quality" for the triangle budget of an environment and "Sun of the scene" for its time of day. It used to say `null`. A click enters a number, and an emptied box takes it away again.
 - A brook, a river or a path that is added while a block or a ramp is in the middle of the viewport lies on the terrain with all its points. It used to float at the height of the block.
 - The line that says which language tools are missing waits until the hover card is gone. It used to move the card away from under the pointer, so that a click on its button missed.
+- A program that was installed into a folder with an accent or an umlaut in its name is found without restarting Hex.
 
 ## Release 16, 27 December 2026
 

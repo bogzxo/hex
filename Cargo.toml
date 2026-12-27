@@ -61,6 +61,8 @@ horizon-macos = { path = "../horizon/rust/crates/horizon-macos" }
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 # Ends what a program that Hex started has started itself, also when Hex is ended from outside.
 win32job = "2.1"
+# Reads the search path as it is after an install.
+winreg = "0.10"
 
 [dev-dependencies]
 # A folder that is gone again after the test.

@@ -1478,6 +1478,7 @@ dependencies = [
  "unicode-segmentation",
  "web-time",
  "win32job",
+ "winreg",
 ]
 
 [[package]]

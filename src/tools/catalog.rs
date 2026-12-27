@@ -834,43 +834,28 @@ pub fn refreshed_process_path() -> std::ffi::OsString {
         }
     }
     #[cfg(windows)]
-    {
-        for reg_key in [
-            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
-            r"HKCU\Environment",
-        ] {
-            let mut cmd = horizon_tooling::process::hidden("reg");
-            cmd.args(["query", reg_key, "/v", "Path"]);
-            if let Ok(out) = cmd.output()
-                && out.status.success()
-            {
-                let text = String::from_utf8_lossy(&out.stdout);
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if let Some(pos) = trimmed
-                        .find("REG_EXPAND_SZ")
-                        .or_else(|| trimmed.find("REG_SZ"))
-                    {
-                        let raw = trimmed[pos..]
-                            .split_once(char::is_whitespace)
-                            .map(|(_, val)| val.trim())
-                            .unwrap_or("");
-                        for part in raw.split(';') {
-                            let expanded = expand_windows_env(part.trim());
-                            if !expanded.is_empty() {
-                                push_dir(PathBuf::from(expanded));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    for part in windows_search_path() {
+        push_dir(PathBuf::from(part));
     }
     // Asked for after an install, so the folders are looked for again too.
     for extra in look_for_toolchain_dirs().iter() {
         push_dir(extra.clone());
     }
     std::env::join_paths(combined).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The folders in the `Path` of the system and of the user, as it is now. Hex's own is the one from when it was started.
+#[cfg(windows)]
+fn windows_search_path() -> Vec<String> {
+    use winreg::{RegKey, enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}};
+    let places = [
+        (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (HKEY_CURRENT_USER, "Environment"),
+    ];
+    let paths = places.into_iter().filter_map(|(root, key)| {
+        RegKey::predef(root).open_subkey(key).and_then(|key| key.get_value::<String, _>("Path")).ok()
+    });
+    paths.flat_map(|path| path.split(';').map(|part| expand_windows_env(part.trim())).collect::<Vec<_>>()).collect()
 }
 
 #[cfg(windows)]
@@ -1871,6 +1856,15 @@ mod tests {
         {
             assert_eq!(listed.locate(command), locate_on_path(command), "{command}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_search_path_of_windows_is_read_without_its_names_in_percent_signs() {
+        let folders = windows_search_path();
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("every Windows has it")).join("system32");
+        assert!(folders.iter().any(|folder| folder.eq_ignore_ascii_case(&system.to_string_lossy())), "{folders:?}");
+        assert!(!folders.iter().any(|folder| folder.to_ascii_lowercase().contains("%systemroot%")), "{folders:?}");
     }
 
     #[test]
