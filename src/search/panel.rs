@@ -814,7 +814,7 @@ impl Widget for SearchPanel {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let places = self.places(ctx.bounds);
-        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.background);
+        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
         let end = places.buttons.iter().filter(|(_, area)| area.y < places.head.bottom()).map(|(_, area)| area.x);
         let end = end.fold(places.head.right(), f32::min) - space::INNER;
         SidebarHeader::paint_bar(ctx, places.head, "Search", end);

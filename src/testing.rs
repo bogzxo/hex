@@ -82,6 +82,10 @@ pub struct TestController {
     queue: VecDeque<RunRequest>,
     active: Option<ActiveRun>,
     last_run: Option<LastRun>,
+    /// Since when tests are running.
+    began: Option<Instant>,
+    /// How long the last run took, all its projects together, and when it was over.
+    ended: Option<(Duration, Instant)>,
     notices: Vec<TestNotice>,
     output: Vec<String>,
     revision: u64,
@@ -117,14 +121,6 @@ impl TestController {
     #[must_use]
     pub fn is_running(&self) -> bool {
         self.active.is_some() || !self.queue.is_empty()
-    }
-
-    /// What the run going is called, empty when none.
-    #[must_use]
-    pub fn running_what(&self) -> &str {
-        self.active
-            .as_ref()
-            .map_or("", |run| run.request.what.as_str())
     }
 
     #[must_use]
@@ -198,6 +194,7 @@ impl TestController {
         self.waiting.clear();
         self.queue.clear();
         self.last_run = None;
+        (self.began, self.ended) = (None, None);
         self.discovering = false;
         self.discovered = false;
         self.discover_rx = None;
@@ -458,9 +455,24 @@ impl TestController {
         {
             self.start(request);
         }
+        match (self.is_running(), self.began) {
+            (true, None) => self.began = Some(Instant::now()),
+            (false, Some(began)) => {
+                self.began = None;
+                self.ended = Some((began.elapsed(), Instant::now()));
+                self.bump();
+            }
+            _ => {}
+        }
         if self.rediscover && !self.discovering && self.active.is_none() {
             self.discover();
         }
+    }
+
+    /// How long the last run took and when it was over.
+    #[must_use]
+    pub const fn last_ended(&self) -> Option<(Duration, Instant)> {
+        self.ended
     }
 
     fn poll_discovery(&mut self) {
@@ -670,6 +682,7 @@ impl TestController {
                     if parsed.result.duration.is_some() {
                         existing.result.duration = parsed.result.duration;
                     }
+                    existing.result.ticks = parsed.result.ticks.or(existing.result.ticks);
                     if !parsed.result.message.is_empty() {
                         existing.result.message = parsed.result.message;
                     }
@@ -906,11 +919,12 @@ impl TestController {
         TestView {
             key: key.to_owned(),
             full_name: test.full_name.clone(),
-            name: test.scene.as_ref().map_or_else(|| test.name.clone(), |scene| format!("{} in {scene}", test.name)),
-            in_a_scene: test.scene.is_some(),
+            name: test.name.clone(),
+            scene: test.scene.clone(),
             outcome,
             running: waiting,
             duration,
+            ticks: worst.and_then(|c| c.result.ticks),
             message: worst.map(|c| c.result.message.clone()).unwrap_or_default(),
             frames: worst.map(|c| c.result.frames.clone()).unwrap_or_default(),
             file: test.file.clone(),

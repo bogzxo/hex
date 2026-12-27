@@ -65,6 +65,8 @@ pub(super) struct TestingState {
     /// The side bar view the explorer was shown over, to notice another one was picked.
     shown_over: Option<SidebarView>,
     seen_revision: Option<u64>,
+    /// How long ago the last run was over, as the panel says it.
+    ago: String,
     /// How many tests passed and failed, and the revision this was counted at.
     ran: (u64, (usize, usize)),
     roots_wait: f32,
@@ -546,11 +548,24 @@ impl super::HexApp {
         }
 
         self.testing_refresh_panel();
+        self.testing_refresh_ago();
     }
 
     /// How many tests passed and how many failed, of those that ran.
     pub(super) const fn testing_ran(&self) -> (usize, usize) {
         self.testing_state.ran.1
+    }
+
+    /// The panel says how long ago the last run was over, which changes once a minute.
+    fn testing_refresh_ago(&mut self) {
+        if !self.testing_explorer_visible() {
+            return;
+        }
+        let ended = self.testing_state.controller.last_ended();
+        let ago = ended.map(|(_, at)| crate::testing::panel::ago(at.elapsed())).unwrap_or_default();
+        if self.testing_state.ago != ago && self.testing_with_panel(|panel| panel.set_ago(ago.clone())).is_some() {
+            self.testing_state.ago = ago;
+        }
     }
 
     /// The panel gets the controller's view whenever it changed.
@@ -568,8 +583,8 @@ impl super::HexApp {
             running: controller.is_running(),
             discovering: controller.is_discovering(),
             discovered: controller.is_discovered(),
-            any_failed: controller.any_failed(),
-            running_what: controller.running_what().to_owned(),
+            ended: controller.last_ended(),
+            keys: self.keybindings.borrow().shortcut_of("test.run_all").map(crate::settings::keys_shown).unwrap_or_default(),
         };
         let updated = self
             .with_sidebar_ui(|pane_ui| {

@@ -98,6 +98,8 @@ pub struct StackFrame {
 pub struct TestResult {
     pub outcome: TestOutcome,
     pub duration: Option<Duration>,
+    /// How many ticks of the game it took, for a test that plays in a scene.
+    pub ticks: Option<u64>,
     pub message: String,
     pub frames: Vec<StackFrame>,
 }
@@ -108,6 +110,7 @@ impl TestResult {
         Self {
             outcome,
             duration: None,
+            ticks: None,
             message: String::new(),
             frames: Vec::new(),
         }

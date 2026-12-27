@@ -18,6 +18,7 @@ struct Ended {
     scene: Option<String>,
     result: String,
     ms: Option<u64>,
+    ticks: Option<u64>,
     reason: Option<String>,
     at: Option<Place>,
 }
@@ -106,6 +107,7 @@ pub fn result_in(line: &str, root: &Path) -> Option<ParsedResult> {
         _ => TestOutcome::Skipped,
     });
     result.duration = ended.ms.map(Duration::from_millis);
+    result.ticks = ended.ticks;
     result.message = ended.reason.unwrap_or_default();
     result.frames.extend(ended.at.map(|at| StackFrame {
         text: format!("{}:{}", at.file, at.line),
@@ -201,6 +203,7 @@ mod tests {
         let read = result_in(failed, Path::new("game")).expect("a result");
         assert_eq!((read.name.as_str(), read.result.outcome), ("scripts/Doors.hor::test_door", TestOutcome::Failed));
         assert_eq!((read.result.message.as_str(), read.result.duration), ("coins is 0, not 1", Some(Duration::from_millis(38))));
+        assert_eq!(read.result.ticks, Some(120));
         assert_eq!((read.result.frames[0].file.as_deref(), read.result.frames[0].line), (Some(Path::new("game/scripts/Door.hor")), 9));
         assert_eq!(shown(failed), "FAIL scripts/Doors.hor test_door in scenes/Level.scene.hor: coins is 0, not 1 (scripts/Door.hor:9)");
 
