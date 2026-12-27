@@ -13,14 +13,31 @@ const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
 /// The body with its clips. `character/SOURCES.md` says where it comes from.
 pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
-/// The body without its pictures, for tests that need its bones and clips. In a build without optimisation decoding the pictures and
-/// making their mips takes longer than all the rest.
+/// The body without its pictures and with a sixth of its triangles, for tests that need its bones and clips. In a build without
+/// optimisation decoding the pictures and cooking all the triangles takes longer than all the rest.
 #[cfg(test)]
 pub(crate) fn plain_figure() -> Vec<u8> {
     use serde_json::{Value, json};
+    const KEPT: usize = 6;
     let end = 20 + u32::from_le_bytes(FIGURE[12..16].try_into().unwrap()) as usize;
     let mut text: Value = serde_json::from_slice(&FIGURE[20..end]).unwrap();
+    let mut rest = FIGURE[end..].to_vec();
     let parts = text.as_object_mut().unwrap();
+    // Every sixth triangle of each part moves to the front of its indices.
+    let of = |value: &Value, name: &str| value[name].as_u64().unwrap_or(0) as usize;
+    let drawn = parts["meshes"].as_array().unwrap().iter().flat_map(|mesh| mesh["primitives"].as_array().unwrap());
+    let lists: HashSet<usize> = drawn.map(|part| of(part, "indices")).collect();
+    for list in lists {
+        let accessor = &parts["accessors"][list];
+        let long = 3 * if of(accessor, "componentType") == 5125 { 4 } else { 2 };
+        let from = 8 + of(accessor, "byteOffset") + of(&parts["bufferViews"][of(accessor, "bufferView")], "byteOffset");
+        let kept = (of(accessor, "count") / 3).div_ceil(KEPT);
+        for at in 0..kept {
+            let triangle = from + at * KEPT * long;
+            rest.copy_within(triangle..triangle + long, from + at * long);
+        }
+        parts["accessors"][list]["count"] = json!(kept * 3);
+    }
     for part in ["images", "textures", "samplers"] {
         parts.remove(part);
     }
@@ -29,9 +46,8 @@ pub(crate) fn plain_figure() -> Vec<u8> {
     }
     let mut text = text.to_string().into_bytes();
     text.resize(text.len().next_multiple_of(4), b' ');
-    let rest = &FIGURE[end..];
     let lengths = [20 + text.len() + rest.len(), text.len()].map(|length| (length as u32).to_le_bytes());
-    [&FIGURE[..8], &lengths[0], &lengths[1], &FIGURE[16..20], &text, rest].concat()
+    [&FIGURE[..8], &lengths[0], &lengths[1], &FIGURE[16..20], &text, &rest].concat()
 }
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";

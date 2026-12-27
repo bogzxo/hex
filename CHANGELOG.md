@@ -10,6 +10,10 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Import clip takes faces along.** A clip from another file moves eyelids, brows, lips and jaw as well, and hair or cloth, wherever your character has a bone of the same name. Until now it was only the body, and nothing said so. If the file moves bones that your character doesn't have, the panel names them and says how many came along. The new character has a bone `Face` that holds her whole face, so one clip plays on it while she walks.
 - **The license of a model goes with the game.** A text such as `figure.license.txt` beside `figure.glb` is put into the folder `licenses` of a published game. The new player is under the MIT License and brings hers.
 
+### Better
+
+- **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
+
 ## Release 17
 
 ### New

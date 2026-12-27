@@ -798,6 +798,7 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
 mod tests {
     use std::time::{Duration, Instant};
 
+    use super::super::character::plain_figure;
     use super::*;
     use horizon::motion::Side;
 
@@ -856,7 +857,7 @@ mod tests {
         let (outside, project) = (Folder::new(&format!("{name}-from")), Folder::new(&format!("{name}-to")));
         std::fs::write(outside.0.join("wave.bvh"), wave()).unwrap();
         std::fs::create_dir_all(project.0.join("assets/models")).unwrap();
-        std::fs::write(project.0.join("assets/models/figure.glb"), include_bytes!("character/figure.glb")).unwrap();
+        std::fs::write(project.0.join("assets/models/figure.glb"), plain_figure()).unwrap();
         (outside, project)
     }
 
@@ -904,7 +905,7 @@ mod tests {
     fn a_face_comes_along_with_the_clip_of_another_file() {
         let (outside, project) = project("face");
         let file = outside.0.join("blinks.glb");
-        std::fs::write(&file, include_bytes!("character/figure.glb")).unwrap();
+        std::fs::write(&file, plain_figure()).unwrap();
         let mut trial = Trial::new(&project.0, file, "assets/models/figure.glb".into(), 0, "Player".into());
         wait(&mut trial);
         while trial.shown().unwrap().name != "blink" {

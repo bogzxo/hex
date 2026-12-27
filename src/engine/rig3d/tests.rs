@@ -10,6 +10,7 @@ use horizon_input::{Event, InputEvent, MouseButton};
 use horizon_ui::{EventCtx, Paint, Theme};
 
 use super::super::camera3d::Eye;
+use super::super::character::plain_figure;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::{EngineWorkspaceView, Hit, SaveNews};
@@ -28,7 +29,7 @@ impl Folder {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("models")).unwrap();
         // Its joints are only read for the hash of the skeleton.
-        std::fs::write(folder.join(MODEL), include_bytes!("../character/figure.glb")).unwrap();
+        std::fs::write(folder.join(MODEL), plain_figure()).unwrap();
         Self(folder)
     }
 
@@ -521,7 +522,7 @@ impl EngineWorkspaceView {
     /// Opens the rig of a model that is put into this project, with a change that isn't saved. Gives back the file for it.
     pub(crate) fn open_changed_rig(&mut self, root: &Path) -> PathBuf {
         std::fs::create_dir_all(root.join("models")).unwrap();
-        std::fs::write(root.join(MODEL), include_bytes!("../character/figure.glb")).unwrap();
+        std::fs::write(root.join(MODEL), plain_figure()).unwrap();
         let mut tab = RigTab::new(Library3D::new(root), &root.join(MODEL)).unwrap();
         let mut editor = RigEditor::new(root, MODEL);
         wait(&mut editor, &person(&[("LeftForeArm", "Lever")]));
@@ -897,10 +898,13 @@ fn a_model_is_seen_from_the_front_and_walks_in_the_corner() {
     let head = tab.editor.edit().unwrap().mapping().body.get(Role::Head).unwrap() as u32;
     let line = tab.editor.lines().into_iter().find(|line| line.joint == head).unwrap();
     let at = view.min() + tab.stage.eye.on_screen((line.from + line.to) * 0.5, size).unwrap();
-    for down in [true, false] {
+    // The bones of the face are in front of it, and another click on the same spot goes on to what lies behind.
+    let bones = bones::under(&tab.editor.lines(), &Affine3A::IDENTITY, &tab.stage.eye, size, at - view.min());
+    let clicks = 1 + bones.iter().position(|bone| *bone == head).expect("the head is under the pointer");
+    for down in [true, false].repeat(clicks) {
         send(&mut tab, InputEvent::mouse(MouseButton::Left, down, at), at);
     }
-    assert_eq!(tab.editor.part, Some(Part::Role(Role::Head)));
+    assert_eq!(tab.editor.part, Some(Part::Role(Role::Head)), "after {clicks} clicks");
     let corner = tab.preview.area(view).expect("the preview").center();
     assert!(tab.preview.plays());
     for down in [true, false] {
