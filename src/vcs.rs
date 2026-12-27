@@ -2216,7 +2216,8 @@ impl SourceControl {
                 commits,
                 generation,
             } => {
-                if generation < self.generation {
+                let is_wanted = is_same(&self.history.repo, &repo) && self.history.revision == revision;
+                if generation < self.generation && !is_wanted {
                     return false;
                 }
                 self.history.repo = Some(repo);
@@ -2231,7 +2232,7 @@ impl SourceControl {
                 commits,
                 generation,
             } => {
-                if generation < self.generation {
+                if generation < self.generation && !(is_same(&self.history.repo, &repo) && is_same(&self.history.file_path, &path)) {
                     return false;
                 }
                 self.history.repo = Some(repo);
@@ -2268,7 +2269,9 @@ impl SourceControl {
                 binary,
                 generation,
             } => {
-                if generation < self.generation {
+                // What was asked for counts, whatever git was asked since. Dropping it would leave the diff loading for good.
+                let is_wanted = is_same(&self.diff.repo, &repo) && is_same(&self.diff.path, &path) && self.diff.staged == staged;
+                if generation < self.generation && !is_wanted {
                     return false;
                 }
                 self.diff.repo = Some(repo);
@@ -2290,7 +2293,7 @@ impl SourceControl {
                 version,
                 generation,
             } => {
-                if generation < self.generation {
+                if generation < self.generation && !(is_same(&self.blame.repo, &repo) && is_same(&self.blame.path, &path)) {
                     return false;
                 }
                 self.blame.repo = Some(repo);
@@ -2545,6 +2548,9 @@ impl SourceControl {
                 match action {
                     "git log --graph" => self.graph.loading = false,
                     "git stash list" => self.stashes.loading = false,
+                    "git diff" => self.diff.loading = false,
+                    "git blame" => self.blame.loading = false,
+                    "git log" | "git log --follow" => self.history.loading = false,
                     _ => {}
                 }
                 if generation < self.generation && !never_stale(action) {
@@ -2792,12 +2798,18 @@ fn remote_action(action: &str) -> bool {
         || action.starts_with("git stash, git pull")
 }
 
+/// Whether an answer is about the folder or file that was asked for last.
+fn is_same(asked: &Option<PathBuf>, of: &Path) -> bool {
+    asked.as_deref().is_some_and(|asked| path_key(asked) == path_key(of))
+}
+
 /// Actions whose answer must never be dropped as stale: the user asked for them and is waiting.
 fn never_stale(action: &str) -> bool {
     remote_action(action)
         || matches!(
             action,
-            "git merge"
+            "git diff"
+                | "git merge"
                 | "git rebase"
                 | "git cherry-pick"
                 | "git revert"
@@ -2899,6 +2911,49 @@ mod tests {
         looked(&mut vcs);
         assert!(vcs.last_notice().is_none());
         trust::switch_off(false);
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Git is asked for something else before the answer is there, as each action and each look for repositories does.
+    #[test]
+    fn a_diff_that_was_asked_for_comes_whatever_git_is_asked_next() {
+        let folder = std::env::temp_dir().join(format!("hex-diff-asked-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        std::fs::write(folder.join("one.txt"), "one\n").unwrap();
+        git(&folder, &["add", "one.txt"]);
+        git(&folder, &["commit", "-q", "-m", "one"]);
+        std::fs::write(folder.join("one.txt"), "two\n").unwrap();
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![folder.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+        let repo = vcs.repositories()[0].root.clone();
+        let file = repo.join("one.txt");
+
+        vcs.request_blame(repo.clone(), file.clone(), "two\n".to_owned(), 1);
+        vcs.request_file_history(repo.clone(), file.clone(), 10);
+        vcs.request_diff(repo.clone(), file.clone(), false);
+        vcs.request_discovery();
+        wait(&mut vcs, "diff", |vcs| !vcs.diff_view().loading);
+        assert_eq!((vcs.diff_view().before.trim(), vcs.diff_view().after.trim()), ("one", "two"));
+        wait(&mut vcs, "history", |vcs| !vcs.history().loading && !vcs.blame().loading);
+
+        // The answer about a file that nobody looks at any more is still dropped.
+        vcs.diff.path = Some(repo.join("other.txt"));
+        let late = VcsEvent::DiffLoaded {
+            repo,
+            path: file,
+            staged: false,
+            before: String::new(),
+            after: "late".to_owned(),
+            unified: Default::default(),
+            inline: vcs.diff_view().inline.clone().unwrap(),
+            binary: None,
+            generation: vcs.generation - 1,
+        };
+        assert!(!vcs.apply_event(late));
+        assert_eq!(vcs.diff_view().after.trim(), "two");
         drop(vcs);
         let _ = std::fs::remove_dir_all(&folder);
     }
