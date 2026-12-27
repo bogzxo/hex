@@ -494,7 +494,7 @@ impl super::HexApp {
 
     /// Whether a language server runs for `path` that this workspace trusts. Nothing is asked of a
     /// server on its own before that.
-    fn intelligence_server_ready(&mut self, path: &Path) -> bool {
+    pub(super) fn intelligence_server_ready(&mut self, path: &Path) -> bool {
         self.tools.lsp.document_server_key(path).is_some()
             && matches!(
                 self.tools.select_server_for_document(path, None),

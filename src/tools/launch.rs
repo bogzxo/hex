@@ -185,7 +185,7 @@ impl fmt::Display for LaunchRefusal {
         match self {
             Self::NotTrusted => write!(
                 f,
-                "This workspace is not trusted yet. Click Trust & Run (tools.trust_workspace) to allow launching."
+                "This workspace is not trusted yet. Trust and Run (tools.trust_workspace) lets it start."
             ),
             Self::NoTarget => write!(
                 f,

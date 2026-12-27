@@ -23,6 +23,8 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - **The list of completions has one plate with its card,** and a line at its foot that says which key takes an entry, which one shows more and how many there are. The letters that were typed stand out in each name, and the rows no longer move when a longer text comes beside them.
 - **The card over a problem says what is wrong in a line of its own,** then what the compiler adds with its code, and who says so. When there is one sure fix, from HexRS or from the language server, it is a button on the card. The card over a name says at its foot which keys go to its definition, its references and its new name, and they work for that name while the card is up. A problem at a bracket or a sign has its card too.
 - The row above the text says at its end how many errors or warnings the file has, or how often the function the caret is in is used.
+- **Notifications say first what it is about, then the reason, then what can be done.** Of several questions one is there at a time. What only tells something goes after five seconds, and not while the pointer is on it.
+- **A question whether code may run says the whole path of its folder,** and none of its answers stands out. Ctrl+Shift+A brings the keyboard to it, where Enter is **Not Now** and the arrow keys go to the other answer. It used to say yes right away.
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.

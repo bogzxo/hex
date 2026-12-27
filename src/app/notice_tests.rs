@@ -3,7 +3,7 @@
 use std::fs;
 
 use glam::Vec2;
-use horizon_input::InputEvent;
+use horizon_input::{InputEvent, Key};
 
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::shortcut_tests::{app, with_a_file};
@@ -89,7 +89,7 @@ fn a_question_stays_until_somebody_answers() {
     let project = folder.join("project");
     at(&mut window, START);
     app(&mut window).shell_clear_cards_test();
-    let asked = |window: &mut Window| app(window).shell_cards().iter().filter(|card| card.contains("not trusted yet")).count();
+    let asked = |window: &mut Window| app(window).shell_cards().iter().filter(|card| card.contains("can run code of")).count();
     let mut now = START;
     for _ in 0..2 {
         app(&mut window).testing_run_command("test.run_all");
@@ -107,9 +107,21 @@ fn a_question_stays_until_somebody_answers() {
     at(&mut window, now);
     assert_eq!(asked(&mut window), 1);
 
-    // The keyboard can say yes too.
+    // The keyboard can say yes too, but not in one stroke. The keys go to the card, where Enter would be the careful answer.
     assert!(!app(&mut window).tools.policy.trusts(&project));
     app(&mut window).dispatch(AppAction::RunCommand("notifications.accept".to_owned()));
+    at(&mut window, now);
+    assert!(!app(&mut window).tools.policy.trusts(&project));
+    assert_eq!(asked(&mut window), 1);
+    window.key(Key::Enter, None);
+    at(&mut window, now);
+    assert!(!app(&mut window).tools.policy.trusts(&project));
+    assert_eq!(asked(&mut window), 0);
+    app(&mut window).testing_run_command("test.run_all");
+    at(&mut window, now);
+    app(&mut window).dispatch(AppAction::RunCommand("notifications.accept".to_owned()));
+    window.key(Key::Left, None);
+    window.key(Key::Enter, None);
     at(&mut window, now);
     assert!(app(&mut window).tools.policy.trusts(&project));
     assert_eq!(asked(&mut window), 0);
@@ -130,7 +142,7 @@ fn a_new_question_is_not_lost_with_the_card_of_the_old_one() {
         at(&mut window, START + frame * 20);
     }
     let cards = app(&mut window).shell_cards();
-    assert_eq!(cards.iter().filter(|card| card.contains("not trusted yet")).count(), 1, "{cards:?}");
+    assert_eq!(cards.iter().filter(|card| card.contains("can run code of")).count(), 1, "{cards:?}");
     assert!(cards.iter().any(|card| card.contains("elsewhere")), "{cards:?}");
     assert!(app(&mut window).tools_state.after_trust.is_some());
     drop(window);

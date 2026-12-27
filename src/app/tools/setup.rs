@@ -693,14 +693,14 @@ impl GuidedSetupWindow {
                                 bx = hide_r.x - 8.0;
                             }
                             if notice.needs_trust {
-                                let opt_r = Rect::new(bx - 104.0, banner.y + 5.0, 104.0, 24.0);
+                                let opt_r = Rect::new(bx - 116.0, banner.y + 5.0, 116.0, 24.0);
                                 let hit = Hit::Trust(notice.server_name.clone());
                                 Self::paint_button(
                                     canvas,
                                     opt_r,
-                                    "Trust & Start",
+                                    "Trust and Start",
                                     &ui_semi,
-                                    true,
+                                    false,
                                     self.hover.as_ref() == Some(&hit),
                                     theme,
                                 );

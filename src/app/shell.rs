@@ -17,6 +17,7 @@ use std::rc::Rc;
 mod engine_pill;
 mod frame;
 mod modes;
+mod notice_card;
 mod status;
 mod tabs;
 mod toasts;
@@ -28,6 +29,7 @@ pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]
 pub(super) use status::{status_problems_text, tone_of_problems};
 #[allow(unused_imports)]
+pub(super) use notice_card::Words;
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
 use horizon_input::{InputEvent, InputState, Key, Modifiers};

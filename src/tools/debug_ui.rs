@@ -21,6 +21,8 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::AppAction;
+use crate::look::State;
+use crate::look::parts::{self, Face, Weight};
 use crate::tools::Tools;
 use crate::tools::debug::{DapState, DebugManager, WhyOutcome, is_unset};
 use crate::tools::debug_console::{ConsoleEntry, ConsoleEntryKind, InputLine};
@@ -645,17 +647,9 @@ impl Widget for DebugToolbar {
             }
         }
         if let Some(rect) = self.trust_rect(bounds) {
-            ctx.canvas
-                .rounded_rect(rect, ctx.theme.radius(5.0), ctx.theme.accent);
-            let caption = "Trust & Run";
-            let size = ctx.font.measure(caption, FONT_PX);
-            ctx.canvas.text(
-                ctx.font,
-                caption,
-                rect.center() - size * 0.5,
-                FONT_PX,
-                ctx.theme.on_accent_for(),
-            );
+            // A question of trust doesn't ask for a yes with its color.
+            let face = Face::text("Trust and Run");
+            parts::button(ctx.canvas, ctx.font, ctx.theme, rect, face, Weight::Filled, State::Rest);
         }
     }
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use horizon::ui::editor_services::{HoverInfo, Problem};
 use horizon_text::TextPosition;
-use horizon_tooling::{DiagnosticSeverity, LspPosition, LspRange};
+use horizon_tooling::{Answer, DiagnosticSeverity, LspPosition, LspRange};
 
 use super::HexApp;
 use super::commands::shortcut_for_command_id;
@@ -14,7 +14,7 @@ use crate::bridge::{DiagnosticItem, Severity};
 use crate::settings::keys_shown;
 use crate::tools::LspCodeAction;
 use crate::tools::explain::Explanation;
-use crate::tools::lsp::{Answer, LspCompleted, RequestId};
+use crate::tools::lsp::{LspCompleted, RequestId};
 
 /// The button on a card says no more than this of a fix.
 const LONGEST_LABEL: usize = 56;
@@ -305,7 +305,7 @@ mod tests {
         app(&mut window).guidance_set_problems(vec![item].into());
         let end = Instant::now() + Duration::from_secs(20);
         // Rests over the name until a card is there that says so.
-        let mut rest = |window: &mut Window, says: fn(&HoverInfo) -> bool| {
+        let rest = |window: &mut Window, says: fn(&HoverInfo) -> bool| {
             let mut over = Vec2::ZERO;
             loop {
                 let word = app(window).with_mounted_editor(|ed| ed.word_bounds(place)).flatten().expect("on screen").center();

@@ -27,7 +27,7 @@ use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 use crate::words::counted;
 
 use super::super::HexApp;
-use super::super::shell::{NoticeAction, NoticeSeverity};
+use super::super::shell::{NoticeAction, NoticeSeverity, Words};
 
 /// What a question about a language server has in it.
 const SERVER: &str = "language server";
@@ -455,11 +455,12 @@ impl super::super::HexApp {
         then: impl FnOnce(&mut Self) + 'static,
     ) {
         let named: Vec<String> = folders.iter().map(|folder| folder.display().to_string()).collect();
-        let said = format!(
-            "{doing} can run code that is in {}. This folder is not trusted yet, so nothing was started. Trust it only if \
-             you trust the code in it.",
-            named.join(" and ")
-        );
+        let words = Words {
+            title: format!("{doing} can run code of {}", if named.len() == 1 { "this folder" } else { "these folders" }),
+            place: named.join("\n"),
+            reason: "Trust it only if you know where the code is from. Nothing was started yet.".to_owned(),
+        };
+        let said = words.text();
         let asked = self.tools_state.after_trust.as_ref().is_some_and(|before| before.said == said);
         if !asked {
             self.tools_forget_trust_question();
@@ -468,11 +469,11 @@ impl super::super::HexApp {
         self.tools_state.debug_trust_needed = true;
         self.tools_state.debug_panel_dirty = true;
         self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
-        let label = if doing.contains(SERVER) { "Trust & Start" } else { "Trust & Run" };
+        let label = if doing.contains(SERVER) { "Trust and Start" } else { "Trust and Run" };
         let yes = NoticeAction::new(label, AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
         if !asked {
             let not_now = AppAction::RunCommand("debug.trust_not_now".to_owned());
-            self.shell_ask(NoticeSeverity::Warning, said, vec![yes], Some(not_now));
+            self.shell_ask_for_trust(words, yes, not_now);
         }
     }
 

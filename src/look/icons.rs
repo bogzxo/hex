@@ -42,7 +42,7 @@ icons! {
         Dock "sign-in", Dash "dash", Error "error", Up "chevron-up", ArrowLeft "arrow-left", ArrowRight "arrow-right",
         ArrowUp "arrow-up", ArrowDown "arrow-down", Files "files", Git "source-control", Agent "robot", Outline "list-tree",
         Debug "debug-alt", Tests "beaker", Extensions "extensions", Code "code", Package "package", Terminal "terminal",
-        Split "split-horizontal", Preview "open-preview", OwnWindow "link-external", Whole "screen-full", Usual "screen-normal",
+        Split "split-horizontal", Preview "open-preview", OwnWindow "link-external", Whole "screen-full", Usual "screen-normal", Info "info",
     }
 }
 
