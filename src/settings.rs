@@ -30,9 +30,8 @@ pub use editorconfig::{
     matches_glob as editorconfig_matches_glob, parse_editorconfig,
 };
 pub use keybindings::{
-    CONFLICTS_TOKEN, DEFAULT_EXTRAS, ExtensionShortcut, GO_BACK, GO_FORWARD, KeyBindingEntry, KeyClash,
-    KeyConflict, KeySource, KeyWhen, Keybindings, KeybindingsError, KeysFilter, MODIFIED_TOKEN, QUIT, REDO, REPLACE,
-    SOURCE_TOKEN, TIME_MACHINE, VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER, WHEN_TOKEN,
+    DEFAULT_EXTRAS, ExtensionShortcut, GO_BACK, GO_FORWARD, KeyBindingEntry, KeySource, Keybindings, KeybindingsError,
+    QUIT, REDO, REPLACE, TIME_MACHINE, VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER,
     chords_overlap, default_hex_commands, keys_by_id, keys_shown, parse_keys_hor, write_keys_hor,
 };
 pub use model::{
@@ -62,10 +61,7 @@ pub use model::{
     scroll_speed_of, skin_and_family, theme_follow_needs_pin, variant_of, workspace_trust_key,
 };
 pub use shared::FileMistake;
-pub use panel::{
-    KeysSortColumn, SettingsPanel, SettingsPanelEvent, SettingsPanelStatus, SettingsPanelTab,
-    StatusTone,
-};
+pub use panel::{SettingsFiles, SettingsPanel, SettingsPanelEvent, SettingsPanelTab};
 pub use persistence::{
     LoadReport, SaveReport, SettingsError, appearance_backup_path, appearance_marker_path,
     backup_appearance, load_from, load_with_legacy, prepare_macos_system_momentum,
@@ -104,12 +100,8 @@ pub use terminal::{
 };
 pub use table::{SettingRow, is_known, is_usual, ranges, row_of, rows, usual_values};
 pub use ui::{
-    AGENTS, AI, BACKDROP, BUILT_IN_PARTS, BUILT_IN_SECTIONS, CARET, CODE, DESIGNER, DISCORD,
-    DISPLAY, FILES, GIT, GIT_ENABLED, HORIZON, HexSettingsSource, KEYS, LATENCY, LINK,
-    LINK_AGENTS, LINK_PUBLISH, LINK_SYNC, LOCAL_AI_WINDOW, LOOKS, MATERIAL, MODULES, MOTION,
-    PHOTOS, POWER, RENDERING, RUN, SAVE, SCROLLING, STARTUP, SettingsChangeNotice, TEXT,
-    TEXT_SIZE, THEME, WINDOW, build_settings_page, is_local_ai_windows, legacy_keywords,
-    requires_git, scoped_catalog, settings_catalog,
+    AGENTS, AI, BUILT_IN_PARTS, CARET, COMPLETION, FILES, GIT, GIT_ENABLED, HIDL, HexSettingsSource, KEYS, LINK, MODULES, MOTION, RUN,
+    SAVE, SIZE, TEXT, THEME, settings_catalog,
 };
 pub use workspace::{
     APPEARANCE_WORKSPACE_KEYS, ScopeNote, WORKSPACE_KEYS, WorkspaceRetryOutcome, is_workspace_key,

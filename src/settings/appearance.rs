@@ -18,7 +18,7 @@ use horizon_hidl::Value;
 
 use super::model::{
     AERO_COLOR_KEY, AERO_INTENSITY_KEY, AERO_NAME, AERO_THEME, AERO_TRANSPARENCY_KEY,
-    BUILT_IN_PRESETS, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, HexSettings,
+    BUILT_IN_PRESETS, DEFAULT_CARET_GLIDE, GLASS_CLEAR_BEND, GLASS_CLEAR_BLUR, GLASS_CLEAR_CLARITY, HexSettings,
     SavedPreset, USUAL_LOOK,
 };
 
@@ -100,6 +100,7 @@ pub const PRESET_KEYS: &[&str] = &[
     "middle_scroll_speed",
     "macos_system_momentum",
     "code_font",
+    "row_density",
     "csharp_colors",
     "visual_studio_keys",
 ];
@@ -177,9 +178,10 @@ fn preset(name: &str, values: BTreeMap<String, Value>) -> AppearancePreset {
 /// Acrylic only with `windows`.
 #[must_use]
 pub fn built_in_presets(windows: bool) -> Vec<AppearancePreset> {
+    // What a new Hex starts with. It says nothing of light and dark, as the theme has both and their own setting picks one.
     let mut solstice = flat_values();
     solstice.insert("theme".to_owned(), string("solstice"));
-    solstice.insert("theme_mode".to_owned(), string("system"));
+    solstice.insert("caret_glide".to_owned(), Value::Number(f64::from(DEFAULT_CARET_GLIDE)));
     solstice.insert(TERMINAL_THEME_KEY.to_owned(), string(TERMINAL_THEME_MATCH));
     solstice.insert("csharp_colors".to_owned(), string("resharper"));
 
@@ -587,6 +589,17 @@ mod tests {
         assert!(delete_preset(&mut settings, "MINE"));
         assert!(!delete_preset(&mut settings, "Mine"));
         assert!(settings.preset.is_empty());
+    }
+
+    #[test]
+    fn a_new_hex_has_the_usual_look_in_light_and_dark() {
+        let mut settings = HexSettings::default();
+        for mode in ["dark", "light", "system"] {
+            settings.theme_mode = mode.to_owned();
+            let presets = all_presets(&settings, true);
+            let current = current_preset(&settings, settings.terminal.theme_choice(), &presets);
+            assert_eq!(current.map(|preset| preset.name.as_str()), Some(USUAL_LOOK), "{mode}");
+        }
     }
 
     #[test]

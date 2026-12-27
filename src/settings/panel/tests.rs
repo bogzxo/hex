@@ -1,0 +1,336 @@
+use super::*;
+use crate::settings::keybindings::parse_keys_hor;
+use horizon_input::{InputState, Modifiers};
+use horizon_ui::settings::DiskStorage;
+use horizon_ui::{Ui, WidgetId};
+use std::fs;
+
+const PLACE: Rect = Rect { x: 0.0, y: 0.0, width: 1220.0, height: 800.0 };
+
+/// The window over a folder of its own, with its files and a project in it.
+struct Shown {
+    ui: Ui,
+    id: WidgetId,
+    folder: PathBuf,
+}
+
+impl Shown {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("hex-settings-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("yard")).expect("a project");
+        let files = SettingsFiles {
+            storage: Rc::new(DiskStorage),
+            settings: folder.join("settings.hor"),
+            keys: folder.join("keys.hor"),
+            secrets: Rc::new(crate::settings::UnavailableCredentialStore),
+        };
+        let panel = SettingsPanel::new(Rc::default(), Rc::default(), Some(files), ModuleRegistry::new());
+        let mut ui = Ui::new();
+        let id = ui.add(panel);
+        ui.set_focus(Some(id));
+        let mut shown = Self { ui, id, folder };
+        shown.frame();
+        shown
+    }
+
+    fn panel(&mut self) -> &mut SettingsPanel {
+        self.ui.get_mut(self.id).expect("the settings")
+    }
+
+    fn input(&mut self, input: &InputState) {
+        let _ = self.ui.update(input, PLACE, 1.0 / 60.0);
+        let _ = self.ui.drain_actions().count();
+    }
+
+    /// What was changed is followed when the next frame comes.
+    fn frame(&mut self) {
+        self.input(&InputState::default());
+        self.input(&InputState::default());
+    }
+
+    fn enter(&mut self, key: &str, value: Value) {
+        assert!(self.panel().page_mut().enter(key, value), "{key}");
+        self.frame();
+    }
+
+    fn click(&mut self, place: Rect) {
+        for down in [true, false] {
+            let mut input = InputState::default();
+            input.push(InputEvent::moved(place.center()));
+            input.push(InputEvent::mouse(horizon_input::MouseButton::Left, down, place.center()));
+            self.input(&input);
+        }
+    }
+
+    fn value(&mut self, key: &str) -> Value {
+        self.panel().page().value_of(key).expect("a value").clone()
+    }
+
+    fn foot(&mut self) -> String {
+        self.panel().page().foot_says().0.to_owned()
+    }
+
+    fn file(&self, name: &str) -> String {
+        fs::read_to_string(self.folder.join(name)).unwrap_or_default()
+    }
+
+    /// Another page of its own, as if somebody pressed it there.
+    fn open_project(&mut self) {
+        let folder = self.folder.join("yard");
+        let wrong = self.panel().settings.borrow_mut().load_workspace(Some(&folder), &DiskStorage);
+        assert!(wrong.is_none());
+        self.panel().refresh();
+        self.frame();
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn word(said: &str) -> Value {
+    Value::String(said.to_owned())
+}
+
+#[test]
+fn a_change_counts_at_once_and_is_in_the_file() {
+    let mut shown = Shown::new("change");
+    assert_eq!(shown.foot(), "settings.hor, saved");
+    shown.enter("tab_size", Value::Number(3.0));
+    assert_eq!(shown.panel().settings.borrow().tab_size, 3);
+    assert!(shown.file("settings.hor").contains("tab_size: 3"), "{}", shown.file("settings.hor"));
+    assert_eq!(shown.foot(), "settings.hor, saved");
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::SettingsChanged]);
+    // Nothing was asked for since.
+    shown.frame();
+    assert!(!shown.panel().has_events());
+}
+
+#[test]
+fn a_file_that_cannot_be_written_is_told_in_the_foot() {
+    let mut shown = Shown::new("unwritten");
+    fs::create_dir_all(shown.folder.join("settings.hor")).expect("a folder where the file has to be");
+    shown.enter("minimap", Value::Bool(false));
+    let events = shown.panel().take_events();
+    assert!(events.iter().any(|event| matches!(event, SettingsPanelEvent::SaveFailed { .. })), "{events:?}");
+    let (says, tone) = shown.panel().page().foot_says();
+    assert!(tone == Tone::Danger && !says.contains("saved"), "{says}");
+    // It still counts.
+    assert!(!shown.panel().settings.borrow().minimap);
+}
+
+#[test]
+fn a_project_has_settings_of_its_own() {
+    let mut shown = Shown::new("project");
+    assert!(shown.panel().page().scopes().0.is_empty(), "without a project there is nothing to choose");
+    shown.open_project();
+    let names: Vec<_> = shown.panel().page().scopes().0.to_vec();
+    assert_eq!(names, ["For Me", "For yard"]);
+    shown.panel().set_scope(SettingsScope::Workspace);
+    shown.enter("tab_size", Value::Number(8.0));
+    assert!(shown.file("yard/.hex/settings.hor").contains("tab_size: 8"));
+    assert!(!shown.file("settings.hor").contains("tab_size"));
+    assert_eq!(shown.foot(), ".hex/settings.hor, saved");
+    assert!(shown.panel().page().setting("module_hidl").is_none(), "a project has no say in what is installed");
+
+    // For oneself it can be another one, and the page says which counts.
+    shown.panel().set_scope(SettingsScope::User);
+    shown.enter("tab_size", Value::Number(2.0));
+    assert_eq!(shown.foot(), "Changed for you, but yard has its own, and that one counts in it");
+    let note = shown.panel().page().note_of.as_ref().expect("notes")("tab_size");
+    assert_eq!(note.as_deref(), Some("yard has its own"));
+
+    // Without the project its page has nothing to show.
+    shown.panel().set_scope(SettingsScope::Workspace);
+    let _ = shown.panel().settings.borrow_mut().load_workspace(None, &DiskStorage);
+    shown.panel().refresh();
+    assert_eq!(shown.panel().scope(), SettingsScope::User);
+    assert_eq!(shown.value("tab_size"), Value::Number(2.0));
+}
+
+#[test]
+fn everything_that_went_back_to_its_default_can_come_back() {
+    let mut shown = Shown::new("defaults");
+    shown.enter("tab_size", Value::Number(3.0));
+    shown.enter("minimap", Value::Bool(false));
+    shown.panel().take_events();
+    shown.panel().reset_all();
+    assert_eq!(shown.panel().settings.borrow().tab_size, HexSettings::default().tab_size);
+    let said = SettingsPanelEvent::CanTakeBack { message: "2 settings are back to their defaults".to_owned() };
+    assert_eq!(shown.panel().take_events(), [said]);
+    shown.panel().take_back();
+    let panel = shown.panel();
+    assert_eq!((panel.settings.borrow().tab_size, panel.settings.borrow().minimap), (3, false));
+    assert!(shown.file("settings.hor").contains("tab_size: 3"));
+    // Once is enough.
+    shown.enter("tab_size", Value::Number(5.0));
+    shown.panel().take_back();
+    assert_eq!(shown.panel().settings.borrow().tab_size, 5);
+}
+
+#[test]
+fn a_look_of_ones_own_can_become_a_preset() {
+    let mut shown = Shown::new("preset");
+    let row = |shown: &mut Shown| shown.panel().page().setting(looks::PRESET).expect("the presets").clone();
+    let usual = shown.value(looks::PRESET);
+    assert!(usual != word("Custom") && row(&mut shown).buttons.is_empty(), "{usual:?}");
+    // How large everything is belongs to the screen and to no preset.
+    shown.enter("interface_size", Value::Number(1.3));
+    assert_eq!(shown.value(looks::PRESET), usual);
+    shown.enter("caret_glide", Value::Number(0.3));
+    assert_eq!(shown.value(looks::PRESET), word("Custom"));
+    assert_eq!(row(&mut shown).buttons, ["Save as My Own"]);
+    let command = looks::pressed(&shown.panel().settings.borrow());
+    assert_eq!(command, "appearance.save_preset:My Preset 1");
+    let saved = appearance::save_preset(&mut shown.panel().settings.borrow_mut(), "My Preset 1", "match");
+    assert!(saved.is_ok());
+    shown.panel().refresh();
+    assert_eq!(shown.value(looks::PRESET), word("My Preset 1"));
+    assert_eq!(row(&mut shown).buttons, ["Delete"]);
+
+    // Hex does the rest, so that it can be undone.
+    shown.panel().take_events();
+    shown.enter(looks::PRESET, usual.clone());
+    let Value::String(usual) = usual else { panic!("a name") };
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::Run(format!("appearance.preset:{usual}"))]);
+}
+
+#[test]
+fn the_page_is_made_once_more_when_the_fonts_are_known() {
+    let mut shown = Shown::new("once");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !host_choices().is_complete {
+        assert!(std::time::Instant::now() < end, "the fonts and shells of this computer aren't found");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for _ in 0..60 {
+        shown.frame();
+    }
+    assert!(shown.panel().waits.is_none());
+    assert_eq!(shown.panel().pages_made.get(), 2);
+    let fonts = shown.panel().page().setting("code_font").expect("the font").choices.len();
+    assert!(fonts > 1, "{fonts}");
+}
+
+#[test]
+fn a_module_is_installed_by_its_row() {
+    let mut shown = Shown::new("module");
+    let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
+    assert_eq!(row.buttons, ["Install"]);
+    let mut modules = ModuleRegistry::new();
+    assert_eq!(
+        modules::pressed(&modules, "module_hidl"),
+        Some(SettingsPanelEvent::Module { id: ModuleId::Hidl, install: true })
+    );
+    modules.set_install_state(ModuleId::Hidl, crate::modules::ModuleInstallState::Downloading);
+    shown.panel().set_modules(modules);
+    let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
+    assert!(row.buttons.is_empty(), "it is on its way already");
+    let note = shown.panel().page().note_of.as_ref().expect("notes")("module_hidl");
+    assert_eq!(note.as_deref(), Some("downloading"));
+    shown.enter("module_hidl", Value::Bool(false));
+    assert!(!shown.panel().settings.borrow().module_enabled("hidl"));
+}
+
+#[test]
+fn the_shortcuts_are_one_press_away_and_lead_back() {
+    let mut shown = Shown::new("way");
+    let button = shown.panel().page().foot_button(PLACE, SHORTCUTS).expect("a button");
+    shown.click(button);
+    assert_eq!(shown.panel().tab(), SettingsPanelTab::KeyboardShortcuts);
+    let escape = |shown: &mut Shown| {
+        let mut input = InputState::default();
+        input.push(InputEvent::key(Key::Escape, true));
+        shown.input(&input);
+    };
+    escape(&mut shown);
+    assert_eq!(shown.panel().tab(), SettingsPanelTab::Preferences);
+    assert!(!shown.panel().has_events());
+    // Opened by themselves they close the window.
+    shown.panel().set_tab(SettingsPanelTab::KeyboardShortcuts);
+    escape(&mut shown);
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::CloseRequested]);
+}
+
+#[test]
+fn keys_go_to_another_command_after_a_question() {
+    let mut shown = Shown::new("keys");
+    shown.panel().set_tab(SettingsPanelTab::KeyboardShortcuts);
+    let key = |shown: &mut Shown, command: &str| {
+        shown.panel().keybindings.borrow().shortcut_of(command).expect("a command").to_owned()
+    };
+    // Nobody has these.
+    shown.panel().give("file.save_as", "Ctrl+Alt+F9");
+    assert_eq!(key(&mut shown, "file.save_as"), "Ctrl+Alt+F9");
+    assert!(shown.file("keys.hor").contains("Ctrl+Alt+F9"));
+    assert_eq!(shown.panel().take_events(), [SettingsPanelEvent::KeybindingsChanged]);
+
+    // Save has these.
+    shown.panel().give("file.save_as", "Ctrl+S");
+    assert!(shown.panel().shortcuts().is_asking());
+    assert_eq!(key(&mut shown, "file.save_as"), "Ctrl+Alt+F9", "nothing happens before the answer");
+    shown.frame();
+    let mut input = InputState::default();
+    // The first answer has the keyboard, and takes them from the other.
+    input.push(InputEvent::key(Key::Enter, true));
+    shown.input(&input);
+    assert_eq!((key(&mut shown, "file.save_as"), key(&mut shown, "file.save")), ("Ctrl+S".to_owned(), String::new()));
+    let saved = parse_keys_hor(&shown.file("keys.hor")).expect("the keys");
+    assert_eq!(saved.len(), 2, "{saved:?}");
+
+    // All of them go back, and come again.
+    shown.panel().take_events();
+    shown.panel().put_back_all();
+    assert_eq!(key(&mut shown, "file.save"), "Ctrl+S");
+    let said = SettingsPanelEvent::CanTakeBack { message: "2 commands have their usual keys again".to_owned() };
+    assert!(shown.panel().take_events().contains(&said));
+    shown.panel().take_back();
+    assert_eq!(key(&mut shown, "file.save_as"), "Ctrl+S");
+}
+
+#[test]
+fn the_rows_say_whose_keys_they_are_and_where_they_count() {
+    let mut keys = Keybindings::default();
+    keys.set_extension_keys(vec![crate::settings::ExtensionShortcut {
+        extension: "Vim".to_owned(),
+        name: "Leave Insert Mode".to_owned(),
+        key: "Ctrl+[".to_owned(),
+    }]);
+    assert!(keys.rebind("file.save_as", "Ctrl+Alt+S", true));
+    let rows = keys::rows(&keys);
+    let of = |id: &str| rows.iter().find(|row| row.id == id).unwrap_or_else(|| panic!("{id} has no row"));
+    assert_eq!(of("file.save_as").from, horizon_ui::shortcuts::KeysFrom::Own);
+    assert_eq!(of("file.save").from, horizon_ui::shortcuts::KeysFrom::Program);
+    assert_eq!(of("code_server.go_to_definition").place, "in code");
+    assert_eq!(of("menus.command_palette").place, "");
+    assert_eq!(of("code_server.format_document").keys, ["Shift+Alt+F", "Ctrl+K Ctrl+D"]);
+    let added = of("Vim/Leave Insert Mode");
+    assert_eq!(added.fixed.as_deref(), Some("Vim sets these itself"));
+}
+
+#[test]
+fn keys_that_were_given_back_are_those_of_the_layer() {
+    let mut keys = Keybindings::default();
+    keys.apply_layer(true, true);
+    let of_layer = keys.shortcut_of("menus.explorer").expect("a command").to_owned();
+    assert_eq!(of_layer, "Ctrl+Alt+L");
+    assert!(keys.rebind("menus.explorer", "Ctrl+Alt+F9", true));
+    assert_eq!(keys.hand_keys().len(), 1);
+    assert!(keys.reset_command("menus.explorer"));
+    assert_eq!(keys.shortcut_of("menus.explorer"), Some("Ctrl+Alt+L"));
+    assert!(keys.hand_keys().is_empty());
+}
+
+#[test]
+fn ctrl_s_saves_the_settings_and_not_the_file_behind_them() {
+    let mut shown = Shown::new("ctrl-s");
+    let mut input = InputState::default();
+    input.push(InputEvent::Modifiers(Modifiers { control: true, super_key: cfg!(target_os = "macos"), ..Modifiers::default() }));
+    input.push(InputEvent::key(Key::S, true));
+    shown.input(&input);
+    assert_eq!(shown.panel().page().search_text(), "");
+    assert_eq!(shown.foot(), "settings.hor, saved");
+}

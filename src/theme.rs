@@ -43,7 +43,7 @@ pub use menus::{
 pub use palette::{TerminalAnsiPalette, WorkbenchColors, accent_fill_and_ink};
 pub use typography::{CodeFont, Typography};
 
-use horizon_ui::look::corner;
+use horizon_ui::look::{Density, corner};
 use horizon_core::Color;
 use horizon_graphics::Font;
 use horizon_ui::Ui;
@@ -223,6 +223,11 @@ impl Theme {
     /// Select the code/terminal font family.
     pub fn set_code_font(&mut self, font: CodeFont) {
         self.typography.code_font = font;
+    }
+
+    /// How high the rows of trees, lists and tables are.
+    pub fn set_density(&mut self, density: Density) {
+        self.ui_theme.metrics.row_height = Some(density.row());
     }
 
     #[must_use]

@@ -6,6 +6,7 @@
 
 use super::model::*;
 use horizon_hidl::Value;
+use horizon_ui::look::Density;
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 /// Legacy keys recognized so saving doesn't treat them as unknown user keys.
@@ -413,6 +414,7 @@ fn build_rows() -> Vec<SettingRow> {
             LEAST_INTERFACE_SIZE,
             MOST_INTERFACE_SIZE
         ),
+        choice_row!("row_density", row_density, Density::ALL.map(Density::key)),
         number_row!("code_zoom", code_zoom, 0.5, 3.0),
         speed_row!("scroll_speed", scroll_speed),
         speed_row!("middle_scroll_speed", middle_scroll_speed),

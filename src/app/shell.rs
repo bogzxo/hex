@@ -47,7 +47,7 @@ use crate::extensions::{ExtensionCommandInfo, Extensions};
 use crate::palette::{
     CommandSource, PaletteCommand, PaletteContext, PaletteController, PaletteOutcome,
 };
-use crate::settings::{Keybindings, SettingsPanel, SettingsPanelTab, THEME};
+use crate::settings::{Keybindings, SettingsPanelTab, THEME};
 use crate::terminal::{Terminal, TerminalTabId};
 use crate::theme::{EditorShows, MainMenuController, MenuState};
 
@@ -130,9 +130,7 @@ struct FocusProbe {
     terminal: bool,
     editor: bool,
     find: bool,
-    settings: bool,
     text: bool,
-    capturing_key: bool,
 }
 
 impl HexApp {
@@ -522,7 +520,7 @@ impl HexApp {
         // The keyboard is mostly in a box of the dialog, not in the dialog itself.
         let ui = front_ui!(self);
         let mut around = std::iter::successors(ui.focused(), |id| ui.parent(*id));
-        let modal_open = focus.capturing_key || around.any(|id| ui.is_modal(id));
+        let modal_open = around.any(|id| ui.is_modal(id));
         CommandContext {
             modal_open,
             palette_open: self.nav_picker_open()
@@ -532,8 +530,6 @@ impl HexApp {
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
             find_bar_focused,
-            settings_focused: focus.settings,
-            designer_active: self.designer_active(),
             text_focused: focus.text,
             // The merge editor lies over the file, which its keys for saving and searching don't mean.
             has_active_document: !self.editor.is_empty() && !self.vcs_merge_visible(),
@@ -542,6 +538,7 @@ impl HexApp {
             game_running: self.engine_has_child(),
             engine_active: self.engine_has_keys(),
             notebook_active: self.notebooks_is_active(),
+            designer_active: self.designer_active(),
             ai_editing: self.ai_edit_busy(),
             has_results: self.nav_has_results(),
             macro_ready: self.dawn_macro_can_replay(),
@@ -555,8 +552,7 @@ impl HexApp {
             return probe;
         };
         let top_focus = self.ui.focused();
-        let (settings_id, search_id, vcs_id, terminal_id, slot_id) = (
-            self.settings_panel,
+        let (search_id, vcs_id, terminal_id, slot_id) = (
             self.search_panel,
             self.vcs_panel,
             self.terminal_panel,
@@ -573,12 +569,7 @@ impl HexApp {
                 if sidebar_visible {
                     let pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
                     if let Some(focused) = pane_ui.focused() {
-                        probe.settings = settings_id == Some(focused);
-                        probe.text = [settings_id, search_id, vcs_id].contains(&Some(focused))
-                            || pane_ui.wants_text_input();
-                        probe.capturing_key = settings_id
-                            .and_then(|id| pane_ui.get::<SettingsPanel>(id))
-                            .is_some_and(SettingsPanel::is_capturing_key);
+                        probe.text = [search_id, vcs_id].contains(&Some(focused)) || pane_ui.wants_text_input();
                     }
                 }
             }
@@ -1106,19 +1097,15 @@ impl HexApp {
     /// Opens the Settings window on `tab`, scrolled to `section` when one is given. A search left
     /// over from the last visit is cleared first, because it could be hiding that section.
     pub(super) fn shell_open_settings_at(&mut self, tab: SettingsPanelTab, section: Option<&str>) {
-        self.subwindows_open_settings();
-        let Some(id) = self.subwindows_settings_widget() else {
-            return;
-        };
-        if let Some(panel) = self.ui.get_mut::<SettingsPanel>(id) {
-            panel.set_tab(tab);
-            if let Some(section) = section {
-                let page = panel.settings_page_mut();
-                page.set_search("");
-                page.go_to(section);
-            }
+        self.subwindows_open_settings(tab);
+        if let Some(panel) = self.settings_window()
+            && let Some(section) = section
+        {
+            let page = panel.page_mut();
+            page.set_search("");
+            page.go_to(section);
         }
-        self.ui.set_keyboard_focus(Some(id));
+        self.ui.set_keyboard_focus(self.subwindows_settings_widget());
         self.ui.request_redraw();
     }
 

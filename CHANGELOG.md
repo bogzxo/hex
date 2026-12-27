@@ -58,6 +58,13 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
+- **Settings count at once.** There is no Save and no Cancel any more. A change is in the file a moment after it was made, and the foot of the window says so, or why it can't be written. Whatever is put back to its default can be brought back with one click.
+- **Settings for one project are a page of their own.** At the top of the window stand **For Me** and **For** with the name of the project. A setting that the project has its own value for says so, and the number behind each heading says how many differ from the default.
+- **A preset is a row at the top of Looks.** It sets theme, density, fonts and motion in one step. When you have changed something, **Save as My Own** beside it keeps the look as it is. The height of rows is a setting too, comfortable or compact.
+- **The parts of Hex are switched on and off in Hex, Modules,** with a button where one has to be installed first.
+- **Keyboard shortcuts are found by pressing them.** The list says for each command its keys, where they count, and whether they are from Hex, from the keys of Visual Studio, from an extension or your own. When you give a command keys that another one has in the same place, Hex asks first who gets them. Before, both had them and it was chance to which they went.
+- 49 settings that did nothing are gone.
+- **A hit in a Markdown file is shown in its text.** When the file was open as a page, the search used to go to the line behind it, where nobody saw it.
 - **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. Hex used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
 - **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.

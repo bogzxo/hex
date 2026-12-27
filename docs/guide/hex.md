@@ -187,6 +187,16 @@ When another program changes a file that is open, Hex shows the new text. If you
 
 A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
 
+## Settings and keys
+
+**Ctrl+,** opens the settings. A change counts at once and is in the file a moment later, so there is nothing to save. Type a word at the top to find a setting, also by what it is called in other editors. The point before a name says that the setting isn't at its default, and the arrow behind the name puts it back.
+
+**For Me** holds everywhere. **For** with the name of the open project holds only there, and is kept in the folder `.hex` of the project, so everybody who works on it has the same. `Open as a File` shows the settings as text.
+
+**Ctrl+K Ctrl+S** opens the keyboard shortcuts. Type a part of a name, or press keys to see what is on them. Enter gives the chosen command new keys, Delete takes them away and Backspace puts the default back. The same keys can do different things in different places, such as in the code and in the Engine workspace. If they mean two things in one place, the list says so, and Hex asks before it takes them from another command.
+
+Whoever comes from Visual Studio finds its keys in the settings under **Keys**. Your own keys stay as they are when you switch.
+
 ## Next
 
 **Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own.

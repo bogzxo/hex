@@ -91,7 +91,6 @@
 1 4 3 script_runs.rs
 3 1 5 search/panel.rs
 0 5 0 settings/model.rs
-9 11 8 settings/panel.rs
 0 2 0 settings/session.rs
 0 1 0 start_screen/draw.rs
 5 4 6 terminal.rs

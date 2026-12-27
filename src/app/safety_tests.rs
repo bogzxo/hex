@@ -327,7 +327,7 @@ pub(super) const PLACES: &[Place] = &[
     Place {
         name: "settings",
         open: |window, _| start(window, AppAction::OpenSettings),
-        there: |ctx| ctx.modal_open || ctx.text_focused || ctx.settings_focused,
+        there: |ctx| ctx.modal_open || ctx.text_focused,
     },
     Place {
         name: "name in the tree",

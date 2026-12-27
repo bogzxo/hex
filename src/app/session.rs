@@ -25,7 +25,7 @@ use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::settings::{
     BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, DockSnapshot, EngineWindowPlace,
-    KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
+    KEYS_FILE, KEYS_FILE_BEFORE, LEGACY_FILE, LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
@@ -253,21 +253,6 @@ impl super::HexApp {
         self.session_state.resolved_ui_scale = Some(report.ui_scale);
         self.session_state.last_solution = report.resolved_solution.clone();
         self.session_state.controller = controller;
-
-        // Wire real storage, explicit paths, and credential store into the mounted SettingsPanel.
-        let settings_id = self.settings_panel;
-        let user_path = Some(paths.settings_file);
-        let keys_path = Some(paths.keys_file);
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.configure_persistence(
-                    Rc::clone(&storage),
-                    user_path,
-                    keys_path,
-                    credential_store.clone(),
-                );
-            }
-        });
 
         // Restored recents. The UI scale (CLI `--scale` > session scale > setting) and every other
         // live setting are applied by `preferences_startup` below.
@@ -618,12 +603,7 @@ impl super::HexApp {
         self.vcs_attach(roots);
         self.tools.set_workspace_roots(primary, extra);
         self.terminal_sync_workspace();
-        let settings_id = self.settings_panel;
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.sync_from_model();
-            }
-        });
+        self.preferences_refresh_panel();
     }
 
     /// Call from `open_folder` after Explorer opens `folder` to keep session history
@@ -641,12 +621,7 @@ impl super::HexApp {
                 self.settings_files_say(&mistake);
             }
         }
-        let settings_id = self.settings_panel;
-        self.with_sidebar_ui(|pane_ui| {
-            if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                panel.sync_from_model();
-            }
-        });
+        self.preferences_refresh_panel();
         self.session_state.controller.mark_dirty();
         // The workspace's `.hex/settings.hor` may override anything: apply it now, not at the poll.
         self.preferences_refresh();
@@ -665,12 +640,7 @@ impl super::HexApp {
                 if let Some(storage) = self.session_state.storage.clone() {
                     self.settings.borrow_mut().load_workspace(None, storage.as_ref());
                 }
-                let settings_id = self.settings_panel;
-                self.with_sidebar_ui(|pane_ui| {
-                    if let Some(panel) = settings_id.and_then(|id| pane_ui.get_mut::<SettingsPanel>(id)) {
-                        panel.sync_from_model();
-                    }
-                });
+                self.preferences_refresh_panel();
                 self.session_state.controller.mark_dirty();
                 self.preferences_refresh();
             }
