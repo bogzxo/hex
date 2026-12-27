@@ -600,7 +600,7 @@ impl super::HexApp {
         match name.as_str() {
             "engine:publish_game" => self.engine_publish_open(),
             "engine:new_game" => {
-                self.hidl_project_open_game_wizard();
+                self.new_project_open(Some(("hidl", "game_3d")));
                 self.engine_code_to_front();
             }
             "engine:continue" => self.tools.debug.continue_execution(),

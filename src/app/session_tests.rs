@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
 use horizon::ui::lists::TabStripView;
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_core::Vec2;
 use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
@@ -33,6 +32,7 @@ use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::output::OutputChannelId;
 
 mod designs;
+mod new_projects;
 mod rights;
 mod two_windows;
 
@@ -229,9 +229,8 @@ fn a_file_of_the_command_line_takes_what_is_typed_at_once() {
                     TEXT.replace("one", "zero0one"),
                     "{args:?} typed later"
                 );
-                let dialogs = Arc::new(InjectableDialogs::default());
-                let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
-                dialogs.push_save_choice(SaveChoice::Discard);
+                assert!(!app(&mut window).confirm_and_shutdown());
+                app(&mut window).answer("Don't Save");
                 end(window);
             }
         },
@@ -620,7 +619,7 @@ fn a_script_is_told_when_its_prefab_is_right_again() {
         &["hidl"],
         |folder| {
             use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
-            let made = scaffold_project(ProjectTemplate::Scene3d, folder, "yard", "Yard", TypingMode::Gradual, "");
+            let made = scaffold_project(ProjectTemplate::Scene3d, &folder.join("yard"), "yard", "Yard", TypingMode::Gradual, "");
             let (project, _) = made.expect("a project");
             let prefab = project.join("prefabs/coin.prefab.hor");
             let right = std::fs::read_to_string(&prefab).expect("the prefab");

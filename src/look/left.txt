@@ -79,7 +79,6 @@
 1 5 17 hex_link/window.rs
 2 5 14 hidl_build.rs
 3 3 12 hidl_project/config_ui.rs
-4 3 16 hidl_project/wizard_ui.rs
 0 1 0 palette.rs
 1 0 0 palette/spotlight.rs
 7 11 7 palette/view.rs

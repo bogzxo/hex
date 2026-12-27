@@ -42,6 +42,11 @@ pub(crate) fn is_in_order(file: &Path) {
 fn works(root: &Path) {
     let folder = root.display().to_string();
     is_in_order(root);
+    // Whoever begins with it finds a test in it that passes. A finished game to take apart and a window have none yet.
+    if ["scripts/Tests.hor", "tests"].iter().any(|tests| root.join(tests).exists()) {
+        let tests = run("hidl", &["test", &folder]);
+        assert!(tests.status.success() && said(&tests).contains(" passed"), "{folder}\n{}", said(&tests));
+    }
     let manifest = fs::read_to_string(root.join("project.hor")).expect("project.hor");
     if manifest.contains("entry_scene:") {
         let game = run(
@@ -71,7 +76,7 @@ impl Made {
     }
 
     pub fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
-        let made = scaffold_project(template, &self.0, name, "Starter", typing, "Aero Dark");
+        let made = scaffold_project(template, &self.0.join(name), name, "Starter", typing, "Aero Dark");
         made.expect("a project").0
     }
 }

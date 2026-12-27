@@ -43,6 +43,7 @@ mod live_edit;
 pub mod measure;
 mod multibuffer;
 mod navigation;
+mod new_project;
 mod notebooks;
 mod outline;
 mod sections;
@@ -287,6 +288,7 @@ pub struct HexApp {
     hex_link_state: hex_link::HexLinkState,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
+    new_project_state: new_project::NewProjectState,
     script_runs: script_runs::ScriptRunsState,
     ai_edit_state: ai_edit::AiEditState,
     conflicts: conflicts::Conflicts,
@@ -427,6 +429,7 @@ fn all_commands(tools: &Tools, is_on: impl Fn(crate::modules::ModuleId) -> bool)
     if is_on(ModuleId::LocalAi) {
         all.extend(ai_edit::ai_edit_commands());
     }
+    all.extend(HexApp::new_project_commands());
     all.extend(HexApp::multibuffer_commands());
     if is_on(ModuleId::Notebooks) {
         all.extend(HexApp::notebooks_commands());
@@ -508,6 +511,7 @@ impl HexApp {
             hex_link_state: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
+            new_project_state: Default::default(),
             script_runs: Default::default(),
             ai_edit_state: Default::default(),
             conflicts: Default::default(),
@@ -1660,10 +1664,12 @@ impl HexApp {
         // workspace host, once. Nothing project-supplied runs: a task only starts on command.
         let before = self.workspace_folders();
         self.start_keep_note();
-        if self.workspace_open_path(folder) {
+        let is_open = self.workspace_open_path(folder);
+        if is_open {
             self.leave_files_of(&before);
             self.reveal_explorer_sidebar();
         }
+        is_open
     }
 
     /// Another folder is open now. The files of those `before` go with them, or two files called Main.scene.hor would stand
@@ -2478,7 +2484,9 @@ impl HexApp {
                     self.open_file_at(PathBuf::from(picked), None, None);
                 }
             }
-            AppAction::OpenFolder(path) => self.open_folder(path),
+            AppAction::OpenFolder(path) => {
+                self.open_folder(path);
+            }
             AppAction::OpenFolderInNewWindow(path) => self.window_open_another(Some(&path)),
             AppAction::OpenFolderDialog => {
                 let start = self
@@ -2786,11 +2794,7 @@ impl HexApp {
         if self.subwindows_run_command(cmd) {
             return true;
         }
-        if self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
-            return true;
-        }
-        if cmd == "project.new" {
-            self.hidl_project_open_wizard();
+        if self.new_project_run_command(cmd) || self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
             return true;
         }
         if cmd == "explorer.quicklook" {
@@ -3807,7 +3811,8 @@ impl HexApp {
             self.hidl_build_poll();
             self.script_runs_tick();
         }
-        timed("a sheet", "follow", || self.documents_tick_sheet(dt));
+        timed("a new project", "follow", || self.new_project_tick());
+        timed("a question", "follow", || self.ask_tick());
         timed("the value under the pointer", "show", || self.data_tip_poll());
         timed("the settings", "follow", || self.preferences_tick(dt));
         if after_first_frame {

@@ -203,6 +203,28 @@ behaviour Gate(@range(0.1, 10) speed: f32 = 1.5, depth: f32 = 2.7) {
 }
 ";
 
+const TESTS: &str = "\
+namespace {{namespace}};
+
+// Run All Tests in the Run menu starts the scene without a window and plays it.
+@scene(scenes.Main)
+func test_the_player_takes_the_coin_ahead(): bool {
+    let before = world.query(pickup).length;
+    input.press(move_y);
+    await 3s;
+    let taken = before - world.query(pickup).length;
+    if (taken != 1) throw $\"{taken} coins are gone, not 1\";
+    return true;
+}
+
+@scene(scenes.Main)
+func test_the_last_coin_opens_the_gate(): bool {
+    for (coin in world.query(pickup)) destroy(coin);
+    await 3s;
+    return scene.Gate.position.y < 0;
+}
+";
+
 fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
     let typing = match typing {
         TypingMode::Loose => "loose",
@@ -233,6 +255,7 @@ pub(super) fn scaffold(
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
     put(root, "scripts/Coin.hor", own(COIN_SCRIPT))?;
     put(root, "scripts/Gate.hor", own(GATE_SCRIPT))?;
+    put(root, "scripts/Tests.hor", own(TESTS))?;
     put(root, ENTRY_SCENE, MAIN_SCENE)?;
     // Where models and sounds of one's own go.
     for folder in ["models", "audio"] {

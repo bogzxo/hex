@@ -22,7 +22,6 @@ hex LocalAiWindow, the models on this computer that Hex can write with, drawn wi
 hex Mark, the mark of Hex
 hex MergeConflictView, the versions of a conflict
 hex MorphPicture, a picture that travels from the assets to the scene
-hex NewHidlProjectWindow, a new HIDL project
 hex OutlineKeys, the keys of the outline while its field has the keyboard
 hex ProblemsPanel, the problems of a project
 hex PublishDialog, a game made ready to be passed on

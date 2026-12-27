@@ -1321,10 +1321,14 @@ impl super::super::HexApp {
 
     /// Opens the floating `GuidedSetupWindow` (`Overview` | `<Language>` | `All Languages`).
     pub(in crate::app) fn tools_open_server_setup(&mut self) {
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        self.tools_open_setup_of(active.as_deref());
+    }
+
+    /// The same at the language of a file, or with what there is about all of them.
+    pub(in crate::app) fn tools_open_setup_of(&mut self, file: Option<&Path>) {
         self.shell_close_command_palette();
-        let active_path = self.editor.active_path().map(Path::to_path_buf);
-        let initial_tab = active_path
-            .as_deref()
+        let initial_tab = file
             .and_then(lang_for_extension)
             .map(|(key, _)| SetupTab::Language(key.to_owned()))
             .unwrap_or(SetupTab::Overview);

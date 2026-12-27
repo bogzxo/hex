@@ -1,0 +1,2 @@
+/{{kebab}}
+/{{kebab}}.exe

@@ -283,7 +283,7 @@ impl HexApp {
                 panel.set_system(self.preferences_system());
                 let window = mount_window(&mut self.ui, frame, panel);
                 // After the first time it is where the reader left it.
-                let place = centered_rect(self.subwindows_viewport(), SETTINGS_W, SETTINGS_H);
+                let place = self.subwindows_place(vec2(SETTINGS_W, SETTINGS_H));
                 if let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame) {
                     frame.place(place);
                 }
@@ -295,6 +295,11 @@ impl HexApp {
             panel.set_tab(tab);
         }
         self.window_show(window);
+    }
+
+    /// Where a window of this size opens the first time.
+    pub(in crate::app) fn subwindows_place(&self, size: Vec2) -> Rect {
+        centered_rect(self.subwindows_viewport(), size.x, size.y)
     }
 
     fn subwindows_viewport(&self) -> Vec2 {

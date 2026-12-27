@@ -1,0 +1,130 @@
+//! Every kind of project of HIDL as somebody makes it in the window: made, opened, stopped at a breakpoint with F5, and its tests
+//! run. What the table of New Project says was proven is what passes here.
+
+use super::*;
+
+/// The finished games to take apart: the type, a script and a line of it that runs in every step.
+const FINISHED: [(&str, &str, &str); 3] = [
+    ("super_solstice", "scripts/MarioController.hor", "this.grounded = me.body.on_floor()"),
+    ("rad_horizon_racer", "scripts/RadCarController.hor", "if (input.pressed(sunset_toggle))"),
+    ("solstice_dungeon", "scripts/DungeonAi.hor", "let hero = scene.Hero;"),
+];
+
+/// Makes a project of `one` in the window and returns its folder.
+fn made(window: &mut Window, folder: &Path, one: &str) -> PathBuf {
+    let parent = folder.join("work");
+    fs::create_dir_all(&parent).expect("a folder for it");
+    let hex = app(window);
+    hex.new_project_state.shows_all = true;
+    hex.new_project_open(Some(("hidl", one)));
+    window.frame();
+    let form = app(window).new_project_form().expect("the form");
+    assert_eq!(form.chosen_type().map(|chosen| chosen.id.as_str()), Some(one));
+    form.begin("Tide Table", &parent.display().to_string());
+    form.open_at("hidl", Some(one));
+    wait(window, "the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "is free"));
+    keys(window, "Enter");
+    let project = parent.join("Tide Table");
+    wait(window, "the project", |app| {
+        let failed = app.new_project_form().and_then(|form| form.failure()).map(|(why, _)| why.to_owned());
+        assert_eq!(failed, None);
+        app.primary_root().is_some_and(|root| root == project)
+    });
+    wait(window, "its first file", |app| app.editor.active_path().is_some_and(|file| file.starts_with(&project)));
+    project
+}
+
+/// Sets a breakpoint at the line of `file` with `text`, and presses F5 until it stops there.
+fn stops_with_f5(window: &mut Window, file: &Path, text: &str) {
+    app(window).dispatch(AppAction::OpenFile(file.to_path_buf()));
+    wait(window, "the file", |app| app.editor.active_path() == Some(file));
+    window.frame();
+    let line = window.text().lines().position(|line| line.contains(text)).unwrap_or_else(|| panic!("no line has {text}")) as u32;
+    app(window).tools.debug.toggle_breakpoint(file, line);
+    keys(window, "F5");
+    wait(window, "the stop", |app| {
+        let debug = &app.tools.debug;
+        debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line as usize)
+    });
+    keys(window, "Shift+F5");
+    wait(window, "the end of it", |app| !app.engine_has_child() && !app.tools.debug.is_debugging());
+}
+
+fn tests_pass(window: &mut Window, count: usize) {
+    app(window).dispatch(AppAction::RunCommand("test.run_all".to_owned()));
+    wait(window, "the tests", |app| {
+        let (passed, failed) = app.testing_ran();
+        assert_eq!(failed, 0, "{:?}", app.shell_said());
+        passed == count
+    });
+}
+
+#[test]
+fn a_new_terminal_program_stops_at_a_breakpoint_and_its_test_passes() {
+    alone("new_projects::a_new_terminal_program_stops_at_a_breakpoint_and_its_test_passes", &["hidl"], |folder| {
+        let mut window = start(folder, &[]);
+        let project = made(&mut window, folder, "terminal");
+        stops_with_f5(&mut window, &project.join("src/main.hor"), "println(greeting(name));");
+        tests_pass(&mut window, 1);
+        end(window);
+    });
+}
+
+/// It has nothing to start, so its test is what stops.
+#[test]
+fn the_test_of_a_new_library_passes_and_stops_at_a_breakpoint() {
+    alone("new_projects::the_test_of_a_new_library_passes_and_stops_at_a_breakpoint", &["hidl"], |folder| {
+        let mut window = start(folder, &[]);
+        let project = made(&mut window, folder, "library");
+        tests_pass(&mut window, 1);
+        let library = project.join("src/lib.hor");
+        let line = window.text().lines().position(|line| line.contains("a + b")).expect("the sum") as u32;
+        app(&mut window).tools.debug.toggle_breakpoint(&library, line);
+        app(&mut window).dispatch(AppAction::OpenFile(project.join("tests/smoke.hor")));
+        window.frame();
+        app(&mut window).dispatch(AppAction::RunCommand("test.debug_context".to_owned()));
+        wait(&mut window, "the stop", |app| {
+            let debug = &app.tools.debug;
+            debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line as usize)
+        });
+        keys(&mut window, "Shift+F5");
+        end(window);
+    });
+}
+
+#[test]
+fn a_new_2d_game_stops_at_a_breakpoint_and_its_test_passes() {
+    alone("new_projects::a_new_2d_game_stops_at_a_breakpoint_and_its_test_passes", &["hidl", "horizon-player"], |folder| {
+        let mut window = start(folder, &[]);
+        let project = made(&mut window, folder, "game_2d");
+        assert!(app(&mut window).engine_active(), "the scene is in the Engine");
+        stops_with_f5(&mut window, &project.join("scripts/PlayerController.hor"), "let walk = input.axis");
+        tests_pass(&mut window, 1);
+        end(window);
+    });
+}
+
+#[test]
+fn a_new_3d_game_stops_at_a_breakpoint_and_its_tests_pass() {
+    alone("new_projects::a_new_3d_game_stops_at_a_breakpoint_and_its_tests_pass", &["hidl", "horizon-player"], |folder| {
+        let mut window = start(folder, &[]);
+        let project = made(&mut window, folder, "game_3d");
+        assert!(app(&mut window).engine_active(), "the scene is in the Engine");
+        stops_with_f5(&mut window, &project.join("scripts/Coin.hor"), "me.transform.rotation = ");
+        tests_pass(&mut window, 2);
+        end(window);
+    });
+}
+
+#[test]
+fn the_finished_games_stop_at_a_breakpoint() {
+    alone("new_projects::the_finished_games_stop_at_a_breakpoint", &["hidl", "horizon-player"], |folder| {
+        let mut window = start(folder, &[]);
+        for (one, script, text) in FINISHED {
+            let project = made(&mut window, folder, one);
+            stops_with_f5(&mut window, &project.join(script), text);
+            fs::rename(&project, project.with_file_name(one)).expect("room for the next one");
+        }
+        end(window);
+    });
+}

@@ -19,6 +19,7 @@ pub mod look;
 pub mod menus;
 pub mod modules;
 pub mod multibuffer;
+pub mod new_project;
 pub mod notebooks;
 pub mod palette;
 pub mod preview;
