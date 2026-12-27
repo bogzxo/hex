@@ -1533,6 +1533,11 @@ impl super::HexApp {
         }
     }
 
+    /// Whether a game was started that hasn't said anything yet.
+    pub(super) fn engine_waits_for_game(&self) -> bool {
+        self.engine_state.child.is_some() && self.engine_state.runtime.as_ref().is_some_and(|runtime| !runtime.connected())
+    }
+
     #[cfg(test)]
     pub(super) fn engine_is_connected(&self) -> bool {
         self.engine_state.runtime.as_ref().is_some_and(Runtime::connected)

@@ -247,6 +247,11 @@ impl Stage3D {
         sways.or(self.extractor.is_loading().then_some(LOADING))
     }
 
+    /// Whether anything of the scene isn't there yet.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
     /// Shows the layer that [`draw`](Self::draw) has filled by the time the canvas is drawn.
     pub fn paint(&self, ctx: &mut Paint<'_>, area: Rect) {
         paint_layer(ctx, self.layer, area);

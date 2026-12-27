@@ -3,6 +3,7 @@
 
 pub mod agentic;
 mod ai_edit;
+mod at_work;
 mod auto_save;
 pub mod args;
 #[cfg(test)]

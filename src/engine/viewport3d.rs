@@ -1344,6 +1344,11 @@ impl EngineWorkspaceView {
         self.is_3d() && !self.view3d.borrow().as_ref().is_some_and(|view| view.stage.extractor.was_drawn())
     }
 
+    /// Whether the 3D view still waits for a part of its scene. It then shows models as coarse as they are at first.
+    pub(crate) fn is_loading_3d(&self) -> bool {
+        self.is_preparing_3d() || self.is_3d() && self.view3d.borrow().as_ref().is_some_and(|view| view.stage.is_loading())
+    }
+
     /// Shows the layer that [`draw_3d`](Self::draw_3d) has filled by the time the canvas is drawn.
     pub(super) fn paint_3d(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
         // What the renderer did comes over the link that drawing uses too, so it is read here and not in a tick.
