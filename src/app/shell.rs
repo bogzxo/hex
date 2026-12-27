@@ -258,6 +258,7 @@ impl HexApp {
             whitespace: settings.render_whitespace == "all",
             sticky_scroll: settings.sticky_scroll,
             breadcrumbs: settings.breadcrumbs,
+            time_travel: settings.debug_time_travel,
             column_selection: settings.column_selection,
         }
     }

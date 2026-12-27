@@ -11,7 +11,7 @@
 //! - **The debug session's variables**, the scopes of the frame it is stopped in
 //!   ([`HidlValues::refresh_from_debug`]), expanded lazily like the Variables section.
 //!
-//! The model is plain data; [`super::debug_ui::HidlValuesPanel`] paints it.
+//! The model is plain data, and a list of Horizon UI shows it (`app/tools/logs.rs`).
 
 use std::collections::{HashMap, HashSet};
 

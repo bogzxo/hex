@@ -757,7 +757,8 @@ mod tests {
         let world = parent * place.matrix();
         let at: Vec3 = world.translation.into();
         let (eye, mut pull) = pull(Grip::Plane(1), place, Vec3::ONE, at);
-        pull.stand.at = at;
+        // Its handles stand where it is, as those of all but a river and its like do.
+        (pull.stand.at, pull.stand.origin) = (at, at);
         pull.parent = parent;
         let to = at + Vec3::new(0.5, 0.0, 0.75);
         let pulled = drag(&eye, &pull, to, None, false);

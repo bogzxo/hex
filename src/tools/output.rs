@@ -100,6 +100,11 @@ impl OutputChannel {
         &self.lines
     }
 
+    /// The number of the oldest line that is kept, or of the next one.
+    pub(crate) fn first(&self) -> u64 {
+        self.next_seq - self.lines.len() as u64
+    }
+
     pub fn append_line(&mut self, text: impl Into<String>, stream: OutputStream, is_error: bool) {
         let raw = text.into();
         let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
@@ -152,7 +157,7 @@ impl OutputChannel {
     }
 }
 
-fn sanitize_output_line(line: &str) -> String {
+pub(super) fn sanitize_output_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     for ch in line.chars() {
         match ch {
@@ -170,7 +175,6 @@ pub struct OutputManager {
     channels: BTreeMap<OutputChannelId, OutputChannel>,
     active: OutputChannelId,
     max_lines: usize,
-    total_revision: u64,
 }
 
 impl Default for OutputManager {
@@ -194,7 +198,6 @@ impl OutputManager {
             channels,
             active: OutputChannelId::Build,
             max_lines: max_lines.max(1),
-            total_revision: 0,
         }
     }
 
@@ -226,10 +229,6 @@ impl OutputManager {
             .or_insert_with(|| OutputChannel::new(id, max_lines))
     }
 
-    pub fn total_revision(&self) -> u64 {
-        self.total_revision
-    }
-
     pub fn append(
         &mut self,
         id: OutputChannelId,
@@ -237,12 +236,7 @@ impl OutputManager {
         stream: OutputStream,
         is_error: bool,
     ) {
-        let ch = self.channel_mut(id);
-        let before = ch.revision();
-        ch.append_text(text, stream, is_error);
-        if ch.revision() != before {
-            self.total_revision = self.total_revision.saturating_add(1);
-        }
+        self.channel_mut(id).append_text(text, stream, is_error);
     }
 
     pub fn append_line(
@@ -253,16 +247,11 @@ impl OutputManager {
         is_error: bool,
     ) {
         self.channel_mut(id).append_line(text, stream, is_error);
-        self.total_revision = self.total_revision.saturating_add(1);
     }
 
     pub fn clear(&mut self, id: &OutputChannelId) {
         if let Some(ch) = self.channels.get_mut(id) {
-            let before = ch.revision();
             ch.clear();
-            if ch.revision() != before {
-                self.total_revision = self.total_revision.saturating_add(1);
-            }
         }
     }
 
@@ -270,7 +259,6 @@ impl OutputManager {
         for ch in self.channels.values_mut() {
             ch.clear();
         }
-        self.total_revision = self.total_revision.saturating_add(1);
     }
 
     fn ensure_channel(&mut self, id: &OutputChannelId) {

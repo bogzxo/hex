@@ -8,6 +8,7 @@ use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_core::Rect;
 use horizon_input::{InputEvent, Key};
 use horizon_ui::commands::{KeyStroke, parse_chord};
+use horizon_ui::log_view::LogView;
 
 use crate::app::commands::CommandContext;
 use crate::app::safety_tests::{ESCAPE, PLACES, go_to, text};
@@ -18,7 +19,6 @@ use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::editor::EditorTab;
 use crate::settings::Settings;
 use crate::test_parts::{Part, in_parts};
-use crate::tools::debug_ui::DebugConsolePanel;
 
 /// Types a letter and says whether the file in front has it.
 fn typing_arrives(window: &mut Window) -> bool {
@@ -307,7 +307,7 @@ fn a_watch_and_a_patch_are_begun_in_the_debug_console() {
         let hex = app(&mut window);
         assert_eq!(hex.bottom_tab, BottomTab::DebugConsole);
         let console = hex.tools_state.panel_ids.console.expect("the console");
-        let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+        let typed = hex.with_bottom_ui(|ui| ui.get::<LogView>(console).map(|log| log.typed().to_owned()));
         assert_eq!(typed.flatten().as_deref(), Some(begun));
     }
 }
@@ -326,7 +326,7 @@ fn the_debug_console_is_a_tab_and_takes_what_is_typed() {
     let hex = app(&mut window);
     assert!(hex.bottom_visible && hex.bottom_tab == BottomTab::DebugConsole);
     let console = hex.tools_state.panel_ids.console.expect("the console");
-    let typed = hex.with_bottom_ui(|ui| ui.get_mut::<DebugConsolePanel>(console).map(|panel| panel.typed().to_owned()));
+    let typed = hex.with_bottom_ui(|ui| ui.get::<LogView>(console).map(|log| log.typed().to_owned()));
     assert_eq!(typed.flatten().as_deref(), Some("1 + 1"));
     assert_eq!(text(&mut window), code);
 

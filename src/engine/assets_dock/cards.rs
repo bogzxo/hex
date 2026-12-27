@@ -3,7 +3,6 @@
 
 use std::rc::Rc;
 
-use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_ui::Paint;

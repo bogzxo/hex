@@ -953,7 +953,18 @@ mod tests {
             self.shown.view_mut()
         }
 
+        /// The buttons of a line come with the pointer.
+        fn goes_over(&mut self, line: Show) {
+            let line = self.shown.area(|hit| *hit == Hit::Listed(Press::Show(line.clone())));
+            self.shown.send(InputEvent::moved(Vec2::new(line.x + 4.0, line.center().y)));
+        }
+
         fn press(&mut self, press: Press) {
+            match &press {
+                Press::Eye(kind) | Press::Lock(kind) | Press::EditKind(kind) => self.goes_over(Show::Kind(kind.clone())),
+                Press::RenameTag(tag) | Press::DropTag(tag) => self.goes_over(Show::Tag(tag.clone())),
+                _ => {}
+            }
             let area = self.shown.area(|hit| *hit == Hit::Listed(press.clone()));
             self.shown.click(area.center());
             self.shown.frame();
@@ -1188,11 +1199,12 @@ mod tests {
         assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
         assert!(project.view().declare_tag("wet").is_err());
         // One that is in use has no button to throw it away.
-        let has = |project: &Project, tag: &str| {
+        let has = |project: &mut Project, tag: &str| {
+            project.goes_over(Show::Tag(tag.into()));
             let wanted = Hit::Listed(Press::DropTag(tag.into()));
             project.shown.view().hits.borrow().iter().any(|region| region.hit == wanted)
         };
-        assert!(has(&project, "wet") && !has(&project, "night"));
+        assert!(has(&mut project, "wet") && !has(&mut project, "night"));
         project.press(Press::DropTag("wet".into()));
         project.settle();
         assert_eq!(project.on_disk()[0], MANIFEST);

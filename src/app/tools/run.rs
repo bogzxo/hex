@@ -227,7 +227,6 @@ impl super::super::HexApp {
             }
         }
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// The configuration F5 means now.
@@ -254,7 +253,6 @@ impl super::super::HexApp {
                 false,
             );
             self.tools_state.debug_panel_dirty = true;
-            self.tools_state.output_panel_dirty = true;
             stopped_any = true;
         }
         if self.engine_has_child() {
@@ -325,7 +323,6 @@ impl super::super::HexApp {
             .append_line(OutputChannelId::Debug, said, OutputStream::System, true);
         self.set_status(said, false);
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// The longest to wait for a word from a game whose scripts are looked into. Nothing it says
@@ -373,7 +370,6 @@ impl super::super::HexApp {
             Err(error) => self.set_status(error, true),
         }
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Ctrl+F5: the selected configuration run without the debugger, in the terminal (or
@@ -408,7 +404,6 @@ impl super::super::HexApp {
             self.save_all_now();
         }
         self.tools.note_run_plan(&plan);
-        self.tools_state.output_panel_dirty = true;
         let name = plan.task.root_task.name.clone();
         // The terminal host starts the process and says why when it cannot.
         let started = if matches!(plan.source, RunSource::RunTask(_)) {
@@ -466,7 +461,6 @@ impl super::super::HexApp {
             self.tools_forget_trust_question();
         }
         self.tools_state.after_trust = Some(AfterTrust { said: said.clone(), folders, then: Box::new(then) });
-        self.tools_state.debug_trust_needed = true;
         self.tools_state.debug_panel_dirty = true;
         self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
         let label = if doing.contains(SERVER) { "Trust and Start" } else { "Trust and Run" };
@@ -528,7 +522,6 @@ impl super::super::HexApp {
             OutputStream::Stderr,
             true,
         );
-        self.tools_state.output_panel_dirty = true;
         match refusal {
             LaunchRefusal::Ambiguous(_) => self.tools_list_launch_targets(),
             LaunchRefusal::AdapterMissing { id, .. } if !plain_run && self.debug_offer_debugger(&id) => {
@@ -605,7 +598,6 @@ impl super::super::HexApp {
                 );
             }
         }
-        self.tools_state.output_panel_dirty = true;
         self.queue
             .push(AppAction::RevealBottomTab(BottomTab::Output));
     }
@@ -679,14 +671,12 @@ impl super::super::HexApp {
                 false,
             );
         }
-        self.tools_state.debug_trust_needed = false;
         self.tools_state.debug_panel_dirty = true;
         crate::tools::shell_help::trust(&self.tools.policy.trusted_folders);
         let paths: Vec<PathBuf> = self.editor.open_paths();
         for path in paths {
             self.tools_on_document_opened(&path);
         }
-        self.tools_state.output_panel_dirty = true;
         self.set_status("Trusted: language servers, debugging and running are allowed. Revoke Workspace Trust undoes it.", false);
     }
 
@@ -711,7 +701,6 @@ impl super::super::HexApp {
             OutputStream::System,
             false,
         );
-        self.tools_state.output_panel_dirty = true;
         self.set_status("Workspace trust revoked.", false);
     }
 
@@ -786,7 +775,6 @@ impl super::super::HexApp {
                 true,
             ),
         }
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Asks before a server starts in `root`, which isn't trusted. After a yes the open files get theirs.
@@ -820,7 +808,6 @@ impl super::super::HexApp {
                     OutputStream::System,
                     false,
                 );
-                self.tools_state.output_panel_dirty = true;
                 self.set_status(format!("Stopped language server '{key}'."), false);
             }
             None => self.set_status("No language server is running for this file.", false),
@@ -870,13 +857,13 @@ impl super::super::HexApp {
                 path.display(),
                 match source {
                     HidlSource::Configured => "set in settings",
-                    HidlSource::Bundled => "built into HexRS",
+                    HidlSource::Bundled => "built into Hex",
                     HidlSource::Path => "found on PATH",
                 }
             ),
             _ => match &hidl.configured {
                 Some(set) => format!("HIDL: the configured path '{set}' does not exist; neither .hor language support nor HIDL debugging can start."),
-                None => "HIDL: unavailable (could not locate running HexRS executable).".to_owned(),
+                None => "HIDL: unavailable (could not locate running Hex executable).".to_owned(),
             },
         });
 
@@ -913,7 +900,6 @@ impl super::super::HexApp {
                 false,
             );
         }
-        self.tools_state.output_panel_dirty = true;
         self.queue
             .push(AppAction::RevealBottomTab(BottomTab::Output));
     }

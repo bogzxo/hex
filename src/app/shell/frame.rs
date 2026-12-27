@@ -5,12 +5,11 @@
 //! The frame is only dressed for the Aero theme (C# `Appearance.BackdropLook`); every other theme
 //! keeps the plain title bar and the menu bar under it, as before.
 
-use glam::{Vec2, vec2};
-use horizon_core::{Color, Insets, Rect};
-use horizon_graphics::Font;
+use glam::vec2;
+use horizon_core::{Color, Insets};
 use horizon_layout::{Fill, Style};
 use horizon_ui::panels::TitleBar;
-use horizon_ui::{Paint, Widget, WidgetId};
+use horizon_ui::WidgetId;
 
 use super::super::{HexApp, TITLE_BAR_H};
 use crate::settings::AERO_THEME;
@@ -26,100 +25,12 @@ struct Dressed {
     look: FrameLook,
 }
 
-/// The height of the line under the title bar.
-const STATE_LINE_H: f32 = 2.0;
-/// The height of the tab that names the state, hanging from the line.
-const STATE_WORD_H: f32 = 14.0;
-const STATE_WORD_PX: f32 = 10.0;
-
-/// What the program being debugged is doing. Nothing is shown when there is none.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecutionState {
-    Running,
-    Paused,
-    /// Stopped on an earlier moment of the recording.
-    Past,
-    Fault,
-}
-
-impl ExecutionState {
-    /// Of a game that stands at no breakpoint.
-    const fn of_game(is_in_past: bool, is_paused: bool) -> Self {
-        match (is_in_past, is_paused) {
-            (true, _) => Self::Past,
-            (false, true) => Self::Paused,
-            (false, false) => Self::Running,
-        }
-    }
-
-    /// The word that says the same as the color, for those who do not tell the colors apart.
-    const fn word(self) -> &'static str {
-        match self {
-            Self::Running => "Running",
-            Self::Paused => "Paused",
-            Self::Past => "In the past",
-            Self::Fault => "Error",
-        }
-    }
-}
-
-/// A 2 px line in the color of the execution state, with the state's name under its middle.
-/// It stands still and lets the pointer through.
-struct StateLine {
-    state: ExecutionState,
-}
-
-impl Widget for StateLine {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        vec2(available.x, STATE_LINE_H + STATE_WORD_H)
-    }
-
-    fn hit_test_visible(&self) -> bool {
-        false
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let color = match self.state {
-            ExecutionState::Running => ctx.theme.success,
-            ExecutionState::Paused => Color::rgb8(232, 163, 23),
-            ExecutionState::Past => Color::rgb8(66, 135, 245),
-            ExecutionState::Fault => ctx.theme.danger,
-        };
-        let bounds = ctx.bounds;
-        ctx.canvas.fill_rect(
-            Rect::new(bounds.x, bounds.y, bounds.width, STATE_LINE_H),
-            color,
-        );
-        let word = self.state.word();
-        let width = ctx.font.measure(word, STATE_WORD_PX).x + 16.0;
-        let tab = Rect::new(
-            bounds.x + (bounds.width - width) * 0.5,
-            bounds.y + STATE_LINE_H,
-            width,
-            STATE_WORD_H,
-        );
-        ctx.canvas.fill_rect(tab, ctx.theme.elevated);
-        ctx.canvas
-            .fill_rect(Rect::new(tab.x, tab.y, 3.0, tab.height), color);
-        ctx.canvas.text(
-            ctx.font,
-            word,
-            vec2(tab.x + 9.0, tab.y + 1.0),
-            STATE_WORD_PX,
-            ctx.theme.text,
-        );
-    }
-}
-
 /// Per-instance frame state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct FrameState {
     decoration: Option<WidgetId>,
     dressed: Option<Dressed>,
     insets: Option<FrameInsets>,
-    state_line: Option<WidgetId>,
-    /// The state the line shows and how far down it is.
-    state_shown: Option<(ExecutionState, f32)>,
 }
 
 /// The room the frame takes round the workbench, in the UI's units: what `fit_layout` leaves free
@@ -168,7 +79,6 @@ impl HexApp {
     /// Dresses the window frame for the theme and the window's state. Cheap while nothing changed;
     /// asks for a layout when the bars moved. Called by [`HexApp::shell_frame`] every frame.
     pub(super) fn shell_dress_frame(&mut self) {
-        self.shell_show_execution_state();
         let decorated = self.theme.family() == AERO_THEME || self.theme.key() == AERO_THEME;
         let maximized = self
             .title_bar
@@ -245,66 +155,6 @@ impl HexApp {
             self.shell_place_bars(decorated, look);
         }
         self.shell_state.frame.dressed = Some(dressed);
-        self.ui.request_redraw();
-    }
-
-    /// Keeps the line under the title bar in step with the debugger. Touches the UI only when
-    /// the state or the height of the title bar changed.
-    fn shell_show_execution_state(&mut self) {
-        let game_in_past = self.engine_viewing_past();
-        let debug = &self.tools.debug;
-        let state = if debug.is_running() && debug.is_game() {
-            // Its debugger knows neither of Pause nor, until the link is closed, that the game has ended.
-            let game = self.engine_child_id().is_some();
-            game.then(|| ExecutionState::of_game(game_in_past, self.engine_is_paused()))
-        } else if debug.is_running() {
-            Some(ExecutionState::Running)
-        } else if !debug.is_stopped() {
-            game_in_past.then_some(ExecutionState::Past)
-        } else if debug.is_rewound() {
-            Some(ExecutionState::Past)
-        } else if debug.is_trapped() {
-            Some(ExecutionState::Fault)
-        } else {
-            Some(ExecutionState::Paused)
-        };
-        let top = self.shell_frame_insets().top;
-        let shown = state.map(|state| (state, top));
-        if self.shell_state.frame.state_shown == shown {
-            return;
-        }
-        self.shell_state.frame.state_shown = shown;
-        let Some((state, top)) = shown else {
-            if let Some(id) = self.shell_state.frame.state_line {
-                self.ui.set_visible(id, false);
-                self.ui.request_redraw();
-            }
-            return;
-        };
-        let id = match self.shell_state.frame.state_line {
-            Some(id) => id,
-            None => {
-                let id = self.ui.add(StateLine { state });
-                self.ui.set_z(id, 5);
-                self.shell_state.frame.state_line = Some(id);
-                id
-            }
-        };
-        if let Some(line) = self.ui.get_mut::<StateLine>(id) {
-            line.state = state;
-        }
-        self.ui.set_style(
-            id,
-            Style {
-                anchor: horizon_core::Origin::TopLeft,
-                pivot: Some(horizon_core::Origin::TopLeft),
-                position: vec2(0.0, top),
-                size: vec2(0.0, STATE_LINE_H + STATE_WORD_H),
-                fill: Fill::Horizontal,
-                ..Style::default()
-            },
-        );
-        self.ui.set_visible(id, true);
         self.ui.request_redraw();
     }
 

@@ -2,16 +2,16 @@
 //! problem or a failed test there, and closes up again on `Escape`. One room at a time, and only
 //! the editor itself decides its size.
 //!
-//! A definition's room is a real editor. What is typed in it goes into the file's tab, which is
+//! The code of a peek is a real editor. What is typed in it goes into the file's tab, which is
 //! opened behind the current one if need be, so saving and undoing work as they do anywhere.
 
 mod calls;
+mod peek;
 
 use std::path::{Path, PathBuf};
 
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::editor::{CodeLensItem, LineChange, LineChangeKind, RangeHighlight};
-use horizon_input::{InputState, Key, MouseButton};
+use horizon::ui::editor::{LineChange, LineChangeKind, PeekView};
 use horizon_text::TextPosition;
 use horizon_tooling::lsp_encoding::column_to_byte;
 use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
@@ -20,10 +20,10 @@ use super::HexApp;
 use super::engine_mode::{position, replacement};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
-use crate::tools::lsp::Hierarchy;
+use crate::tools::LspCompleted;
+use crate::tools::lsp::{Hierarchy, RequestId};
 
-/// Lines kept in sight above a definition, and lines a definition's room asks for.
-const BEFORE: usize = 2;
+/// Lines a peek asks for.
 const LINES: usize = 18;
 /// One line of a room, and the space around them, in logical pixels.
 const LINE_HEIGHT: f32 = 20.0;
@@ -37,6 +37,8 @@ pub(super) struct RoomsState {
     peek_from: Option<PathBuf>,
     /// The definition that was asked for is to come up beside the file in use.
     goes_beside: bool,
+    /// Where the name of the definition in the room is used, asked and not answered yet.
+    uses: Option<RequestId>,
     /// The calls a language server was asked for.
     asked: calls::CallsAsked,
     open: Option<OpenRoom>,
@@ -46,11 +48,11 @@ pub(super) struct RoomsState {
 struct OpenRoom {
     /// The tab whose editor the room is in.
     host: TabId,
-    /// The file the room edits, for a definition.
+    /// The file whose code the room shows. Words that are only read have none.
     source: Option<Source>,
-    /// Where the lines of the room are, for a list of references.
-    places: Vec<Reference>,
-    /// The tree of calls the room shows.
+    /// Where the places of its list are.
+    parts: Vec<peek::Part>,
+    /// The tree of calls the list shows.
     calls: Option<calls::CallTree>,
 }
 
@@ -240,60 +242,9 @@ impl HexApp {
         }
     }
 
-    /// Opens `line` of `path` in a room under the caret, if a peek asked for it. `false` when it
-    /// did not, and the caller goes there as usual.
-    pub(super) fn rooms_take_definition(&mut self, path: &Path, line: usize) -> bool {
-        let Some(from) = self.rooms_state.peek_from.take() else {
-            return false;
-        };
-        // The answer to a peek from a file that is no longer in front has nowhere to go.
-        if self.editor.active_path() != Some(from.as_path()) {
-            return true;
-        }
-        let open = self.rooms_on_path(path, |code| {
-            (
-                code.document().text(),
-                code.read_only,
-                code.document().version(),
-            )
-        });
-        let (text, locked, target_version) = match open {
-            Some((text, locked, version)) => (text, locked, Some(version)),
-            None => match std::fs::read_to_string(path) {
-                Ok(text) => (text, false, None),
-                Err(_) => {
-                    self.set_status(format!("Could not read {}", path.display()), true);
-                    return true;
-                }
-            },
-        };
-        // What lies outside the project, such as a library's source, is only there to be read.
-        let outside = self
-            .primary_root()
-            .is_some_and(|root| !path.starts_with(root));
-        let mut room = CodeEditor::new(&text);
-        self.preferences_style_editor(&mut room);
-        room.read_only = locked || outside;
-        room.check_syntax = false;
-        room.set_minimap(false);
-        room.set_file_path(&path.to_string_lossy());
-        room.set_scroll_pixels(line.saturating_sub(BEFORE) as f32 * LINE_HEIGHT);
-        room.document_mut()
-            .move_to(TextPosition::new(line, 0), false);
-        let height = LINES as f32 * LINE_HEIGHT + PADDING;
-        let room_version = room.document().version();
-        let source = Source {
-            path: path.to_path_buf(),
-            room_version,
-            target_version,
-        };
-        if self.rooms_open(height, room, Some(source)) {
-            self.set_status(
-                format!("{}:{} \u{b7} Escape closes", path.display(), line + 1),
-                false,
-            );
-        }
-        true
+    /// Takes the answers this module asked for. `false` for all others.
+    pub(super) fn rooms_take_answer(&mut self, done: &LspCompleted) -> bool {
+        self.rooms_take_uses(done) || self.rooms_take_calls(done)
     }
 
     /// Puts `places` in order and reads their lines.
@@ -321,114 +272,6 @@ impl HexApp {
         self.rooms_on_path(path, |code| code.document().text())
             .or_else(|| std::fs::read_to_string(path).ok())
             .unwrap_or_default()
-    }
-
-    /// Lists `places` in a room under the caret, each with its line in the colours of the code. The
-    /// arrows and the mouse choose one, Enter or a click goes there and Escape closes the list.
-    pub(super) fn rooms_list_references(
-        &mut self,
-        mut places: Vec<Reference>,
-        encoding: PositionEncodingKind,
-    ) {
-        let Some(from) = self.editor.active_path().map(Path::to_path_buf) else {
-            return;
-        };
-        let Some(caret) = self.rooms_with_host(|code| code.caret_position()) else {
-            return;
-        };
-        let lines = self.rooms_reference_lines(&mut places, encoding, &from);
-        let here = places
-            .iter()
-            .position(|at| {
-                at.path == from
-                    && at.line == caret.line
-                    && (at.columns.start..=at.columns.end).contains(&caret.column)
-            })
-            .unwrap_or(0);
-
-        let mut room = self.rooms_text(&lines.text);
-        room.set_file_path(&from.to_string_lossy());
-        room.set_word_wrap(false);
-        room.sticky_scroll = false;
-        room.line_numbers = true;
-        room.set_diff_line_numbers(Some((Vec::new(), lines.numbers)));
-        let color = self.theme.colors().accent.with_alpha(0.28);
-        room.set_range_highlights(
-            lines
-                .names
-                .into_iter()
-                .map(|(line, column, length)| RangeHighlight {
-                    line,
-                    column,
-                    length,
-                    color,
-                })
-                .collect(),
-        );
-        let files = lines.files.len();
-        room.set_lenses(
-            lines
-                .files
-                .into_iter()
-                .map(|(line, title)| CodeLensItem {
-                    line,
-                    title,
-                    above: true,
-                    command: String::new(),
-                })
-                .collect(),
-        );
-        room.document_mut()
-            .move_to(TextPosition::new(here, 0), false);
-        room.reveal_caret();
-        let rows = (places.len() + files).min(LINES);
-        let count = places.len();
-        if self.rooms_open(rows as f32 * LINE_HEIGHT + PADDING, room, None) {
-            if let Some(open) = &mut self.rooms_state.open {
-                open.places = places;
-            }
-            let places = if count == 1 { "place" } else { "places" };
-            self.set_status(
-                format!("{count} {places} \u{b7} Enter goes there \u{b7} Escape closes"),
-                false,
-            );
-        }
-    }
-
-    /// Goes to the place that Enter or a click chose in a list of references. Once a frame, after the
-    /// UI has had the input.
-    pub(super) fn rooms_choose(&mut self, input: &InputState) {
-        let entered = input.pressed(Key::Enter) || input.pressed(Key::KeypadEnter);
-        let clicked = input.button(MouseButton::Left).released;
-        let listed = |open: &OpenRoom| !open.places.is_empty();
-        if !(entered || clicked) || !self.rooms_state.open.as_ref().is_some_and(listed) {
-            return;
-        }
-        let row = self.rooms_with_host(|code| {
-            if !code.room_has_focus() {
-                return None;
-            }
-            let inside = code.room_contains(input.mouse);
-            code.room_content_mut::<CodeEditor>()
-                .filter(|room| entered || inside && !room.document().has_selection())
-                .map(|room| room.caret_position().line)
-        });
-        let Some(row) = row.flatten() else {
-            return;
-        };
-        let place = self
-            .rooms_state
-            .open
-            .as_ref()
-            .and_then(|open| open.places.get(row).cloned());
-        if let Some(place) = place {
-            self.rooms_close();
-            self.queue.push(AppAction::OpenFileAt {
-                path: place.path,
-                line: place.line,
-                column: place.columns.start,
-            });
-        }
     }
 
     /// Shows the lines of the change at `line`, or at the caret, as they were and as they are.
@@ -529,13 +372,14 @@ impl HexApp {
             .lines()
             .map(|line| line.chars().count().div_ceil(WRAP_GUESS).max(1))
             .sum();
-        let height = rows.max(1) as f32 * LINE_HEIGHT + PADDING;
+        let height = rows.max(1) as f32 * LINE_HEIGHT + PADDING + PeekView::HEAD;
         self.rooms_with_host(|code| {
             code.document_mut()
                 .move_to(TextPosition::new(line, 0), false);
         });
-        if self.rooms_open(height, room, None) {
-            self.set_status(format!("{what} \u{b7} Escape closes"), false);
+        let peek = PeekView::new(what, room).with_place(format!("line {}", line + 1));
+        if self.rooms_open(height, peek, None) {
+            self.set_status("Escape closes", false);
         }
     }
 
@@ -554,7 +398,7 @@ impl HexApp {
         }
     }
 
-    fn rooms_open(&mut self, height: f32, room: CodeEditor, source: Option<Source>) -> bool {
+    fn rooms_open(&mut self, height: f32, room: PeekView, source: Option<Source>) -> bool {
         self.rooms_host();
         self.rooms_close();
         let Some(host) = self.mounted_tab else {
@@ -570,7 +414,7 @@ impl HexApp {
         self.rooms_state.open = Some(OpenRoom {
             host,
             source,
-            places: Vec::new(),
+            parts: Vec::new(),
             calls: None,
         });
         self.ui.request_redraw();
@@ -578,6 +422,7 @@ impl HexApp {
     }
 
     fn rooms_close(&mut self) {
+        self.rooms_state.uses = None;
         if let Some(open) = self.rooms_state.open.take() {
             self.rooms_on_tab(open.host, CodeEditor::close_room);
         }
@@ -608,12 +453,48 @@ impl HexApp {
         self.rooms_on_tab(id, work)
     }
 
-    /// Keeps a definition's room and its file the same. Called every frame.
+    /// Whether the room was closed or typed in, or its file changed beside it. Only looks, so that an open room doesn't have
+    /// the window drawn all the time.
+    fn rooms_have_news(&self, open: &OpenRoom) -> bool {
+        if self.mounted_tab != Some(open.host) {
+            return true;
+        }
+        let shown = self.rooms_read_host(|code| {
+            let room = code.room_content::<PeekView>().filter(|_| code.room_is_open())?;
+            Some((room.code().document().version(), code.document().version()))
+        });
+        let Some(Some((in_room, in_front))) = shown else {
+            return true;
+        };
+        let Some(source) = &open.source else {
+            return false;
+        };
+        if in_room != source.room_version {
+            return true;
+        }
+        let index = self.editor.index_of_path(&source.path);
+        let Some(tab) = index.and_then(|index| self.editor.tab(index)) else {
+            return false;
+        };
+        let now = if tab.id() == open.host {
+            in_front
+        } else if self.documents_split_tab() == Some(tab.id()) {
+            return true;
+        } else {
+            tab.editor().document().version()
+        };
+        source.target_version.is_some_and(|known| known != now)
+    }
+
+    /// Keeps the code of a peek and its file the same. Called every frame.
     pub(super) fn rooms_sync(&mut self) {
         let Some(open) = &self.rooms_state.open else {
             return;
         };
         let host = open.host;
+        if !self.rooms_have_news(open) {
+            return;
+        }
         self.rooms_host();
         if self.mounted_tab != Some(host) {
             if self.editor.tab_by_id(host).is_none() {
@@ -626,8 +507,8 @@ impl HexApp {
                 return None;
             }
             Some(
-                code.room_content_mut::<CodeEditor>()
-                    .map(|room| room.document().version()),
+                code.room_content::<PeekView>()
+                    .map(|room| room.code().document().version()),
             )
         });
         let Some(Some(room_version)) = seen else {
@@ -660,8 +541,8 @@ impl HexApp {
     /// The room was typed in: the file's tab gets the same change.
     fn rooms_push(&mut self, path: &Path) {
         let Some(text) = self.rooms_with_host(|code| {
-            code.room_content_mut::<CodeEditor>()
-                .map(|room| (room.document().text(), room.document().version()))
+            let room = code.room_content::<PeekView>()?.code().document();
+            Some((room.text(), room.version()))
         }) else {
             return;
         };
@@ -700,7 +581,8 @@ impl HexApp {
             return;
         };
         let room_version = self.rooms_with_host(|code| {
-            code.room_content_mut::<CodeEditor>().map(|room| {
+            code.room_content_mut::<PeekView>().map(|room| {
+                let room = room.code_mut();
                 adopt(room, &text);
                 room.document().version()
             })
@@ -720,7 +602,8 @@ impl HexApp {
     }
 
     /// Saves the file a room edits, when the keyboard is in the room and the file is not the one
-    /// the room is in. `false` leaves saving to the tab in front.
+    /// the room is in. `false` leaves saving to the tab in front, as from the list of a peek in whose
+    /// file nothing was typed.
     pub(super) fn rooms_save(&mut self) -> bool {
         let Some(path) = self
             .rooms_state
@@ -731,12 +614,15 @@ impl HexApp {
         else {
             return false;
         };
-        if self.rooms_with_host(|code| code.room_has_focus()) != Some(true)
-            || self.editor.active_path() == Some(path.as_path())
-        {
+        let index = self.editor.index_of_path(&path);
+        let is_changed = index.and_then(|index| self.editor.tab(index)).is_some_and(|tab| tab.is_dirty());
+        let in_room = self.rooms_with_host(|code| {
+            let in_code = code.room_content::<PeekView>().is_some_and(PeekView::is_in_code);
+            code.room_has_focus() && (in_code || is_changed)
+        });
+        if in_room != Some(true) || self.editor.active_path() == Some(path.as_path()) {
             return false;
         }
-        let index = self.editor.index_of_path(&path);
         if let Some(tab) = index.and_then(|index| self.editor.tab(index)) {
             // The file may be in the second pane, whose editor has to be back in its tab for this.
             self.documents_save_tab(tab.id());
@@ -758,9 +644,9 @@ fn adopt(code: &mut CodeEditor, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use horizon::ui::editor::CodeEditor;
+    use horizon::ui::editor::PeekView;
     use horizon_core::Rect;
-    use horizon_input::{InputEvent, InputState, Key};
+    use horizon_input::InputState;
     use horizon_text::TextPosition;
 
     use std::path::Path;
@@ -772,23 +658,35 @@ mod tests {
     use crate::app::args::LaunchOptions;
     use crate::bridge::AppAction;
 
-    /// The input of a frame in which `key` went down.
-    pub(super) fn pressed(key: Key) -> InputState {
-        let mut input = InputState::default();
-        input.push(InputEvent::Key {
-            key,
-            down: true,
-            repeat: false,
-        });
-        input
+    /// Where a definition is, on a line of its own.
+    fn line_of(path: &Path, line: usize) -> Reference {
+        Reference { path: path.to_path_buf(), line, columns: 0..0 }
+    }
+
+    fn peek_at(app: &mut HexApp, path: &Path, line: usize) {
+        app.rooms_await_peek();
+        assert!(app.rooms_take_definition(line_of(path, line), PositionEncodingKind::Utf8));
+    }
+
+    /// A key as the room gets it while the keyboard is in it.
+    pub(super) fn press(app: &mut HexApp, key: horizon_input::Key) {
+        use horizon::ui::{EventCtx, Widget};
+        use horizon_input::{Event, InputEvent, Modifiers};
+        let bounds = Rect::new(0.0, 0.0, 800.0, 200.0);
+        let font = horizon_graphics::Font::mono();
+        let mut ctx = EventCtx::new(bounds, bounds, true, false, false, true, font);
+        let event = Event { time: 0.0, event: InputEvent::key(key, true), modifiers: Modifiers::default(), mouse: bounds.center() };
+        app.rooms_with_peek(|peek| peek.event(&mut ctx, &event)).expect("a peek");
+        app.rooms_answer();
     }
 
     /// Types `text` at the start of the room's `line`, as the keyboard would.
     fn type_in_room(app: &mut HexApp, line: usize, text: &str) {
         app.with_mounted_editor(|code| {
             let room = code
-                .room_content_mut::<CodeEditor>()
-                .expect("a room with an editor");
+                .room_content_mut::<PeekView>()
+                .expect("a room with a peek")
+                .code_mut();
             let at = TextPosition::new(line, 0);
             assert!(room.replace_range(at, at, text));
         });
@@ -815,8 +713,7 @@ mod tests {
             0.016,
         );
 
-        app.rooms_await_peek();
-        assert!(app.rooms_take_definition(&other, 1));
+        peek_at(&mut app, &other, 1);
         assert!(app.editor.index_of_path(&other).is_none(), "no tab to read");
 
         type_in_room(&mut app, 1, "// ");
@@ -832,8 +729,7 @@ mod tests {
         );
 
         // The same file as the one in front: the room and the code follow each other.
-        app.rooms_await_peek();
-        assert!(app.rooms_take_definition(&front, 0));
+        peek_at(&mut app, &front, 0);
         type_in_room(&mut app, 0, "0 ");
         let shown = app
             .with_mounted_editor(|code| code.document().text())
@@ -846,8 +742,8 @@ mod tests {
         app.rooms_sync();
         let in_room = app
             .with_mounted_editor(|code| {
-                code.room_content_mut::<CodeEditor>()
-                    .map(|room| room.document().text())
+                code.room_content::<PeekView>()
+                    .map(|room| room.code().document().text())
             })
             .flatten()
             .expect("the room");
@@ -876,12 +772,12 @@ mod tests {
             columns: 0..3,
         };
         app.unmount_active_editor();
-        app.rooms_list_references(vec![place(0), place(2)], PositionEncodingKind::Utf16);
+        app.rooms_list_places("reference", vec![place(0), place(2)], PositionEncodingKind::Utf16);
         assert!(app.rooms_state.open.is_some(), "the list is open");
 
         app.queue.drain().for_each(drop);
         app.unmount_active_editor();
-        app.rooms_choose(&pressed(Key::Enter));
+        press(&mut app, horizon_input::Key::Enter);
         assert!(app.rooms_state.open.is_none(), "Enter closes the list");
         assert!(
             app.queue
@@ -913,8 +809,7 @@ mod tests {
         assert_eq!(app.editor.active_path(), Some(front.as_path()));
         assert!(app.documents_split_tab().is_some(), "both are in view");
 
-        app.rooms_await_peek();
-        assert!(app.rooms_take_definition(&other, 1));
+        peek_at(&mut app, &other, 1);
         type_in_room(&mut app, 1, "// ");
         assert!(app.rooms_save(), "the room takes the save");
         app.editor.finish_saves();
@@ -928,7 +823,7 @@ mod tests {
         app.editor.finish_saves();
         let kept = std::fs::read_to_string(&other).expect("still there");
         assert_eq!(kept, "from outside, and longer\n");
-        assert!(app.documents_question().is_some(), "HexRS asks which counts");
+        assert!(app.documents_question().is_some(), "Hex asks which counts");
         let _ = std::fs::remove_dir_all(dir);
     }
 

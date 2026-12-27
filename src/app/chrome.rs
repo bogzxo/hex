@@ -20,7 +20,7 @@ use horizon::prelude::*;
 use horizon_graphics::Font;
 use horizon_layout::{Fill, Style};
 use horizon_ui::panels::{StatusBar, TitleBar};
-use horizon_ui::{Action, Ui, WidgetId};
+use horizon_ui::{Action, Ui, Widget, WidgetId};
 
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
@@ -28,11 +28,12 @@ use crate::dock::DockWorkbenchHost;
 use crate::dusk_mode::DuskFace;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::look::parts::{Joins, Variant};
-use horizon_ui::controls::{Button, Shape};
+use horizon_ui::controls::{Button, Shape, Tool, Toolbar};
 use horizon_ui::look::{Icon, height, line, space, text};
 use horizon_ui::theme::Tone;
 use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
 use crate::theme::WelcomeStep;
+use crate::tools::time_travel::TimeTravel;
 
 /// The slim panel strip above the status bar, in the UI's units.
 pub(super) const STRIP_H: f32 = crate::dock::COLLAPSED_BOTTOM_STRIP_HEIGHT;
@@ -69,7 +70,7 @@ pub(super) struct ChromeState {
     /// The Command Center and the tab toolbar: their buttons, and whether they are on show.
     bars: Bars,
     center_key: Option<[u32; 8]>,
-    toolbar_key: Option<([u32; 4], bool, bool)>,
+    toolbar_key: Option<([u32; 4], bool, bool, bool)>,
     /// Paint-only ground layer behind all four modes (`Dawn`, `Engine`, `Agentic`, `Dusk`), so that nothing is left unpainted.
     body_ground: Option<WidgetId>,
     /// The Windows backdrop and the frame's dark mode last asked of the window: `(kind, dark)`.
@@ -157,7 +158,11 @@ struct Bars {
     center: Vec<(CenterItem, WidgetId)>,
     center_shown: bool,
     toolbar: Vec<(ToolItem, WidgetId)>,
+    /// The tools for a program that is debugged. While there are any they take the place of the others.
+    debug: Option<WidgetId>,
     toolbar_shown: bool,
+    /// The row has no room for more than their icons.
+    is_narrow: bool,
 }
 
 /// The field that opens Quick Open is as wide as this, or as there is room for.
@@ -167,6 +172,11 @@ const SEARCH_MIN: f32 = 160.0;
 const SEARCH_NARROW: f32 = 280.0;
 const NARROW: f32 = 1100.0;
 const SEARCH_ALL: &str = "Search files, symbols and commands";
+/// A row of tabs without room for the buttons beside them, and without room for the tools of the debugger, which are needed
+/// more. In a row narrower than the last one these are only icons.
+const ROW_MIN: f32 = 420.0;
+const ROW_MIN_DEBUGGING: f32 = 330.0;
+const ROW_NARROW: f32 = 760.0;
 /// Where the Command Center and the tab toolbar stand among the widgets of the window.
 const BARS_Z: i32 = 10;
 
@@ -273,6 +283,43 @@ impl HexApp {
             let id = self.chrome_add_button(button, tip);
             self.chrome.bars.toolbar.push((item, id));
         }
+        let debug = self.ui.add(Toolbar::default());
+        self.ui.set_z(debug, BARS_Z);
+        self.chrome.bars.debug = Some(debug);
+        let time_travel = self.ui.add(TimeTravel::new());
+        self.tools_state.panel_ids.time_travel = Some(time_travel);
+        for id in [debug, time_travel] {
+            place(&mut self.ui, id, Vec2::ZERO, Vec2::ZERO);
+            self.ui.set_visible(id, false);
+        }
+    }
+
+    /// Gives the row of tabs the tools for the program that is debugged. With none of them the usual buttons are back.
+    pub(super) fn chrome_show_debug_tools(&mut self, tools: Vec<Tool>) {
+        let Some(id) = self.chrome.bars.debug else {
+            return;
+        };
+        if self.ui.get::<Toolbar>(id).is_none_or(|bar| bar.tools() == tools) {
+            return;
+        }
+        if let Some(bar) = self.ui.get_mut::<Toolbar>(id) {
+            bar.set_tools(tools);
+        }
+        self.chrome.toolbar_key = None;
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    /// Where the tools of the debugger are, nowhere without a program that is debugged.
+    #[cfg(test)]
+    pub(super) fn chrome_debug_tools_place(&self) -> Rect {
+        let bar = self.chrome.bars.debug.filter(|id| self.ui.is_visible(*id));
+        bar.and_then(|id| self.ui.bounds(id)).unwrap_or(Rect::ZERO)
+    }
+
+    /// Whether the row of tabs has only room for the icons of the debugger's tools.
+    pub(super) const fn chrome_row_is_narrow(&self) -> bool {
+        self.chrome.bars.is_narrow
     }
 
     fn chrome_add_button(&mut self, button: Button, tip: &str) -> WidgetId {
@@ -401,12 +448,18 @@ impl HexApp {
             .workbench_host
             .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
             .is_some_and(|wb| wb.show_tab_bar);
+        self.chrome.bars.is_narrow = tab_rect.width < ROW_NARROW;
+        let debug = self.chrome.bars.debug;
+        let is_debugging = debug
+            .and_then(|id| self.ui.get::<Toolbar>(id))
+            .is_some_and(|bar| !bar.tools().is_empty());
+        let least = if is_debugging { ROW_MIN_DEBUGGING } else { ROW_MIN };
         let shown = tab_bar_on
             && !self.dawn_chrome_hidden()
             && !self.mode_covers_workbench()
             && !self.designer_covers_editor()
             && tab_rect.height > 8.0
-            && tab_rect.width >= 420.0;
+            && tab_rect.width >= least;
         let entity_open = self.module_enabled(crate::modules::ModuleId::Engine)
             && self
                 .editor
@@ -423,6 +476,7 @@ impl HexApp {
             ],
             shown,
             entity_open,
+            is_debugging,
         );
         if self.chrome.toolbar_key == Some(tkey) {
             return;
@@ -431,7 +485,7 @@ impl HexApp {
         if !shown {
             if self.chrome.bars.toolbar_shown {
                 self.chrome.bars.toolbar_shown = false;
-                let ids = self.chrome.bars.toolbar.iter().map(|&(_, id)| id).collect();
+                let ids = self.chrome.bars.toolbar.iter().map(|&(_, id)| id).chain(debug).collect();
                 self.chrome_show_bar(ids, false);
             }
             if let Some(wb_id) = self.workbench_host
@@ -444,8 +498,13 @@ impl HexApp {
         let font = self.ui.font.clone();
         let y = (tab_rect.y + (tab_rect.height - height::BUTTON) * 0.5).round();
         let mut right = tab_rect.right() - space::GAP;
+        if let Some(id) = debug.filter(|_| is_debugging) {
+            let size = self.ui.get::<Toolbar>(id).map_or(Vec2::ZERO, |bar| bar.measure(&font, Vec2::INFINITY));
+            right -= size.x;
+            place(&mut self.ui, id, vec2(right.round(), y), size);
+        }
         for (item, id) in self.chrome.bars.toolbar.clone().into_iter().rev() {
-            if item == ToolItem::OpenInEngine && !entity_open {
+            if is_debugging || (item == ToolItem::OpenInEngine && !entity_open) {
                 continue;
             }
             let width = self.ui.get::<Button>(id).map_or(0.0, |button| button.width(&font));
@@ -460,22 +519,19 @@ impl HexApp {
         {
             let _ = wb.set_tab_trailing_reserve(reserve);
         }
-        if !self.chrome.bars.toolbar_shown {
-            self.chrome.bars.toolbar_shown = true;
-            let ids = self.chrome.bars.toolbar.iter().map(|&(_, id)| id).collect();
-            self.chrome_show_bar(ids, true);
-        }
+        self.chrome.bars.toolbar_shown = true;
         for &(item, id) in &self.chrome.bars.toolbar {
-            if item == ToolItem::OpenInEngine {
-                self.ui.set_visible(id, entity_open);
-            }
+            self.ui.set_visible(id, !is_debugging && (item != ToolItem::OpenInEngine || entity_open));
+        }
+        if let Some(id) = debug {
+            self.ui.set_visible(id, is_debugging);
         }
     }
 
     /// Adds the work indicator to the status bar being built (left cluster, hidden until a task
     /// runs) and remembers its slot.
     pub(super) fn chrome_add_work_item(&mut self, bar: &mut StatusBar) {
-        let slot = bar.add_item("", false, false, "HexRS works on this in the background");
+        let slot = bar.add_item("", false, false, "Hex works on this in the background");
         if let Some(item) = bar.item_mut(slot) {
             item.visible = false;
         }
@@ -943,6 +999,12 @@ impl HexApp {
                     CenterItem::Forward => AppAction::RunCommand("places.forward".to_owned()),
                     CenterItem::Search => AppAction::OpenQuickOpen,
                 });
+            }
+            return true;
+        }
+        if self.chrome.bars.debug == Some(widget) {
+            if let Action::Custom(id) = action {
+                self.debug_use_tool(id);
             }
             return true;
         }

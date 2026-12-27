@@ -4120,6 +4120,8 @@ mod script_saved_tests {
             let mut ui = Ui::new();
             let id = ui.add(view);
             ui.style_mut(id).unwrap().size = Self::BOUNDS.size();
+            // As after a press in it. Without the keyboard the first arrow key would only bring it here.
+            ui.set_focus(Some(id));
             let mut shown = Self { ui, id, input: InputState::default() };
             shown.frame();
             shown
@@ -4731,8 +4733,12 @@ mod script_saved_tests {
         shown.send(InputEvent::key(Key::Escape, true));
         let button = shown.area(|hit| *hit == Hit::AddComponent);
         shown.click(button.center());
-        let last = shown.area(|hit| matches!(hit, Hit::Component(..)));
-        assert!(last.bottom() <= button.y && last.right() > button.x, "{last:?} over {button:?}");
+        // The button stands right behind the fields now and no longer at the bottom of the window, so there is more room below it.
+        let rows = shown.view().hits.borrow();
+        let is_row = |region: &&Region| matches!(region.hit, Hit::Component(..));
+        let [first, last] = [rows.iter().find(is_row), rows.iter().rfind(is_row)].map(|row| row.expect("a list").area);
+        assert!(first.y >= button.bottom() && last.bottom() <= Shown::BOUNDS.bottom(), "{first:?} to {last:?} at {button:?}");
+        assert!(first.x < button.right() && last.right() > button.x, "{first:?} to {last:?} at {button:?}");
     }
 
     /// What is new in the folder, looked at now.

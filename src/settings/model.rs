@@ -850,7 +850,7 @@ pub struct HexSettings {
     pub debugger_path: String,
     pub debug_just_my_code: bool,
     pub debug_open_panel: bool,
-    pub debug_toolbar_floats: bool,
+    pub debug_time_travel: bool,
     // ---- HIDL ----
     pub hidl_fix_on_save: bool,
     pub hidl_live_values: bool,
@@ -1148,7 +1148,7 @@ impl Default for HexSettings {
             debugger_path: String::new(),
             debug_just_my_code: true,
             debug_open_panel: true,
-            debug_toolbar_floats: false,
+            debug_time_travel: true,
             hidl_fix_on_save: true,
             hidl_live_values: true,
             exception_breakpoints: BTreeMap::new(),

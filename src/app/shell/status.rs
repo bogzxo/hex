@@ -13,7 +13,7 @@ use horizon_ui::panels::StatusBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
-use crate::bridge::{AppAction, BottomTab};
+use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::editor::{TextEncoding, legacy, line_ending_label};
 use horizon_ui::theme::Tone;
 use crate::words::counted;
@@ -31,10 +31,42 @@ const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
 const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
 const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
 const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
+const EXECUTION_TIP: &str = "The program that is debugged, click for Run and Debug";
 const BELL_TIP: &str = "Notifications, click for all of them";
 
 /// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
 const CARET_MIN_WIDTH: f32 = 136.0;
+
+/// How the program that is debugged is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Execution {
+    Running,
+    Paused,
+    /// Stopped at an earlier moment of the recording.
+    Past,
+    Fault,
+}
+
+impl Execution {
+    /// Of a game that stands at no breakpoint.
+    const fn of_game(is_in_past: bool, is_paused: bool) -> Self {
+        match (is_in_past, is_paused) {
+            (true, _) => Self::Past,
+            (false, true) => Self::Paused,
+            (false, false) => Self::Running,
+        }
+    }
+
+    /// The word says the same as the color, for those who don't tell the colors apart.
+    const fn says(self) -> (&'static str, Tone) {
+        match self {
+            Self::Running => ("Running", Tone::Success),
+            Self::Paused => ("Paused", Tone::Warning),
+            Self::Past => ("In the past", Tone::Info),
+            Self::Fault => ("Error", Tone::Danger),
+        }
+    }
+}
 
 /// Per-instance status bar state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
@@ -43,6 +75,7 @@ pub(super) struct StatusState {
     picker: PaletteController,
     /// The problem counts the items were last written for.
     problems_shown: Option<(usize, usize, Color)>,
+    execution_shown: Option<(Execution, Color)>,
     scene_shown: [String; 2],
     has_told: bool,
     /// The bell stands at the end once there was something to tell.
@@ -79,6 +112,7 @@ enum Indent {
 /// What a status bar item does when it is pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pressed {
+    Execution,
     Branch,
     Message,
     Caret,
@@ -136,6 +170,7 @@ impl HexApp {
             (self.status_slots.encoding, ENCODING_TIP),
             (self.status_slots.diagnostics, PROBLEMS_TIP),
             (self.status_slots.indent, INDENT_TIP),
+            (self.status_slots.execution, EXECUTION_TIP),
         ];
         let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
             slots
@@ -170,10 +205,48 @@ impl HexApp {
                 item.color = Some(ink);
             }
         }
+        self.shell_sync_execution_item(bar_id);
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
         self.shell_sync_note_item(bar_id);
         self.shell_sync_scene_items(bar_id);
+    }
+
+    /// `None` while nothing is debugged.
+    fn shell_execution(&self) -> Option<Execution> {
+        let is_past = self.engine_viewing_past();
+        let debug = &self.tools.debug;
+        if debug.is_running() && debug.is_game() {
+            // Its debugger knows neither of Pause nor, until the link is closed, that the game has ended.
+            let game = self.engine_child_id().is_some();
+            game.then(|| Execution::of_game(is_past, self.engine_is_paused()))
+        } else if debug.is_running() {
+            Some(Execution::Running)
+        } else if !debug.is_stopped() {
+            is_past.then_some(Execution::Past)
+        } else if debug.is_rewound() {
+            Some(Execution::Past)
+        } else if debug.is_trapped() {
+            Some(Execution::Fault)
+        } else {
+            Some(Execution::Paused)
+        }
+    }
+
+    fn shell_sync_execution_item(&mut self, bar_id: WidgetId) {
+        // Another theme has other colors.
+        let shown = self.shell_execution().map(|state| (state, self.ui.theme.ink_of(state.says().1)));
+        if self.shell_state.status.execution_shown == shown {
+            return;
+        }
+        self.shell_state.status.execution_shown = shown;
+        let index = self.status_slots.execution;
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, shown.map_or("", |(state, _)| state.says().0));
+            if let Some(item) = bar.item_mut(index) {
+                item.color = shown.map(|(_, ink)| ink);
+            }
+        }
     }
 
     /// What is chosen in the scene and how many entities it has, while the Engine workspace is what one sees.
@@ -337,6 +410,7 @@ impl HexApp {
             (slots.language, Pressed::Language),
             (slots.encoding, Pressed::Encoding),
             (slots.diagnostics, Pressed::Problems),
+            (slots.execution, Pressed::Execution),
         ]
         .into_iter()
         .find_map(|(slot, pressed)| (slot == *index).then_some(pressed));
@@ -348,6 +422,7 @@ impl HexApp {
 
     fn shell_status_pressed(&mut self, pressed: Pressed) {
         match pressed {
+            Pressed::Execution => self.queue.push(AppAction::RevealSidebarView(SidebarView::Tools)),
             Pressed::Branch => self.queue.push(AppAction::RunCommand("vcs.switch_branch".to_owned())),
             Pressed::Message => {
                 // An error that waited for the press is let go of.

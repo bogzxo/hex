@@ -1488,9 +1488,9 @@ mod inherited_tests {
         for label in &labels {
             assert_eq!(middle_cut(&font, label, text::NAME, column - space::NEAR), &**label, "in {column} pixels");
         }
-        // A longer one than half of the row is shortened with dots.
+        // A longer one than half of the row is shortened with an ellipsis, as all texts of Horizon UI are.
         let long = "A field with a name that nobody can read in a dock";
-        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains("..."));
+        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains('…'));
         assert_eq!(rows::label_column(&font, &[], row), 128.0);
     }
 }

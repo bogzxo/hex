@@ -753,7 +753,9 @@ entity Stone {
     fn a_component_is_found_where_each_has_it() {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
         // The lamp of B stands behind a collider, and C says no range.
-        shown.click(shown.field("range").center());
+        // The range has a slider, and its number is at the end of the field.
+        let range = shown.field("range");
+        shown.click(Vec2::new(range.right() - 12.0, range.center().y));
         shown.type_in("9");
         shown.send(InputEvent::key(Key::Enter, true));
         let source = shown.source();

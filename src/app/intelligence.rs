@@ -3303,7 +3303,8 @@ mod hover_walk_tests {
         window.frame();
         let app = window.app();
         app.rooms_await_peek();
-        assert!(app.rooms_take_definition(&other, 0));
+        let at = crate::app::rooms::Reference { path: other.clone(), line: 0, columns: 0..5 };
+        assert!(app.rooms_take_definition(at, horizon_tooling::PositionEncodingKind::Utf8));
         window.frame();
         window.frame();
 

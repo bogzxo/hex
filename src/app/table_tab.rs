@@ -6,7 +6,7 @@
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::{Action, ContextMenuEntry, Ui, Widget, WidgetId};
-use horizon_text::TextEdit;
+use horizon_text::{TextDocument, TextEdit};
 use horizon_ui::choices::{Column, Table};
 use horizon_ui::controls::{Label, Tool, Toolbar};
 use horizon_ui::lists::{CellEdit, TableView};
@@ -156,10 +156,8 @@ impl HexApp {
             return;
         };
         self.table_close();
-        let Some((text, seen, is_locked)) = self.with_editor(|editor| {
-            let (_, tab) = editor.tab_by_id(tab)?;
-            Some((tab.document().text(), tab.document().text_key(), tab.is_read_only()))
-        }) else {
+        let is_locked = self.editor.active_tab().is_some_and(|tab| tab.is_read_only());
+        let Some((text, seen)) = self.documents_read_text(tab, |document| (document.text(), document.text_key())) else {
             return;
         };
         let read = TableText::read(text, delimiter);
@@ -232,6 +230,8 @@ impl HexApp {
             edit.row += 1;
         }
         edits.extend(view.take_renamed().into_iter().map(|(column, text)| CellEdit { row: 0, column, text }));
+        // The places of the cells have to be those of the text as it is now.
+        self.table_read_again();
         let Some(table) = &self.table_tab else { return };
         let edits = table.read.set_cells(&edits);
         self.table_write(edits);
@@ -254,8 +254,12 @@ impl HexApp {
     fn table_read_again(&mut self) {
         let Some(table) = &self.table_tab else { return };
         let (tab, delimiter) = (table.tab, table.read.delimiter());
-        let text = self.editor.tab_by_id(tab).map(|(_, tab)| tab.document()).filter(|document| document.text_key() != table.seen);
-        let Some((text, seen)) = text.map(|document| (document.text(), document.text_key())) else { return };
+        let seen = table.seen;
+        let text = self.documents_read_text(tab, |document| {
+            let key = document.text_key();
+            (key != seen).then(|| (document.text(), key))
+        });
+        let Some((text, seen)) = text.flatten() else { return };
         let read = TableText::read(text, delimiter);
         let (names, new_rows) = (columns(&read), rows(&read));
         let is_as_shown = self.table_look(|_, view| {
@@ -299,13 +303,13 @@ impl HexApp {
         else {
             return;
         };
-        let Some(key) = self.editor.tab_by_id(tab).map(|(_, tab)| tab.document().text_key()) else {
+        if self.editor.tab_by_id(tab).is_none() {
             self.table_tab = None;
             if let Some(ui) = self.table_ui() {
                 ui.remove(panel);
             }
             return;
-        };
+        }
         let group = [0, 1].into_iter().find(|group| self.editor.shown_in_group(*group) == Some(tab));
         let place = group.map(|group| self.documents_text_place(group)).filter(|place| place.width > 1.0 && place.height > 1.0);
         let is_seen = self.table_look(|ui, _| ui.is_visible(panel));
@@ -331,7 +335,8 @@ impl HexApp {
         if self.table_look(|_, view| view.has_edits()) == Some(true) {
             self.table_take_edits();
         }
-        if self.table_tab.as_ref().is_some_and(|table| table.seen != key) {
+        let key = self.documents_read_text(tab, TextDocument::text_key);
+        if key.is_some() && self.table_tab.as_ref().map(|table| table.seen) != key {
             self.table_keep_typing();
             self.table_read_again();
         }
@@ -367,6 +372,7 @@ impl HexApp {
             return;
         }
         self.table_keep_typing();
+        self.table_read_again();
         let Some((chosen, rows, order)) =
             self.table_look(|_, view| (view.current_cell(), view.chosen_rows(), view.table.visible_indices().to_vec()))
         else {
@@ -428,7 +434,19 @@ mod tests {
     }
 
     fn text(window: &mut Window) -> String {
-        app(window).editor.active_tab().expect("the tab").document().text()
+        window.text()
+    }
+
+    /// The table was read from the document of the tab, which is empty while an editor of the window has the text.
+    #[test]
+    fn the_table_shows_the_text_that_an_editor_of_the_window_has() {
+        let (mut window, _) = opened("table-shown", "name,points\nAda,3\nBo,4\n");
+        let rows = |window: &mut Window| app(window).table_look(|_, view| view.table.rows().to_vec()).expect("the table");
+        assert_eq!(rows(&mut window), [["Ada", "3"], ["Bo", "4"]]);
+        // The text is changed behind the table, as a program that writes the file does it.
+        app(&mut window).with_mounted_editor(|code| code.document_mut().set_text("name,points\nCy,5\n".into()));
+        window.comes_to_rest();
+        assert_eq!(rows(&mut window), [["Cy", "5"]]);
     }
 
     /// The table was written anew for each edit, with other line ends, and the steps to undo were gone.

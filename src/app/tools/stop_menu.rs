@@ -13,45 +13,11 @@ use horizon_text::TextPosition;
 use crate::app::HexApp;
 use crate::app::rename::RenamePrompt;
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::tools::debug::BreakpointSpec;
+use crate::tools::debug::{BreakpointSpec, StopField};
 
 /// Before what a command does with a breakpoint. After it, and after a colon, comes the line; without one it is the
 /// line of the caret.
 const STOP: &str = "debug.breakpoint.";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StopField {
-    Condition,
-    Message,
-    Count,
-}
-
-impl StopField {
-    fn of(name: &str) -> Option<Self> {
-        Some(match name {
-            "condition" => Self::Condition,
-            "message" => Self::Message,
-            "count" => Self::Count,
-            _ => return None,
-        })
-    }
-
-    fn hint(self) -> &'static str {
-        match self {
-            Self::Condition => "Stops only when this is true, as in speed > 4",
-            Self::Message => "Writes this instead of stopping, with {speed} as the value",
-            Self::Count => "Stops the 5th time with 5, from then on with >=5, each 5th time with %5",
-        }
-    }
-
-    fn text_in(self, stop: &BreakpointSpec) -> String {
-        match self {
-            Self::Condition => stop.condition.clone().unwrap_or_default(),
-            Self::Message => stop.log_message.clone().unwrap_or_default(),
-            Self::Count => stop.hit_condition.map(|count| count.to_string()).unwrap_or_default(),
-        }
-    }
-}
 
 /// The box that is open.
 pub(in crate::app) struct StopPrompt {
@@ -101,10 +67,10 @@ fn entries(stop: Option<&BreakpointSpec>, stopped: bool) -> Vec<Option<(&'static
             Some(("Remove Breakpoint", "toggle")),
             Some(if stop.enabled { ("Disable Breakpoint", "enable") } else { ("Enable Breakpoint", "enable") }),
             None,
-            Some(("Edit Condition...", "condition")),
-            Some(("Edit Logpoint...", "message")),
-            Some(("Edit Hit Count...", "count")),
-        ],
+        ]
+        .into_iter()
+        .chain(StopField::ALL.map(|field| Some((field.entry(), field.name()))))
+        .collect(),
     };
     if stopped {
         entries.extend([None, Some(("Run to Line", "run_to"))]);
@@ -217,25 +183,9 @@ impl HexApp {
     }
 
     fn stop_take_text(&mut self, open: &StopPrompt, text: &str) {
-        let (path, line) = (open.path.as_path(), open.line);
-        let debug = &mut self.tools.debug;
-        let count = crate::tools::debug::parse_hit_condition(text);
-        if let (StopField::Count, Err(why_not)) = (open.field, &count) {
-            let why_not = why_not.clone();
+        if let Err(why_not) = open.field.set(&mut self.tools.debug, &open.path, open.line, text) {
             self.set_status(why_not, true);
             return;
-        }
-        if debug.breakpoint_at(path, line).is_none() {
-            if text.is_empty() {
-                return;
-            }
-            debug.toggle_breakpoint(path, line);
-        }
-        let given = (!text.is_empty()).then(|| text.to_owned());
-        match open.field {
-            StopField::Condition => _ = debug.set_breakpoint_condition(path, line, given),
-            StopField::Message => _ = debug.set_breakpoint_log_message(path, line, given),
-            StopField::Count => _ = debug.set_breakpoint_hit_condition(path, line, count.ok().flatten()),
         }
         self.stop_was_changed();
     }

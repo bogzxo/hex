@@ -804,6 +804,11 @@ impl Widget for SearchPanel {
         true
     }
 
+    /// From one field to the next. In the list Tab goes on to what is beside the panel.
+    fn wants_tab(&self) -> bool {
+        self.focused_field.is_some()
+    }
+
     fn accepts_scroll(&self) -> bool {
         true
     }

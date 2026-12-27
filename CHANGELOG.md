@@ -1,18 +1,18 @@
 # Change log
 
-What is new in HexRS, and what somebody who works with it has to know when they take a new version. Until release 17 its name was Hex.
+What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
 ## HexRS 5.0, release 18
 
 ### What to know first
 
-- **Hex is HexRS now,** with a new mark, a sun over the water. The program file is still `hex-ide`.
-- **Your settings come along by themselves.** At its first start HexRS copies what Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
-- **Help: Release Notes** is **New in HexRS** and shows this page.
+- **Hex has a new title, HexRS, and a new mark,** a sun over the water. You see it at the top of the window and in the start menu. Everywhere else Hex is still Hex, and the program file is still `hex-ide`.
+- **Your settings come along by themselves.** At its first start this release copies what an earlier Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
+- **Help: Release Notes** is **New in Hex** and shows this page.
 
 ### Better
 
-- **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. HexRS keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
+- **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. Hex keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
 - **The numbers of a 3D scene have their units,** such as m, m/s, degrees and percent, and most of them a slider that goes over the range that makes sense. A value can be typed beyond it, and in another unit of the same kind, such as `40 cm`. The time of day is a clock.
 - **The viewport says what a scene is waiting for:** meshes, textures or shaders, how many are left and about how long it takes.
 - **The handles of a river, a road or a path stand on it,** and no longer at the origin of the entity, which can lie far away.
@@ -22,11 +22,19 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - The name of a new file is typed where the file will be, and no longer at the end of the tree.
 - **The Outline and the Time Machine stand below the files,** each folded into a line that says what the caret is in and when the file was saved last. Ctrl+Shift+O opens the Outline and folds it again, and the tree stays in view beside it. Its button in the activity bar is gone. The Time Machine lists the saves of the file with the lines that came and went with each. A click compares one with what you have now, and **Put Back** takes it.
 - **The list of completions has one plate with its card,** and a line at its foot that says which key takes an entry, which one shows more and how many there are. The letters that were typed stand out in each name, and the rows no longer move when a longer text comes beside them.
-- **The card over a problem says what is wrong in a line of its own,** then what the compiler adds with its code, and who says so. When there is one sure fix, from HexRS or from the language server, it is a button on the card. The card over a name says at its foot which keys go to its definition, its references and its new name, and they work for that name while the card is up. A problem at a bracket or a sign has its card too.
+- **The card over a problem says what is wrong in a line of its own,** then what the compiler adds with its code, and who says so. When there is one sure fix, from Hex or from the language server, it is a button on the card. The card over a name says at its foot which keys go to its definition, its references and its new name, and they work for that name while the card is up. A problem at a bracket or a sign has its card too.
 - The row above the text says at its end how many errors or warnings the file has, or how often the function the caret is in is used.
 - **Find and Replace stand in one card over the text,** both lines at once, with how many places there are. Enter goes to the next one, Shift+Enter to the one before, Ctrl+Enter replaces all, and Alt+Enter selects every place.
 - **The search lists its results by file with the lines they stand in,** and replacing in all files says first how many places in how many files it changes. That question has no button that stands out.
+- **Peek shows the code and the places beside it.** Alt+F12 opens the definition under the line and lists where its name is used, and Shift+F12 lists the references with the code of the one that is chosen. The arrow keys go through the list, Enter goes to a place, and Tab or a click goes to the code, which can be typed in as before. Who calls a function and what it calls are in the same list. The cross closes it as Escape does. The keyboard is in the list first, no longer in the code.
+- An open peek no longer keeps the window drawing all the time.
 - **F8 opens the card over the next problem** at its line, with its fix, and no longer says it in a notification at the corner.
+- **The debugger's panel is one list.** At its top it says why the program stopped, and below that stand what changed since the last stop, the variables, the watch list, the call stack and the breakpoints. A heading says something while its part is folded. A value shows what it was before, and a double click or F2 changes it where it stands. Functions from outside the project, such as those of a library, are folded in the call stack. While nothing runs, the panel says what F5 starts.
+- **Continue, the steps and Stop stand at the right end of the tabs while a program is debugged.** Going back, the heatmap and the breakpoint for errors are among them where the language can do it. The bar that floated over the code is gone. Whether the program runs, is paused or stands at an error is said at the left end of the status bar, in place of the colored line below the title bar.
+- **Time Travel lies below the code.** It shows the time of a game or of a recorded run with a hand to drag, marks for errors and stops, and the graphs of the values you have pinned, each on a line with its name. The cross puts it away, and **Run, Time Travel** brings it back. The pinned graphs used to float over the code.
+- **Why a value is what it is** stands on a card beside its line, with the statement that wrote it, the one before that, and a button that goes there.
+- **The Output and the Debug Console are text like any other.** It can be marked and copied over several lines, paths and addresses in it are links, and it follows what comes as long as you are at its end. So the buttons Follow and Copy are gone. The channels of the Output are a row of buttons above it. What you ask in the console is in the colors of code, and the up arrow brings back what you asked before.
+- **Tab goes from one field of the search to the next.** From the list of results it goes on to the editor.
 - **The tests are listed by how they came out.** What failed stands first with what it said, a link to the line, and the buttons **Debug** and **Run Again**. A bar and the counts say how the whole run went, how long it took and how long ago that was. Projects and files have a row only where there are several.
 - **A CSV file opened as a table is edited like a spreadsheet.** Cells are chosen in ranges, copied and pasted also from and to a spreadsheet, and typed over. Rows and columns are added, deleted and renamed in the menu of the right button. Everything can be undone, and the lines that nobody touched stay as they are in the file, with their quotation marks and line endings. It used to write the whole file anew with each cell.
 - **A click on the name of a column sorts only what you see.** The file keeps its order until **Write This Order to the File**.
@@ -37,9 +45,9 @@ What is new in HexRS, and what somebody who works with it has to know when they 
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
 - The Engine workspace reaches the edges of the window.
-- **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. HexRS used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
+- **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. Hex used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
-- **The Explorer leaves out `.hex`,** where HexRS keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
+- **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
 - The panels at the sides keep their width when the window gets another size, and also at the next start.
 
 ## Release 17

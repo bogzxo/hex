@@ -1207,7 +1207,6 @@ impl super::super::HexApp {
             crate::tools::output::OutputStream::System,
             false,
         );
-        self.tools_state.output_panel_dirty = true;
         self.tools_state.setup.keep(notice.clone());
         self.tools_state.setup.dirty = true;
         if first_time {

@@ -739,10 +739,10 @@ impl HexApp {
         }
     }
 
-    /// The room above the text: the breadcrumbs row when it shows and the time ribbon under it.
+    /// The room above the text: the breadcrumbs row when it shows and the line that says what is missing.
     fn outline_editor_top(&self, crumbs: bool) -> f32 {
         let crumbs = if crumbs { CRUMB_H } else { 0.0 };
-        crumbs + self.tools_ribbon_height() + self.guidance_bar_height()
+        crumbs + self.guidance_bar_height()
     }
 
     /// The room above the text as it is laid out now.
@@ -858,7 +858,16 @@ mod tests {
     fn the_list_of_the_outline_ends_at_the_status_bar() {
         for scale in [1.0, 2.0] {
             let (mut window, folder, edge) = with_an_edge("outline-end", scale);
+            // A part is only as high as its lines, so there have to be many.
+            let many: String = (0..80).map(|number| format!("fn number_{number}() {{}}\n")).collect();
+            app(&mut window).with_mounted_editor(|code| code.document_mut().set_text(many));
             app(&mut window).outline_toggle();
+            let end = Instant::now() + Duration::from_secs(20);
+            while app(&mut window).outline_state.rows.len() < 80 {
+                assert!(Instant::now() < end, "{} names", app(&mut window).outline_state.rows.len());
+                window.frame();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             window.frame();
             window.comes_to_rest();
             let hex = app(&mut window);

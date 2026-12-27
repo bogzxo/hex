@@ -1058,6 +1058,22 @@ mod tests {
         shown
     }
 
+    /// Where something of the tab is, after scrolling as far down as it takes.
+    fn scrolls_to(shown: &mut Shown, wanted: impl Fn(&Hit) -> bool) -> Rect {
+        *shown.view_mut().side_scroll().0 = 0.0;
+        loop {
+            shown.frame();
+            // One at the edge of the tab is cut.
+            let place = shown.view().hits.borrow().iter().find(|region| wanted(&region.hit) && region.area.height > 20.0).map(|region| region.area);
+            if let Some(place) = place {
+                return place;
+            }
+            let (scroll, most) = shown.view_mut().side_scroll();
+            assert!(*scroll < most, "it isn't in the tab");
+            *scroll = (*scroll + 40.0).min(most);
+        }
+    }
+
     fn drag(shown: &mut Shown, from: Vec2, to: Vec2) {
         shown.send(InputEvent::mouse(MouseButton::Left, true, from));
         shown.send(InputEvent::moved(to));
@@ -1173,14 +1189,10 @@ mod tests {
     fn a_field_of_the_tab_is_that_of_the_environment_whatever_is_chosen() {
         let mut shown = open();
         let is_density = |hit: &Hit| matches!(hit, Hit::Property(property) if &*property.key == "fog.density");
-        // It is further down than the tab reaches.
-        while !shown.view().hits.borrow().iter().any(|region| is_density(&region.hit) && region.area.height > 20.0) {
-            let (scroll, most) = shown.view_mut().side_scroll();
-            assert!(*scroll < most, "it isn't in the tab");
-            *scroll = (*scroll + 40.0).min(most);
-            shown.frame();
-        }
-        let bar = inspector::slider(shown.area(is_density));
+        // The fog is folded until somebody opens it, as most parts are, so that the tab begins short.
+        let fog = SECTIONS.iter().position(|section| section.title == "Fog").unwrap();
+        shown.view_mut().environment.fold(fog);
+        let bar = inspector::slider(scrolls_to(&mut shown, is_density));
         let middle = Vec2::new(bar.center().x, bar.center().y);
         drag(&mut shown, middle, middle);
         assert_eq!(value(&shown, "fog.density"), 0.04, "{}", shown.source());
@@ -1205,8 +1217,8 @@ mod tests {
         // The looks stand with the fields that they set.
         let grading = SECTIONS.iter().position(|section| section.title == GRADING).unwrap();
         shown.view_mut().environment.folded = (0..SECTIONS.len()).filter(|at| *at != grading).collect();
-        shown.frame();
-        let look = shown.area(|hit| *hit == Hit::Environment(Press::Look(3))).center();
+        // The controls of the day and of the weather are above it, so it is further down than the tab reaches.
+        let look = scrolls_to(&mut shown, |hit| *hit == Hit::Environment(Press::Look(3))).center();
         shown.click(look);
         assert_eq!(LOOK.map(|key| value(&shown, key)), LOOKS[3].1);
         let is_field = |hit: &Hit| matches!(hit, Hit::Property(property) if &*property.key == "sky.mode");
@@ -1216,7 +1228,7 @@ mod tests {
         shown.view_mut().environment.fold(sky);
         // There is no room for all of it in this window.
         shown.view_mut().environment.folded.extend(0..sky);
-        shown.frame();
+        scrolls_to(&mut shown, is_field);
         assert_eq!(count(&shown), 1);
         assert!(shown.view_mut().create_blocks("Weather: Snow"));
         assert_eq!((value(&shown, "weather.snow"), value(&shown, "weather.temperature")), (0.5, -4.0));

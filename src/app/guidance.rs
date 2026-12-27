@@ -9,11 +9,12 @@ use std::sync::Arc;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon_input::{InputState, MouseButton};
+use horizon_ui::notices::{NoticeBar, Pressed};
 use horizon_ui::{Action, WidgetId};
 
 use super::HexApp;
 use super::lightness::{ACTION_CLOSE, CARD_W, Helper, Lightness, LightnessCard};
-use super::readiness::{BAR_H, Need, Readiness, ReadinessBar, ReadinessEvent};
+use super::readiness::{Need, Readiness, ReadinessEvent};
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::tools::explain::{ExplainPrefs, Explanation, Lang, Problem, explain};
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal};
@@ -108,7 +109,7 @@ impl HexApp {
 
     /// The height the readiness line takes above the code, nothing while there is no line.
     pub(super) fn guidance_bar_height(&self) -> f32 {
-        if self.guidance.bar_shown { BAR_H } else { 0.0 }
+        if self.guidance.bar_shown { NoticeBar::HEIGHT } else { 0.0 }
     }
 
     fn guidance_tick_readiness(&mut self, dt: f32) {
@@ -139,7 +140,7 @@ impl HexApp {
             Some(id) => id,
             None => {
                 let Some(id) = self.with_center_ui(|ui| {
-                    let id = ui.add(ReadinessBar::new());
+                    let id = ui.add(NoticeBar::default());
                     ui.set_z(id, 2);
                     ui.set_visible(id, false);
                     id
@@ -151,15 +152,15 @@ impl HexApp {
             }
         };
         self.with_center_ui(|ui| {
-            if let Some(widget) = ui.get_mut::<ReadinessBar>(bar) {
-                widget.set_line(&line);
+            if let Some(widget) = ui.get_mut::<NoticeBar>(bar) {
+                widget.say(line.bar());
             }
         });
         self.ui.request_redraw();
     }
 
     /// Shows the bar while there is something to say and the code is on screen, under the
-    /// breadcrumbs and the time ribbon. It comes and goes when no button is held on the code and no card stands over it,
+    /// breadcrumbs. It comes and goes when no button is held on the code and no card stands over it,
     /// or a press on the button of the card would miss.
     fn guidance_place_bar(&mut self) {
         let Some(bar) = self.guidance.bar else {
@@ -172,7 +173,7 @@ impl HexApp {
                 self.read_center_ui(|ui| ui.is_visible(slot))
                     .unwrap_or(false)
             });
-        let y = self.outline_crumbs_height() + self.tools_ribbon_height();
+        let y = self.outline_crumbs_height();
         if shown == self.guidance.bar_shown && (!shown || y == self.guidance.bar_y) {
             return;
         }
@@ -190,7 +191,7 @@ impl HexApp {
                     pivot: Some(Origin::TopLeft),
                     position: vec2(0.0, y),
                     fill: Fill::Horizontal,
-                    size: vec2(0.0, BAR_H),
+                    size: vec2(0.0, NoticeBar::HEIGHT),
                     ..Style::default()
                 },
             );
@@ -209,10 +210,10 @@ impl HexApp {
         if self.guidance.bar != Some(widget) {
             return false;
         }
-        let Action::Custom(name) = action else {
+        let Some(pressed) = Pressed::of(action) else {
             return true;
         };
-        match self.guidance.readiness.handle(name) {
+        match self.guidance.readiness.handle(pressed) {
             Some(ReadinessEvent::Install { need, command, .. }) => {
                 self.guidance_install(need, command)
             }

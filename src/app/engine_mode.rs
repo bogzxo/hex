@@ -1270,7 +1270,7 @@ impl super::HexApp {
         }
         let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
         if let Some(kept) = kept {
-            said = format!("{said}. The one you changed was for an older HexRS and is in {} now.", kept.display());
+            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
         }
         self.set_status(said, false);
         engine_ui!(self).request_redraw();
@@ -1775,7 +1775,6 @@ impl super::HexApp {
                 {
                     view.push_console(banner, false);
                 }
-                self.tools_state.output_panel_dirty = true;
                 self.engine_sync_view();
                 // What is edited while the game runs shows in it at once.
                 if let (Some(scene), Some(view)) = (
@@ -2308,9 +2307,6 @@ impl super::HexApp {
         }
         if closed && !wrote {
             self.engine_state.last_lines = None;
-        }
-        if wrote {
-            self.tools_state.output_panel_dirty = true;
         }
         let mut open = Vec::new();
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());

@@ -277,11 +277,7 @@ impl HexApp {
         let mut references: Vec<Reference> = places
             .iter()
             .filter(|place| place.range.start.line == place.range.end.line)
-            .map(|place| Reference {
-                path: place.path.clone().into(),
-                line: place.range.start.line as usize,
-                columns: place.range.start.character as usize..place.range.end.character as usize,
-            })
+            .map(Reference::from)
             .collect();
         let hint;
         if references.is_empty() {

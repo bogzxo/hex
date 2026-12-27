@@ -38,7 +38,7 @@ use crate::settings::{
 };
 use crate::terminal::Terminal;
 use crate::theme::{CodeFont, Theme as HexTheme, ThemeMode, resolve_exact, resolve_variant};
-use crate::tools::AddedServerSpec;
+use crate::tools::{AddedServerSpec, DebugPanel};
 use crate::vcs::{SmartCommitMode, SourceControlView};
 use crate::workspace::ExplorerPanel;
 use horizon_terminal::settings::TerminalSettings;
@@ -1022,12 +1022,16 @@ impl super::HexApp {
             }
         });
 
-        let (vcs, face) = (self.vcs_panel, self.theme.code_font_face());
+        let (vcs, debugger, face) = (self.vcs_panel, self.debug_panel, self.theme.code_font_face());
         self.with_sidebar_ui(|ui| {
             if let Some(view) = vcs.and_then(|id| ui.get_mut::<SourceControlView>(id)) {
+                view.set_code_font(face.clone());
+            }
+            if let Some(view) = debugger.and_then(|id| ui.get_mut::<DebugPanel>(id)) {
                 view.set_code_font(face);
             }
         });
+        self.logs_take_font();
 
         // Menus, welcome page and palette were built with the old theme's colors.
         self.shell_on_theme_changed();
@@ -1422,7 +1426,7 @@ impl super::HexApp {
             }
             Err(appearance::PresetError::BuiltIn) => {
                 self.set_status(
-                    format!("{name} is a preset HexRS comes with; pick another name."),
+                    format!("{name} is a preset Hex comes with; pick another name."),
                     true,
                 );
                 false
