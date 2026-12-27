@@ -22,17 +22,15 @@ use horizon_syntax::SyntaxKind;
 use horizon_ui::controls::TextBox;
 use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
 
-mod crumb_piece;
-
-use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator};
-use super::sections::{Line, LineList, Part};
+use super::sections::Part;
 use super::HexApp;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, EditorTab, OutlineCrumb, TabId};
 use horizon_ui::look::files::kind_of;
 use crate::bridge::SidebarView;
 use horizon_ui::look::parts::Variant;
-use horizon_ui::controls::Button;
-use horizon_ui::look::{height, space};
+use horizon_ui::controls::{Breadcrumbs, Button};
+use horizon_ui::lists::{LineList, LineSign, ListLine};
+use horizon_ui::look::{Icon, Ink, height, space};
 use horizon_ui::theme::Tone;
 use crate::tools::output::count_diagnostics;
 use crate::words::counted;
@@ -41,10 +39,7 @@ use crate::search::{SymbolKind, first_document_symbols};
 /// How long the typing has to stop before the outline is worked out again.
 const SETTLE_SECS: f32 = 0.3;
 /// Height of the breadcrumbs row, in the UI's units.
-pub(super) const CRUMB_H: f32 = 28.0;
-/// Room before the first crumb.
-const CRUMB_LEFT: f32 = space::EDGE - space::HAIR;
-const CRUMB_PAD_Y: f32 = (CRUMB_H - height::CHIP) * 0.5;
+pub(super) const CRUMB_H: f32 = height::CHIP + space::NEAR;
 /// Room for the line above the names, with the field for a name and the button for their order.
 pub(super) const FILTER_H: f32 = height::BUTTON + space::NEAR;
 /// The button is as wide as this for each of its words, or the field would change with them.
@@ -101,25 +96,17 @@ struct Widgets {
     order: WidgetId,
 }
 
-/// One button or separator of the breadcrumbs row.
-#[derive(Clone)]
-struct Piece {
-    id: WidgetId,
-    target: Option<CrumbTarget>,
-    width: f32,
-}
-
-/// The breadcrumbs of one editor group: a background and the pieces, rebuilt when the crumbs change.
+/// The breadcrumbs of one editor group, and what a press on each of its words is for.
 #[derive(Default)]
 struct CrumbBar {
-    background: Option<WidgetId>,
-    pieces: Vec<Piece>,
+    row: Option<WidgetId>,
+    targets: Vec<Option<CrumbTarget>>,
     key: String,
     /// The tab that the declarations are of, and they themselves.
     tab: Option<TabId>,
     outline: Vec<OutlineCrumb>,
-    /// What the row was last placed for: where, and how much of it.
-    placed: Option<(Rect, usize)>,
+    /// Where the row was last placed.
+    placed: Option<Rect>,
 }
 
 /// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
@@ -231,9 +218,7 @@ impl HexApp {
         let order = self.outline_state.sort;
         let built = self.with_sidebar_ui(|ui| {
             let corner = |anchor: Origin| Style { anchor, pivot: Some(anchor), ..Style::default() };
-            let mut filter = TextBox::new("").with_clear_on_escape(true);
-            filter.placeholder = "Search names".to_owned();
-            let filter = ui.add_child(root, filter);
+            let filter = ui.add_child(root, TextBox::search("Search names"));
             let beside = ORDER_W + space::NEAR + space::TIGHT;
             ui.set_style(
                 filter,
@@ -247,7 +232,7 @@ impl HexApp {
             let button = ui.add_child(root, Button::tool(order.label()).with_variant(Variant::Ghost));
             ui.set_style(button, Style { size: vec2(ORDER_W, height::BUTTON - space::HAIR), margin: Insets::new(0.0, 0.0, space::NEAR, 0.0), ..corner(Origin::TopRight) });
             ui.set_tooltip(button, Some("As in the file, by name or by kind"));
-            let list = ui.add_child(root, LineList::new("Nothing in this file has a name", None));
+            let list = ui.add_child(root, LineList::new("Nothing in this file has a name"));
             ui.set_style(list, super::below_header(FILTER_H));
             Widgets { root, filter, list, order: button }
         });
@@ -454,16 +439,18 @@ impl HexApp {
         self.outline_state.rows_stale = false;
         let rows = self.outline_rows();
         let flat = self.outline_state.sort != OutlineSort::Position;
-        let lines: Vec<Line> = rows
+        let lines: Vec<ListLine> = rows
             .iter()
             .map(|&i| {
                 let it = &self.outline_state.items[i];
                 let is_impl = it.name.starts_with("impl ") || it.name == "impl";
-                Line {
-                    sign: Some(if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) }),
+                let (sign, kind) = if is_impl { ("symbol-namespace", SyntaxKind::Type) } else { sign_of(it.kind) };
+                ListLine {
+                    sign: Icon::named(sign).map(|sign| LineSign::Icon(sign, Ink::Code(kind))),
                     name: it.name.clone(),
                     says: vec![(if is_impl { "impl" } else { it.kind.label() }.to_owned(), Tone::Neutral)],
                     depth: if flat { 0 } else { it.depth },
+                    ..ListLine::default()
                 }
             })
             .collect();
@@ -566,16 +553,13 @@ impl HexApp {
         self.focus_center();
     }
 
-    /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.
+    /// Clicks on the breadcrumbs (top-level Ui). `true` when `widget` is one of the rows.
     pub(super) fn outline_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let rows = self.outline_state.crumbs.iter().enumerate();
-        let pressed = rows.flat_map(|(group, row)| row.pieces.iter().map(move |piece| (group, piece)));
-        let Some((group, target)) =
-            pressed.into_iter().find(|(_, piece)| piece.id == widget).map(|(group, piece)| (group, piece.target.clone()))
-        else {
+        let Some(group) = self.outline_state.crumbs.iter().position(|bar| bar.row == Some(widget)) else {
             return false;
         };
-        if matches!(action, Action::Pressed) {
+        if let Action::Selected(at) = action {
+            let target = self.outline_state.crumbs[group].targets.get(*at).cloned().flatten();
             // What is said of a file is done in the editor that shows it.
             if target.is_some()
                 && group != self.editor.group_in_use()
@@ -634,7 +618,7 @@ impl HexApp {
             && !self.mode_covers_workbench()
     }
 
-    /// Builds the pieces for the active document's crumbs when they changed, and shows or hides
+    /// Gives the rows the words for the documents on show when they changed, and shows or hides
     /// the row. `eligible` is whether there is a document to show them for.
     fn outline_sync_crumbs(&mut self, eligible: bool) {
         let possible = eligible && self.outline_crumbs_possible();
@@ -679,7 +663,7 @@ impl HexApp {
     /// Says at the end of the row how much is wrong in the file of the group, and where nothing is, how often the declaration the
     /// caret is in is used.
     pub(super) fn outline_say_at_end(&mut self, group: usize) {
-        let Some(ground) = self.outline_state.crumbs[group].background else { return };
+        let Some(row) = self.outline_state.crumbs[group].row else { return };
         let tab = self.editor.shown_in_group(group).and_then(|id| self.editor.tab_by_id(id));
         let path = tab.and_then(|(_, tab)| tab.path());
         let here = self.editor.shared_diagnostics().iter().filter(|item| path == Some(&*item.path)).cloned();
@@ -689,16 +673,16 @@ impl HexApp {
             (errors, _) => (counted(errors, "error"), Tone::Danger),
         };
         // Only to look at it doesn't draw anything again.
-        if self.ui.get::<CrumbGround>(ground).is_some_and(|ground| ground.says != says)
-            && let Some(ground) = self.ui.get_mut::<CrumbGround>(ground)
+        if self.ui.get::<Breadcrumbs>(row).is_some_and(|row| row.says() != (&*says.0, says.1))
+            && let Some(row) = self.ui.get_mut::<Breadcrumbs>(row)
         {
-            ground.says = says;
+            row.say(says.0, says.1);
         }
     }
 
     /// "2 references" for the last name of the row, once the language server has said that above its line.
     fn outline_uses(&self, group: usize, path: Option<&Path>) -> Option<&str> {
-        let last = self.outline_state.crumbs[group].pieces.iter().rev().find_map(|piece| piece.target.as_ref());
+        let last = self.outline_state.crumbs[group].targets.iter().rev().flatten().next();
         let Some(CrumbTarget::Symbol { line, .. }) = last else {
             return None;
         };
@@ -722,15 +706,6 @@ impl HexApp {
     }
 
     fn outline_build_crumbs(&mut self, group: usize, crumbs: &[Crumb]) {
-        let old: Vec<WidgetId> = self.outline_state.crumbs[group].pieces.drain(..).map(|piece| piece.id).collect();
-        for id in old {
-            self.ui.remove(id);
-        }
-        if self.outline_state.crumbs[group].background.is_none() {
-            let background = self.ui.add(CrumbGround::default());
-            self.outline_state.crumbs[group].background = Some(background);
-        }
-        let font = self.ui.font.clone();
         // The folders are one place, and a press of it shows the file in the Explorer.
         let folders = crumbs.iter().take_while(|crumb| crumb.kind == CrumbKind::Folder).count();
         let way = crumbs[..folders].iter().map(|crumb| &*crumb.text).collect::<Vec<_>>().join(" / ");
@@ -739,19 +714,14 @@ impl HexApp {
             CrumbKind::File => (kind_of(Path::new(&crumb.text)).1, None),
             _ => (&*crumb.text, Some(crumb.target.clone())),
         });
-        let words: Vec<_> = way.into_iter().chain(rest).collect();
-        let last = words.len().saturating_sub(1);
-        for (at, (text, target)) in words.into_iter().enumerate() {
-            let piece = CrumbPiece::new(text, at == last);
-            let width = piece.width(&font);
-            let id = self.ui.add(piece);
-            let pieces = &mut self.outline_state.crumbs[group].pieces;
-            pieces.push(Piece { id, target, width });
-            if at != last {
-                pieces.push(Piece { id: self.ui.add(CrumbSeparator), target: None, width: CrumbSeparator::WIDE });
-            }
+        let (words, targets): (Vec<_>, Vec<_>) = way.into_iter().chain(rest).unzip();
+        let bar = &mut self.outline_state.crumbs[group];
+        let row = *bar.row.get_or_insert_with(|| self.ui.add(Breadcrumbs::new().bar()));
+        bar.targets = targets;
+        bar.placed = None;
+        if let Some(row) = self.ui.get_mut::<Breadcrumbs>(row) {
+            row.set(words);
         }
-        self.outline_state.crumbs[group].placed = None;
     }
 
     fn outline_show_crumbs(&mut self, shown: bool) {
@@ -769,10 +739,10 @@ impl HexApp {
         }
     }
 
-    /// The room above the text: the breadcrumbs row when it shows and the time ribbon under it.
+    /// The room above the text: the breadcrumbs row when it shows and the line that says what is missing.
     fn outline_editor_top(&self, crumbs: bool) -> f32 {
         let crumbs = if crumbs { CRUMB_H } else { 0.0 };
-        crumbs + self.tools_ribbon_height() + self.guidance_bar_height()
+        crumbs + self.guidance_bar_height()
     }
 
     /// The room above the text as it is laid out now.
@@ -847,7 +817,7 @@ impl HexApp {
     #[cfg(test)]
     pub(super) fn outline_crumbs_of(&self, group: usize) -> (String, Rect) {
         let bar = &self.outline_state.crumbs[group];
-        let place = bar.placed.map_or(Rect::ZERO, |(place, _)| place);
+        let place = bar.placed.unwrap_or(Rect::ZERO);
         let texts: Vec<_> = bar.key.split('\u{1}').filter_map(|crumb| Some(crumb.split_once(':')?.1)).collect();
         (if place.is_empty() { String::new() } else { texts.join(" > ") }, place)
     }
@@ -855,31 +825,20 @@ impl HexApp {
     /// Places the breadcrumbs of a group in `row`, or puts them away when there is none.
     fn outline_place_crumbs(&mut self, group: usize, row: Rect) {
         let bar = &mut self.outline_state.crumbs[group];
-        let key = (row, bar.pieces.len());
-        if bar.placed.replace(key) == Some(key) {
+        if bar.placed.replace(row) == Some(row) {
             return;
         }
-        let at = |x: f32, y: f32, size: Vec2| Style {
-            anchor: Origin::TopLeft,
-            pivot: Some(Origin::TopLeft),
-            position: vec2(x, y),
-            size,
-            ..Style::default()
-        };
-        if let Some(background) = bar.background {
-            self.ui.set_visible(background, !row.is_empty());
-            self.ui.set_style(background, at(row.x, row.y, vec2(row.width, CRUMB_H)));
-            self.ui.set_z(background, 1);
-        }
-        let mut x = row.x + CRUMB_LEFT;
-        for Piece { id, width, .. } in &bar.pieces {
-            let fits = !row.is_empty() && x + width <= row.right();
-            self.ui.set_visible(*id, fits);
-            if fits {
-                self.ui.set_style(*id, at(x, row.y + CRUMB_PAD_Y, vec2(*width, CRUMB_H - CRUMB_PAD_Y * 2.0)));
-                self.ui.set_z(*id, 2);
-                x += width;
-            }
+        if let Some(id) = bar.row {
+            self.ui.set_visible(id, !row.is_empty());
+            let style = Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                position: row.min(),
+                size: row.size(),
+                ..Style::default()
+            };
+            self.ui.set_style(id, style);
+            self.ui.set_z(id, 1);
         }
     }
 }
@@ -888,7 +847,7 @@ impl HexApp {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{CrumbGround, Tone};
+    use super::{Breadcrumbs, Tone};
     use crate::app::panel_tests::with_an_edge;
     use crate::app::shortcut_tests::{app, with_a_file};
     use crate::app::typing_tests::Window;
@@ -899,7 +858,16 @@ mod tests {
     fn the_list_of_the_outline_ends_at_the_status_bar() {
         for scale in [1.0, 2.0] {
             let (mut window, folder, edge) = with_an_edge("outline-end", scale);
+            // A part is only as high as its lines, so there have to be many.
+            let many: String = (0..80).map(|number| format!("fn number_{number}() {{}}\n")).collect();
+            app(&mut window).with_mounted_editor(|code| code.document_mut().set_text(many));
             app(&mut window).outline_toggle();
+            let end = Instant::now() + Duration::from_secs(20);
+            while app(&mut window).outline_state.rows.len() < 80 {
+                assert!(Instant::now() < end, "{} names", app(&mut window).outline_state.rows.len());
+                window.frame();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             window.frame();
             window.comes_to_rest();
             let hex = app(&mut window);
@@ -923,8 +891,9 @@ mod tests {
         app(&mut window).intelligence_answer_lenses(&[0]);
         let said = |window: &mut Window| {
             let hex = app(window);
-            let ground = hex.outline_state.crumbs[hex.editor.group_in_use()].background?;
-            Some(hex.ui.get::<CrumbGround>(ground)?.says.clone())
+            let row = hex.outline_state.crumbs[hex.editor.group_in_use()].row?;
+            let (says, tone) = hex.ui.get::<Breadcrumbs>(row)?.says();
+            Some((says.to_owned(), tone))
         };
         let end = Instant::now() + Duration::from_secs(20);
         while said(&mut window) != Some(("2 references".to_owned(), Tone::Neutral)) {

@@ -472,7 +472,7 @@ impl super::HexApp {
             Some(PathBuf::from(configured))
         };
         let Some(dir) = dir else {
-            self.set_status("HexRS has no data folder to open.", true);
+            self.set_status("Hex has no data folder to open.", true);
             return;
         };
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open_in_shell(&dir)) {

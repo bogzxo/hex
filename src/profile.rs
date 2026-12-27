@@ -1,4 +1,4 @@
-//! Where HexRS keeps this user's files, and the guard that keeps test runs out of that folder.
+//! Where Hex keeps this user's files, and the guard that keeps test runs out of that folder.
 //!
 //! Every path into the user's `HexRS` folder starts here. A test run is given a temporary
 //! folder instead, and stops at once if anything points it back at the real one.
@@ -41,7 +41,7 @@ fn real_root() -> Option<PathBuf> {
     STAYS_IN.get().cloned().or_else(|| root_named(FOLDER))
 }
 
-/// Takes along what an earlier Hex kept, if this is the first start of HexRS. Says what went wrong with it. Called before
+/// Takes along what an earlier Hex kept, if this is the first start of this one. Says what went wrong with it. Called before
 /// anything reads a setting.
 pub fn begin() -> Option<String> {
     let to = root_named(FOLDER)?;
@@ -65,7 +65,7 @@ pub fn begin() -> Option<String> {
         }
         Taken::Failed(why) => {
             let said = format!(
-                "The settings couldn't be copied to {}, so HexRS uses those in {} and tries again at the next start. {why}",
+                "The settings couldn't be copied to {}, so Hex uses those in {} and tries again at the next start. {why}",
                 to.display(),
                 from.display()
             );
@@ -107,7 +107,7 @@ pub(crate) fn user_root() -> Option<PathBuf> {
 pub(crate) fn guard(path: PathBuf) -> PathBuf {
     assert!(
         !(in_test_run() && [FOLDER, EARLIER_FOLDER].iter().filter_map(|name| root_named(name)).any(|real| is_inside(&path, &real))),
-        "a test resolved to the real HexRS profile: {}",
+        "a test resolved to the real Hex profile: {}",
         path.display()
     );
     path
@@ -145,14 +145,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "real HexRS profile")]
+    #[should_panic(expected = "real Hex profile")]
     fn a_test_pointed_at_the_real_profile_stops() {
         let real = real_root().expect("a user folder on this machine");
         guard(real.join("agents"));
     }
 
     #[test]
-    #[should_panic(expected = "real HexRS profile")]
+    #[should_panic(expected = "real Hex profile")]
     fn a_test_pointed_at_the_folder_of_an_earlier_hex_stops() {
         guard(root_named(EARLIER_FOLDER).expect("a user folder on this machine").join("settings.hor"));
     }

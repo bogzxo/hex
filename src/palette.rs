@@ -390,6 +390,12 @@ impl PaletteController {
         self.open_widget.is_some()
     }
 
+    /// Whether anything of it is to be seen. Its card still fades out after it was closed.
+    #[must_use]
+    pub const fn is_on_show(&self) -> bool {
+        self.open_widget.is_some() || self.leaving.is_some()
+    }
+
     #[must_use]
     pub fn widget_id(&self) -> Option<WidgetId> {
         self.open_widget.or(self.leaving)

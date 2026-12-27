@@ -502,6 +502,24 @@ impl super::HexApp {
         self.mounted_tab == Some(tab) || self.documents_state.mounted_secondary == Some(tab)
     }
 
+    /// The editor of the window that has the text of `tab` now.
+    fn documents_slot_of(&self, tab: TabId) -> Option<WidgetId> {
+        let state = &self.documents_state;
+        let shown = [(self.mounted_tab, self.editor_slot), (state.mounted_secondary, state.secondary_slot)];
+        shown.into_iter().find_map(|(shown, slot)| slot.filter(|_| shown == Some(tab)))
+    }
+
+    /// Looks at the text of `tab` without waking the window. While an editor shows it, the text is there and the document of
+    /// the tab is empty, so nobody may look only at that one.
+    pub(super) fn documents_read_text<R>(&self, tab: TabId, look: impl FnOnce(&TextDocument) -> R) -> Option<R> {
+        match self.documents_slot_of(tab) {
+            Some(slot) => {
+                self.read_center_ui(|ui| ui.get::<CodeEditor>(slot).map(|code| look(code.document()))).flatten()
+            }
+            None => self.editor.tab_by_id(tab).map(|(_, tab)| look(tab.document())),
+        }
+    }
+
     /// Runs `work` on the editor in the second split pane.
     pub(super) fn documents_with_split_editor<R>(
         &mut self,
@@ -1341,11 +1359,9 @@ impl super::HexApp {
         } else if tab.is_placeholder() {
             None
         } else {
-            slot_if(self.mounted_tab, self.editor_slot)
-                .or_else(|| slot_if(state.mounted_secondary, state.secondary_slot))
-                .and_then(|slot| {
-                    self.read_center_ui(|ui| ui.get::<CodeEditor>(slot).map(|code| tab.is_dirty_in(code)))
-                })
+            self.documents_slot_of(tab.id()).and_then(|slot| {
+                self.read_center_ui(|ui| ui.get::<CodeEditor>(slot).map(|code| tab.is_dirty_in(code)))
+            })
         };
         there.flatten().unwrap_or_else(|| tab.is_dirty())
     }

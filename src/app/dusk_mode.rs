@@ -265,7 +265,7 @@ impl super::HexApp {
                 .queue
                 .push(AppAction::RunCommand("open_shortcuts".to_owned())),
             "about" => self.set_status(
-                format!("HexRS {}, the Terminal workspace.", crate::VERSION),
+                format!("Hex {}, the Terminal workspace.", crate::VERSION),
                 false,
             ),
             "quit" => self.queue.push(AppAction::Quit),

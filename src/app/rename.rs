@@ -12,22 +12,24 @@ use horizon_core::{Origin, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tooling::{Place, PositionEncodingKind};
-use horizon_ui::theme::TextRole;
-use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, WidgetId};
+use horizon_ui::look::{height, parts, space, text};
+use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
+
+use crate::words::counted;
 
 use super::HexApp;
 use super::rooms::{Reference, ReferenceLines};
 
 const WIDTH: f32 = 460.0;
 const LIST_WIDTH: f32 = 640.0;
-const PAD: f32 = 8.0;
-const BOX_HEIGHT: f32 = 30.0;
-const HINT_HEIGHT: f32 = 24.0;
+const PAD: f32 = space::INNER;
+const BOX_HEIGHT: f32 = height::BUTTON;
+const HINT_HEIGHT: f32 = height::STATUS;
 /// The most of the list that is in view, and one line of it.
 const LIST_ROWS: usize = 10;
 const ROW_HEIGHT: f32 = 23.0;
 /// Between the card and the line of the name.
-const GAP: f32 = 4.0;
+const GAP: f32 = space::TIGHT;
 
 /// The card behind the text box and the list.
 pub(super) struct RenameCard {
@@ -53,13 +55,11 @@ impl Widget for RenameCard {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let theme = ctx.theme;
-        horizon_ui::look::parts::lifted(ctx.canvas, theme, ctx.bounds, 10.0, theme.elevated, Elevation::E3);
-        let px = theme.text_size_for(ctx.font, 12.0, TextRole::Caption);
-        let hint = self.hint_rect(ctx.bounds);
-        let y = hint.y + (hint.height - ctx.font.line_height(px)) * 0.5;
-        ctx.canvas
-            .text(ctx.font, &self.hint, vec2(hint.x + 4.0, y), px, theme.muted);
+        parts::popup(ctx.canvas, ctx.theme, ctx.bounds);
+        let mut place = self.hint_rect(ctx.bounds);
+        place.x += space::TIGHT;
+        place.width -= space::TIGHT;
+        parts::word(ctx.canvas, ctx.font, place, &self.hint, text::SIDE, ctx.theme.quiet());
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
@@ -148,12 +148,8 @@ impl RenameList {
     }
 
     fn hint(&self) -> String {
-        let count = |count: usize, what: &str| {
-            let s = if count == 1 { "" } else { "s" };
-            format!("{count} {what}{s}")
-        };
-        let places = count(self.places, "place");
-        let files = count(self.files.len(), "file");
+        let places = counted(self.places, "place");
+        let files = counted(self.files.len(), "file");
         format!("{places} in {files} \u{b7} Enter renames \u{b7} Escape cancels")
     }
 
@@ -281,11 +277,7 @@ impl HexApp {
         let mut references: Vec<Reference> = places
             .iter()
             .filter(|place| place.range.start.line == place.range.end.line)
-            .map(|place| Reference {
-                path: place.path.clone().into(),
-                line: place.range.start.line as usize,
-                columns: place.range.start.character as usize..place.range.end.character as usize,
-            })
+            .map(Reference::from)
             .collect();
         let hint;
         if references.is_empty() {

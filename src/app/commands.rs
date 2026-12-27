@@ -557,7 +557,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
         },
         CommandDescriptor {
             id: "app.quit",
-            label: "File: Exit HexRS",
+            label: "File: Exit Hex",
             category: "File",
             shortcut: crate::settings::QUIT,
             action: AppAction::Quit,

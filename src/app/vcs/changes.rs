@@ -58,11 +58,21 @@ impl HexApp {
             self.set_status(why, false);
             return true;
         }
-        let what = name.unwrap_or_else(|| if paths.len() == 1 { "1 file".to_owned() } else { format!("{} files", paths.len()) });
+        let what = name.unwrap_or_else(|| if paths.len() == 1 { "1 file".to_owned() } else { crate::words::counted(paths.len(), "file") });
         if id.starts_with("vcs.discard") {
+            // One new file among them, and git would leave all of them as they are.
+            let paths: Vec<PathBuf> = paths.into_iter().filter(|path| self.vcs.borrow().file_state(path).can_go_back()).collect();
+            let Some(first) = paths.first() else {
+                self.set_status("Git doesn't know the new files yet, so they have nothing to go back to.", false);
+                return true;
+            };
+            let what = match paths.as_slice() {
+                [_] => first.file_name().map_or(what, |name| name.to_string_lossy().into_owned()),
+                _ => crate::words::counted(paths.len(), "file"),
+            };
             let label = if of_file { "Discard" } else { "Discard All" };
             let ways = vec![(label.to_owned(), SourceControlAction::Discard { repo, paths })];
-            let text = "The files go back to what is staged or committed, and new ones are deleted. This can't be undone.";
+            let text = "The files go back to what is staged or committed, and this can't be undone. New files stay as they are.";
             self.vcs_offer(&format!("Discard the changes in {what}?"), text, ways, CANCEL, None);
             return true;
         }

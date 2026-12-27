@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
-use horizon::components3d::field_help;
-use horizon::ui::EmptyState;
+use horizon::components3d::{field_help, field_measure};
+use horizon_ui::EmptyState;
+use horizon_ui::units::Unit;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 
@@ -22,7 +23,6 @@ use super::document::{
 use super::ground3d::GROUND;
 use super::tags::{self, TAGS};
 use super::thumbs::{self, ThumbCache};
-use super::units::{self, Unit};
 use super::{Hit, Region, environment3d, pipeline, prefabs, scene_tree, schema3d};
 use horizon_ui::look::parts::{self as drawn, Face, Variant};
 use horizon_ui::look::{Icon, Rows, State, corner, height, line, space};
@@ -94,16 +94,6 @@ fn is_curve(key: &str, value: &str) -> bool {
     points || easing
 }
 
-/// `value` as a slider from one end of `range` to the other gives it: with no more digits than a pixel of it makes a difference.
-pub(super) fn even(value: f32, range: (f32, f32), whole: bool) -> f32 {
-    /// About how long a slider is.
-    const PIXELS: f32 = 200.0;
-    let grain = if whole { 0 } else { ((range.1 - range.0).abs().max(1e-6) / PIXELS).log10().floor() as i32 };
-    // Through a whole power of ten, so that 0.3 stays 0.3.
-    let steps = 10_f32.powi(grain.abs());
-    if grain < 0 { (value * steps).round() / steps } else { (value / steps).round() * steps }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Property {
     /// Whose it is, when that isn't the chosen entity, as in the tab Environment.
@@ -130,7 +120,7 @@ impl Property {
             key: key.into(),
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
-            unit: units::NONE,
+            unit: Unit::NONE,
             plain: None,
             words: None,
         }
@@ -1175,11 +1165,11 @@ fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
 pub(super) fn known_property(component: usize, kind: &str, field: &schema3d::Field, raw: &str) -> Property {
     let mut property = Property::new(Some(component), &field.name, raw);
     (property.kind, property.range) = (schema3d::editor(field.kind), None);
-    if let Some((range, unit)) = units::of(kind, &field.name) {
+    if let Some((range, unit)) = field_measure(kind, &field.name) {
         property.unit = unit;
         // Several numbers, and one that is open, have no place on a slider.
         if range.is_some() && measure(raw).is_some() {
-            (property.kind, property.range) = (Kind::Bounded, range);
+            (property.kind, property.range) = (Kind::Bounded, range.map(|[from, to]| (from as f32, to as f32)));
         }
     }
     property
@@ -1498,9 +1488,9 @@ mod inherited_tests {
         for label in &labels {
             assert_eq!(middle_cut(&font, label, text::NAME, column - space::NEAR), &**label, "in {column} pixels");
         }
-        // A longer one than half of the row is shortened with dots.
+        // A longer one than half of the row is shortened with an ellipsis, as all texts of Horizon UI are.
         let long = "A field with a name that nobody can read in a dock";
-        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains("..."));
+        assert!(middle_cut(&font, long, text::NAME, column - space::NEAR).contains('…'));
         assert_eq!(rows::label_column(&font, &[], row), 128.0);
     }
 }

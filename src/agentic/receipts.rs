@@ -78,20 +78,20 @@ pub fn written_since(root: &Path, since: SystemTime) -> bool {
 #[must_use]
 pub fn stamp(run: Option<RunReceipt>, stale: bool) -> String {
     let Some(run) = run else {
-        return "Unverified: HexRS saw no test run.".to_owned();
+        return "Unverified: Hex saw no test run.".to_owned();
     };
     if stale {
-        return "Out of date: files changed after HexRS's last test run began.".to_owned();
+        return "Out of date: files changed after Hex's last test run began.".to_owned();
     }
     if run.failed > 0 {
         return format!(
-            "\u{2717} Not so: HexRS's last run had {} failing.",
+            "\u{2717} Not so: Hex's last run had {} failing.",
             run.failed
         );
     }
     match run.passed {
-        Some(passed) => format!("\u{2713} {passed} tests \u{b7} verified by HexRS after last edit"),
-        None => "\u{2713} Test task passed \u{b7} verified by HexRS after last edit".to_owned(),
+        Some(passed) => format!("\u{2713} {passed} tests \u{b7} verified by Hex after last edit"),
+        None => "\u{2713} Test task passed \u{b7} verified by Hex after last edit".to_owned(),
     }
 }
 

@@ -708,7 +708,7 @@ impl HexApp {
             said.push_str(&format!(", {} of snippets", counted(snippets, "file")));
         }
         if report.left > 0 {
-            said.push_str(&format!(", {} left (HexRS has no match)", report.left));
+            said.push_str(&format!(", {} left (Hex has no match)", report.left));
         }
         self.set_status(said, false);
     }

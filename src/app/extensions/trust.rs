@@ -36,7 +36,7 @@ impl HexApp {
         let name = on_one_line(&look.manifest.name);
         let folder = dunce::canonicalize(look.files.folder()).unwrap_or_else(|_| look.files.folder().to_path_buf());
         let (heading, before) = match look.was_trusted {
-            true => (format!("\"{name}\" has changed"), "You trusted it, but its files are others now, so HexRS hasn't started it. "),
+            true => (format!("\"{name}\" has changed"), "You trusted it, but its files are others now, so Hex hasn't started it. "),
             false => (format!("Trust \"{name}\"?"), "Only trust an extension if you know who made it. "),
         };
         // It may have written these itself while they were a plain text, so somebody has to see where they lead.
@@ -48,7 +48,7 @@ impl HexApp {
         });
         let kept: String = kept.collect();
         let message = format!(
-            "{before}It is in {}.\n\n{WHAT_IT_MAY}{kept}\n\nIf you trust it, it starts with HexRS until one of its files changes.",
+            "{before}It is in {}.\n\n{WHAT_IT_MAY}{kept}\n\nIf you trust it, it starts with Hex until one of its files changes.",
             shown(&folder.to_string_lossy()),
         );
         // The first choice is marked, so that Enter and Space say no.

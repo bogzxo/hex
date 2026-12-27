@@ -530,9 +530,10 @@ fn the_title_bar_has_the_buttons_of_the_system() {
     let mac = cfg!(target_os = "macos");
     let (own, left) = bar(false);
     assert_eq!(own, !mac);
-    assert_eq!(left, if mac { 114.0 } else { 42.0 });
+    // The mark has a square of the bar for itself, and the bar is 44 high now.
+    assert_eq!(left, if mac { 114.0 } else { 44.0 });
     // In full screen the system takes its buttons away.
-    assert_eq!(bar(true).1, 42.0);
+    assert_eq!(bar(true).1, 44.0);
     assert_eq!(bar(false).1, left);
     let _ = fs::remove_dir_all(&folder);
 }

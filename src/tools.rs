@@ -13,8 +13,8 @@
 //!   (`TasksFileText`), dependency chain resolution, shell command lines, and suggested default tasks.
 //! - [`output`]: bounded Build / Tasks / Language Servers / Debug output channels and compiler
 //!   problem extraction (rustc, dotnet/msbuild, gcc/clang, python) feeding the Problems panel.
-//! - [`views`]: real `horizon_ui::Widget` views ([`DebugPanel`], [`ProblemsPanel`], [`OutputPanel`])
-//!   backed directly by [`Tools`] snapshots and emitting strongly typed actions + `AppAction`s.
+//! - [`debug_panel`]: the view Run and Debug of the side panel ([`DebugPanel`]).
+//! - [`views`]: the list of problems ([`ProblemsPanel`]).
 //!
 //! Defaults are cheap, in-memory, and side-effect-free. Nothing starts a language server,
 //! debug adapter, build task, or network request until explicitly invoked by the host.
@@ -24,7 +24,8 @@ pub mod catalog;
 pub mod data_tip;
 pub mod debug;
 pub mod debug_console;
-pub mod debug_ui;
+pub mod debug_panel;
+pub mod debug_tools;
 pub mod debuggers;
 pub mod explain;
 pub mod hidl;
@@ -43,8 +44,10 @@ pub mod setup_flow;
 pub(crate) mod shell_help;
 pub mod task_picker;
 pub mod tasks;
+pub mod time_travel;
 pub mod timeline;
 pub mod views;
+pub mod why_card;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -81,11 +84,8 @@ pub use debug::{
 };
 pub use debug::{FixFailure, FixReport, parse_hit_condition};
 pub use debug_console::{
-    ConsoleCommand, ConsoleEntry, ConsoleEntryKind, DebugConsole, InputLine, console_help,
+    ConsoleCommand, ConsoleEntry, ConsoleEntryKind, DebugConsole, console_help,
     parse_console_line,
-};
-pub use debug_ui::{
-    DebugConsolePanel, DebugToolbar, HidlValuesPanel, TimelineBar, ValuesViewAction,
 };
 pub use hidl::{
     HIDL_ADAPTER_ID, HIDL_COMMAND, HIDL_SERVER_NAME, HorDialect, classify_hor, hidl_adapter,
@@ -129,9 +129,8 @@ pub use tasks::{
     chain_command_line, parse_tasks_hor, tasks_file_replace, tasks_file_span,
 };
 pub use timeline::{MarkerKind, PlacedMarker, TimelineView};
-pub use views::{
-    DebugPanel, DebugViewAction, OutputPanel, OutputViewAction, ProblemsPanel, apply_debug_actions,
-};
+pub use debug_panel::{DebugPanel, DebugViewAction, Start, apply_debug_actions};
+pub use views::ProblemsPanel;
 
 /// Result returned by [`Tools::poll`] so the app host can route UI updates without tight coupling.
 #[derive(Debug, Default)]
@@ -140,7 +139,6 @@ pub struct ToolsUpdate {
     pub debug_events: Vec<DebugManagerEvent>,
     pub actions: Vec<AppAction>,
     pub diagnostics_changed: bool,
-    pub output_changed: bool,
     /// Results of requests of a server's own ([`Tools::extension_request`], `hidl/*`). They are
     /// not repeated in `lsp_events`.
     pub extensions: Vec<ExtensionEvent>,
@@ -820,8 +818,8 @@ impl Tools {
                 spec.language_id
             ),
             _ if spec.name == HIDL_SERVER_NAME => format!(
-                "HIDL language server '{command}' was not found next to HexRS or on PATH. It comes with HexRS. \
-                 Install HexRS again, put it next to HexRS or on PATH, or set its path under Editor, Language servers."
+                "HIDL language server '{command}' was not found next to Hex or on PATH. It comes with Hex. \
+                 Install Hex again, put it next to Hex or on PATH, or set its path under Editor, Language servers."
             ),
             Some(h) => format!(
                 "{} language server '{}' was not found. Install: {h}",
@@ -1154,7 +1152,6 @@ impl Tools {
     /// Polls running LSP and DAP sessions without blocking and updates output channels.
     pub fn poll(&mut self, now_ms: u64) -> ToolsUpdate {
         let mut update = ToolsUpdate::default();
-        let out_rev_before = self.output.total_revision();
 
         for ev in self.lsp.poll(now_ms) {
             let ev = match ev {
@@ -1270,7 +1267,6 @@ impl Tools {
         }
 
         self.note_session_progress();
-        update.output_changed = self.output.total_revision() != out_rev_before;
         update
     }
 
@@ -1623,15 +1619,6 @@ impl Tools {
                         .unwrap_or("This debug session cannot run backwards.")
                         .to_owned();
                     actions.push(say(why, true));
-                }
-            }
-            "debug.timeline" => {
-                if self
-                    .debug
-                    .request_timeline(0, horizon_tooling::MOST_TIMELINE_PAGE)
-                    .is_none()
-                {
-                    actions.push(say("There is no HIDL debug session to ask.".into(), true));
                 }
             }
             "debug.fix_and_resume" => {
@@ -2014,7 +2001,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Run",
             "Alt+F5",
         ),
-        cmd("debug.timeline", "Refresh Debug Timeline", "Run", ""),
+        cmd("debug.time_travel", "Show or Hide Time Travel", "Run", ""),
         cmd("debug.fix_and_resume", "Fix and Resume", "Run", ""),
         cmd(
             "debug.abandon_entry",

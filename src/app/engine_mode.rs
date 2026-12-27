@@ -1321,7 +1321,7 @@ impl super::HexApp {
         }
         let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
         if let Some(kept) = kept {
-            said = format!("{said}. The one you changed was for an older HexRS and is in {} now.", kept.display());
+            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
         }
         self.set_status(said, false);
         engine_ui!(self).request_redraw();
@@ -1630,6 +1630,11 @@ impl super::HexApp {
         }
     }
 
+    /// Whether a game was started that hasn't said anything yet.
+    pub(super) fn engine_waits_for_game(&self) -> bool {
+        self.engine_state.child.is_some() && self.engine_state.runtime.as_ref().is_some_and(|runtime| !runtime.connected())
+    }
+
     #[cfg(test)]
     pub(super) fn engine_is_connected(&self) -> bool {
         self.engine_state.runtime.as_ref().is_some_and(Runtime::connected)
@@ -1882,7 +1887,6 @@ impl super::HexApp {
                 {
                     view.push_console(banner, false);
                 }
-                self.tools_state.output_panel_dirty = true;
                 self.engine_sync_view();
                 // What is edited while the game runs shows in it at once.
                 if let (Some(scene), Some(view)) = (
@@ -2436,9 +2440,6 @@ impl super::HexApp {
         }
         if let (Some(why), true, Some(root)) = (failed, self.engine_state.child.is_some(), self.engine_root()) {
             self.engine_state.stopped = Some(Stopped { root, why, run: self.engine_state.runs });
-        }
-        if wrote {
-            self.tools_state.output_panel_dirty = true;
         }
         let mut open = Vec::new();
         let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());

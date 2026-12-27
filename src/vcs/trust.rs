@@ -90,9 +90,9 @@ impl Asked {
         let name = plain(&name);
         let first = self.shown.first().map_or_else(String::new, |first| format!(" ({first})"));
         match (&self.why, self.about) {
-            (Some(why), _) => format!("HexRS doesn't run git in {name}. {why}"),
+            (Some(why), _) => format!("Hex doesn't run git in {name}. {why}"),
             (None, About::Settings) => {
-                format!("HexRS doesn't run git in {name} before you trust it{first}. Source Control asks about it.")
+                format!("Hex doesn't run git in {name} before you trust it{first}. Source Control asks about it.")
             }
             (None, About::Hooks) => format!("{name} has hooks that you haven't trusted yet{first}."),
         }
@@ -463,7 +463,7 @@ fn alternates(root: &Path, objects: &Path, depth: usize, far: &mut Vec<String>) 
             continue;
         }
         let path = std::str::from_utf8(line).ok().filter(|line| !line.starts_with('"'));
-        let path = path.ok_or_else(|| format!("{} has a path that HexRS can't read.", file.display()))?;
+        let path = path.ok_or_else(|| format!("{} has a path that Hex can't read.", file.display()))?;
         let next = objects.join(path);
         if leads_elsewhere(root, &next) {
             far.push(format!("objects/info/alternates = {path}"));
@@ -536,7 +536,7 @@ impl Found {
                 }
                 match named {
                     Some(named) => root.join(named),
-                    None => return Some(Asked::refused(root, About::Hooks, format!("HexRS can't tell where its hooks are ({path})."))),
+                    None => return Some(Asked::refused(root, About::Hooks, format!("Hex can't tell where its hooks are ({path})."))),
                 }
             }
         };
@@ -546,7 +546,7 @@ impl Found {
                 let is_known = asked.yes.as_ref().is_some_and(|(keys, sum)| is_trusted_now(About::Hooks, keys, sum));
                 (!is_known).then(|| Arc::new(asked))
             }
-            Err(why) => Some(Asked::refused(root, About::Hooks, format!("HexRS can't read its hooks. {why}"))),
+            Err(why) => Some(Asked::refused(root, About::Hooks, format!("Hex can't read its hooks. {why}"))),
         }
     }
 
@@ -657,7 +657,7 @@ impl Gathered {
     fn target(&mut self, root: &Path, address: &str, depth: usize) {
         for to in targets(root, address) {
             if is_link_elsewhere(root, &to) || fs::metadata(&to).is_ok_and(|to| to.is_file()) {
-                let why = "It isn't a folder, and HexRS doesn't follow where it leads.".to_owned();
+                let why = "It isn't a folder, and Hex doesn't follow where it leads.".to_owned();
                 self.asked.push(Asked::refused(&to, About::Settings, why));
                 continue;
             }
@@ -716,7 +716,7 @@ fn read(place: Place, seen: &Seen) -> Result<Found, String> {
     if !has_include {
         let known: Vec<PathBuf> = files.iter().filter_map(|file| real(file)).collect();
         if let Some(line) = own.iter().find(|line| of_file(line).is_none_or(|file| !known.contains(&file))) {
-            return Err(format!("Git takes settings from {}, where HexRS didn't look for them.", line.setting.origin));
+            return Err(format!("Git takes settings from {}, where Hex didn't look for them.", line.setting.origin));
         }
     }
     if own.is_empty() && seen.says_something() {
@@ -863,7 +863,7 @@ fn taken_in(place: &Place, files: &[PathBuf]) -> Result<Vec<TakenIn>, String> {
                 continue;
             }
             let value = value.as_deref().unwrap_or_default();
-            let named = expand(value).ok_or_else(|| format!("HexRS can't tell where {} leads.", shortened(&format!("{key} = {value}"))))?;
+            let named = expand(value).ok_or_else(|| format!("Hex can't tell where {} leads.", shortened(&format!("{key} = {value}"))))?;
             let next = if is_include { folder.join(named) } else { place.own.join(named) };
             if leads_elsewhere(&place.root, &next) {
                 return Err(format!("Its settings lead to another computer ({}).", shortened(&format!("{key} = {value}"))));
@@ -971,7 +971,7 @@ fn why_not_read(root: &Path) -> Result<String, String> {
     let (_, _, why) = finish(git, &["rev-parse"], None, DEFAULT_TIMEOUT)?;
     let why = String::from_utf8_lossy(&why);
     let why = why.trim();
-    Ok(if why.is_empty() { "Git doesn't read its settings, and HexRS can't tell why.".to_owned() } else { why.to_owned() })
+    Ok(if why.is_empty() { "Git doesn't read its settings, and Hex can't tell why.".to_owned() } else { why.to_owned() })
 }
 
 /// A path as git reads one from its settings. `None` for the home of somebody else, the folder git is installed in and

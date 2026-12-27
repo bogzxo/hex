@@ -309,7 +309,9 @@ mod tests {
             let shown = app(&mut window).with_mounted_editor(|ed| (ed.document().caret(), ed.services().hover().cloned()));
             let (caret, card) = shown.expect("the editor");
             if let Some(problem) = card.and_then(|card| card.problem) {
-                assert_eq!((problem.title.as_str(), caret), ("mismatched types", TextPosition::new(1, 4)));
+                // In plain words first, and what the compiler says below.
+                assert_eq!((problem.title.as_str(), caret), ("The value here is not of the type that is expected.", TextPosition::new(1, 4)));
+                assert_eq!(problem.says, "mismatched types · E0308");
                 break;
             }
             assert!(Instant::now() < end, "no card");
@@ -350,7 +352,9 @@ mod tests {
         };
         let (card, _) = rest(&mut window, |card| card.problem.is_some());
         let problem = card.problem.expect("the problem");
-        assert_eq!((problem.title.as_str(), card.source.as_str(), card.action.as_str()), ("mismatched types", "rustc", ""));
+        // What Hex knows about it in plain words stands first, and what the compiler says below.
+        assert_eq!((problem.title.as_str(), card.source.as_str(), card.action.as_str()), ("The value here is not of the type that is expected.", "rustc", ""));
+        assert!(problem.says.starts_with("mismatched types"), "{}", problem.says);
 
         // The answer of a server that has a fix for it.
         let app_ = app(&mut window);

@@ -1,6 +1,6 @@
-# Finding your way around HexRS
+# Finding your way around Hex
 
-Everything HexRS can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
+Everything Hex can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
 
 On a Mac, Cmd takes the place of Ctrl.
 
@@ -43,9 +43,9 @@ All of them show the same project, so a script you save in Code is in the game y
 
 ## Several windows
 
-**Ctrl+Shift+N** opens another window, which starts empty, and `File: Open Folder in New Window...` one with a folder. The next time you start HexRS, it opens what the first window had. If you close that one before the other, it is what the other had.
+**Ctrl+Shift+N** opens another window, which starts empty, and `File: Open Folder in New Window...` one with a folder. The next time you start Hex, it opens what the first window had. If you close that one before the other, it is what the other had.
 
-**Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one HexRS. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
+**Ctrl+F11** takes the Engine workspace out into a window of its own, so that the code is on one display and the scene or the game on the other. The button beside **Engine** at the top does the same, and so does dragging **Engine** out of the window. A right click on it chooses the display. It is still one Hex. A script that you save in the first window is in the game in the second, a click on a script or an error opens it beside the code, and where a breakpoint stops the game, the code window shows the line while the game stays in view.
 
 Ctrl+F11 again, the button **Dock** or closing the window puts the workspace back into the first window, with everything that isn't saved yet. The project remembers that it was out, and where.
 
@@ -84,7 +84,7 @@ In HTML, XML and JSX the closing tag gets its new name while you write in the op
 
 In Markdown Enter begins the next item of a list, and in an empty item it ends the list. A web address that you paste over selected words becomes their link. In code Enter goes on with a documentation comment such as `///` or `/**`. **Shift+Enter** starts a plain line. **Continue Lists and Comments** in the settings turns it off.
 
-Code that was copied from a page or a chat often has characters in it that can't be seen, or quotes and letters that only look right. HexRS marks them. Rest the pointer on one to read what it is and to replace it. **Replace Ambiguous and Invisible Characters** in the command palette does that for the selection, or for the whole file when nothing is selected. **Unicode Highlight** in the settings turns the marks off.
+Code that was copied from a page or a chat often has characters in it that can't be seen, or quotes and letters that only look right. Hex marks them. Rest the pointer on one to read what it is and to replace it. **Replace Ambiguous and Invisible Characters** in the command palette does that for the selection, or for the whole file when nothing is selected. **Unicode Highlight** in the settings turns the marks off.
 
 A rename also changes files that aren't open. They get a tab and aren't saved until you save them. The message about it says how many there are, and **Undo** there takes the whole rename back. The same happens when you give a file another name in the file tree, or move it, and other files import it.
 
@@ -108,7 +108,7 @@ A click on a file in Source Control compares it with what Git has. What is the s
 
 Beside every change are its buttons. **+** stages that change alone, and the arrow beside it reverts it. In a file that is staged, **−** takes the change out again. A right click on a change offers the same. **Alt+F5** goes to the next change and **Shift+Alt+F5** back.
 
-The buttons at the top show both versions as one text, ignore whitespace at the ends of lines and collapse what is unchanged. HexRS remembers that for all comparisons. A click on a row with "unchanged lines" opens it.
+The buttons at the top show both versions as one text, ignore whitespace at the ends of lines and collapse what is unchanged. Hex remembers that for all comparisons. A click on a row with "unchanged lines" opens it.
 
 The right side of a file that isn't staged can be written in, and **Ctrl+S** saves it. `Git: Open File from Diff` leads from there to the file itself.
 
@@ -135,9 +135,9 @@ While the program stands still, the values are beside the lines of the code. **C
 
 The button with the four corners at the right end of the panel gives it the place of the editor too. The text comes back as soon as you go to it or open a file.
 
-PowerShell, Git Bash and the Command Prompt tell HexRS where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
+PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
 
-When HexRS wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
+When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it, and **Ctrl+Shift+A** presses its first button. Everything it has said is behind the bell at the lower right.
 
 ## Try the rules of a game
 
@@ -153,14 +153,14 @@ What is chosen moves, turns and is deleted together. The Inspector then changes 
 
 ## Your text is safe
 
-HexRS keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when HexRS starts, and one undo shows the file as it was on the disk.
+Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.
 
 **Auto Save** in the settings saves a file a moment after you stop writing. **Auto Save on Focus Change** saves it when you go to another tab, another part of the window or another program. With either of them, closing a file saves it without a question. A file that another program changed meanwhile is never written over.
 
-When another program changes a file that is open, HexRS shows the new text. If you had changed it as well, HexRS asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
+When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself. When a file is deleted, its tab stays and says so, and **Ctrl+S** writes the file again.
 
 A file from before Unicode, such as one with umlauts from an old Windows, is saved in the encoding that it had. The status bar says which one that is. If it's the wrong one, a click there and `Reopen with Encoding...` reads the file again, and `Save with Encoding...` changes it for good.
 
 ## Next
 
-**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give HexRS a command of your own.
+**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own.

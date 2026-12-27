@@ -498,7 +498,7 @@ mod table_tests {
     fn table() -> String {
         let mut out = vec![
             "# Every part of a layout with its properties: name, type, words it can be, what it does.".to_owned(),
-            "# Made by HexRS from the layout language itself: HEX_WRITE_TABLES=1 cargo test layout_table".to_owned(),
+            "# Made by Hex from the layout language itself: HEX_WRITE_TABLES=1 cargo test layout_table".to_owned(),
         ];
         let row = |kind: &str, property: &str| {
             let (ty, words) = shape(kind, property);

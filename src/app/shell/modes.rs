@@ -118,12 +118,6 @@ const CENTER_GROUP_MIN_W: f32 = 26.0 * 2.0 + 4.0 + 8.0 + 240.0;
 const CENTER_GROUP_NARROW_W: f32 = 344.0;
 const NARROW_BREAKPOINT: f32 = 1100.0;
 const CAPTION_RESERVE_FALLBACK: f32 = 144.0;
-/// The width a menu title takes in `MenuBar`: its text at 14px scaled to `px`, 13px of padding
-/// a side at the same scale, and never under 40.
-fn menu_title_width(font: &horizon_graphics::Font, title: &str, px: f32) -> f32 {
-    let scale = (px / 14.0).clamp(0.75, 1.5);
-    (font.measure(title, 14.0 * scale).x + 26.0 * scale).max(40.0)
-}
 
 impl HexApp {
     /// Width reserved by the mode pills on the right of the title bar (excluding window buttons).
@@ -295,8 +289,6 @@ impl HexApp {
                 .is_some_and(|style| style.position.x != start);
             if let Some(style) = icon.filter(|_| moved).and_then(|id| self.ui.style_mut(id)) {
                 style.position.x = start;
-                let at = style.position;
-                self.guidance_mount_mark(at, 0.0, 0);
                 if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
                     bar.leading_inset = start + 30.0;
                 }
@@ -313,8 +305,8 @@ impl HexApp {
             bar.leading_inset = start + 30.0;
         }
         let y = ((height - MARK) * 0.5).max(0.0).round();
-        self.guidance_mount_mark(vec2(start, y), MARK, PILL_Z + 1);
-        let id = self.ui.add(Mark);
+        let id = self.ui.add(Mark { opens: true });
+        self.guidance_take_mark(id);
         self.ui.set_style(
             id,
             Style {
@@ -423,7 +415,7 @@ impl HexApp {
             .menus
             .current_titles()
             .into_iter()
-            .map(|title| menu_title_width(font, title, px))
+            .map(|title| MenuBar::title_width(font, title, px))
             .sum();
         let pills: f32 = modes
             .pills
@@ -451,9 +443,9 @@ impl HexApp {
                 .menus
                 .current_titles()
                 .into_iter()
-                .map(|title| menu_title_width(&font, title, px))
+                .map(|title| MenuBar::title_width(&font, title, px))
                 .collect();
-            let more = menu_title_width(&font, "...", px);
+            let more = MenuBar::title_width(&font, "...", px);
             let caption_room = self
                 .title_bar
                 .and_then(|id| self.ui.get::<TitleBar>(id))

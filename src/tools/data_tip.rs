@@ -1,6 +1,5 @@
 //! The card with the value of what the mouse rests on while a program is stopped.
 
-use horizon_ui::look::corner;
 use std::cell::Cell;
 use std::collections::HashSet;
 
@@ -9,23 +8,26 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_tooling::DebugVariable;
+use horizon_ui::controls::TextBox;
+use horizon_ui::look::parts::{self, Face, Variant};
+use horizon_ui::look::{Icon, State, corner, height, icon, line, space, text};
 use horizon_ui::theme::Elevation;
-use horizon_ui::{Cursor, EventCtx, Paint, Widget};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use super::debug::{DebugManager, is_unset, shown_value, value_offset};
-use super::debug_console::InputLine;
-use super::debug_ui::{edit_key, paint_input};
 
-const FONT_PX: f32 = 12.5;
-const SMALL_PX: f32 = 11.0;
-const PAD: f32 = 10.0;
-const HEADER_H: f32 = 28.0;
-const ROW_H: f32 = 22.0;
-const BUTTON: f32 = 24.0;
-const INDENT: f32 = 14.0;
+const FONT_PX: f32 = text::SIDE;
+const SMALL_PX: f32 = text::SMALL;
+const PAD: f32 = space::GAP;
+const HEADER_H: f32 = height::BUTTON;
+const ROW_H: f32 = height::CHIP;
+const BUTTON: f32 = height::CHIP;
+const INDENT: f32 = space::EDGE;
 const ROWS_SHOWN: usize = 12;
 const NARROWEST: f32 = 180.0;
 const WIDEST: f32 = 620.0;
+/// The longest value that can be typed.
+const LONGEST: usize = 4096;
 /// More of what is in a list than this isn't laid out. The debug panel has all of it.
 const MOST_ROWS: usize = 500;
 
@@ -104,6 +106,15 @@ enum Part {
     Watch,
 }
 
+/// What somebody types over a value.
+fn field(value: &str) -> TextBox {
+    let mut field = TextBox::new(value).bare();
+    field.set_max_length(LONGEST);
+    field.set_text_scale(FONT_PX / text::NAME);
+    field.select(0, usize::MAX);
+    field
+}
+
 #[derive(Default)]
 pub struct DataTip {
     /// The word it is about.
@@ -113,22 +124,19 @@ pub struct DataTip {
     rows: Vec<TipRow>,
     /// Only the debugger of HIDL knows what changed a value.
     knows_why: bool,
-    editing: Option<(Part, InputLine)>,
+    editing: Option<(Part, TextBox)>,
+    /// The pointer went down in the field and marks its text.
+    marks: bool,
     first_row: usize,
     /// A turn of the wheel that wasn't a whole row yet.
     turned: f32,
     hover: Option<Part>,
     /// Where it was drawn.
     card: Cell<Rect>,
-    icon_font: Option<Font>,
     actions: Vec<TipAction>,
 }
 
 impl DataTip {
-    pub fn new(icon_font: Font) -> Self {
-        Self { icon_font: Some(icon_font), ..Self::default() }
-    }
-
     /// Shows `root`, or shows it anew when something in it was opened or answered. True when it looks different now.
     pub fn show(&mut self, word: Rect, expression: &str, root: &DebugVariable, debug: &DebugManager) -> bool {
         let mut rows = Vec::new();
@@ -203,12 +211,12 @@ impl DataTip {
     }
 
     fn buttons(&self) -> impl Iterator<Item = (Part, &'static str, &'static str)> {
-        let why = self.knows_why.then_some((Part::Why, "history", "Which Statement Gave It This Value?"));
-        std::iter::once((Part::Watch, "eye", "Add to Watch")).chain(why)
+        let why = self.knows_why.then_some((Part::Why, "history", "Which statement gave it this value?"));
+        std::iter::once((Part::Watch, "eye", "Watch it")).chain(why)
     }
 
     fn button_rect(card: Rect, nth: usize) -> Rect {
-        let x = card.right() - 4.0 - BUTTON * (nth + 1) as f32;
+        let x = card.right() - space::TIGHT - BUTTON * (nth + 1) as f32;
         Rect::new(x, card.y + (HEADER_H - BUTTON) * 0.5, BUTTON, BUTTON)
     }
 
@@ -219,28 +227,78 @@ impl DataTip {
         };
         let wide = |name: &str, value: &DebugVariable| {
             let line = font.measure(name, FONT_PX).x + font.measure(&value.value, FONT_PX).x;
-            line + value.type_name.as_deref().map_or(0.0, |ty| font.measure(ty, SMALL_PX).x + 8.0)
+            line + value.type_name.as_deref().map_or(0.0, |ty| font.measure(ty, SMALL_PX).x + space::INNER)
         };
         let equals = font.measure(" = ", FONT_PX).x;
-        let header = wide(&self.expression, root) + equals + BUTTON * self.buttons().count() as f32 + 8.0;
+        let buttons = BUTTON * self.buttons().count() as f32;
+        let header = wide(&self.expression, root) + equals + buttons + space::INNER;
         let rows = self.shown_rows();
         let rows = rows.map(|(_, row)| wide(&row.value.name, &row.value) + equals + INDENT * (row.depth + 1) as f32);
-        let most = (bounds.width - 16.0).clamp(NARROWEST, WIDEST);
+        let most = (bounds.width - space::INNER * 2.0).clamp(NARROWEST, WIDEST);
         let width = (rows.fold(header, f32::max) + PAD * 2.0).clamp(NARROWEST, most).ceil();
         let shown = self.rows.len().min(ROWS_SHOWN) as f32;
-        let height = HEADER_H + if shown > 0.0 { shown * ROW_H + 8.0 } else { 0.0 };
-        let x = self.word.x.min(bounds.right() - 8.0 - width).max(bounds.x + 8.0);
-        let below = self.word.bottom() + 4.0;
-        let y = if below + height <= bounds.bottom() - 8.0 {
+        let height = HEADER_H + if shown > 0.0 { shown * ROW_H + space::TIGHT * 2.0 } else { 0.0 };
+        let edge = space::INNER;
+        let x = self.word.x.min(bounds.right() - edge - width).max(bounds.x + edge);
+        let below = self.word.bottom() + space::TIGHT;
+        let y = if below + height <= bounds.bottom() - edge {
             below
         } else {
-            (self.word.y - 4.0 - height).max(bounds.y + 8.0)
+            (self.word.y - space::TIGHT - height).max(bounds.y + edge)
         };
         Rect::new(x.round(), y.round(), width, height)
     }
 
     fn row_rect(card: Rect, nth: usize) -> Rect {
-        Rect::new(card.x + 4.0, card.y + HEADER_H + 4.0 + ROW_H * nth as f32, card.width - 8.0, ROW_H)
+        let inside = card.width - space::TIGHT * 2.0;
+        Rect::new(card.x + space::TIGHT, card.y + HEADER_H + space::TIGHT + ROW_H * nth as f32, inside, ROW_H)
+    }
+
+    /// Where the expression is written with its value.
+    fn root_place(&self, card: Rect) -> Rect {
+        let buttons = BUTTON * self.buttons().count() as f32;
+        Rect::new(card.x + PAD, card.y, (card.width - PAD * 2.0 - buttons).max(0.0), HEADER_H)
+    }
+
+    /// Where a row in `place` is written, behind its arrow.
+    fn row_place(place: Rect, depth: usize) -> Rect {
+        let x = place.x + space::HAIR + INDENT * depth as f32 + INDENT + space::HAIR;
+        Rect::new(x, place.y, (place.right() - space::TIGHT - x).max(0.0), ROW_H)
+    }
+
+    /// Where a new value is typed.
+    fn field_place(&self, font: &Font) -> Option<Rect> {
+        let ((part, _), card) = (self.editing.as_ref()?, self.card()?);
+        let (name, place) = match *part {
+            Part::Row(index) => {
+                let nth = index.checked_sub(self.first_row).filter(|nth| *nth < ROWS_SHOWN)?;
+                let row = self.rows.get(index)?;
+                (&row.value.name, Self::row_place(Self::row_rect(card, nth), row.depth))
+            }
+            _ => (&self.expression, self.root_place(card)),
+        };
+        // The field has some room of its own before its text.
+        let x = place.x + value_offset(font, FONT_PX, &format!("{name} =")) - space::INNER;
+        Some(Rect::new(x, place.y, (place.right() - x).max(0.0), place.height))
+    }
+
+    /// Hands something to the field. True when the field took it.
+    fn to_field(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
+        let Some(place) = self.field_place(&ctx.font) else {
+            return false;
+        };
+        let Some((_, field)) = &mut self.editing else {
+            return false;
+        };
+        let mut child = ctx.nested(place);
+        field.event(&mut child, event);
+        let is_done = child.take_actions().iter().any(|action| matches!(action, Action::Submitted(_)));
+        let is_taken = ctx.absorb(child);
+        if is_done {
+            self.take_edit();
+        }
+        ctx.redraw();
+        is_taken
     }
 
     fn part_at(&self, point: Vec2) -> Option<Part> {
@@ -260,44 +318,34 @@ impl DataTip {
         }
     }
 
-    fn icon(&self, ctx: &mut Paint<'_>, name: &str, place: Rect, color: horizon_core::Color) {
-        let (Some(font), Some(icon)) = (&self.icon_font, crate::theme::Theme::codicon(name)) else {
-            return;
-        };
-        let icon = icon.to_string();
-        let size = Vec2::new(font.measure(&icon, 13.0).x, font.line_height(13.0));
-        let at = place.min() + (place.size() - size) * 0.5;
-        ctx.canvas.text(font, &icon, at.round(), 13.0, color);
-    }
-
     /// One line of a name, its value and its type, or the field that changes the value.
     fn paint_value(&self, ctx: &mut Paint<'_>, part: Part, name: &str, changed: bool, place: Rect) {
         let Some(value) = self.value_of(part) else {
             return;
         };
-        if let Some((_, input)) = self.editing.as_ref().filter(|(editing, _)| *editing == part) {
-            let place = Rect::new(place.x - 8.0, place.y, place.width + 8.0, place.height);
-            paint_input(ctx.canvas, ctx.font, ctx.theme, place, &format!("{name} ="), input, ctx.focused);
+        let (font, t) = (ctx.font, ctx.theme);
+        let name = format!("{name} =");
+        let editing = self.editing.as_ref().filter(|(editing, _)| *editing == part);
+        if let (Some((_, field)), Some(at)) = (editing, self.field_place(font)) {
+            parts::word(ctx.canvas, font, place, &name, FONT_PX, t.quiet());
+            field.paint(&mut Paint { canvas: &mut *ctx.canvas, bounds: at, ..*ctx });
             return;
         }
-        let (font, theme) = (ctx.font, ctx.theme);
-        let y = (place.y + (place.height - font.line_height(FONT_PX)) * 0.5).round();
-        let name = format!("{name} =");
-        let value_x = place.x + value_offset(font, FONT_PX, &name);
+        let mut room = place;
+        parts::word(ctx.canvas, font, room, &name, FONT_PX, t.quiet());
         let shown = shown_value(&value.value, value.type_name.as_deref());
-        let color = match (changed, is_unset(&value.value, value.type_name.as_deref())) {
-            (true, _) => theme.accent,
-            (false, true) => theme.muted,
-            (false, false) => theme.text,
+        let ink = match (changed, is_unset(&value.value, value.type_name.as_deref())) {
+            (true, _) => t.held(),
+            (false, true) => t.quiet(),
+            (false, false) => t.ink(),
         };
-        ctx.canvas.clipped(place, |c| {
-            c.text(font, &name, Vec2::new(place.x, y), FONT_PX, theme.muted);
-            c.text(font, shown, Vec2::new(value_x, y), FONT_PX, color);
-            if let Some(ty) = &value.type_name {
-                let x = value_x + font.measure(shown, FONT_PX).x + 8.0;
-                c.text(font, ty, Vec2::new(x, y + 1.0), SMALL_PX, theme.muted);
-            }
-        });
+        let by = value_offset(font, FONT_PX, &name).min(room.width);
+        (room.x, room.width) = (room.x + by, room.width - by);
+        let end = parts::word(ctx.canvas, font, room, shown, FONT_PX, ink) + space::INNER;
+        if let Some(kind) = value.type_name.as_deref().filter(|_| end < room.right()) {
+            let room = Rect::new(end, room.y, room.right() - end, room.height);
+            parts::word(ctx.canvas, font, room, kind, SMALL_PX, t.quiet());
+        }
     }
 
     fn press(&mut self, ctx: &mut EventCtx, part: Part) {
@@ -315,7 +363,7 @@ impl DataTip {
             Part::Root | Part::Row(_) if value.read_only => {}
             Part::Root | Part::Row(_) => {
                 if self.editing.as_ref().is_none_or(|(editing, _)| *editing != part) {
-                    self.editing = Some((part, InputLine::with_text(value.value)));
+                    self.editing = Some((part, field(&value.value)));
                 }
                 ctx.focus();
             }
@@ -323,13 +371,13 @@ impl DataTip {
     }
 
     fn take_edit(&mut self) {
-        let Some((part, input)) = self.editing.take() else {
+        let Some((part, field)) = self.editing.take() else {
             return;
         };
-        if self.value_of(part).is_none_or(|value| value.value == input.text) {
+        let value = field.text().to_owned();
+        if self.value_of(part).is_none_or(|before| before.value == value) {
             return;
         }
-        let value = input.text;
         self.actions.push(match part {
             Part::Row(index) => {
                 let row = &self.rows[index];
@@ -392,7 +440,7 @@ impl Widget for DataTip {
             return Some(tooltip.to_owned());
         }
         let value = self.value_of(part)?;
-        (value.reference <= 0 && !value.read_only).then(|| "Click to Change the Value".to_owned())
+        (value.reference <= 0 && !value.read_only).then(|| "Press to set the value".to_owned())
     }
 
     fn accepts_text(&self) -> bool {
@@ -409,42 +457,44 @@ impl Widget for DataTip {
         if card.is_empty() {
             return;
         }
-        horizon_ui::look::parts::lifted(ctx.canvas, ctx.theme, card, 8.0, ctx.theme.popup(), Elevation::E2);
-        let buttons: Vec<_> = self.buttons().collect();
-        for (nth, (part, icon, _)) in buttons.iter().enumerate() {
-            let place = Self::button_rect(card, nth);
-            let hovered = self.hover == Some(*part);
-            if hovered {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
-            }
-            self.icon(ctx, icon, place, if hovered { ctx.theme.text } else { ctx.theme.muted });
+        let t = ctx.theme;
+        parts::lifted(ctx.canvas, t, card, t.radius(corner::FLOAT), t.popup(), Elevation::E2);
+        for (nth, (part, name, _)) in self.buttons().enumerate() {
+            let Some(icon) = Icon::named(name) else { continue };
+            let state = State::over(self.hover == Some(part));
+            parts::button(ctx.canvas, ctx.font, t, Self::button_rect(card, nth), Face::icon(icon), Variant::Ghost, state);
         }
-        let width = card.width - PAD * 2.0 - BUTTON * buttons.len() as f32;
-        self.paint_value(ctx, Part::Root, &self.expression, false, Rect::new(card.x + PAD, card.y, width, HEADER_H));
+        self.paint_value(ctx, Part::Root, &self.expression, false, self.root_place(card));
         if self.rows.is_empty() {
             return;
         }
-        ctx.canvas.fill_rect(Rect::new(card.x, card.y + HEADER_H, card.width, 1.0), ctx.theme.border);
+        parts::rule(ctx.canvas, t, card.x, card.y + HEADER_H, card.width);
         for (nth, (index, row)) in self.shown_rows().enumerate() {
             let place = Self::row_rect(card, nth);
-            if self.hover == Some(Part::Row(index)) {
-                ctx.canvas.rounded_rect(place, ctx.theme.radius(corner::FIELD), ctx.theme.hover);
-            }
-            let x = place.x + 2.0 + INDENT * row.depth as f32;
+            let is_over = self.hover == Some(Part::Row(index));
+            parts::row(ctx.canvas, t, place, false, if is_over { 1.0 } else { 0.0 });
+            let value = Self::row_place(place, row.depth);
             if row.value.reference > 0 {
-                let icon = if row.open { "chevron-down" } else { "chevron-right" };
-                self.icon(ctx, icon, Rect::new(x, place.y, INDENT, ROW_H), ctx.theme.muted);
+                let arrow = Rect::new(value.x - INDENT, place.y, icon::ARROW, ROW_H);
+                parts::fold(ctx.canvas, t, arrow, row.open);
             }
-            let x = x + INDENT + 2.0;
-            let value = Rect::new(x, place.y, (place.right() - 4.0 - x).max(0.0), ROW_H);
             self.paint_value(ctx, Part::Row(index), &row.value.name, row.changed, value);
         }
         if self.rows.len() > ROWS_SHOWN {
             let track = ROWS_SHOWN as f32 * ROW_H;
             let all = self.rows.len() as f32;
-            let top = card.y + HEADER_H + 4.0 + track * self.first_row as f32 / all;
-            let bar = Rect::new(card.right() - 5.0, top, 3.0, (track * ROWS_SHOWN as f32 / all).max(12.0));
-            ctx.canvas.rounded_rect(bar, 1.5, ctx.theme.muted.with_alpha(0.5));
+            let top = card.y + HEADER_H + space::TIGHT + track * self.first_row as f32 / all;
+            let high = (track * ROWS_SHOWN as f32 / all).max(space::STEP);
+            let thumb = Rect::new(card.right() - space::TIGHT - line::THIN, top, space::TIGHT, high);
+            parts::scroll(ctx.canvas, t, thumb, State::Rest);
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if let Some(place) = self.field_place(&ctx.font)
+            && let Some((_, field)) = &mut self.editing
+        {
+            ctx.forward(place, |child| field.tick(child, dt));
         }
     }
 
@@ -454,6 +504,11 @@ impl Widget for DataTip {
         }
         match &event.event {
             InputEvent::MouseMotion(point) => {
+                if self.marks {
+                    self.to_field(ctx, event);
+                    ctx.consume();
+                    return;
+                }
                 let hover = self.part_at(*point);
                 if hover != self.hover {
                     self.hover = hover;
@@ -471,34 +526,33 @@ impl Widget for DataTip {
                 ctx.consume();
                 ctx.redraw();
             }
+            InputEvent::Pointer(up) if self.marks && matches!(up.phase, Phase::Up | Phase::Cancel) => {
+                self.to_field(ctx, event);
+                self.marks = false;
+                ctx.release();
+                ctx.consume();
+            }
             InputEvent::Pointer(press) if press.phase == Phase::Down && press.button == MouseButton::Left => {
-                if let Some(part) = self.part_at(press.position) {
+                if self.field_place(&ctx.font).is_some_and(|field| field.contains(press.position)) {
+                    self.marks = true;
+                    self.to_field(ctx, event);
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.consume();
+                } else if let Some(part) = self.part_at(press.position) {
                     self.press(ctx, part);
                     ctx.consume();
                     ctx.redraw();
                 }
             }
-            InputEvent::Key { key, down: true, .. } if self.is_editing() => {
-                match key {
-                    Key::Enter | Key::KeypadEnter => self.take_edit(),
-                    Key::Escape => self.editing = None,
-                    _ => {
-                        let Some((_, input)) = &mut self.editing else {
-                            return;
-                        };
-                        if !edit_key(input, *key) {
-                            return;
-                        }
-                    }
-                }
+            InputEvent::Key { key: Key::Escape, down: true, .. } if self.is_editing() => {
+                self.editing = None;
                 ctx.consume();
                 ctx.redraw();
             }
-            InputEvent::Text(text) | InputEvent::Paste(text) => {
-                if let Some((_, input)) = &mut self.editing {
-                    input.insert(text.lines().next().unwrap_or(""));
+            _ if ctx.focused && self.is_editing() => {
+                if self.to_field(ctx, event) {
                     ctx.consume();
-                    ctx.redraw();
                 }
             }
             _ => {}
@@ -556,7 +610,7 @@ mod tests {
         let closed = || vec![row(1, "a", 2), row(1, "b", 0)];
         let writing = || DataTip {
             rows: closed(),
-            editing: Some((Part::Row(1), InputLine::with_text("7".to_owned()))),
+            editing: Some((Part::Row(1), field("7"))),
             ..DataTip::default()
         };
         let mut tip = writing();

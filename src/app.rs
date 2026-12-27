@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
+mod at_work;
 mod auto_save;
 pub mod args;
 #[cfg(test)]
@@ -140,7 +141,8 @@ use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, Settings
 use crate::terminal::Terminal;
 use crate::theme::{Theme as HexTheme, WelcomeView};
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::{DebugPanel, OutputPanel, ProblemsPanel, Tools};
+use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
+use crate::tools::{DebugPanel, ProblemsPanel, Tools};
 use crate::vcs::{SourceControl, SourceControlView};
 use crate::words::counted;
 use crate::workspace::ExplorerPanel;
@@ -204,6 +206,8 @@ impl SelectedChars {
 }
 
 struct StatusSlots {
+    /// How the program that is debugged is.
+    execution: usize,
     workspace: usize,
     branch: usize,
     message: usize,
@@ -529,15 +533,16 @@ impl HexApp {
             dock_animations_ready: false,
             status_bar: None,
             status_slots: StatusSlots {
-                workspace: 0,
-                branch: 1,
-                message: 2,
-                cursor: 3,
-                indent: 4,
-                language: 5,
-                encoding: 6,
-                diagnostics: 7,
-                scene: [8, 9],
+                execution: 0,
+                workspace: 1,
+                branch: 2,
+                message: 3,
+                cursor: 4,
+                indent: 5,
+                language: 6,
+                encoding: 7,
+                diagnostics: 8,
+                scene: [9, 10],
             },
             palette: None,
 
@@ -675,8 +680,9 @@ impl HexApp {
     /// Shows the page of `tab` in the bottom panel and hides the others.
     fn bottom_show_page(&mut self, tab: BottomTab) {
         let pages = BottomTab::ALL.map(|each| (self.bottom_page(each), each == tab));
+        let channels = (self.tools_state.panel_ids.channels, tab == BottomTab::Output);
         self.with_bottom_ui(|pane_ui| {
-            for (page, shown) in pages {
+            for (page, shown) in pages.into_iter().chain([channels]) {
                 if let Some(page) = page {
                     pane_ui.set_visible(page, shown);
                 }
@@ -861,8 +867,6 @@ impl HexApp {
         self.tools
             .output
             .append_line(OutputChannelId::Tasks, text, OutputStream::Stdout, false);
-        // `tools_poll` brings the panel up to date once a frame, however many lines came.
-        self.tools_state.output_panel_dirty = true;
         self.ui.request_redraw();
     }
 
@@ -1318,8 +1322,10 @@ impl HexApp {
                 }
             }
             SidebarView::Tools if self.debug_panel.is_none() => {
+                let mut panel = DebugPanel::new();
+                panel.set_code_font(self.theme.code_font_face());
                 if let Some(w) = self.with_sidebar_ui(|pane_ui| {
-                    let w = pane_ui.add(DebugPanel::new());
+                    let w = pane_ui.add(panel);
                     pane_ui.set_style(
                         w,
                         Style {
@@ -1338,7 +1344,7 @@ impl HexApp {
         }
     }
 
-    /// Lazily mounts the bottom dock widgets (`Terminal`, `ProblemsPanel`, `OutputPanel`) on
+    /// Lazily mounts the bottom dock widgets (`Terminal`, `ProblemsPanel`, the Output) on
     /// first open (`Ctrl+J`, `Dusk`, or terminal command) instead of eagerly on Frame 0.
     pub(super) fn ensure_bottom_mounted(&mut self) {
         self.ensure_bottom_mounted_inner(true);
@@ -1355,7 +1361,8 @@ impl HexApp {
             }
             return;
         }
-        let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
+        let face = self.theme.code_font_face();
+        let Some((btabs, bcollapse, bmaximize, term_w, prob_w, out_w, channels)) = self.with_bottom_ui(|pane_ui| {
             let mut tabs = TabStripView::from_labels(BottomTab::ALL.iter().map(|t| t.label()));
             tabs.strip.set_face(horizon_ui::look::tabs::WORDS);
             let btabs = pane_ui.add(tabs);
@@ -1390,11 +1397,11 @@ impl HexApp {
             let bmaximize = add_button(Icon::WHOLE, "Maximize Panel", space::NEAR + height::BUTTON);
             let term_w = pane_ui.add(Terminal::new());
             let prob_w = pane_ui.add(ProblemsPanel::new());
-            let out_w = pane_ui.add(OutputPanel::new());
-            for w in [term_w, prob_w, out_w] {
+            for w in [term_w, prob_w] {
                 pane_ui.set_style(w, below_header(TAB_STRIP_H));
             }
-            (btabs, bcollapse, bmaximize, term_w, prob_w, out_w)
+            let (out_w, channels) = mount_output(pane_ui, face);
+            (btabs, bcollapse, bmaximize, term_w, prob_w, out_w, channels)
         }) else {
             return;
         };
@@ -1409,6 +1416,8 @@ impl HexApp {
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
         self.output_panel = Some(out_w);
+        self.tools_state.panel_ids.channels = Some(channels);
+        self.tools_state.logs.output_is_new();
         self.terminal_after_build();
         if mount_debug_widgets {
             self.tools_mount_debug_widgets();
@@ -1568,7 +1577,9 @@ impl HexApp {
 
         // Status bar
         let mut bar = StatusBar::new();
-        // How much is wrong comes first, then what HexRS works on, the project, its branch and what was said.
+        // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
+        // said.
+        let execution_slot = bar.add("", false);
         let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
         self.chrome_add_work_item(&mut bar);
         let workspace_slot = bar.add("No Folder", false);
@@ -1580,6 +1591,7 @@ impl HexApp {
         let language_slot = bar.add("", true);
         let scene_slots = [bar.add("", true), bar.add("", true)];
         self.status_slots = StatusSlots {
+            execution: execution_slot,
             workspace: workspace_slot,
             branch: branch_slot,
             message: message_slot,
@@ -2107,7 +2119,7 @@ impl HexApp {
         } else {
             (
                 format!(
-                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until HexRS quits. Switch workspace?"
+                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until Hex quits. Switch workspace?"
                 ),
                 "Switch Workspace",
             )
@@ -2606,6 +2618,7 @@ impl HexApp {
                 }
                 self.mount_active_editor();
             }
+            AppAction::FindInFile if self.vcs_takes_find() => {}
             AppAction::FindInFile => {
                 self.with_editor(|ed| {
                     if let Some(widget) = ed.active_widget_mut() {
@@ -2922,11 +2935,10 @@ impl HexApp {
         }
         self.bottom_tabs_hidden = hidden;
         let ids = self.tools_state.panel_ids;
-        let panels: Vec<WidgetId> = [self.terminal_panel, self.problems_panel, self.output_panel]
+        let panels = [self.terminal_panel, self.problems_panel, ids.console, ids.values, ids.picker]
+            .map(|panel| (panel, 0.0))
             .into_iter()
-            .chain([ids.console, ids.values, ids.picker])
-            .flatten()
-            .collect();
+            .chain([(self.output_panel, OUTPUT_TOP), (ids.channels, CHANNELS_TOP)]);
         let strip = self.bottom_tabs;
         let buttons = [self.bottom_collapse, self.bottom_maximize];
         let top = if hidden { 0.0 } else { TAB_STRIP_H };
@@ -2937,9 +2949,9 @@ impl HexApp {
             for button in buttons.into_iter().flatten() {
                 pane_ui.set_visible(button, !hidden);
             }
-            for id in panels {
-                if let Some(style) = pane_ui.style_mut(id) {
-                    style.margin.top = top;
+            for (panel, below) in panels {
+                if let Some(style) = panel.and_then(|panel| pane_ui.style_mut(panel)) {
+                    style.margin.top = top + below;
                 }
             }
         });
@@ -3354,12 +3366,13 @@ impl HexApp {
         // Keep WelcomeView aligned to DockWorkbenchHost's arranged center body rect; hide it
         // unconditionally while a full-window mode (Agentic, Dusk, Engine) covers the workbench.
         if let Some(wb_id) = self.workbench_host {
-            let (tab_rect, center_body) = self
+            let ((tab_rect, center_body), foot) = self
                 .ui
                 .get::<DockWorkbenchHost>(wb_id)
-                .map(|wb| wb.center_rects())
-                .unwrap_or((Rect::ZERO, Rect::ZERO));
+                .map(|wb| (wb.center_rects(), wb.center_foot_rect()))
+                .unwrap_or_default();
             let mode_on = self.mode_covers_workbench();
+            self.debug_layout_time(if mode_on { Rect::ZERO } else { foot });
             if mode_on {
                 self.welcome.set_visible(&mut self.ui, false);
             } else {
@@ -3554,6 +3567,8 @@ impl HexApp {
                                 terminal_raw.push(raw);
                             }
                         }
+                    } else {
+                        self.logs_handle_action(widget, &action);
                     }
                 }
                 ActionOrigin::Pane(pane) if pane == SIDEBAR_ID => {
@@ -3870,8 +3885,7 @@ impl HexApp {
             self.sync_editor_tabs();
         }
         self.sync_status_bar();
-        self.rooms_choose(c.input);
-        self.rooms_walk_calls(c.input);
+        self.rooms_answer();
         self.rooms_sync();
         self.shell_frame(dt, c.input.mouse);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
@@ -4116,8 +4130,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Preferences",
         ),
         make("help.hidl", "Help: HIDL Reference", "Help"),
-        make("help.release_notes", "Help: New in HexRS", "Help"),
-        make("help.about", "Help: About HexRS", "Help"),
+        make("help.release_notes", "Help: New in Hex", "Help"),
+        make("help.about", "Help: About Hex", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
         make("hex.lightness", "Help: Performance Overview", "Help"),
         make("errors.fix_it", "Errors: Quick Fix", "Errors"),
@@ -4147,26 +4161,26 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Terminal: New Terminal with Profile...",
             "Terminal",
         ),
-        make("modules.list", "Modules: Show Status", "HexRS"),
+        make("modules.list", "Modules: Show Status", "Hex"),
         make(
             "modules.install.hidl",
             "Modules: Install HIDL Toolchain",
-            "HexRS",
+            "Hex",
         ),
         make(
             "modules.uninstall.hidl",
             "Modules: Uninstall HIDL Toolchain",
-            "HexRS",
+            "Hex",
         ),
         make(
             "modules.install.horizon",
             "Modules: Install Horizon Engine",
-            "HexRS",
+            "Hex",
         ),
         make(
             "modules.uninstall.horizon",
             "Modules: Uninstall Horizon Engine",
-            "HexRS",
+            "Hex",
         ),
     ]
     .into_iter()

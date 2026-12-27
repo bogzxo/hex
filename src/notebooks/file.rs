@@ -16,7 +16,7 @@ pub enum NotebookError {
     Json(String),
     #[error("a notebook is a JSON object")]
     NotAnObject,
-    #[error("nbformat {0} is older than HexRS reads, open it in Jupyter once to bring it up to 4")]
+    #[error("nbformat {0} is older than Hex reads, open it in Jupyter once to bring it up to 4")]
     TooOld(i64),
 }
 

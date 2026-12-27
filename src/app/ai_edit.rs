@@ -361,7 +361,7 @@ impl super::HexApp {
                 Ok(EditModel::Ollama { url, model: name })
             }
             "ollama" | "openai" => Err("Predictions not set up".to_owned()),
-            _ => Err("No predictions over HexRS Link".to_owned()),
+            _ => Err("No predictions over Hex Link".to_owned()),
         }
     }
 

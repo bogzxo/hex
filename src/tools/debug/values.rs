@@ -6,14 +6,33 @@ use std::collections::{HashMap, HashSet};
 
 use horizon_tooling::{DebugScope, DebugVariable};
 
+/// What the code of an object calls itself. What is in there is looked at as well, so that a change of it is seen without
+/// opening it.
+const ITSELF: [&str; 2] = ["this", "self"];
+
+/// A value that the stop before had another one for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueChange {
+    /// As the code writes it, like `this.speed`.
+    pub name: String,
+    pub before: String,
+    pub now: String,
+    /// The number of what holds it, and its place in there.
+    pub at: (i32, usize),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct SeenValues {
     /// The way to what is behind each number of this stop.
     ways: HashMap<i32, String>,
+    /// What the code calls it.
+    names: HashMap<i32, String>,
     now: HashMap<String, String>,
     before: HashMap<String, String>,
     /// The number of what holds it, and its place in there.
     changed: HashSet<(i32, usize)>,
+    /// The values that are in `changed`, in the order in which they came.
+    changes: Vec<ValueChange>,
     /// The numbers of this stop that are open.
     open: HashSet<i32>,
     /// The ways somebody opened or closed.
@@ -30,7 +49,9 @@ impl SeenValues {
     /// Another function of the call stack is looked at. What was seen in the others stays known for the next stop.
     pub fn frame_changed(&mut self) {
         self.ways.clear();
+        self.names.clear();
         self.changed.clear();
+        self.changes.clear();
         self.open.clear();
     }
 
@@ -54,15 +75,19 @@ impl SeenValues {
     /// Something that isn't in a scope, like the value under the mouse. It is open from the start.
     pub fn root(&mut self, name: &str, reference: i32) {
         self.ways.insert(reference, format!("\n{name}"));
+        self.names.insert(reference, name.to_owned());
         self.open.insert(reference);
     }
 
-    /// Takes in what is behind `reference`, and says which of it is open.
+    /// Takes in what is behind `reference`, and says what of it is to be looked into: what is open, and what the code calls
+    /// itself.
     pub fn values(&mut self, reference: i32, values: &[DebugVariable]) -> Vec<i32> {
         let Some(way) = self.ways.get(&reference).cloned() else {
             return Vec::new();
         };
+        let holder = self.names.get(&reference).cloned().unwrap_or_default();
         self.changed.retain(|(parent, _)| *parent != reference);
+        self.changes.retain(|change| change.at.0 != reference);
         let mut same_name = HashMap::new();
         let mut open = Vec::new();
         for (index, value) in values.iter().enumerate() {
@@ -70,14 +95,23 @@ impl SeenValues {
             let nth: &mut usize = same_name.entry(value.name.as_str()).or_default();
             let way = format!("{way}\n{}\n{nth}", value.name);
             *nth += 1;
-            if self.before.get(&way).is_some_and(|before| *before != value.value) {
+            if let Some(before) = self.before.get(&way).filter(|before| **before != value.value) {
                 self.changed.insert((reference, index));
+                self.changes.push(ValueChange {
+                    name: member(&holder, &value.name),
+                    before: before.clone(),
+                    now: value.value.clone(),
+                    at: (reference, index),
+                });
             }
             if value.reference > 0 {
                 if self.chosen.get(&way) == Some(&true) {
                     self.open.insert(value.reference);
                     open.push(value.reference);
+                } else if holder.is_empty() && ITSELF.contains(&value.name.as_str()) {
+                    open.push(value.reference);
                 }
+                self.names.insert(value.reference, member(&holder, &value.name));
                 self.ways.insert(value.reference, way.clone());
             }
             self.now.insert(way, value.value.clone());
@@ -107,6 +141,36 @@ impl SeenValues {
 
     pub fn changed(&self) -> &HashSet<(i32, usize)> {
         &self.changed
+    }
+
+    /// What is another value now, those of the function first. Of one that holds others, what changed in it says it better
+    /// than itself.
+    pub fn changes(&self) -> Vec<ValueChange> {
+        let holds_one = |name: &str| {
+            let inner = |change: &ValueChange| {
+                let rest = change.name.strip_prefix(name);
+                rest.is_some_and(|rest| rest.starts_with(['.', '[']))
+            };
+            self.changes.iter().any(inner)
+        };
+        let mut changes: Vec<ValueChange> =
+            self.changes.iter().filter(|change| !holds_one(&change.name)).cloned().collect();
+        changes.sort_by_key(|change| change.name.contains(['.', '[']));
+        // A value under the mouse is there a second time.
+        let mut said = HashSet::new();
+        changes.retain(|change| said.insert(change.name.clone()));
+        changes
+    }
+}
+
+/// How code writes what is in `holder`.
+fn member(holder: &str, name: &str) -> String {
+    if holder.is_empty() || name.starts_with('[') {
+        format!("{holder}{name}")
+    } else if name.starts_with(|first: char| first.is_ascii_digit()) {
+        format!("{holder}[{name}]")
+    } else {
+        format!("{holder}.{name}")
     }
 }
 
@@ -157,6 +221,31 @@ mod tests {
         seen.scopes("jump", &[scope("Locals", 21)]);
         seen.values(21, &[value("x", "3", 0)]);
         assert!(seen.changed().is_empty());
+    }
+
+    /// The code of an object looks at itself all the time, so a change in there is seen while it is closed.
+    #[test]
+    fn a_change_has_the_name_that_code_has_for_it_and_the_value_before() {
+        let mut seen = SeenValues::default();
+        let mut stop = |numbers: [i32; 3], speed: &str, height: &str, first: &str| {
+            seen.stopped();
+            seen.scopes("fixed_tick", &[scope("Locals", numbers[0])]);
+            let whole = format!("Body {height}");
+            let held = [value("this", "Player", numbers[1]), value("body", &whole, numbers[2]), value("vy", speed, 0)];
+            assert_eq!(seen.values(numbers[0], &held), [numbers[1]], "only itself is looked into");
+            seen.values(numbers[1], &[value("speed", speed, 0)]);
+            seen.values(numbers[2], &[value("height", height, 0), value("0", first, 0)]);
+            seen.changes().into_iter().map(|change| [change.name, change.before, change.now]).collect::<Vec<_>>()
+        };
+        assert!(stop([1, 2, 3], "0", "1.5", "a").is_empty());
+        let changes = stop([4, 5, 6], "7.27", "1.6", "b");
+        assert_eq!(changes, [
+            ["vy", "0", "7.27"],
+            ["this.speed", "0", "7.27"],
+            ["body.height", "1.5", "1.6"],
+            ["body[0]", "a", "b"],
+        ]);
+        assert!(stop([7, 8, 9], "7.27", "1.6", "b").is_empty());
     }
 
     #[test]

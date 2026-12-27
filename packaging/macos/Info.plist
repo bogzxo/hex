@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Contents/Info.plist of HexRS.app. The program goes to Contents/MacOS/hex-ide, its icon,
      assets/mark/hexrs.icns, to Contents/Resources/HexRS.icns.
-     The document types put HexRS into "Open With" and let files and folders be dropped on its icon. As an alternate it
+     The document types put Hex into "Open With" and let files and folders be dropped on its icon. As an alternate it
      never becomes the program that a double click opens. -->
 <plist version="1.0">
 <dict>

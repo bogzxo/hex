@@ -961,7 +961,6 @@ impl super::HexApp {
         self.tools
             .output
             .append_line(OutputChannelId::Tasks, text, stream, is_error);
-        self.tools_state.output_panel_dirty = true;
     }
 
     /* ---------------------------------------------------------------------------------------- */
@@ -1246,7 +1245,7 @@ impl super::HexApp {
 
     /// Resolves a clicked file link to an editor location (relative paths are resolved against
     /// the terminal's folder, then the workspace root). Only existing files open.
-    fn terminal_file_link_action(&mut self, link: &TerminalLink) -> Option<AppAction> {
+    pub(super) fn terminal_file_link_action(&mut self, link: &TerminalLink) -> Option<AppAction> {
         let Some(file) = link.file.as_deref() else {
             self.terminal_open_url(&link.target);
             return None;

@@ -66,7 +66,8 @@ impl HexApp {
             [] => self.set_status(format!("No declaration of {} was found. {without}", wanted.name), false),
             [(path, line, column)] => {
                 let (path, line, column) = (path.clone(), *line, *column);
-                if !self.rooms_take_definition(&path, line) {
+                let at = Reference { path: path.clone(), line, columns: column..column + wanted.name.len() };
+                if !self.rooms_take_definition(at, PositionEncodingKind::Utf8) {
                     let action = self.rooms_way_to_definition(path, line, column);
                     self.dispatch(action);
                 }
@@ -82,7 +83,7 @@ impl HexApp {
                 });
                 let listed = listed.collect();
                 self.rooms_forget_peek();
-                self.rooms_list_references(listed, PositionEncodingKind::Utf8);
+                self.rooms_list_places("definition", listed, PositionEncodingKind::Utf8);
                 self.set_status(format!("Found {} by its name. {without}", wanted.name), false);
             }
         }

@@ -6,7 +6,7 @@
 //! and `Hex.Dawn/Shell/DawnScene.WelcomeChecklist.cs`.
 //!
 //! Built entirely with native Horizon UI widgets (`Panel`, `ScrollPanel`,
-//! `Label`, `Button`) using the mark of HexRS, Codicons, fonts, and [`Theme`].
+//! `Label`, `Button`) using the mark of Hex, Codicons, fonts, and [`Theme`].
 //! [`WelcomeView::new`] is cheap and side-effect-free (no widget creation, no image decode,
 //! no disk I/O). Call [`WelcomeView::mount`] to attach under any host container.
 
@@ -351,7 +351,7 @@ impl WelcomeView {
         let scroll = ui.add_child(root, ScrollPanel::new());
 
         // Sized from the first frame on, so that it never fills the page.
-        let icon = ui.add_child(scroll, Mark);
+        let icon = ui.add_child(scroll, Mark::default());
         place(ui, icon, 0.0, 0.0, ICON_SIDE, ICON_SIDE);
 
         let mut lbl_hex = Label::new("Hex");
@@ -416,7 +416,7 @@ impl WelcomeView {
                 ui,
                 scroll,
                 "Open a folder",
-                "HexRS finds its languages, git and tasks from there.",
+                "Hex finds its languages, git and tasks from there.",
                 &[
                     ("Open Folder...", AppAction::OpenFolderDialog),
                     ("Open File...", AppAction::OpenFileDialog),

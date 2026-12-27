@@ -19,12 +19,17 @@ fn text_reads_on_every_ground_of_every_theme() {
     for (key, theme) in themes() {
         let grounds = [("panel", theme.panel().with_alpha(1.0)), ("card", theme.card()), ("filled", theme.filled())];
         let chosen = grounds.map(|(name, ground)| (name, composite(theme.chosen(), ground)));
-        let mut read = |what: &str, ink: Color, ground: Color| {
+        let mut seen = |what: &str, ink: Color, ground: Color, least: f32| {
             let ratio = contrast_ratio(composite(ink, ground), ground);
-            if ratio < READABLE_CONTRAST {
-                faint.push(format!("{key}: {what} {ratio:.2}"));
+            if ratio < least {
+                faint.push(format!("{key}: {what} {ratio:.2}, not {least}"));
             }
         };
+        // The ring is a line and no text, for which 3 to 1 is enough.
+        for (name, ground) in &grounds[..2] {
+            seen(&format!("the ring on {name}"), theme.ring(), *ground, 3.0);
+        }
+        let mut read = |what: &str, ink: Color, ground: Color| seen(what, ink, ground, READABLE_CONTRAST);
         for (name, ground) in grounds {
             read(&format!("text on {name}"), theme.ink(), ground);
         }
@@ -33,7 +38,6 @@ fn text_reads_on_every_ground_of_every_theme() {
             read(&format!("quiet text on {name}"), theme.quiet(), *ground);
             read(&format!("what is held on {name}"), theme.held(), *ground);
             read(&format!("what is wrong on {name}"), theme.wrong(), *ground);
-            read(&format!("the ring on {name}"), theme.ring(), *ground);
         }
         read("text in a field", theme.ink(), theme.field().with_alpha(1.0));
         read("quiet text in a field", theme.quiet(), theme.field().with_alpha(1.0));
@@ -47,7 +51,7 @@ fn text_reads_on_every_ground_of_every_theme() {
             read(&format!("the icon of {kind:?}"), theme.kind(kind), theme.card());
         }
     }
-    assert!(faint.is_empty(), "under {READABLE_CONTRAST}:\n{}", faint.join("\n"));
+    assert!(faint.is_empty(), "too faint:\n{}", faint.join("\n"));
 }
 
 /// The colors bogz has seen, within a step or two of the 255 a color has.

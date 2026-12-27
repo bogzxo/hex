@@ -572,7 +572,7 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else { return };
         let written = self.marks.get_mut().keeps.write(&root);
         if let Err(error) = written {
-            self.push_console(format!("What HexRS remembers of the markers is not saved: {error}"), true);
+            self.push_console(format!("What Hex remembers of the markers is not saved: {error}"), true);
         }
     }
 

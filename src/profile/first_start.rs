@@ -1,4 +1,4 @@
-//! The first start of HexRS takes along what an earlier Hex kept: settings, keys, open files, notes, extensions and tools.
+//! The first start of Hex takes along what an earlier Hex kept: settings, keys, open files, notes, extensions and tools.
 //!
 //! Everything is copied. The old folder stays as it was, so an earlier Hex goes on working beside this one, and whatever a disk
 //! that is full or a file that is in use keeps from being copied is still there.
@@ -29,7 +29,7 @@ pub(super) enum Taken {
     Failed(String),
 }
 
-/// Copies `from`, the folder of an earlier Hex, to `to`, unless HexRS has files of its own there.
+/// Copies `from`, the folder of an earlier Hex, to `to`, unless Hex has files of its own there.
 pub(super) fn take_along(from: &Path, to: &Path) -> Taken {
     let has_begun = || to.join(NOTE).exists() || LAST.iter().any(|name| to.join(name).exists());
     if !from.is_dir() || has_begun() {
@@ -45,7 +45,7 @@ pub(super) fn take_along(from: &Path, to: &Path) -> Taken {
         }
         copy_folder(from, to, &mut |file, target| copy_list(file, target, from, to), &mut left)?;
         let note = format!(
-            "The settings of Hex in {} were copied here when HexRS started for the first time.\nThat folder is as it was. HexRS doesn't read it any more.\n",
+            "The settings of an earlier Hex in {} were copied here when this one started for the first time.\nThat folder is as it was. Hex doesn't read it any more.\n",
             from.display()
         );
         fs::write(to.join(NOTE), note)?;

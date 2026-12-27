@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use glam::Vec3;
+use horizon::assets3d::thumbnails::ThumbnailScene;
 use horizon::desktop::encode_png_rgba;
 use horizon_agent::answer::Lines;
 use serde::Deserialize;
 
 use super::super::assets_dock::{AssetsDock, Category};
-use super::super::model_picture::Shape;
 use super::super::viewport3d::surface::maps_of;
 use super::super::{incoming, prefab_picture, thumbs};
 
@@ -161,7 +161,7 @@ fn about(root: &Path, file: &Path, files: &[PathBuf], reads: bool) -> String {
             let header = header(file);
             let has_mesh = header.as_ref().is_none_or(|header| !header.meshes.is_empty());
             if has_mesh && reads {
-                match Shape::of_file(root, &named(root, file)) {
+                match ThumbnailScene::of_file(SIDE, root, &named(root, file)) {
                     Ok((shape, _)) => said.push(measures(&shape)),
                     Err(why) => said.push(format!("can't be read: {why}")),
                 }
@@ -189,9 +189,9 @@ fn about(root: &Path, file: &Path, files: &[PathBuf], reads: bool) -> String {
 }
 
 /// `2 by 3.1 by 2 m, 1200 triangles, its lowest point 0 m from its origin`.
-fn measures(shape: &Shape) -> String {
+fn measures(shape: &ThumbnailScene) -> String {
     let triangles = shape.triangle_count();
-    let Some((low, high)) = shape.span().filter(|_| triangles > 0) else { return "no triangles".to_owned() };
+    let Some([low, high]) = shape.span().filter(|_| triangles > 0) else { return "no triangles".to_owned() };
     let size: Vec3 = high - low;
     let foot = if low.y.abs() < 0.02 { "stands on its origin".to_owned() } else { format!("its lowest point is at {} m", metres(low.y)) };
     format!("{} by {} by {} m, {triangles} triangles, {foot}", metres(size.x), metres(size.y), metres(size.z))
@@ -202,7 +202,7 @@ pub(crate) fn show(root: &Path, file: &Path) -> Result<(Vec<u8>, String), String
     let name = named(root, file);
     let files: Vec<PathBuf> = AssetsDock::scan(root).into_iter().map(|(path, _)| path).collect();
     let image = match Category::path(file) {
-        Some(Category::Models) => Shape::of_file(root, &name)?.0.draw().ok_or_else(|| format!("{name} has nothing that can be seen."))?,
+        Some(Category::Models) => ThumbnailScene::of_file(SIDE, root, &name)?.0.draw().ok_or_else(|| format!("{name} has nothing that can be seen."))?,
         Some(Category::Sprites) => thumbs::load_picture(file)?,
         Some(Category::Prefabs | Category::Scenes) => {
             let text = std::fs::read_to_string(file).map_err(|why| format!("{name}: {why}"))?;

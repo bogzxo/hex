@@ -96,7 +96,7 @@ impl ModuleId {
             Self::Dusk => "Terminal Workspace",
             Self::Designer => "Layout Designer",
             Self::Notebooks => "Notebooks",
-            Self::Link => "HexRS Link",
+            Self::Link => "Hex Link",
             Self::Photos => "Image Viewer",
         }
     }
@@ -237,7 +237,7 @@ impl ModuleInstallState {
             Self::BuiltIn => "built-in",
             Self::Installed {
                 dev_fallback: true, ..
-            } => "comes with HexRS",
+            } => "comes with Hex",
             Self::Installed { .. } => "installed",
             Self::Downloading => "downloading",
             Self::Error(_) => "error",
@@ -597,7 +597,7 @@ fn install_from_github(id: ModuleId) -> Result<(String, PathBuf), String> {
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
-            "User-Agent: HexRS",
+            "User-Agent: Hex",
             &api_url,
         ])
         .output()

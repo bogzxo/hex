@@ -15,7 +15,6 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
 use crate::bridge::AppAction;
-use crate::tools::debug_console::InputLine;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskManager, TaskPlan, TaskRunState};
 
 /// The prefix of the command a picked task is run with.
@@ -244,6 +243,81 @@ const PAD_X: f32 = 8.0;
 enum PickerRow {
     Header(PickerGroup, usize),
     Task(usize),
+}
+
+/// What is typed to narrow the list, with its caret in bytes, always between two characters.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct InputLine {
+    text: String,
+    caret: usize,
+}
+
+impl InputLine {
+    fn take(&mut self) -> String {
+        self.caret = 0;
+        std::mem::take(&mut self.text)
+    }
+
+    /// Inserts typed or pasted text at the caret; control characters and line breaks go.
+    fn insert(&mut self, incoming: &str) {
+        let clean: String = incoming
+            .chars()
+            .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        self.text.insert_str(self.caret, &clean);
+        self.caret += clean.len();
+    }
+
+    fn backspace(&mut self) {
+        if self.caret == 0 {
+            return;
+        }
+        let start = self.previous_boundary(self.caret);
+        self.text.replace_range(start..self.caret, "");
+        self.caret = start;
+    }
+
+    fn delete(&mut self) {
+        if self.caret >= self.text.len() {
+            return;
+        }
+        let end = self.next_boundary(self.caret);
+        self.text.replace_range(self.caret..end, "");
+    }
+
+    fn left(&mut self) {
+        self.caret = self.previous_boundary(self.caret);
+    }
+
+    fn right(&mut self) {
+        self.caret = self.next_boundary(self.caret);
+    }
+
+    fn home(&mut self) {
+        self.caret = 0;
+    }
+
+    fn end(&mut self) {
+        self.caret = self.text.len();
+    }
+
+    fn previous_boundary(&self, from: usize) -> usize {
+        self.text[..from]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i)
+    }
+
+    fn next_boundary(&self, from: usize) -> usize {
+        self.text[from..]
+            .chars()
+            .next()
+            .map_or(self.text.len(), |c| from + c.len_utf8())
+    }
 }
 
 /// The picker as a list with a filter line: type to narrow, Up/Down to choose, Enter to run,
@@ -562,6 +636,17 @@ impl Widget for TaskPickerPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_is_changed_between_two_characters() {
+        let mut line = InputLine::default();
+        line.insert("h\u{e9}llo");
+        line.left();
+        line.backspace();
+        assert_eq!(line.text, "h\u{e9}lo");
+        line.insert("\u{e9}\n");
+        assert_eq!(line.text, "h\u{e9}l\u{e9} o");
+    }
     use std::path::PathBuf;
 
     use crate::tools::tasks::TaskTerminal;

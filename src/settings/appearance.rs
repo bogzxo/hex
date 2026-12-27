@@ -479,7 +479,7 @@ pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverri
     if os.reduce_motion && settings.motion != "reduced" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceMotion,
-            message: "Your system asks for Reduce Motion, so HexRS keeps animations and effects \
+            message: "Your system asks for Reduce Motion, so Hex keeps animations and effects \
                       off whatever this says."
                 .to_owned(),
         });
@@ -487,7 +487,7 @@ pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverri
     if os.reduce_transparency && settings.material != "solid" {
         notices.push(OsOverride {
             kind: OverrideKind::ReduceTransparency,
-            message: "Your system asks for Reduce Transparency, so HexRS draws solid panels \
+            message: "Your system asks for Reduce Transparency, so Hex draws solid panels \
                       instead of the glass or acrylic chosen here."
                 .to_owned(),
         });
@@ -495,7 +495,7 @@ pub fn os_overrides(settings: &HexSettings, os: OsAccessibility) -> Vec<OsOverri
     if os.increase_contrast {
         notices.push(OsOverride {
             kind: OverrideKind::IncreaseContrast,
-            message: "Your system asks for Increase Contrast, so HexRS draws sharper outlines \
+            message: "Your system asks for Increase Contrast, so Hex draws sharper outlines \
                       and text on every theme."
                 .to_owned(),
         });

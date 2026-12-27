@@ -22,6 +22,7 @@ use horizon_core::Vec2;
 use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
 use horizon_ui::commands::{KeyStroke, parse_chord};
+use horizon_ui::panels::StatusBar;
 
 use crate::HexApp;
 use crate::app::args::parse_args;
@@ -168,7 +169,7 @@ fn start(folder: &Path, args: &[&str]) -> Window {
 
 /// Closes the window like the button in its corner.
 fn end(mut window: Window) {
-    assert!(window.0.close_requested(), "HexRS does not close");
+    assert!(window.0.close_requested(), "Hex does not close");
 }
 
 fn keys(window: &mut Window, keys: &str) {
@@ -180,7 +181,7 @@ fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bo
     let until = Instant::now() + LONG;
     while !done(app(window)) {
         let said = app(window).shell_said() + "\nGAME " + &said_by_the_game(app(window));
-        assert!(Instant::now() < until, "waited for {what}; HexRS says {said}");
+        assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
         window.frame();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -730,33 +731,27 @@ func highest(): int => middle();
             app(&mut window).with_mounted_editor(|code| {
                 code.document_mut().move_to(TextPosition::new(0, 7), false);
             });
+            // The names and the places in the list of the peek.
             let room = |app: &mut HexApp| {
-                let text = |code: &mut horizon::ui::editor::CodeEditor| {
-                    code.room_content_mut::<horizon::ui::editor::CodeEditor>()
-                        .map(|room| room.document().text())
+                let listed = |code: &mut horizon::ui::editor::CodeEditor| {
+                    let parts = code.room_content::<horizon::ui::editor::PeekView>()?.parts();
+                    let places = parts.iter().flat_map(|part| &part.places);
+                    Some(places.map(|place| format!("{}, {}", place.code, place.says)).collect::<Vec<_>>())
                 };
-                app.with_mounted_editor(text).flatten().unwrap_or_default()
+                app.with_mounted_editor(listed).flatten().unwrap_or_default()
             };
             keys(&mut window, "Alt+Shift+H");
             wait(&mut window, "the callers", |app| !room(app).is_empty());
-            let first = "\u{25b8} middle  \u{b7}  Chain.hor  \u{b7}  let one = lowest();
-  return one + lowest();";
+            let first = ["middle, line 3", "return one + lowest();, line 4"];
             assert_eq!(room(app(&mut window)), first);
 
-            // Right opens the function, also from the row of its second call, and Left closes it.
-            keys(&mut window, "Down");
-            window.frame();
+            // Right opens the function and Left closes it. Its second call stands below it, and is no function of its own.
             keys(&mut window, "Right");
             wait(&mut window, "what calls middle", |app| {
-                room(app).lines().count() == 3
+                room(app).len() == 3
             });
             let opened = room(app(&mut window));
-            assert_eq!(
-                opened.lines().next_back(),
-                Some(
-                    "    \u{25b8} highest  \u{b7}  Chain.hor  \u{b7}  func highest(): int => middle();"
-                )
-            );
+            assert_eq!(opened[2], "highest, line 6");
             keys(&mut window, "Left");
             window.frame();
             assert_eq!(room(app(&mut window)), first);
@@ -1038,14 +1033,15 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 .toggle_breakpoint(&script, tick);
             // The call stack came up at the first stop. Somebody who goes back to the files stays there at the next one.
             assert!(app(&mut window).sidebar_shows(SidebarView::Tools));
-            let floats = |window: &mut Window| app(window).tools_state.panel_ids.last_toolbar_visible == Some(true);
-            assert!(!floats(&mut window), "the panel has its toolbar");
+            // Its tools stand in the row of the tabs, whether or not the panel is there. They no longer float over the code.
+            let has_tools = |window: &mut Window| !app(window).chrome_debug_tools_place().is_empty();
+            assert!(has_tools(&mut window), "beside the panel");
             app(&mut window).reveal_sidebar_view(SidebarView::Explorer);
             keys(&mut window, "F5");
             stopped_at(&mut window, tick);
             shows_the_stop(&mut window, tick);
             assert!(app(&mut window).sidebar_shows(SidebarView::Explorer));
-            assert!(floats(&mut window), "without the panel the toolbar is over the code");
+            assert!(has_tools(&mut window), "without the panel");
             assert_eq!(
                 app(&mut window).editor.active_path(),
                 Some(script.as_path())
@@ -1180,7 +1176,9 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             assert!(hex.sidebar_shows(SidebarView::Tools), "the call stack comes up at the first stop");
             let text = hex.tools.debug.trap_text().expect("the fault");
             assert!(text.starts_with("Index 1 is out of"), "{text}");
+            wait(&mut window, "the fault in the status bar", |app| state_says(app) == "Error");
             keys(&mut window, "Shift+F5");
+            wait(&mut window, "nothing left to say", |app| state_says(app).is_empty());
 
             // Without the debugger it only says what failed.
             keys(&mut window, "Ctrl+F5");
@@ -1191,6 +1189,12 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             keys(&mut window, "Shift+F5");
         },
     );
+}
+
+/// The word of the status bar for how the program that is debugged is.
+fn state_says(app: &HexApp) -> String {
+    let bar = app.status_bar.and_then(|bar| app.ui.get::<StatusBar>(bar)).expect("the status bar");
+    bar.items()[app.status_slots.execution].text.clone()
 }
 
 /// The line a program stopped at is marked, and can be read with what is around it.
@@ -1416,7 +1420,7 @@ mod a_game_ends_with_the_hex_that_started_it {
             .env(TO_BE_ENDED, at)
             .stdout(Stdio::piped())
             .spawn()
-            .expect("a HexRS to end");
+            .expect("a Hex to end");
         let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
         let game = said
             .map_while(Result::ok)

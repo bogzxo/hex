@@ -61,8 +61,8 @@ impl HexApp {
     /// Says where the mistake is, with a button that goes there.
     pub(super) fn settings_files_say(&mut self, mistake: &FileMistake) {
         let rest = match mistake.line {
-            0 => "HexRS doesn't write into it until that is repaired.",
-            _ => "HexRS uses what it can read of it, and doesn't write into it until that is repaired.",
+            0 => "Hex doesn't write into it until that is repaired.",
+            _ => "Hex uses what it can read of it, and doesn't write into it until that is repaired.",
         };
         self.settings_files_notice(mistake, format!("{mistake}. {rest}"));
     }

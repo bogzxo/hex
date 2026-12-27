@@ -3,29 +3,17 @@
 //! missing, a progress bar while that runs, and nothing at all once everything is there.
 //!
 //! [`Readiness`] is the model: it looks for each language's tools once a session, off the UI
-//! thread. [`ReadinessBar`] is the widget that draws what the model says. The host owns the
+//! thread. [`ReadinessLine::bar`] is what it says as a bar of Horizon UI. The host owns the
 //! placement and carries out [`ReadinessEvent`]s; nothing here installs or runs anything.
 
-use std::cell::Cell;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use glam::{Vec2, vec2};
-use horizon_core::Rect;
-use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, MouseButton, Phase};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+use horizon_ui::look::Variant;
+use horizon_ui::notices::{NoticeBar, Pressed};
 
 use crate::tools::catalog::locate_on_path;
 use crate::tools::programs::{self, Real};
-
-/// The bar's height.
-pub const BAR_H: f32 = 30.0;
-
-/// [`Action::Custom`] names the bar emits.
-pub const ACTION_ADD: &str = "readiness.add";
-pub const ACTION_RUN: &str = "readiness.run";
-pub const ACTION_DISMISS: &str = "readiness.dismiss";
 
 /// How often the tools are looked for again while something is being installed (seconds).
 const RECHECK_SECS: f32 = 3.0;
@@ -268,18 +256,18 @@ impl Readiness {
     /// A search that is still under way doesn't come back later with something else.
     #[cfg(test)]
     pub fn found(&mut self, file: &Path, helper: bool) {
-        let language = Language::of_path(file).expect("a language HexRS knows");
+        let language = Language::of_path(file).expect("a language Hex knows");
         self.probing.retain(|(searched, _)| *searched != language);
         self.reports[language.index()] = Some(Report { runner: Some("1.0".to_owned()), helper });
         self.line = self.compose();
     }
 
     /// A click on the bar. `name` is the [`Action::Custom`] it emitted.
-    pub fn handle(&mut self, name: &str) -> Option<ReadinessEvent> {
+    pub fn handle(&mut self, pressed: Pressed) -> Option<ReadinessEvent> {
         let line = self.line.as_ref()?;
         let language = line.language;
-        let event = match name {
-            ACTION_ADD => {
+        let event = match line.meant(pressed)? {
+            Pick::Install => {
                 let need = line.add?;
                 let command = language.install_command(need)?;
                 self.installing = Some((language, need));
@@ -290,12 +278,11 @@ impl Readiness {
                     command,
                 }
             }
-            ACTION_RUN => ReadinessEvent::Run,
-            ACTION_DISMISS => {
+            Pick::Run => ReadinessEvent::Run,
+            Pick::Close => {
                 self.dismissed[language.index()] = true;
                 ReadinessEvent::Dismissed
             }
-            _ => return None,
         };
         self.line = self.compose();
         Some(event)
@@ -439,195 +426,40 @@ fn short_version(text: &str) -> String {
 // The widget
 // ---------------------------------------------------------------------------------------------
 
+/// What a press on the bar is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Spot {
-    Add,
+enum Pick {
+    Install,
     Run,
     Close,
 }
 
-/// The bar. Give it the model's line with [`Self::set_line`] and hide it when there is none.
-#[derive(Default)]
-pub struct ReadinessBar {
-    text: String,
-    /// What the button installs and with which command, and how wide its text was painted.
-    add: Option<(String, &'static str)>,
-    add_width: Cell<f32>,
-    run: bool,
-    installing: bool,
-    /// Where the progress bar's moving part is, 0..1.
-    phase: f32,
-    hover: Option<Spot>,
-}
+impl ReadinessLine {
+    fn install(&self) -> Option<(Need, &'static str)> {
+        let need = self.add?;
+        Some((need, self.language.install_command(need)?))
+    }
 
-impl ReadinessBar {
+    fn meant(&self, pressed: Pressed) -> Option<Pick> {
+        let choices = [self.install().map(|_| Pick::Install), self.run.then_some(Pick::Run)];
+        match pressed {
+            Pressed::Closed => Some(Pick::Close),
+            Pressed::Choice(at) => choices.into_iter().flatten().nth(at),
+        }
+    }
+
+    /// The line over the code.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn set_line(&mut self, line: &ReadinessLine) {
-        line.text.clone_into(&mut self.text);
-        self.add = line.add.and_then(|need| {
-            let command = line.language.install_command(need)?;
-            Some((format!("Install {}", line.language.package(need)), command))
-        });
-        self.run = line.run;
-        self.installing = line.installing;
-    }
-
-    fn close_rect(bounds: Rect) -> Rect {
-        Rect::new(bounds.x + bounds.width - 28.0, bounds.y + 5.0, 20.0, 20.0)
-    }
-
-    /// The Run button and the Add button, from the right.
-    fn buttons(&self, bounds: Rect) -> (Option<Rect>, Option<Rect>) {
-        let mut right = Self::close_rect(bounds).x - 8.0;
-        let mut place = |width: f32| {
-            right -= width;
-            let rect = Rect::new(right, bounds.y + 4.0, width, 22.0);
-            right -= 8.0;
-            rect
-        };
-        let run = self.run.then(|| place(64.0));
-        let add = self.add.as_ref().map(|_| place(self.add_width.get().max(48.0) + 24.0));
-        (run, add)
-    }
-
-    fn spot(&self, bounds: Rect, point: Vec2) -> Option<Spot> {
-        let (run, add) = self.buttons(bounds);
-        if Self::close_rect(bounds).contains(point) {
-            Some(Spot::Close)
-        } else if run.is_some_and(|r| r.contains(point)) {
-            Some(Spot::Run)
-        } else if add.is_some_and(|r| r.contains(point)) {
-            Some(Spot::Add)
-        } else {
-            None
+    pub fn bar(&self) -> NoticeBar {
+        let mut bar = NoticeBar::new(&self.text).that_waits(self.installing);
+        if let Some((need, command)) = self.install() {
+            let says = format!("Install {}", self.language.package(need));
+            bar = bar.with_choice(says, format!("Runs `{command}` in a terminal"), Variant::Secondary);
         }
-    }
-}
-
-impl Widget for ReadinessBar {
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        vec2(available.x, BAR_H)
-    }
-
-    fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
-        self.spot(bounds, point).map(|_| Cursor::Pointer)
-    }
-
-    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
-        match (self.spot(bounds, point)?, &self.add) {
-            (Spot::Add, Some((_, command))) => Some(format!("Runs `{command}` in a terminal")),
-            _ => None,
+        if self.run {
+            bar = bar.with_choice("Run", "", Variant::Go);
         }
-    }
-
-    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
-        if self.installing {
-            self.phase = (self.phase + dt * 0.8).fract();
-            ctx.redraw();
-        }
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let (font, theme, b) = (ctx.font, ctx.theme, ctx.bounds);
-        let px = 12.5;
-        ctx.canvas.fill_rect(b, theme.elevated);
-        ctx.canvas.fill_rect(
-            Rect::new(b.x, b.y + b.height - 1.0, b.width, 1.0),
-            theme.line(),
-        );
-        let text_y = b.y + (b.height - font.line_height(px)) * 0.5;
-        ctx.canvas
-            .text(font, &self.text, vec2(b.x + 14.0, text_y), px, theme.muted);
-
-        if let Some((label, _)) = &self.add {
-            self.add_width.set(font.measure(label, px).x);
-        }
-        let (run, add) = self.buttons(b);
-        if let Some(r) = run {
-            let alpha = if self.hover == Some(Spot::Run) {
-                1.0
-            } else {
-                0.9
-            };
-            ctx.canvas
-                .rounded_rect(r, 5.0, theme.success.with_alpha(alpha));
-            ctx.canvas.text(
-                font,
-                "\u{25b6} Run",
-                vec2(r.x + 12.0, r.y + (r.height - font.line_height(px)) * 0.5),
-                px,
-                theme.background,
-            );
-        }
-        if let (Some(r), Some((label, _))) = (add, &self.add) {
-            let fill = if self.hover == Some(Spot::Add) {
-                theme.hover
-            } else {
-                theme.background
-            };
-            ctx.canvas.rounded_rect(r, 5.0, fill);
-            ctx.canvas.stroke_rect(r, 5.0, 1.0, theme.accent);
-            let width = font.measure(label, px).x;
-            ctx.canvas.text(
-                font,
-                label,
-                vec2(
-                    r.x + (r.width - width) * 0.5,
-                    r.y + (r.height - font.line_height(px)) * 0.5,
-                ),
-                px,
-                theme.text,
-            );
-        }
-        let close = Self::close_rect(b);
-        if self.hover == Some(Spot::Close) {
-            ctx.canvas.rounded_rect(close, 4.0, theme.hover);
-        }
-        ctx.canvas
-            .text(font, "\u{d7}", vec2(close.x + 6.0, text_y), px, theme.muted);
-
-        if self.installing {
-            // How long it takes is not known, so a part of the line moves.
-            let width = b.width * 0.25;
-            let x = b.x + (b.width + width) * self.phase - width;
-            let left = x.max(b.x);
-            let right = (x + width).min(b.x + b.width);
-            if right > left {
-                ctx.canvas.fill_rect(
-                    Rect::new(left, b.y + b.height - 2.0, right - left, 2.0),
-                    theme.accent,
-                );
-            }
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        match &event.event {
-            InputEvent::Pointer(p) if p.phase == Phase::Move => {
-                let hover = self.spot(ctx.bounds, p.position);
-                if hover != self.hover {
-                    self.hover = hover;
-                    ctx.redraw();
-                }
-            }
-            InputEvent::Pointer(p) if p.phase == Phase::Down && p.button == MouseButton::Left => {
-                if let Some(spot) = self.spot(ctx.bounds, p.position) {
-                    let name = match spot {
-                        Spot::Add => ACTION_ADD,
-                        Spot::Run => ACTION_RUN,
-                        Spot::Close => ACTION_DISMISS,
-                    };
-                    ctx.emit(Action::Custom(name.to_owned()));
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
-            _ => {}
-        }
+        bar
     }
 }
 
@@ -656,13 +488,9 @@ mod tests {
         model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: false });
         let line = model.compose().expect("a line");
         assert_eq!(line.text, "Rust 1.90 found \u{b7} Ready to run \u{b7} Without rust-analyzer there are no suggestions");
-        let mut bar = ReadinessBar::new();
-        bar.set_line(&line);
-        let (label, command) = bar.add.as_ref().expect("a button");
-        assert_eq!(label, "Install rust-analyzer");
-        let bounds = Rect::new(0.0, 0.0, 900.0, BAR_H);
-        let button = bar.buttons(bounds).1.expect("a button");
-        assert!(bar.tooltip_at(bounds, button.center()).is_some_and(|tip| tip.contains(command)));
+        assert_eq!(line.bar().choices().collect::<Vec<_>>(), ["Install rust-analyzer", "Run"]);
+        let meant = [Pressed::Choice(0), Pressed::Choice(1), Pressed::Closed].map(|pressed| line.meant(pressed));
+        assert_eq!(meant, [Some(Pick::Install), Some(Pick::Run), Some(Pick::Close)]);
         assert_eq!(model.take_installed(), None);
         model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: true });
         assert_eq!(model.take_installed(), Some(Language::Rust));
@@ -695,7 +523,7 @@ mod tests {
         assert_eq!(line.text, "No C compiler found");
         assert_eq!(line.add, Some(Need::Runner));
         assert!(matches!(
-            model.handle(ACTION_ADD),
+            model.handle(Pressed::Choice(0)),
             Some(ReadinessEvent::Install { .. })
         ));
         assert!(model.line().expect("installing").installing);

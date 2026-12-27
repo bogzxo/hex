@@ -36,6 +36,9 @@ fn strip_rect(tab_rect: Rect) -> Rect {
 /// Vertical drag distance outside the center tab strip before tab tear-off begins.
 const TAB_TEAR_THRESHOLD_PX: f32 = 8.0;
 
+/// So much of the documents stays in sight above what is below them.
+const LEAST_DOCUMENT: f32 = 160.0;
+
 /// Most routed widget actions kept between two [`DockWorkbenchHost::drain_routed_actions`] calls;
 /// the oldest are dropped past this.
 const MAX_ROUTED_ACTIONS: usize = 1024;
@@ -178,6 +181,8 @@ pub struct DockWorkbenchHost {
     /// Width reserved at the right end of the center tab bar for trailing toolbar actions
     /// (`Split`, `Run`, `Config`) so editor tabs clip cleanly before them.
     pub tab_trailing_reserve: f32,
+    /// The height of what the app has below the documents, such as the panel for the time of a program.
+    center_foot: f32,
     /// When set (e.g. Dusk full-window terminal mode), the named pane's nested `Ui` is laid out,
     /// painted, ticked, and receives input across 100% of this host's bounds instead of splitting
     /// space with the center slot.
@@ -259,6 +264,7 @@ impl DockWorkbenchHost {
             dock_host,
             dock_layout_revision: None,
             show_tab_bar: true,
+            center_foot: 0.0,
             tab_trailing_reserve: 0.0,
             fullscreen_pane: None,
             fullscreen_input: InputState::default(),
@@ -714,6 +720,7 @@ impl DockWorkbenchHost {
             center.y += bar;
             center.height -= bar;
         }
+        center.height -= self.foot_of(center.height);
         Some(center)
     }
 
@@ -741,18 +748,33 @@ impl DockWorkbenchHost {
         if center.is_empty() {
             return (Rect::ZERO, Rect::ZERO);
         }
-        if !self.show_tab_bar {
-            return (Rect::ZERO, center);
-        }
-        let bar_h = TAB_BAR_HEIGHT.min(center.height);
+        let bar_h = if self.show_tab_bar { TAB_BAR_HEIGHT.min(center.height) } else { 0.0 };
+        let room = (center.height - bar_h).max(0.0);
+        let body_rect = Rect::new(center.x, center.y + bar_h, center.width, room - self.foot_of(room));
         let tab_rect = Rect::new(center.x, center.y, center.width, bar_h);
-        let body_rect = Rect::new(
-            center.x,
-            center.y + bar_h,
-            center.width,
-            (center.height - bar_h).max(0.0),
-        );
-        (tab_rect, body_rect)
+        (if self.show_tab_bar { tab_rect } else { Rect::ZERO }, body_rect)
+    }
+
+    /// How much of `room` is for what is below the documents. In a low window the documents need all of it.
+    fn foot_of(&self, room: f32) -> f32 {
+        if room - self.center_foot >= LEAST_DOCUMENT { self.center_foot } else { 0.0 }
+    }
+
+    /// Where what is below the documents goes. Empty without it or without room for it.
+    #[must_use]
+    pub fn center_foot_rect(&self) -> Rect {
+        let (_, body) = self.center_rects();
+        match self.dock_host.workspace().arranged_center() {
+            Some(center) if !body.is_empty() => {
+                Rect::new(body.x, body.bottom(), body.width, (center.bottom() - body.bottom()).max(0.0))
+            }
+            _ => Rect::ZERO,
+        }
+    }
+
+    /// Takes `height` below the documents. True when that is something else than before.
+    pub fn set_center_foot(&mut self, height: f32) -> bool {
+        std::mem::replace(&mut self.center_foot, height) != height
     }
 
     /// Whether a line between the panels or a tab is dragged.

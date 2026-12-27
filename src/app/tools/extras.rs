@@ -1,7 +1,6 @@
-//! Host glue for the debugger's richer surfaces and the extended LSP results: the floating debug
-//! toolbar, the time-travel scrubber, the debug console, the HIDL values pane and the task picker
-//! (mounting them, feeding them from [`Tools`] and applying what they ask for), fix-and-resume
-//! from the editor, the new `debug.*`, `hidl.*`, `lsp.*` and `tasks.*` commands, and what the
+//! Host glue for what stands over the code while a program is debugged and for the extended LSP results: mounting the layers
+//! over the code, the debug console, the HIDL values and the task picker (`logs.rs` fills the two in the middle),
+//! fix-and-resume from the editor, the new `debug.*`, `hidl.*`, `lsp.*` and `tasks.*` commands, and what the
 //! servers answered to colors, links, inline values, semantic tokens and resolve requests.
 //!
 //! Nothing here starts a process unasked: a task runs only when the user picks it.
@@ -9,7 +8,6 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use glam::Vec2;
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::WidgetId;
@@ -18,27 +16,19 @@ use horizon_tooling::{
     SemanticSpan,
 };
 
-use crate::app::outline::CRUMB_H;
 use crate::app::{TAB_STRIP_H, below_header};
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
 use crate::tools::data_tip::DataTip;
-use crate::tools::debug_ui::CausalLayer;
 use crate::tools::lsp::{LspCompleted, LspRequestKind, RequestId};
 use crate::tools::output::{OutputChannelId, OutputStream};
-use crate::tools::ribbon::GameTime;
 use crate::tools::tasks::TaskGroup;
+use crate::tools::why_card::CausalLayer;
 use crate::tools::{
-    DebugConsolePanel, DebugToolbar, HidlValuesPanel, LspExtra, RUN_COMMAND_PREFIX,
-    TaskPickerPanel, TimelineBar, is_watch, task_for_run_command,
+    LspExtra, RUN_COMMAND_PREFIX, TaskPickerPanel, is_watch, task_for_run_command,
 };
 
-const SIDEBAR_TIMELINE_H: f32 = 40.0;
-/// The height of the time ribbon at the top of the editor area.
-const TIME_RIBBON_H: f32 = 40.0;
-/// The space between the breadcrumb bar and the floating debug toolbar under it.
-const TOOLBAR_GAP: f32 = 8.0;
 /// Lines of inline values asked for each side of the line the debugger stopped on.
 const INLINE_VALUE_CONTEXT: u32 = 12;
 /// The most resolved lens titles kept.
@@ -47,27 +37,17 @@ const MAX_LENS_TITLES: usize = 64;
 /// Where the widgets of this module are mounted (set by [`super::super::HexApp::tools_mount_debug_widgets`]).
 #[derive(Debug, Default, Clone, Copy)]
 pub(in crate::app) struct PanelIds {
-    pub(in crate::app) toolbar: Option<WidgetId>,
-    pub(in crate::app) timeline: Option<WidgetId>,
-    /// The layer over the code with the *Why?* card, the pinned values and the test marks.
+    pub(in crate::app) time_travel: Option<WidgetId>,
+    /// The layer over the code with the *Why?* card and the test marks.
     pub(super) causal: Option<WidgetId>,
-    sidebar_toolbar: Option<WidgetId>,
-    sidebar_timeline: Option<WidgetId>,
     pub(in crate::app) datatip: Option<WidgetId>,
     pub(in crate::app) console: Option<WidgetId>,
+    /// The buttons above the Output that choose what it shows.
+    pub(in crate::app) channels: Option<WidgetId>,
     /// What covers the pages of the bottom panel.
     pub(in crate::app) in_front: Option<BottomWidget>,
     pub(in crate::app) values: Option<WidgetId>,
     pub(in crate::app) picker: Option<WidgetId>,
-    pub(in crate::app) last_toolbar_visible: Option<bool>,
-    /// The running game's history the time ribbon was last given.
-    engine_range: Option<(u64, u64, u64)>,
-    pub(in crate::app) last_timeline_visible: Option<bool>,
-    /// The time ribbon has to come or go once no button is held on the code.
-    timeline_waits: bool,
-    /// The history of a game that a test says is running.
-    #[cfg(test)]
-    pub(in crate::app) test_history: Option<(u64, u64, u64)>,
 }
 
 /// An answer about one file, with whether the file changed after it was asked.
@@ -344,43 +324,17 @@ impl super::super::HexApp {
     // -----------------------------------------------------------------------
     // Mounting and per-frame sync
 
-    /// Adds the debug toolbar and the time-travel scrubber to the editor area and the debug
+    /// Adds what stands over the code to the editor area and the debug
     /// console, the HIDL values pane and the task picker to the bottom pane, all hidden until
-    /// asked for. Call once, after the panes exist (next to where `ProblemsPanel` and `OutputPanel`
+    /// asked for. Call once, after the panes exist (next to where `ProblemsPanel` and the Output
     /// are mounted). Does nothing the second time.
     pub(in crate::app) fn tools_mount_debug_widgets(&mut self) {
         if self.tools_state.panel_ids.console.is_some() {
             return;
         }
-        let icon_font = self.theme.icon_font();
+        let face = self.theme.code_font_face();
         let center = self.with_center_ui(|ui| {
-            let mut tb = DebugToolbar::new();
-            tb.set_icon_font(icon_font.clone());
-            let toolbar = ui.add(tb);
-            ui.set_style(
-                toolbar,
-                Style {
-                    anchor: Origin::Top,
-                    pivot: Some(Origin::Top),
-                    position: vec2(0.0, CRUMB_H + TOOLBAR_GAP),
-                    ..Default::default()
-                },
-            );
-            ui.set_visible(toolbar, false);
-            let timeline = ui.add(TimelineBar::new());
-            ui.set_style(
-                timeline,
-                Style {
-                    anchor: Origin::Top,
-                    pivot: Some(Origin::Top),
-                    position: vec2(0.0, CRUMB_H),
-                    fill: Fill::Horizontal,
-                    size: vec2(0.0, TIME_RIBBON_H),
-                    ..Default::default()
-                },
-            );
-            ui.set_visible(timeline, false);
-            let causal = ui.add(CausalLayer::new());
+            let causal = ui.add(CausalLayer::new(face.clone()));
             ui.set_style(
                 causal,
                 Style {
@@ -392,7 +346,7 @@ impl super::super::HexApp {
             );
             ui.set_z(causal, 1);
             ui.set_visible(causal, false);
-            let datatip = ui.add(DataTip::new(icon_font.clone()));
+            let datatip = ui.add(DataTip::default());
             ui.set_style(
                 datatip,
                 Style {
@@ -403,39 +357,10 @@ impl super::super::HexApp {
                 },
             );
             ui.set_visible(datatip, false);
-            (toolbar, timeline, datatip, causal)
+            (datatip, causal)
         });
-        let sidebar = self.with_sidebar_ui(|ui| {
-            let toolbar = ui.add(DebugToolbar::sidebar(icon_font.clone()));
-            let timeline = ui.add(TimelineBar::new());
-            for (widget, anchor, height) in [
-                (toolbar, Origin::TopLeft, 36.0),
-                (timeline, Origin::BottomLeft, SIDEBAR_TIMELINE_H),
-            ] {
-                ui.set_style(
-                    widget,
-                    Style {
-                        anchor,
-                        pivot: Some(anchor),
-                        fill: Fill::Horizontal,
-                        size: vec2(0.0, height),
-                        ..Style::default()
-                    },
-                );
-                ui.set_z(widget, 1);
-                ui.set_visible(widget, false);
-            }
-            (toolbar, timeline)
-        });
-        if let Some((toolbar, timeline)) = sidebar {
-            self.tools_state.panel_ids.sidebar_toolbar = Some(toolbar);
-            self.tools_state.panel_ids.sidebar_timeline = Some(timeline);
-        }
         let bottom = self.with_bottom_ui(|ui| {
-            let console = ui.add(DebugConsolePanel::new());
-            let mut values = HidlValuesPanel::new();
-            values.set_icon_font(icon_font);
-            let values = ui.add(values);
+            let (console, values) = super::logs::mount_console(ui, face);
             let picker = ui.add(TaskPickerPanel::new());
             for w in [console, values, picker] {
                 ui.set_style(w, below_header(TAB_STRIP_H));
@@ -443,16 +368,15 @@ impl super::super::HexApp {
             }
             (console, values, picker)
         });
-        if let Some((toolbar, timeline, datatip, causal)) = center {
+        if let Some((datatip, causal)) = center {
             self.tools_state.panel_ids.causal = Some(causal);
-            self.tools_state.panel_ids.toolbar = Some(toolbar);
-            self.tools_state.panel_ids.timeline = Some(timeline);
             self.tools_state.panel_ids.datatip = Some(datatip);
         }
         if let Some((console, values, picker)) = bottom {
             self.tools_state.panel_ids.console = Some(console);
             self.tools_state.panel_ids.values = Some(values);
             self.tools_state.panel_ids.picker = Some(picker);
+            self.tools_state.logs.console_is_new();
         }
     }
 
@@ -477,7 +401,7 @@ impl super::super::HexApp {
         let Some(chosen) = chosen else {
             return false;
         };
-        let host_widgets = [self.terminal_panel, self.problems_panel, self.output_panel, ids.console];
+        let host_widgets = [self.terminal_panel, self.problems_panel, self.output_panel, ids.channels, ids.console];
         self.with_bottom_ui(|ui| {
             for id in host_widgets.into_iter().flatten() {
                 ui.set_visible(id, false);
@@ -502,224 +426,19 @@ impl super::super::HexApp {
         });
     }
 
-    /// Whether the panel is on the screen with its toolbar, and with its scrubber.
-    fn tools_poll_debug_sidebar(&mut self, actions: &mut Vec<AppAction>) -> (bool, bool) {
-        let ids = self.tools_state.panel_ids;
-        let (Some(workbench), Some(panel), Some(toolbar), Some(timeline)) = (
-            self.workbench_host,
-            self.debug_panel,
-            ids.sidebar_toolbar,
-            ids.sidebar_timeline,
-        ) else {
-            return (false, false);
-        };
-        let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(workbench) else {
-            return (false, false);
-        };
-        let mut sidebar = wb.dock_host.ensure_pane_ui(crate::dock::SIDEBAR_ID);
-        let visible = self.sidebar_visible && sidebar.is_visible(panel);
-        // While something runs there is nothing left to allow, the next start asks again.
-        let needs_trust = !self.tools.debug.is_debugging()
-            && !self.tools.is_workspace_trusted()
-            && (self.tools.workspace_root().is_some() || self.tools_state.debug_trust_needed);
-
-        if let Some(bar) = sidebar.get_mut::<DebugToolbar>(toolbar) {
-            actions.extend(bar.apply_to_tools(&mut self.tools));
-            bar.set_sidebar_state(needs_trust, self.tools_state.extras.heatmap.enabled);
-        }
-        let mut timeline_visible = false;
-        if let Some(bar) = sidebar.get_mut::<TimelineBar>(timeline) {
-            actions.extend(bar.apply_to_tools(&mut self.tools));
-            timeline_visible = visible && bar.is_relevant();
-        }
-        for (id, show) in [(toolbar, visible), (timeline, timeline_visible)] {
-            if sidebar.is_visible(id) != show {
-                sidebar.set_visible(id, show);
-            }
-        }
-        let header = DebugToolbar::sidebar_height(sidebar.viewport().width, needs_trust);
-        if sidebar
-            .style(toolbar)
-            .is_some_and(|style| style.size.y != header)
-            && let Some(style) = sidebar.style_mut(toolbar)
-        {
-            style.size.y = header;
-        }
-        let margin = horizon_core::Insets::new(
-            0.0,
-            header,
-            0.0,
-            if timeline_visible {
-                SIDEBAR_TIMELINE_H
-            } else {
-                0.0
-            },
-        );
-        if sidebar
-            .style(panel)
-            .is_some_and(|style| style.margin != margin)
-            && let Some(style) = sidebar.style_mut(panel)
-        {
-            style.margin = margin;
-        }
-        (visible, timeline_visible)
-    }
-
-    /// The height the time ribbon takes at the top of the editor area, nothing while it is away.
-    pub(in crate::app) fn tools_ribbon_height(&self) -> f32 {
-        if self.tools_state.panel_ids.last_timeline_visible == Some(true) {
-            TIME_RIBBON_H
-        } else {
-            0.0
-        }
-    }
-
-    /// Per-frame: feeds the mounted widgets from the tools, applies what they asked for, and shows
-    /// the toolbar and the scrubber while they are of use. Call from `tools_poll` after the
-    /// debugger panel step. Cheap while nothing is mounted.
-    pub(super) fn tools_poll_debug_widgets(&mut self, dirty: bool) {
-        let is_held = self.engine_is_paused();
-        let game = self.engine_history().map(|(oldest, _, tick)| GameTime { oldest, tick, is_held });
-        self.tools.debug.ribbon_mut().set_game(game);
-        let ids = self.tools_state.panel_ids;
-        if ids.toolbar.is_none() && ids.console.is_none() {
+    /// Does what was chosen in the task picker. Costs nothing while it isn't open.
+    pub(super) fn tools_poll_picker(&mut self) {
+        let picker = self.tools_state.panel_ids.picker;
+        if self.tools_state.panel_ids.in_front != Some(BottomWidget::Picker) {
             return;
         }
-        // A running game has its own history on the ribbon, unless something else is debugged.
-        let engine_range = if self.tools.debug.is_debugging() && !self.tools.debug.is_game() {
-            None
-        } else {
-            self.engine_history()
-        };
-        #[cfg(test)]
-        let engine_range = engine_range.or(ids.test_history);
-        let held = self.documents_text_stays();
-        let engine_moved = engine_range != ids.engine_range;
-        self.tools_state.panel_ids.engine_range = engine_range;
-        let should_sync = dirty || self.tools.debug.is_debugging() || engine_moved || ids.timeline_waits;
         let mut actions: Vec<AppAction> = Vec::new();
-        let (sidebar_toolbar_visible, sidebar_timeline_visible) = self.tools_poll_debug_sidebar(&mut actions);
-        // One over the code covers some of it, so it is only there while the panel's isn't.
-        let floats = !sidebar_toolbar_visible || self.settings.borrow().debug_toolbar_floats;
-
-        // the center: toolbar and scrubber
-        // The breadcrumb bar covers the top of the editor area, so the time ribbon goes under it
-        // and the toolbar under the ribbon
-        let under_crumbs = if self.outline_crumbs_height() > 0.0 {
-            CRUMB_H
-        } else {
-            0.0
-        };
-        let ribbon = if ids.last_timeline_visible == Some(true) {
-            TIME_RIBBON_H
-        } else {
-            0.0
-        };
-        let highest = TOOLBAR_GAP + under_crumbs + ribbon + self.guidance_bar_height();
-        let mut drag = None;
-        let mut toolbar_visible = None;
-        let mut timeline_visible = None;
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
+            && let Some(picker) = picker
+            && let Some(panel) = wb.dock_host.ensure_pane_ui(crate::dock::BOTTOM_ID).get_mut::<TaskPickerPanel>(picker)
         {
-            let center = wb.ensure_center_ui();
-            if let Some(id) = ids.toolbar
-                && let Some(bar) = center.get_mut::<DebugToolbar>(id)
-            {
-                let bar_actions = bar.apply_to_tools(&mut self.tools);
-                let sync_bar = should_sync || !bar_actions.is_empty();
-                actions.extend(bar_actions);
-                if sync_bar {
-                    bar.sync_from_tools(&self.tools);
-                    bar.set_sidebar_state(false, self.tools_state.extras.heatmap.enabled);
-                    toolbar_visible = Some(bar.is_visible() && floats);
-                }
-                let moved = bar.take_drag();
-                if moved != Vec2::ZERO {
-                    drag = Some(moved);
-                }
-            }
-            if let Some(id) = ids.timeline
-                && let Some(bar) = center.get_mut::<TimelineBar>(id)
-            {
-                if engine_moved {
-                    bar.show_engine(engine_range);
-                }
-                let bar_actions = bar.apply_to_tools(&mut self.tools);
-                let sync_bar = should_sync || !bar_actions.is_empty();
-                actions.extend(bar_actions);
-                if sync_bar {
-                    bar.sync_from_tools(&self.tools);
-                    timeline_visible = Some(bar.is_relevant() && !sidebar_timeline_visible);
-                }
-            }
-            if let Some(id) = ids.toolbar {
-                if let Some(visible) = toolbar_visible
-                    && self.tools_state.panel_ids.last_toolbar_visible != Some(visible)
-                {
-                    center.set_visible(id, visible);
-                    self.tools_state.panel_ids.last_toolbar_visible = Some(visible);
-                }
-                let moved = drag.unwrap_or(Vec2::ZERO);
-                let too_high = center
-                    .style(id)
-                    .is_some_and(|style| style.position.y + moved.y < highest);
-                if (moved != Vec2::ZERO || too_high)
-                    && let Some(style) = center.style_mut(id)
-                {
-                    style.position += moved;
-                    style.position.y = style.position.y.max(highest);
-                }
-            }
-            if let Some(id) = ids.timeline
-                && center
-                    .style(id)
-                    .is_some_and(|style| style.position.y != under_crumbs)
-                && let Some(style) = center.style_mut(id)
-            {
-                style.position.y = under_crumbs;
-            }
-            if let (Some(id), Some(visible)) = (ids.timeline, timeline_visible) {
-                let shown = &mut self.tools_state.panel_ids;
-                let changes = shown.last_timeline_visible != Some(visible);
-                shown.timeline_waits = changes && held;
-                if changes && !held {
-                    center.set_visible(id, visible);
-                    shown.last_timeline_visible = Some(visible);
-                }
-            }
-        }
-
-        // the bottom: console, values, picker
-        if let Some(wb_id) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-        {
-            let mut bottom = wb.dock_host.ensure_pane_ui(crate::dock::BOTTOM_ID);
-            if let Some(id) = ids.console
-                && let Some(panel) = bottom.get_mut::<DebugConsolePanel>(id)
-            {
-                let panel_actions = panel.apply_to_tools(&mut self.tools);
-                let sync_panel = should_sync || !panel_actions.is_empty();
-                actions.extend(panel_actions);
-                if sync_panel {
-                    panel.sync_from_tools(&self.tools);
-                }
-            }
-            if let Some(id) = ids.values
-                && let Some(panel) = bottom.get_mut::<HidlValuesPanel>(id)
-            {
-                let panel_actions = panel.apply_to_tools(&mut self.tools);
-                let sync_panel = should_sync || !panel_actions.is_empty();
-                actions.extend(panel_actions);
-                if sync_panel {
-                    panel.sync_from_tools(&self.tools);
-                }
-            }
-            if let Some(id) = ids.picker
-                && let Some(panel) = bottom.get_mut::<TaskPickerPanel>(id)
-            {
-                actions.extend(panel.drain_app_actions());
-            }
+            actions = panel.drain_app_actions();
         }
 
         if !actions.is_empty() {
@@ -727,18 +446,6 @@ impl super::super::HexApp {
             self.tools_state.last_gutter_path = None;
             self.queue.extend(actions);
         }
-    }
-
-    /// Opens the debug console with the beginning of one of its commands typed, so that only the expression is left.
-    fn tools_begin_in_console(&mut self, command: &str) {
-        self.dispatch(AppAction::ShowBottomTab(BottomTab::DebugConsole));
-        let console = self.tools_state.panel_ids.console;
-        self.with_bottom_ui(|ui| {
-            if let Some(panel) = console.and_then(|id| ui.get_mut::<DebugConsolePanel>(id)) {
-                panel.begin_with(command);
-                ui.request_redraw();
-            }
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -811,7 +518,6 @@ impl super::super::HexApp {
         match norm {
             "debug.step_back"
             | "debug.reverse_continue"
-            | "debug.timeline"
             | "debug.abandon_entry"
             | "debug.clear_watches"
             | "debug.enable_all_breakpoints"
@@ -836,11 +542,15 @@ impl super::super::HexApp {
                 true
             }
             "debug.patch_fault" => {
-                self.tools_begin_in_console(":patch ");
+                self.logs_begin_in_console(":patch ");
                 true
             }
             "debug.add_watch" => {
-                self.tools_begin_in_console(":watch ");
+                self.logs_begin_in_console(":watch ");
+                true
+            }
+            "debug.time_travel" => {
+                self.debug_switch_time();
                 true
             }
             "debug.show_console" | "hidl.console" => {
@@ -1046,7 +756,6 @@ impl super::super::HexApp {
                     OutputStream::Stderr,
                     true,
                 );
-                self.tools_state.output_panel_dirty = true;
                 self.set_status(err, true);
             }
         }
@@ -1211,7 +920,6 @@ impl super::super::HexApp {
                         !out.status.success(),
                     );
                 }
-                self.tools_state.output_panel_dirty = true;
                 if out.status.success() {
                     let msg = if verify {
                         format!("HIDL replay verified in {ms} ms: {}", recording.display())

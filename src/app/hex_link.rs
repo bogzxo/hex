@@ -73,7 +73,7 @@ pub(super) fn hex_link_commands() -> Vec<CommandDescriptor> {
         }
     }
     vec![
-        cmd("link.open", "Devices: Open HexRS Link...", ""),
+        cmd("link.open", "Devices: Open Hex Link...", ""),
         cmd("link.toggle", "Link: Turn On or Off", ""),
         cmd("link.on", "Link: Turn On", ""),
         cmd("link.off", "Link: Turn Off", ""),
@@ -151,7 +151,7 @@ impl super::HexApp {
             }
             (false, Some(_)) => {
                 self.hex_link_stop();
-                self.set_status("HexRS Link is off", false);
+                self.set_status("Hex Link is off", false);
                 self.hex_link_state.window_dirty = true;
             }
             (false, None) => self.hex_link_state.failed_port = None,
@@ -184,13 +184,13 @@ impl super::HexApp {
                 self.hex_link_state.refused = 0;
                 self.hex_link_state.said_listening_on = Some(port);
                 self.hex_link_state.window_dirty = true;
-                self.set_status(format!("HexRS Link is on, listening on port {port}"), false);
+                self.set_status(format!("Hex Link is on, listening on port {port}"), false);
             }
             Err(err) => {
                 self.hex_link_state.failed_port = Some(port);
                 self.hex_link_state.window_note = Some((err.to_string(), true));
                 self.hex_link_state.window_dirty = true;
-                self.set_status(format!("HexRS Link could not start: {err}"), true);
+                self.set_status(format!("Hex Link could not start: {err}"), true);
             }
         }
     }
@@ -227,7 +227,7 @@ impl super::HexApp {
                     self.hex_link_state.window_dirty = true;
                     notes.push((
                         format!(
-                            "{name} ({}) knocked on HexRS Link; it is not paired, so nothing was shared",
+                            "{name} ({}) knocked on Hex Link; it is not paired, so nothing was shared",
                             peer.ip()
                         ),
                         false,
@@ -242,9 +242,9 @@ impl super::HexApp {
                     outcome: Contact::Refused(why),
                 } => {
                     self.hex_link_state.refused += 1;
-                    notes.push((format!("HexRS Link rejected {}: {why}", peer.ip()), false));
+                    notes.push((format!("Hex Link rejected {}: {why}", peer.ip()), false));
                 }
-                LinkEvent::Failed(why) => notes.push((format!("HexRS Link listener: {why}"), true)),
+                LinkEvent::Failed(why) => notes.push((format!("Hex Link listener: {why}"), true)),
             }
         }
         for (text, error) in notes {
@@ -296,7 +296,7 @@ impl super::HexApp {
                         .map_or_else(|| self.hex_link_wanted_port(), HexLink::port);
                     let addr = format!("127.0.0.1:{port}");
                     self.hex_link_state.pending_clipboard.push(addr.clone());
-                    self.set_status(format!("Copied HexRS Link address: {addr}"), false);
+                    self.set_status(format!("Copied Hex Link address: {addr}"), false);
                 }
                 DevicesEvent::ShareSelection => {
                     let _ = self.hex_link_handle_command("link.share_selection");
@@ -305,7 +305,7 @@ impl super::HexApp {
                     self.settings.borrow_mut().link_port = i32::from(port);
                     self.hex_link_state.failed_port = None;
                     self.hex_link_state.window_note =
-                        Some((format!("Switched HexRS Link port to {port}"), false));
+                        Some((format!("Switched Hex Link port to {port}"), false));
                     self.hex_link_state.window_dirty = true;
                     if self.hex_link_is_on() {
                         self.hex_link_stop();
@@ -514,20 +514,20 @@ impl super::HexApp {
         let connected = state.devices.iter().filter(|d| d.connected).count();
         let tooltip = if connected > 0 {
             format!(
-                "HexRS Link is on, listening on port {} as {}. {} connected. Click to open Devices",
+                "Hex Link is on, listening on port {} as {}. {} connected. Click to open Devices",
                 link.port(),
                 link.device_name(),
                 counted(connected, "device")
             )
         } else if state.greeted == 0 {
             format!(
-                "HexRS Link is on, listening on port {} as {}. No device is connected. Click to open Devices",
+                "Hex Link is on, listening on port {} as {}. No device is connected. Click to open Devices",
                 link.port(),
                 link.device_name()
             )
         } else {
             format!(
-                "HexRS Link is on, listening on port {} as {}. {} asked to connect, none is paired. Click to open Devices",
+                "Hex Link is on, listening on port {} as {}. {} asked to connect, none is paired. Click to open Devices",
                 link.port(),
                 link.device_name(),
                 counted(state.greeted as usize, "device")
@@ -586,7 +586,7 @@ impl super::HexApp {
                     );
                 } else {
                     self.set_status(
-                        "HexRS Link is off: turn it on with Link: Turn On to share a selection",
+                        "Hex Link is off: turn it on with Link: Turn On to share a selection",
                         false,
                     );
                 }
@@ -608,7 +608,7 @@ impl super::HexApp {
         self.hex_link_state.window_dirty = true;
         self.hex_link_poll();
         if !on {
-            self.set_status("HexRS Link is off", false);
+            self.set_status("Hex Link is off", false);
         }
     }
 

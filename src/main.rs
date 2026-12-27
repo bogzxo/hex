@@ -62,7 +62,7 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
     if options.show_version {
-        println!("HexRS {}", hex_ide::VERSION);
+        println!("Hex {}", hex_ide::VERSION);
         return Ok(());
     }
 
@@ -81,7 +81,7 @@ fn main() -> Result<(), horizon::RunError> {
         registry.apply_raw_args(&raw_args);
         registry.discover();
         println!(
-            "The modules of HexRS {} (ABI {}):",
+            "The modules of Hex {} (ABI {}):",
             env!("CARGO_PKG_VERSION"),
             hex_ide::modules::HOST_ABI
         );

@@ -762,7 +762,7 @@ impl EngineWorkspaceView {
                     document.masks.open(&mask, file, paint, next_revision(), true);
                 }
                 Err(error) => {
-                    self.push_console(format!("What was painted in {mask} before the end of HexRS is lost: {error}"), true);
+                    self.push_console(format!("What was painted in {mask} before the end of Hex is lost: {error}"), true);
                 }
             }
         }
@@ -779,7 +779,7 @@ impl EngineWorkspaceView {
                     document.lands.open(&land, folder, on_disk, Some(heights), next_revision());
                 }
                 Err(error) => {
-                    self.push_console(format!("What was sculpted in {land} before the end of HexRS is lost: {error}"), true);
+                    self.push_console(format!("What was sculpted in {land} before the end of Hex is lost: {error}"), true);
                 }
             }
         }

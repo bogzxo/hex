@@ -422,7 +422,7 @@ fn written(m: &HidlProjectManifest) -> [(&'static str, &'static str, String); 22
 /// A new `project.hor`, as `hidl-compiler::packages::parse_manifest` reads it.
 #[must_use]
 pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
-    let mut out = "// HIDL v1 Project Manifest (managed by HexRS)\nproject {\n".to_owned();
+    let mut out = "// HIDL v1 Project Manifest (managed by Hex)\nproject {\n".to_owned();
     let mut open = "";
     for (group, name, value) in written(m).into_iter().filter(|(.., value)| !value.is_empty()) {
         if group != open {
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn round_trip_edit_save_writes_valid_v2_project_hor() {
-        let original = r#"// HIDL v1 Project Manifest (managed by HexRS)
+        let original = r#"// HIDL v1 Project Manifest (managed by Hex)
 project {
     name: "Starter",
     namespace: Starter,

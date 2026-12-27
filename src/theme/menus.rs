@@ -76,6 +76,8 @@ pub struct EditorShows {
     pub sticky_scroll: bool,
     pub breadcrumbs: bool,
     pub column_selection: bool,
+    /// The history of a program below the code.
+    pub time_travel: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,7 @@ enum EditorPart {
     StickyScroll,
     Breadcrumbs,
     ColumnSelection,
+    TimeTravel,
 }
 
 impl EditorShows {
@@ -97,6 +100,7 @@ impl EditorShows {
             EditorPart::StickyScroll => self.sticky_scroll,
             EditorPart::Breadcrumbs => self.breadcrumbs,
             EditorPart::ColumnSelection => self.column_selection,
+            EditorPart::TimeTravel => self.time_travel,
         }
     }
 }
@@ -2136,6 +2140,14 @@ impl MainMenuController {
         );
         self.add(
             "Run/hidl",
+            "Time Travel",
+            "",
+            "history",
+            run("debug.time_travel"),
+            Rule::Shows(EditorPart::TimeTravel),
+        );
+        self.add(
+            "Run/hidl",
             "Toggle Inline Live Values",
             "",
             "eye",
@@ -2713,7 +2725,7 @@ impl MainMenuController {
     fn build_help_menu(&mut self) {
         self.add(
             "Help/help",
-            "Getting Started with HexRS",
+            "Getting Started with Hex",
             "",
             "book",
             run("help.guide"),
@@ -2745,7 +2757,7 @@ impl MainMenuController {
         );
         self.add(
             "Help/help",
-            "New in HexRS",
+            "New in Hex",
             "",
             "history",
             run("help.release_notes"),
@@ -2753,7 +2765,7 @@ impl MainMenuController {
         );
         self.add(
             "Help/about",
-            "About HexRS",
+            "About Hex",
             "",
             "info",
             run("help.about"),

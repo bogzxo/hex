@@ -13,6 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine2, Vec2};
+use horizon::assets3d::thumbnails::{ThumbnailStore, shrink};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Filter, Image};
 use horizon_ui::Theme;
@@ -44,6 +45,11 @@ const MOST_FRAMES: usize = 32;
 /// The largest file read while the pointer waits, and the most texels kept for one card.
 const PERFORM_FILE: u64 = 4 * 1024 * 1024;
 const PERFORM_TEXELS: u64 = 4 * 1024 * 1024;
+
+/// Where Hex keeps thumbnails that took a while to make.
+pub(super) fn kept() -> ThumbnailStore {
+    ThumbnailStore::new(crate::app::session::data_root_dir().map(|data| data.join("thumbnails")))
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Thumb {
@@ -780,51 +786,6 @@ fn load_file(path: &Path) -> Result<Image, String> {
         return Err(format!("{name} is larger than 32 MiB"));
     }
     Image::load(path, Filter::Nearest).map_err(|error| format!("{name}: {error}"))
-}
-
-/// A picture as it is if it fits, else averaged down to `side` with its aspect kept.
-pub(super) fn shrink(image: &Image, side: u32) -> Image {
-    let (width, height) = (image.width(), image.height());
-    if width <= side && height <= side {
-        return image.clone();
-    }
-    let scale = side as f32 / width.max(height) as f32;
-    let new_width = ((width as f32 * scale).round() as u32).clamp(1, side);
-    let new_height = ((height as f32 * scale).round() as u32).clamp(1, side);
-    let pixels = image.rgba();
-    let mut out = vec![0u8; (new_width * new_height * 4) as usize];
-    // The source texels of one destination texel along an axis.
-    let span = |at: u32, from: u32, to: u32| {
-        let first = (u64::from(at) * u64::from(from) / u64::from(to)) as u32;
-        let end = (u64::from(at + 1) * u64::from(from) / u64::from(to)) as u32;
-        first..end.clamp(first + 1, from)
-    };
-    for y in 0..new_height {
-        for x in 0..new_width {
-            let mut color = [0u64; 3];
-            let (mut alpha, mut count) = (0u64, 0u64);
-            for source_y in span(y, height, new_height) {
-                for source_x in span(x, width, new_width) {
-                    let at = ((source_y * width + source_x) * 4) as usize;
-                    let texel = &pixels[at..at + 4];
-                    // Weighted by coverage, so clear texels don't darken the edges.
-                    for channel in 0..3 {
-                        color[channel] += u64::from(texel[channel]) * u64::from(texel[3]);
-                    }
-                    alpha += u64::from(texel[3]);
-                    count += 1;
-                }
-            }
-            let at = ((y * new_width + x) * 4) as usize;
-            if alpha > 0 {
-                for channel in 0..3 {
-                    out[at + channel] = (color[channel] / alpha) as u8;
-                }
-                out[at + 3] = (alpha / count.max(1)) as u8;
-            }
-        }
-    }
-    Image::from_rgba(new_width, new_height, out, Filter::Linear).unwrap_or_else(|_| image.clone())
 }
 
 struct Sprite {

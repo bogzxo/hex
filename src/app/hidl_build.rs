@@ -298,7 +298,7 @@ impl super::HexApp {
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
-            self.set_status("Could not locate running HexRS executable", true);
+            self.set_status("Could not locate running Hex executable", true);
             return;
         };
         if self.hidl_build_state.input_path.is_empty() {

@@ -191,7 +191,7 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
     let library = format!("{}/{}", extension::LIBRARY.name, extension::LIBRARY.script.path);
     // Only the library that comes with HIDL is called, and no file of an extension in its place.
     if !resolution.files.iter().any(|file| file.path == library && file.source == extension::LIBRARY.script.source) {
-        return Err(refused("the functions of HexRS aren't linked to it".to_owned()));
+        return Err(refused("the functions of Hex aren't linked to it".to_owned()));
     }
     let call = program.lookup(&library, "call").ok_or_else(|| missing("hex.call"))?;
     Ok(Built { program: Arc::new(program), main, call, commands })
@@ -228,7 +228,7 @@ impl Refused {
 }
 
 /// What stands in place of the name of a file for a mistake in the library that an extension calls Hex with.
-const IN_LIBRARY: &str = "HexRS's own library";
+const IN_LIBRARY: &str = "Hex's own library";
 
 fn is_library(source: &str) -> bool {
     source == extension::LIBRARY.script.source

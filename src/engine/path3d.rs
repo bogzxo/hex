@@ -466,7 +466,8 @@ mod tests {
         let river = document("        points: [(40, 1, 0), (50, 1, 0), (60, 1, 0), (70, 1, 0)],\n");
         let path = Path::of(&river, 0).unwrap();
         let grip = path.grip().unwrap();
-        assert!((grip - Vec3::new(52.5, 1.0, 0.0)).length() < 1.0, "{grip}");
+        // Its points are counted from the entity, which is 10 m along. So the middle of its way is between 60 and 70.
+        assert!((grip - Vec3::new(62.5, 1.0, 0.0)).length() < 1.0, "{grip}");
         let nearest = path.handles(&path.line().unwrap()).into_iter().map(|(_, at)| at.distance(grip)).fold(f32::MAX, f32::min);
         assert!(nearest > 1.0, "one of the path's own handles is {nearest} m from it");
     }

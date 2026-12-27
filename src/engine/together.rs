@@ -219,7 +219,7 @@ pub(super) fn raised(property: &Property, raw: &str, axis: usize, by: f32, solid
     let next = match property.range {
         // Who typed a value beyond the slider doesn't lose it at the first touch.
         Some(range) => {
-            let next = property.unit.even(value + by, range, inspector::whole(&property.key));
+            let next = property.unit.even(f64::from(value + by), [range.0, range.1].map(f64::from), inspector::whole(&property.key)) as f32;
             next.clamp(range.0.min(value), range.1.max(value))
         }
         None if solid => round(value + by, 1000.0),
@@ -753,7 +753,9 @@ entity Stone {
     fn a_component_is_found_where_each_has_it() {
         let mut shown = chosen(LAMPS, &["A", "B", "C"]);
         // The lamp of B stands behind a collider, and C says no range.
-        shown.click(shown.field("range").center());
+        // The range has a slider, and its number is at the end of the field.
+        let range = shown.field("range");
+        shown.click(Vec2::new(range.right() - 12.0, range.center().y));
         shown.type_in("9");
         shown.send(InputEvent::key(Key::Enter, true));
         let source = shown.source();

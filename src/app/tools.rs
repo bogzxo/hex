@@ -13,22 +13,23 @@ use horizon::ui::WidgetId;
 use horizon::ui::editor::CodeEditor;
 use horizon_tooling::{Answer, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind};
 
+use crate::app::rooms::Reference;
 use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::{AppAction, BottomTab};
-use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
+use crate::dock::{BOTTOM_ID, DockWorkbenchHost};
 use crate::editor::EditorTab;
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, MissingServerNotice, ServerSelection};
 use crate::tools::lsp::{Edited, LspCompleted, LspEvent, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::{TaskGroup, TaskPlan};
-use crate::tools::{
-    DebugManagerEvent, DebugPanel, ExtensionEvent, OutputPanel, ProblemsPanel, Tools,
-};
+use crate::tools::{DebugManagerEvent, ExtensionEvent, ProblemsPanel, Tools};
 
 pub(in crate::app) mod data_tip;
+mod debug_views;
 mod debuggers;
 mod extras;
 mod kept_stops;
+pub(in crate::app) mod logs;
 mod overlays;
 mod renamed_files;
 mod run;
@@ -74,19 +75,18 @@ pub(super) struct ToolsState {
     centers_stop: bool,
     /// Tracks whether `DebugPanel` needs a snapshot refresh on this tick.
     pub(super) debug_panel_dirty: bool,
-    pub(super) debug_trust_needed: bool,
     /// What waits for the user's yes to a folder.
     pub(super) after_trust: Option<run::AfterTrust>,
     /// What the card says that offers a way on after a start that was refused.
     refused: Option<String>,
     /// The Python that was found to have debugpy.
     pub(super) python_with_debugpy: Option<String>,
-    /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
-    pub(super) output_panel_dirty: bool,
     /// Cached project summary from the last workspace open (read-only discovery).
     pub(super) project_summary: Option<crate::tools::ProjectSummary>,
-    /// Where the debug toolbar, scrubber, console, values pane and task picker are mounted.
+    /// Where the console, the values pane, the task picker and what stands over the code are mounted.
     pub(super) panel_ids: PanelIds,
+    pub(super) debug_views: debug_views::DebugViews,
+    pub(super) logs: logs::Logs,
     /// What the extended LSP requests answered (colors, links, inline values, semantic tokens,
     /// resolves).
     pub(super) extras: ExtrasState,
@@ -139,7 +139,6 @@ impl super::HexApp {
             .on_workspace_changed(primary, extra, &open_docs, true);
         self.tools_record_outcomes(outcomes);
         self.tools_state.debug_panel_dirty = true;
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Connects a newly opened document to its language server (respecting trust/opt-in gating)
@@ -256,7 +255,6 @@ impl super::HexApp {
     /// Stops servers rooted under a folder before deletion/move.
     pub(super) fn tools_on_folder_deleting(&mut self, folder: &Path) {
         self.tools.on_folder_deleting(folder);
-        self.tools_state.output_panel_dirty = true;
     }
 
     /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.
@@ -411,7 +409,6 @@ impl super::HexApp {
             }
             "tools.show_server_output" => {
                 self.tools.output.set_active_channel(OutputChannelId::LanguageServers);
-                self.tools_state.output_panel_dirty = true;
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
                 true
             }
@@ -461,7 +458,6 @@ impl super::HexApp {
                         );
                     }
                 }
-                self.tools_state.output_panel_dirty = true;
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
                 true
@@ -624,7 +620,6 @@ impl super::HexApp {
                     false,
                 );
                 self.tools_state.pending_task_plan = Some(plan);
-                self.tools_state.output_panel_dirty = true;
                 self.queue
                     .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
@@ -659,7 +654,6 @@ impl super::HexApp {
                     OutputStream::Stderr,
                     true,
                 );
-                self.tools_state.output_panel_dirty = true;
                 self.set_status(err, true);
             }
         }
@@ -793,9 +787,6 @@ impl super::HexApp {
         if update.diagnostics_changed {
             self.diagnostics_dirty = true;
         }
-        if update.output_changed {
-            self.tools_state.output_panel_dirty = true;
-        }
         for ev in update.lsp_events {
             self.tools_handle_lsp_event(ev);
         }
@@ -892,36 +883,13 @@ impl super::HexApp {
             self.tools_show_debug_panel();
         }
 
-        // 4. Drain DebugPanel actions once and refresh only when dirty.
-        let mut debug_widgets_dirty = self.tools_state.debug_panel_dirty;
-        let dbg_id = self.debug_panel;
-        let mut debug_actions = Vec::new();
-        if let Some(wb_id) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-        {
-            let mut pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
-            if let Some(panel) = dbg_id.and_then(|id| pane_ui.get_mut::<DebugPanel>(id)) {
-                let actions = panel.apply_to_tools(&mut self.tools);
-                if !actions.is_empty() {
-                    self.tools_state.debug_panel_dirty = true;
-                    debug_widgets_dirty = true;
-                    self.tools_state.last_gutter_path = None;
-                    debug_actions = actions;
-                }
-                if self.tools_state.debug_panel_dirty {
-                    panel.sync_from_tools(&self.tools);
-                    self.tools_state.debug_panel_dirty = false;
-                }
-            }
-        }
-        self.tools_queue_debug_actions(debug_actions);
+        // 4. The view Run and Debug, the tools in the row of the tabs, Time Travel and the task picker.
+        self.debug_poll_panel();
+        self.debug_poll_views();
+        self.tools_poll_picker();
 
-        // 4b. Debug toolbar, scrubber, console, HIDL values and task picker.
-        self.tools_poll_debug_widgets(debug_widgets_dirty);
-
-        // 5. Drain ProblemsPanel and OutputPanel actions once.
+        // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
-        let out_id = self.output_panel;
         let mut fix_request = None;
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
@@ -936,18 +904,12 @@ impl super::HexApp {
                     self.diagnostics_dirty = true;
                 }
             }
-            if let Some(panel) = out_id.and_then(|id| pane_ui.get_mut::<OutputPanel>(id)) {
-                let actions = panel.apply_to_tools(&mut self.tools);
-                self.queue.extend(actions);
-                if self.tools_state.output_panel_dirty {
-                    panel.sync_from_tools(&self.tools);
-                    self.tools_state.output_panel_dirty = false;
-                }
-            }
         }
         if let Some(item) = fix_request {
             self.guidance_fix(&item);
         }
+        // What was said on the way here is seen in the same frame.
+        self.logs_poll();
 
         // 6. Keep active editor gutter marks, line heat, live values & debug execution line
         // synchronized.
@@ -993,7 +955,6 @@ impl super::HexApp {
                     OutputStream::System,
                     false,
                 );
-                self.tools_state.output_panel_dirty = true;
             }
             LspEvent::ServerMissing {
                 spec_name,
@@ -1005,10 +966,8 @@ impl super::HexApp {
                     None => format!("Language server '{spec_name}' is not installed"),
                 };
                 self.set_status(msg, false);
-                self.tools_state.output_panel_dirty = true;
             }
             LspEvent::ServerFailed { server_key, reason } => {
-                self.tools_state.output_panel_dirty = true;
                 let failed = self.tools.lsp.failed_server(&server_key).map(|(spec, path)| {
                     let command = self.tools.catalog.command_for(spec).to_owned();
                     MissingServerNotice {
@@ -1029,7 +988,6 @@ impl super::HexApp {
                 }
             }
             LspEvent::Message { server, said } => {
-                self.tools_state.output_panel_dirty = true;
                 if said.warning {
                     let show = AppAction::RunCommand("tools.show_server_output".to_owned());
                     let show = NoticeAction::new("Show Output", show);
@@ -1038,12 +996,11 @@ impl super::HexApp {
             }
             LspEvent::Question { server, question, asker } => self.tools_ask(question, &server, asker),
             LspEvent::EditRequest { server, asked, asker } => self.tools_make_asked_edit(&asked, &server, &asker),
-            LspEvent::Refresh(_) => self.tools_state.output_panel_dirty = true,
             LspEvent::Diagnostics(_) => {
                 self.diagnostics_dirty = true;
             }
-            // `Tools::poll` turns these into `ToolsUpdate::extensions`; none is left in `lsp_events`.
-            LspEvent::Extension(_) => {}
+            // `Tools::poll` asks again, and turns extensions into `ToolsUpdate::extensions`.
+            LspEvent::Refresh(_) | LspEvent::Extension(_) => {}
         }
     }
 
@@ -1051,7 +1008,7 @@ impl super::HexApp {
         if self.whole_file_answered(&done) {
             return;
         }
-        if self.rooms_take_calls(&done) || self.tools_handle_extra_response(&done) {
+        if self.rooms_take_answer(&done) || self.tools_handle_extra_response(&done) {
             return;
         }
         if self.intelligence_handle_response(&done) {
@@ -1122,11 +1079,12 @@ impl super::HexApp {
                 Answer::Places(places),
             ) if places.len() < 2 => {
                 if let Some(first) = places.into_iter().next() {
-                    let path = PathBuf::from(first.path);
-                    let line = first.range.start.line as usize;
-                    if self.rooms_take_definition(&path, line) {
+                    let encoding = self.tools.lsp.position_encoding_of(Path::new(&first.path));
+                    if self.rooms_take_definition(Reference::from(&first), encoding) {
                         return;
                     }
+                    let path = PathBuf::from(first.path);
+                    let line = first.range.start.line as usize;
                     // Whoever asks on the definition itself wants to know where it is used.
                     let on_it = mark.is_some_and(|mark| {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
@@ -1149,11 +1107,11 @@ impl super::HexApp {
             }
             // What is defined or implemented at several places is chosen from the list of them.
             (
-                LspRequestKind::References
+                kind @ (LspRequestKind::References
                 | LspRequestKind::Definition
                 | LspRequestKind::Declaration
                 | LspRequestKind::TypeDefinition
-                | LspRequestKind::Implementation,
+                | LspRequestKind::Implementation),
                 Answer::Places(places),
             ) => {
                 if places.is_empty() {
@@ -1179,26 +1137,18 @@ impl super::HexApp {
                             false,
                         );
                     }
-                    self.tools_state.output_panel_dirty = true;
                     let encoding = self
                         .tools
                         .lsp
                         .position_encoding_of(Path::new(&places[0].path));
-                    let places = places
-                        .iter()
-                        .map(|place| super::rooms::Reference {
-                            path: PathBuf::from(&place.path),
-                            line: place.range.start.line as usize,
-                            // A name is on one line; a longer range is marked at its start.
-                            columns: place.range.start.character as usize
-                                ..if place.range.end.line == place.range.start.line {
-                                    place.range.end.character as usize
-                                } else {
-                                    place.range.start.character as usize
-                                },
-                        })
-                        .collect();
-                    self.rooms_list_references(places, encoding);
+                    let what = match kind {
+                        LspRequestKind::Definition => "definition",
+                        LspRequestKind::Declaration => "declaration",
+                        LspRequestKind::TypeDefinition => "type definition",
+                        LspRequestKind::Implementation => "implementation",
+                        _ => "reference",
+                    };
+                    self.rooms_list_places(what, places.iter().map(Reference::from).collect(), encoding);
                 }
             }
             (kind @ (LspRequestKind::Format | LspRequestKind::FormatRange), Answer::Edits(Some(edits))) => {
@@ -1290,7 +1240,6 @@ impl super::HexApp {
         if !background {
             self.set_status(event.summary(), failed);
         }
-        self.tools_state.output_panel_dirty = true;
         self.tools_state.intelligence.push_extension_event(event);
     }
 
@@ -1335,7 +1284,6 @@ impl super::HexApp {
                         OutputStream::System,
                         false,
                     );
-                    self.tools_state.output_panel_dirty = true;
                     self.tools_note_server_started(&server_name);
                 }
                 DocumentLifecycleOutcome::NeedsTrust { notice }
@@ -1344,7 +1292,6 @@ impl super::HexApp {
                 }
                 DocumentLifecycleOutcome::Failed { server_key, reason } => {
                     self.set_status(format!("'{server_key}' failed: {reason}"), true);
-                    self.tools_state.output_panel_dirty = true;
                 }
                 _ => {}
             }

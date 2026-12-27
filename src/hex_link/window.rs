@@ -304,7 +304,7 @@ impl DevicesWindow {
         let device_heading = format!(
             "This device · {}",
             if self.snap.device_name.is_empty() {
-                "HexRS"
+                "Hex"
             } else {
                 self.snap.device_name.as_str()
             }

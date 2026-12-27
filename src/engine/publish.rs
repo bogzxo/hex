@@ -1762,7 +1762,7 @@ mod tests {
         let mut files: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
         files.sort();
         assert_eq!(files, ["Dash.exe", "game.hpak"]);
-        assert_eq!(fs::read(&player).unwrap(), program, "HexRS plays with this one");
+        assert_eq!(fs::read(&player).unwrap(), program, "Hex plays with this one");
         program[field] = 2;
         assert_eq!(fs::read(folder.join("Dash.exe")).unwrap(), program);
         // Something else than a player for Windows is refused before anything is written.

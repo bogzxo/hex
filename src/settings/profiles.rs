@@ -479,7 +479,7 @@ pub fn serialize_hidl(profile: &HexProfile) -> Result<String, ProfileError> {
         .add("settings_overrides", overrides);
 
     HidlDocument::new()
-        .comment("HexRS user profile (.hex-profile).")
+        .comment("Hex user profile (.hex-profile).")
         .declare(PROFILE_OBJECT_NAME, obj, None)
         .write()
         .map_err(|e| ProfileError::Format(e.to_string()))

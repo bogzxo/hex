@@ -100,7 +100,7 @@ impl HexApp {
             command.spawn()
         });
         if let Err(why) = started {
-            self.set_status(format!("HexRS couldn't open another window: {why}"), true);
+            self.set_status(format!("Hex couldn't open another window: {why}"), true);
         }
     }
 

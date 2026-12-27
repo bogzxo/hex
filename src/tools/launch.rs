@@ -64,13 +64,18 @@ pub struct LaunchConfiguration {
 impl LaunchConfiguration {
     /// `"name  (kind, relative/path)"` for lists.
     pub fn label(&self, root: Option<&Path>) -> String {
+        format!("{}  ({})", self.name, self.says(root))
+    }
+
+    /// What it is and where, like `HIDL, game/project.hor`.
+    pub fn says(&self, root: Option<&Path>) -> String {
         let shown = root
             .and_then(|r| self.entry.strip_prefix(r).ok())
             .unwrap_or(self.entry.as_path());
         let kind = self
             .file_language()
             .map_or_else(|| kind_label(self.kind), FileLanguage::label);
-        format!("{}  ({kind}, {})", self.name, shown.display())
+        format!("{kind}, {}", shown.display())
     }
 
     /// Whether this is one source file run on its own, not through a project.

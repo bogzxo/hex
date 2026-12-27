@@ -29,7 +29,7 @@ const IN_CLIP: f32 = OFF * 0.35;
 const NOW: f32 = OFF;
 
 /// The first line of a sheet this editor wrote; only such a file is written over.
-const HEADER: &str = "// Written by the HexRS clip editor.";
+const HEADER: &str = "// Written by the Hex clip editor.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Control {

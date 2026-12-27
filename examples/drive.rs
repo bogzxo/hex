@@ -1,8 +1,8 @@
 //! Uses Hex as a person does, without a window, and takes screenshots and films of it.
 //!
-//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1] [--engine-size 1440x900] [--engine-scale 1] [--blind]`
+//! `cargo run --example drive -- <folder or -> <script> [--size 1440x900] [--scale 1] [--engine-size 1440x900] [--engine-scale 1] [--blind] [--agents]`
 //!
-//! With `--blind` nothing is drawn and no GPU is needed. What `say` then tells of the longest frame is what Hex itself takes.
+//! Agents are off unless `--agents` is there. With `--blind` nothing is drawn and no GPU is needed. What `say` then tells of the longest frame is what Hex itself takes.
 //!
 //! The script is a file with one step on a line. A step sees frames at 60 a second until it is over, so servers
 //! and threads answer as they do in the window.
@@ -20,6 +20,9 @@
 //! scroll -3                turn the wheel over the pointer by lines
 //! wait 500                 milliseconds, in which nothing is drawn
 //! draw 5000                milliseconds in which every frame is drawn, which a 3D scene needs until it is there
+//! rest [60]                every frame is drawn until Hex has had nothing under way for a second: no search, no scene that loads, no
+//!                          server or game that starts, no list to choose from. After so many seconds it goes on without that.
+//!                          It prints how long each of them took
 //! shot out/picture.png     what is to be seen; with four numbers behind it only that part, x y width height
 //! film out/frames 2        from here on write every second frame into a folder, with the pointer's place in pointer.txt.
 //!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
@@ -286,6 +289,30 @@ impl Hex {
         }
     }
 
+    fn rest(&mut self, longest: Duration) {
+        const QUIET: Duration = Duration::from_secs(1);
+        let began = Instant::now();
+        let mut quiet_since = began;
+        let mut at_work: Option<(&str, Instant)> = None;
+        while quiet_since.elapsed() < QUIET {
+            self.draw();
+            let now = self.code().app().at_work();
+            if now != at_work.map(|(what, _)| what) {
+                if let Some((what, since)) = at_work {
+                    println!("  {what} took {:.2} s", since.elapsed().as_secs_f64());
+                }
+                at_work = now.map(|what| (what, Instant::now()));
+            }
+            if let Some((what, _)) = at_work {
+                quiet_since = Instant::now();
+                if began.elapsed() > longest {
+                    println!("  {what} still wasn't there after {:.0} s", longest.as_secs_f64());
+                    return;
+                }
+            }
+        }
+    }
+
     fn draw(&mut self) {
         self.tick();
         self.render();
@@ -460,6 +487,7 @@ impl Hex {
                     self.draw();
                 }
             }
+            "rest" => self.rest(Duration::from_secs(words.first().map_or(60, |_| number(0) as u64))),
             "film" => {
                 let saving = self.film.take().and_then(|film| film.live).map_or(vec![], |live| live.saving);
                 saving.into_iter().for_each(|frame| frame.join().expect("the picture is written"));
@@ -514,7 +542,7 @@ fn main() {
         std::env::var_os("HEX_RUST_DATA_DIR").is_some(),
         "HEX_RUST_DATA_DIR has to say where the settings of this run go"
     );
-    let (mut size, mut scale, mut blind, mut given) = ([1440, 900], 1.0, false, Vec::new());
+    let (mut size, mut scale, mut blind, mut agents, mut given) = ([1440, 900], 1.0, false, false, Vec::new());
     let mut engine_size = (size, scale);
     let sides = |value: String| {
         let (width, height) = value.split_once('x').expect("a width and a height");
@@ -529,6 +557,7 @@ fn main() {
             "--scale" => scale = value().parse().expect("a number"),
             "--engine-scale" => engine_size.1 = value().parse().expect("a number"),
             "--blind" => blind = true,
+            "--agents" => agents = true,
             _ => given.push(arg),
         }
     }
@@ -539,7 +568,7 @@ fn main() {
     let folder = (folder != "-").then(|| dunce::canonicalize(folder).expect("the folder"));
     let options = LaunchOptions {
         folder: folder.clone(),
-        no_ai: true,
+        no_ai: !agents,
         ..LaunchOptions::default()
     };
     let began = Instant::now();

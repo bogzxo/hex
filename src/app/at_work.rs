@@ -1,0 +1,30 @@
+//! What Hex still has under way behind its frames, for a program that waits for it instead of for a clock.
+use crate::engine::EngineWorkspaceView;
+use crate::search::SearchPanel;
+
+use super::HexApp;
+use super::engine_mode::window::workspace;
+
+impl HexApp {
+    /// The first thing that isn't there yet, `None` once a frame shows everything that was asked for. What runs in a
+    /// terminal belongs to somebody else, so it doesn't count.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn at_work(&self) -> Option<&'static str> {
+        let searches = || self.search_panel.and_then(|id| self.read_sidebar_ui(|ui| ui.get::<SearchPanel>(id).is_some_and(SearchPanel::wants_tick)));
+        let server_starts = || self.editor.active_path().is_some_and(|path| self.tools.lsp.is_starting(path) || self.tools.lsp.work_of(path).is_some());
+        if self.shell_state.palette.is_on_show() || self.nav_picker_open() {
+            Some("a list to choose from")
+        } else if searches() == Some(true) {
+            Some("the search")
+        } else if self.engine_waits_for_game() {
+            Some("the start of the game")
+        } else if workspace!(self).is_some_and(EngineWorkspaceView::is_loading_3d) {
+            Some("the 3D scene")
+        } else if server_starts() {
+            Some("the language server")
+        } else {
+            None
+        }
+    }
+}

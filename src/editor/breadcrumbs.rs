@@ -88,7 +88,8 @@ pub fn outline_chain(outline: &[OutlineCrumb], line: usize) -> Vec<&OutlineCrumb
 }
 
 /// The breadcrumbs of a document: folders, the file, then (for code) the outline entries the
-/// caret's line is inside of. `file_name` is the tab's name for an untitled document.
+/// caret's line is inside of. `file_name` is the tab's name for an untitled document. The folder of the project is only
+/// named where there are several, the title bar has it already. An entry with the name of its file isn't said twice.
 pub fn breadcrumbs(
     path: Option<&Path>,
     file_name: &str,
@@ -98,7 +99,8 @@ pub fn breadcrumbs(
 ) -> Vec<Crumb> {
     let mut crumbs = Vec::new();
     if let Some(path) = path {
-        for folder in folder_names(path, roots) {
+        let of_project = usize::from(matches!(roots, [root] if starts_with_path(path, root)));
+        for folder in folder_names(path, roots).into_iter().skip(of_project) {
             crumbs.push(Crumb {
                 text: folder,
                 kind: CrumbKind::Folder,
@@ -111,12 +113,13 @@ pub fn breadcrumbs(
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| file_name.to_owned());
+    let stem = name.split('.').next().unwrap_or_default().to_owned();
     crumbs.push(Crumb {
         text: name,
         kind: CrumbKind::File,
         target: CrumbTarget::None,
     });
-    for entry in outline_chain(outline, caret_line) {
+    for entry in outline_chain(outline, caret_line).into_iter().filter(|entry| entry.depth > 0 || entry.name != stem) {
         crumbs.push(Crumb {
             text: entry.name.clone(),
             kind: if entry.depth == 0 {
@@ -192,6 +195,17 @@ mod tests {
     fn folders_without_a_workspace_folder_are_the_files_own() {
         let names = folder_names(Path::new("/elsewhere/deep/a.rs"), &[]);
         assert_eq!(names, ["deep"]);
+    }
+
+    #[test]
+    fn a_name_is_said_once() {
+        let outline = [entry("Gate", 0, 0), entry("open", 1, 1), entry("Gate", 2, 2)];
+        let said = |roots: &[PathBuf]| -> Vec<String> {
+            let crumbs = breadcrumbs(Some(Path::new("/work/proj/scripts/Gate.hor")), "", roots, &outline, 2);
+            crumbs.into_iter().map(|crumb| crumb.text).collect()
+        };
+        assert_eq!(said(&["/work/proj".into()]), ["scripts", "Gate.hor", "open", "Gate"]);
+        assert_eq!(said(&["/work/proj".into(), "/work/other".into()])[0], "proj");
     }
 
     #[test]

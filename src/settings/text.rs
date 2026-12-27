@@ -130,7 +130,7 @@ mod tests {
                 now: "{command} is now {key}",
                 fixed: ["- one", "- two"]
             },
-            window: { title: "HexRS" }
+            window: { title: "Hex" }
         };
     "#;
 
@@ -139,7 +139,7 @@ mod tests {
         let texts = HexText::parse(FILE).expect("reads");
         assert_eq!(texts.get("keys.now"), Some("{command} is now {key}"));
         assert_eq!(texts.get("keys.fixed"), Some("- one\n- two"));
-        assert_eq!(texts.get("window.title"), Some("HexRS"));
+        assert_eq!(texts.get("window.title"), Some("Hex"));
         assert_eq!(texts.get("keys.nothing"), None);
         assert_eq!(texts.len(), 3);
     }

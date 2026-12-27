@@ -79,7 +79,7 @@ pub fn no_copy(names: &[String], error: &io::Error) -> String {
         [] => "your unsaved text".to_owned(),
         names => format!("the unsaved text of {}", names.join(", ")),
     };
-    let start = format!("HexRS can't keep a copy of {of}");
+    let start = format!("Hex can't keep a copy of {of}");
     match error.kind() {
         io::ErrorKind::StorageFull => {
             format!("{start}, the disk is full. Save your files, or free some space.")

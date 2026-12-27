@@ -8,9 +8,12 @@
 //! `launch` or `attach`.
 
 mod kept;
+mod stop_field;
 mod values;
 
 pub use kept::KeptStops;
+pub use stop_field::StopField;
+pub use values::ValueChange;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -63,17 +66,6 @@ pub(crate) fn debug_source_identity(path: &Path) -> PathBuf {
 
 pub(crate) fn same_debug_source(left: &Path, right: &Path) -> bool {
     left == right || debug_source_identity(left) == debug_source_identity(right)
-}
-
-/// Returns true when a DAP thread name represents an off-thread worker pool lane rather than the
-/// main simulation thread.
-pub(crate) fn is_worker_thread_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    lower.contains("worker")
-        || lower.starts_with("pool")
-        || lower.contains("thread func")
-        || lower.starts_with("job ")
-        || lower.starts_with("job#")
 }
 
 /// The name of a thread as the panel shows it. CodeLLDB puts its own number and that of the system in front of it, and
@@ -936,6 +928,11 @@ impl DebugManager {
     /// The values that are others than at the stop before, by the number of what holds them and their place in there.
     pub fn changed_values(&self) -> &HashSet<(i32, usize)> {
         self.seen.changed()
+    }
+
+    /// The same values with their names and what they were before.
+    pub fn value_changes(&self) -> Vec<ValueChange> {
+        self.seen.changes()
     }
 
     /// Opens or closes a scope or a value, and asks for what is in it. At the next stop it is still open.
@@ -2376,6 +2373,16 @@ impl DebugManager {
         }
     }
 
+    /// The same in words, like `tick 412`. Nothing for a program without a history.
+    pub fn said_position(&self) -> Option<String> {
+        if self.is_game() {
+            return self.ribbon.game().map(|game| format!("tick {}", game.tick));
+        }
+        let unit = if self.timeline_total_steps.is_some() { "step" } else { "tick" };
+        (self.is_hidl() && self.is_stopped() && self.timeline_view.timeline.is_some())
+            .then(|| format!("{unit} {}", self.history_position()))
+    }
+
     pub fn pins(&self) -> &Pins {
         &self.pins
     }
@@ -2582,17 +2589,6 @@ impl DebugManager {
 
     // -----------------------------------------------------------------------
     // Breakpoint editing helpers (hit counts as text, bulk edits)
-
-    /// Sets a breakpoint's hit count from what is typed (`5`, `>=5`, `%5`; empty removes it).
-    pub fn set_breakpoint_hit_condition_text(
-        &mut self,
-        path: &Path,
-        line: u32,
-        text: &str,
-    ) -> Result<bool, String> {
-        let parsed = parse_hit_condition(text)?;
-        Ok(self.set_breakpoint_hit_condition(path, line, parsed))
-    }
 
     /// Enables or disables every breakpoint.
     pub fn set_all_breakpoints_enabled(&mut self, enabled: bool) {
@@ -3362,14 +3358,5 @@ mod tests {
         ] {
             assert_eq!(exception_filter_text(label), shown);
         }
-    }
-
-    #[test]
-    fn classifies_simulation_vs_worker_threads() {
-        assert!(!is_worker_thread_name("Simulation"));
-        assert!(!is_worker_thread_name("Main Thread"));
-        assert!(is_worker_thread_name("Worker #1"));
-        assert!(is_worker_thread_name("worker-2 (generate_chunk)"));
-        assert!(is_worker_thread_name("Pool 3"));
     }
 }

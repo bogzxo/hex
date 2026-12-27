@@ -19,7 +19,7 @@ use crate::testing::FileTestMark;
 use crate::tools::debug::{
     FunctionCost, debug_source_identity, function_costs, is_unset, same_debug_source,
 };
-use crate::tools::debug_ui::{CausalAction, CausalLayer, TestDot, ValueZone};
+use crate::tools::why_card::{CausalAction, CausalLayer, TestDot, ValueZone};
 use crate::vcs::line_diff;
 
 /// How far above the paused line a variable is looked for.
@@ -92,8 +92,8 @@ pub(in crate::app) struct Evidence {
     stale: bool,
     /// Counts the changes of the lists.
     changes: u64,
-    /// The debugger and pin revisions the causal layer was last given.
-    causal_seen: Option<(u64, u64)>,
+    /// The revision of the debugger that the causal layer was last given.
+    causal_seen: Option<u64>,
     places_seen: Option<PlacesKey>,
     /// The layer is on screen.
     shown: bool,
@@ -507,15 +507,12 @@ impl super::super::HexApp {
         }
     }
 
-    /// Does what was pressed on the causal layer, then keeps its card, pins and places current.
+    /// Does what was pressed on the causal layer, then keeps its card and places current.
     fn tools_sync_causal_layer(&mut self) {
-        // A new window mounts the bottom pane without the debugger's widgets, and this layer and
-        // the history ribbon are among them. Mount them once there is something to show.
+        // A new window mounts the bottom pane without the debugger's widgets, and this layer is among them. Mount them once
+        // there is something to show.
         if self.tools_state.panel_ids.causal.is_none()
-            && (self.tools.debug.why().is_some()
-                || !self.tools.debug.pins().is_empty()
-                || !self.tools_state.extras.evidence.marks.is_empty()
-                || self.engine_history().is_some())
+            && (self.tools.debug.why().is_some() || !self.tools_state.extras.evidence.marks.is_empty())
         {
             self.ensure_bottom_mounted();
         }
@@ -548,8 +545,8 @@ impl super::super::HexApp {
             })
             .unwrap_or(true);
         let debug = &self.tools.debug;
-        let seen = (debug.view_revision(), debug.pins().revision());
-        let nothing_to_say = debug.why().is_none() && debug.pins().is_empty();
+        let seen = debug.view_revision();
+        let nothing_to_say = debug.why().is_none();
         if self.tools_state.extras.evidence.causal_seen != Some(seen)
             && !(nothing_to_say && layer_empty)
         {
@@ -637,17 +634,6 @@ impl super::super::HexApp {
             CausalAction::Jump => self.tools_jump_to_why(),
             CausalAction::Close => self.tools.debug.close_why(),
             CausalAction::Pin(name) => self.tools_pin_value(&name),
-            CausalAction::Unpin(name) => {
-                self.tools.debug.unpin_value(&name);
-            }
-            CausalAction::GoTo(position) => {
-                if self.tools.debug.timeline_total_steps().is_some() {
-                    self.tools.debug.jump_to_step(position);
-                } else {
-                    self.tools.debug.jump_to_tick(position);
-                    self.tools.debug.ribbon_mut().aim_engine(position);
-                }
-            }
         }
         self.tools_state.debug_panel_dirty = true;
     }
@@ -664,12 +650,25 @@ impl super::super::HexApp {
         }
     }
 
+    /// The card with the reason for a value is written in the font of the code.
+    pub(super) fn tools_cards_take_font(&mut self, face: horizon_graphics::Font) {
+        let Some(id) = self.tools_state.panel_ids.causal else { return };
+        self.with_center_ui(|ui| {
+            if let Some(layer) = ui.get_mut::<CausalLayer>(id) {
+                layer.set_code_font(face);
+            }
+        });
+    }
+
     pub(super) fn tools_pin_value(&mut self, name: &str) {
         if !self.tools.debug.pin_value(name) {
             self.set_status(
                 format!("'{name}' is already pinned, or the pins are full."),
                 false,
             );
+        } else if !self.settings.borrow().debug_time_travel {
+            // Its graph is drawn there.
+            self.debug_switch_time();
         }
     }
 
