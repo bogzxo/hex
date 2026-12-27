@@ -516,6 +516,7 @@ impl super::HexApp {
         if before.is_empty() || !self.confirm_merge_choices_loss(false) {
             return false;
         }
+        self.start_keep_note();
         let exp_id = self.explorer_panel;
         let closed = self
             .with_sidebar_ui(|pane_ui| {

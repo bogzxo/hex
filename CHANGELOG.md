@@ -12,6 +12,8 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 
 ### Better
 
+- **The start screen shows what you worked on last.** The large card is your last project, with its scene or the lines you were at, what was open and how many changes Git had, and Enter goes on with it. The next three stand below it. Hex keeps one small image and a few words for each of the last projects in its own folder, and **Remove from Recent** in the menu of a card takes them away.
+- **The first steps show one at a time,** the next one that isn't done. A right click hides them. Interface size, the keys of Visual Studio and the background process are chosen in the settings. The button **New Layout** did nothing and is gone.
 - **A folder of models fills with thumbnails by itself.** They are drawn from the files as they are, those on show first, so they no longer wait until each model is prepared for the renderer, nor until the scene is loaded. Hex keeps them in its own folder, and the next time they are there at once. The project gets no files for it.
 - **The numbers of a 3D scene have their units,** such as m, m/s, degrees and percent, and most of them a slider that goes over the range that makes sense. A value can be typed beyond it, and in another unit of the same kind, such as `40 cm`. The time of day is a clock.
 - **The viewport says what a scene is waiting for:** meshes, textures or shaders, how many are left and about how long it takes.
@@ -47,6 +49,11 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **A comparison says above each side what it is,** and has its tools at the right end of the tabs: the number of the change, the arrows, and Side by Side or Unified. The rest is behind the three dots, and Save is Ctrl+S as in any file. Stage and Revert stand at the change that is looked at. Lines that are the same are folded from the start, in a row that says how many there are. Whoever has changed that setting keeps it.
 - **A merge is a tab, with both sides above and the result below.** Values that only one side changed are merged even when they stand in the same line, and a note behind the line says where each comes from. A conflict has a card at its line with what each side made of the value. Until it is decided your own line stands there. It used to be the line from before both changes. **Complete Merge** is at the right end of the tabs, and what was Accept All is **Take … for the Rest** behind the three dots. Escape no longer closes the merge.
 - An open comparison or merge no longer keeps the window drawing all the time.
+- **Problems is a list by file that goes with the keys.** Above it are buttons for errors, warnings and notes that say how many there are and hide or show them. At the line of a problem are its repair and the words of the compiler, and Ctrl+C copies it.
+- **The tabs of the panel say how things stand,** such as "Problems none", "Output done in 0.4 s" and "Tests 4 passed", also while the panel is closed.
+- **The values behind a line are short while a program is debugged,** such as 0.0167, and those that have changed since the last stop are amber. The panel and the tooltip have all digits.
+- **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
+- The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
 - When the window stood still for more than a second, the log says what it was doing.
 - The activity bar says at Git how many files are changed.
 - A click on a change in Git always opens its diff. When Git was asked for something else at the same moment, nothing came and nothing was said.
@@ -54,7 +61,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Everything is there from the first start:** files, search, Git, debugging and tests in the activity bar, the minimap, the row above the text and all tabs of the panel. Hex used to show each of them only when it was first of use. The command and the setting Show All Tools are gone with that. Whoever has switched off the minimap or the row above the text doesn't get it back.
 - **Agents and Extensions are no longer in the activity bar.** Agentic is at the top of the window beside Terminal, and Extensions is in File, Preferences, with Ctrl+Shift+X as before.
 - **The Explorer leaves out `.hex`,** where Hex keeps its cache and the settings of a project, as it does `.git`. **Show Hidden Files** in the menu of the tree, in the settings and in the palette shows both.
-- The panels at the sides keep their width when the window gets another size, and also at the next start.
+- The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
 
 ## Release 17
 

@@ -36,7 +36,7 @@ use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
 use crate::engine::states::BEFORE_LOADING;
-use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::{Runtime, Trouble}};
+use crate::engine::{EngineWorkspaceView, SaveNews, StillScene, movement_override, runtime::{Runtime, Trouble}};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -492,6 +492,34 @@ impl super::HexApp {
     #[allow(dead_code)] // for `fit_layout` in `app.rs`
     pub(super) fn engine_covers_workbench(&self) -> bool {
         self.engine_state.active
+    }
+
+    /// Whether the workspace is on show in the window of the code.
+    pub(super) fn engine_is_in_code_window(&self) -> bool {
+        self.engine_state.active && self.engine_state.out.is_none()
+    }
+
+    /// The scene in the workspace while nobody works at it, to take an image of it.
+    pub(super) fn engine_stands_still(&self) -> Option<StillScene> {
+        workspace!(self).filter(|_| self.engine_on_show()).and_then(EngineWorkspaceView::stands_still)
+    }
+
+    /// Whether something lies over a part of the workspace, such as a list, a question or a notice.
+    pub(super) fn engine_is_covered(&self, area: Rect) -> bool {
+        const LOOKS: u8 = 7;
+        let view = self.engine_state.out.as_ref().map(|out| out.view).or(self.engine_state.widget);
+        let ui = engine_ui!(ref self);
+        let is_free = |across: u8, down: u8| {
+            let [x, y] = [across, down].map(|at| (f32::from(at) + 0.5) / f32::from(LOOKS));
+            ui.hit_test(vec2(area.x + area.width * x, area.y + area.height * y)) == view
+        };
+        !(0..LOOKS).all(|across| (0..LOOKS).all(|down| is_free(across, down)))
+    }
+
+    /// The scene in the workspace while that is on show.
+    pub(super) fn engine_scene_in_front(&self) -> Option<PathBuf> {
+        let view = workspace!(self).filter(|_| self.engine_on_show())?;
+        view.document_path().map(Path::to_path_buf)
     }
 
     /// What the status bar says of the scene in the workspace.

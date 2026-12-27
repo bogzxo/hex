@@ -51,6 +51,7 @@ mod preview_tabs;
 mod previews;
 mod readiness;
 mod snippets;
+mod start;
 mod words;
 mod rename;
 mod rooms;
@@ -139,8 +140,10 @@ use horizon_ui::look::{Icon, height, space, width};
 use crate::search::SearchPanel;
 use crate::settings::{Keybindings, RecentFiles, SHOWN_RECENT, Settings, SettingsPanel};
 use crate::terminal::Terminal;
-use crate::theme::{Theme as HexTheme, WelcomeView};
+use crate::start_screen::WelcomeView;
+use crate::theme::Theme as HexTheme;
 use crate::tools::output::{OutputChannelId, OutputStream};
+pub(crate) use self::dawn_extras::key_of;
 use self::tools::logs::{CHANNELS_TOP, OUTPUT_TOP, mount_output};
 use crate::tools::{DebugPanel, Problems, ProblemsPanel, Tools};
 use crate::vcs::{SourceControl, SourceControlView};
@@ -243,6 +246,7 @@ pub struct HexApp {
     gutter_tab: Option<TabId>,
     dock: Dock,
     welcome: WelcomeView,
+    start: start::StartState,
     vcs: Rc<RefCell<SourceControl>>,
     tools: Tools,
     extensions: Extensions,
@@ -467,7 +471,8 @@ impl HexApp {
             mounted_tab: None,
             gutter_tab: None,
             dock: Dock::new(),
-            welcome: WelcomeView::new(),
+            welcome: WelcomeView::default(),
+            start: start::StartState::default(),
             vcs: Rc::new(RefCell::new(SourceControl::new())),
             tools,
             extensions: Extensions::default(),
@@ -1455,10 +1460,7 @@ impl HexApp {
             }
         }
         self.welcome.mount(&mut self.ui, None, &self.theme);
-        self.welcome
-            .set_plain_mode(&mut self.ui, false, &self.theme);
-        self.welcome
-            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
+        self.start_feed();
         self.init_extensions_ui();
         if self.deferred_startup_done && !self.extensions_started {
             self.extensions_started = true;
@@ -1658,6 +1660,7 @@ impl HexApp {
         if free && !other && !self.editor.is_empty() {
             self.focus_editor_slot();
         }
+        self.start_take_keyboard();
     }
 
     fn open_folder(&mut self, folder: PathBuf) {
@@ -1668,6 +1671,7 @@ impl HexApp {
         // (merge teardown, navigation index, welcome recents, terminal root) happen in the
         // workspace host, once. Nothing project-supplied runs: a task only starts on command.
         let before = self.workspace_folders();
+        self.start_keep_note();
         if self.workspace_open_path(folder) {
             self.leave_files_of(&before);
             self.reveal_explorer_sidebar();
@@ -1744,8 +1748,7 @@ impl HexApp {
             merged.remember(path, None);
         }
         self.recent_files = merged;
-        self.welcome
-            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
+        self.start_feed();
     }
 
     /// After a session-driven startup restored tabs and the workspace directly, announce them
@@ -2146,6 +2149,7 @@ impl HexApp {
         if !self.confirm_merge_choices_loss(true) {
             return false;
         }
+        self.start_keep_note();
         self.unmount_active_editor();
         self.session_shutdown();
         // What was saved a moment ago isn't asked about.
@@ -3372,7 +3376,6 @@ impl HexApp {
             self.workspace_quicklook_layout(viewport);
             self.vcs_rebase_layout(viewport);
             self.chrome_layout(size, frame.left + rail_w, frame.bottom);
-            self.chrome_welcome_dirty();
         }
 
         self.sync_bottom_tab_strip();
@@ -3422,12 +3425,7 @@ impl HexApp {
                 continue;
             }
 
-            // WelcomeView actions
-            if let Some(app_action) =
-                self.welcome
-                    .handle_action(&mut self.ui, widget, &action, &self.theme)
-            {
-                self.queue.push(app_action);
+            if self.start_handle_action(widget) {
                 continue;
             }
 
@@ -3952,6 +3950,13 @@ impl HexApp {
             c.commands.request_redraw_after(wait);
         }
         if let Some(wait) = self.saves_tick() {
+            c.commands.request_redraw_after(wait);
+        }
+        timed("the start screen", "follow", || self.start_tick());
+        let size = vec2(c.viewport.width, c.viewport.height);
+        if self.engine_is_in_code_window()
+            && let Some(wait) = self.start_watch_scene(c, size)
+        {
             c.commands.request_redraw_after(wait);
         }
         self.mount_active_editor();

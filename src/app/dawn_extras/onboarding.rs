@@ -1,4 +1,4 @@
-//! The first minutes in Hex: the welcome page's "Write code" buttons, "Run First Program", and the
+//! The first minutes in Hex: a first file in one of four languages, a first program that runs, and the
 //! guided lesson (`app/lessons.rs`) with the small card that shows how far the learner is.
 //!
 //! Commands arrive as `welcome.*` host commands through [`HexApp::dawn_observe_action`], so
@@ -22,7 +22,8 @@ use super::lessons::{
 use crate::bridge::AppAction;
 use crate::editor::TabId;
 
-// The ids the welcome page (`theme/welcome.rs`) sends.
+// The ids that the start screen (`app/start.rs`) sends.
+const WRITE_COMMAND: &str = "welcome.write";
 const WRITE_COMMAND_PREFIX: &str = "welcome.write.";
 const LESSON_COMMAND: &str = "welcome.lesson.jump";
 const RUN_FIRST_COMMAND: &str = "welcome.run_first";
@@ -95,8 +96,6 @@ pub(super) struct OnboardingState {
     /// The tab that carries the "change this number" note.
     marked: Option<TabId>,
     ran_program: bool,
-    /// The welcome page was told about `ran_program`.
-    welcome_told: bool,
 }
 
 impl HexApp {
@@ -122,6 +121,10 @@ impl HexApp {
                 }
                 true
             }
+            WRITE_COMMAND => {
+                self.start_pick_language();
+                true
+            }
             LESSON_COMMAND => {
                 self.dawn_lesson_start();
                 true
@@ -135,13 +138,17 @@ impl HexApp {
         }
     }
 
+    /// Whether a program was ever run with Hex.
+    pub(in crate::app) fn dawn_ran_program(&self) -> bool {
+        self.dawn_state.onboarding.ran_program
+    }
+
     fn dawn_note_program_run(&mut self) {
         // Only a file or a folder can be run; a press with nothing open teaches nothing.
         if self.dawn_state.onboarding.ran_program || self.editor.active_path().is_none() {
             return;
         }
         self.dawn_state.onboarding.ran_program = true;
-        self.dawn_state.onboarding.welcome_told = false;
         if let Some(marker) = ran_marker()
             && let Some(parent) = marker.parent()
             && fs::create_dir_all(parent).is_ok()
@@ -208,14 +215,9 @@ impl HexApp {
         self.dawn_lesson_show_card();
     }
 
-    /// Every frame: tells the welcome page about a first run and moves the lesson on. Does nothing
+    /// Every frame: moves the lesson on. Does nothing
     /// without a lesson.
     pub(super) fn dawn_onboarding_tick(&mut self) {
-        if !self.dawn_state.onboarding.welcome_told && self.welcome.root().is_some() {
-            self.dawn_state.onboarding.welcome_told = true;
-            let ran = self.dawn_state.onboarding.ran_program;
-            self.welcome.set_ran_program(&mut self.ui, ran, &self.theme);
-        }
         if self.dawn_state.onboarding.lesson.is_none() {
             return;
         }

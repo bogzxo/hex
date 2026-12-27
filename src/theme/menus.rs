@@ -22,6 +22,12 @@ use crate::settings::{RecentFiles, SHOWN_RECENT};
 
 use super::catalog::AVAILABLE_THEMES;
 
+/// The icon of a path in a list. A list of the palette shows a file by its kind.
+#[must_use]
+pub fn file_icon_for_path(path: &std::path::Path) -> &'static str {
+    if path.is_dir() { "folder" } else { "file" }
+}
+
 /// Live workbench context snapshot used to compute menu enablement, checkmarks,
 /// and dynamic submenus (`Open Recent`, `Theme`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -874,7 +880,7 @@ impl MainMenuController {
                     "File/open/recent:items",
                     label,
                     "",
-                    super::file_icon_for_path(path),
+                    file_icon_for_path(path),
                     action,
                     Rule::Always,
                 );

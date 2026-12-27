@@ -810,6 +810,10 @@ impl HexApp {
             Some(own) => self.engine_window_frame(&mut with_input(c, &own), dt),
             None => self.engine_window_frame(c, dt),
         }
+        let size = vec2(c.viewport.width, c.viewport.height);
+        if let Some(wait) = self.start_watch_scene(c, size) {
+            c.commands.request_redraw_after(wait);
+        }
         let left: Vec<_> = self.queue.drain().collect();
         self.queue.extend(waiting.into_iter().chain(left));
         self.engine_state.windows.at_work = false;

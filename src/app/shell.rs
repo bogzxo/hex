@@ -838,16 +838,8 @@ impl HexApp {
         self.shell_state.palette_dirty = true;
     }
 
-    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: restyles the welcome page and refreshes the menus, the palette and the layout.
+    /// Call after the workbench theme changed and `Theme::apply_to_ui` ran: refreshes the menus, the palette and the layout.
     pub(super) fn shell_on_theme_changed(&mut self) {
-        self.welcome
-            .set_plain_mode(&mut self.ui, false, &self.theme);
-        self.welcome
-            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
-        // The two calls above return early when the page and the list are the same as before, which
-        // is every live theme switch, so the page is painted in the new colours here.
-        self.welcome.apply_theme(&mut self.ui, &self.theme);
-        self.chrome_welcome_dirty();
         self.shell_state.menu_dirty = true;
         self.shell_state.palette_dirty = true;
         self.layout_dirty = true;

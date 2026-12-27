@@ -332,7 +332,7 @@ mod tests {
         app(&mut window).guidance_set_problems(vec![item].into());
         let end = Instant::now() + Duration::from_secs(20);
         // Rests over the name until a card is there that says so.
-        let rest = |window: &mut Window, says: fn(&HoverInfo) -> bool| {
+        let rest = |window: &mut Window, what: &str, says: fn(&HoverInfo) -> bool| {
             let mut over = Vec2::ZERO;
             loop {
                 let word = app(window).with_mounted_editor(|ed| ed.word_bounds(place)).flatten().expect("on screen").center();
@@ -343,14 +343,16 @@ mod tests {
                 window.frame();
                 let services = app(window).with_mounted_editor(|ed| (ed.services().hover().cloned(), ed.services().hover_button()));
                 let (card, button) = services.expect("the editor");
-                if let Some(card) = card.filter(says) {
+                if let Some(card) = card.clone().filter(says) {
                     return (card, button);
                 }
-                assert!(Instant::now() < end, "no such card");
+                let app = app(window);
+                let known = app.guidance_known().0.len();
+                assert!(Instant::now() < end, "no card with {what}, {known} problems are known, fixes asked at {:?}, {card:?}", app.intelligence_state.card_fix.about);
                 std::thread::sleep(Duration::from_millis(10));
             }
         };
-        let (card, _) = rest(&mut window, |card| card.problem.is_some());
+        let (card, _) = rest(&mut window, "the problem", |card| card.problem.is_some());
         let problem = card.problem.expect("the problem");
         // What Hex knows about it in plain words stands first, and what the compiler says below.
         assert_eq!((problem.title.as_str(), card.source.as_str(), card.action.as_str()), ("The value here is not of the type that is expected.", "rustc", ""));
@@ -367,7 +369,7 @@ mod tests {
             pending: None,
             offered: Some(CodeActionsSession { mark, actions }),
         };
-        let (card, _) = rest(&mut window, |card| !card.action.is_empty());
+        let (card, _) = rest(&mut window, "its fix", |card| !card.action.is_empty());
         assert_eq!((card.action.as_str(), card.keys.len()), ("Write two", 0));
 
         // The caret goes to the name once a key of the card is used.
@@ -376,7 +378,7 @@ mod tests {
         app(&mut window).card_place_caret();
         assert_eq!(caret(&mut window), place.start);
 
-        let (_, button) = rest(&mut window, |card| !card.action.is_empty());
+        let (_, button) = rest(&mut window, "its fix", |card| !card.action.is_empty());
         let button = button.expect("the button").center();
         window.frame();
         for phase in [Phase::Move, Phase::Down, Phase::Up] {

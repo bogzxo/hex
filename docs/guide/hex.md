@@ -4,6 +4,14 @@ Everything Hex can do has a name. **Ctrl+Shift+P** opens the list of all of it: 
 
 On a Mac, Cmd takes the place of Ctrl.
 
+## The start screen
+
+While no file is open, Hex shows what you worked on last. The large card is your last project, with its scene or the lines you were at, and **Enter** or a click goes on there. The arrow keys go to the others. **Remove from Recent** in the menu of a card, or **Delete**, takes one away, together with the small image and the few words that Hex keeps of it in its own folder. The project itself stays as it is.
+
+With nothing opened yet, the cards are things to begin with. The first of them opens a small game in which you change one number and watch the hero jump higher.
+
+At the left are new files and projects, opening and cloning, and below them the first steps, one at a time. A right click on the step hides them.
+
 ## Four workspaces
 
 The switch is at the top of the window.
@@ -154,6 +162,8 @@ The button with the four corners at the right end of the panel gives it the plac
 PowerShell, Git Bash and the Command Prompt tell Hex where each command begins, how it ended and which folder they are in. So the line that you type is coloured and its words are completed, and the palette has **Terminal: Go to Previous Command**, **Terminal: Copy Output of Last Command** and **Terminal: Run Last Command Again**. Nothing in the files of your shell is changed for it. Zsh, Fish and the shells of WSL start as they are, and so does every other one once **Shell integration** is off in the settings.
 
 When Hex wants to know something, such as whether it may run the code of a folder, it asks in the lower right corner. The question stays until you answer or close it. **Ctrl+Shift+A** gives it the keyboard, where the arrow keys go through the answers. Everything it has said is behind the bell at the lower right.
+
+**Ctrl+Shift+M** opens Problems, which lists by file what language servers and the last build found. A click or **Enter** goes to the place. A press on **Errors**, **Warnings** or **Notes** above the list hides them or shows them again. Where Hex knows a problem, its line says it in plain words and has two icons at its end, one for the repair and one for the words of the compiler.
 
 ## Try the rules of a game
 

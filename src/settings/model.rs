@@ -1113,7 +1113,7 @@ impl Default for HexSettings {
             visual_studio_keys: false,
             visual_studio_keys_chosen: false,
             welcome_done: String::new(),
-            welcome_checklist_hidden: true,
+            welcome_checklist_hidden: false,
             agents_list_folds: String::new(),
 
             mcp_server: true,
