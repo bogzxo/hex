@@ -928,7 +928,7 @@ mod tests {
         app.editor.finish_saves();
         let kept = std::fs::read_to_string(&other).expect("still there");
         assert_eq!(kept, "from outside, and longer\n");
-        assert!(app.documents_question().is_some(), "Hex asks which counts");
+        assert!(app.documents_question().is_some(), "HexRS asks which counts");
         let _ = std::fs::remove_dir_all(dir);
     }
 

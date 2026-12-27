@@ -1,6 +1,6 @@
 //! On-demand optional module manager matching C# `HexModuleCatalog` (`hex-module-v1`).
 //!
-//! Modules live separately from `hex-ide.exe` under `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\`
+//! Modules live separately from `hex-ide.exe` under `%LOCALAPPDATA%\HexRS\modules\<id>\<version>\`
 //! (else in `<exe_dir>\modules\<id>\` or `<exe_dir>\`, where a published Hex has the programs that come with it),
 //! keeping `hex-ide.exe` small, memory usage low, and `--no-module` / `--face=terminal` startup fast.
 
@@ -96,7 +96,7 @@ impl ModuleId {
             Self::Dusk => "Terminal Workspace",
             Self::Designer => "Layout Designer",
             Self::Notebooks => "Notebooks",
-            Self::Link => "Hex Link",
+            Self::Link => "HexRS Link",
             Self::Photos => "Image Viewer",
         }
     }
@@ -237,7 +237,7 @@ impl ModuleInstallState {
             Self::BuiltIn => "built-in",
             Self::Installed {
                 dev_fallback: true, ..
-            } => "comes with Hex",
+            } => "comes with HexRS",
             Self::Installed { .. } => "installed",
             Self::Downloading => "downloading",
             Self::Error(_) => "error",
@@ -387,7 +387,7 @@ impl ModuleRegistry {
         self.discovered
     }
 
-    /// Scans `%LOCALAPPDATA%\HexRust\modules\`, `<exe_dir>\modules\`, and dev fallback folders.
+    /// Scans `%LOCALAPPDATA%\HexRS\modules\`, `<exe_dir>\modules\`, and dev fallback folders.
     pub fn discover(&mut self) {
         self.discovered = true;
         let root = modules_root_dir();
@@ -421,7 +421,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 }
 
 /// Platform-appropriate user-writable module installation root:
-/// `%LOCALAPPDATA%\HexRust\modules` on Windows.
+/// `%LOCALAPPDATA%\HexRS\modules` on Windows.
 #[must_use]
 pub fn modules_root_dir() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("HEX_RUST_MODULES_DIR") {
@@ -503,7 +503,7 @@ fn discover_one(
 }
 
 /// Resolves an external module executable (such as `hidl` or `horizon-player`) by checking:
-/// 1. `%LOCALAPPDATA%\HexRust\modules\<id>\<version>\<bin>`
+/// 1. `%LOCALAPPDATA%\HexRS\modules\<id>\<version>\<bin>`
 /// 2. `<exe_dir>\modules\<id>\<bin>`
 /// 3. `<exe_dir>\<bin>`
 /// 4. [`own_builds`], in a Hex that is being worked on
@@ -553,7 +553,7 @@ pub(crate) fn own_builds() -> Option<&'static Path> {
     (cfg!(windows) && cfg!(debug_assertions)).then(|| Path::new(r"D:\Dev\rust\bin"))
 }
 
-/// Removes downloaded files for `id` under `%LOCALAPPDATA%\HexRust\modules\<id>`.
+/// Removes downloaded files for `id` under `%LOCALAPPDATA%\HexRS\modules\<id>`.
 pub fn uninstall_module(id: ModuleId) -> io::Result<bool> {
     let Some(root) = modules_root_dir() else {
         return Ok(false);
@@ -597,7 +597,7 @@ fn install_from_github(id: ModuleId) -> Result<(String, PathBuf), String> {
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
-            "User-Agent: HexRust",
+            "User-Agent: HexRS",
             &api_url,
         ])
         .output()

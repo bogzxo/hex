@@ -425,7 +425,7 @@ impl super::HexApp {
         let mut lines = vec![if calls == 0 {
             "No harness calls yet this session.".to_owned()
         } else {
-            format!("{calls} harness calls through Hex so far this session.")
+            format!("{calls} harness calls through HexRS so far this session.")
         }];
         if let Ok(exe) = std::env::current_exe() {
             lines.push(mcp::connect_hint(&exe));
@@ -443,7 +443,7 @@ impl super::HexApp {
             Some(PathBuf::from(configured))
         };
         let Some(dir) = dir else {
-            self.set_status("Hex has no data folder to open.", true);
+            self.set_status("HexRS has no data folder to open.", true);
             return;
         };
         if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open_in_shell(&dir)) {

@@ -344,7 +344,7 @@ impl HexApp {
         };
         let (Some(folder), Some(storage)) = (self.snippets_folder(), self.session_state.storage.clone())
         else {
-            self.set_status("Hex has no folder for settings here, so it can't keep snippets.", true);
+            self.set_status("HexRS has no folder for settings here, so it can't keep snippets.", true);
             return;
         };
         let path = folder.join(format!("{language}.json"));

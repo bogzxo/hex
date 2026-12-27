@@ -717,7 +717,7 @@ fn run_local(request: &TurnRequest, tx: &Sender<DriverEvent>, cancel: &AtomicBoo
     };
     let mut messages: Vec<Value> = vec![json!({
         "role": "system",
-        "content": "You are an agent inside the Hex IDE, helping with the code of the open workspace. Answer plainly."
+        "content": "You are an agent inside HexRS, helping with the code of the open workspace. Answer plainly."
     })];
     for (role, text) in &request.history {
         messages.push(json!({ "role": role, "content": text }));
@@ -809,7 +809,7 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
     };
     if secure {
         return Err(
-            "an https address can't be used, Hex talks plain http to a server on your network. Use the server's http address."
+            "an https address can't be used, HexRS talks plain http to a server on your network. Use the server's http address."
                 .to_owned(),
         );
     }

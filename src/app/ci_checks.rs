@@ -214,7 +214,7 @@ mod tests {
             false => folder.join("held").exists(),
         });
         drop(checks);
-        until("it ends with Hex, and so does what it started", || is_over(&folder));
+        until("it ends with HexRS, and so does what it started", || is_over(&folder));
         assert_eq!(count(), 3);
         let _ = std::fs::remove_dir_all(&folder);
     }

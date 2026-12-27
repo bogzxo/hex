@@ -2064,7 +2064,7 @@ impl SettingsPanel {
             }
             Err(appearance::PresetError::BuiltIn) => self.presets_changed(
                 StatusTone::Error,
-                format!("{name} is one of Hex's own presets and cannot be overwritten."),
+                format!("{name} is one of HexRS's own presets and cannot be overwritten."),
                 None,
             ),
         }

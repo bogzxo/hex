@@ -231,7 +231,7 @@ impl Running {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("a Hex to kill");
+            .expect("a HexRS to kill");
         let mut said = BufReader::new(child.stdout.take().expect("what it says")).lines();
         while said.next().expect("it lives").expect("a line") != "open" {}
         Self {
@@ -600,7 +600,7 @@ fn a_file_that_is_gone_comes_back_as_a_tab_with_its_name() {
 fn a_copy_that_can_not_be_read_stays_and_hex_says_where() {
     let folder = Folder::new("torn");
     let gone = folder.backups().join("run-1-1");
-    fs::create_dir_all(&gone).expect("a folder of a Hex that is gone");
+    fs::create_dir_all(&gone).expect("a folder of a HexRS that is gone");
     fs::write(gone.join("0.hor"), [0x2f, 0x2f, 0xff, 0xfe, 0x00]).expect("a torn copy");
     let mut next = hex(&folder.0);
     let left = copies(&folder.backups().join("unreadable"));
@@ -628,7 +628,7 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
         .flatten()
         .map(|item| item.path())
         .find(|path| path.is_dir())
-        .expect("the folder of this Hex");
+        .expect("the folder of this HexRS");
     fs::remove_dir(&mine).expect("removed");
     fs::write(&mine, "").expect("in the way");
     window.types("x");
@@ -641,7 +641,7 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
         }
     };
     wait(&mut window, &|window| {
-        said(window).contains("Hex can't keep a copy of the unsaved text of main.rs")
+        said(window).contains("HexRS can't keep a copy of the unsaved text of main.rs")
     });
     fs::remove_file(&mine).expect("out of the way");
     wait(&mut window, &|_| copies(&folder.backups()).len() == 1);
@@ -739,7 +739,7 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     fs::create_dir_all(folder.0.join("data")).expect("a folder");
     fs::write(folder.backups(), "").expect("in the way");
     let mut window = hex(&folder.0);
-    assert!(said(&mut window).contains("Hex can't keep a copy of your unsaved text"));
+    assert!(said(&mut window).contains("HexRS can't keep a copy of your unsaved text"));
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
     window.frame();
@@ -816,7 +816,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
         let _held = hold.lock().expect("the disk");
         busy.send(()).expect("somebody waits");
         // Free only a while after Hex began to close, however long the PC takes to get there.
-        is_closing.recv().expect("Hex closes");
+        is_closing.recv().expect("HexRS closes");
         std::thread::sleep(Duration::from_millis(300));
     });
     is_busy.recv().expect("busy");
@@ -903,7 +903,7 @@ fn a_full_disk_is_said_plainly() {
     );
     assert_eq!(
         crate::settings::no_copy(&[], &full),
-        "Hex can't keep a copy of your unsaved text, the disk is full. Save your files, or free some space."
+        "HexRS can't keep a copy of your unsaved text, the disk is full. Save your files, or free some space."
     );
     let names = ["main.rs".to_owned(), "lib.rs".to_owned()];
     let of_two = crate::settings::no_copy(&names, &full);

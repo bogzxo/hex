@@ -11,8 +11,8 @@ use crate::trust_record::{Kind, Record};
 
 pub const TRUST_FILE: &str = "trusted_extensions.hor";
 const KIND: Kind = Kind { word: "trusted_extensions", about: ABOUT };
-const ABOUT: &str = "// The extensions that may run, each with the checksum of its files when it was trusted. Hex writes this, and takes\n\
-                     // nothing from it if anything in it is wrong. Extensions in Hex shows them and takes the trust back.\n";
+const ABOUT: &str = "// The extensions that may run, each with the checksum of its files when it was trusted. HexRS writes this, and takes\n\
+                     // nothing from it if anything in it is wrong. Extensions in HexRS shows them and takes the trust back.\n";
 
 /// How far an extension of the user is trusted, as the list of extensions shows it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

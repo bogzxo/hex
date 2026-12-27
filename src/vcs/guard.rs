@@ -124,12 +124,12 @@ fn goes_on_without_commands(folder: &Path) -> Result<(), String> {
     let steps = match fs::read(own.join("rebase-merge/git-rebase-todo")) {
         Ok(steps) => steps,
         Err(error) if super::layout::is_missing(&error) => return Ok(()),
-        Err(error) => return Err(format!("Hex can't read the steps of the rebase. {error}")),
+        Err(error) => return Err(format!("HexRS can't read the steps of the rebase. {error}")),
     };
     let steps = String::from_utf8_lossy(&steps);
     let mut words = steps.lines().filter_map(|step| step.split_whitespace().next());
     if words.any(|word| ["exec", "x"].iter().any(|command| word.eq_ignore_ascii_case(command))) {
-        return Err("This rebase has commands among its steps, which Hex doesn't run. \
+        return Err("This rebase has commands among its steps, which HexRS doesn't run. \
                     Go on with `git rebase --continue` in the terminal."
             .to_owned());
     }
@@ -202,7 +202,7 @@ fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
         }
         if off.len() > before && !is_text {
             return Err(format!(
-                "The config of this repository names a program in a way that Hex can't switch off ({}), so Hex doesn't ask \
+                "The config of this repository names a program in a way that HexRS can't switch off ({}), so HexRS doesn't ask \
                  git about it",
                 listed(&off[before..])
             ));
@@ -274,12 +274,12 @@ impl LeftOut {
     /// What to know before a push, with the command that does what Hex leaves out.
     pub fn told_of_push(&self) -> Option<String> {
         let mode = self.push_mode?;
-        Some(format!("Push in Hex doesn't check or push the submodules. This does: git push --recurse-submodules={mode}"))
+        Some(format!("Push in HexRS doesn't check or push the submodules. This does: git push --recurse-submodules={mode}"))
     }
 
     /// The same for a switch or a pull. A commit of everything would otherwise take the submodules back unnoticed.
     pub fn told_of_switch(&self) -> Option<String> {
-        let told = "After a switch or a pull in Hex the submodules stay as they were. This brings them along: git submodule update --recursive";
+        let told = "After a switch or a pull in HexRS the submodules stay as they were. This brings them along: git submodule update --recursive";
         self.follows.then(|| told.to_owned())
     }
 
@@ -287,7 +287,7 @@ impl LeftOut {
     pub fn told(&self, name: &str, fetches: bool) -> Option<String> {
         let mut parts = Vec::new();
         if !self.look.is_empty() {
-            parts.push(format!("Hex shows it without what its own config would start for that ({})", listed(&self.look)));
+            parts.push(format!("HexRS shows it without what its own config would start for that ({})", listed(&self.look)));
         }
         if fetches && !self.fetch.is_empty() {
             let why = listed(&self.fetch);
@@ -996,7 +996,7 @@ mod tests {
             scratch.config(&format!("filter.x{at}\u{202e}.clean"), "cat");
         }
         let told = LeftOut::of(&scratch.root).told("repo", true).unwrap();
-        assert_eq!(told, "repo: Hex shows it without what its own config would start for that \
+        assert_eq!(told, "repo: HexRS shows it without what its own config would start for that \
                           (filter.x0?.clean, filter.x1?.clean, filter.x2?.clean and 2 more).");
     }
 

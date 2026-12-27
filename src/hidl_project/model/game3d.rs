@@ -210,7 +210,7 @@ fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
         TypingMode::Strict => "strict",
     };
     format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
+        "// HIDL v1 Project Manifest (managed by HexRS)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n{GAME_FIELDS}}}\n"
     )
 }
 

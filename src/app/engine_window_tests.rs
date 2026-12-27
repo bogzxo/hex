@@ -238,7 +238,7 @@ fn a_list_to_choose_from_opens_in_the_window_that_asks() {
     both.frames(4);
     let open = both.app().editor.active_path().and_then(|path| Some(path.file_name()?.to_owned()));
     let said = both.app().shell_said();
-    assert_eq!(open.as_deref(), Some("Other.hor".as_ref()), "a script opens in the window with the code; Hex says {said}");
+    assert_eq!(open.as_deref(), Some("Other.hor".as_ref()), "a script opens in the window with the code; HexRS says {said}");
     assert!(both.engine.is_some(), "and the other window stays");
 
     // The palette of the one closes for the palette of the other.
@@ -274,7 +274,7 @@ fn the_project_remembers_its_window() {
     let asked = again.asked.as_ref().expect("the workspace is out again");
     let bounds = asked.bounds.expect("a place");
     assert_eq!((bounds.x, bounds.y, bounds.width, bounds.height, bounds.maximized), (-3800, 40, 1600, 900, true));
-    assert!(!asked.takes_keyboard, "somebody who starts Hex types into the code");
+    assert!(!asked.takes_keyboard, "somebody who starts HexRS types into the code");
     assert!(!again.app().engine_active());
 
     // Docked, it stays in at the next start.

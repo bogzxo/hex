@@ -16,7 +16,7 @@ pub struct FileArg {
     pub column: Option<usize>,
 }
 
-/// Parsed launch options for the Hex IDE window.
+/// What the command line asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaunchOptions {
     pub folder: Option<PathBuf>,
@@ -52,6 +52,8 @@ pub struct LaunchOptions {
     pub exit_after: bool,
     /// `--enable-module` / `--no-module` / `--disable-module`, in the order given.
     pub module_overrides: Vec<ModuleOverride>,
+    /// What there is to say once the window is there, about something that went wrong before.
+    pub notice: Option<String>,
 }
 
 /// One `--enable-module`, `--no-module` or `--disable-module` entry.
@@ -84,18 +86,19 @@ impl Default for LaunchOptions {
             terminal_cwd: None,
             exit_after: false,
             module_overrides: Vec::new(),
+            notice: None,
         }
     }
 }
 
 pub const HELP_TEXT: &str = "\
-Hex IDE (Rust / Horizon)
+HexRS, a code editor and the editor of the Horizon engine
 
 USAGE:
   hex-ide [OPTIONS] [PATHS...]
 
 Any path on its own is a file to open or a folder to open as the workspace, from wherever
-Hex was started. Dropping files or a folder on the exe is the same as naming them.
+HexRS was started. Dropping files or a folder on the exe is the same as naming them.
 
 PATHS:
   file[:line[:col]]       Open file (optionally at 1-based line and column)
@@ -107,7 +110,7 @@ OPTIONS:
   -g, --goto <FILE:L:C>   Open file at line and column
   --line <N>              Line for the files of --open
   --diff <LEFT> <RIGHT>   Open a side-by-side comparison of two files
-  -n, --window            A window of its own rather than the Hex that's running
+  -n, --window            A window of its own rather than the HexRS that's running
   --fresh                 Start clean: no workspace, tabs, backups or last file of before
   --view <design|code|table>  Which view the first file comes up in
   --face <code|engine|agentic|terminal>   Which workspace to start in
@@ -117,7 +120,7 @@ OPTIONS:
   --scale <FACTOR>        How big the UI is drawn, 1 as it comes
   --no-ai                 This run without any of the agents
   --mcp                   MCP server up for agents
-  --link                  Hex Link on for this run
+  --link                  HexRS Link on for this run
   --link-port <N>         The port Link listens on for this run
   --enable-module <ID[,...]>  Enable optional modules for this run
   --no-module <ID[,...]>  Disable optional modules for this run (alias: --disable-module)

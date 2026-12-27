@@ -1,5 +1,5 @@
-//! Hex's own floating windows: Settings (`Ctrl+,`), which has the keyboard shortcuts (`Ctrl+K Ctrl+S`) too, About,
-//! What's Changed and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
+//! The floating windows of HexRS itself: Settings (`Ctrl+,`), which has the keyboard shortcuts (`Ctrl+K Ctrl+S`) too, About
+//! and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
 //! widgets below, mounted on first use and ordered by the window stack (`windows.rs`).
 
 use std::path::Path;
@@ -14,18 +14,16 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 use horizon_ui::{Action, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 
 use super::HexApp;
-use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::windows::{Mounted, mount_window};
 use crate::bridge::AppAction;
 use crate::settings::{SettingsPanel, SettingsPanelTab, save_to, write_keys_hor};
-use crate::look::mark;
+use crate::look::{Look, icon, mark, space, text};
 
 const SETTINGS_MIN_W: f32 = 640.0;
 const SETTINGS_MIN_H: f32 = 420.0;
 const SETTINGS_MAX_W: f32 = 1500.0;
 const SETTINGS_MAX_H: f32 = 1000.0;
 const ABOUT_H: f32 = 296.0;
-const RELEASE_H: f32 = 460.0;
 const HIDL_REF_H: f32 = 520.0;
 
 /// The footer buttons of the Settings window.
@@ -37,11 +35,10 @@ pub(in crate::app) const SETTINGS_KEYS_COMMAND: u64 = 0x4845_5802;
 pub(in crate::app) struct SubwindowsState {
     settings: Option<Mounted>,
     about: Option<Mounted>,
-    whats_changed: Option<Mounted>,
     hidl_ref: Option<Mounted>,
 }
 
-// ---- About Hex (440×296 fixed size) -------------------------------------------------------------
+// ---- About ---------------------------------------------------------------------------------------
 
 struct AboutWindow;
 
@@ -55,140 +52,26 @@ impl Widget for AboutWindow {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        let t = ctx.theme;
-        let c = &mut *ctx.canvas;
-        {
-            let cx = b.x + b.width * 0.5;
-            let side = 72.0;
-            mark::paint(c, Rect::new(cx - side * 0.5, b.y + 26.0, side, side), 1.0);
-            let title = format!("Hex 3  ·  {RELEASE_VERSION} {RELEASE_NAME}");
-            let tw = ctx.font.measure(&title, 18.0).x;
-            c.text(
-                ctx.font,
-                &title,
-                Vec2::new(cx - tw * 0.5, b.y + 112.0),
-                18.0,
-                t.text,
-            );
-            let sub = "Built on Rust Horizon Engine  ·  HIDL v1";
-            let sw = ctx.font.measure(sub, 12.5).x;
-            c.text(
-                ctx.font,
-                sub,
-                Vec2::new(cx - sw * 0.5, b.y + 144.0),
-                12.5,
-                t.accent,
-            );
-            let build = format!(
-                "Target: {} / {}  ·  {}",
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                if cfg!(debug_assertions) {
-                    "Debug build"
-                } else {
-                    "Release build"
-                }
-            );
-            let bw = ctx.font.measure(&build, 11.5).x;
-            c.text(
-                ctx.font,
-                &build,
-                Vec2::new(cx - bw * 0.5, b.y + 178.0),
-                11.5,
-                t.muted,
-            );
-            let note = "Code editor, visual layout designer, terminal & agent workspace.";
-            let nw = ctx.font.measure(note, 11.0).x;
-            c.text(
-                ctx.font,
-                note,
-                Vec2::new(cx - nw * 0.5, b.y + 206.0),
-                11.0,
-                t.muted.with_alpha(0.85),
-            );
-        }
-    }
-
-    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
-        if matches!(event.event, InputEvent::Scroll(_)) {
-            ctx.consume();
-        }
-    }
-}
-
-// ---- What's Changed / Release Notes -------------------------------------------------------------
-
-const WHATS_CHANGED_NOTES: &[(&str, &str)] = &[
-    (
-        "Horizon Aero Blue Chrome",
-        "Active mode pills, toggles, primary buttons, and Activity Bar indicators align with 4.0.9 Adderall while keeping the orange H brand icon.",
-    ),
-    (
-        "Floating Settings & Tool Windows",
-        "Settings (Ctrl+,), Keyboard Shortcuts (Ctrl+K Ctrl+S), About Hex, Release Notes, and HIDL Reference open in draggable, resizable floating windows.",
-    ),
-    (
-        "Appearance Presets & OS Overrides",
-        "Save custom Theme + Mode + Material presets, undo the last preset change in one click, and see system accessibility overrides.",
-    ),
-    (
-        "Bottom-Right Liquid Glass Quick Note",
-        "Cite the active file and line with clickable jump-back chips, saved globally to quick_note.md.",
-    ),
-    (
-        "In-Compositor Sheets & Animated Toasts",
-        "Unsaved close prompts drop smoothly beneath the title bar; toasts slide in, pause on hover, and swipe right to dismiss.",
-    ),
-];
-
-struct WhatsChangedWindow {}
-
-impl WhatsChangedWindow {
-    fn new() -> Self {
-        Self {}
-    }
-}
-
-impl Widget for WhatsChangedWindow {
-    fn focusable(&self) -> bool {
-        true
-    }
-
-    fn measure(&self, _font: &Font, available: Vec2) -> Vec2 {
-        available
-    }
-
-    fn paint(&self, ctx: &mut Paint<'_>) {
-        let b = ctx.bounds;
-        let t = ctx.theme;
-        let c = &mut *ctx.canvas;
-        {
-            let mut y = b.y + 18.0;
-            let w = b.width - 40.0;
-            for (heading, body) in WHATS_CHANGED_NOTES {
-                c.text(ctx.font, heading, Vec2::new(b.x + 20.0, y), 13.5, t.accent);
-                y += ctx.font.line_height(13.5) + 4.0;
-                for range in ctx.font.wrap(body, 12.0, w) {
-                    let line = &body[range];
-                    c.text(
-                        ctx.font,
-                        line,
-                        Vec2::new(b.x + 20.0, y),
-                        12.0,
-                        t.text.with_alpha(0.92),
-                    );
-                    y += ctx.font.line_height(12.0) + 2.0;
-                }
-                y += 12.0;
-            }
-            c.text(
-                ctx.font,
-                "Esc to close",
-                Vec2::new(b.x + 20.0, b.bottom() - 24.0),
-                11.0,
-                t.muted,
-            );
+        let (t, middle) = (ctx.theme, ctx.bounds.center().x);
+        let side = icon::MARK;
+        let mut at = ctx.bounds.y + space::APART;
+        mark::paint(ctx.canvas, Rect::new(middle - side * 0.5, at, side, side), 1.0);
+        at += side + space::EDGE;
+        let system = match std::env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            _ => "Linux",
+        };
+        let build = if cfg!(debug_assertions) { ", debug build" } else { "" };
+        for (said, size, color) in [
+            (format!("HexRS {}", crate::SHORT_VERSION), text::PAGE, t.ink()),
+            ("A code editor and the editor of the Horizon engine".to_owned(), text::NAME, t.ink()),
+            (format!("Version {}, {system} {}{build}", crate::VERSION, std::env::consts::ARCH), text::SIDE, t.quiet()),
+            ("Free and open source, MIT license".to_owned(), text::SIDE, t.quiet()),
+        ] {
+            let wide = ctx.font.measure(&said, size).x;
+            ctx.canvas.text(ctx.font, &said, Vec2::new((middle - wide * 0.5).round(), at), size, color);
+            at += ctx.font.line_height(size) + space::NEAR;
         }
     }
 
@@ -448,38 +331,17 @@ impl HexApp {
         }
     }
 
-    /// Opens the About Hex window.
     pub(in crate::app) fn subwindows_open_about(&mut self) {
         let window = match self.subwindows_state.about {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("About Hex")
+                let frame = FloatingWindow::new("About HexRS")
                     .with_icon("info")
                     .with_size(WindowSize::Small)
                     .with_height(ABOUT_H)
                     .with_body_padding(0.0);
                 let window = mount_window(&mut self.ui, frame, AboutWindow);
                 self.subwindows_state.about = Some(window);
-                window
-            }
-        };
-        self.window_show(window);
-    }
-
-    /// Opens the 4.0.9 Adderall Release Notes / What's Changed subwindow.
-    pub(in crate::app) fn subwindows_open_whats_changed(&mut self) {
-        let window = match self.subwindows_state.whats_changed {
-            Some(window) => window,
-            None => {
-                let title = format!("What's New in Hex {RELEASE_VERSION} {RELEASE_NAME}");
-                let frame = FloatingWindow::new(title)
-                    .with_icon("history")
-                    .with_size(WindowSize::Small)
-                    .with_height(RELEASE_H)
-                    .with_body_padding(0.0)
-                    .with_resizable(vec2(420.0, 300.0));
-                let window = mount_window(&mut self.ui, frame, WhatsChangedWindow::new());
-                self.subwindows_state.whats_changed = Some(window);
                 window
             }
         };
@@ -567,7 +429,6 @@ impl HexApp {
             "settings.open_file" => self.subwindows_open_settings_file(),
             "keybindings.open_file" => self.subwindows_open_keys_file(),
             "help.about" => self.subwindows_open_about(),
-            "help.whats_changed" | "help.release_notes" => self.subwindows_open_whats_changed(),
             // `help.hidl` is what the Help menu and the Welcome footer send.
             "help.hidl" | "help.hidl_reference" | "help.language_reference" => {
                 self.subwindows_open_hidl_reference();

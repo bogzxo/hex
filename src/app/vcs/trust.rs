@@ -40,7 +40,7 @@ impl HexApp {
         self.vcs_state.has_read_trusted = true;
         let Some(folder) = super::super::session::rust_hex_data_dir() else { return };
         for why in trust::keep_in(&folder) {
-            let text = format!("Hex can't read which repositories you trust, so it asks again. {why}");
+            let text = format!("HexRS can't read which repositories you trust, so it asks again. {why}");
             self.shell_notify(NoticeSeverity::Warning, text, vec![]);
         }
         // A single file can have been opened before.
@@ -117,7 +117,7 @@ impl HexApp {
     pub(in crate::app) fn vcs_stop_trusting(&mut self, about: About, place: &str) {
         match trust::take_back(about, place) {
             Ok(()) => self.set_status(format!("{place} isn't trusted any more."), false),
-            Err(why) => self.set_status(format!("It is trusted again when Hex starts the next time. {why}"), true),
+            Err(why) => self.set_status(format!("It is trusted again when HexRS starts the next time. {why}"), true),
         }
         self.vcs.borrow_mut().request_refresh_all();
     }
@@ -150,7 +150,7 @@ fn text_of(question: &Question) -> (String, String) {
              these files changes."
         }
         (true, false) => "If you trust it, programs of this project may run. It holds until something of this changes.",
-        (false, _) => "Hex can't ask you to trust this, since it can't tell what would run.",
+        (false, _) => "HexRS can't ask you to trust this, since it can't tell what would run.",
     };
     (heading, message)
 }

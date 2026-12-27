@@ -161,7 +161,7 @@ fn start(folder: &Path, args: &[&str]) -> Window {
 
 /// Closes the window like the button in its corner.
 fn end(mut window: Window) {
-    assert!(window.0.close_requested(), "Hex does not close");
+    assert!(window.0.close_requested(), "HexRS does not close");
 }
 
 fn keys(window: &mut Window, keys: &str) {
@@ -173,7 +173,7 @@ fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bo
     let until = Instant::now() + LONG;
     while !done(app(window)) {
         let said = app(window).shell_said() + "\nGAME " + &said_by_the_game(app(window));
-        assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
+        assert!(Instant::now() < until, "waited for {what}; HexRS says {said}");
         window.frame();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -1409,7 +1409,7 @@ mod a_game_ends_with_the_hex_that_started_it {
             .env(TO_BE_ENDED, at)
             .stdout(Stdio::piped())
             .spawn()
-            .expect("a Hex to end");
+            .expect("a HexRS to end");
         let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
         let game = said
             .map_while(Result::ok)

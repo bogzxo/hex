@@ -1471,7 +1471,7 @@ impl HexApp {
         }
 
         // Title bar (frameless desktop chrome)
-        let mut bar = TitleBar::new("Hex");
+        let mut bar = TitleBar::new("HexRS");
         bar.height = TITLE_BAR_H;
         bar.window_buttons = !cfg!(target_os = "macos");
         let title_bar = self.ui.add(bar);
@@ -2124,7 +2124,7 @@ impl HexApp {
         } else {
             (
                 format!(
-                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until Hex quits. Switch workspace?"
+                    "The merge editor has unsaved results: {list}. Switching workspace closes it; the results stay as a draft until HexRS quits. Switch workspace?"
                 ),
                 "Switch Workspace",
             )
@@ -4195,8 +4195,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Preferences",
         ),
         make("help.hidl", "Help: HIDL Reference", "Help"),
-        make("help.release_notes", "Help: Release Notes", "Help"),
-        make("help.about", "Help: About Hex", "Help"),
+        make("help.release_notes", "Help: New in HexRS", "Help"),
+        make("help.about", "Help: About HexRS", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
         make("view.show_all_tools", "View: Show All Tools", "View"),
         make("hex.lightness", "Help: Performance Overview", "Help"),
@@ -4227,26 +4227,26 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Terminal: New Terminal with Profile...",
             "Terminal",
         ),
-        make("modules.list", "Modules: Show Status", "Hex"),
+        make("modules.list", "Modules: Show Status", "HexRS"),
         make(
             "modules.install.hidl",
             "Modules: Install HIDL Toolchain",
-            "Hex",
+            "HexRS",
         ),
         make(
             "modules.uninstall.hidl",
             "Modules: Uninstall HIDL Toolchain",
-            "Hex",
+            "HexRS",
         ),
         make(
             "modules.install.horizon",
             "Modules: Install Horizon Engine",
-            "Hex",
+            "HexRS",
         ),
         make(
             "modules.uninstall.horizon",
             "Modules: Uninstall Horizon Engine",
-            "Hex",
+            "HexRS",
         ),
     ]
     .into_iter()

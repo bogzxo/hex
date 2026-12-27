@@ -29,11 +29,14 @@ use crate::hidl_project::{
 pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.md");
 /// The command that opens the page about extensions.
 pub(super) const EXTENSIONS_GUIDE: &str = "help.extensions";
-/// The guides of the Help menu: the command, the name of the page and its text.
-const GUIDES: [(&str, &str, &str); 3] = [
-    ("help.guide", "Getting Started with Hex", include_str!("../../docs/guide/hex.md")),
+/// The command that opens the change log.
+pub(super) const CHANGE_LOG: &str = "help.release_notes";
+/// The pages of the Help menu: the command, the name of the page and its text.
+const GUIDES: [(&str, &str, &str); 4] = [
+    ("help.guide", "Getting Started with HexRS", include_str!("../../docs/guide/hex.md")),
     ("help.first_3d_game", "Your First 3D Game", GUIDE_3D),
     (EXTENSIONS_GUIDE, "Writing an Extension", include_str!("../../../hidl/docs/spec/v1/extensions.md")),
+    (CHANGE_LOG, "New in HexRS", include_str!("../../CHANGELOG.md")),
 ];
 
 /// Per-instance host state for HIDL project wizard & visual `project.hor` editor.
@@ -64,7 +67,7 @@ impl HexApp {
             },
             CommandDescriptor {
                 id: "help.guide",
-                label: "Help: Getting Started with Hex",
+                label: "Help: Getting Started with HexRS",
                 category: "Help",
                 shortcut: "",
                 action: AppAction::RunCommand("help.guide".to_owned()),
@@ -362,7 +365,7 @@ mod tests {
         let mut window = Window(horizon::GameEngine::new(Default::default()));
         window.0.set_scene(hex);
         window.frame();
-        let twice = [None, Some("the guide of an older Hex")];
+        let twice = [None, Some("the guide of an older HexRS")];
         for (old, (command, title, text)) in twice.into_iter().flat_map(|old| GUIDES.map(|guide| (old, guide))) {
             let file = folder.join(format!("guides/{title}.md"));
             if let Some(old) = old {

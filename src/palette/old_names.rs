@@ -44,6 +44,7 @@ pub(crate) const OLD_NAMES: &[(&str, &str)] = &[
     ("go.recent_tab", "Go: Last Used Tab"),
     ("go.recent_tab_back", "Go: Tab Used Longest Ago"),
     ("help.guide", "Help: Finding Your Way Around Hex"),
+    ("help.release_notes", "Help: Release Notes"),
     ("hex.lightness", "Help: Proof of Lightness"),
     ("hidl.values", "Show HIDL Values"),
     ("preferences.look", "Preferences: Look / Material"),

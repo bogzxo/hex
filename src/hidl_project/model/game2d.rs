@@ -193,7 +193,7 @@ fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
         TypingMode::Strict => "strict",
     };
     let mut out = format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
+        "// HIDL v1 Project Manifest (managed by HexRS)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
     );
     for line in GAME_FIELDS.lines() {
         out.push_str("    ");

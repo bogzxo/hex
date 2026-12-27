@@ -1,4 +1,4 @@
-//! Hex IDE built natively in Rust on the Horizon 2D engine and Horizon.UI.
+//! HexRS, a code editor and the editor of the Horizon engine.
 //!
 //! Feature modules are owned independently and registered here as they land on disk.
 
@@ -36,6 +36,12 @@ pub mod vcs;
 mod words;
 pub mod workspace;
 
+/// The version as a program needs it, such as 5.0.0.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version as people say it, such as 5.0.
+pub const SHORT_VERSION: &str = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
+
+pub use profile::{FOLDER as PROFILE_FOLDER, begin as take_earlier_settings_along};
 pub use app::{CodeWindow, EngineWindow, HexApp, LaunchOptions};
 pub use bridge::{
     ActionQueue, AppAction, AppSnapshot, BottomTab, CommandDescriptor, DiagnosticItem,

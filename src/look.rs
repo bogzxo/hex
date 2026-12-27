@@ -88,6 +88,8 @@ pub mod icon {
     pub const USUAL: f32 = 16.0;
     /// The arrow that folds a part, and the one of a field with a list.
     pub const ARROW: f32 = 12.0;
+    /// The mark beside the name of the program.
+    pub const MARK: f32 = 80.0;
 }
 
 /// The parts of a control.

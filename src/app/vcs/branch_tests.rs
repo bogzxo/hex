@@ -260,7 +260,7 @@ fn changes_that_go_along_and_do_not_fit_stay_in_a_stash_that_the_card_names() {
     // The line is another one there, so they don't fit.
     until(&mut window, |app| app.vcs_state.offer.is_some());
     let failure = app(&mut window).vcs.borrow().last_failure().cloned().unwrap();
-    assert!(failure.why.starts_with("Your changes are in stash@{0} \"Stashed by Hex to switch to other\""), "{}", failure.why);
+    assert!(failure.why.starts_with("Your changes are in stash@{0} \"Stashed by HexRS to switch to other\""), "{}", failure.why);
     assert_eq!(failure.actions.len(), 1, "a second stash is not offered, {:?}", failure.actions);
     assert_eq!(git(&project, &["show", "stash@{0}:main.rs"]), "mine");
     assert_eq!(git(&project, &["show", "stash@{0}^3:new.rs"]), "new");

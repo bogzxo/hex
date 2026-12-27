@@ -8,7 +8,7 @@ From an empty folder to a game you can send to somebody. Nothing has to be model
 2. Type a name. This guide uses `Yard`.
 3. Click the card **3D Game** and press Enter.
 
-Hex opens the scene `scenes/Main.scene.hor`: a yard with walls, steps, five coins and a gate.
+HexRS opens the scene `scenes/Main.scene.hor`: a yard with walls, steps, five coins and a gate.
 
 Press **F5**, or **Play**. Click into the game so that it gets the mouse.
 
@@ -21,7 +21,7 @@ Press **F5**, or **Play**. Click into the game so that it gets the mouse.
 | Ctrl or C | Crouch |
 | V | See through the character's eyes, or from behind |
 
-Collect all five coins and the gate sinks into the ground. F5 in Hex stops the game.
+Collect all five coins and the gate sinks into the ground. F5 in HexRS stops the game.
 
 ## Look around in the scene
 
@@ -84,7 +84,7 @@ Under **Several blocks to start with** the menu has whole starting points, **Two
 
 ## Light
 
-A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only Hex shows. The game always has the scene's own light:
+A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only HexRS shows. The game always has the scene's own light:
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
@@ -126,7 +126,7 @@ The tab **Environment** beside the Inspector has all that is around a scene in o
 environment.blend_to(environments.after_the_rain, 20s);
 ```
 
-- The line at the bottom of the tab is this one after a click on a preset. Copying it for a preset that comes with Hex puts the file into the project.
+- The line at the bottom of the tab is this one after a click on a preset. Copying it for a preset that comes with HexRS puts the file into the project.
 - A preset changes only what its file says, and it can build on another one: `environment Dusk: environments.after_the_rain { time_of_day: 19 }`.
 - A value that a script sets on the way stays as the script has set it.
 
@@ -163,7 +163,7 @@ entity Cellar {
 
 ## What falls and what can be pushed
 
-Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `surface` of its collider, stone, wood or metal for example. While `surface` is `auto`, Hex goes by the names of its material and textures, and what tells nothing weighs as much as wood.
+Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `surface` of its collider, stone, wood or metal for example. While `surface` is `auto`, HexRS goes by the names of its material and textures, and what tells nothing weighs as much as wood.
 
 - A crate of one metre is a full block of wood to begin with, more than half a ton, and no player moves that. `hollow` says how much of it is empty, so `hollow: 0.85` makes a crate of it that can be pushed.
 - `mass` sets the kilograms yourself. As long as it is empty, the Inspector leaves it to size and material, and `friction` is the same.
@@ -188,13 +188,13 @@ A `Path3D` without a river is a line for whatever moves in the scene, such as a 
 
 ## Put in a model
 
-Drag a `.glb` file from the Explorer or the Finder into the viewport. Hex copies it into the folder `models` of the project and puts it into the scene. Textures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a thumbnail. A file of more than 32 MB gets its thumbnail once it is in a scene. Drag it from there into the viewport, and it stands on whatever is under the pointer.
+Drag a `.glb` file from the Explorer or the Finder into the viewport. HexRS copies it into the folder `models` of the project and puts it into the scene. Textures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a thumbnail. A file of more than 32 MB gets its thumbnail once it is in a scene. Drag it from there into the viewport, and it stands on whatever is under the pointer.
 
 A `.glb` file that has only animations is no model, so its card says how long the animation is, and the filter **Animations** shows all of them. Choose a character in the scene and drag the card into the viewport, and it plays on that character.
 
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
-The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.
+The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. HexRS guesses it from the model when the file doesn't say it.
 
 Plants sway in the wind, in the game and in the viewport while the button **Realtime** above it is on. The wind is that of the scene's environment.
 
@@ -230,7 +230,7 @@ A yard has gravel, cobbles and grass on one floor. `Terrain3D` lays up to four s
 3. Add another `TerrainLayer3D` for a third material and choose `green` as its **paint**.
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
 
-Hex keeps what you paint in an image in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
+HexRS keeps what you paint in an image in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
 The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `FootstepSound3D` each for grass, gravel and wood, twice so that they take turns. The **surface** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `FootstepSound3D` for another surface.
 
@@ -242,7 +242,7 @@ The player is `models/figure.glb`, a woman dressed for an adventure, with bones 
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Realtime** above the viewport is on, the character you select plays its clip there.
-- A clip can come from another file as well. Select the character and drop an `.fbx`, `.bvh` or `.glb` with clips on the viewport: it plays on your character at once, and **Import clip** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
+- A clip can come from another file as well. Select the character and drop an `.fbx`, `.bvh` or `.glb` with clips on the viewport: it plays on your character at once, and **Import clip** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, HexRS asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
 - In a script, `animator.play("run", 150ms)` goes over to another clip within 150 milliseconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_weight` says, and keeps both in step. `animator.play_layer("Chest", "wave", 200ms)` moves only one part of the character while the rest walks on.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
 - `animator.look_at("Head", place)` turns a head to something, and `animator.ik_to("RightHand", place)` puts a hand there. `animator.release_bone("Head")` ends it.
@@ -307,7 +307,7 @@ behaviour Door {
 
 The old scene stays on the screen while the new one is read, then it fades. `change_scene(scenes.cellar, fade: 0s)` cuts at once, which suits a restart of the same level.
 
-While you play in Hex, the scene that is open stays open, whichever one the game is in. The console says where the game went. What you change reaches the game when it is in the open scene.
+While you play in HexRS, the scene that is open stays open, whichever one the game is in. The console says where the game went. What you change reaches the game when it is in the open scene.
 
 `quit()` ends the game. **Escape** is the key of the action `quit`, so a menu needs only this:
 
@@ -319,7 +319,7 @@ on fixed_tick(dt) {
 
 While the game holds the mouse, Escape gives it back first. Pressed again it ends the game. A click into the game takes the mouse again.
 
-`on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in Hex. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
+`on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in HexRS. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
 
 ## Go on where you stopped
 
@@ -343,7 +343,7 @@ behaviour Exit {
 
 `load` gives `null` when nothing was saved yet, and `??` says what to begin with then. Numbers, texts, lists, maps and structs can be saved, an entity can't.
 
-A game you play in Hex keeps this in `.hex/save.json` of the project. Delete the file to begin from the start. A published game has a save of its own in the player's folder, and in a browser it is kept for the page's address.
+A game you play in HexRS keeps this in `.hex/save.json` of the project. Delete the file to begin from the start. A published game has a save of its own in the player's folder, and in a browser it is kept for the page's address.
 
 ## Change it while it runs
 
@@ -361,7 +361,7 @@ The game also stops where a script fails. Without a breakpoint the scripts run a
 
 **Publish...** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
 
-If a scene has light probes, Hex bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
+If a scene has light probes, HexRS bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
 
 An error in a script doesn't end a published game. The rest of it goes on, and the error is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
 

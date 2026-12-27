@@ -69,7 +69,7 @@ fn code(name: &str, text: &str, scale: f32, line: usize) -> (Window, std::path::
     // The line that says which tools are missing opens after that. Between two looks at the text it would be missed.
     let end = Instant::now() + Duration::from_secs(60);
     while app(&mut window).guidance_is_looking() {
-        assert!(Instant::now() < end, "Hex still looks for the tools");
+        assert!(Instant::now() < end, "HexRS still looks for the tools");
         std::thread::sleep(Duration::from_millis(5));
         window.frame();
     }

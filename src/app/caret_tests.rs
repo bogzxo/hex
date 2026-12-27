@@ -42,7 +42,7 @@ fn at_rest(window: &mut Window) {
         window.frame();
     }
     while app(window).guidance_is_looking() {
-        assert!(Instant::now() < until, "Hex still looks for the tools");
+        assert!(Instant::now() < until, "HexRS still looks for the tools");
         std::thread::sleep(Duration::from_millis(5));
         window.frame();
     }

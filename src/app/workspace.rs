@@ -779,9 +779,9 @@ impl super::HexApp {
                 })
                 .unwrap_or_default();
             title_bar.title = if label.is_empty() {
-                "Hex".to_owned()
+                "HexRS".to_owned()
             } else {
-                format!("{label} — Hex")
+                format!("{label} — HexRS")
             };
         }
 

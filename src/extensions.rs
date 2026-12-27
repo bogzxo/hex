@@ -266,7 +266,7 @@ impl Extensions {
         let id = look.manifest.id;
         let index = self.find_index(&id).ok_or_else(|| ExtensionError::NotFound(id.clone()))?;
         if let Err(why) = self.trusted.give(&look.files) {
-            self.note(index, format!("It runs now, but Hex will ask again at its next start. {why}"));
+            self.note(index, format!("It runs now, but HexRS will ask again at its next start. {why}"));
         }
         self.disabled_ids.remove(&id.to_ascii_lowercase());
         self.entries[index].enabled = true;
@@ -283,7 +283,7 @@ impl Extensions {
         entry.trust = Trust::Missing;
         let folder = entry.manifest.folder.clone();
         if let Err(why) = self.trusted.take_back(&folder) {
-            self.note(index, format!("It is stopped, but Hex couldn't write that down and will start it again. {why}"));
+            self.note(index, format!("It is stopped, but HexRS couldn't write that down and will start it again. {why}"));
         }
         Ok(())
     }

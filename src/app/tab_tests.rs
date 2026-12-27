@@ -570,15 +570,15 @@ fn enter_never_takes_a_file_from_the_list_of_something_else() {
 #[test]
 fn the_window_is_named_after_its_file_and_its_folder() {
     let (mut window, folder) = with_a_file("title");
-    assert_eq!(app(&mut window).chrome_window_title(), "main.rs - project - Hex");
+    assert_eq!(app(&mut window).chrome_window_title(), "main.rs - project - HexRS");
     window.types("x");
     window.frame();
-    assert_eq!(app(&mut window).chrome_window_title(), "● main.rs - project - Hex");
+    assert_eq!(app(&mut window).chrome_window_title(), "● main.rs - project - HexRS");
     tap(&mut window, Key::Backspace);
     let hex = app(&mut window);
     hex.with_editor(|editor| editor.close_all(false));
     window.frame();
-    assert_eq!(app(&mut window).chrome_window_title(), "project - Hex");
+    assert_eq!(app(&mut window).chrome_window_title(), "project - HexRS");
     let _ = fs::remove_dir_all(&folder);
 }
 

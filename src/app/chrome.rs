@@ -24,7 +24,6 @@ use horizon_ui::panels::{StatusBar, TitleBar};
 use horizon_ui::{Action, Ui, WidgetId};
 
 use super::reveal::Feature;
-use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
@@ -756,7 +755,7 @@ impl HexApp {
     /// Adds the work indicator to the status bar being built (left cluster, hidden until a task
     /// runs) and remembers its slot.
     pub(super) fn chrome_add_work_item(&mut self, bar: &mut StatusBar) {
-        let slot = bar.add_item("", false, false, "Hex works on this in the background");
+        let slot = bar.add_item("", false, false, "HexRS works on this in the background");
         if let Some(item) = bar.item_mut(slot) {
             item.visible = false;
         }
@@ -1131,7 +1130,7 @@ impl HexApp {
                 title.push_str(" - ");
             }
         });
-        title.push_str("Hex");
+        title.push_str("HexRS");
         if title != self.chrome.title_sent {
             c.commands.set_title(title.as_str());
             self.chrome.title_sent.clone_from(&title);
@@ -1419,7 +1418,7 @@ impl HexApp {
         if !self.chrome.welcome_fed {
             self.chrome.welcome_fed = true;
             self.welcome
-                .set_release_info(&mut self.ui, RELEASE_NAME, RELEASE_VERSION);
+                .set_release_info(&mut self.ui, "", crate::SHORT_VERSION);
             // Hide or Show on the page is the person's, the setting only says where it started.
             let hidden = self.settings.borrow().welcome_checklist_hidden;
             self.welcome

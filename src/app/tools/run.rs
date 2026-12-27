@@ -869,13 +869,13 @@ impl super::super::HexApp {
                 path.display(),
                 match source {
                     HidlSource::Configured => "set in settings",
-                    HidlSource::Bundled => "built into Hex",
+                    HidlSource::Bundled => "built into HexRS",
                     HidlSource::Path => "found on PATH",
                 }
             ),
             _ => match &hidl.configured {
                 Some(set) => format!("HIDL: the configured path '{set}' does not exist; neither .hor language support nor HIDL debugging can start."),
-                None => "HIDL: unavailable (could not locate running Hex executable).".to_owned(),
+                None => "HIDL: unavailable (could not locate running HexRS executable).".to_owned(),
             },
         });
 

@@ -138,7 +138,7 @@ struct Mounted {
     scroll: WidgetId,
     icon: WidgetId,
     title_hex: WidgetId,
-    title_three: WidgetId,
+    title_rs: WidgetId,
     release_name: WidgetId,
     release_version: WidgetId,
     subtitle: WidgetId,
@@ -229,7 +229,7 @@ impl WelcomeView {
             || id == m.scroll
             || id == m.icon
             || id == m.title_hex
-            || id == m.title_three
+            || id == m.title_rs
             || id == m.release_name
             || id == m.release_version
             || id == m.subtitle
@@ -354,10 +354,10 @@ impl WelcomeView {
         lbl_hex.color = Some(c.text);
         let title_hex = ui.add_child(scroll, lbl_hex);
 
-        let mut lbl_three = Label::new("3");
-        lbl_three.align = Origin::Left;
-        lbl_three.color = Some(c.accent);
-        let title_three = ui.add_child(scroll, lbl_three);
+        let mut lbl_rs = Label::new("RS");
+        lbl_rs.align = Origin::Left;
+        lbl_rs.color = Some(c.accent);
+        let title_rs = ui.add_child(scroll, lbl_rs);
 
         let mut rel_name = Label::new(&self.release_name);
         rel_name.align = Origin::Left;
@@ -411,7 +411,7 @@ impl WelcomeView {
                 ui,
                 scroll,
                 "Open a folder",
-                "Hex finds its languages, git and tasks from there.",
+                "HexRS finds its languages, git and tasks from there.",
                 &[
                     ("Open Folder...", AppAction::OpenFolderDialog),
                     ("Open File...", AppAction::OpenFileDialog),
@@ -545,7 +545,7 @@ impl WelcomeView {
             scroll,
             icon,
             title_hex,
-            title_three,
+            title_rs,
             release_name,
             release_version,
             subtitle,
@@ -685,7 +685,7 @@ impl WelcomeView {
         );
         set_label_style(
             ui,
-            m.title_three,
+            m.title_rs,
             c.accent,
             ty.ui_px(&ui_font, horizon_ui::theme::TextRole::Title),
         );
@@ -792,16 +792,16 @@ impl WelcomeView {
         );
         let text_x = left_x + icon_side + 16.0;
         let hex_w = font.measure("Hex", title_px).x.ceil();
-        let three_w = font.measure("3", title_px).x.ceil();
+        let rs_w = font.measure("RS", title_px).x.ceil();
         let title_h = font.line_height(title_px).ceil();
         if let Some(l) = ui.get_mut::<Label>(m.title_hex) {
             l.size = title_px;
         }
-        if let Some(l) = ui.get_mut::<Label>(m.title_three) {
+        if let Some(l) = ui.get_mut::<Label>(m.title_rs) {
             l.size = title_px;
         }
         place(ui, m.title_hex, text_x, y, hex_w + 2.0, title_h);
-        place(ui, m.title_three, text_x + hex_w, y, three_w + 4.0, title_h);
+        place(ui, m.title_rs, text_x + hex_w, y, rs_w + 4.0, title_h);
 
         let rel_px = ty.caption_px(&font);
         let rel_h = font.line_height(rel_px).ceil();

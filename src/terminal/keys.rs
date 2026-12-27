@@ -9,7 +9,7 @@
 use horizon_terminal::commands::TerminalCommands;
 
 /// The keys the terminal's own commands come on, verbatim from C# `keys.hor`.
-pub(super) const DEFAULT_KEYS_HOR: &str = r#"// The keys the terminal's own commands come on, in Dusk and in Hex's terminal page alike.
+pub(super) const DEFAULT_KEYS_HOR: &str = r#"// The keys the terminal's own commands come on, in Dusk and in HexRS's terminal page alike.
 let keys = {
     new_tab: "Ctrl+Shift+T",
     new_tab_with: "Ctrl+Shift+N",

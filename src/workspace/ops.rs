@@ -361,7 +361,7 @@ fn trash_directories() -> io::Result<(PathBuf, Option<PathBuf>)> {
             .filter(|_| !crate::profile::in_test_run())
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("hex-trash"))
-            .join("Hex")
+            .join("HexRS")
             .join("Trash");
         Ok((base.join("files"), Some(base.join("info"))))
     } else if cfg!(target_os = "macos") {

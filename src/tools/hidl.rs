@@ -116,7 +116,7 @@ pub fn hidl_adapter(command: impl Into<String>) -> DebugAdapterSpec {
         command: command.into(),
         args: vec!["debug".to_owned()],
         extensions: vec![".hor".to_owned()],
-        install_hint: "HIDL is built into Hex (runs via `<hex-ide> hidl debug`). Override only if using an external hidl binary.".to_owned(),
+        install_hint: "HIDL is built into HexRS (runs via `<hex-ide> hidl debug`). Override only if using an external hidl binary.".to_owned(),
     }
 }
 
@@ -135,7 +135,7 @@ pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServe
         language_id: "hidl".into(),
         extensions: vec![".hor".into()],
         language_ids: BTreeMap::new(),
-        about: "HIDL, the language of Horizon's scripts, scenes and layouts. Hex brings its server along as `hidl`. \
+        about: "HIDL, the language of Horizon's scripts, scenes and layouts. HexRS brings its server along as `hidl`. \
                 Another one can be set under Editor, Language servers."
             .into(),
         install: None,
@@ -236,7 +236,7 @@ fn missing_hidl_from(
         return (
             path.to_owned(),
             format!(
-                "That is the path set {SETTING}. Correct it, or clear it to have Hex look itself."
+                "That is the path set {SETTING}. Correct it, or clear it to have HexRS look itself."
             ),
         );
     }
@@ -251,11 +251,11 @@ fn missing_hidl_from(
     places.push("the folders on PATH".to_owned());
     let beside = match exe_dir {
         Some(dir) => format!("into {}", dir.display()),
-        None => "beside Hex".to_owned(),
+        None => "beside HexRS".to_owned(),
     };
     (
         format!("{file} in {}", places.join(", ")),
-        format!("It comes with Hex. Install Hex again, put {file} {beside} or on PATH, or set its path {SETTING}."),
+        format!("It comes with HexRS. Install HexRS again, put {file} {beside} or on PATH, or set its path {SETTING}."),
     )
 }
 

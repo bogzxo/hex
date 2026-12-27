@@ -61,7 +61,7 @@ fn starter(extension: &str) -> Option<&'static str> {
 pub(in crate::app) fn starter_folder() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
-        .map(|home| PathBuf::from(home).join("Documents").join("Hex"))
+        .map(|home| PathBuf::from(home).join("Documents").join("HexRS"))
         .or_else(|| data_folder("first_programs"))
 }
 

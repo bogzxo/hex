@@ -2742,7 +2742,7 @@ impl MainMenuController {
     fn build_help_menu(&mut self) {
         self.add(
             "Help/help",
-            "Getting Started with Hex",
+            "Getting Started with HexRS",
             "",
             "book",
             run("help.guide"),
@@ -2774,7 +2774,7 @@ impl MainMenuController {
         );
         self.add(
             "Help/help",
-            "Release Notes...",
+            "New in HexRS",
             "",
             "history",
             run("help.release_notes"),
@@ -2782,7 +2782,7 @@ impl MainMenuController {
         );
         self.add(
             "Help/about",
-            "About Hex",
+            "About HexRS",
             "",
             "info",
             run("help.about"),

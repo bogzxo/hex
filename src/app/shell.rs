@@ -22,7 +22,7 @@ mod tabs;
 mod toasts;
 
 #[allow(unused_imports)] // for the host: the welcome page, the status bar and the pills
-pub(super) use modes::{RELEASE_NAME, RELEASE_VERSION, WorkspaceMode};
+pub(super) use modes::WorkspaceMode;
 #[allow(unused_imports)]
 pub(super) use status::SurfaceStatus;
 #[allow(unused_imports)]

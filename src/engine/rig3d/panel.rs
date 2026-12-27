@@ -350,7 +350,7 @@ impl RigEditor {
         column.heading(&self.part.map_or_else(|| self.stage.name().to_owned(), |part| self.title_of(part)));
         match (self.stage, self.part) {
             (Stage::BoneMapping, None) if !self.is_generic() => {
-                column.text("Hex maps all bones when a model is opened. Only what is yellow or red needs you.", theme.text_dim());
+                column.text("HexRS maps all bones when a model is opened. Only what is yellow or red needs you.", theme.text_dim());
                 let review = self.to_review().iter().filter(|role| edit.mapping().state(**role) == MappingState::NeedsReview).count();
                 if review > 0 {
                     let text = if review == 1 { "Confirm 1 Bone".into() } else { format!("Confirm All {review} Bones") };

@@ -1,6 +1,14 @@
 # Change log
 
-What is new in Hex, and what somebody who works with it has to know when they take a new version.
+What is new in HexRS, and what somebody who works with it has to know when they take a new version. Until release 17 its name was Hex.
+
+## HexRS 5.0, release 18
+
+### What to know first
+
+- **Hex is HexRS now,** with a new mark, a sun over the water. The program file is still `hex-ide`.
+- **Your settings come along by themselves.** At its first start HexRS copies what Hex kept, that is settings, keys, open files, unsaved text, notes, extensions and installed tools, from `%LOCALAPPDATA%\HexRust` to `%LOCALAPPDATA%\HexRS`. On macOS and Linux the folders have the same names in their usual place. The old folder stays as it is, and an earlier Hex goes on using it.
+- **Help: Release Notes** is **New in HexRS** and shows this page.
 
 ## Release 17
 

@@ -1173,7 +1173,7 @@ impl SourceControl {
         self.worker.send(VcsRequest::StashAndPull {
             repo,
             plan,
-            message: "Stashed by Hex to pull".to_owned(),
+            message: "Stashed by HexRS to pull".to_owned(),
             generation,
         });
     }
@@ -1185,7 +1185,7 @@ impl SourceControl {
             return;
         }
         self.last_failure = None;
-        let message = format!("Stashed by Hex to switch to {name}");
+        let message = format!("Stashed by HexRS to switch to {name}");
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::StashAndSwitch {
             repo,
@@ -2027,7 +2027,7 @@ impl SourceControl {
     fn trust_repository(&mut self, repo: PathBuf) {
         let Some(asked) = self.repo(&repo).and_then(|state| state.asks.clone()) else { return };
         if let Err(why) = trust::give(&asked) {
-            self.refuse(&format!("Hex can't keep that you trust this repository. {why}"));
+            self.refuse(&format!("HexRS can't keep that you trust this repository. {why}"));
         }
         self.request_refresh(repo);
     }
@@ -2046,7 +2046,7 @@ impl SourceControl {
             Answer::Trust => {
                 let kept = asked.iter().map(|asked| trust::give(asked)).fold(Ok(()), Result::and);
                 if let Err(why) = kept {
-                    self.refuse(&format!("Hex can't keep that you trust this. {why}"));
+                    self.refuse(&format!("HexRS can't keep that you trust this. {why}"));
                 } else if requests.is_empty() {
                     let text = "It is trusted now. Start it once more.".to_owned();
                     self.last_notice = Some(Notice { text, kind: NoticeKind::Info });
@@ -2125,7 +2125,7 @@ impl SourceControl {
                 let is_news = state.asks.as_ref() != Some(&asked);
                 *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
                 if is_news {
-                    self.news = Some(format!("Hex doesn't run git in {} yet. Source Control says why.", state.name()));
+                    self.news = Some(format!("HexRS doesn't run git in {} yet. Source Control says why.", state.name()));
                     self.last_notice.take_if(|notice| !notice.is_error());
                 }
                 self.amend &= self.can_amend();

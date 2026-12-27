@@ -49,7 +49,7 @@ fn main() -> Result<(), horizon::RunError> {
 
     let cwd = std::env::current_dir().unwrap_or_default();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let options = match parse_args(raw_args.iter().cloned(), &cwd) {
+    let mut options = match parse_args(raw_args.iter().cloned(), &cwd) {
         Ok(opts) => opts,
         Err(err) => {
             eprintln!("hex-ide: {err}");
@@ -62,7 +62,7 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
     if options.show_version {
-        println!("Hex {} (Rust/Horizon)", env!("CARGO_PKG_VERSION"));
+        println!("HexRS {}", hex_ide::VERSION);
         return Ok(());
     }
 
@@ -81,7 +81,7 @@ fn main() -> Result<(), horizon::RunError> {
         registry.apply_raw_args(&raw_args);
         registry.discover();
         println!(
-            "Hex {} (Rust/Horizon) modules (ABI {}):",
+            "The modules of HexRS {} (ABI {}):",
             env!("CARGO_PKG_VERSION"),
             hex_ide::modules::HOST_ABI
         );
@@ -116,10 +116,11 @@ fn main() -> Result<(), horizon::RunError> {
 
     // The longest part of a start, so it begins before the settings and the session are read.
     horizon::prepare_graphics();
+    options.notice = hex_ide::take_earlier_settings_along();
     PlatformDialogs::register(Some(Arc::new(NativeDialogs::new())));
 
     let (width, height) = options.window_size.unwrap_or((1440, 900));
-    let mut config = EngineConfig::new("Hex", width, height).application();
+    let mut config = EngineConfig::new("HexRS", width, height).application();
     config.window.decorations = cfg!(target_os = "macos");
     config.window.resizable = true;
 
@@ -133,14 +134,13 @@ fn main() -> Result<(), horizon::RunError> {
     engine.desktop.window_icon = Some(WindowIconSource::Ico(hex_ide::look::mark::FILE.into()));
     // Where the window was left comes back, and --size says otherwise for this run. With nothing
     // kept and no --size Hex comes up maximised, as C# does.
-    const BOUNDS_FOLDER: &str = "hex-ide";
-    engine.desktop.persist_bounds = Some(BOUNDS_FOLDER.to_owned());
+    engine.desktop.persist_bounds = Some(hex_ide::PROFILE_FOLDER.to_owned());
     match options.window_size {
         Some((w, h)) => {
             engine.desktop.initial_bounds = Some(WindowBounds::new(None, [w, h], false));
         }
         None => {
-            let kept = BoundsStore::new(BOUNDS_FOLDER).load().ok().flatten();
+            let kept = BoundsStore::new(hex_ide::PROFILE_FOLDER).load().ok().flatten();
             if kept.is_none() {
                 engine.desktop.initial_bounds =
                     Some(WindowBounds::new(None, [width, height], true));

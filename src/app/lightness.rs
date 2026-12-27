@@ -120,7 +120,7 @@ impl Lightness {
                     .map_or_else(|| "not measured".to_owned(), |ms| format!("{ms:.0} ms")),
             ),
             (
-                "Memory held by Hex".to_owned(),
+                "Memory held by HexRS".to_owned(),
                 self.sample
                     .hex_bytes
                     .map_or_else(|| "reading\u{2026}".to_owned(), mebibytes),

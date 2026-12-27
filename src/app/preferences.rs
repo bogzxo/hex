@@ -1421,7 +1421,7 @@ impl super::HexApp {
             }
             Err(appearance::PresetError::BuiltIn) => {
                 self.set_status(
-                    format!("{name} is a preset Hex comes with; pick another name."),
+                    format!("{name} is a preset HexRS comes with; pick another name."),
                     true,
                 );
                 false

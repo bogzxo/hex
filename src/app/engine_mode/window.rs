@@ -515,7 +515,7 @@ impl HexApp {
     fn engine_window_title(&self) -> String {
         let project = self.primary_root();
         let project = project.as_deref().and_then(|root| root.file_name()).map(|name| format!("{} - ", name.to_string_lossy()));
-        format!("Engine - {}Hex", project.unwrap_or_default())
+        format!("Engine - {}HexRS", project.unwrap_or_default())
     }
 
     /// `engine.pop_out`: the Engine workspace gets a window of its own.

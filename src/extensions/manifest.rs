@@ -63,7 +63,7 @@ pub enum ExtensionError {
     NotTrusted(String),
     #[error("extension '{0}' has changed since it was trusted")]
     Changed(String),
-    #[error("extension '{0}' is written for an older version of Hex")]
+    #[error("extension '{0}' is written for an older version of HexRS")]
     TooOld(String),
     #[error("process launching is disabled in this host")]
     ProcessLaunchDisabled,

@@ -10,7 +10,7 @@ fn until(both: &mut Both, what: &str, done: impl Fn(&HexApp) -> bool) {
     while !done(&both.app()) {
         let app = both.app();
         let said = app.shell_said() + "\nGAME " + &said_by_the_game(&app);
-        assert!(Instant::now() < end, "waited for {what}; Hex says {said}");
+        assert!(Instant::now() < end, "waited for {what}; HexRS says {said}");
         drop(app);
         both.frames(1);
         std::thread::sleep(Duration::from_millis(5));
@@ -80,7 +80,7 @@ fn a_breakpoint_shows_its_line_beside_the_game_and_a_saved_script_reaches_it() {
             until(&mut both, "the game to answer", |app| app.engine_is_connected());
 
             // Hex ends with its first window, and the game with it.
-            assert!(both.code.0.close_requested(), "Hex does not close");
+            assert!(both.code.0.close_requested(), "HexRS does not close");
             assert!(!both.app().engine_has_child(), "the game still runs");
         },
     );

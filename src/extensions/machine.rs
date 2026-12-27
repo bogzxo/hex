@@ -449,7 +449,7 @@ fn spoken(time: Duration) -> String {
 impl Host {
     fn ask(&mut self, ask: Ask) -> Given<V> {
         if self.asks.len() >= MOST_ASKS {
-            return Err(Error::Failed("it asks Hex for too much at once".to_owned()));
+            return Err(Error::Failed("it asks HexRS for too much at once".to_owned()));
         }
         self.asks.push(ask);
         Ok(V::Null)
@@ -772,7 +772,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     give("__hex_version", &[], |_, _, _| Ok(V::Text(env!("CARGO_PKG_VERSION").into())))?;
     give("__hex_folder", &[], |host, _, _| Ok(V::Text(spoken_path(&host.folder).into())))?;
     give("__hex_kept_folder", &[], |host, _, _| {
-        let folder = host.kept.as_ref().ok_or_else(|| Error::Failed("Hex has no folder to keep files in".to_owned()))?;
+        let folder = host.kept.as_ref().ok_or_else(|| Error::Failed("HexRS has no folder to keep files in".to_owned()))?;
         std::fs::create_dir_all(folder).map_err(|error| Error::Failed(format!("{}: {error}", folder.display())))?;
         Ok(V::Text(spoken_path(folder).into()))
     })?;
@@ -938,7 +938,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     give("__hex_listen", &[("event", "text"), ("number", "int"), ("path", "text?")], |host, _, given| {
         let V::Int(number) = given[1] else { return Err(Error::WrongKind) };
         let name = text(&given[0])?;
-        let event = Event::of(&name).ok_or_else(|| Error::Failed(format!("nothing in Hex is called '{name}'")))?;
+        let event = Event::of(&name).ok_or_else(|| Error::Failed(format!("nothing in HexRS is called '{name}'")))?;
         let path = maybe(&given[2], text)?.map(|path| host.reach(&path)).transpose()?;
         let watched = path.map(|place| Watched {
             stamp: file_stamp(&place.real),

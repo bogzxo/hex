@@ -5,7 +5,7 @@
 //! (including the currently mounted editor widget), and clean shutdown saves.
 //!
 //! All disk access uses caller-supplied paths under a separate Rust-only data folder
-//! (`HexRust` / `hex-rust`) so C# Hex user data is never overwritten. Existing C# files
+//! (`HexRS` / `hexrs`) so C# Hex user data is never overwritten. Existing C# files
 //! may only be read as optional legacy sources. Constructing [`SessionState::default`]
 //! performs zero disk I/O and reads no environment variables.
 
@@ -84,9 +84,9 @@ impl Default for SessionState {
 /// 2. `HEX_HOME` (portable/custom home root: `<HEX_HOME>/data` when present, else `<HEX_HOME>`)
 /// 3. Portable exe-adjacent mode: `<exe_dir>/data` when `<exe_dir>/settings` or `<exe_dir>/data` exists
 /// 4. Platform default:
-///    - Windows: `%LOCALAPPDATA%/HexRust`
-///    - macOS: `$HOME/Library/Application Support/HexRust`
-///    - Linux/Unix: `$XDG_DATA_HOME/hex-rust` or `$HOME/.local/share/hex-rust`
+///    - Windows: `%LOCALAPPDATA%/HexRS`
+///    - macOS: `$HOME/Library/Application Support/HexRS`
+///    - Linux/Unix: `$XDG_DATA_HOME/hexrs` or `$HOME/.local/share/hexrs`
 ///
 /// Returns `None` if no suitable base directory variable is set.
 pub(super) fn rust_hex_data_dir() -> Option<PathBuf> {
@@ -119,7 +119,7 @@ pub(super) fn rust_hex_data_dir() -> Option<PathBuf> {
 }
 
 /// Public data root directory for `main.rs` (`BoundsStore`) so window bounds stay unified
-/// under the same `HEX_HOME` / portable / `%LOCALAPPDATA%\HexRust\` root.
+/// under the same `HEX_HOME` / portable / `%LOCALAPPDATA%\HexRS\` root.
 #[allow(dead_code)] // for `main.rs` BoundsStore wiring
 pub(crate) fn data_root_dir() -> Option<PathBuf> {
     rust_hex_data_dir()
@@ -163,6 +163,9 @@ impl super::HexApp {
             return;
         }
         self.session_state.initialized = true;
+        if let Some(said) = self.options.notice.take() {
+            self.shell_notify(NoticeSeverity::Warning, said, Vec::new());
+        }
 
         // One source of defaults: the registry is seeded from the real command catalog before any
         // override (hand keys, the Visual Studio layer) is applied to it.
@@ -423,7 +426,7 @@ impl super::HexApp {
             }
             Ok(false) => {}
             Err(error) => {
-                self.set_status(format!("Your keyboard shortcuts don't count until Hex can write {KEYS_FILE}: {error}"), true);
+                self.set_status(format!("Your keyboard shortcuts don't count until HexRS can write {KEYS_FILE}: {error}"), true);
             }
         }
         for mistake in report.mistakes {

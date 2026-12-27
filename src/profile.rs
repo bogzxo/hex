@@ -1,10 +1,16 @@
-//! Where Hex keeps this user's files, and the guard that keeps test runs out of that folder.
+//! Where HexRS keeps this user's files, and the guard that keeps test runs out of that folder.
 //!
-//! Every path into the user's `HexRust` folder starts here. A test run is given a temporary
+//! Every path into the user's `HexRS` folder starts here. A test run is given a temporary
 //! folder instead, and stops at once if anything points it back at the real one.
 
+mod first_start;
+
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
+
+use horizon::desktop::BoundsStore;
+
+use self::first_start::{Taken, take_along};
 
 /// Whether this process is a test run. Unit tests are known from the build, integration tests
 /// from the hashed name Cargo gives their executables.
@@ -23,21 +29,66 @@ fn is_harness_name(stem: &str) -> bool {
         .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// `%LOCALAPPDATA%\HexRust` or its counterpart, whoever is asking.
+/// The name of the folder, as is usual on each system.
+pub const FOLDER: &str = if cfg!(any(windows, target_os = "macos")) { "HexRS" } else { "hexrs" };
+/// The one of an earlier Hex.
+const EARLIER_FOLDER: &str = if cfg!(any(windows, target_os = "macos")) { "HexRust" } else { "hex-rust" };
+/// There if the new folder can't hold what is in the earlier one. This run then goes on with the earlier one.
+static STAYS_IN: OnceLock<PathBuf> = OnceLock::new();
+
+/// `%LOCALAPPDATA%\HexRS` or its counterpart, whoever is asking.
 fn real_root() -> Option<PathBuf> {
+    STAYS_IN.get().cloned().or_else(|| root_named(FOLDER))
+}
+
+/// Takes along what an earlier Hex kept, if this is the first start of HexRS. Says what went wrong with it. Called before
+/// anything reads a setting.
+pub fn begin() -> Option<String> {
+    let to = root_named(FOLDER)?;
+    // Not for a run with a folder of its own, a program that carries its data beside itself, and a test.
+    if in_test_run() || crate::app::session::data_root_dir()? != to {
+        return None;
+    }
+    let from = root_named(EARLIER_FOLDER)?;
+    let taken = take_along(&from, &to);
+    if matches!(taken, Taken::AllBut(_))
+        && let Ok(Some(bounds)) = BoundsStore::new("hex-ide").load()
+    {
+        // Without it the window comes up where any new one does.
+        let _ = BoundsStore::new(FOLDER).save(&bounds);
+    }
+    match taken {
+        Taken::Nothing => None,
+        Taken::AllBut(left) if left.is_empty() => None,
+        Taken::AllBut(left) => {
+            Some(format!("These files of the earlier Hex couldn't be copied. They are still there.\n{}", left.join("\n")))
+        }
+        Taken::Failed(why) => {
+            let said = format!(
+                "The settings couldn't be copied to {}, so HexRS uses those in {} and tries again at the next start. {why}",
+                to.display(),
+                from.display()
+            );
+            STAYS_IN.set(from).ok()?;
+            Some(said)
+        }
+    }
+}
+
+fn root_named(name: &str) -> Option<PathBuf> {
     let variable = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
     if cfg!(target_os = "windows") {
-        Some(variable("LOCALAPPDATA")?.join("HexRust"))
+        Some(variable("LOCALAPPDATA")?.join(name))
     } else if cfg!(target_os = "macos") {
-        Some(variable("HOME")?.join("Library/Application Support/HexRust"))
+        Some(variable("HOME")?.join("Library/Application Support").join(name))
     } else {
         match variable("XDG_DATA_HOME") {
-            Some(data) => Some(data.join("hex-rust")),
-            None => Some(variable("HOME")?.join(".local/share/hex-rust")),
+            Some(data) => Some(data.join(name)),
+            None => Some(variable("HOME")?.join(".local/share").join(name)),
         }
     }
 }
@@ -55,8 +106,8 @@ pub(crate) fn user_root() -> Option<PathBuf> {
 /// Passes a folder named by the environment through, unless a test run would reach the real one.
 pub(crate) fn guard(path: PathBuf) -> PathBuf {
     assert!(
-        !(in_test_run() && real_root().is_some_and(|real| is_inside(&path, &real))),
-        "a test resolved to the real Hex profile: {}",
+        !(in_test_run() && [FOLDER, EARLIER_FOLDER].iter().filter_map(|name| root_named(name)).any(|real| is_inside(&path, &real))),
+        "a test resolved to the real HexRS profile: {}",
         path.display()
     );
     path
@@ -94,10 +145,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "real Hex profile")]
+    #[should_panic(expected = "real HexRS profile")]
     fn a_test_pointed_at_the_real_profile_stops() {
         let real = real_root().expect("a user folder on this machine");
         guard(real.join("agents"));
+    }
+
+    #[test]
+    #[should_panic(expected = "real HexRS profile")]
+    fn a_test_pointed_at_the_folder_of_an_earlier_hex_stops() {
+        guard(root_named(EARLIER_FOLDER).expect("a user folder on this machine").join("settings.hor"));
     }
 
     #[test]

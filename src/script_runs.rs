@@ -319,7 +319,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         place: Place::Build,
         label: "For testers",
-        what: "Stops at an error and shows it, and Hex can go back in it.",
+        what: "Stops at an error and shows it, and HexRS can go back in it.",
         values: &[("code", "machine"), ("debug", "true"), ("history", "30s"), ("history_memory", "256"), ("snapshots", "true")],
     },
 ];

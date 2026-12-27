@@ -19,11 +19,6 @@ use super::engine_pill;
 use crate::look::Mark;
 use crate::theme::MainMenuController;
 
-/// The release the build line and the welcome page name (C# `HexIdentity`).
-pub(in crate::app) const RELEASE_NAME: &str = "Adderall";
-/// The version of that release.
-pub(in crate::app) const RELEASE_VERSION: &str = "4.0.9";
-
 /// The height of a mode segment, the outer capsule track (`32px` with `3px` inset), and gap.
 pub(super) const PILL_H: f32 = 26.0;
 const CAPSULE_PAD: f32 = 3.0;

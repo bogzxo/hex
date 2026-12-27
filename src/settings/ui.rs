@@ -35,11 +35,11 @@ pub const RUN: &str = "Editor · Run and debug";
 pub const KEYS: &str = "Editor · Keys";
 pub const DESIGNER: &str = "Editor · Designer";
 pub const HIDL: &str = "Editor · HIDL";
-pub const STARTUP: &str = "Hex · Startup";
-pub const MODULES: &str = "Hex · Modules";
-pub const PHOTOS: &str = "Hex · Image viewer";
-pub const HORIZON: &str = "Hex · Horizon";
-pub const DISCORD: &str = "Hex · Discord";
+pub const STARTUP: &str = "HexRS · Startup";
+pub const MODULES: &str = "HexRS · Modules";
+pub const PHOTOS: &str = "HexRS · Image viewer";
+pub const HORIZON: &str = "HexRS · Horizon";
+pub const DISCORD: &str = "HexRS · Discord";
 pub const AGENTS: &str = "AI · Agents";
 pub const AI: &str = "AI · Local AI";
 pub const LINK: &str = "Link · Connection";
@@ -52,7 +52,7 @@ pub const GIT_ENABLED: &str = "git_enabled";
 
 pub const BUILT_IN_PARTS: &[&str] = &[
     "Editor",
-    "Hex",
+    "HexRS",
     "Terminal",
     "Appearance",
     "Performance",
@@ -806,7 +806,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "persistent_process",
             "Keep Running in the Background",
             SettingKind::Flag,
-            "Keep Hex asleep when closing the window for instant resume.",
+            "Keep HexRS asleep when closing the window for instant resume.",
         )
         .group(STARTUP),
         UiSetting::new(
@@ -819,7 +819,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .depends_on("persistent_process"),
         UiSetting::new(
             "module_link",
-            "Hex Link Module",
+            "HexRS Link Module",
             SettingKind::Flag,
             "Enable peer-to-peer Link collaboration module.",
         )
@@ -1289,16 +1289,16 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(AGENTS),
         UiSetting::new(
             "link",
-            "Hex Link",
+            "HexRS Link",
             SettingKind::Flag,
-            "Enable Hex Link listener and device pairing (user-only).",
+            "Enable HexRS Link listener and device pairing (user-only).",
         )
         .group(LINK),
         UiSetting::new(
             "link_port",
             "Link Port",
             SettingKind::Whole,
-            "TCP port used by Hex Link.",
+            "TCP port used by HexRS Link.",
         )
         .group(LINK)
         .range(1024.0, 65535.0),
@@ -1306,7 +1306,7 @@ pub fn settings_catalog() -> Vec<UiSetting> {
             "link_name",
             "Link Device Name",
             SettingKind::Text,
-            "Device name advertised on Hex Link.",
+            "Device name advertised on HexRS Link.",
         )
         .group(LINK),
         UiSetting::new(
@@ -1672,7 +1672,7 @@ mod tests {
             "vscode_import.rs", "workspace.rs",
         ];
         let is_settings = folder.ends_with("settings");
-        for entry in fs::read_dir(folder).expect("the source of Hex").flatten() {
+        for entry in fs::read_dir(folder).expect("the source of HexRS").flatten() {
             let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
             if path.is_dir() {
                 code_that_reads_settings(&path, code);

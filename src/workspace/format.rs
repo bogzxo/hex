@@ -353,7 +353,7 @@ pub(crate) fn write_workspace_hidl(
     }
 
     HidlDocument::new()
-        .comment("A workspace of Hex, the folders it has open. Open it with File, Open workspace.")
+        .comment("A workspace of HexRS, the folders it has open. Open it with File, Open workspace.")
         .declare("workspace", obj, None)
         .write()
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()))

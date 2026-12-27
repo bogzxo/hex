@@ -31,7 +31,7 @@ fn hex(folder: &Path, options: LaunchOptions) -> Window {
 }
 
 fn end(mut window: Window) {
-    assert!(window.0.close_requested(), "Hex does not close");
+    assert!(window.0.close_requested(), "HexRS does not close");
 }
 
 /// The folders and the files that are open, by their names.

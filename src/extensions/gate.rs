@@ -91,7 +91,7 @@ impl Gate {
             return Err(format!("{raw} isn't in a folder that is open"));
         }
         if self.is_private(&real) {
-            return Err(format!("{raw} belongs to Hex itself"));
+            return Err(format!("{raw} belongs to HexRS itself"));
         }
         Ok(Reached { path, real, is_on_screen })
     }
@@ -122,7 +122,7 @@ impl Gate {
         let mut names = parts(real).into_iter().skip(skipped).chain(parts(&place.path).into_iter().skip(skipped));
         let is_config = is_config_of_git(real) || is_config_of_git(&place.path);
         if names.any(|name| is_of_git_or_hex(&name)) || is_config || would_be_a_repository(real) {
-            return refused("it belongs to git or to Hex");
+            return refused("it belongs to git or to HexRS");
         }
         if kept.is_some() {
             return Ok(());
@@ -131,13 +131,13 @@ impl Gate {
             return refused("it lies in the folder of the extension itself. What it keeps goes into hex.kept_folder()");
         }
         if self.is_in_profile(real) && !(is_typed && self.is_text_of_the_user(real)) {
-            return refused("it is where Hex keeps its own files");
+            return refused("it is where HexRS keeps its own files");
         }
         if self.guarded.extensions.iter().any(|folder| is_within(real, folder)) {
             return refused("it belongs to an extension");
         }
         if self.is_part_of_the_program(real) {
-            return refused("it belongs to the program of Hex");
+            return refused("it belongs to the program of HexRS");
         }
         Ok(())
     }
@@ -464,7 +464,7 @@ mod tests {
                 "ALL.HEX-WORKSPACE",
             ] {
                 let refused = writes(&gate, &at(&format!("open/{name}"))).unwrap_err();
-                assert!(refused.contains("belongs to git or to Hex") && refused.contains("open"), "{name}: {refused}");
+                assert!(refused.contains("belongs to git or to HexRS") && refused.contains("open"), "{name}: {refused}");
             }
         }
         // Not even if that folder itself is open, or the repository has another name.
@@ -484,7 +484,7 @@ mod tests {
         let (folder, mut gate, at) = place();
         for name in [".gitconfig", ".GitConfig", ".gitconfig.local", "gitconfig", ".config/git/config", "git/config"] {
             let refused = writes(&gate, &at(&format!("open/{name}"))).unwrap_err();
-            assert!(refused.contains("belongs to git or to Hex"), "{name}: {refused}");
+            assert!(refused.contains("belongs to git or to HexRS"), "{name}: {refused}");
             gate.on_screen = Some(folder.path().join("open").join(name));
             assert!(gate.may_type().is_err(), "{name}");
         }
@@ -546,7 +546,7 @@ mod tests {
             assert!(refused.contains(name.rsplit('/').next().unwrap()), "{name}: {refused}");
         }
         for name in ["data/settings.hor", "data/extensions/other/main.hor", "data/extension_files/other/a.txt"] {
-            assert!(gate.reach(&at(name)).unwrap_err().contains("belongs to Hex itself"), "{name}");
+            assert!(gate.reach(&at(name)).unwrap_err().contains("belongs to HexRS itself"), "{name}");
         }
         // A project that lies below the program is one all the same.
         gate.open.push(folder.path().join("program/tools"));

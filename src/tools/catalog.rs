@@ -195,7 +195,7 @@ impl LanguageServerSpec {
             .map(|value| replace_root_token(value, &root));
         options.pull_diagnostics = self.pull_diagnostics;
         options.allow_resource_operations = true;
-        options.client_name = "Hex".to_owned();
+        options.client_name = "HexRS".to_owned();
         options.client_version = env!("CARGO_PKG_VERSION").to_owned();
         options
     }
@@ -1611,14 +1611,14 @@ pub fn default_server_catalog() -> Vec<LanguageServerSpec> {
             about: "D language server over DCD and D-Scanner.".into(),
             install: platform_choice(
                 Some(
-                    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $dir=Join-Path $env:LOCALAPPDATA 'HexRust\\toolchains\\serve-d'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod 'https://api.github.com/repos/Pure-D/serve-d/releases/latest'; $asset=$rel.assets | Where-Object { $_.name -match 'windows-x86_64.*\\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x86_64 serve-d zip found' }; $zip=Join-Path $env:TEMP $asset.name; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $dir -Force; Remove-Item $zip -Force; Write-Host ('Installed serve-d to ' + $dir)\"",
+                    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $dir=Join-Path $env:LOCALAPPDATA 'HexRS\\toolchains\\serve-d'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod 'https://api.github.com/repos/Pure-D/serve-d/releases/latest'; $asset=$rel.assets | Where-Object { $_.name -match 'windows-x86_64.*\\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x86_64 serve-d zip found' }; $zip=Join-Path $env:TEMP $asset.name; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $dir -Force; Remove-Item $zip -Force; Write-Host ('Installed serve-d to ' + $dir)\"",
                 ),
                 None,
                 None,
             ),
             update: platform_choice(
                 Some(
-                    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $dir=Join-Path $env:LOCALAPPDATA 'HexRust\\toolchains\\serve-d'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod 'https://api.github.com/repos/Pure-D/serve-d/releases/latest'; $asset=$rel.assets | Where-Object { $_.name -match 'windows-x86_64.*\\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x86_64 serve-d zip found' }; $zip=Join-Path $env:TEMP $asset.name; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $dir -Force; Remove-Item $zip -Force; Write-Host ('Updated serve-d in ' + $dir)\"",
+                    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $dir=Join-Path $env:LOCALAPPDATA 'HexRS\\toolchains\\serve-d'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod 'https://api.github.com/repos/Pure-D/serve-d/releases/latest'; $asset=$rel.assets | Where-Object { $_.name -match 'windows-x86_64.*\\.zip$' } | Select-Object -First 1; if (-not $asset) { throw 'No Windows x86_64 serve-d zip found' }; $zip=Join-Path $env:TEMP $asset.name; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip; Expand-Archive -Path $zip -DestinationPath $dir -Force; Remove-Item $zip -Force; Write-Host ('Updated serve-d in ' + $dir)\"",
                 ),
                 None,
                 None,

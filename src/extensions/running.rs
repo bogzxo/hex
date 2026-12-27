@@ -160,8 +160,8 @@ impl Extensions {
                 let id = self.entries[index].manifest.id.clone();
                 self.approved_edits.clear_for_extension(&id);
                 let why = wrong.as_ref().map_or_else(
-                    || "The trust in it was taken back in another window of Hex, so it is stopped.".to_owned(),
-                    |why| format!("Hex can't read any more which of your extensions it may run, so it is stopped. {why}"),
+                    || "The trust in it was taken back in another window of HexRS, so it is stopped.".to_owned(),
+                    |why| format!("HexRS can't read any more which of your extensions it may run, so it is stopped. {why}"),
                 );
                 self.note(index, why);
             }

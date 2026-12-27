@@ -1237,7 +1237,7 @@ impl super::HexApp {
     }
 
     /// Open one of the three bundled sample games in Hex by cloning it into a writable user
-    /// workspace (`%LOCALAPPDATA%\HexRust\sample_workspaces\<slug>`) so saving scenes,
+    /// workspace (`%LOCALAPPDATA%\HexRS\sample_workspaces\<slug>`) so saving scenes,
     /// `.hex/settings.hor`, and publishing never dirty Hex's bundled `samples/` directory.
     pub(super) fn engine_open_sample(&mut self, slug: &str) {
         let Some(sample) = crate::hidl_project::samples::find_sample(slug) else {
@@ -1245,7 +1245,7 @@ impl super::HexApp {
             return;
         };
         // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
-        let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
+        let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRS"));
         let dir = base.join("sample_workspaces").join(slug);
         let kept = match crate::hidl_project::samples::put_copy(slug, &dir) {
             Ok(kept) => kept,
@@ -1267,7 +1267,7 @@ impl super::HexApp {
         }
         let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
         if let Some(kept) = kept {
-            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
+            said = format!("{said}. The one you changed was for an older HexRS and is in {} now.", kept.display());
         }
         self.set_status(said, false);
         engine_ui!(self).request_redraw();

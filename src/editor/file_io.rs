@@ -148,7 +148,7 @@ pub enum EditorError {
     },
     #[error("'{0}' was changed by another program")]
     Changed(PathBuf),
-    #[error("nothing was written to '{0}', its text is open in a pane that Hex didn't ask. Save it from there")]
+    #[error("nothing was written to '{0}', its text is open in a pane that HexRS didn't ask. Save it from there")]
     TextIsOut(String),
     #[error("nothing was written to '{0}', the text here is empty and nobody emptied it")]
     NobodyEmptied(PathBuf),

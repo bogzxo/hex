@@ -120,7 +120,7 @@ pub fn connect_peer(address: &str, our_name: &str) -> Result<(String, String), S
     reader.read_line(&mut line).map_err(|e| e.to_string())?;
     let mut parts = line.trim().split_whitespace();
     if parts.next() != Some(PROTOCOL) || parts.next() != Some("hello") {
-        return Err(format!("{address} did not answer as Hex Link"));
+        return Err(format!("{address} did not answer as HexRS Link"));
     }
     let peer_name = parts.next().unwrap_or("Device").replace('_', " ");
     let fp = parts.next().unwrap_or("").to_owned();
@@ -416,7 +416,7 @@ fn speak_to(stream: TcpStream, name: &str, fingerprint: &str) -> Contact {
         }
         None => {
             let _ = writer.write_all(format!("{PROTOCOL} refused not-link\n").as_bytes());
-            Contact::Refused("not a Hex Link greeting".to_owned())
+            Contact::Refused("not a HexRS Link greeting".to_owned())
         }
     }
 }
@@ -467,7 +467,7 @@ pub fn machine_name() -> String {
     ["COMPUTERNAME", "HOSTNAME", "HOST"]
         .iter()
         .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
-        .map_or_else(|| "Hex".to_owned(), |v| v.trim().to_owned())
+        .map_or_else(|| "HexRS".to_owned(), |v| v.trim().to_owned())
 }
 
 fn one_word(name: &str) -> String {

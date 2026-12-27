@@ -220,7 +220,7 @@ impl PublishDialog {
         let Some(folder) = self.page() else { return };
         let played = super::serve::serve(&folder).and_then(|address| crate::app::open_external_url(&address).map(|()| address));
         self.log.push(match played {
-            Ok(address) => format!("The game is at {address} as long as Hex is open"),
+            Ok(address) => format!("The game is at {address} as long as HexRS is open"),
             Err(error) => format!("The game can't be opened in the browser: {error}"),
         });
     }
