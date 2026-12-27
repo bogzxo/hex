@@ -1,7 +1,7 @@
 //! Whole kinds of places for the brush of the 3D view. One stroke lays the ground, lets the blades grow and sets every plant that
 //! belongs there, and it keeps off paths, bridges and water. The brush is the one of [`grass3d`](super::grass3d).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,7 +44,7 @@ enum Zone {
     Inside(f32, f32),
     /// The same for old trees, which leave gaps where light gets in.
     Trees,
-    /// The same for what grows below them, and there is more of it in the gaps.
+    /// The same for what grows below them, and there is more of it in the gaps and close to the trunks.
     Below,
     /// Most of it where the weight is a half and in the gaps, and this part of it in the middle.
     Edge(f32),
@@ -68,7 +68,7 @@ fn smooth(from: f32, to: f32, at: f32) -> f32 {
 
 impl Zone {
     /// How much there is of something that is to get `share`, where there was `old` of it before the stroke. `gap` says how much light
-    /// comes in between the trees, from 0 to 1.
+    /// comes in between the trees, from 0 to 1. What grows below them has as much of it at a trunk as in a gap.
     fn grows(self, old: f32, share: f32, weight: f32, gap: f32) -> f32 {
         let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
         match self {
@@ -862,6 +862,7 @@ impl EngineWorkspaceView {
         let Some(index) = self.chosen_to_paint() else { return };
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let Some(size) = view.scene.id_of(index).and_then(|id| field_size(&view.scene.world, id)) else { return };
+        let _slow = SlowRender::scope("a biome", "add what the terrain lacks for it");
         let (parts, lacks) = missing(document, index, &view.library.root, &BIOMES[which], size);
         let result = if parts.is_empty() { Ok(()) } else { document.add_parts(index, &parts) };
         self.result(result);
@@ -871,9 +872,8 @@ impl EngineWorkspaceView {
     }
 }
 
-/// Metres of a cell of what is painted, as [`PlantPaint`] has them, and a spot that is in one of them alone.
+/// Metres of a cell of what is painted, as [`PlantPaint`] has them.
 const CELL: f32 = 0.5;
-const SPOT: f32 = 0.4;
 /// How high over the ground something may be that keeps plants off it, such as a bridge or a roof, and from which height on it does.
 const OVER: (f32, f32) = (0.25, 12.0);
 /// How much of a path has to lie at a place for nothing to grow there.
@@ -908,6 +908,9 @@ struct Rules {
     /// How high the ground is in each of them.
     heights: Vec<f32>,
     waters: Waters,
+    /// What was asked already, for each way of keeping off. To look around a cell is most of the work of a stroke, and it goes over each
+    /// of them many times.
+    known: Vec<(Keeps, Vec<Option<bool>>)>,
 }
 
 /// Metres around a field in which paths and water count as well.
@@ -917,7 +920,7 @@ impl Rules {
     fn new(size: Vec2, waters: Waters) -> Self {
         let half = ((size.abs() * 0.5 + BESIDE) / CELL).ceil().min(Vec2::splat(4096.0)).as_ivec2();
         let many = (4 * half.x * half.y) as usize;
-        Self { half, cells: vec![None; many], heights: vec![0.0; many], waters }
+        Self { half, cells: vec![None; many], heights: vec![0.0; many], waters, known: vec![] }
     }
 
     fn of(world: &World, size: Vec2) -> Self {
@@ -986,6 +989,22 @@ impl Rules {
         self.slope(cell).is_some_and(|slope| slope < STAYS) && ways.map(|way| way.round().as_ivec2()).any(is_above)
     }
 
+    /// The same as [`allow`](Self::allow) for many cells that somebody has looked at with all that lies around them.
+    fn allow_all(&mut self, cells: impl Iterator<Item = IVec2>, keeps: &Keeps) -> Vec<bool> {
+        let number = self.known.iter().position(|(own, _)| own == keeps).unwrap_or_else(|| {
+            self.known.push((*keeps, vec![None; self.cells.len()]));
+            self.known.len() - 1
+        });
+        let mut known = std::mem::take(&mut self.known[number].1);
+        let all = cells.map(|cell| match self.at(cell) {
+            Some(at) => *known[at].get_or_insert_with(|| self.allow(cell, keeps)),
+            None => self.allow(cell, keeps),
+        });
+        let all = all.collect();
+        self.known[number].1 = known;
+        all
+    }
+
     /// Whether something may stand in a cell.
     fn allow(&self, cell: IVec2, keeps: &Keeps) -> bool {
         let lies = |cell: IVec2| self.at(cell).and_then(|at| self.cells[at]).unwrap_or(Finds::Free);
@@ -1044,6 +1063,15 @@ fn gap_at(cell: IVec2) -> f32 {
     smooth(0.61, 0.75, noise(cell, 19.0, 0x5BD1_E995))
 }
 
+/// Metres around the middle of a trunk in which more grows than elsewhere below the trees.
+const TRUNK: f32 = 1.4;
+
+/// The cells close to the trunks of these kinds, as they stand in the world of the view. `middle` is that of the field.
+fn at_trunks(plants: &Plants3D, trees: impl Iterator<Item = ComponentId>, middle: Vec3) -> HashSet<IVec2> {
+    let stand = |id: ComponentId| plants.sown(id).into_iter().flat_map(|sown| &sown.places).map(|tree| tree.at - middle);
+    trees.flat_map(stand).flat_map(|tree| around(&[Vec2::new(tree.x, tree.z)], TRUNK)).map(|(cell, _)| cell).collect()
+}
+
 /// One stroke with a biome.
 pub(super) struct Stroke {
     index: usize,
@@ -1064,6 +1092,10 @@ pub(super) struct Stroke {
     /// The trees that stood in the middle of such a place before the stroke, and how dense they are where nobody has painted. A stroke
     /// that begins at the edge of a wood and goes along inside of it makes no second edge there.
     stood: Option<(Arc<PlantPaint>, f32)>,
+    /// The cells close to the trunks that stood there before the stroke. Those that it brings are asked about at its end, because they
+    /// only stand in the next frame.
+    trunks: HashSet<IVec2>,
+    erases: bool,
 }
 
 /// What a stroke changes in the blades, or in the kinds of a plant that were painted alike so far.
@@ -1098,10 +1130,11 @@ pub(super) fn begin(
         (text(document, (index, component), "painted").unwrap_or_default(), usual)
     };
     let known = scene.components_of(document, index);
+    let shown = scene.world.resources.get::<Plants3D>();
     let read = |components: Vec<usize>, (own, zone): (f32, Zone), tall, keeps| {
         let (painted, usual) = painted(components[0]);
-        let paint = PlantPaint::read(&painted).ok_or("What was painted in this field can't be read, so it isn't painted over")?;
-        let paint = Arc::new(paint);
+        let paint = shown.map_or_else(|| PlantPaint::read(&painted).map(Arc::new), |shown| shown.read(&painted));
+        let paint = paint.ok_or("What was painted in this field can't be read, so it isn't painted over")?;
         let ids = components.iter().filter_map(|component| known[*component]).collect();
         Ok::<_, String>(Sown { components, ids, before: paint.clone(), paint, zone, usual, density: own * density, tall, keeps })
     };
@@ -1140,10 +1173,13 @@ pub(super) fn begin(
     let kept = [GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue].map(|part| !own.contains(&part));
     let is_base = part == Some(GroundPart3D::Base);
     let stood = sown.iter().find(|sown| sown.zone == Zone::Trees).map(|sown| (sown.before.clone(), sown.usual));
+    let middle = place.translation.into();
+    let trees = sown.iter().filter(|sown| sown.zone == Zone::Trees).flat_map(|sown| sown.ids.iter().copied());
+    let trunks = shown.map(|shown| at_trunks(shown, trees, middle)).unwrap_or_default();
     Ok(Stroke {
         index,
         size,
-        middle: place.translation.into(),
+        middle,
         sown,
         ground,
         kept,
@@ -1153,6 +1189,8 @@ pub(super) fn begin(
         floor: biome.floor,
         weights: HashMap::new(),
         stood,
+        trunks,
+        erases: false,
     })
 }
 
@@ -1170,8 +1208,10 @@ impl Stroke {
             return;
         }
         let _slow = SlowRender::scope("a stroke with a biome", "paint");
+        self.erases = erase;
         let kept = self.kept;
         if let Some(ground) = &mut self.ground {
+            let _slow = SlowRender::scope("the ground of a biome", "lay");
             let (amount, zone) = if erase { (1.0, ALL) } else { (self.amount, self.floor) };
             let lies = |part: f32| amount * zone.grows(0.0, 1.0, weight_at(part), 0.0);
             ground.lay_around(document, places, (radius, strength), lies, erase || self.is_base, kept);
@@ -1206,17 +1246,18 @@ impl Stroke {
         };
         let weights: Vec<_> = under.iter().map(known).collect();
         let gaps: Vec<_> = under.iter().map(|(cell, _)| gap_at(*cell)).collect();
+        let trunks: Vec<_> = under.iter().map(|(cell, _)| self.trunks.contains(cell)).collect();
         // Where something may stand, for each way of keeping off.
         let mut free: Vec<(Keeps, Vec<bool>)> = vec![];
         let mut shown = std::mem::take(world.resources.get_or_default::<Plants3D>());
+        let (mut cells, mut blades) = (Vec::with_capacity(under.len()), vec![]);
         for Sown { ids, paint, before, zone, usual, density, tall, keeps, .. } in &mut self.sown {
-            let mut is_new = false;
-            let painted = Arc::make_mut(paint);
+            cells.clear();
             let (zone, density) = if erase { (ALL, 0.0) } else { (*zone, *density) };
             // What goes away goes everywhere.
             let known = (density > 0.0).then(|| {
                 free.iter().position(|(own, _)| own == keeps).unwrap_or_else(|| {
-                    free.push((*keeps, under.iter().map(|(cell, _)| self.rules.allow(*cell, keeps)).collect()));
+                    free.push((*keeps, self.rules.allow_all(under.iter().map(|(cell, _)| *cell), keeps)));
                     free.len() - 1
                 })
             });
@@ -1224,24 +1265,48 @@ impl Stroke {
                 let place = (cell.as_vec2() + 0.5) * CELL;
                 let old = before.at(place).unwrap_or(*usual);
                 let weight = if matches!(zone, Zone::Edge(_)) { weights[at] } else { *own };
-                let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight, gaps[at]) } else { 0.0 };
-                is_new |= painted.dab(self.size, *usual, place, SPOT, new, 1.0);
+                let gap = if zone == Zone::Below && trunks[at] { 1.0 } else { gaps[at] };
+                let new = if known.is_none_or(|known| free[known].1[at]) { zone.grows(old, density, weight, gap) } else { 0.0 };
+                cells.push((*cell, new));
                 if let Some(tall) = tall.filter(|_| !erase) {
-                    is_new |= painted.trim(self.size, place, SPOT, zone.grows(before.height(place), tall, weight, gaps[at]), 1.0);
+                    blades.push((*cell, zone.grows(before.height(place), tall, weight, gaps[at])));
                 }
             }
-            if is_new {
+            let is_new = PlantPaint::set(paint, self.size, *usual, &cells);
+            // Only the blades can be mowed, and they come first.
+            if PlantPaint::mow(paint, self.size, &std::mem::take(&mut blades)) || is_new {
                 ids.iter().for_each(|id| shown.paint(*id, paint.clone()));
             }
         }
         *world.resources.get_or_default::<Plants3D>() = shown;
     }
 
+    /// Lets more grow at the trunks of the trees that the stroke has brought.
+    fn grow_at_trunks(&mut self, plants: &Plants3D) {
+        let trees = self.sown.iter().filter(|sown| sown.zone == Zone::Trees).flat_map(|sown| sown.ids.iter().copied());
+        let trunks = at_trunks(plants, trees, self.middle);
+        let new: Vec<_> = self.weights.iter().filter(|(cell, _)| trunks.contains(cell) && !self.trunks.contains(cell)).collect();
+        for Sown { paint, before, zone, usual, density, keeps, .. } in &mut self.sown {
+            if *zone != Zone::Below || *density <= 0.0 {
+                continue;
+            }
+            let free = new.iter().filter(|(cell, _)| self.rules.allow(**cell, keeps));
+            let grown = free.map(|(cell, weight)| {
+                let old = before.at((cell.as_vec2() + 0.5) * CELL).unwrap_or(*usual);
+                (**cell, zone.grows(old, *density, **weight, 1.0))
+            });
+            PlantPaint::set(paint, self.size, *usual, &grown.collect::<Vec<_>>());
+        }
+    }
+
     /// All of it is one step of undo, the text and the mask.
-    pub fn end(self, document: &mut Document, before: String, keep: bool) -> Result<(), String> {
+    pub fn end(mut self, document: &mut Document, world: &mut World, before: String, keep: bool) -> Result<(), String> {
+        if let Some(plants) = world.resources.get::<Plants3D>().filter(|_| keep && !self.erases) {
+            self.grow_at_trunks(plants);
+        }
         let new = self.sown.iter().filter(|sown| sown.paint != sown.before);
-        let texts = new.map(|sown| (&*sown.paint, sown.components.clone())).collect();
-        let written = if keep { grass3d::write(document, self.index, texts) } else { Ok(()) };
+        let painted = new.map(|sown| (sown.paint.clone(), sown.components.clone())).collect();
+        let written = if keep { grass3d::write(document, world, self.index, painted) } else { Ok(()) };
         match self.ground.filter(ground3d::Stroke::has_changed) {
             Some(ground) => ground.end(document, before, keep),
             None if keep => document.finish_edit(before),
@@ -1407,5 +1472,11 @@ mod tests {
         // Reeds stand in the water where it is shallow, and near it on the land.
         let reeds = Keeps { is_patchy: false, ..named("reeds").keeps };
         assert_eq!((first(reeds), last(reeds)), (-15, -9));
+        // A cell that was asked about before says the same again.
+        for keeps in [firs, reeds, firs, blades, reeds] {
+            let asked = (-20..20).map(|x| IVec2::new(x, 0));
+            let alone: Vec<_> = asked.clone().map(|cell| rules.allow(cell, &keeps)).collect();
+            assert_eq!(rules.allow_all(asked, &keeps), alone);
+        }
     }
 }

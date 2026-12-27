@@ -607,6 +607,8 @@ impl EngineWorkspaceView {
             let Some(field) = world.get::<PlantField3D>(id) else { return false };
             let (middle, height, mut size) = (place.translation.into(), paints == Paints::Height, field.size);
             let ray = view.stage.eye.ray(point - area.min(), area.size());
+            // The view doesn't know them any more once the document has another size.
+            let known = view.scene.components_of(document, index);
             // The hint at the brush says that a press outside of it does this.
             if !(erase || height)
                 && let Some(at) = ground(&view.scene, &view.brush.canvas, false, ray).filter(|at| ends_before(size, middle, *at))
@@ -618,15 +620,16 @@ impl EngineWorkspaceView {
                     return true;
                 }
             }
-            let known = view.scene.components_of(document, index);
             let read = |component: usize| {
                 let fields = &document.entities[index].components[component].fields;
                 let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
-                let paint = PlantPaint::read(&painted.unwrap_or_default())
-                    .ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
+                let text = painted.unwrap_or_default();
+                let shown = world.resources.get::<Plants3D>();
+                let paint = shown.map_or_else(|| PlantPaint::read(&text).map(Arc::new), |shown| shown.read(&text));
+                let paint = paint.ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned())?;
                 let id = known[component].ok_or("The view doesn't show these plants")?;
                 let usual = world.component::<PlantKind3D>(id).map_or(field.density, |kind| kind.density);
-                Ok::<_, String>(Painted { component, id, paint: Arc::new(paint), usual })
+                Ok::<_, String>(Painted { component, id, paint, usual })
             };
             let painted: Result<Vec<_>, _> = components.iter().map(|component| read(*component)).collect();
             painted.map(|painted| On::Plants { index, size, middle, height, painted })
@@ -727,9 +730,10 @@ impl EngineWorkspaceView {
         match stroke.on {
             On::Ground(on) => on.end(document, stroke.before, keep),
             On::Land(land) => land.end(document, stroke.before, keep),
-            On::Biome(place) => result = place.end(document, stroke.before, keep),
+            On::Biome(place) => result = place.end(document, &mut view.scene.world, stroke.before, keep),
             On::Plants { index, painted, .. } if keep => {
-                result = write(document, index, painted.iter().map(|painted| (&*painted.paint, vec![painted.component])).collect());
+                let painted = painted.into_iter().map(|painted| (painted.paint, vec![painted.component])).collect();
+                result = write(document, &mut view.scene.world, index, painted);
                 document.finish_edit(stroke.before);
             }
             On::Plants { .. } => document.cancel_edit(stroke.before),
@@ -750,20 +754,31 @@ impl EngineWorkspaceView {
     }
 }
 
-/// Writes what is painted into the components of an entity that have it. Those whose text is the same already stay as they are.
-pub(super) fn write(document: &mut Document, index: usize, painted: Vec<(&PlantPaint, Vec<usize>)>) -> Result<(), String> {
+/// Writes what is painted into the components of an entity that have it. Those whose text is the same already stay as they are. The world
+/// of the view keeps what the texts say, so that nobody reads them again.
+pub(super) fn write(
+    document: &mut Document,
+    world: &mut World,
+    index: usize,
+    painted: Vec<(Arc<PlantPaint>, Vec<usize>)>,
+) -> Result<(), String> {
     let _slow = SlowRender::scope("what was painted", "write as text");
     // Each of them takes milliseconds, and a wood has dozens of kinds.
     let texts: Vec<_> = std::thread::scope(|scope| {
-        let all: Vec<_> = painted.iter().map(|(paint, _)| scope.spawn(|| format!("\"{}\"", paint.text()))).collect();
+        let all: Vec<_> = painted.iter().map(|(paint, _)| scope.spawn(|| paint.text())).collect();
         all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
     });
     let is_there = |component: usize, text: &str| {
         let fields = &document.entities[index].components[component].fields;
-        document::field_value(fields, &document.source, &["painted"]).unwrap_or("\"\"") == text
+        document::field_value(fields, &document.source, &["painted"]).map(document::unquote).unwrap_or_default() == text
     };
-    let all = painted.into_iter().zip(&texts).flat_map(|((_, components), text)| components.into_iter().map(move |at| (at, text.clone())));
-    let new: Vec<_> = all.filter(|(component, text)| !is_there(*component, text)).collect();
+    let mut new = vec![];
+    let shown = world.resources.get_or_default::<Plants3D>();
+    for ((paint, components), text) in painted.into_iter().zip(texts) {
+        let others = components.into_iter().filter(|component| !is_there(*component, &text));
+        new.extend(others.map(|component| (component, format!("\"{text}\""))));
+        shown.is_written(text, paint);
+    }
     if new.is_empty() { Ok(()) } else { document.preview_fields(index, "painted", new) }
 }
 

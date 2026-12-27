@@ -4132,8 +4132,30 @@ mod tests {
         see_land(&mut view, &root, &path);
         stroke(&mut view, true);
         assert!(grows(&view, "ferns", 2.4) < 0.1 && laid(&view, 0.0)[1] > 0.9 && laid(&view, 1.0)[3] < 0.1, "Ctrl clears all but the path");
+
+        // More ferns grow at the trunks than elsewhere below the trees.
+        assert!(view.begin_stroke(area.center(), area, false, false));
+        let trees = {
+            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+            let place = |kind: &str| document.entities[0].components.iter().position(|component| component.name == kind).unwrap();
+            let known = seen.scene.components_of(document, 0);
+            let [field, firs] = ["plants", "firs"].map(|kind| known[place(kind)].unwrap());
+            let library = seen.library.clone();
+            while grass3d::grow(&mut seen.scene, &[(field, Vec3::ZERO)], true, |world| library.provide(world)) {}
+            seen.scene.world.resources.get::<Plants3D>().unwrap().sown(firs).unwrap().places.clone()
+        };
+        assert!(view.end_stroke(true) && trees.len() > 3, "{}", trees.len());
+        let document = view.document.as_ref().unwrap();
+        let ferns = document.entities[0].components.iter().find(|component| component.name == "ferns").unwrap();
+        let painted = document::field_value(&ferns.fields, &document.source, &["painted"]).map(document::unquote).unwrap();
+        let paint = horizon::components3d::PlantPaint::read(&painted).unwrap();
+        let trunks: Vec<_> = trees.iter().map(|tree| Vec2::new(tree.at.x, tree.at.z)).filter(|trunk| trunk.length() < 5.0).collect();
+        assert!(!trunks.is_empty() && trunks.iter().all(|trunk| paint.at(*trunk).is_some_and(|share| share > 0.9)), "{trunks:?}");
+        let few = |place: Vec2| place.length() < 5.0 && paint.at(place).is_some_and(|share| share > 0.1 && share < 0.6);
+        assert!((-10..10).any(|x| (-10..10).any(|z| few(Vec2::new(x as f32, z as f32) * 0.5 + 0.25))), "there are as many everywhere");
+
         let document = view.document.as_mut().unwrap();
-        (0..3).for_each(|_| document.undo());
+        (0..4).for_each(|_| document.undo());
         assert_eq!(document.source, bare);
         let _ = std::fs::remove_dir_all(&root);
     }
