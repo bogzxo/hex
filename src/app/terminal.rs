@@ -56,6 +56,7 @@ use horizon_terminal::split_tree::SplitOrientation;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
 use super::panels::route_terminal_event;
+use super::previews::{open_external_url, validate_external};
 use super::shell::ClipboardFor;
 use crate::bridge::{AppAction, BottomTab};
 use crate::dock::BOTTOM_ID;
@@ -99,8 +100,6 @@ pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
 
 /// Largest clipboard payload a terminal (OSC 52 / copy) may hand to the OS clipboard.
 const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
-/// Longest URL that will be handed to the operating system.
-const MAX_URL_LEN: usize = 2048;
 /// Lines of captured task output echoed to the Output panel after a failed task.
 const FAILED_TASK_TAIL_LINES: usize = 40;
 
@@ -1652,61 +1651,10 @@ fn start_active(
 /* Opening links                                                                                */
 /* ------------------------------------------------------------------------------------------- */
 
-/// Only plain `http`/`https` URLs without whitespace, quotes or control characters are handed to
-/// the operating system, as a single argv element (no shell parses it).
+/// What a program in a terminal prints may only lead to the web, never to the mail program.
 fn validate_url(target: &str) -> Result<&str, &'static str> {
-    let url = target.trim();
-    if url.is_empty() || url.len() > MAX_URL_LEN {
-        return Err("the link is empty or too long");
-    }
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err("only http and https links are opened");
-    }
-    if url
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '<' | '>' | '`' | '^'))
-    {
-        return Err("the link contains unsafe characters");
-    }
-    Ok(url)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open_external_url(target: &str) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-
-    let url = validate_url(target).map_err(str::to_owned)?;
-    let mut command = if cfg!(windows) {
-        let mut c = Command::new("rundll32.exe");
-        c.arg("url.dll,FileProtocolHandler").arg(url);
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg(url);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|err| format!("cannot start the browser: {err}"))?;
-    // Reap the launcher without blocking the UI thread.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn open_external_url(target: &str) -> Result<(), String> {
-    validate_url(target).map_err(str::to_owned)?;
-    Err("links cannot be opened from this build".to_owned())
+    let url = validate_external(target)?;
+    if url.to_ascii_lowercase().starts_with("mailto:") { Err("only http and https links are opened") } else { Ok(url) }
 }
 
 /* ------------------------------------------------------------------------------------------- */
@@ -2119,6 +2067,14 @@ mod tests {
     use crate::app::tab_tests::tap;
     use crate::terminal::TerminalEvent;
     use crate::theme::{TerminalMenu, build_terminal_menu};
+
+    #[test]
+    fn a_link_in_the_terminal_leads_to_the_web_only() {
+        assert_eq!(super::validate_url(" https://example.com/a?b=c "), Ok("https://example.com/a?b=c"));
+        for refused in ["mailto:a@example.com", "MailTo:a@example.com", "file:///C:/a.exe", "https://example.com/a b", "https://example.com/\"", ""] {
+            assert!(super::validate_url(refused).is_err(), "{refused:?}");
+        }
+    }
 
     #[test]
     fn a_right_click_opens_the_menu_of_the_terminal() {

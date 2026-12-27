@@ -1544,7 +1544,7 @@ impl super::HexApp {
 
 /// Only plain `http`, `https` and `mailto` addresses without whitespace, quotes or control
 /// characters are handed to the operating system, as a single argv element (no shell parses it).
-fn validate_external(target: &str) -> Result<&str, &'static str> {
+pub(crate) fn validate_external(target: &str) -> Result<&str, &'static str> {
     let url = target.trim();
     if url.is_empty() || url.len() > MAX_URL_LEN {
         return Err("the link is empty or too long");
