@@ -1,17 +1,11 @@
 Where the files in assets/themes/flat come from
 
-Base flat skin and engine themes copied verbatim from the folder Horizon/Assets/uix/flat of Horizon:
-- skin.hor
-- themes/dark.hor
-- themes/horizon.hor
-- themes/light.hor
-- themes/midnight.hor
-- themes/slate.hor
-- themes/sunset.hor
-- themes/visual_studio.hor
+The flat skin and the themes dark, horizon, light, midnight, slate, sunset and visual_studio aren't here. They are part of
+Horizon UI (horizon_ui::skin::FLAT), so a size or a color of theirs is changed there.
 
 Hex workbench themes copied verbatim from the folder Hex.Shell/Assets/uix/flat/themes of the C# Hex
-(graphite.hor intentionally overrides Horizon's base graphite.hor, matching C# UISkins overlay order):
+(graphite.hor takes the place of the one of Horizon). Corners and rows aren't written in them any more, those come from the
+table of Horizon UI (horizon_ui::look), except in Aero, which has its own:
 - themes/acrylic.hor
 - themes/acrylic_light.hor
 - themes/aero.hor

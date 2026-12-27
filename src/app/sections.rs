@@ -7,16 +7,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use horizon::prelude::*;
 use horizon_layout::{Direction, Fill, Layout, Style};
-use horizon_ui::containers::Group;
 use horizon_ui::lists::{LineList, ListLine};
-use horizon_ui::panels::Collapsible;
+use horizon_ui::panels::{Collapsible, Panel};
 use horizon_ui::{Action, Ui, WidgetId};
 
 use super::HexApp;
 use super::dawn_extras::{Kept, ago, kept_of};
 use crate::bridge::SidebarView;
 use horizon_ui::look::{height, line};
-use horizon_ui::theme::Tone;
+use horizon_ui::theme::{SurfaceRole, Tone};
 use crate::vcs::diff::{diff_lines, split_diff_lines};
 use crate::workspace::{ExplorerPanel, Workspace};
 
@@ -153,7 +152,10 @@ impl HexApp {
     pub(super) fn sections_mount(&mut self) {
         let open = self.sections.open;
         let made = self.with_sidebar_ui(|ui| {
-            let page = ui.add(Group);
+            // Its color is that of the theme, also of the next one.
+            let mut ground = Panel::new();
+            (ground.surface, ground.outline) = (Some(SurfaceRole::Panel), Some(Color::TRANSPARENT));
+            let page = ui.add(ground);
             let stack = Layout::Stack { direction: Direction::Vertical, spacing: 0.0, stretch: true };
             ui.set_style(
                 page,

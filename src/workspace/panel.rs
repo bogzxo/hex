@@ -2106,7 +2106,6 @@ impl ExplorerPanel {
         if self.filter_height() <= 0.0 {
             return;
         }
-        ctx.canvas.fill_rect(self.filter_rect(ctx.bounds), ctx.theme.surface);
         let (t, font, field) = (ctx.theme, ctx.font, self.search_field(ctx.bounds));
         const HINT: &str = "Search files";
         if self.filter_focused {
@@ -2124,7 +2123,6 @@ impl ExplorerPanel {
 
     fn paint_rows(&self, ctx: &mut Paint<'_>) {
         let vp = self.tree_viewport(ctx.bounds);
-        ctx.canvas.fill_rect(vp, ctx.theme.surface);
         let rows = self.workspace.visible_rows();
         if rows.is_empty() {
             let t = ctx.theme;
@@ -2432,6 +2430,7 @@ impl Widget for ExplorerPanel {
     }
 
     fn paint(&self, ctx: &mut Paint<'_>) {
+        ctx.canvas.fill_rect(ctx.bounds, ctx.theme.panel());
         self.paint_header(ctx);
         self.paint_filter(ctx);
         self.paint_rows(ctx);

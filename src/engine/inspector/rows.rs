@@ -284,7 +284,7 @@ impl Brush<'_, '_> {
                         thumbs::checkerboard(self.canvas, self.t, swatch);
                     }
                     self.canvas.rounded_rect(swatch, corner::FIELD, color);
-                    self.canvas.stroke_rect(swatch, corner::FIELD, line::THIN, self.t.faint_line());
+                    self.canvas.stroke_rect(swatch, corner::FIELD, line::THIN, self.t.line());
                     x = swatch.right() + space::INNER;
                 }
                 if let Some(path) = picture {

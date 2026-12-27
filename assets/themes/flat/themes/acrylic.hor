@@ -14,10 +14,6 @@ let theme = {
     error_color: vec(1.0, 0.48, 0.50, 1),
     warning_color: vec(1.0, 0.80, 0.34, 1),
     success_color: vec(0.53, 0.87, 0.68, 1),
-    corner_radius: 6,
-    popup_radius: 9,
-    card_radius: 8,
-    row_height: 29,
     syntax: {
         name: vec(0.925, 0.945, 0.973, 1),
         keyword: vec(0.76, 0.63, 1.00, 1),

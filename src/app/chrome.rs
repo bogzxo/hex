@@ -685,12 +685,7 @@ impl HexApp {
             panel.color = Some(color);
         }
         // Keep bottom status bar crisp and legible over bright wallpapers on Windows Acrylic.
-        let status_color = if translucent {
-            let alpha = if self.ui.theme.is_dark() { 0.80 } else { 0.82 };
-            Some(color.with_alpha(alpha))
-        } else {
-            Some(color)
-        };
+        let status_color = translucent.then(|| color.with_alpha(if self.ui.theme.is_dark() { 0.80 } else { 0.82 }));
         if let Some(bar) = self
             .status_bar
             .and_then(|id| self.ui.get_mut::<StatusBar>(id))
