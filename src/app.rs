@@ -1426,7 +1426,7 @@ impl HexApp {
         if self.dawn_core_mounted {
             if self.deferred_startup_done && !self.extensions_started {
                 self.extensions_started = true;
-                self.extensions_startup();
+                timed("the extensions", "start", || self.extensions_startup());
             }
             return;
         }
@@ -1767,7 +1767,7 @@ impl HexApp {
             self.vcs.borrow_mut().set_open_file(Some(path.clone()));
             self.notify_extension_open(&path);
         }
-        self.refresh_welcome_recents();
+        timed("the recent files", "show", || self.refresh_welcome_recents());
     }
 
     /// The part of [`Self::announce_restored_state`] that reads the project from the disk, looks
@@ -1847,22 +1847,22 @@ impl HexApp {
             self.set_status(format!("{name} is {what}"), false);
             return;
         }
-        let outcome = self.with_editor(|ed| ed.open_checked(&path));
+        let outcome = timed("a file", "read", || self.with_editor(|ed| ed.open_checked(&path)));
         match outcome {
             Ok(opened @ (OpenOutcome::Opened(_) | OpenOutcome::AlreadyOpen(_))) => {
                 let newly_opened = matches!(opened, OpenOutcome::Opened(_));
                 if let Some(l) = line {
                     self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
                 }
-                self.session_on_file_opened(&path);
+                timed("the session", "note", || self.session_on_file_opened(&path));
                 self.refresh_welcome_recents();
                 if newly_opened {
-                    self.tools_on_document_opened(&path);
-                    self.notify_extension_open(&path);
+                    timed("the tools for a file", "find", || self.tools_on_document_opened(&path));
+                    timed("the extensions for a file", "find", || self.notify_extension_open(&path));
                 }
                 self.vcs.borrow_mut().set_open_file(Some(path.clone()));
                 self.sync_editor_visibility();
-                self.mount_active_editor();
+                timed("the text of a file", "show", || self.mount_active_editor());
                 self.focus_editor_slot();
                 self.tabs_dirty = true;
                 self.layout_dirty = true;
@@ -3643,22 +3643,22 @@ impl HexApp {
 
         // 1. Explorer actions, open requests and file-system events (unsaved-buffer guard,
         //    external rename/delete handling, Tools/Search refresh)
-        self.workspace_poll_tick();
+        timed("the files of the project", "follow", || self.workspace_poll_tick());
 
         // 2. SearchPanel background results & click actions (navigation-owned)
-        self.nav_poll_search(dt);
+        timed("the search", "show what it found", || self.nav_poll_search(dt));
 
         // 3. SourceControl background Git worker: notices, real editor diffs, merge sessions,
         //    commit/stash previews, blame
-        self.vcs_poll(dt);
+        timed("Git", "show what it answered", || self.vcs_poll(dt));
 
         // Typed text goes to whoever follows the buffer, ahead of anything that asks about it.
-        self.documents_follow_typing();
+        timed("what was typed", "pass on", || self.documents_follow_typing());
 
         // 4. Tools: LSP/DAP polling, gutter + execution line, clipboard flush, Debug/Problems/Output
         //    panels (each drained exactly once per frame)
-        self.tools_poll(c);
-        self.intelligence_poll();
+        timed("language servers and debuggers", "follow", || self.tools_poll(c));
+        timed("help for the code", "show", || self.intelligence_poll());
 
         // Settings panel events are drained exactly once per frame by `preferences_tick`
         // (in `update`); terminal events by `terminal_poll`.
@@ -3678,8 +3678,14 @@ impl HexApp {
         let focused = c.input.focused;
         let focus_changed = focused != self.window_focused;
         if focused && !self.window_focused {
-            self.workspace_on_window_focus();
+            timed("the project after a while in the background", "look at", || self.workspace_on_window_focus());
             // Files changed while the window was away are looked at at once.
+/// Does it, and the log names it when the window had to wait long for it.
+fn timed<R>(what: &'static str, doing: &'static str, work: impl FnOnce() -> R) -> R {
+    let _slow = SlowRender::scope(what, doing);
+    work()
+}
+
             self.external_poll = 1.5;
         }
         self.window_focused = focused;
@@ -3711,7 +3717,7 @@ impl HexApp {
             || self.dawn_picker_open())
         .then_some(());
         // Copies and macro keys are read before the editor handles the frame's keys.
-        self.dawn_pre_update(c.input);
+        timed("the keys for macros", "read", || self.dawn_pre_update(c.input));
         let walking = self.nav_walk_tabs_keys(c.input);
         let escape_taken = !walking && c.input.pressed(Key::Escape) && {
             // The window in front first; the chain below covers what it does not know.
@@ -3732,7 +3738,7 @@ impl HexApp {
         let is_plain = c.input.modifiers == Default::default();
         let tab_taken = !walking && is_plain && c.input.pressed(Key::Tab) && self.extensions_take_tab();
         if !walking && !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
-            self.shell_poll_shortcuts(c.input);
+            timed("a shortcut", "do", || self.shell_poll_shortcuts(c.input));
         }
 
         self.mount_active_editor();
@@ -3768,29 +3774,29 @@ impl HexApp {
                 self.queue.push(action);
             }
             self.announce_restored_tools();
-            self.modules.discover();
+            timed("the modules", "look for", || self.modules.discover());
             if self.dawn_core_mounted && !self.extensions_started {
                 self.extensions_started = true;
                 self.extensions_startup();
             }
         }
-        self.windows_update();
+        timed("the window of the Engine", "follow", || self.windows_update());
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
             let _slow = SlowRender::scope("the HIDL project", "follow");
             self.hidl_project_tick();
             self.hidl_build_poll();
             self.script_runs_tick();
         }
-        self.documents_tick_sheet(dt);
-        self.data_tip_poll();
-        self.preferences_tick(dt);
+        timed("a sheet", "follow", || self.documents_tick_sheet(dt));
+        timed("the value under the pointer", "show", || self.data_tip_poll());
+        timed("the settings", "follow", || self.preferences_tick(dt));
         if after_first_frame {
             self.sync_modules_from_settings();
             self.poll_module_installs();
         }
-        self.poll_background_modules(c, dt);
+        timed("what works in the background", "ask", || self.poll_background_modules(c, dt));
         if self.bottom_mounted && self.terminal_panel.is_some() {
-            self.terminal_poll(c);
+            timed("the terminal", "follow", || self.terminal_poll(c));
         }
         self.terminal_next_prompt();
         for text in self
@@ -3803,7 +3809,7 @@ impl HexApp {
         {
             c.commands.copy_text(text);
         }
-        self.testing_poll(dt);
+        timed("the tests", "follow", || self.testing_poll(dt));
         if let Some(req) = self.testing_take_debug_request() {
             if !self.tools_debug_session_active() {
                 let test_name = req
@@ -3818,23 +3824,23 @@ impl HexApp {
         let dusk_only = self.dusk_active();
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
         {
-            self.agentic_poll(c);
+            timed("the agents", "follow", || self.agentic_poll(c));
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Link) {
             self.hex_link_poll();
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)
         {
-            self.ai_edit_poll();
+            timed("a change by an agent", "follow", || self.ai_edit_poll());
         }
         if !dusk_only {
-            self.multibuffer_poll(dt);
+            timed("the page of results", "follow", || self.multibuffer_poll(dt));
         }
         if after_first_frame
             && !dusk_only
             && self.module_enabled(crate::modules::ModuleId::Notebooks)
         {
-            self.notebooks_poll(dt);
+            timed("the notebooks", "follow", || self.notebooks_poll(dt));
             self.table_tick();
         }
         if after_first_frame
@@ -3842,10 +3848,10 @@ impl HexApp {
             && (self.module_enabled(crate::modules::ModuleId::Engine) || self.engine_has_child())
         {
             self.engine_take_dropped(c.input.mouse);
-            self.engine_tick();
+            timed("the Engine", "follow", || self.engine_tick());
         }
         if after_first_frame && !dusk_only {
-            self.tick_extensions();
+            timed("the extensions", "follow", || self.tick_extensions());
         }
         self.resolve_pending_merge_save();
 
@@ -3854,7 +3860,7 @@ impl HexApp {
             self.dispatch(action);
         }
         // Picker overlays opened by the queue above are laid out and focused after dispatch.
-        self.nav_tick(dt);
+        timed("a list to choose from", "follow", || self.nav_tick(dt));
 
         if self.should_quit {
             // Session and Tools were already shut down by `confirm_and_shutdown`.
@@ -3868,8 +3874,14 @@ impl HexApp {
         let due = self.external_poll >= 1.5;
         let external = if due {
             self.external_poll = 0.0;
-            self.with_editor(Editor::poll_external_changes)
+            timed("the open files on the disk", "look at", || self.with_editor(Editor::poll_external_changes))
+            let command = match &action {
+                AppAction::RunCommand(id) if SlowRender::is_on() => Some(format!("the command {id}")),
+                _ => None,
+            };
+            let started = SlowRender::start();
         } else {
+            SlowRender::stop(started, command.as_deref().unwrap_or("what was asked for"), "do");
             Vec::new()
         };
         if !external.is_empty() {
@@ -3882,18 +3894,18 @@ impl HexApp {
         }
 
         if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
-            self.sync_diagnostics();
+            timed("the problems", "sort", || self.sync_diagnostics());
         }
         if self.tabs_dirty {
-            self.documents_tell_of_new_tabs();
-            self.sync_editor_tabs();
+            timed("the tools of the new tabs", "tell of them", || self.documents_tell_of_new_tabs());
+            timed("the tabs", "show", || self.sync_editor_tabs());
         }
-        self.sync_status_bar();
+        timed("the status bar", "fill", || self.sync_status_bar());
         self.rooms_answer();
-        self.rooms_sync();
-        self.shell_frame(dt, c.input.mouse);
+        timed("what is between the lines", "lay out", || self.rooms_sync());
+        timed("the menus", "follow", || self.shell_frame(dt, c.input.mouse));
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
-            self.dusk_tick(dt);
+            timed("the terminal workspace", "follow", || self.dusk_tick(dt));
         }
         // Paste, a comparison or a snippet: ask the desktop for the clipboard, the text comes back
         // through `desktop_event`.
@@ -3904,18 +3916,18 @@ impl HexApp {
                 queue.copy_html(html, text);
             }
         }
-        self.sync_title();
-        self.chrome_sync_window(c, dt);
-        self.chrome_tick(c, dt);
+        timed("the title", "write", || self.sync_title());
+        timed("the frame of the window", "follow", || self.chrome_sync_window(c, dt));
+        timed("the bars of the window", "follow", || self.chrome_tick(c, dt));
         {
             let desktop = c.resources.get::<DesktopCommandQueue>();
             self.single_instance_tick(desktop);
         }
         // Outline, breadcrumbs and the Dawn workflows read the editor while it is unmounted.
         let slow = SlowRender::scope("the open files", "follow");
-        self.outline_tick(dt);
-        self.sections_tick();
-        self.dawn_tick(dt, c.input);
+        timed("the outline", "read", || self.outline_tick(dt));
+        timed("the parts of the side bar", "follow", || self.sections_tick());
+        timed("the tools of the editor", "follow", || self.dawn_tick(dt, c.input));
         self.mount_active_editor();
         self.fit_layout(c.viewport);
         // Copies of unsaved text and session saves; unmounts the editor only when one is due.
@@ -3927,21 +3939,21 @@ impl HexApp {
         }
         self.mount_active_editor();
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
-        self.documents_tick(c.input);
+        timed("the groups of tabs", "follow", || self.documents_tick(c.input));
         drop(slow);
-        self.guidance_tick(c.input, dt);
+        timed("the first steps", "follow", || self.guidance_tick(c.input, dt));
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Photos)
         {
-            self.previews_tick(dt);
+            timed("the previews", "follow", || self.previews_tick(dt));
         }
         if after_first_frame
             && !dusk_only
             && self.module_enabled(crate::modules::ModuleId::Designer)
         {
-            self.designer_tick(dt);
+            timed("the designer", "follow", || self.designer_tick(dt));
         }
         // A file opened in this frame is painted in it, in the code font.
-        self.preferences_sync_center_face();
+        timed("the font of the code", "give out", || self.preferences_sync_center_face());
         // Everything after `update_ui` can still change the picture: the mode fade, the pill, a
         // dialog that opens. `update_ui` told the host about the frames it needs before that, and
         // painting clears the flag, so without asking here an animation stops half way until the

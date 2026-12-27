@@ -47,6 +47,7 @@ pub mod timeline;
 pub mod views;
 pub mod why_card;
 
+use horizon::core::diagnostics::SlowRender;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -575,7 +576,10 @@ impl Tools {
         explicit_language_id: Option<&str>,
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
-        let selection = self.select_server_for_document(path, explicit_language_id);
+        let selection = {
+            let _slow = SlowRender::scope("the language server for a file", "find");
+            self.select_server_for_document(path, explicit_language_id)
+        };
         match selection {
             ServerSelection::NoServer => DocumentLifecycleOutcome::SkippedNoServer,
             ServerSelection::Disabled { server_name } => {
