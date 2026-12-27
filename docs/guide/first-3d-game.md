@@ -238,12 +238,12 @@ A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives 
 
 ## Animated characters
 
-The player is `models/figure.glb`, a woman dressed for an adventure, with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
+The player is `models/figure.glb`, a woman in a hooded jacket and boots, with bones and the clips `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Three more are for her face alone: `blink`, `smile` and `mouth_open`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Realtime** above the viewport is on, the character you select plays its clip there.
 - A clip can come from another file as well. Select the character and drop an `.fbx`, `.bvh` or `.glb` with clips on the viewport: it plays on your character at once, and **Import clip** gives the model this clip. Only the clips are read from such a file, not what is to be seen in it. If the names of its bones say nothing, Hex asks for them one after the other, and only once for each skeleton. A clip has the name that its file gives it, or that of the file if the name says nothing, such as `mixamo.com`. To give it another one, change `name` in the `.clips.hor` file beside the model. Drop the same file again to remove the clip.
-- In a script, `animator.play("run", 150ms)` goes over to another clip within 150 milliseconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_weight` says, and keeps both in step. `animator.play_layer("Chest", "wave", 200ms)` moves only one part of the character while the rest walks on.
+- In a script, `animator.play("run", 150ms)` goes over to another clip within 150 milliseconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_weight` says, and keeps both in step. `animator.play_layer("Chest", "wave", 200ms)` moves only one part of the character while the rest walks on. The player blinks that way: its script plays `blink` on the bone `Eyelids`. `animator.play_layer("Mouth", "smile", 300ms, true)` makes her smile until `animator.stop_layer("Mouth", 300ms)`.
 - `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
 - `animator.look_at("Head", place)` turns a head to something, and `animator.ik_to("RightHand", place)` puts a hand there. `animator.release_bone("Head")` ends it.
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.root_motion_delta`.
@@ -252,7 +252,7 @@ The player is `models/figure.glb`, a woman dressed for an adventure, with bones 
 - `Ragdoll3D` beside the animator makes the character a ragdoll that falls. The player has one already: `nodes.Figure.ragdoll.active = true` in its script lets it go limp, and with `false` it gets up from where it lies. It does so with the clip `up_from_back` or `up_from_front`, whichever goes with the side it lies on. Both come from files in `animations`, and `models/figure.clips.hor` says how they are taken.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
-To play as a character of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
+To play as a character of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Figure`. If its clips have other names, choose them in `Locomotion3D` of the player.
 
 ## Write a script
 
@@ -360,6 +360,8 @@ The game also stops where a script fails. Without a breakpoint the scripts run a
 ## Give it to somebody
 
 **Publish...** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
+
+The player character is under the MIT License, whose text has to go along with her: you find it in `models/figure.license.txt`, and in the folder `licenses` of the game that you publish. It works the same way for your own models. Put the text beside the model, with the same name and the ending `.license.txt`.
 
 If a scene has light probes, Hex bakes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Bake the light of the scenes first**.
 

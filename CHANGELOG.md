@@ -2,6 +2,13 @@
 
 What is new in Hex, and what somebody who works with it has to know when they take a new version.
 
+## Release 18
+
+### New
+
+- **A new player character.** New projects have a much more realistic woman as their player, in a hooded jacket and boots, with a face, hands and hair that hold up from close by. She blinks, can smile and open her mouth, and has a more natural walk. She has the same bones and clips as the figure before her, so scripts work with her as they are. A project that you have already keeps its figure. To change it, copy `figure.glb` and `figure.license.txt` out of `models` of a new project into yours, and for the blinking the line with `play_layer` out of `scripts/PlayerController.hor`.
+- **The license of a model goes with the game.** A text such as `figure.license.txt` beside `figure.glb` is put into the folder `licenses` of a published game. The new player is under the MIT License and brings hers.
+
 ## Release 17
 
 ### New

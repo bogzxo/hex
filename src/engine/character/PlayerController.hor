@@ -44,6 +44,8 @@ behaviour {{script}}(
         this.take_turn();
         input.capture_mouse(true);
         this.show_view();
+        // Her eyelids blink over whatever else she does. A figure without these bones does nothing here.
+        nodes.Figure.animator.play_layer("Eyelids", "blink", loop: true);
     }
 
     on fixed_tick(dt) {

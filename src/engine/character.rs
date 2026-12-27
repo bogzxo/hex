@@ -35,8 +35,10 @@ pub(crate) fn plain_figure() -> Vec<u8> {
 }
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
-/// The clips it takes from other files, and the list beside it that says so.
-pub(crate) const CLIPS: [(&str, &[u8]); 6] = [
+/// What goes with it: the license, which has to be wherever the figure is, the clips it takes from other files, and the list
+/// beside it that says so.
+pub(crate) const BESIDE: [(&str, &[u8]); 7] = [
+    ("models/figure.license.txt", include_bytes!("character/figure.license.txt")),
     ("models/figure.clips.hor", include_bytes!("character/figure.clips.hor")),
     ("animations/laytoidle.glb", include_bytes!("character/animations/laytoidle.glb")),
     ("animations/burpee.glb", include_bytes!("character/animations/burpee.glb")),
@@ -189,9 +191,9 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
             write(&place, file)?;
         }
     }
-    // The list is for this figure, and not for one of somebody's own that has its name.
+    // They are for this figure, and not for one of somebody's own that has its name.
     if fs::read(root.join(FIGURE_PLACE)).is_ok_and(|figure| figure == FIGURE) {
-        for (place, file) in CLIPS {
+        for (place, file) in BESIDE {
             let place = root.join(place);
             if !place.exists() {
                 write(&place, file)?;
@@ -234,7 +236,7 @@ mod tests {
         for (place, file) in STEPS {
             assert!(copied.contains(&format!("audio: \"{place}\"")) && fs::read(root.join(place)).unwrap() == file, "{place}");
         }
-        for (place, file) in CLIPS {
+        for (place, file) in BESIDE {
             assert!(fs::read(root.join(place)).unwrap() == file, "{place}");
             fs::remove_file(root.join(place)).unwrap();
         }
@@ -247,7 +249,7 @@ mod tests {
         let text = fs::read_to_string(&second.script).unwrap();
         assert!(text.contains("enum CameraMode2 {") && text.contains("== CameraMode2.first_person"), "two in a namespace are refused");
         assert_eq!(fs::read_to_string(root.join(FIGURE_PLACE)).unwrap(), "my own");
-        assert!(CLIPS.iter().all(|(place, _)| !root.join(place).exists()), "another figure doesn't get the clips of this one");
+        assert!(BESIDE.iter().all(|(place, _)| !root.join(place).exists()), "another figure gets neither the license nor the clips of this one");
         assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);
         let prefab = super::super::document::Document::load(&second.prefab).unwrap();
         assert!(prefab.is_3d() && prefab.entities[0].name == "Player2");
@@ -264,7 +266,7 @@ mod tests {
     fn the_figure_has_every_clip_it_walks_with() {
         use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
         let root = std::env::temp_dir().join(format!("hex-character-figure-{}", std::process::id()));
-        for (place, file) in CLIPS.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
+        for (place, file) in BESIDE.into_iter().chain([(FIGURE_PLACE, &*plain_figure())]) {
             fs::create_dir_all(root.join(place).parent().unwrap()).unwrap();
             fs::write(root.join(place), file).unwrap();
         }
@@ -285,6 +287,11 @@ mod tests {
         for name in ["idle", "walk", "run", "sprint", "walk_back", "step_left", "step_right", "crouch", "crouch_walk", "jump", "fall"] {
             assert!(has.contains(&name), "{name} {has:?}");
         }
+        // The script plays this one on her eyelids, over all the others.
+        assert!(SCRIPT.contains(r#"play_layer("Eyelids", "blink""#) && has.contains(&"blink"), "{has:?}");
+        // The guide says how she smiles.
+        assert!(["smile", "mouth_open"].iter().all(|name| has.contains(name)), "{has:?}");
+        assert!(["Eyelids", "Mouth"].iter().all(|bone| rig.joints.iter().any(|joint| &*joint.name == *bone)));
         for name in ["up_from_back", "up_from_front"] {
             assert!(PREFAB.contains(&format!("{name}: \"{name}\"")) && has.contains(&name), "{name} {has:?}");
         }
