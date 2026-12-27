@@ -2,6 +2,9 @@
 //! them, and nothing is lost by a yes. Whatever isn't plainly one of them is asked about, also when it would be harmless.
 
 use std::path::Path;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
 
 /// None of them writes, starts something else or asks another computer.
 const READS: [&str; 28] = [
@@ -10,6 +13,15 @@ const READS: [&str; 28] = [
 ];
 /// With these a shell does more than it is told in the first word, or one of the commands above does.
 const STRANGE: [&str; 15] = ["`", "$", ">", "<", "(", "{", "#", "://", "-exec", "-delete", "-ok", "-fprint", "-fls", "--pre", "--hostname-bin"];
+
+/// Commands that show what they are given and have no option that would do more, so a name that only the shell knows may stand there.
+const TAKES_ANY: [&str; 13] = ["cat", "echo", "findstr", "gc", "gci", "get-childitem", "get-content", "grep", "head", "ls", "tail", "test-path", "wc"];
+/// Programs that may be asked for their version.
+const VERSIONED: [&str; 14] = ["bun", "cargo", "clang", "cmake", "dotnet", "gcc", "git", "go", "hidl", "java", "node", "npm", "python", "rustc"];
+/// Stands for a name that a loop goes through.
+const NAMED: char = '\u{1}';
+/// Stands for the beginning or the end of a loop.
+const LOOP: &str = "\u{2}";
 
 /// Whether `command` only reads, and only inside of `folder`.
 #[must_use]
@@ -20,17 +32,122 @@ pub fn only_looks(command: &str, folder: &Path) -> bool {
 /// Whether every part of `command`, as it stands between `|`, `;` and `&`, is one that `may` run, and none of them names a place outside
 /// of `folder`. It hears the name of the program and the whole part.
 pub fn is_made_of(command: &str, folder: &Path, may: impl Fn(&str, &str) -> bool) -> bool {
-    let command = unwrapped(command).replace("2>&1", "").replace("2>/dev/null", "").replace("2>$null", "");
+    let (command, is_powershell) = unwrapped(command);
+    let command = command.replace("2>&1", "").replace("2>/dev/null", "").replace("2>$null", "");
+    if command.contains([NAMED, '\u{2}']) {
+        return false;
+    }
+    let command = if is_powershell { with_names_of_powershell(&command) } else { with_names_of_loops(&command) };
     let Some(command) = without_signs_in_texts(&command) else { return false };
-    if STRANGE.iter().any(|word| command.contains(word)) {
+    let command = if is_powershell { without_blocks(&command) } else { command };
+    if STRANGE.iter().any(|word| command.contains(word)) || is_powershell && command.replace("&&", "").contains('&') {
         return false;
     }
     let mut parts = command.split(['|', ';', '&', '\n', '\r']).map(str::trim).filter(|part| !part.is_empty()).peekable();
     parts.peek().is_some()
         && parts.all(|part| {
-            let name = part.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-            may(name.strip_suffix(".exe").unwrap_or(&name), part) && part.split_whitespace().all(|word| is_inside(word, folder))
+            let inside = |words: &str| words.split_whitespace().all(|word| is_inside(word, folder));
+            if is_powershell && (part == LOOP || is_text(part) || is_comparison(part)) {
+                return inside(part);
+            }
+            let part = if is_powershell { part } else { part.strip_prefix("do ").map_or(part, str::trim) };
+            if !is_powershell && ["do", "done"].contains(&part) {
+                return true;
+            }
+            if let Some(words) = goes_through(part).filter(|_| !is_powershell) {
+                return !words.split_whitespace().any(|word| word.starts_with('-') || word.contains(NAMED)) && inside(words);
+            }
+            let mut words = part.split_whitespace();
+            let name = words.next().unwrap_or_default().to_ascii_lowercase();
+            let name = name.strip_suffix(".exe").unwrap_or(&name);
+            if part.contains(NAMED) && !(TAKES_ANY.contains(&name) && (name == "echo" || words.clone().all(is_named_plainly))) {
+                return false;
+            }
+            let asks_version = VERSIONED.contains(&name) && words.clone().eq(["--version"]);
+            (asks_version || may(name, part)) && inside(part)
         })
+}
+
+// -- loops -----------------------------------------------------------------------------------
+
+/// A name that a loop may give to what it goes through. Others mean something to the shell, such as `PATH`.
+fn is_plain_name(name: &str) -> bool {
+    let mut letters = name.bytes();
+    letters.next().is_some_and(|first| first.is_ascii_lowercase())
+        && letters.all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == b'_')
+        && name.len() <= 12
+        && !name.ends_with("path")
+        && !["args", "error", "false", "home", "host", "input", "null", "profile", "psitem", "pwd", "status", "this", "true"].contains(&name)
+}
+
+/// The command with [`NAMED`] for each `$f` where it has a `for f in src/*.ts; do`. The words behind the `in` are looked at like any others,
+/// so the name stands for something in the project.
+fn with_names_of_loops(command: &str) -> String {
+    static LOOPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[;&\n]|\bdo)\s*for\s+(\w+)\s+in\s+[^;\n]+[;\n]\s*do\s").expect("it is one"));
+    static NAMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$(?:\{(\w+)\}|(\w+))").expect("it is one"));
+    let names: Vec<&str> = LOOPS.captures_iter(command).filter_map(|found| Some(found.get(1)?.as_str())).collect();
+    if names.is_empty() || !names.iter().all(|name| is_plain_name(name)) {
+        return command.to_owned();
+    }
+    let put = |found: &Captures<'_>| {
+        let name = found.get(1).or(found.get(2)).map_or("", |name| name.as_str());
+        if names.contains(&name) { NAMED.to_string() } else { found[0].to_owned() }
+    };
+    NAMES.replace_all(command, put).into_owned()
+}
+
+/// The words behind the `in` of a part such as `for f in src/*.ts`.
+fn goes_through(part: &str) -> Option<&str> {
+    let (name, words) = part.strip_prefix("for ")?.split_once(" in ")?;
+    (is_plain_name(name.trim()) && !words.trim().is_empty()).then_some(words)
+}
+
+/// The command with [`NAMED`] for what the first `ForEach-Object` or `Where-Object` hands on. Only where that comes from
+/// `Get-ChildItem`, which finds nothing outside of the folders that it is given. Behind it `$_` may be anything, a line of a file too.
+fn with_names_of_powershell(command: &str) -> String {
+    static GIVEN: LazyLock<Regex> = LazyLock::new(|| {
+        let names = r"(?:\.(?:FullName|Name|BaseName|Extension|Length|LastWriteTime)\b)?";
+        Regex::new(&format!(r"(?i)\$\(\$_{names}\)|\$_{names}")).expect("it is one")
+    });
+    static LISTED: LazyLock<Regex> = LazyLock::new(|| {
+        let sifts = r"(?:(?:sort-object|sort|where-object|where)\b|\?)";
+        Regex::new(&format!(r"(?i)^\s*(?:get-childitem|gci|ls|dir)\b[^|;&\n]*(?:\|\s*{sifts}[^|;&\n]*)*\|\s*(?:{sifts}|(?:foreach-object|foreach)\b|%)\s*\{{")).expect("it is one")
+    });
+    let block = LISTED.find(command).and_then(|begins| Some(begins.end() + command[begins.end()..].find('}')?));
+    let (first, rest) = command.split_at(block.unwrap_or(0));
+    GIVEN.replace_all(first, NAMED.to_string()).into_owned() + rest
+}
+
+/// The command with [`LOOP`] for the braces of `ForEach-Object { … }` and `Where-Object { … }`. Braces of other kinds stay.
+fn without_blocks(command: &str) -> String {
+    static BEGINS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\|\s*(?:foreach-object|foreach|%|where-object|where|\?)\s*\{([^{}]*)\}").expect("it is one"));
+    BEGINS.replace_all(command, format!("|{LOOP};$1;{LOOP}")).into_owned()
+}
+
+/// Whether PowerShell only shows this part, because it is a text in quotes, or a name, and nothing else.
+fn is_text(part: &str) -> bool {
+    part.chars().eq([NAMED]) || ['"', '\''].iter().any(|quote| part.len() > 1 && part.starts_with(*quote) && part.ends_with(*quote) && part.matches(*quote).count() == 2)
+}
+
+/// Whether this part compares what PowerShell hands on, such as `$_.Name -like '*.ts'`.
+fn is_comparison(part: &str) -> bool {
+    static COMPARES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\x01\s+-i?(?:not)?(?:eq|ne|gt|lt|ge|le|like|match)\s+[^\s=+]+$").expect("it is one"));
+    COMPARES.is_match(part)
+}
+
+/// Whether what a loop goes through is a whole part of a path here, so nothing can be put together from it that leads elsewhere.
+fn is_named_plainly(word: &str) -> bool {
+    let word = word.replace(['"', '\''], "").replace('\\', "/");
+    let mut parts = word.split(NAMED);
+    let before = parts.next().unwrap_or_default();
+    let Some(after) = parts.next() else { return true };
+    let mut next = after.chars();
+    let goes_on = match (next.next(), next.next()) {
+        (None, _) | (Some('/'), _) => true,
+        (Some('.'), Some(second)) => second.is_ascii_alphanumeric(),
+        (Some(first), _) => first.is_ascii_alphanumeric() || "-_".contains(first),
+    };
+    parts.next().is_none() && goes_on && (before.is_empty() || before.ends_with('/') && before != "/")
 }
 
 /// Whether a part of a command only reads.
@@ -78,8 +195,11 @@ fn is_inside(word: &str, folder: &Path) -> bool {
     ["/", ""].iter().all(|instead| is_path_inside(&word.replace('\\', instead), &folder)) || cfg!(windows) && is_path_inside(&word.replace('\\', "/"), &folder) && word.contains(":\\")
 }
 
-fn is_path_inside(word: &str, folder: &str) -> bool {
-    if word.split('/').any(|part| part == "..") || word.starts_with(['~', '%']) {
+/// The same for one path, both with `/` and in small letters.
+pub fn is_path_inside(word: &str, folder: &str) -> bool {
+    // A shell takes `.*` for the folder above too.
+    let is_above = |part: &str| part == ".." || part.len() > 1 && part.starts_with('.') && part[1..].chars().all(|letter| "*?[].".contains(letter));
+    if word.split('/').any(is_above) || word.starts_with(['~', '%']) {
         return false;
     }
     let whole = match word.as_bytes() {
@@ -93,20 +213,23 @@ fn is_path_inside(word: &str, folder: &str) -> bool {
     whole == "/dev/null" || whole == folder || whole.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// The command itself, where a program names the shell that is to run it, as in `pwsh.exe -Command 'ls'` or `bash -lc "ls"`.
-fn unwrapped(command: &str) -> &str {
+/// The command itself, where a program names the shell that is to run it, as in `pwsh.exe -Command 'ls'` or `bash -lc "ls"`, and whether
+/// that shell is PowerShell.
+fn unwrapped(command: &str) -> (&str, bool) {
     let command = command.trim();
     for flag in [" -Command ", " -lc ", " -c "] {
         let Some((shell, inner)) = command.split_once(flag) else { continue };
         let name = shell.split(" -").next().unwrap_or(shell).trim().trim_matches(['"', '\'']);
         let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_ascii_lowercase();
-        if ["pwsh", "powershell", "bash", "sh", "zsh"].contains(&name.strip_suffix(".exe").unwrap_or(&name)) {
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        if ["pwsh", "powershell", "bash", "sh", "zsh"].contains(&name) {
             let inner = inner.trim();
             let quote = inner.chars().next().filter(|first| ['"', '\''].contains(first));
-            return quote.and_then(|quote| inner.strip_prefix(quote)?.strip_suffix(quote)).unwrap_or(inner);
+            let whole = quote.and_then(|quote| inner.strip_prefix(quote)?.strip_suffix(quote).filter(|inside| !inside.contains(quote)));
+            return (whole.unwrap_or(inner), ["pwsh", "powershell"].contains(&name));
         }
     }
-    command
+    (command, false)
 }
 
 #[cfg(test)]
@@ -121,6 +244,9 @@ mod tests {
         let reading = [
             "Get-ChildItem -Recurse -File | Select-Object FullName", "cd scripts && grep -rn left .", "ls; cat project.hor", "grep x y 2>/dev/null", "rg 'left$' scripts | sort -u | head -20", "bash -lc 'ls src'",
             "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command 'Get-Content -Raw src/main.rs'", "find . -name '*.hor'", "rg \"left|right$\" scripts", "grep -E '^func (a|b)' x.hor", "Get-Content scripts\\Walker.hor -TotalCount 40", "sort -k2 -n a.txt",
+            "cat README.md package.json; for f in src/*.ts; do echo \"== $f\"; cat -n $f; done; node --version", "for f in a.txt b.txt\ndo\nhead -5 \"${f}\"\ndone | head", "for dir in src tests; do ls $dir; wc -l $dir/*.rs; cat src/$dir.txt; done",
+            "powershell -Command Get-ChildItem ledger\\*.py,README.md | ForEach-Object { \"=== $($_.FullName)\"; Get-Content $_.FullName -Encoding utf8 }", "pwsh -Command gci src | ? { $_.Name -like '*.ts' } | % { $_.Name }",
+            "powershell -Command \"=== a\"; Get-Content a.txt; \"=== b\"",
         ];
         for command in reading.into_iter().chain(own.iter().map(String::as_str)) {
             assert!(only_looks(command, there), "{command}");
@@ -130,6 +256,11 @@ mod tests {
             "cat C:/Users/a", "cat /etc/passwd", "cat </etc/passwd", "cat D:\\Work\\game2\\a", "Get-Content $env:USERPROFILE\\a", "Get-ChildItem env:", "cat $HOME/a", "cat .\"\"./a", "cat $'\\x2e./a'", "cat \\\\server\\share\\a", "sort -o a b",
             "sort --compress-program=rm a", "rg --pre rm a", "rg --hostname-bin rm a", "bash -c 'rm a'", "ls | xargs rm", "ls | ForEach-Object { rm $_ }", "curl https://example.com", "cat.cmd a", "./cat a", "cat --a=/etc/passwd",
             "ls 'a", "ls # '\nrm a #'", "ls \u{2018}'\u{2019}; rm a #'", "ls \\'; rm a; \\'", "ls --% ' | rm a '", "ls \"$(rm a)\"", "ls \"$a\"", "ls 'a\nrm b'", "ls 'a'; rm 'b'",
+            "for f in src/*; do rm $f; done", "for f in ../*; do cat $f; done", "for f in .*; do cat $f/a; done", "for f in .; do cat .$f/a; done", "for f in .; do cat $f$f/a; done", "for f in etc/passwd; do cat /$f; done", "for f in c; do cat $f:/a; done",
+            "for PATH in evil; do ls; done", "for f in a; do $f; done", "for f in $(ls); do cat $f; done", "for f in a; do sort $f; done", "for f in a; do cat $f > b; done", "for f in a; do cat $g; done", "for f in a; do find $f; done", "cat $f", "node --version --eval x", "node a.js",
+            "gci src | % { Get-Content $_ }", "pwsh -Command Get-Content list.txt | ForEach-Object { Get-Content $_ }", "pwsh -Command gci | % { Get-Content $_ } | % { Get-Content $_ }", "pwsh -Command gci | % { $_.Name }; Get-Content l | % { Get-Content $_ }",
+            "pwsh -Command gci | % { Get-Content $_ | % { Get-Content $_ } }", "pwsh -Command gci | % { $_.Delete() }", "pwsh -Command gci | % { \"$($_.Delete())\" }", "pwsh -Command gci | % { $_.IsReadOnly = 1 }", "pwsh -Command gci | % { ls $_.Directory.Parent }",
+            "pwsh -Command & \"evil\"", "pwsh -Command gci | % { & $_ }", "pwsh -Command gci | % { Remove-Item $_ }", "pwsh -Command gci ../a | % { Get-Content $_ }", "pwsh -Command . \"./evil.ps1\"", "\"evil\"",
         ];
         for command in other {
             assert!(!only_looks(command, there), "{command}");
