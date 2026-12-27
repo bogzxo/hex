@@ -18,6 +18,23 @@ final-status-level = "slow"
 filter = "test(/^app::session_tests::/)"
 threads-required = 3
 
+# These start a shell or a language server of the PC and wait for what it says. How soon that comes depends on what else
+# the PC does, so they come last and at most two at a time.
+[test-groups]
+shells = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = """
+test(/^app::(terminal_tests|terminal::tests|trust_tests|tools::setup|tools::setup_f5|dusk_mode)::/)
+| test(/^app::safety_tests::a_key_in_the_terminal/)
+| test(/^app::shortcut_tests::.*terminal/)
+| test(/^app::panel_tests::the_panels_at_the_bottom/)
+| test(/^app::tools::debuggers::tests::a_(debugged_program_starts|file_runs)/)
+| test(/^tools::(shell_help|setup_flow)::/)
+"""
+test-group = "shells"
+priority = -50
+
 # The long ones come first, so that none of them is still at work when everything else is through.
 [[profile.default.overrides]]
 filter = "test(/^app::(session_tests|focus_tests|safety_tests|pointer_tests|recovery_tests|vcs|extensions)::/) | test(/^vcs::/) | test(/publish::tests::/)"
