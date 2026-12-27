@@ -389,6 +389,9 @@ pub fn undo_text(
     let (old, new, now) = (parts(before), parts(after), parts(current));
     let agent = line_diff::diff(&old, &new);
     let user = line_diff::diff(&new, &now);
+    // Text that somebody typed beside the agent never had its change, and one that was taken back by hand has it no longer.
+    let since_before = line_diff::diff(&old, &now);
+    let is_as_before = |change: &GitHunk| !since_before.iter().any(|user| overlaps(user, change.old_start, change.old_start + change.old_count));
     let mut wanted: Vec<&GitHunk> = match hunk {
         Some(at) => vec![agent.get(at).ok_or("that change is gone")?],
         None => agent.iter().collect(),
@@ -399,6 +402,9 @@ pub fn undo_text(
     for change in wanted {
         let (start, end) = (change.new_start, change.new_start + change.new_count);
         if user.iter().any(|u| overlaps(u, start, end)) {
+            if is_as_before(change) {
+                continue;
+            }
             return Err(CHANGED);
         }
         let moved: isize = user
@@ -684,6 +690,15 @@ mod tests {
         assert!(undone(&text("a\nb\n"), Some("a\nB\n"), Some("a\nmine\n"), None).is_err());
         assert!(undone(&Before::Absent, Some("new\n"), Some("new, mine\n"), None).is_err());
         assert!(undone(&Before::Unknown, Some("x"), Some("x"), None).is_err());
+    }
+
+    #[test]
+    fn text_that_never_had_the_change_stays_as_it_is() {
+        let (before, after) = (text("a\nb\nc\nd\n"), "A\nb\nc\nD\n");
+        // Somebody typed beside the first line before the agent changed it, and hasn't saved that yet.
+        assert_eq!(undone(&before, Some(after), Some("a\nmine\nc\nD\n"), None), Ok(Some("a\nmine\nc\nd\n".to_owned())));
+        // Only half of what the agent put in is gone.
+        assert!(undone(&text("a\nc\n"), Some("a\nb\nB\nc\n"), Some("a\nb\nc\n"), None).is_err());
     }
 
     #[test]

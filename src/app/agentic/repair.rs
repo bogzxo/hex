@@ -144,6 +144,12 @@ impl HexApp {
         let run = self.engine_run_number();
         let Some(repair) = &mut self.agentic_state.repairs.now else { return };
         let is_past = repair.stopped.run != run;
+        // With a change that isn't enough yet the game fails again, and the debugger holds the tick. Scripts that are saved then
+        // wait for its end, and whoever said yes to the repair doesn't have to press Continue for each of them.
+        let holds = matches!(repair.step, Step::Works | Step::Tries(_)) && !is_past && self.tools.debug.is_game() && self.tools.debug.is_trapped();
+        if holds {
+            self.tools.debug.continue_execution();
+        }
         match &mut repair.step {
             Step::Asks(card) if is_past => {
                 let card = std::mem::take(card);
@@ -178,7 +184,7 @@ impl HexApp {
         if !(debug.is_game() && debug.is_trapped()) {
             return None;
         }
-        let place = debug.frames().first().and_then(|frame| Some(format!("{}:{}", Path::new(frame.file.as_ref()?).file_name()?.to_string_lossy(), frame.line)));
+        let place = debug.frames().first().and_then(|frame| Some(format!("{}:{}", Path::new(frame.file.as_ref()?).file_name()?.to_string_lossy(), frame.line + 1)));
         let why = debug.trap_text()?;
         let why = why.trim_end_matches('.');
         let why = place.map_or_else(|| why.to_owned(), |place| format!("{why} ({place})"));

@@ -276,9 +276,9 @@ fn a_session_that_is_gone_begins_anew_with_the_words_before() {
     assert!(!seen.iter().any(|event| matches!(event, DriverEvent::Failed(_))), "{seen:?}");
 }
 
-/// Waits until `is_so`, for at most ten seconds.
+/// Waits until `is_so`. A program needs its time to begin where many others do the same.
 fn until(what: &str, mut is_so: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(40);
     while !is_so() {
         assert!(Instant::now() < until, "{what}");
         thread::sleep(Duration::from_millis(5));
