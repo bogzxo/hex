@@ -174,7 +174,9 @@ pub fn terminal_catalog_with(choices: &HostChoices, current: &TerminalSettings) 
             TermKind::Number if info.key == "text_scale" => {
                 plain(SettingKind::Number).range(info.least, info.most).step(0.5 / TERMINAL_PX).shown(TERMINAL_PX, "px")
             }
-            TermKind::Number if info.key == "line_spacing" => plain(SettingKind::Number).range(info.least, info.most).step(0.05),
+            TermKind::Number if info.key == "line_spacing" => {
+                plain(SettingKind::Number).range(info.least, info.most).step(0.05).unit("\u{d7}")
+            }
             // All others are times in seconds.
             TermKind::Number => plain(SettingKind::Number).range(info.least, info.most).step(0.01).shown(1000.0, "ms"),
         };
