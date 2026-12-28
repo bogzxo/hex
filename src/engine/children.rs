@@ -126,6 +126,8 @@ impl EngineWorkspaceView {
             return false;
         }
         self.children.tree.place(layout.tree);
+        // An editor may have come in front since the last frame.
+        self.children.tree.show(!self.editors.is_in_front());
         if begins && is_open && self.children.tree.covers(event.mouse) {
             // As with a press anywhere else beside a list, what was typed counts and the list closes.
             self.leave_edit();
