@@ -15,9 +15,9 @@ on:
         options: [fast, release]
         default: fast
       machine:
-        description: Group of machines for macOS, if GitHub has too few of one
+        description: Group of machines for macOS, if GitHub has too few of one. The one with Intel only builds and packs.
         type: choice
-        options: [macos-15, macos-26]
+        options: [macos-15, macos-26, macos-15-intel]
         default: macos-15
       tests:
         description: Run the tests of the three projects too
@@ -183,8 +183,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Both kinds as a rule. With another group of machines only that one, so that nothing waits for a machine that isn't there.
-        on: ${{ fromJSON((inputs.machine || 'macos-15') == 'macos-15' && '["macos-15", "macos-26"]' || format('["{0}"]', inputs.machine)) }}
+        # Both kinds as a rule. Who chose macos-26 has none of the other, so that nothing waits for a machine that isn't there.
+        on: ${{ fromJSON(inputs.machine == 'macos-26' && '["macos-26"]' || '["macos-15", "macos-26"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,7 +217,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: ["${{ inputs.machine || 'macos-15' }}", ubuntu-24.04]
+        on: ["${{ inputs.machine == 'macos-26' && 'macos-26' || 'macos-15' }}", ubuntu-24.04]
         what: [hidl, horizon, hex]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
