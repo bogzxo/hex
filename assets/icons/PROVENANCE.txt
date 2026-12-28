@@ -2,6 +2,7 @@ Where the icons of Hex come from
 
 The mark, assets/mark:
 - made by packaging/mark.py, every size and every format. To exchange it, change the script or put other files under the same names.
+- The mark of Hex isn't covered by the MIT license. It may be used to refer to Hex, but not as the mark of another product.
 
 The icons of kinds, tools and states:
 - drawn for Horizon UI and part of it (horizon_ui::look::Icon), a program made with Horizon has them too

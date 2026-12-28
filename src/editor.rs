@@ -28,12 +28,14 @@ use horizon_tooling::{Diagnostic, PositionEncodingKind, TextEdit as FileEdit};
 use horizon_ui::compare::{ChangeStep, CompareLook};
 use horizon_ui::editor::{CodeEditor, LINE_SPACING, WhitespaceMode};
 use horizon_ui::editor_services::apply_lsp_edits;
+use horizon_ui::settings::DiskStorage;
 use web_time::Instant;
 
 use self::file_io::{read_again, read_as};
 use crate::bridge::{
     ActionQueue, AppAction, DiagnosticItem, DocumentLocation, Severity, StatusInfo,
 };
+use crate::settings::editorconfig_for_path;
 
 pub use self::breadcrumbs::{
     Crumb, CrumbKind, CrumbTarget, OutlineCrumb, breadcrumbs, folder_names, outline_chain,
@@ -164,6 +166,15 @@ impl Default for SaveTransforms {
 }
 
 impl SaveTransforms {
+    /// What holds for the file at `path`: the `.editorconfig` files above it go before the settings.
+    fn of_file(self, path: &Path) -> Self {
+        let says = editorconfig_for_path(path, &DiskStorage);
+        Self {
+            trim_whitespace: says.trim_trailing_whitespace.unwrap_or(self.trim_whitespace),
+            final_newline: says.insert_final_newline.unwrap_or(self.final_newline),
+        }
+    }
+
     /// The edits that tidy `document`, none when it is already tidy. Port of `Tidied` in
     /// `DawnScene.Conveniences.cs`: lines are `'\n'`-separated and only `' '` and `'\t'` are trimmed.
     pub fn edits_for(self, document: &TextDocument) -> Vec<TextEdit> {
@@ -668,6 +679,8 @@ pub struct Editor {
     next_untitled: u64,
     config: EditorViewConfig,
     save_transforms: SaveTransforms,
+    /// Whether `.editorconfig` files have a say in how a save tidies.
+    uses_editorconfig: bool,
     zoom: f32,
     file_associations: Vec<(String, String)>,
     language_overrides: Vec<(PathBuf, String)>,
@@ -708,6 +721,7 @@ impl Default for Editor {
             next_untitled: 1,
             config: EditorViewConfig::default(),
             save_transforms: SaveTransforms::default(),
+            uses_editorconfig: false,
             zoom: 1.0,
             file_associations: Vec::new(),
             language_overrides: Vec::new(),
@@ -2154,6 +2168,11 @@ impl Editor {
         self.save_transforms = transforms;
     }
 
+    /// Whether the `.editorconfig` files above a file go before the save settings.
+    pub fn set_uses_editorconfig(&mut self, uses: bool) {
+        self.uses_editorconfig = uses;
+    }
+
     /// Saves a tab as it is, without tidying it. Auto Save goes through here, a file being typed into is never rewritten
     /// behind the caret. It only waits until the file is on the disk with `here`.
     pub fn save_tab_quietly(&mut self, index: usize, here: bool) -> Result<SaveOutcome, EditorError> {
@@ -3229,7 +3248,7 @@ impl Editor {
         if wait == Wait::Here || self.tabs.get(index).is_some_and(|tab| tab.diff.is_some()) {
             self.finish_saves();
         }
-        let transforms = self.save_transforms;
+        let (transforms, uses_editorconfig) = (self.save_transforms, self.uses_editorconfig);
         let Some(tab) = self.tabs.get_mut(index) else {
             return Err(EditorError::InvalidTab(index));
         };
@@ -3330,6 +3349,7 @@ impl Editor {
         // Tidied after the conflict check and before the unchanged one, as a save in C# is: a clean file
         // with trailing spaces is tidied and so written. One step to undo, the caret goes where its text goes.
         if tidy {
+            let transforms = if uses_editorconfig { transforms.of_file(&target) } else { transforms };
             let edits = transforms.edits_for(tab.widget.document());
             if !edits.is_empty() {
                 tab.widget.document_mut().apply_edits(&edits);

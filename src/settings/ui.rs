@@ -37,14 +37,14 @@ pub const BUILT_IN_PARTS: &[&str] = &["Project", "Scripts", "Looks", "Editor", "
 /// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
 fn further_words(key: &str) -> &'static str {
     match key {
-        "theme" | "theme_mode" | "material" | "aero_color" | "aero_intensity" | "hdr" | "row_density" => "appearance",
+        "theme" | "theme_mode" | "material" | "aero_color" | "aero_intensity" | "row_density" => "appearance",
         "caret_glide" | "motion_time" | "motion" | "scroll_speed" | "middle_scroll_speed" => "appearance motion scrolling",
         "interface_size" => "appearance panels zoom percent dpi bigger smaller",
         "interface_font" => "appearance family typeface",
         "code_zoom" | "code_font" | "minimap" => "appearance code text editor family typeface",
         "line_height" => "appearance code text spacing leading",
         "tools_for_other_programs" => "run and debug mcp server claude codex agent connect",
-        "no_ai" => "run and debug",
+        NO_AI => "run and debug disable predictions edits chat",
         "format_on_type" => "text",
         "linked_editing" => "html xml jsx rename closing tag",
         "continue_lines" => "enter new line markdown bullet numbered list documentation comment",
@@ -62,7 +62,7 @@ fn further_words(key: &str) -> &'static str {
 }
 
 /// What isn't written into a profile for another computer: where something is on this one, and who may reach it from outside.
-const STAYS_HERE: &[&str] = &["debugger_path", AGENT_DATA_FOLDER, "tools_for_other_programs"];
+const STAYS_HERE: &[&str] = &["debugger_path", "tools_for_other_programs"];
 
 /// What a setting was called before it got the name that other editors have for it.
 const OLD_NAMES: &[(&str, &str)] = &[
@@ -73,7 +73,7 @@ const OLD_NAMES: &[(&str, &str)] = &[
     ("cursor_style", "caret"),
     ("interface_size", "interface size"),
     ("mark_symbol", "mark symbol at caret"),
-    ("no_ai", "no ai"),
+    (NO_AI, "no ai"),
     ("problems_in_lines", "problems in their lines"),
     ("scroll_past_end", "scroll past the last line"),
     ("word_suggestions", "suggest words"),
@@ -147,13 +147,6 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         .group(THEME)
         .slider()
         .unit("%"),
-        choice(
-            "hdr",
-            "HDR",
-            "Brighter highlights on a display that has HDR.",
-            [("auto", "Automatic"), ("off", "Off")],
-        )
-        .group(THEME),
         choice(
             "row_density",
             "Row Density",
@@ -447,22 +440,17 @@ fn agent_rows() -> Vec<UiSetting> {
         flag(
             "tools_for_other_programs",
             crate::app::agent_tools::LETS_OTHERS_IN,
-            "An agent that you start yourself, such as one in a terminal, can then read the open project, its errors, scenes and Git history through Hex. It can't change or run anything. Hex shows how to connect one under Agents.",
+            "Agents started outside of Hex can read the open project. They can't change or run anything.",
         ),
-        flag("no_ai", "Turn Off All AI Features", "No agents, no chats and no suggestions by AI. It counts from the next start of Hex."),
+        flag(NO_AI, "Turn Off All AI Features", "Disables agents, chats, predictions and AI edits. Running agents are stopped."),
         row(
             SettingKind::Whole,
             "agents_at_once",
             "Agents at Once",
-            "How many agents may work for one chat at the same time. Each of them takes tokens of its own. Fewer begin at once while the computer has little free memory, and the others wait.",
+            "Most agents that work for one chat at the same time. Fewer start while memory is low.",
         )
-        .range(1.0, 16.0),
-        row(
-            SettingKind::Text,
-            AGENT_DATA_FOLDER,
-            "Agent Data Folder",
-            "Where chats and files of agents are kept. When this is empty, they are with the other data of Hex.",
-        ),
+        .range(1.0, 16.0)
+        .unit("agents"),
     ];
     let key = row(
         SettingKind::Secret,
@@ -682,11 +670,15 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut code = String::new();
         code_that_reads_settings(&source, &mut code);
-        // As a field, or as a text that a value is asked for with.
+        // As a field of the settings. Others have fields of the same names, and a text can be the name of anything.
         let is_there = |name: &str| {
-            code.match_indices(name).any(|(at, _)| {
-                let after = code[at + name.len()..].chars().next();
-                code[..at].ends_with(['.', '"']) && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            code.match_indices(&format!(".{name}")).any(|(at, dotted)| {
+                let after = code[at + dotted.len()..].chars().next();
+                let of_settings = ["s", "settings", "borrow()", "borrow_mut()"].iter().any(|of| {
+                    let before = code[..at].trim_end().strip_suffix(*of);
+                    before.is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                });
+                of_settings && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
             })
         };
         let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
@@ -697,7 +689,7 @@ mod tests {
             let names = [Some(key), field];
             names.into_iter().flatten().any(is_there)
         };
-        // Read by a name that isn't in the table.
+        // Read by a name that isn't in the table: a list with another name, a secret and a time that is made into a speed.
         const BY_ANOTHER_NAME: [&str; 3] = ["files_associations", "edit_predictions_api_key", "motion_time"];
         let shown = settings_catalog(&HexSettings::default());
         let none: Vec<_> = shown.iter().map(|setting| setting.key.as_str()).filter(|key| !is_read(key) && !BY_ANOTHER_NAME.contains(key)).collect();

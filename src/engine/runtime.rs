@@ -3,15 +3,16 @@
 use glam::Vec2;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::{Shutdown, TcpListener};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use horizon::bridge::drive::Drive;
 use horizon::bridge::{
-    BridgeConnection, BridgeControlAction, BridgeMessage, HelloAck, MemoryLink, Metrics,
-    PROTOCOL_VERSION, PumpHandle, debug, spawn_pump,
+    BridgeControlAction, BridgeMessage, HelloAck, HelloMessage, MemoryLink, Metrics,
+    PROTOCOL_VERSION, PumpHandle, debug,
 };
+use horizon_bridge::editor::{Caller, GameDoor};
 use horizon_ui::LineHeat;
 use serde_json::{Value, json};
 
@@ -207,7 +208,7 @@ const MOST_HEAT_LINES: usize = 100_000;
 const LIVE_EVERY: Duration = Duration::from_millis(100);
 
 pub(crate) struct Runtime {
-    listener: TcpListener,
+    door: GameDoor,
     connection: Option<(MemoryLink, PumpHandle)>,
     connected: bool,
     refresh: Instant,
@@ -264,10 +265,8 @@ pub(crate) struct Runtime {
 
 impl Runtime {
     pub fn listen() -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
         Ok(Self {
-            listener,
+            door: GameDoor::open()?,
             connection: None,
             connected: false,
             refresh: Instant::now(),
@@ -324,21 +323,36 @@ impl Runtime {
         Some(answer)
     }
 
-    pub fn endpoint(&self) -> io::Result<String> {
-        Ok(format!("tcp:{}", self.listener.local_addr()?))
+    /// Where the game gets in touch.
+    pub fn endpoint(&self) -> &str {
+        self.door.endpoint()
     }
 
-    fn accept(&mut self) -> io::Result<()> {
-        let (stream, _) = self.listener.accept()?;
-        stream.set_nonblocking(false)?;
-        stream.set_nodelay(true)?;
-        let read = stream.try_clone()?;
-        let shutdown = stream.try_clone()?;
-        let connection = BridgeConnection::from_halves(read, stream).with_closer(move || {
-            let _ = shutdown.shutdown(Shutdown::Both);
-        });
-        self.connection = Some(spawn_pump(connection)?);
-        Ok(())
+    /// Lets the program in that is about to start as the game. Nobody else is.
+    pub fn let_in(&self, program: &mut Command) {
+        self.door.let_in(program);
+    }
+
+    /// Takes a game that has said hello. One of another version hears that it isn't taken.
+    fn greet(&mut self, hello: &HelloMessage) {
+        let accepted = hello.protocol_version == PROTOCOL_VERSION;
+        self.connected = accepted
+            && self.send(&BridgeMessage::HelloAck(HelloAck {
+                protocol_version: PROTOCOL_VERSION,
+                accepted,
+                width: None,
+                height: None,
+                scale: None,
+                transport: None,
+                hdr: None,
+            }));
+        if self.connected {
+            // A game that starts anew was told nothing yet.
+            self.shows_drawings = true;
+            self.forget_sent();
+            (self.told, self.trouble) = (0, Trouble::default());
+            self.refresh = Instant::now() - Duration::from_secs(1);
+        }
     }
 
     pub fn send(&mut self, message: &BridgeMessage) -> bool {
@@ -594,10 +608,9 @@ impl Runtime {
     pub fn poll(&mut self) -> Sample {
         let mut sample = Sample::default();
         if self.connection.is_none() {
-            if let Err(error) = self.accept()
-                && error.kind() != io::ErrorKind::WouldBlock
-            {
-                sample.logs.push((format!("Engine bridge: {error}"), true));
+            if let Some(Caller { link, pump, hello }) = self.door.game() {
+                self.connection = Some((link, pump));
+                self.greet(&hello);
             }
             return sample;
         }
@@ -629,30 +642,10 @@ impl Runtime {
             }
         }
         for message in messages {
-            if !self.connected && !matches!(message, BridgeMessage::Hello(_)) {
+            if !self.connected {
                 continue;
             }
             match message {
-                BridgeMessage::Hello(hello) => {
-                    let accepted = hello.protocol_version == PROTOCOL_VERSION;
-                    self.connected = accepted
-                        && self.send(&BridgeMessage::HelloAck(HelloAck {
-                            protocol_version: PROTOCOL_VERSION,
-                            accepted,
-                            width: None,
-                            height: None,
-                            scale: None,
-                            transport: None,
-                            hdr: None,
-                        }));
-                    if self.connected {
-                        // A game that starts anew was told nothing yet.
-                        self.shows_drawings = true;
-                        self.forget_sent();
-                        (self.told, self.trouble) = (0, Trouble::default());
-                        self.refresh = Instant::now() - Duration::from_secs(1);
-                    }
-                }
                 BridgeMessage::Driven(driven) => {
                     if let Some(reply) = self.played.remove(&driven.request_id) {
                         let _ = reply.send(driven.result);
@@ -1132,15 +1125,36 @@ fn parse_picked(state: &Value) -> Option<Picked> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use horizon::bridge::BridgeConnection;
+
     use super::*;
 
+    /// What the program of a game is told so that it can get in touch.
+    pub(crate) struct WayIn {
+        endpoint: String,
+        word: String,
+    }
+
+    impl WayIn {
+        pub(crate) fn of(runtime: &Runtime) -> Self {
+            let mut program = Command::new("game");
+            runtime.let_in(&mut program);
+            let word = program.get_envs().find(|(name, _)| *name == horizon::bridge::WORD_VARIABLE).and_then(|(_, word)| word);
+            Self { endpoint: runtime.endpoint().to_owned(), word: word.expect("a word").to_string_lossy().into_owned() }
+        }
+
+        /// Connects and says hello, as a game does.
+        fn enter(&self) -> BridgeConnection {
+            let mut game = horizon::bridge::connect_endpoint(&self.endpoint).expect("the editor listens");
+            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION, "word": self.word })).expect("hello");
+            game
+        }
+    }
+
     /// A game at the other end of the bridge that answers each question about its recording.
-    pub(crate) fn fake_game(endpoint: String) -> std::thread::JoinHandle<Vec<Value>> {
+    pub(crate) fn fake_game(way: WayIn) -> std::thread::JoinHandle<Vec<Value>> {
         std::thread::spawn(move || {
-            let mut game =
-                horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION }))
-                .expect("hello");
+            let mut game = way.enter();
             let mut status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
             let mut asked = Vec::new();
             while let Ok(Some(message)) = game.read_message() {
@@ -1253,8 +1267,8 @@ pub(crate) mod tests {
     /// The game can't keep what is going on, so it loads nothing, until it is asked not to keep it.
     #[test]
     fn a_state_that_was_not_loaded_can_be_asked_for_again() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let mut runtime = Runtime::listen().expect("a door");
+        let game = fake_game(WayIn::of(&runtime));
         let deadline = Instant::now() + Duration::from_secs(20);
         let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Sample, &Runtime) -> bool| {
             while Instant::now() < deadline {
@@ -1280,8 +1294,8 @@ pub(crate) mod tests {
     /// It was asked for tick 5 and can only show the whole one before that.
     #[test]
     fn the_mark_goes_to_the_tick_the_game_really_shows() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let mut runtime = Runtime::listen().expect("a door");
+        let game = fake_game(WayIn::of(&runtime));
         let (mut shown, mut asked) = (vec![], false);
         let deadline = Instant::now() + Duration::from_secs(20);
         while shown.last() != Some(&3) && Instant::now() < deadline {
@@ -1296,9 +1310,9 @@ pub(crate) mod tests {
 
     #[test]
     fn replay_pick_and_ribbon_go_to_the_game_and_back() {
-        let mut runtime = Runtime::listen().expect("a local port");
+        let mut runtime = Runtime::listen().expect("a door");
         runtime.set_pinned(["hp"].into_iter());
-        let game = fake_game(runtime.endpoint().expect("an address"));
+        let game = fake_game(WayIn::of(&runtime));
         let (mut picked, mut replay, mut ribbon) = (None, None, None);
         let mut asked = false;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -1355,10 +1369,9 @@ pub(crate) mod tests {
 
     /// It answers everything with a mistake until it has a scene, takes the first save, refuses the second and takes that
     /// with the third. What came with one save is one text.
-    fn starting_game(endpoint: String, scene: std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<Vec<String>> {
+    fn starting_game(way: WayIn, scene: std::sync::mpsc::Receiver<()>) -> std::thread::JoinHandle<Vec<String>> {
         std::thread::spawn(move || {
-            let mut game = horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION })).expect("hello");
+            let mut game = way.enter();
             let (mut has_scene, mut texts) = (false, Vec::new());
             while let Ok(Some(message)) = game.read_message() {
                 let BridgeMessage::TimeTravel { op, args } = message else { continue };
@@ -1391,9 +1404,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_script_that_is_saved_while_the_game_starts_reaches_it() {
-        let mut runtime = Runtime::listen().expect("a local port");
+        let mut runtime = Runtime::listen().expect("a door");
         let (show, scene) = std::sync::mpsc::channel();
-        let game = starting_game(runtime.endpoint().expect("an address"), scene);
+        let game = starting_game(WayIn::of(&runtime), scene);
         let deadline = Instant::now() + Duration::from_secs(20);
         let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Runtime, &[(String, String)]) -> bool| {
             let mut taken = Vec::new();
@@ -1435,13 +1448,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_newest_save_says_whether_the_game_has_the_scripts() {
-        let mut runtime = Runtime::listen().expect("a local port");
-        let endpoint = runtime.endpoint().expect("an address");
+        let mut runtime = Runtime::listen().expect("a door");
+        let way = WayIn::of(&runtime);
         type Save = (i64, &'static [&'static str], Option<&'static str>);
         let (tell, told) = std::sync::mpsc::channel::<Vec<Save>>();
         let game = std::thread::spawn(move || {
-            let mut game = horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
-            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION })).expect("hello");
+            let mut game = way.enter();
             for saves in told {
                 for (save, paths, error) in saves {
                     // One that failed when it came is taken all the same.

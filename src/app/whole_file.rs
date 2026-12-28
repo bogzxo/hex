@@ -12,7 +12,7 @@ use web_time::Instant;
 use super::HexApp;
 use super::tools::CodeActionsSession;
 use super::tools::sessions::character_of;
-use crate::editor::TabId;
+use crate::editor::{EditorTab, TabId};
 use crate::tools::lsp::{LspCompleted, RequestId};
 use crate::workspace::paths_same;
 
@@ -20,8 +20,9 @@ use crate::workspace::paths_same;
 const FORMAT_WAIT: Duration = Duration::from_millis(750);
 /// The same for repairs and imports, for which a server may have to look at other files too.
 const ACTION_WAIT: Duration = Duration::from_millis(1500);
-/// The most late answers remembered so they are dropped rather than applied to a saved file.
-const MOST_LATE: usize = 16;
+/// The most late answers remembered so they are dropped rather than applied to a saved file. Save All can leave one behind
+/// for each file.
+const MOST_LATE: usize = 1024;
 
 /// What a command asks of the server for all of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,8 +47,8 @@ enum Step {
     Format,
 }
 
-/// A save that waits for the language server.
-struct WaitingSave {
+/// A file that the language server gets ready for a save.
+struct FileSteps {
     request: RequestId,
     step: Step,
     left: VecDeque<Step>,
@@ -56,6 +57,22 @@ struct WaitingSave {
     /// `TextDocument::version()` it was asked about. After more typing the answer is about another text.
     version: u64,
     deadline: Instant,
+}
+
+/// What follows when the files are ready.
+enum Then {
+    Save(TabId),
+    /// It is in its new file already. What the steps changed comes after it.
+    SavedAs(TabId),
+    SaveAll,
+    /// What closes these tabs, or the window with them, is done again and saves them.
+    Close(Vec<TabId>, Box<dyn FnOnce(&mut HexApp)>),
+}
+
+/// A save that waits for the language server.
+struct WaitingSave {
+    files: Vec<FileSteps>,
+    then: Then,
     /// Why a step didn't happen.
     refused: Option<String>,
 }
@@ -63,6 +80,8 @@ struct WaitingSave {
 #[derive(Default)]
 pub(super) struct WholeFileState {
     save: Option<WaitingSave>,
+    /// The tabs that close now and went through their steps.
+    ready_to_close: Vec<TabId>,
     /// Requests whose save went ahead without them.
     late: Vec<RequestId>,
     asked: Option<(RequestId, WholeFile)>,
@@ -184,9 +203,55 @@ impl HexApp {
     /// step to undo. An answer that comes late or for a text that was typed into meanwhile is dropped.
     ///
     /// False, and nothing done, when no setting wants anything or no server can do it: the caller saves straight
-    /// away. Save As, Save All, closing and the autosave save as they are and never come here.
+    /// away. The same goes for the others below. Auto Save and the saves before a build or a run never come here, the
+    /// first because a text that is typed isn't rewritten under the caret, the second because the build waits for the files.
     pub(super) fn whole_file_before_save(&mut self) -> bool {
-        let mut steps: VecDeque<Step> = {
+        let Some(tab) = self.editor.active_tab().map(EditorTab::id) else {
+            return false;
+        };
+        let now = self.whole_file_version(tab);
+        let waits = self.whole_file.save.as_ref().is_some_and(|save| {
+            matches!(save.then, Then::Save(of) | Then::SavedAs(of) if of == tab) && save.files.iter().all(|file| Some(file.version) == now)
+        });
+        waits || self.whole_file_start(&[tab], Then::Save(tab))
+    }
+
+    /// Save All.
+    pub(super) fn whole_file_before_save_all(&mut self) -> bool {
+        if self.whole_file.save.as_ref().is_some_and(|save| matches!(save.then, Then::SaveAll)) {
+            return true;
+        }
+        let changed: Vec<TabId> = self.with_editor(|ed| ed.tabs().iter().filter(|tab| tab.is_dirty()).map(EditorTab::id).collect());
+        self.mount_active_editor();
+        self.whole_file_start(&changed, Then::SaveAll)
+    }
+
+    /// Save As. The server only knows the file under its new name, so this comes after it and saves once more.
+    pub(super) fn whole_file_after_save_as(&mut self) {
+        if let Some(tab) = self.editor.active_tab().map(EditorTab::id) {
+            self.whole_file_start(&[tab], Then::SavedAs(tab));
+        }
+    }
+
+    /// The tabs are saved because they close. Whatever closes them is done again when they are ready.
+    pub(super) fn whole_file_before_close(&mut self, tabs: &[TabId]) -> bool {
+        if self.whole_file.ready_to_close == tabs {
+            return false;
+        }
+        let Some(again) = self.done_again_later() else {
+            return false;
+        };
+        self.whole_file_start(tabs, Then::Close(tabs.to_vec(), again))
+    }
+
+    /// Whether these tabs close as soon as their files are ready.
+    pub(super) fn whole_file_closes(&self, tabs: &[TabId]) -> bool {
+        self.whole_file.save.as_ref().is_some_and(|save| matches!(&save.then, Then::Close(of, _) if of == tabs))
+    }
+
+    /// Asks for the first step of each file. Another save that waits goes ahead with its files as they are.
+    fn whole_file_start(&mut self, tabs: &[TabId], then: Then) -> bool {
+        let steps: VecDeque<Step> = {
             let settings = self.settings.borrow();
             let wanted = [
                 (settings.fix_all_on_save, Step::Actions(FIX_ALL)),
@@ -198,41 +263,46 @@ impl HexApp {
         if steps.is_empty() {
             return false;
         }
-        let target = self.with_editor(|ed| {
-            let tab = ed.active_tab()?;
-            let whole = !tab.is_diff() && !tab.is_read_only();
-            whole.then(|| Some((tab.id(), tab.path()?.to_path_buf(), tab.document().version())))?
-        });
-        self.mount_active_editor();
-        let Some((tab, path, version)) = target else {
-            return false;
-        };
         if let Some(before) = self.whole_file.save.take() {
-            if before.tab == tab && before.version == version {
-                self.whole_file.save = Some(before);
-                return true;
+            for file in &before.files {
+                self.whole_file_forget(file.request);
             }
-            self.whole_file_forget(before.request);
-            if before.tab != tab {
-                self.whole_file_save(before.tab, before.refused);
+            if !matches!((&before.then, &then), (Then::Save(of), Then::Save(tab)) if of == tab) {
+                self.whole_file_go_on(before.then, before.refused);
             }
         }
-        let Some((step, request, version)) = self.whole_file_next(tab, &path, &mut steps) else {
+        let known: Vec<(TabId, PathBuf)> = self.with_editor(|ed| {
+            let of = |id: &TabId| {
+                let (_, tab) = ed.tab_by_id(*id)?;
+                let path = tab.path().filter(|_| !tab.is_diff() && !tab.is_read_only())?;
+                Some((*id, path.to_path_buf()))
+            };
+            tabs.iter().filter_map(of).collect()
+        });
+        self.mount_active_editor();
+        let mut files = Vec::new();
+        for (tab, path) in known {
+            let mut left = steps.clone();
+            if let Some((step, request, version)) = self.whole_file_next(tab, &path, &mut left) {
+                files.push(FileSteps { request, step, left, tab, path, version, deadline: Instant::now() + step.wait() });
+            }
+        }
+        if files.is_empty() {
             return false;
-        };
-        let deadline = Instant::now() + step.wait();
-        self.whole_file.save = Some(WaitingSave { request, step, left: steps, tab, path, version, deadline, refused: None });
+        }
+        self.whole_file.save = Some(WaitingSave { files, then, refused: None });
         true
     }
 
     /// Asks for the first of the steps that the server knows.
     fn whole_file_next(&mut self, tab: TabId, path: &Path, left: &mut VecDeque<Step>) -> Option<(Step, RequestId, u64)> {
         let tab_size = self.settings.borrow().tab_size.max(1) as u32;
-        let (version, (size, spaces)) = self.with_editor(|ed| {
+        let known = self.with_editor(|ed| {
             let document = ed.tab_by_id(tab)?.1.document();
             Some((document.version(), super::formatting::steps_of(document, tab_size)))
-        })?;
+        });
         self.mount_active_editor();
+        let (version, (size, spaces)) = known?;
         while let Some(step) = left.pop_front() {
             let request = match step {
                 Step::Actions(what) => self.whole_file_ask(path, what.kind),
@@ -260,47 +330,58 @@ impl HexApp {
             self.whole_file.late.remove(at);
             return true;
         }
-        let Some(mut save) = self.whole_file.save.take_if(|save| save.request == done.id) else {
+        let is_for = |file: &FileSteps| file.request == done.id;
+        let Some(mut save) = self.whole_file.save.take_if(|save| save.files.iter().any(is_for)) else {
             return false;
         };
-        let now = self.whole_file_version(save.tab);
-        // The file was closed while the server thought about it, so there is nothing to save.
-        let Some(now) = now else {
-            return true;
-        };
-        if now == save.version {
-            match self.whole_file_step(&save.path, &done.answer) {
-                Ok(Some(request)) => {
-                    save.request = request;
-                    self.whole_file.save = Some(save);
-                    return true;
-                }
-                Ok(None) => {}
-                Err(why) => {
-                    let step = match save.step {
-                        Step::Actions(what) => what.name,
-                        Step::Format => "Format",
-                    };
-                    save.refused = Some(format!("Saved without {step}: {why}"));
-                }
+        let at = save.files.iter().position(is_for).expect("just seen");
+        let (next, refused) = self.whole_file_go_through(save.files.swap_remove(at), &done.answer);
+        save.files.extend(next);
+        save.refused = refused.or(save.refused);
+        if save.files.is_empty() {
+            self.whole_file_go_on(save.then, save.refused);
+        } else {
+            self.whole_file.save = Some(save);
+        }
+        true
+    }
+
+    /// Writes an answer into its file and asks for the next step: the file if there is one, and why this step didn't happen.
+    fn whole_file_go_through(&mut self, mut file: FileSteps, answer: &Answer) -> (Option<FileSteps>, Option<String>) {
+        // It was closed or typed into while the server thought about it.
+        if self.whole_file_version(file.tab) != Some(file.version) {
+            return (None, None);
+        }
+        let mut refused = None;
+        match self.whole_file_step(&file.path, answer) {
+            Ok(Some(request)) => {
+                file.request = request;
+                return (Some(file), None);
             }
-            if !save.left.is_empty() && self.whole_file_version(save.tab) != Some(now) {
-                // The next answer has to be about the text as it is now.
-                let lines = self.with_editor(|ed| ed.tab_by_id(save.tab).map(|(_, tab)| tab.document().lines().to_vec()));
-                self.mount_active_editor();
-                if let Some(lines) = lines {
-                    self.tools_on_document_edited(&save.path, lines);
-                }
-            }
-            if let Some((step, request, version)) = self.whole_file_next(save.tab, &save.path, &mut save.left) {
-                (save.step, save.request, save.version) = (step, request, version);
-                save.deadline = Instant::now() + step.wait();
-                self.whole_file.save = Some(save);
-                return true;
+            Ok(None) => {}
+            Err(why) => {
+                let step = match file.step {
+                    Step::Actions(what) => what.name,
+                    Step::Format => "Format",
+                };
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                refused = Some(format!("Saved {name} without {step}: {why}"));
             }
         }
-        self.whole_file_save(save.tab, save.refused);
-        true
+        if !file.left.is_empty() && self.whole_file_version(file.tab) != Some(file.version) {
+            // The next answer has to be about the text as it is now.
+            let lines = self.with_editor(|ed| ed.tab_by_id(file.tab).map(|(_, tab)| tab.document().lines().to_vec()));
+            self.mount_active_editor();
+            if let Some(lines) = lines {
+                self.tools_on_document_edited(&file.path, lines);
+            }
+        }
+        let next = self.whole_file_next(file.tab, &file.path, &mut file.left);
+        let next = next.map(|(step, request, version)| {
+            let deadline = Instant::now() + step.wait();
+            FileSteps { request, step, version, deadline, ..file }
+        });
+        (next, refused)
     }
 
     fn whole_file_version(&mut self, tab: TabId) -> Option<u64> {
@@ -340,19 +421,28 @@ impl HexApp {
         Ok(None)
     }
 
-    /// Per frame: a save whose server hasn't answered goes ahead with the file as it is. The steps that are left are
-    /// skipped too, because the server has its hands full.
+    /// Per frame: a file whose server hasn't answered is saved as it is. The steps that are left for it are skipped too,
+    /// because the server has its hands full.
     pub(super) fn whole_file_tick(&mut self) {
-        if let Some(save) = self.whole_file.save.take_if(|save| Instant::now() >= save.deadline) {
-            self.whole_file_forget(save.request);
-            self.whole_file_save(save.tab, save.refused);
+        let now = Instant::now();
+        let is_late = |file: &FileSteps| now >= file.deadline;
+        let Some(mut save) = self.whole_file.save.take_if(|save| save.files.iter().any(is_late)) else {
+            return;
+        };
+        for file in save.files.extract_if(.., |file| is_late(file)) {
+            self.whole_file_forget(file.request);
+        }
+        if save.files.is_empty() {
+            self.whole_file_go_on(save.then, save.refused);
+        } else {
+            self.whole_file.save = Some(save);
         }
     }
 
     /// When a waiting save goes ahead by itself. An idle window has to wake for it.
     pub(super) fn whole_file_due(&self) -> Option<Duration> {
-        let save = self.whole_file.save.as_ref()?;
-        Some(save.deadline.saturating_duration_since(Instant::now()))
+        let first = self.whole_file.save.as_ref()?.files.iter().map(|file| file.deadline).min()?;
+        Some(first.saturating_duration_since(Instant::now()))
     }
 
     fn whole_file_forget(&mut self, request: RequestId) {
@@ -363,8 +453,24 @@ impl HexApp {
         late.push(request);
     }
 
-    fn whole_file_save(&mut self, tab: TabId, refused: Option<String>) {
-        self.documents_save_tab(tab);
+    /// Saves, now that the files are ready or have waited long enough.
+    fn whole_file_go_on(&mut self, then: Then, refused: Option<String>) {
+        match then {
+            Then::Save(tab) => self.documents_save_tab(tab),
+            Then::SavedAs(tab) => {
+                let is_dirty = self.with_editor(|ed| ed.tab_by_id(tab).is_some_and(|(_, tab)| tab.is_dirty()));
+                self.mount_active_editor();
+                if is_dirty {
+                    self.documents_save_tab(tab);
+                }
+            }
+            Then::SaveAll => self.save_all(),
+            Then::Close(tabs, again) => {
+                self.whole_file.ready_to_close = tabs;
+                again(self);
+                self.whole_file.ready_to_close.clear();
+            }
+        }
         if let Some(why) = refused {
             self.set_status(why, true);
         }
@@ -383,7 +489,10 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 
     use super::*;
     use crate::app::shortcut_tests::{TEXT, app, with_a_file};
@@ -483,6 +592,96 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(&file).expect("the file"), typed);
         assert_eq!(text(app(&mut window)), typed);
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    /// `main.rs` and `other.rs`, both changed and both known to a server, `other.rs` in front.
+    fn two_changed(name: &str) -> (Window, PathBuf, [PathBuf; 2], [ServerOverPipes; 2]) {
+        let (mut window, folder, main, first) = served(name);
+        window.types("x");
+        let other = folder.join("project/other.rs");
+        fs::write(&other, TEXT).expect("a file");
+        app(&mut window).open_file_at(other.clone(), None, None);
+        let lines = TEXT.split('\n').map(str::to_owned).collect();
+        let second = app(&mut window).tools.lsp.open_over_pipes(&other, lines);
+        window.frame();
+        window.click(800.0, 300.0);
+        window.types("y");
+        {
+            let mut settings = app(&mut window).settings.borrow_mut();
+            (settings.fix_all_on_save, settings.organize_imports_on_save) = (true, true);
+        }
+        (window, folder, [main, other], [first, second])
+    }
+
+    /// What the steps made of a file, which has `letter` typed into it.
+    fn is_repaired_and_sorted(file: &Path, letter: char) -> bool {
+        let text = fs::read_to_string(file).expect("the file");
+        text.strip_prefix("sorted repaired ").is_some_and(|rest| rest != TEXT && rest.replacen(letter, "", 1) == TEXT)
+    }
+
+    #[test]
+    fn save_all_repairs_and_sorts_every_file() {
+        let (mut window, folder, [main, other], servers) = two_changed("save-all-steps");
+        app(&mut window).dispatch(AppAction::SaveAll);
+        until(&mut window, "the saves", |hex| hex.whole_file.save.is_none());
+        app(&mut window).editor.finish_saves();
+        window.frame();
+        assert!(is_repaired_and_sorted(&main, 'x') && is_repaired_and_sorted(&other, 'y'));
+
+        // A server that is busy holds back none of them for long.
+        let held = servers[1].hold_back();
+        window.types("z");
+        let start = Instant::now();
+        app(&mut window).dispatch(AppAction::SaveAll);
+        until(&mut window, "the saves", |hex| hex.whole_file.save.is_none());
+        assert!(start.elapsed() < ACTION_WAIT + FORMAT_WAIT, "one wait and not one for each step");
+        app(&mut window).editor.finish_saves();
+        assert!(fs::read_to_string(&other).expect("the file").contains('z'));
+        drop(held);
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_that_closes_is_repaired_and_sorted_when_it_is_saved() {
+        let (mut window, folder, [main, other], _servers) = two_changed("save-close-steps");
+        app(&mut window).dispatch(AppAction::CloseActiveTab);
+        window.frame();
+        app(&mut window).answer("Save");
+        assert_eq!(app(&mut window).editor.tabs().len(), 2, "it waits for the server");
+        // Whoever closes it again meanwhile isn't asked again.
+        app(&mut window).dispatch(AppAction::CloseActiveTab);
+        assert!(app(&mut window).asked().is_none());
+        until(&mut window, "the end of the tab", |hex| hex.editor.tabs().len() == 1);
+        assert!(app(&mut window).asked().is_none());
+        assert!(is_repaired_and_sorted(&other, 'y'));
+        assert_eq!(fs::read_to_string(&main).expect("the file"), TEXT, "only what closes is saved");
+
+        // Nothing is repaired in a file whose changes are thrown away.
+        app(&mut window).dispatch(AppAction::CloseActiveTab);
+        window.frame();
+        app(&mut window).answer("Don't Save");
+        assert!(app(&mut window).editor.tabs().is_empty() && app(&mut window).whole_file.save.is_none());
+        assert_eq!(fs::read_to_string(&main).expect("the file"), TEXT);
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_file_with_a_new_name_is_repaired_and_sorted() {
+        let dialogs = Arc::new(InjectableDialogs::default());
+        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+        let (mut window, folder, [_, other], _servers) = two_changed("save-as-steps");
+        let new = folder.join("project/new.rs");
+        dialogs.push_save_file(Some(new.to_string_lossy().into_owned()));
+        app(&mut window).dispatch(AppAction::SaveActiveAs);
+        until(&mut window, "the save", |hex| hex.whole_file.save.is_none() && !is_dirty(hex));
+        app(&mut window).editor.finish_saves();
+        window.frame();
+        assert!(is_repaired_and_sorted(&new, 'y'));
+        assert_eq!(fs::read_to_string(&other).expect("the file"), TEXT);
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }

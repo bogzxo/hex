@@ -21,7 +21,9 @@ mod bookmarks;
 mod clips;
 mod focus;
 mod history;
-pub(super) use self::history::{Kept, kept_of};
+pub(super) use self::history::{Kept, keep_version, kept_of};
+#[cfg(test)]
+pub(super) use self::history::folder_of;
 // The lesson and the scratchpad's evaluator are self-contained modules of their own; they are
 // declared here, by path, because this module is their only user.
 #[path = "lessons.rs"]

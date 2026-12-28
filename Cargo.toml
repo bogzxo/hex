@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects", "nanite", "tool-controls"] }
 horizon-agent = { path = "../horizon/rust/crates/horizon-agent" }
+horizon-bridge = { path = "../horizon/rust/crates/horizon-bridge", features = ["editor"] }
 horizon-core = { path = "../horizon/rust/crates/horizon-core" }
 horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
 horizon-graphics = { path = "../horizon/rust/crates/horizon-graphics" }

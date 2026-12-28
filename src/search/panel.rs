@@ -103,10 +103,17 @@ impl Search {
         self.state.step(forward)
     }
 
-    /// `true` once after "Replace" was pressed under the question. The host then calls `state_mut().confirm_replace_all(...)`
+    /// `true` once after "Replace" was pressed under the question. The host then calls `state_mut().begin_replace_all(...)`
     /// with the texts of the open files.
     pub fn take_confirmed_replace_all(&mut self) -> bool {
         std::mem::take(&mut self.pending_confirm_exec)
+    }
+
+    /// Asks whether everything is to be replaced and answers with yes, as a press on both buttons does.
+    #[cfg(test)]
+    pub(crate) fn answer_replace_all_with_yes(&mut self) {
+        self.press(REPLACE_ALL);
+        self.press(YES);
     }
 
     /// Whether [`Self::advance`] or one of the calls that take what the user asked for has anything to

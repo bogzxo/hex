@@ -764,6 +764,7 @@ impl super::HexApp {
             };
             self.editor.set_save_transforms(transforms);
         }
+        self.editor.set_uses_editorconfig(next.indent.3);
 
         // Caret: style and glide on every tab's editor, held-key speed for all of them.
         if previous
@@ -968,7 +969,7 @@ impl super::HexApp {
 
     /// Whether a command that failed offers to be given to an agent.
     pub(super) fn terminal_has_agents(&self) -> bool {
-        !self.options.no_ai && self.module_enabled(crate::modules::ModuleId::Agentic)
+        self.module_enabled(crate::modules::ModuleId::Agentic)
     }
 
     /// The font of the terminal, which is that of code while nobody chose another one.

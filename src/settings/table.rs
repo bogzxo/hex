@@ -13,6 +13,12 @@ use std::{collections::BTreeMap, sync::OnceLock};
 const ONCE_KEYS: &[&str] = &[
     "extension_settings",
     OLD_MOTION_SPEED,
+    // Nothing ever drew brighter for them.
+    "hdr",
+    "hdr_simulate",
+    "hdr_headroom_cap",
+    // Chats are always with the other data of Hex.
+    "agent_data_folder",
     // Linking computers isn't part of Hex now.
     "module_link",
     "link",
@@ -25,6 +31,9 @@ const ONCE_KEYS: &[&str] = &[
     "link_talk_open_on_message",
     "link_invite_rights",
     "link_system_file_folders",
+    // Hex ends when its last window closes.
+    "persistent_process",
+    "persistent_at_login",
 ];
 /// Motions had a speed before they had a time.
 const OLD_MOTION_SPEED: &str = "ui_animation";
@@ -362,8 +371,6 @@ fn build_rows() -> Vec<SettingRow> {
         choice_row!("motion", motion, ["system", "full", "reduced"]),
         flag_row!("decorative_effects", decorative_effects),
         flag_row!("effect_typing_sparks", effect_typing_sparks),
-        choice_row!("hdr", hdr, ["auto", "off"]),
-        flag_row!("hdr_simulate", hdr_simulate),
         flag_row!("reduce_on_battery", reduce_on_battery),
         text_row!("preset", preset),
         SettingRow {
@@ -425,8 +432,6 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("canvas_handles", canvas_handles),
         flag_row!("reopen_last", reopen_last),
         flag_row!("whats_changed_on_update", whats_changed_on_update),
-        flag_row!("persistent_process", persistent_process),
-        flag_row!("persistent_at_login", persistent_at_login),
         flag_row!("macos_native_menu", macos_native_menu),
         flag_row!("backdrop", backdrop_on),
         flag_row!("backdrop_wrap", backdrop_wrap),
@@ -474,7 +479,7 @@ fn build_rows() -> Vec<SettingRow> {
             ["resharper", "visual_studio", "skin"]
         ),
         flag_row!("tools_for_other_programs", tools_for_other_programs),
-        flag_row!("no_ai", no_ai),
+        flag_row!(NO_AI, no_ai),
         // ---- Built-in module flags ----
         module_flag_row!("module_local_ai", "local_ai"),
         module_flag_row!("module_agentic", "agentic"),
@@ -490,17 +495,6 @@ fn build_rows() -> Vec<SettingRow> {
             3600.0
         ),
         whole_row!("agents_at_once", agents_at_once, 1.0, 16.0),
-        SettingRow {
-            key: AGENT_DATA_FOLDER,
-            least: None,
-            most: None,
-            read: |s, values| {
-                if let Some(Value::String(text)) = values.get(AGENT_DATA_FOLDER) {
-                    s.agent_data_folder = text.trim().trim_matches('"').to_string();
-                }
-            },
-            write: |s| Value::String(portable_path_str(&s.agent_data_folder)),
-        },
         flag_row!("mcp_hint_quiet", mcp_hint_quiet),
         // ---- Git ----
         flag_row!("git_enabled", git_enabled),
@@ -538,12 +532,6 @@ fn build_rows() -> Vec<SettingRow> {
             "render_composition",
             render_composition,
             ["native_ui", "whole_frame"]
-        ),
-        number_row!(
-            "hdr_headroom_cap",
-            hdr_headroom_cap,
-            LEAST_HDR_HEADROOM_CAP,
-            MOST_HDR_HEADROOM_CAP
         ),
         choice_row!("haptics", haptics, HAPTICS_CHOICES),
         choice_row!("frame_rate", frame_rate, FRAME_RATES),

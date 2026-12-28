@@ -26,6 +26,7 @@ pub mod preview;
 mod profile;
 pub mod search;
 pub mod settings;
+mod skills;
 pub mod start_screen;
 #[cfg(test)]
 mod test_parts;

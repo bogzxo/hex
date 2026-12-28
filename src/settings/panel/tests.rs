@@ -227,7 +227,7 @@ fn a_module_without_its_program_says_so() {
     shown.panel().set_modules(modules);
     assert_eq!(note(&mut shown).as_deref(), Some("not installed"));
     let row = shown.panel().page().setting("module_hidl").expect("HIDL").clone();
-    assert!(row.buttons.is_empty() && row.help.contains("Install Hex again"), "{}", row.help);
+    assert!(row.buttons.is_empty() && row.help.contains("Reinstall Hex"), "{}", row.help);
     shown.enter("module_hidl", Value::Bool(false));
     assert!(!shown.panel().settings.borrow().module_enabled("hidl"));
 }
@@ -371,7 +371,7 @@ fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
     from.enter("theme_mode", word("light"));
     from.enter("tab_size", Value::Number(2.0));
     from.enter("bell", word("none"));
-    from.enter(crate::settings::AGENT_DATA_FOLDER, word("D:/mine/agents"));
+    from.enter("debugger_path", word("D:/mine/debugger"));
     from.enter("tools_for_other_programs", Value::Bool(!HexSettings::default().tools_for_other_programs));
     from.panel().settings.borrow_mut().set_edit_predictions_api_key("sk-very-secret");
     from.panel().page_mut().refresh();

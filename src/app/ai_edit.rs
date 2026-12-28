@@ -62,6 +62,7 @@ use crate::agentic::edit::{
 use crate::agentic::providers::{self, LocalCheck};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
+use crate::modules::ModuleId;
 use crate::search::{Excludes, Glob};
 use crate::settings::{LOCAL_AI_LLAMACPP, LOCAL_AI_OLLAMA, OLLAMA_URL};
 
@@ -219,6 +220,13 @@ impl super::HexApp {
     }
 
     pub(super) fn ai_edit_handle_command(&mut self, cmd: &str) -> bool {
+        // The keys of these three mean something else while there is no edit.
+        if !matches!(cmd, "ai.accept" | "ai.retry" | "ai.reject")
+            && let Some(part) = self.ai_command_off(cmd)
+        {
+            self.set_status(self.module_off_says(part), true);
+            return true;
+        }
         match cmd {
             "ai.edit" => self.ai_edit_key(),
             "ai.accept" => {
@@ -310,10 +318,10 @@ impl super::HexApp {
 
     /// The model that does the edits, or what is missing (C# `ResolveEditModel`).
     fn ai_edit_model(&self) -> Result<EditModel, String> {
-        let s = self.settings.borrow();
-        if !s.module_enabled("local_ai") {
-            return Err("Local AI is turned off in the settings.".to_owned());
+        if !self.module_enabled(ModuleId::LocalAi) {
+            return Err(self.module_off_says(ModuleId::LocalAi));
         }
+        let s = self.settings.borrow();
         let name = if s.ai_edit_model.trim().is_empty() {
             s.edit_predictions_model.trim().to_owned()
         } else {
@@ -376,8 +384,8 @@ impl super::HexApp {
         if self.ai_edit_busy() && !matches!(self.ai_edit_state.phase, Phase::Failed(_)) {
             return;
         }
-        if self.options.no_ai || !self.settings.borrow().module_enabled("local_ai") {
-            self.set_status("AI edits are off for this run.", true);
+        if !self.module_enabled(ModuleId::LocalAi) {
+            self.set_status(self.module_off_says(ModuleId::LocalAi), true);
             return;
         }
         let Some(tab) = self.editor.active_tab().map(|t| t.id()) else {
@@ -982,6 +990,14 @@ impl super::HexApp {
         state.ended.set(None);
     }
 
+    /// Local AI was switched off: an edit that is asked for or shown goes, and so does a prediction.
+    pub(super) fn ai_edit_switch_off(&mut self) {
+        if self.ai_edit_busy() {
+            self.ai_edit_close(true);
+        }
+        self.ai_predict_stop();
+    }
+
     /// On quit: nothing is left running.
     pub(super) fn ai_edit_shutdown(&mut self) {
         self.ai_edit_close(false);
@@ -1032,10 +1048,10 @@ impl super::HexApp {
 
     /// The status item of the predictions, `None` when the module is off.
     pub(super) fn ai_edit_status_item(&self) -> Option<PredictionItem> {
-        let s = self.settings.borrow();
-        if !s.module_enabled("local_ai") || self.options.no_ai {
+        if !self.module_enabled(ModuleId::LocalAi) {
             return None;
         }
+        let s = self.settings.borrow();
         let p = &self.ai_edit_state.predict;
         if !s.edit_predictions {
             return Some(PredictionItem {
@@ -1097,7 +1113,7 @@ impl super::HexApp {
         let (enabled, debounce, shortcut_only) = {
             let s = self.settings.borrow();
             (
-                s.edit_predictions && s.module_enabled("local_ai") && !self.options.no_ai,
+                s.edit_predictions && self.module_enabled(ModuleId::LocalAi),
                 u64::try_from(s.edit_predictions_debounce)
                     .unwrap_or(100)
                     .max(50),

@@ -491,6 +491,15 @@ impl HexApp {
     }
 
     /// It is over. The chat says how it went, and so does a card for whoever is somewhere else.
+    /// Agents were switched off: nobody repairs the game that stopped, and nobody is asked about it.
+    pub(super) fn agentic_drop_repair(&mut self) {
+        if let Some(repair) = self.agentic_state.repairs.now.take()
+            && let Step::Asks(card) = &repair.step
+        {
+            self.shell_take_back(std::slice::from_ref(card));
+        }
+    }
+
     fn agentic_end_repair(&mut self, how: &str, is_bad: bool) {
         let Some(repair) = self.agentic_state.repairs.now.take() else { return };
         let Some(chat) = repair.chat else {

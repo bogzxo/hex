@@ -21,6 +21,7 @@ use crate::agentic::lasting::{MOST_OF_PROJECT, about_tmp};
 use crate::agentic::steps::{self, Step};
 use crate::app::HexApp;
 use crate::engine::asked::Measuring;
+use crate::skills;
 
 /// Something that the window's thread does for a call.
 pub(super) type Job = Box<dyn FnOnce(&mut HexApp) + Send>;
@@ -367,7 +368,7 @@ impl Answers for Host {
         Hello {
             open: true,
             game,
-            about: format!("{}\n\n{}", about_tmp(), horizon_agent::files::overview(&main, MOST_OF_PROJECT)).trim_start().to_owned(),
+            about: skills::shipped().before(format!("{}\n\n{}", about_tmp(), horizon_agent::files::overview(&main, MOST_OF_PROJECT)).trim_start()),
             version: crate::VERSION.to_owned(),
             tools: TOOLS.iter().map(|&name| name.to_owned()).collect(),
         }

@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod agentic;
 mod ai_edit;
+mod ai_off;
 mod ask;
 mod at_work;
 mod auto_save;
@@ -69,6 +70,8 @@ mod shell;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod replace_tests;
+#[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
 mod lost_work_tests;
@@ -76,6 +79,8 @@ mod lost_work_tests;
 mod names_tests;
 #[cfg(test)]
 mod notice_tests;
+#[cfg(test)]
+mod old_project_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
@@ -1150,8 +1155,9 @@ impl HexApp {
         })
     }
 
+    /// Whether a module is switched on. Without AI the agents and Local AI count as switched off, see [`Self::ai_is_off`].
     pub(super) fn module_enabled(&self, id: crate::modules::ModuleId) -> bool {
-        self.modules.is_enabled(id)
+        self.modules.is_enabled(id) && !(ai_off::PARTS.contains(&id) && self.ai_is_off())
     }
 
     /// Tells the Settings window whose program is missing, if it was opened.
@@ -1167,12 +1173,16 @@ impl HexApp {
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         let mut changed = false;
+        let mut went_off = Vec::new();
         for id in ModuleId::ALL {
             let idx = id.index();
-            let now = self.modules.is_enabled(id);
+            let now = self.module_enabled(id);
             if now != self.module_last_enabled[idx] {
                 self.module_last_enabled[idx] = now;
                 changed = true;
+                if !now {
+                    went_off.push(id);
+                }
             }
         }
         if changed {
@@ -1181,6 +1191,7 @@ impl HexApp {
             let has_agents = self.terminal_has_agents();
             self.terminal_with(|term| term.set_offers_agent(has_agents));
         }
+        self.ai_went_off(&went_off);
     }
 
     /// Lazily mounts a single sidebar view on first open rather than building all 4 on Frame 0.
@@ -1509,7 +1520,7 @@ impl HexApp {
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         for id in crate::modules::ModuleId::ALL {
-            self.module_last_enabled[id.index()] = self.modules.is_enabled(id);
+            self.module_last_enabled[id.index()] = self.module_enabled(id);
         }
         self.shell_sync_mode_pills();
         self.announce_restored_state();
@@ -1843,8 +1854,12 @@ impl HexApp {
     }
 
     fn resolve_dirty_prompt_now(&mut self, prompt: &PendingClosePrompt) -> bool {
-        let answer = if self.auto_save_to_close(&prompt.tab_ids) {
+        let is_auto_saved = self.auto_save_to_close(&prompt.tab_ids);
+        let answer = if is_auto_saved {
             Some(ask::SAVE)
+        } else if self.whole_file_closes(&prompt.tab_ids) {
+            // Somebody has said so already, and the files are getting ready for it.
+            None
         } else {
             let question = self.documents_ask_to_save(prompt);
             self.answer_to(question)
@@ -1856,6 +1871,7 @@ impl HexApp {
             {
                 ClosePromptChoice::Cancel
             }
+            Some(ask::SAVE) if !is_auto_saved && self.whole_file_before_close(&prompt.tab_ids) => ClosePromptChoice::Cancel,
             Some(ask::SAVE) => ClosePromptChoice::Save,
             Some(ask::DONT_SAVE) => ClosePromptChoice::DontSave,
             _ => ClosePromptChoice::Cancel,
@@ -2082,6 +2098,7 @@ impl HexApp {
         // this one. What takes a while ends in the background: the window goes as soon as this
         // returns and the app, when it is dropped, waits for the rest.
         self.single_instance = None;
+        self.nav_shutdown();
         self.vcs.borrow().close();
         for end in self.tools.endings() {
             self.farewell.run("hex-close-server", end);
@@ -2244,6 +2261,7 @@ impl HexApp {
         } else {
             self.with_editor(|ed| ed.save_active_aside(tidy))
         };
+        let has_new_file = needs_dialog && tidy && matches!(outcome, Ok(SaveOutcome::Saved(_)));
 
         match outcome {
             Ok(SaveOutcome::Saved(p)) => {
@@ -2279,6 +2297,9 @@ impl HexApp {
             }
         }
         self.mount_active_editor();
+        if has_new_file {
+            self.whole_file_after_save_as();
+        }
     }
 
     /// Saves everything for something that needs the files themselves, as a build or a run does.
@@ -2419,7 +2440,11 @@ impl HexApp {
                     self.save_active(true);
                 }
             }
-            AppAction::SaveAll => self.save_all(),
+            AppAction::SaveAll => {
+                if !self.whole_file_before_save_all() {
+                    self.save_all();
+                }
+            }
             AppAction::RevertActive => self.revert_active(),
             AppAction::CloseActiveTab => self.close_active_tab(),
             AppAction::CloseTab(idx) => self.close_tab(idx),
@@ -3686,8 +3711,7 @@ impl HexApp {
             timed("the tools of agents", "answer", || self.agent_tools_poll());
         }
         let dusk_only = self.dusk_active();
-        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
-        {
+        if after_first_frame && (!dusk_only || self.agentic_is_ending()) {
             timed("the agents", "follow", || self.agentic_poll(c));
         }
         if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)

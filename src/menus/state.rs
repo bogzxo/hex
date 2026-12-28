@@ -73,6 +73,8 @@ pub struct MenuState {
     /// The repository in use, `None` without one.
     pub git: Option<GitState>,
     pub agents: AgentState,
+    /// No model may be asked to change code.
+    pub ai_edits_off: bool,
     /// The layout designer is on screen, and so is its menu.
     pub has_layout: bool,
     /// The same for a notebook.
@@ -186,7 +188,7 @@ pub struct GitState {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AgentState {
-    /// Agents are switched off for this run.
+    /// Agents are switched off.
     pub is_off: bool,
     /// There is a program or a model to talk to.
     pub is_set_up: bool,

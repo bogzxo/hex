@@ -19,6 +19,8 @@ impl HexApp {
             Some("a list to choose from")
         } else if searches() == Some(true) {
             Some("the search")
+        } else if self.nav_is_replacing() {
+            Some("Replace All")
         } else if self.engine_waits_for_game() {
             Some("the start of the game")
         } else if workspace!(self).is_some_and(EngineWorkspaceView::is_loading_3d) {

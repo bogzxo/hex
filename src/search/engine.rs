@@ -661,6 +661,8 @@ fn replace_over_lines(
 
 /// Replaces specified occurrences on disk while preserving BOM and original encoding (UTF-8,
 /// UTF-16LE/BE, or Latin-1 fallback). Does not write the file if `count == 0`.
+///
+/// `keep` gets the text from before and keeps it somewhere. The file is only written if it could.
 pub fn replace_in_file(
     path: &Path,
     wanted: &HashSet<(usize, usize)>,
@@ -668,6 +670,7 @@ pub fn replace_in_file(
     with: &str,
     options: FindOptions,
     compiled: Option<&Regex>,
+    keep: &mut dyn FnMut(&Path, &str) -> Result<(), String>,
 ) -> io::Result<usize> {
     let bytes = fs::read(path)?;
     let (encoding, bom_len, text) = decode_text_bytes(&bytes, path);
@@ -681,34 +684,84 @@ pub fn replace_in_file(
         return Err(io::Error::new(io::ErrorKind::InvalidData, "not all of it can be read as text, so nothing was replaced"));
     }
     let encoded = encode_text_bytes(&bytes[..bom_len], encoding, &swapped)?;
+    keep(path, &text).map_err(io::Error::other)?;
     // A full disk must not leave half of the file.
     crate::editor::write_atomic(path, &encoded).map_err(io::Error::other)?;
     Ok(count)
 }
 
-/// Applies explicit user-triggered replacement over `results`.
-/// Open editor buffers are delegated to `open_text` / `rewrite_open` so the editor keeps buffer
-/// and undo ownership; closed files are rewritten on disk preserving encoding and line endings.
-pub fn replace_in<FOpen, FRewrite>(
+/// The files of a replacement that are open nowhere. Many of them take a while, so [`Self::write`] can run on another thread.
+#[derive(Debug, Default)]
+pub struct ClosedFiles {
+    files: Vec<(PathBuf, HashSet<(usize, usize)>)>,
+    query: String,
+    with: String,
+    options: FindOptions,
+    compiled: Option<Regex>,
+}
+
+impl ClosedFiles {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Rewrites the files on disk, each with its encoding and line endings, and only after `keep` has kept its text from before.
+    pub fn write(self, mut keep: impl FnMut(&Path, &str) -> Result<(), String>) -> Vec<ReplacedFile> {
+        let Self { files, query, with, options, compiled } = self;
+        let mut done = Vec::with_capacity(files.len());
+        for (path, wanted) in files {
+            let replaced = replace_in_file(&path, &wanted, &query, &with, options, compiled.as_ref(), &mut keep);
+            let (count, error) = match replaced {
+                Ok(count) => (count, None),
+                Err(err) => (0, Some(err.to_string())),
+            };
+            done.push(ReplacedFile { path, count, error });
+        }
+        done
+    }
+}
+
+/// Applies explicit user-triggered replacement over `results`: first in the open files, then in the closed ones, see
+/// [`replace_in_open`] and [`ClosedFiles::write`].
+pub fn replace_in(
     results: &[SearchResult],
     query: &str,
     with: &str,
     options: FindOptions,
-    mut open_text: FOpen,
-    mut rewrite_open: FRewrite,
-) -> Vec<ReplacedFile>
-where
-    FOpen: FnMut(&Path) -> Option<String>,
-    FRewrite: FnMut(&Path, String),
-{
+    open_text: impl FnMut(&Path) -> Option<String>,
+    rewrite_open: impl FnMut(&Path, String),
+    keep: impl FnMut(&Path, &str) -> Result<(), String>,
+) -> Vec<ReplacedFile> {
+    let (mut done, closed) = replace_in_open(results, query, with, options, open_text, rewrite_open);
+    done.extend(closed.write(keep));
+    done
+}
+
+/// Replaces `results` in the open files and returns the closed ones, which are still as they were.
+/// Open editor buffers are delegated to `open_text` / `rewrite_open` so the editor keeps buffer
+/// and undo ownership.
+pub fn replace_in_open(
+    results: &[SearchResult],
+    query: &str,
+    with: &str,
+    options: FindOptions,
+    mut open_text: impl FnMut(&Path) -> Option<String>,
+    mut rewrite_open: impl FnMut(&Path, String),
+) -> (Vec<ReplacedFile>, ClosedFiles) {
     let mut done = Vec::new();
     if query.is_empty() {
-        return done;
+        return (done, ClosedFiles::default());
     }
     let compiled = if options.regex {
         match build_regex(query, options) {
             Ok(re) => Some(re),
-            Err(_) => return done,
+            Err(_) => return (done, ClosedFiles::default()),
         }
     } else {
         None
@@ -729,38 +782,27 @@ where
         }
     }
 
+    let mut files = Vec::new();
     for key in order {
         let Some((path, wanted)) = grouped.remove(&key) else {
             continue;
         };
-        if let Some(text) = open_text(&path) {
-            let (swapped, count) =
-                replace_in_text(&text, &wanted, query, with, options, compiled.as_ref());
-            if count > 0 {
-                rewrite_open(&path, swapped);
-            }
-            done.push(ReplacedFile {
-                path,
-                count,
-                error: None,
-            });
-        } else {
-            match replace_in_file(&path, &wanted, query, with, options, compiled.as_ref()) {
-                Ok(count) => done.push(ReplacedFile {
-                    path,
-                    count,
-                    error: None,
-                }),
-                Err(err) => done.push(ReplacedFile {
-                    path,
-                    count: 0,
-                    error: Some(err.to_string()),
-                }),
-            }
+        let Some(text) = open_text(&path) else {
+            files.push((path, wanted));
+            continue;
+        };
+        let (swapped, count) =
+            replace_in_text(&text, &wanted, query, with, options, compiled.as_ref());
+        if count > 0 {
+            rewrite_open(&path, swapped);
         }
+        done.push(ReplacedFile {
+            path,
+            count,
+            error: None,
+        });
     }
-
-    done
+    (done, ClosedFiles { files, query: query.to_owned(), with: with.to_owned(), options, compiled })
 }
 
 /// Enumerates the files across `roots` that can have text in them, respecting excludes, `.gitignore` chains,
@@ -2047,7 +2089,14 @@ mod tests {
             (b"Tuer dash\r\n".to_vec(), "\u{2014}", Some("Tuer \u{2014}\r\n".as_bytes().to_vec())),
         ] {
             fs::write(&file, &bytes).expect("written");
-            let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None);
+            let mut kept = Vec::new();
+            let mut keep = |_: &Path, text: &str| {
+                kept.push(text.to_owned());
+                Ok(())
+            };
+            let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None, &mut keep);
+            // A version is only kept of a file that is written then.
+            assert_eq!(kept.len(), usize::from(replaced.is_some()), "{bytes:?}");
             assert_eq!(done.ok(), replaced.as_ref().map(|_| 1), "{bytes:?}");
             assert_eq!(fs::read(&file).expect("the file"), replaced.unwrap_or(bytes));
         }
@@ -2092,7 +2141,7 @@ mod tests {
             assert_eq!(found[0].over_lines.as_ref().map(|over| over.text.as_str()), Some("if one {\n    return;\n}"));
 
             // Only the one that was asked for, with a new line in what is put in.
-            let done = replace_in(&found[..1], query, r"guard($1);\n// $1", options, |_| None, |_, _| {});
+            let done = replace_in(&found[..1], query, r"guard($1);\n// $1", options, |_| None, |_, _| {}, |_, _| Ok(()));
             assert_eq!((done[0].count, &done[0].error), (1, &None));
             let rest = "if two { return; }\nif three {\nreturn;\n}";
             let wanted = format!("  guard(one);\n// one\n{rest}").replace('\n', ending);
@@ -2101,7 +2150,7 @@ mod tests {
             // A line by itself can become two as well, and a group can go in with a large letter.
             let found = search(r"\{ (\w+)");
             assert_eq!(found[0].over_lines, None);
-            replace_in(&found, r"\{ (\w+)", r"{\n\t\u$1", options, |_| None, |_, _| {});
+            replace_in(&found, r"\{ (\w+)", r"{\n\t\u$1", options, |_| None, |_, _| {}, |_, _| Ok(()));
             let wanted = wanted.replace("{ return", &format!("{{{ending}\tReturn"));
             assert_eq!(fs::read_to_string(&file).expect("the file"), wanted);
         }

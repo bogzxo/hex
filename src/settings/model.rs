@@ -59,8 +59,6 @@ pub const LEAST_INTERFACE_SIZE: f32 = 0.75;
 pub const MOST_INTERFACE_SIZE: f32 = 2.0;
 pub const LEAST_STRETCH: f32 = 0.25;
 pub const MOST_STRETCH: f32 = 4.0;
-pub const LEAST_HDR_HEADROOM_CAP: f32 = 1.0;
-pub const MOST_HDR_HEADROOM_CAP: f32 = 4.0;
 pub const DEFAULT_CARET_GLIDE: f32 = 0.08;
 pub const DEFAULT_WRAP_FLOW: f32 = 12.0;
 pub const GLASS_CLEAR_BLUR: f32 = 16.0;
@@ -103,7 +101,7 @@ pub const PREDICTION_PROMPT_FORMATS: &[&str] = &[
 ];
 pub const PREDICTION_KINDS: &[&str] = &["auto", "edit_model", "fim", "instruct", "fim_instruct"];
 
-pub const AGENT_DATA_FOLDER: &str = "agent_data_folder";
+pub const NO_AI: &str = "no_ai";
 pub const DISCORD_PRESENCE: &str = "discord_presence";
 pub const DISCORD_FOLDER_KEYS: &[&str] = &[
     "discord_show_file",
@@ -672,8 +670,6 @@ pub struct HexSettings {
     pub motion: String,
     pub decorative_effects: bool,
     pub effect_typing_sparks: bool,
-    pub hdr: String,
-    pub hdr_simulate: bool,
     pub reduce_on_battery: bool,
     pub preset: String,
     pub presets: Vec<SavedPreset>,
@@ -707,8 +703,6 @@ pub struct HexSettings {
     // ---- Startup & window ----
     pub reopen_last: bool,
     pub whats_changed_on_update: bool,
-    pub persistent_process: bool,
-    pub persistent_at_login: bool,
     pub macos_native_menu: bool,
 
     // ---- Backdrop ----
@@ -735,7 +729,6 @@ pub struct HexSettings {
     pub render_sharpness: f32,
     pub render_composition: String,
     pub text_smoothing: String,
-    pub hdr_headroom_cap: f32,
     pub haptics: String,
     pub frame_rate: String,
     pub notify_task_finished: bool,
@@ -827,7 +820,6 @@ pub struct HexSettings {
     pub agents_auto_settle_seconds: i32,
     /// How many agents work for one chat at once.
     pub agents_at_once: i32,
-    pub agent_data_folder: String,
     pub mcp_hint_quiet: bool,
 
     // ---- Git ----
@@ -986,8 +978,6 @@ impl Default for HexSettings {
             motion: "system".to_string(),
             decorative_effects: false,
             effect_typing_sparks: false,
-            hdr: "auto".to_string(),
-            hdr_simulate: false,
             reduce_on_battery: true,
             preset: USUAL_LOOK.to_string(),
             presets: Vec::new(),
@@ -1016,8 +1006,6 @@ impl Default for HexSettings {
 
             reopen_last: true,
             whats_changed_on_update: true,
-            persistent_process: false,
-            persistent_at_login: false,
             macos_native_menu: true,
 
             backdrop_on: false,
@@ -1042,7 +1030,6 @@ impl Default for HexSettings {
             render_sharpness: 0.0,
             render_composition: "native_ui".to_string(),
             text_smoothing: "auto".to_string(),
-            hdr_headroom_cap: 2.5,
             haptics: "snaps".to_string(),
             frame_rate: "display".to_string(),
             notify_task_finished: true,
@@ -1121,7 +1108,6 @@ impl Default for HexSettings {
             agents_resume_after_limit: true,
             agents_auto_settle_seconds: 30,
             agents_at_once: 8,
-            agent_data_folder: String::new(),
             mcp_hint_quiet: false,
 
             git_enabled: true,
@@ -1510,7 +1496,7 @@ impl HexSettings {
 
     /// Whether a setting may only be changed by the user directly, never by an agent tool.
     pub fn agents_cannot_set(key: &str) -> bool {
-        key == AGENT_DATA_FOLDER || key == DISCORD_PRESENCE
+        key == NO_AI || key == DISCORD_PRESENCE
     }
 
     /// Whether a folder's `.hex/settings.hor` may set a Discord key (privacy downgrade only: `false`).
@@ -1734,7 +1720,6 @@ pub mod appearance_migration {
             "effect_glass" => "material",
             "effect_motion" => "caret_glide",
             "effects" => "decorative_effects and effect_typing_sparks",
-            "hdr_mode" => "hdr and hdr_simulate",
             "hdr_battery_sdr" => "reduce_on_battery",
             "look" => "preset",
             "looks" => "presets",
@@ -1904,16 +1889,6 @@ pub mod appearance_migration {
             values
                 .entry("effect_typing_sparks".to_string())
                 .or_insert(Value::Bool(effects == "all" && sparks));
-        }
-        if let Some(Value::String(hdr)) = values.get("hdr_mode").cloned()
-            && matches!(hdr.as_str(), "auto" | "off" | "on")
-        {
-            values.entry("hdr".to_string()).or_insert_with(|| {
-                Value::String(if hdr == "off" { "off" } else { "auto" }.to_string())
-            });
-            values
-                .entry("hdr_simulate".to_string())
-                .or_insert(Value::Bool(hdr == "on"));
         }
         if let Some(Value::Bool(battery)) = values.get("hdr_battery_sdr") {
             let battery = *battery;

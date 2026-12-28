@@ -257,6 +257,10 @@ fn first_words(request: &TurnRequest, tools: &[&Tool], room: usize) -> String {
     if request.mode == PermissionMode::Plan {
         words.push_str(" You only plan now: look at what you need, change nothing, and say step by step what you would do.");
     }
+    let skills = crate::skills::shipped().in_short();
+    if !skills.is_empty() && tools.iter().any(|tool| tool.name == "docs") {
+        words.push_str(&format!("\n\n{skills}"));
+    }
     let rules = request.tools.as_ref().filter(|access| access.trusted).and_then(|_| rules_of(&request.folder));
     if let Some((name, rules)) = rules {
         let most = MOST_RULES.min(room / 8);

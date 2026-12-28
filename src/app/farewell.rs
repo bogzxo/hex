@@ -24,6 +24,12 @@ impl Farewell {
         }
     }
 
+    /// Whether everything given to [`Self::run`] so far has ended.
+    #[cfg(test)]
+    pub(super) fn is_done(&self) -> bool {
+        self.threads.iter().all(JoinHandle::is_finished)
+    }
+
     /// Waits until everything given to [`Self::run`] has ended.
     pub(super) fn finish(&mut self) {
         for thread in self.threads.drain(..) {

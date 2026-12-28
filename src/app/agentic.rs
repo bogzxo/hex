@@ -42,6 +42,7 @@ use crate::agentic::view::{
     AgenticEvent, AgenticView, QuestionRow, ViewChat, ViewFrames, ViewMessage, ViewProvider, ViewSaw, ViewSnapshot,
 };
 use crate::bridge::{AppAction, CommandDescriptor};
+use crate::modules::ModuleId;
 use crate::editor::{NOT_NOTICED, Prepared, TabId, encode_text, read_document_file, write_atomic};
 use crate::tools::debug::same_debug_source;
 
@@ -54,10 +55,12 @@ mod follows;
 mod hears;
 mod local_page;
 mod names;
+mod off;
 mod programs;
 mod reading;
 mod settles;
 mod shows;
+mod skills;
 mod takes_back;
 mod temps;
 mod waits;
@@ -284,6 +287,7 @@ pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
             "Agents: Show How to Connect Claude Code (MCP)",
             "",
         ),
+        cmd(skills::ADD, "Agents: Add Agent Skills to Project", ""),
     ]
 }
 
@@ -316,7 +320,7 @@ impl super::HexApp {
     pub(super) fn agentic_menu_state(&self) -> crate::menus::AgentState {
         let state = &self.agentic_state;
         crate::menus::AgentState {
-            is_off: self.options.no_ai,
+            is_off: !self.module_enabled(ModuleId::Agentic),
             // Before the first look nobody knows, and the menu doesn't say that there is none.
             is_set_up: !state.looked || state.providers.iter().any(|provider| provider.status.is_ready()),
             is_running: state.fleet.chats.iter().any(|chat| chat.is_running()),
@@ -347,12 +351,8 @@ impl super::HexApp {
         if self.agentic_state.active == on {
             return;
         }
-        if on && !self.module_enabled(crate::modules::ModuleId::Agentic) {
-            self.set_status("Agentic module is disabled.", true);
-            return;
-        }
-        if on && self.options.no_ai {
-            self.set_status("Agents are off for this run (--no-ai)", true);
+        if on && !self.module_enabled(ModuleId::Agentic) {
+            self.set_status(self.module_off_says(ModuleId::Agentic), true);
             return;
         }
         self.agentic_state.active = on;
@@ -382,7 +382,7 @@ impl super::HexApp {
 
     /// Looks for the programs of the agents. That asks for thousands of files and waits for an answer from a port, so a thread does it.
     fn agentic_look_for_providers(&mut self) {
-        if std::mem::replace(&mut self.agentic_state.looked, true) {
+        if !self.module_enabled(ModuleId::Agentic) || std::mem::replace(&mut self.agentic_state.looked, true) {
             return;
         }
         let (setup, wake) = (self.agentic_local_setup(), self.tools.debug.waker());
@@ -421,6 +421,10 @@ impl super::HexApp {
     }
 
     pub(super) fn agentic_handle_command(&mut self, cmd: &str) -> bool {
+        if self.ai_command_off(cmd) == Some(ModuleId::Agentic) {
+            self.set_status(self.module_off_says(ModuleId::Agentic), true);
+            return true;
+        }
         match cmd {
             "agentic.toggle" => {
                 let on = !self.agentic_state.active;
@@ -453,6 +457,7 @@ impl super::HexApp {
                 }
             }
             "agentic.connect" => self.agentic_say_connect(),
+            skills::ADD => self.agentic_add_skills(),
             permits::ASK_AGAIN => self.agentic_ask_again(),
             takes_back::TAKE_BACK => self.agentic_take_back_unsure(),
             takes_back::LEAVE => self.agentic_forget_unsure(),
@@ -638,13 +643,7 @@ impl super::HexApp {
 
     /// "Agent Data": opens the data folder and says how large it is once counted.
     fn agentic_open_data(&mut self) {
-        let configured = self.settings.borrow().agent_data_folder.trim().to_owned();
-        let dir = if configured.is_empty() {
-            super::session::rust_hex_data_dir().map(|d| d.join("agents"))
-        } else {
-            Some(PathBuf::from(configured))
-        };
-        let Some(dir) = dir else {
+        let Some(dir) = super::session::rust_hex_data_dir().map(|data| data.join("agents")) else {
             self.set_status("Hex has no data folder to open.", true);
             return;
         };
@@ -681,12 +680,15 @@ impl super::HexApp {
 
     /// Once a frame: providers, running turns and the widget's events.
     pub(super) fn agentic_poll(&mut self, c: &mut SceneContext<'_>) {
-        if self.options.no_ai {
-            return;
-        }
+        let has_agents = self.module_enabled(ModuleId::Agentic);
         // AI Edit writes with the model on this computer also where nobody wants agents.
-        self.agentic_poll_local(c);
-        if !self.module_enabled(crate::modules::ModuleId::Agentic) {
+        if has_agents || self.module_enabled(ModuleId::LocalAi) {
+            self.agentic_poll_local(c);
+        }
+        if !has_agents {
+            if self.agentic_is_ending() {
+                self.agentic_poll_last(c);
+            }
             return;
         }
         self.agentic_ensure_limits_loaded();
@@ -1575,6 +1577,10 @@ impl super::HexApp {
 
     /// The same for the chat `id`, whichever is in front.
     fn agentic_send_to(&mut self, id: u64, text: String) {
+        // Agents were switched off meanwhile. What waits in a chat goes on waiting there.
+        if !self.module_enabled(ModuleId::Agentic) {
+            return;
+        }
         if let Some(agent) = self.agentic_state.fleet.chat(id).filter(|chat| chat.is_inside()) {
             // Its program hears only its chat, which hands it on.
             let text = format!("For your agent \u{201c}{}\u{201d}: {text}", agent.title);
@@ -1635,7 +1641,7 @@ impl super::HexApp {
         // this computer starts nothing.
         let again = text.clone();
         let goes_on = move |app: &mut Self| {
-            if app.agentic_state.fleet.selected == Some(id) {
+            if app.agentic_state.fleet.selected == Some(id) && app.module_enabled(ModuleId::Agentic) {
                 app.agentic_say_in_composer("");
             }
             app.agentic_send_to(id, again);

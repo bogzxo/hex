@@ -187,6 +187,7 @@ impl HexApp {
             shells,
             git: self.shell_git_state(),
             agents: self.agentic_menu_state(),
+            ai_edits_off: !self.module_enabled(ModuleId::LocalAi),
             has_layout: self.designer_active() && is_code,
             has_notebook: self.notebooks_is_active() && is_code,
         }

@@ -1,8 +1,8 @@
 //! Project/workspace settings scoping (`.hex/settings.hor`) matching C# `HexSettings.Workspace.cs`.
 //!
 //! Workspace settings override user settings while a folder is open and are never written
-//! into the user's `settings.hor`. Security-sensitive keys (`tools_for_other_programs`, `link*`, `no_ai`,
-//! `agent_data_folder`, `discord_presence`) cannot be overridden by a workspace.
+//! into the user's `settings.hor`. Security-sensitive keys (`tools_for_other_programs`, `no_ai`, `discord_presence`) cannot be
+//! overridden by a workspace.
 
 use super::shared::{Entries, FileMistake, merged, taken_from};
 use super::model::*;
@@ -88,9 +88,6 @@ pub const APPEARANCE_WORKSPACE_KEYS: &[&str] = &[
     "glass_blur",
     "glass_clarity",
     "glass_bend",
-    "hdr",
-    "hdr_simulate",
-    "hdr_headroom_cap",
     "frame_rate",
     "reduce_on_battery",
     "text_smoothing",

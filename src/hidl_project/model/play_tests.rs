@@ -326,15 +326,15 @@ struct Game {
 
 impl Game {
     fn start(root: &Path) -> Self {
-        let link = Runtime::listen().expect("a port");
-        let endpoint = link.endpoint().expect("a port");
+        let link = Runtime::listen().expect("a door");
         let mut command = command("horizon-player");
         command.args([
             "--project",
             &root.display().to_string(),
             "--bridge",
-            &endpoint,
+            link.endpoint(),
         ]);
+        link.let_in(&mut command);
         let player = command.spawn().expect("it starts");
         let mut game = Self {
             player,

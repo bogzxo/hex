@@ -156,6 +156,18 @@ impl HexApp {
         result
     }
 
+    /// What [`Self::from_the_beginning`] was told, with the answers so far, for a step that waits for something other than an
+    /// answer. Nothing when nobody told it anything.
+    pub(super) fn done_again_later(&self) -> Option<Box<dyn FnOnce(&mut Self)>> {
+        let again = self.ask_state.beginning.clone()?;
+        let given = self.ask_state.given.clone();
+        Some(Box::new(move |app| {
+            app.ask_state.given = given;
+            again(app);
+            app.ask_state.given.clear();
+        }))
+    }
+
     /// Whether this question is on the screen or will be in a moment.
     pub(super) fn is_asked(&self, key: &str) -> bool {
         let state = &self.ask_state;
