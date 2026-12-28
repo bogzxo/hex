@@ -17,8 +17,9 @@ use std::sync::Arc;
 
 use glam::Vec2;
 use horizon_core::Rect;
+use horizon_hidl::Value as HidlValue;
 use horizon_input::InputState;
-use horizon_ui::layout_script::{Design, LayoutDocument, LayoutView};
+use horizon_ui::layout_script::{Design, LayoutDocument, LayoutView, TreePart};
 use horizon_ui::skin::AssetResolver;
 use horizon_ui::Ui;
 
@@ -418,6 +419,29 @@ pub struct LivePreview {
     hidden: HashSet<(usize, usize)>,
     /// How solid the hidden ones were before.
     solid: HashMap<(usize, usize), f32>,
+    /// Evaluated property values for each component, by its 1-based `(line, column)`.
+    values: HashMap<(usize, usize), Vec<(String, String)>>,
+}
+
+fn collect_values(part: &TreePart, out: &mut HashMap<(usize, usize), Vec<(String, String)>>) {
+    let entries: Vec<_> = part
+        .properties
+        .iter()
+        .filter(|(key, _)| !part.unknown.contains(key))
+        .map(|(key, value)| {
+            let text = match value {
+                HidlValue::String(text) => text.clone(),
+                other => horizon::hidl::write_value(other),
+            };
+            (key.clone(), text)
+        })
+        .collect();
+    if !entries.is_empty() {
+        out.entry(part.at).or_insert(entries);
+    }
+    for child in &part.children {
+        collect_values(child, out);
+    }
 }
 
 impl LivePreview {
@@ -427,6 +451,8 @@ impl LivePreview {
         let base = path.and_then(Path::parent);
         let files = |name: &str| LayoutDocument::parse(&read_include(base, name)?).map(Arc::new);
         let tree = LayoutDocument::parse(text)?.preview(&files)?;
+        let mut values = HashMap::new();
+        collect_values(&tree.root, &mut values);
         let project = path.and_then(|path| path.ancestors().find(|folder| folder.join("project.hor").is_file()));
         let assets = project.or(base).map(|folder| Rc::new(Pictures(folder.to_path_buf())) as Rc<dyn AssetResolver>);
 
@@ -441,7 +467,13 @@ impl LivePreview {
             size: design,
             hidden: HashSet::new(),
             solid: HashMap::new(),
+            values,
         })
+    }
+
+    /// What a property evaluated to in the preview, for the component written at a line and a column (1-based).
+    pub fn value_at(&self, place: (usize, usize), key: &str) -> Option<&str> {
+        self.values.get(&place)?.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
     }
 
     /// The screen the layout is laid out on.

@@ -149,7 +149,7 @@ impl Designer {
     }
 
     /// The line and the column of a component in the code, both counted from 1.
-    fn written_at(&self, name: &str) -> Option<(usize, usize)> {
+    pub(super) fn written_at(&self, name: &str) -> Option<(usize, usize)> {
         let at = self.wire.position_of(name)?;
         Some((at.line as usize + 1, at.character as usize + 1))
     }

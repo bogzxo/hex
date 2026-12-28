@@ -494,6 +494,11 @@ impl ServiceModel {
         }
     }
 
+    /// Forgets that the current revision was already asked for, so a stale reply is requested again.
+    pub fn forget_context(&mut self) {
+        self.asked_context = None;
+    }
+
     /// Asks which component a place of the code is in, once for each place.
     pub fn ask_node_at(&mut self, at: WirePosition) {
         if self.available && self.last_node_at != Some(at) {

@@ -15,7 +15,7 @@ fn read() -> Designer {
         json!({ "id": id, "kind": kind, "name": name, "propertyList": [], "range": {
             "start": { "line": line, "character": 4 }, "end": { "line": line, "character": 14 } } })
     };
-    let text = json!({ "name": "text", "kind": "field", "value": { "type": "string", "value": "b" }, "source": "\"b\"" });
+    let text = json!({ "name": "text", "kind": "field", "value": { "type": "text", "value": "b" }, "source": "\"b\"" });
     let mut root = node("0", "stack", "page", 1);
     let mut label = node("0.1", "label", "b", 3);
     label["propertyList"] = json!([text]);
@@ -116,7 +116,7 @@ fn a_narrow_view_reaches_what_a_wide_one_does() {
     let narrow = ids(&view);
     assert!(narrow.len() < wide.len());
     let menu = format!("{:?}", view.menu_of("more").labels());
-    for (id, entry) in [("duplicate", "Duplicate"), ("delete", "Delete"), ("ground", "Background"), ("grid", "Grid"), ("snap", "Lines")] {
+    for (id, entry) in [("duplicate", "Duplicate"), ("delete", "Delete"), ("ground", "Background"), ("grid", "Grid"), ("snap", "Smart Guides")] {
         assert!(wide.iter().any(|wide| wide == id) && (narrow.iter().any(|narrow| narrow == id) || menu.contains(entry)), "{id}: {menu}");
     }
     // The lists open over the canvas, one at a time.
@@ -174,9 +174,10 @@ fn a_part_that_is_placed_by_a_stack_stays_and_says_why() {
     view.board_did(BoardEvent::Moved { ids: vec!["a".to_owned()], by: Vec2::new(30.0, 0.0) });
     assert!(asked(&mut view).is_empty());
     assert!(view.notice().is_some_and(|notice| notice.text.contains("a not moved")), "{:?}", view.notice());
+    view.refresh();
     let page = view.board_page();
     let stays = page.parts.iter().find(|part| part.id == "a").map(|part| part.stays.clone());
-    assert_eq!(stays.as_deref(), Some("page places it. Drag it in the Hierarchy to put it elsewhere."));
+    assert_eq!(stays.as_deref(), Some("Positioned by page. Reorder it in the Hierarchy."));
 }
 
 /// An error is shown where it is in the code, and changes wait for it.

@@ -293,7 +293,7 @@ mod tests {
         let int = Some(WireValue::Int(8));
         assert_eq!(typed(Editor::Number, "radius", int.clone(), "12").as_deref(), Ok("12"));
         assert_eq!(typed(Editor::Number, "radius", int.clone(), "2.5").as_deref(), Ok("2.5"));
-        assert_eq!(typed(Editor::Number, "radius", int.clone(), "soft"), Err("It takes a number, such as 8.".to_owned()));
+        assert_eq!(typed(Editor::Number, "radius", int.clone(), "soft"), Err("Expected a number, such as 8".to_owned()));
         assert_eq!(typed(Editor::Text, "text", None, "Play").as_deref(), Ok("\"Play\""));
         assert_eq!(typed(Editor::Text, "text", None, "$menu.play").as_deref(), Ok("$menu.play"));
         assert_eq!(typed(Editor::Asset, "file", Some(WireValue::Asset("a.png".into())), "b.png").as_deref(), Ok("asset(\"b.png\")"));
@@ -308,7 +308,7 @@ mod tests {
         }
         assert_eq!(typed(Editor::Vector(4), "padding", None, "8").as_deref(), Ok("8"));
         assert_eq!(typed(Editor::Vector(4), "padding", Some(WireValue::Int(8)), "8, 4, 8, 4").as_deref(), Ok("(8, 4, 8, 4)"));
-        assert_eq!(typed(Editor::Vector(4), "padding", None, "8, 4"), Err("It takes 4 numbers, such as 8, 4, 8, 4.".to_owned()));
+        assert_eq!(typed(Editor::Vector(4), "padding", None, "8, 4"), Err("Expected 4 numbers, such as 8, 4, 8, 4".to_owned()));
     }
 
     #[test]
