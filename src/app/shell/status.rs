@@ -308,6 +308,11 @@ impl HexApp {
         self.shell_state.status.note_next = note;
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn shell_note_item(&self) -> Option<usize> {
+        self.shell_state.status.note
+    }
+
     /// The items that the shell adds to the bar, made once, and how the file is indented, written when it changes.
     fn shell_sync_extra_status_items(&mut self, bar_id: WidgetId) {
         if self.shell_state.status.bell.is_none()

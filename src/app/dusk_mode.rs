@@ -630,7 +630,7 @@ mod tests {
         // Without a shell, which the words don't need.
         hex.terminal_with(|term| term.open_tab(None, Some("C:/yard"), false));
         window.frame();
-        let before = texts(app(&mut window));
+        let before = own_texts(app(&mut window));
         app(&mut window).dusk_mode_state.active = true;
         // The panel gets the whole window at the end of a frame, and the terminal learns how large it is in the next one.
         window.comes_to_rest();
@@ -646,7 +646,13 @@ mod tests {
         assert_eq!(says[terminals], "1 terminal");
         hex.dusk_leave();
         window.frame();
-        assert_eq!(texts(app(&mut window)), before, "the editor's own words are back");
+        assert_eq!(own_texts(app(&mut window)), before, "the editor's own words are back");
+    }
+
+    /// Without the notes of extensions, which can come and change at any time.
+    fn own_texts(hex: &crate::HexApp) -> Vec<String> {
+        let note = hex.shell_note_item();
+        texts(hex).into_iter().enumerate().filter(|(at, _)| Some(*at) != note).map(|(_, text)| text).collect()
     }
 
     fn texts(hex: &crate::HexApp) -> Vec<String> {
