@@ -97,7 +97,6 @@ pub(in crate::app) struct NewProjectState {
     /// Another window is in front of it, such as the one that sets up tools.
     is_covered: bool,
     /// Also the types that nobody has tried yet.
-    #[cfg(test)]
     pub(in crate::app) shows_all: bool,
 }
 
@@ -183,17 +182,18 @@ impl HexApp {
         }
     }
 
+    /// For the driver, with which a type is tried before anybody gets to see it.
+    pub fn new_project_shows_all(&mut self) {
+        self.new_project_state.shows_all = true;
+    }
+
     fn new_project_file(&self) -> Option<PathBuf> {
         Some(self.session_state.controller.paths()?.settings_file.parent()?.join(REMEMBERED))
     }
 
     /// What is offered: the types that were tried, without those of modules that are off.
     fn new_project_table(&self) -> Table {
-        #[cfg(test)]
-        let shows_all = self.new_project_state.shows_all;
-        #[cfg(not(test))]
-        let shows_all = false;
-        let mut table = if shows_all { projects::table().clone() } else { projects::table().shown() };
+        let mut table = if self.new_project_state.shows_all { projects::table().clone() } else { projects::table().shown() };
         if !self.module_enabled(ModuleId::Hidl) {
             table.languages.retain(|language| language.id != "hidl");
         }

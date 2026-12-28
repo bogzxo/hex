@@ -32,6 +32,7 @@
 //! film out/frames live     the same by the clock, up to 30 frames a second, for a game that runs beside Hex. When each
 //!                          frame came is in live.txt, as ffmpeg reads it with `-f concat`
 //! time                     from here on render every frame and take its time until the GPU is done; again: print them
+//! all_types                New Project also offers the types that nobody has tried yet
 //! say done                 print a word and how long the script has run
 //! in engine                from here on the steps go to the window with the Engine workspace, `in code` to the first one.
 //!                          `shot` takes the one that is meant, `film` both, the other's frames as engine-00000.png
@@ -733,6 +734,7 @@ impl Hex {
                 self.shot(Path::new(words[0]), part);
             }
             "trust" => self.code().app().chat_trusts_folder(),
+            "all_types" => self.code().app().new_project_shows_all(),
             "agent" => self.agent(&words),
             "allow" => self.chats.rule = (!words.is_empty()).then(|| Rule::read(rest, folder).unwrap_or_else(|why| panic!("{why}"))),
             "without_tools" => self.code().app().chats_go_without_tools(),
