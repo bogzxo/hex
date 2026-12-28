@@ -2795,6 +2795,11 @@ impl Editor {
     // External change handling
     // ---------------------------------------------------------------------
 
+    /// The next poll looks at the files, however short ago the last one was. For a change that is known of.
+    pub fn poll_external_next(&mut self) {
+        self.last_external_poll = None;
+    }
+
     /// Rate-limited poll across open file-backed tabs for external edits/deletions.
     /// Returns only tabs whose external-change status newly transitioned.
     pub fn poll_external_changes(&mut self) -> Vec<(TabId, ExternalChangeKind)> {

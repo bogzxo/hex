@@ -447,6 +447,15 @@ impl HexApp {
         }
     }
 
+    /// How long until the screen says other times, or until what somebody did since is noted of the open project.
+    pub(super) fn start_waits(&self) -> Option<Duration> {
+        if self.start.is_there {
+            return Some(Duration::from_secs(60 - now().rem_euclid(60).unsigned_abs()));
+        }
+        let (at, _) = self.start.noted.as_ref().filter(|_| self.primary_root().is_some())?;
+        (self.stirred_at > *at).then(|| NOTED_EVERY.saturating_sub(at.elapsed()))
+    }
+
     /// How the open project is at the moment.
     fn start_note(&mut self) -> Option<ProjectNote> {
         let folder = self.primary_root()?;

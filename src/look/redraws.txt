@@ -16,7 +16,7 @@
 1 app/engine_mode/publishing.rs
 13 app/engine_mode/window.rs
 1 app/extensions.rs
-6 app/guidance.rs
+5 app/guidance.rs
 2 app/intelligence.rs
 3 app/navigation.rs
 3 app/navigation/list.rs
@@ -25,7 +25,7 @@
 2 app/previews/pairs.rs
 3 app/rooms.rs
 1 app/rooms/peek.rs
-2 app/sections.rs
+1 app/sections.rs
 2 app/shell.rs
 1 app/shell/frame.rs
 8 app/shell/modes.rs

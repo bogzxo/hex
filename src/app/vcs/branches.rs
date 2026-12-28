@@ -58,6 +58,12 @@ pub(super) struct Waiting {
     since: Instant,
 }
 
+impl Waiting {
+    pub(super) fn gives_up_in(&self) -> Duration {
+        LONGEST_WAIT.saturating_sub(self.since.elapsed())
+    }
+}
+
 /// A card with ways to go on.
 pub(super) struct Offer {
     pub(super) widget: WidgetId,

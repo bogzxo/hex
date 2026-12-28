@@ -262,6 +262,11 @@ impl ExtensionContributedView {
         self.pending_edits = edits;
     }
 
+    /// Whether [`take_actions`](Self::take_actions) has something to give. Asked first, as a mutable borrow builds the view again.
+    pub fn has_actions(&self) -> bool {
+        !self.actions.is_empty()
+    }
+
     pub fn take_actions(&mut self) -> Vec<ViewHostAction> {
         std::mem::take(&mut self.actions)
     }

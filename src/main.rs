@@ -107,6 +107,8 @@ fn main() -> Result<(), horizon::RunError> {
     let mut config = EngineConfig::new("HexRS", width, height).application();
     config.window.decorations = cfg!(target_os = "macos");
     config.window.resizable = true;
+    // An answer that wakes nobody would otherwise only show once somebody moves the mouse.
+    config.look_every = Some(std::time::Duration::from_millis(500));
 
     let mut engine = GameEngine::new(config);
     // The program draws the frame (C# `DesktopWindow`): resize edges, minimum size, window buttons. On the Mac the

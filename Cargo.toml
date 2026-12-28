@@ -43,6 +43,8 @@ dunce = "1"
 glam = { version = "0.34.3", features = ["bytemuck"] }
 # The samples are part of the program.
 include_dir = "0.7.4"
+# The system tells a window at rest what other programs change on the disk.
+notify = "9"
 roxmltree = "0.20"
 regex = "1.13.2"
 # Plays a game that was published for the browser.

@@ -5,7 +5,8 @@ mod time_machine;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 use horizon::prelude::*;
 use horizon_layout::{Direction, Fill, Layout, Style};
@@ -15,7 +16,9 @@ use horizon_ui::{Action, Ui, WidgetId};
 use super::HexApp;
 use super::outline::OutlinePanel;
 use self::time_machine::TimeMachinePanel;
-use super::dawn_extras::{Kept, ago, kept_of};
+use super::dawn_extras::{Kept, ago, kept_of, now_unix_ms};
+use super::waits::ago_turns_in;
+use crate::answers::{Teller, channel};
 use crate::bridge::SidebarView;
 use horizon_ui::look::{height, line};
 use horizon_ui::theme::SurfaceRole;
@@ -87,7 +90,7 @@ pub(super) struct Sections {
     reads: Option<(PathBuf, bool)>,
     /// Something was saved since it was read.
     is_old: bool,
-    answers: Option<(Sender<Saves>, Receiver<Saves>)>,
+    answers: Option<(Teller<Saves>, Receiver<Saves>)>,
 }
 
 impl Sections {
@@ -112,7 +115,7 @@ impl Sections {
         if self.reads.is_some() || is_known && !self.is_old {
             return;
         }
-        let answer = self.answers.get_or_insert_with(mpsc::channel).0.clone();
+        let answer = self.answers.get_or_insert_with(channel).0.clone();
         let of = file.clone();
         let read = move || {
             let kept = kept_of(&of);
@@ -224,6 +227,12 @@ impl HexApp {
         self.sections.is_old |= self.sections.file.as_deref() == Some(path);
     }
 
+    /// How long until the times of the saves in the Explorer read differently.
+    pub(super) fn sections_turn_in(&self) -> Option<Duration> {
+        let newest = self.sections.known.and_then(|known| known.newest).filter(|_| self.sidebar_shows(SidebarView::Explorer))?;
+        Some(ago_turns_in(now_unix_ms().saturating_sub(newest) / 1000))
+    }
+
     /// Keeps the parts in step with the file in front. Once a frame.
     pub(super) fn sections_tick(&mut self) {
         // What is compared with the history of a file is a page of its own, and the history stays.
@@ -237,9 +246,6 @@ impl HexApp {
         let Some(widgets) = self.sections.widgets.filter(|_| self.sidebar_shows(SidebarView::Explorer)) else { return };
         self.sections.read();
         let read = self.sections.take();
-        if self.sections.reads.is_some() {
-            self.ui.request_redraw();
-        }
         let has_file = self.sections.file.is_some();
         let open = self.sections.open;
         let newest = self.sections.known.and_then(|known| known.newest);
