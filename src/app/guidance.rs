@@ -476,11 +476,8 @@ impl HexApp {
 
     /// Opens the file of `item` and applies the fix its explanation offers, as one undoable edit.
     pub(super) fn guidance_fix(&mut self, item: &DiagnosticItem) {
-        self.dispatch(AppAction::OpenFileAt {
-            path: item.path.clone(),
-            line: item.line,
-            column: item.column,
-        });
+        let column = self.rooms_byte_at(&item.path, item.line, item.column);
+        self.dispatch(AppAction::OpenFileAt { path: item.path.clone(), line: item.line, column });
         self.unmount_active_editor();
         let fix = self.guidance_explain(item).and_then(|found| found.fix);
         let new_line = fix.and_then(|fix| {

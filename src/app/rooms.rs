@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor::{LineChange, LineChangeKind, PeekView};
 use horizon_text::TextPosition;
-use horizon_tooling::lsp_encoding::column_to_byte;
+use horizon_tooling::lsp_encoding::{byte_to_column, column_to_byte};
 use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
 
 use super::HexApp;
@@ -278,6 +278,23 @@ impl HexApp {
         self.rooms_on_path(path, |code| code.document().text())
             .or_else(|| std::fs::read_to_string(path).ok())
             .unwrap_or_default()
+    }
+
+    fn rooms_line_of(&mut self, path: &Path, line: usize) -> String {
+        let as_saved = || Some(std::fs::read_to_string(path).ok()?.lines().nth(line)?.to_owned());
+        self.rooms_on_path(path, |code| code.document().line_at(line).to_owned()).or_else(as_saved).unwrap_or_default()
+    }
+
+    /// The byte that a column of a language server or a compiler is at. They count the letters of a line, each in its own way.
+    pub(super) fn rooms_byte_at(&mut self, path: &Path, line: usize, column: usize) -> usize {
+        let text = self.rooms_line_of(path, line);
+        column_to_byte(&text, column as u32, self.tools.lsp.position_encoding_of(path))
+    }
+
+    /// The other way round.
+    pub(super) fn rooms_column_at(&mut self, path: &Path, line: usize, byte: usize) -> usize {
+        let text = self.rooms_line_of(path, line);
+        byte_to_column(&text, byte, self.tools.lsp.position_encoding_of(path)) as usize
     }
 
     /// Shows the lines of the change at `line`, or at the caret, as they were and as they are.

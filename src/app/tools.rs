@@ -895,7 +895,7 @@ impl super::HexApp {
 
         // 5. Drain ProblemsPanel actions once.
         let prob_id = self.problems_panel;
-        let mut fix_request = None;
+        let (mut asked, mut fix_request) = (Vec::new(), None);
         let host = self.workbench_host.and_then(|host| self.ui.get::<DockWorkbenchHost>(host));
         // Touching a widget lays it out again.
         let has_news = host.zip(prob_id).is_some_and(|(host, id)| {
@@ -907,7 +907,7 @@ impl super::HexApp {
         {
             let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
             if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
-                self.queue.extend(panel.drain_app_actions());
+                asked = panel.drain_app_actions();
                 fix_request = panel.take_fix_request();
                 if panel.take_forget_request() {
                     self.tools.clear_build_problems();
@@ -915,6 +915,12 @@ impl super::HexApp {
                     self.diagnostics_dirty = true;
                 }
             }
+        }
+        for mut action in asked {
+            if let AppAction::OpenFileAt { path, line, column } = &mut action {
+                *column = self.rooms_byte_at(path, *line, *column);
+            }
+            self.queue.push(action);
         }
         if let Some(item) = fix_request {
             self.guidance_fix(&item);
@@ -1090,7 +1096,8 @@ impl super::HexApp {
                         let same = |tab: &EditorTab| tab.is_of(&path) && tab.is_of(&mark.path);
                         !stale && self.editor.active_tab().is_some_and(same) && touches(first.range, mark.lsp)
                     });
-                    let go = self.rooms_way_to_definition(path, line, first.range.start.character as usize);
+                    let column = self.rooms_byte_at(&path, line, first.range.start.character as usize);
+                    let go = self.rooms_way_to_definition(path, line, column);
                     if on_it && matches!(go, AppAction::OpenFileAt { .. }) && self.tools_find_references() {
                         return;
                     }

@@ -116,6 +116,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **The rows of the terminal have more room,** and **Line Spacing** in the settings changes it. Frames and blocks that a program draws with characters still have no gaps.
 - **The size of the terminal's text is the one in the settings.** It was a pixel smaller at first, and one step up made it smaller still.
 - **What a program writes in the terminal can be read in every theme.** Colors that are too close to the ground, such as the gray that PowerShell gives to arguments in a light theme, are moved until they stand out.
+- **A language that writes with other letters doesn't move the caret.** Go to Definition, the next problem and a click in Problems went too far to the left in a line with letters such as ü, ß or 日 before the place, and its card was missing there.
 - The Terminal workspace says in the status bar which shell is in front, its folder, the branch, its size and how many terminals there are. The terminals go to the edges of the window, and between two of them is only a thin line.
 - **What you copy in the Terminal workspace is in the clipboard at once.** It got there only after you had gone back to another workspace.
 - A tab of a file that you drag no longer follows the pointer after the window has lost the keyboard and the button was let go in another program.

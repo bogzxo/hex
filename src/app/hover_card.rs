@@ -140,8 +140,8 @@ fn problem_in_words(item: &DiagnosticItem, explanation: Option<&Explanation>, ra
 }
 
 impl HexApp {
-    /// The problem over the byte columns `start` to `end` of a line, with what is known about it. The gravest comes first, and of
-    /// two the one that is about less.
+    /// The problem over the columns `start` to `end` of a line, as its language server counts them, with what is known about it. The
+    /// gravest comes first, and of two the one that is about less.
     fn card_problem(&self, path: &Path, (line, start, end): (usize, usize, usize)) -> Option<(&DiagnosticItem, Option<&Explanation>)> {
         let (problems, explanations) = self.guidance_known();
         let here = |item: &&DiagnosticItem| {
@@ -155,15 +155,21 @@ impl HexApp {
         Some((item, explanations.get(index).and_then(Option::as_ref)))
     }
 
-    pub(super) fn card_is_wrong_at(&self, path: &Path, span: (usize, usize, usize)) -> bool {
-        self.card_problem(path, span).is_some()
+    pub(super) fn card_is_wrong_at(&mut self, path: &Path, span: (usize, usize, usize)) -> bool {
+        let place = self.card_columns(path, span);
+        self.card_problem(path, place).is_some()
+    }
+
+    fn card_columns(&mut self, path: &Path, (line, start, end): (usize, usize, usize)) -> (usize, usize, usize) {
+        (line, self.rooms_column_at(path, line, start), self.rooms_column_at(path, line, end))
     }
 
     /// Puts what is wrong at `span` over what a card says about the name there, and the keys and the button under it. `action` is
     /// the button for characters that aren't what they seem, which come first.
     pub(super) fn card_of(&mut self, path: &Path, span: (usize, usize, usize), contents: String, action: String, is_name: bool) -> HoverInfo {
         let mut card = HoverInfo { contents, action, ..HoverInfo::default() };
-        let Some((item, known)) = self.card_problem(path, span) else {
+        let place = self.card_columns(path, span);
+        let Some((item, known)) = self.card_problem(path, place) else {
             if is_name {
                 self.card_ask_for_places(path, span);
                 let [definition, references] = self.intelligence_state.card_places.words(path);
@@ -482,6 +488,52 @@ mod tests {
             assert!(Instant::now() < end, "no card");
             std::thread::sleep(Duration::from_millis(10));
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Servers count the letters of a line in their own way, most in units of UTF-16.
+    #[test]
+    fn a_problem_behind_other_letters_is_found_where_it_is() {
+        let (mut window, folder) = with_a_file("problem-letters");
+        let file = folder.join("project/main.rs");
+        let before = "    let stra\u{df}e = \"\u{65e5}\u{672c} \u{1f600}\"; ";
+        let column = before.encode_utf16().count();
+        app(&mut window).with_mounted_editor(|ed| ed.set_text(&format!("one();\n{before}one(1);\n")));
+        let problems = [(0, 0), (1, column)].map(|(line, column)| DiagnosticItem { path: file.clone(), line, column, length: 3, ..wrong("wrong") });
+        app(&mut window).terminal_problems = problems.to_vec();
+        app(&mut window).guidance_set_problems(problems.to_vec().into());
+        for (command, line, column) in [
+            ("dawn.next_problem", 1, before.len()),
+            ("dawn.prev_problem", 0, 0),
+            ("dawn.next_problem", 1, before.len()),
+            ("dawn.next_problem", 0, 0),
+        ] {
+            app(&mut window).dispatch(crate::bridge::AppAction::RunCommand(command.to_owned()));
+            window.frame();
+            window.frame();
+            let caret = app(&mut window).with_mounted_editor(|ed| ed.document().caret());
+            assert_eq!(caret, Some(TextPosition::new(line, column)), "{command}");
+        }
+        let hex = app(&mut window);
+        let at = before.len();
+        assert!(hex.card_is_wrong_at(&file, (1, at, at + 3)));
+        assert!(!hex.card_is_wrong_at(&file, (1, 8, 15)), "the name before it is fine");
+
+        // And so does the definition of a name.
+        let start = LspPosition::new(1, column as u32);
+        let place = Place { path: file.to_string_lossy().into_owned(), range: LspRange::new(start, start) };
+        hex.tools_handle_lsp_response(LspCompleted {
+            id: RequestId::next(),
+            server_key: String::new(),
+            path: Some(file.clone()),
+            kind: crate::tools::lsp::LspRequestKind::Definition,
+            answer: Answer::Places(vec![place]),
+        });
+        window.frame();
+        window.frame();
+        let caret = app(&mut window).with_mounted_editor(|ed| ed.document().caret());
+        assert_eq!(caret, Some(TextPosition::new(1, at)));
+        drop(window);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
