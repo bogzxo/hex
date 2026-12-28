@@ -32,6 +32,9 @@ fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 
 }
 
 fn main() -> Result<(), horizon::RunError> {
+    // Before `put_right`, which may start a thread.
+    #[cfg(target_os = "linux")]
+    horizon::graphics::cpu_vulkan::limit_vector_width();
     hex_ide::finder_start::put_right();
     StartupTrace::begin();
     // External HIDL toolchain dispatch (decoupled from hex-ide.exe so Cranelift/Salsa stay out).
