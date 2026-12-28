@@ -52,11 +52,13 @@ entity View {
 }
 ```
 
-- `illuminance` of the sun is in lux: 90000 for noon, 10000 for a cloudy day, 0.3 for a full moon. `intensity` of lamps is in candela:
+- `illuminance` of the sun is in lux: 90000 for noon, 10000 for a cloudy day or a low evening sun, 0.3 for a full moon. `intensity` of lamps is in candela:
   a candle has 1, a room lamp 60 to 150. The exposure adapts, so a room is not black beside a sunny street.
 - Lamps with `cast_shadows: false` shine through walls. Turn shadows on for those that matter, and keep `range` as short as it looks right:
   the cost is how many lamps reach the same pixel.
 - What glows takes a `Material3D` with `emissive` and `emissive_strength`. A glowing shade within 30 cm of a lamp only looks bright.
+  A lamp with `cast_shadows: true` inside a bulb is shadowed by it: put the light 20 cm below the bulb.
+- A street at night: `time_of_day: 23`, `exposure: { bias: -0.4 }`, lamps with `intensity: 120` and `range: 12`.
 
 ## Presets, time of day
 
