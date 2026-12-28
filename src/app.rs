@@ -3922,6 +3922,9 @@ impl HexApp {
         if let Some(wait) = self.session_tick() {
             c.commands.request_redraw_after(wait);
         }
+        if let Some(wait) = self.session_state.controller.start_tick(self.now_ms()) {
+            c.commands.request_redraw_after(std::time::Duration::from_millis(wait));
+        }
         if let Some(wait) = self.saves_tick() {
             c.commands.request_redraw_after(wait);
         }
@@ -3990,6 +3993,10 @@ impl HexApp {
 impl Drop for HexApp {
     /// A game must not outlive the window either when Hex or a test fails and nothing is closed.
     fn drop(&mut self) {
+        // Only a crash or a kill leaves the note that this start didn't get done.
+        if !std::thread::panicking() {
+            self.session_state.controller.start_is_done();
+        }
         self.engine_stop(false);
     }
 }

@@ -18,6 +18,7 @@ use super::model::{
 use super::panel::SettingsFiles;
 use super::persistence::{load_with_legacy, save_to_with_store};
 use super::shared::FileMistake;
+use super::starts::Start;
 use super::text::load_texts;
 use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
 use crate::dock::{DEFAULT_BOTTOM_RATIO, Dock};
@@ -40,6 +41,10 @@ use thiserror::Error;
 
 pub const DOCK_LAYOUT_FILE: &str = "dawn_panels.json";
 const SESSION_LOCK: &str = "hex_session.lock";
+const START_FILE: &str = "hex_start.txt";
+/// After so many starts in a row that didn't get done the unsaved text isn't opened either. The last two were without the folder
+/// and its files, so it can be the reason.
+const TEXT_WAITS_AFTER: u32 = 3;
 pub const SESSION_SAVE_EVERY: Duration = Duration::from_secs(3);
 
 /// How many files are kept, and as many folders.
@@ -1241,6 +1246,8 @@ pub struct SessionPaths {
     pub session_file: PathBuf,
     /// Locked by the window that writes the session.
     pub session_lock: PathBuf,
+    /// There while a start isn't done, see [`Start`].
+    pub start_file: PathBuf,
     pub dock_layout_file: PathBuf,
     pub backups_folder: PathBuf,
     /// Hex's texts, `localisation/en-gb.hor` (what a user changes to say things their way).
@@ -1260,6 +1267,7 @@ impl SessionPaths {
             recent_folders_file: dir.join(RECENT_FOLDERS_FILE),
             session_file: dir.join(SESSION_FILE),
             session_lock: dir.join(SESSION_LOCK),
+            start_file: dir.join(START_FILE),
             dock_layout_file: dir.join(DOCK_LAYOUT_FILE),
             backups_folder: dir.join("backups"),
             text_file: dir.join("localisation").join(TEXT_FILE),
@@ -1285,6 +1293,10 @@ pub struct StartupReport {
     pub bottom_tab: Option<BottomTab>,
     /// The last run ended in the Engine workspace.
     pub engine_open: bool,
+    /// How many starts right before this one ended before they were done.
+    pub failed_starts: u32,
+    /// What was open last and isn't opened now, since the start before didn't get done.
+    pub left_out: Option<Box<SessionState>>,
     /// Files a preview shows (pictures) that were open: the host opens them as picture tabs, in
     /// this order, then puts the active tab back with [`Self::active_path`].
     pub placeholders: Vec<PathBuf>,
@@ -1315,6 +1327,93 @@ pub struct SessionSaveReport {
     pub errors: Vec<String>,
 }
 
+/// Opens the files of a session in their order, each as it was left, and the split of the editor.
+fn bring_back(session: &SessionState, storage: &dyn SettingsStorage, editor: &mut Editor, report: &mut StartupReport) {
+    let documents = &session.open_documents;
+    // Restore open documents in exact persisted order with pin, caret, scroll, language.
+    let mut active_target_index: Option<usize> = None;
+    // Tab id of each restored entry by its place in the saved list, for the split.
+    let mut restored_tabs: Vec<Option<TabId>> = vec![None; documents.len()];
+    for (saved_idx, doc) in documents.iter().enumerate() {
+        if !storage.exists(&doc.path) {
+            report.skipped_documents.push(doc.path.clone());
+            continue;
+        }
+        if session.active_document_index == Some(saved_idx) {
+            report.active_path = Some(doc.path.clone());
+        }
+        // A picture is no text: the host opens it as a picture tab.
+        if doc.placeholder {
+            report.placeholders.push(doc.path.clone());
+            report.restored_documents += 1;
+            continue;
+        }
+        // A binary file that was open was opened as text, so it is not asked about again.
+        let opened = match editor.open(&doc.path) {
+            Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(&doc.path),
+            opened => opened,
+        };
+        match opened {
+            Ok(tab_id) => {
+                if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
+                    // Only pinned tabs: unpinning a tab also moves it, to the front.
+                    if doc.pinned {
+                        let _ = editor.pin_tab(tab_pos, true);
+                    } else if doc.preview {
+                        editor.restore_preview(tab_id);
+                    }
+                    if let Some(lang) = &doc.language_override {
+                        let _ = editor.set_active_language_id(Some(lang));
+                    }
+                    editor.go_to_position(doc.cursor_line, doc.cursor_column);
+                    if let Some(tab) = editor.tab_by_id_mut(tab_id) {
+                        // Before the text is scrolled, since what is folded takes no room.
+                        doc.folds.close_in(tab.editor_mut());
+                        if doc.scroll_pixels > 0.0 {
+                            tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
+                        }
+                    }
+                    if session.active_document_index == Some(saved_idx) {
+                        active_target_index = Some(tab_pos);
+                    }
+                    restored_tabs[saved_idx] = Some(tab_id);
+                    report.restored_documents += 1;
+                }
+            }
+            Err(err) => {
+                report.skipped_documents.push(doc.path.clone());
+                report
+                    .warnings
+                    .push(format!("could not restore '{}': {err}", doc.path.display()));
+            }
+        }
+    }
+    if let Some(active_idx) = active_target_index {
+        let _ = editor.select_tab(active_idx);
+    }
+
+    // The split editor: the active document stays the first pane, the saved second one
+    // opens beside it.
+    if let Some(split) = session.split
+        && active_target_index.is_some()
+        && let Some(Some(secondary)) = restored_tabs.get(split.secondary).copied()
+        && editor.open_to_side(secondary)
+    {
+        editor.set_split_ratio(split.ratio);
+        editor.set_split_stacked(split.stacked);
+        editor.set_active_pane_left(split.active_left);
+        editor.focus_split_pane(split.focus_secondary);
+        // A session of before the groups had tabs of their own names none, so all are where the active one is.
+        let here = usize::from(!split.active_left);
+        let groups = documents.iter().zip(&restored_tabs).enumerate().filter_map(|(place, (doc, tab))| {
+            let group = if place == split.secondary { 1 - here } else { here };
+            let usual = [group == 0, group == 1];
+            Some(((*tab)?, if doc.groups == [false; 2] { usual } else { doc.groups }))
+        });
+        editor.restore_groups(groups);
+    }
+}
+
 /// Whether a window of Hex has the session in the data folder `root` now.
 pub fn has_a_window(root: &Path) -> bool {
     let mut claim = Claim::default();
@@ -1333,6 +1432,7 @@ pub struct SessionController {
     recent_files: Recents,
     recent_folders: Recents,
     claim: Claim,
+    start: Start,
     backups: UnsavedBackups,
     /// What [`Self::watch`] saw last.
     watched: Option<u64>,
@@ -1367,6 +1467,7 @@ impl SessionController {
             recent_files: Recents::default(),
             recent_folders: Recents::default(),
             claim: Claim::default(),
+            start: Start::default(),
             backups: UnsavedBackups::new(None),
             watched: None,
             copies_due: None,
@@ -1423,6 +1524,16 @@ impl SessionController {
     /// Whether the session belongs to another window.
     pub fn is_beside(&self) -> bool {
         self.claim.is_beside()
+    }
+
+    /// Once in every frame, with the time in milliseconds. After how long it wants one, `None` when the start is done.
+    pub fn start_tick(&mut self, now: u64) -> Option<u64> {
+        self.start.tick(now)
+    }
+
+    /// Hex ends, and not by a crash.
+    pub fn start_is_done(&mut self) {
+        self.start.done();
     }
 
     pub fn recent_files(&self) -> &RecentFiles {
@@ -1689,6 +1800,12 @@ impl SessionController {
             }
         }
 
+        // A window beside another one opens nothing of the last session.
+        if !self.is_beside() {
+            report.failed_starts = self.start.begin(&paths.start_file);
+        }
+        let is_careful = report.failed_starts > 0;
+
         // 5. Session restore (only when settings.reopen_last is enabled).
         let mut session_loaded: Option<SessionState> = None;
         {
@@ -1727,13 +1844,13 @@ impl SessionController {
             report.sidebar_view = Some(session.active_sidebar_view);
             report.open_parts.clone_from(&session.open_parts);
             report.bottom_tab = Some(session.active_bottom_tab);
-            report.engine_open = session.engine_open;
+            report.engine_open = session.engine_open && !is_careful;
             Recalled::Searches.restore(session.searches.clone());
             Recalled::Replacements.restore(session.replacements.clone());
             if let Some(scale) = session.ui_scale {
                 report.ui_scale = scale.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE);
             }
-            if cli_folder.is_none() {
+            if cli_folder.is_none() && !is_careful {
                 if let Some(ws) = &session.last_workspace
                     && storage.exists(ws)
                 {
@@ -1751,93 +1868,12 @@ impl SessionController {
                 (cli_folder, session.last_workspace.as_deref()),
                 (Some(asked), Some(last)) if !same_path(asked, last)
             );
-            let documents: &[OpenDocumentRef] = if elsewhere {
-                &[]
-            } else {
-                &session.open_documents
-            };
-
-            // Restore open documents in exact persisted order with pin, caret, scroll, language.
-            let mut active_target_index: Option<usize> = None;
-            // Tab id of each restored entry by its place in the saved list, for the split.
-            let mut restored_tabs: Vec<Option<TabId>> = vec![None; documents.len()];
-            for (saved_idx, doc) in documents.iter().enumerate() {
-                if !storage.exists(&doc.path) {
-                    report.skipped_documents.push(doc.path.clone());
-                    continue;
-                }
-                if session.active_document_index == Some(saved_idx) {
-                    report.active_path = Some(doc.path.clone());
-                }
-                // A picture is no text: the host opens it as a picture tab.
-                if doc.placeholder {
-                    report.placeholders.push(doc.path.clone());
-                    report.restored_documents += 1;
-                    continue;
-                }
-                // A binary file that was open was opened as text, so it is not asked about again.
-                let opened = match editor.open(&doc.path) {
-                    Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(&doc.path),
-                    opened => opened,
-                };
-                match opened {
-                    Ok(tab_id) => {
-                        if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
-                            // Only pinned tabs: unpinning a tab also moves it, to the front.
-                            if doc.pinned {
-                                let _ = editor.pin_tab(tab_pos, true);
-                            } else if doc.preview {
-                                editor.restore_preview(tab_id);
-                            }
-                            if let Some(lang) = &doc.language_override {
-                                let _ = editor.set_active_language_id(Some(lang));
-                            }
-                            editor.go_to_position(doc.cursor_line, doc.cursor_column);
-                            if let Some(tab) = editor.tab_by_id_mut(tab_id) {
-                                // Before the text is scrolled, since what is folded takes no room.
-                                doc.folds.close_in(tab.editor_mut());
-                                if doc.scroll_pixels > 0.0 {
-                                    tab.editor_mut().set_scroll_pixels(doc.scroll_pixels);
-                                }
-                            }
-                            if session.active_document_index == Some(saved_idx) {
-                                active_target_index = Some(tab_pos);
-                            }
-                            restored_tabs[saved_idx] = Some(tab_id);
-                            report.restored_documents += 1;
-                        }
-                    }
-                    Err(err) => {
-                        report.skipped_documents.push(doc.path.clone());
-                        report
-                            .warnings
-                            .push(format!("could not restore '{}': {err}", doc.path.display()));
-                    }
-                }
-            }
-            if let Some(active_idx) = active_target_index {
-                let _ = editor.select_tab(active_idx);
-            }
-
-            // The split editor: the active document stays the first pane, the saved second one
-            // opens beside it.
-            if let Some(split) = session.split
-                && active_target_index.is_some()
-                && let Some(Some(secondary)) = restored_tabs.get(split.secondary).copied()
-                && editor.open_to_side(secondary)
-            {
-                editor.set_split_ratio(split.ratio);
-                editor.set_split_stacked(split.stacked);
-                editor.set_active_pane_left(split.active_left);
-                editor.focus_split_pane(split.focus_secondary);
-                // A session of before the groups had tabs of their own names none, so all are where the active one is.
-                let here = usize::from(!split.active_left);
-                let groups = documents.iter().zip(&restored_tabs).enumerate().filter_map(|(place, (doc, tab))| {
-                    let group = if place == split.secondary { 1 - here } else { here };
-                    let usual = [group == 0, group == 1];
-                    Some(((*tab)?, if doc.groups == [false; 2] { usual } else { doc.groups }))
-                });
-                editor.restore_groups(groups);
+            if !elsewhere && !is_careful {
+                bring_back(&session, storage.as_ref(), editor, &mut report);
+            } else if !elsewhere && recover {
+                let mut left = session.clone();
+                left.last_workspace = left.last_workspace.filter(|folder| cli_folder.is_none() && storage.exists(folder));
+                report.left_out = Some(Box::new(left));
             }
             self.last_saved_session = Some(session);
         }
@@ -1860,7 +1896,11 @@ impl SessionController {
 
         // 7. The unsaved text of a Hex that did not end properly.
         if recover {
-            let (entries, unreadable) = self.backups.take_over();
+            let (mut entries, unreadable) = self.backups.take_over();
+            let mut not_opened = Vec::new();
+            if report.failed_starts >= TEXT_WAITS_AFTER {
+                not_opened = std::mem::take(&mut entries).into_iter().map(|entry| self.backups.keep_aside(entry)).collect();
+            }
             // The caret may have moved on since the text was copied, and then the session is the newer
             // one. When the texts are not the same, the copy of a later one was still being written.
             let saved = fs::metadata(&paths.session_file).and_then(|m| m.modified());
@@ -1878,6 +1918,16 @@ impl SessionController {
             report.backups = self.backups.restore_into_editor(entries, editor, &newer);
             report.backups.scenes = scenes;
             report.backups.unreadable = unreadable;
+            report.backups.not_opened = not_opened;
+        }
+
+        // What came back with its unsaved text is open.
+        if let Some(left) = &mut report.left_out {
+            let is_open = |path: &Path| editor.tabs().iter().any(|tab| tab.path().is_some_and(|open| same_path(open, path)));
+            let is_there = |document: &OpenDocumentRef| is_open(&document.path) || !storage.exists(&document.path);
+            if left.last_workspace.is_none() && left.open_documents.iter().all(is_there) {
+                report.left_out = None;
+            }
         }
 
         // 8. Explicit CLI files open last so they stay active in front of restored tabs.
@@ -1904,6 +1954,15 @@ impl SessionController {
             self.recent_files.remember(path.clone());
         }
 
+        report
+    }
+
+    /// Opens the files that were left out, see [`StartupReport::left_out`].
+    pub fn bring_back(&self, left: &SessionState, editor: &mut Editor) -> StartupReport {
+        let mut report = StartupReport::default();
+        if let Some(storage) = &self.storage {
+            bring_back(left, storage.as_ref(), editor, &mut report);
+        }
         report
     }
 
@@ -2098,6 +2157,7 @@ impl SessionController {
             ui_scale,
             solution_path,
         );
+        self.start.done();
         let (Some(paths), Some(storage)) = (self.paths.clone(), self.storage.clone()) else {
             return report;
         };

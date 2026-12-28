@@ -35,6 +35,8 @@ pub const BACKUP_AFTER: Duration = Duration::from_secs(1);
 pub const BACKUP_AGAIN: Duration = Duration::from_secs(5);
 /// Where copies go that can't be read, for a person to look at.
 const UNREADABLE: &str = "unreadable";
+/// Copies of a text that Hex may have ended with, below the root.
+const NOT_OPENED: &str = "not opened";
 /// Where scenes wait whose project isn't open. Any Hex may take one from there.
 const WAITING: &str = "waiting";
 const RUN: &str = "run-";
@@ -70,6 +72,16 @@ pub struct BackupRestoreReport {
     pub waiting: Vec<String>,
     /// Copies that could not be read and where they are now.
     pub unreadable: Vec<PathBuf>,
+    /// Names of texts that were not opened, since Hex may end with one of them, and where their copies are now.
+    pub not_opened: Vec<(String, PathBuf)>,
+}
+
+/// Moves a copy into `folder`, under a name that is free there. Where it is then.
+fn move_into(folder: &Path, copy: PathBuf) -> PathBuf {
+    let _ = fs::create_dir_all(folder);
+    let named = |n: usize| folder.join(format!("{}-{n}.hor", std::process::id()));
+    let free = (0..).map(named).find(|file| !file.exists());
+    free.filter(|place| fs::rename(&copy, place).is_ok()).unwrap_or(copy)
 }
 
 /// What is said when unsaved text can't be kept. `names` are the tabs it is about, none for all of them. The system's
@@ -543,14 +555,7 @@ impl UnsavedBackups {
                 .and_then(|raw| String::from_utf8(raw).ok());
             match read.and_then(|raw| parse_backup_text(&raw, mine.clone())) {
                 Some(entry) => entries.push(entry),
-                None => {
-                    let aside = root.join(UNREADABLE);
-                    let _ = fs::create_dir_all(&aside);
-                    let named = |n: usize| aside.join(format!("{}-{n}.hor", std::process::id()));
-                    let free = (n..).map(named).find(|file| !file.exists());
-                    let place = free.filter(|place| fs::rename(&mine, place).is_ok());
-                    unreadable.push(place.unwrap_or(mine));
-                }
+                None => unreadable.push(move_into(&root.join(UNREADABLE), mine)),
             }
         }
         for (folder, lock_file, lock) in empty {
@@ -566,6 +571,13 @@ impl UnsavedBackups {
             let _ = lock.unlock();
         }
         (entries, unreadable)
+    }
+
+    /// Puts a copy where no Hex takes it from. Its name and where it is now.
+    pub fn keep_aside(&self, entry: BackupEntry) -> (String, PathBuf) {
+        let place = self.root.as_ref().map(|root| root.join(NOT_OPENED));
+        let at = place.map_or(entry.backup_file.clone(), |place| move_into(&place, entry.backup_file));
+        (entry.name, at)
     }
 
     /// Puts the copy of a scene where every Hex looks that opens a project. Its time stays.

@@ -152,6 +152,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - The panels at the sides keep their width when the window gets another size, and also at the next start. The side bar is a little wider at first, but never takes more than about a quarter of the window.
 - **Hair keeps its color in the sun.** Hair, brows and lashes made of flat strands with holes were taken for leaves, and the light that came through made them grey. Now a material with hair, lash, brow, beard or fur in its name lets none through. What the file itself or `translucency` of a `Material3D` says still counts first.
 - **Files and folders may have any name.** Hex ended when a folder had a file such as `Café.md` or `日本語.md` in it. If one came into the folder that was open last, Hex ended at every start.
+- **A start that fails keeps nobody out.** If Hex ended before its window was there for ten seconds, the next start leaves out the folder and the files that were open, says so, and has a button that opens them. Unsaved text comes back all the same.
 
 ### Known faults
 
