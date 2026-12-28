@@ -27,7 +27,6 @@ const HEAD: &str = "head";
 const FACTS: &str = "facts";
 const LINES: &str = "lines";
 const SAYS: &str = "says";
-const KEYS: &str = "keys";
 
 // What it asks of its host.
 pub const CLOSE: &str = "quicklook:close";
@@ -268,8 +267,14 @@ impl ViewModel for QuickLook {
     fn build(&self, parts: &mut Parts) {
         parts.stands_over_the_rest();
         let name = self.path.as_deref().map(file_name_str).unwrap_or_default();
-        let tool = |id, icon, tip, keys| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip).with_keys(keys);
-        parts.head(HEAD, name, vec![tool(OPEN, Icon::OPEN, "Open it", "Enter"), tool(CLOSE, Icon::CLOSE, "Close", "Escape")]);
+        let tool = |id, icon, tip| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip);
+        let tools = vec![
+            tool(ABOVE, Icon::ARROW_UP, "The file above, with the Up key"),
+            tool(BELOW, Icon::ARROW_DOWN, "The file below, with the Down key"),
+            tool(OPEN, Icon::OPEN, "Open it").with_keys("Enter"),
+            tool(CLOSE, Icon::CLOSE, "Close").with_keys("Escape"),
+        ];
+        parts.head(HEAD, name, tools);
         parts.words(FACTS, self.facts.as_str(), Tone::Neutral);
         if let Some(code) = &self.code {
             parts.list(LINES, Rows::new(Rc::clone(code) as Rc<dyn LineSource>).empty("There is nothing in it"));
@@ -277,7 +282,6 @@ impl ViewModel for QuickLook {
         if !self.says.is_empty() {
             parts.words(SAYS, self.says.as_str(), if self.is_wrong { Tone::Danger } else { Tone::Neutral });
         }
-        parts.words(KEYS, "Up and Down look at the next file", Tone::Neutral);
     }
 
     fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
