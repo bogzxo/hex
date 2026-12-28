@@ -20,7 +20,7 @@ O=$4
 export CARGO_TARGET_DIR="$T"
 export CARGO_BUILD_INCREMENTAL=false
 export CARGO_TERM_COLOR=never
-export RUSTFLAGS="--remap-path-prefix=$S=src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
+export RUSTFLAGS="--remap-path-prefix=$S=src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=rust"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$S/hex/Cargo.toml" | tr -d '\r' | head -1)
 export HEXRS_VERSION="$version"

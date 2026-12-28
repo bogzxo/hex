@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 use windows::core::PCWSTR;
 
-use crate::list::{CHANGES, List, Trust, change};
+use crate::list::{CHANGES, KEYS, List, Trust, change};
 use crate::release::{comment, is_public, newest, published, refused};
 
 /// The one that signs, and the one for the day on which that is lost.
@@ -150,6 +150,24 @@ pub fn sign(to: &Path, kept: &Path, keys: &Path, name: &str) -> io::Result<List>
     Ok(list)
 }
 
+/// Signs a download that no installer reads, such as the archive for Linux or HIDL alone, into a file beside it with `.minisig` behind its
+/// name. Whoever loads it can check it with `minisign` and one of our public keys. Its name is signed too, so that no other file can stand for it.
+pub fn sign_file(path: &Path, keys: &Path, name: &str, is_trial: bool) -> io::Result<()> {
+    if is_trial != (about(keys, name)? == TEST) {
+        return refused(if is_trial { "this is a trial, and the key is a real one" } else { "this file is for the public, and the key was made for a test" });
+    }
+    let public = public(keys, name)?;
+    if !is_trial && !KEYS.contains(&public.as_str()) {
+        return refused("the programs of this release have other keys");
+    }
+    let Some(own) = path.file_name().and_then(|own| own.to_str()) else { return refused("the file has no name") };
+    let bytes = fs::read(path)?;
+    let signature = minisign::sign(None, &open(keys, name)?, &bytes[..], Some(&format!("file:{own}")), Some("signature of Hex")).map_err(io::Error::other)?.into_string();
+    let accepts = || minisign_verify::PublicKey::from_base64(&public)?.verify(&bytes, &minisign_verify::Signature::decode(&signature)?, false);
+    accepts().map_err(|_| io::Error::other(format!("{name}.key and {name}.pub don't belong together")))?;
+    fs::write(format!("{}.minisig", path.display()), signature)
+}
+
 /// What has to be added to `key_changes.txt` so that from the next release on the new keys count.
 pub fn next(old: &Path, name: &str, new: &Path, kept: &Path) -> io::Result<String> {
     let trust = Trust::ours().or_else(|fault| refused(fault.to_string()))?;
@@ -284,6 +302,18 @@ mod tests {
         for path in fs::read_dir(&to).unwrap().flatten() {
             assert!(!fs::read(path.path()).unwrap().windows(64).any(|part| part == password), "a password is readable");
         }
+
+        // The archive for Linux has a signature of its own.
+        let archive = folder.path().join("HexRS-5.0.0-linux-x64.tar.gz");
+        fs::write(&archive, b"an archive").unwrap();
+        let signature = folder.path().join("HexRS-5.0.0-linux-x64.tar.gz.minisig");
+        let refusal = sign_file(&archive, &to, "main", false).unwrap_err().to_string();
+        assert!(refusal.contains("made for a test") && !signature.exists(), "{refusal}");
+        sign_file(&archive, &to, "main", true).unwrap();
+        let signature = minisign_verify::Signature::decode(&fs::read_to_string(&signature).unwrap()).unwrap();
+        let key = minisign_verify::PublicKey::from_base64(&public[0]).unwrap();
+        assert!(key.verify(b"an archive", &signature, false).is_ok() && key.verify(b"another one", &signature, false).is_err());
+        assert_eq!(signature.trusted_comment(), "file:HexRS-5.0.0-linux-x64.tar.gz");
 
         // Whatever is packed is searched for all of it.
         let packed = folder.path().join("packed/deep");
