@@ -19,10 +19,26 @@ on:
         type: choice
         options: [macos-15, macos-26, macos-15-intel]
         default: macos-15
-      tests:
-        description: Run the tests of the three projects too
+      packages:
+        description: Build the packages and try them
         type: boolean
         default: true
+      tests:
+        description: Run the tests too
+        type: boolean
+        default: true
+      tests_of:
+        description: The project whose tests run
+        type: choice
+        options: [all, hidl, horizon, hex]
+        default: all
+      tests_on:
+        description: The system that they run on
+        type: choice
+        options: [both, macOS, Linux]
+        default: both
+      only:
+        description: A regular expression for the names of the tests, to run a few of them once more. Without one all run.
   push:
     branches: [macos]
 
@@ -30,8 +46,8 @@ permissions:
   contents: read
 
 concurrency:
-  # A trial and a release don't end each other.
-  group: macos-${{ github.ref }}-${{ inputs.profile }}
+  # A trial and a release don't end each other, and neither do runs for different things.
+  group: macos-${{ github.ref }}-${{ inputs.profile }}-${{ inputs.machine }}-${{ inputs.packages }}-${{ inputs.tests }}-${{ inputs.tests_of }}-${{ inputs.tests_on }}
   cancel-in-progress: true
 
 env:
@@ -46,6 +62,7 @@ defaults:
 jobs:
   page:
     name: Page for games in a browser
+    if: ${{ github.event_name == 'push' || inputs.packages }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -77,6 +94,7 @@ jobs:
 
   programs:
     name: ${{ matrix.what }}
+    if: ${{ github.event_name == 'push' || inputs.packages }}
     runs-on: ${{ inputs.machine || 'macos-15' }}
     timeout-minutes: 240
     strategy:
@@ -217,8 +235,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: ["${{ inputs.machine == 'macos-26' && 'macos-26' || 'macos-15' }}", ubuntu-24.04]
-        what: [hidl, horizon, hex]
+        on: ${{ fromJSON(inputs.tests_on == 'Linux' && '["ubuntu-24.04"]' || format(inputs.tests_on == 'macOS' && '["{0}"]' || '["{0}", "ubuntu-24.04"]', inputs.machine == 'macos-26' && 'macos-26' || 'macos-15')) }}
+        what: ${{ fromJSON((inputs.tests_of || 'all') == 'all' && '["hidl", "horizon", "hex"]' || format('["{0}"]', inputs.tests_of)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,6 +264,7 @@ jobs:
       - name: Test
         env:
           WHAT: ${{ matrix.what }}
+          ONLY: ${{ inputs.only }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox > /dev/null 2>&1 & bash hex/packaging/tests.sh . "$WHAT"' 2>&1 | tee log.txt

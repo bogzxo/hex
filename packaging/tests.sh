@@ -5,7 +5,7 @@
 #
 # SOURCES has hex, horizon and hidl side by side. It needs cargo-nextest. On Linux it wants a display, Xvfb is enough.
 # packaging/tests_left_out.txt names the tests that a machine without a real graphics card, screen or person can't pass, each with
-# the reason. Whoever has such a machine sets ALL_TESTS=1.
+# the reason. Whoever has such a machine sets ALL_TESTS=1. ONLY is a regular expression for the names, to run a few tests once more.
 set -euo pipefail
 [ $# -eq 2 ] || { echo "Usage: bash packaging/tests.sh SOURCES hidl|horizon|hex" >&2; exit 1; }
 S=$(cd "$1" && pwd -P) what=$2
@@ -49,6 +49,8 @@ if [ -z "${ALL_TESTS:-}" ]; then
     filter="$filter - test(/^$test/)"
   done < "$S/hex/packaging/tests_left_out.txt"
 fi
+
+[ -z "${ONLY:-}" ] || filter="($filter) & test(/$ONLY/)"
 
 limits=$(mktemp)
 trap 'rm -f -- "$limits"' EXIT
