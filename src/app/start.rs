@@ -30,7 +30,7 @@ const STILL: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(12)];
 /// How long after one the next image is taken at the earliest.
 const AGAIN: Duration = Duration::from_secs(30);
 /// What stands over the edges of a scene, at the left and right, at the top, and at the bottom.
-const OVER_IT: [f32; 3] = [8.0, 52.0, 40.0];
+const OVER_IT: [f32; 3] = [8.0, 64.0, 40.0];
 
 /// What the screen was made from.
 #[derive(Debug, Clone, Default, PartialEq)]
