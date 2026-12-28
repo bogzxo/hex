@@ -182,7 +182,10 @@ fn ai_that_was_turned_off_stays_off_when_all_settings_are_reset() {
     // As the menu of the page asks for it.
     shown.panel().page_mut().ask_reset_all();
     shown.frame();
-    let settings = |shown: &mut Shown| (shown.panel().settings.borrow().no_ai, shown.panel().settings.borrow().tab_size);
+    let settings = |shown: &mut Shown| {
+        let settings = shown.panel().settings.borrow();
+        (settings.no_ai, settings.tab_size)
+    };
     assert_eq!(settings(&mut shown), (true, HexSettings::default().tab_size));
     assert_eq!(shown.value("no_ai"), Value::Bool(true));
     let said = SettingsPanelEvent::CanTakeBack { message: "1 setting is back to its default. AI features stay off.".to_owned() };

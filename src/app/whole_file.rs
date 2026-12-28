@@ -620,6 +620,19 @@ mod tests {
         (window, folder, [main, other], [first, second])
     }
 
+    /// Files with a new name in `project` go to the server that already runs there. Tests start none, so the program that is named
+    /// for it is only one that exists.
+    fn serve_new_files(window: &mut Window, project: &Path) {
+        let mut spec = crate::tools::catalog::default_server_catalog().remove(0);
+        (spec.extensions, spec.args) = (vec![".rs".to_owned()], vec!["--list".to_owned()]);
+        spec.needs_patterns.clear();
+        let program = std::env::current_exe().expect("this program").display().to_string();
+        let hex = app(window);
+        hex.tools_trust(&[project.to_path_buf()]);
+        hex.tools.catalog.set_command_override(spec.name.clone(), program);
+        hex.tools.catalog.register_server(spec);
+    }
+
     /// What the steps made of a file, which has `letter` typed into it.
     fn is_repaired_and_sorted(file: &Path, letter: char) -> bool {
         let text = fs::read_to_string(file).expect("the file");
@@ -679,6 +692,7 @@ mod tests {
         let dialogs = Arc::new(InjectableDialogs::default());
         let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
         let (mut window, folder, [_, other], _servers) = two_changed("save-as-steps");
+        serve_new_files(&mut window, &folder.join("project"));
         let new = folder.join("project/new.rs");
         dialogs.push_save_file(Some(new.to_string_lossy().into_owned()));
         app(&mut window).dispatch(AppAction::SaveActiveAs);

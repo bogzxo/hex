@@ -25,7 +25,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon::ui::{FloatingWindow, Ui, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
 use super::shell::NoticeSeverity;

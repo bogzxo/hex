@@ -713,9 +713,11 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("settings.hor");
         std::fs::write(&file, "let editor = { hdr: \"off\", hdr_simulate: true, hdr_headroom_cap: 3, persistent_process: true, persistent_at_login: true, tab_size: 3, of_tomorrow: 1 };\n").expect("written");
-        let loaded = load_from(&DiskStorage, &file);
+        let mut loaded = load_from(&DiskStorage, &file);
         assert_eq!(loaded.settings.tab_size, 3);
         assert!(loaded.load_error.is_none() && loaded.mistake.is_none(), "{:?}", loaded.load_error);
+        // Without a change the file stays as it is.
+        loaded.settings.tab_size = 5;
         save_to(&DiskStorage, &file, &loaded.settings).expect("saved");
         let text = std::fs::read_to_string(&file).expect("the file");
         assert!(!text.contains("hdr") && !text.contains("persistent") && text.contains("of_tomorrow"), "{text}");

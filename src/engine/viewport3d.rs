@@ -2562,6 +2562,7 @@ mod tests {
     use horizon_graphics::Font;
     use horizon_input::ScrollUnit;
     use horizon_ui::Widget;
+    use horizon_ui::overlay::Shapes;
 
     const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
 

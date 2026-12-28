@@ -1886,7 +1886,7 @@ impl EngineWorkspaceView {
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
         let searched = |editor: &Editor| {
             use Edit::*;
-            matches!(editor.kind, Values | File | Component | New | Tag | Find | Rename(..) | DeclareTag | Preset)
+            matches!(editor.kind, Values | File | Component | New | Tag | Preset)
         };
         let done = |editor: &Editor| editor.fault.is_some() || !editor.is_touched || searched(editor);
         if self.edit.as_ref().is_some_and(done) {

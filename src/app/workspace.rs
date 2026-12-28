@@ -416,7 +416,7 @@ impl super::HexApp {
         self.workspace_sync_unsaved_guard();
 
         let exp_id = self.explorer_panel;
-        let news = |pane_ui: &Ui| exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id)).map(ExplorerPanel::has_news);
+        let news = |pane_ui: &Ui| exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id)).map(|panel| panel.has_news());
         let Some(has_news) = self.read_sidebar_ui(news).flatten() else {
             return;
         };

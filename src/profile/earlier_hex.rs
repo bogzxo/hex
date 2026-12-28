@@ -12,7 +12,7 @@ use horizon_ui::settings::{DiskStorage, OnMalformed, SettingsSections, SettingsS
 
 use super::first_start::NOTE;
 use crate::settings::{
-    AGENT_DATA_FOLDER, APPEARANCE_VERSION_KEY, HexSettings, LEGACY_FILE, PREDICTION_API_KEY, SESSION_FILE, SETTINGS_FILE,
+    APPEARANCE_VERSION_KEY, HexSettings, LEGACY_FILE, PREDICTION_API_KEY, SESSION_FILE, SETTINGS_FILE,
     appearance_migration, is_known, is_usual,
 };
 
@@ -23,7 +23,7 @@ const NAMED: &str = "HEXRS_EARLIER";
 /// found when there was last a look for updates.
 const LEFT_OUT: [&str; 13] = [
     PREDICTION_API_KEY,
-    AGENT_DATA_FOLDER,
+    "agent_data_folder",
     "agents_list_folds",
     "catalog_extensions",
     "disabled_extensions",
