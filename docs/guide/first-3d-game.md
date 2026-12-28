@@ -14,7 +14,7 @@ Walkthrough from a new project to a published 3D game using built-in blocks and 
 | `Space` / `Shift` / `Ctrl` or `C` | Jump / sprint / crouch |
 | `V` | Toggle first- and third-person view |
 
-Collecting all five coins opens the gate. Press **Shift+F5** (or click **Stop**) in Hex to stop the game.
+Collecting all five coins opens the gate. Press **F5** again (or click **Stop**) in Hex to stop the game. In the **Code** workspace, the key is **Shift+F5**.
 
 ## Viewport Navigation and Selection
 
