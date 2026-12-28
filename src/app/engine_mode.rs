@@ -1433,12 +1433,12 @@ impl super::HexApp {
         true
     }
 
-    /// Open one of the three bundled sample games in Hex by cloning it into a writable user
+    /// Open one of the three sample games in Hex by cloning it into a writable user
     /// workspace (`%LOCALAPPDATA%\HexRS\sample_workspaces\<slug>`) so saving scenes,
-    /// `.hex/settings.hor`, and publishing never dirty Hex's bundled `samples/` directory.
+    /// `.hex/settings.hor`, and publishing never dirty the module they come from.
     pub(super) fn engine_open_sample(&mut self, slug: &str) {
         let Some(sample) = crate::hidl_project::samples::find_sample(slug) else {
-            self.set_status(format!("Unknown bundled sample '{slug}'."), true);
+            self.set_status(format!("Unknown sample game '{slug}'."), true);
             return;
         };
         // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
@@ -1446,6 +1446,10 @@ impl super::HexApp {
         let dir = base.join("sample_workspaces").join(slug);
         let kept = match crate::hidl_project::samples::put_copy(slug, &dir) {
             Ok(kept) => kept,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.set_status(err.to_string(), true);
+                return;
+            }
             Err(err) => {
                 self.set_status(format!("Could not prepare writable sample '{}': {err}", sample.title), true);
                 return;

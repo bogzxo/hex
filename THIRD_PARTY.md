@@ -10,7 +10,7 @@ What is listed here isn't ours and keeps its own licence. If a file has a licenc
 |---|---|---|---|
 | `src/engine/character/figure.glb` | The player character: body, face, clothes, boots, textures and skeleton, changed, from `Female_Adult_04` and `Female_Adult_07` of [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox) | Microsoft | MIT, Copyright (c) 2020 Microsoft, the text is in `src/engine/character/figure.license.txt` |
 | `src/engine/character/animations/laytoidle.glb`, `burpee.glb`, `strafe_left.glb`, `strafe_right.glb`, `walk_backwards.glb` | Five clips of [Mesh2Motion](https://github.com/Mesh2Motion/mesh2motion-app), the first two unchanged, the three steps fitted to the player character | Mesh2Motion | CC0 1.0 |
-| `samples` | The sprites of the three sample games | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
+| `samples` | The sprites of the three sample games, which are a download of their own and not in the program | Their authors | Used under a licence held by the author of this repository, not covered by MIT |
 
 `src/engine/character/SOURCES.md` says what else the player character is made of.
 
