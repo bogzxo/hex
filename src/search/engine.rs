@@ -763,7 +763,7 @@ where
     done
 }
 
-/// Enumerates searchable text files across `roots`, respecting excludes, `.gitignore` chains,
+/// Enumerates the files across `roots` that can have text in them, respecting excludes, `.gitignore` chains,
 /// repository worktree copies, and cooperative cancellation.
 pub fn walk_text_files(
     roots: &[PathBuf],
@@ -773,8 +773,7 @@ pub fn walk_text_files(
     walk_files(roots, excludes, cancel, false)
 }
 
-/// Enumerates text files plus image/HDR media files for `Ctrl+P` Quick Open so picture and HDR
-/// previews open directly while workspace text search stays strictly on [`is_text_file`].
+/// The same with images for Quick Open, which opens them in their viewer.
 pub fn walk_quick_open_files(
     roots: &[PathBuf],
     excludes: &Excludes,
@@ -995,7 +994,7 @@ impl Walk<'_> {
                     continue;
                 }
                 let path = entry.path();
-                if !is_text_file(&path, &name)
+                if is_never_text(&path)
                     && !(self.include_media && is_quick_open_media_file(&path))
                 {
                     continue;
@@ -1407,6 +1406,12 @@ fn search_and_tell(
                     );
                 }
             } else {
+                // A file whose name says nothing is looked at first. Nobody is told that one full of data isn't searched.
+                let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+                let is_named_a_text = is_text_file(&file.path, &name);
+                if !is_named_a_text && begins_with_data(&file.path) {
+                    continue;
+                }
                 if file.length > most_read {
                     left_out.large += 1;
                     continue;
@@ -1454,7 +1459,7 @@ fn search_and_tell(
                     let (_, _, text) = decode_text_bytes(&scratch, &file.path);
                     if text.contains('\0') {
                         local_scanned -= 1;
-                        left_out.binary += 1;
+                        left_out.binary += usize::from(is_named_a_text);
                         continue;
                     }
                     hit = scan_text_lines_for_hits(
@@ -1705,6 +1710,12 @@ fn read_raw_into(path: &Path, buf: &mut Vec<u8>) -> Option<usize> {
     file.read_to_end(buf).ok()
 }
 
+/// Whether the file is none with text, by its first bytes. One that can't be read isn't said to be.
+fn begins_with_data(path: &Path) -> bool {
+    let mut first = Vec::with_capacity(512);
+    File::open(path).is_ok_and(|file| file.take(512).read_to_end(&mut first).is_ok() && is_binary_prefix(&first))
+}
+
 #[allow(dead_code)]
 fn read_text_if_not_binary(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
@@ -1791,7 +1802,27 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Resu
     Ok(out)
 }
 
-/// Conservative text-file extension/name predicate matching Hex's `UIFileKinds.IsText`.
+/// Whether the ending is that of a format without text, so that nobody has to look into the file. Every other one can have some,
+/// whatever its language is.
+fn is_never_text(path: &Path) -> bool {
+    const ENDINGS: &[&str] = &[
+        // Programs and what compilers make.
+        "exe", "dll", "pdb", "lib", "ilk", "exp", "o", "a", "so", "dylib", "class", "jar", "war", "pyc", "pyo", "pyd", "wasm", "node",
+        "rlib", "rmeta", "snk", "suo",
+        // Archives and installers.
+        "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "tar", "cab", "iso", "dmg", "msi", "deb", "rpm", "apk", "aab", "ipa",
+        "nupkg", "whl",
+        // Images, sound and film.
+        "png", "jpg", "jpeg", "gif", "bmp", "tga", "webp", "avif", "heic", "hdr", "exr", "pfm", "ico", "icns", "tif", "tiff", "psd",
+        "xcf", "dds", "ktx", "ktx2", "wav", "mp3", "ogg", "opus", "flac", "m4a", "aac", "mp4", "mkv", "webm", "mov", "avi", "wmv",
+        // Fonts, models and documents.
+        "ttf", "otf", "ttc", "woff", "woff2", "eot", "glb", "fbx", "blend", "uasset", "umap", "hpak", "pdf", "doc", "docx", "xls",
+        "xlsx", "ppt", "pptx", "odt", "ods", "db", "sqlite", "sqlite3", "mdb",
+    ];
+    path.extension().and_then(|ending| ending.to_str()).is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// Whether the name says that a file is a text. What says nothing can be one all the same.
 pub fn is_text_file(path: &Path, name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     if matches!(
@@ -2119,6 +2150,13 @@ mod tests {
         fs::write(folder.join("large.rs"), large).expect("written");
         fs::write(folder.join("small.rs"), "needle\n").expect("written");
         fs::write(folder.join("binary.txt"), b"needle\0\x01\x02").expect("written");
+        // Names that say nothing. Only what has text counts, and an image isn't looked into.
+        for name in ["main.zig", "Justfile", ".prettierrc"] {
+            fs::write(folder.join(name), "needle\n").expect("written");
+        }
+        fs::write(folder.join("level.dat"), b"needle\0\x01\x02").expect("written");
+        fs::write(folder.join("large.dat"), vec![0; MAX_READ_BYTES as usize + 1]).expect("written");
+        fs::write(folder.join("image.png"), "needle\n").expect("written");
         let search = |reads_large: bool| {
             let request = SearchRequest { roots: vec![folder.clone()], query: "needle".to_owned(), reads_large, ..SearchRequest::default() };
             let found = search_workspace(&request, &HashMap::new(), None);
@@ -2126,11 +2164,11 @@ mod tests {
             (files, found.left_out)
         };
         let (files, left_out) = search(false);
-        assert_eq!(files, ["small.rs"]);
+        assert_eq!(files, [".prettierrc", "Justfile", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { large: 1, binary: 1, unreadable: 0 });
         assert_eq!(left_out.says(MAX_READ_BYTES, "not searched"), "1 file over 4 MB not searched, 1 file without text not searched");
         let (files, left_out) = search(true);
-        assert_eq!(files, ["large.rs", "small.rs"]);
+        assert_eq!(files, [".prettierrc", "Justfile", "large.rs", "main.zig", "small.rs"]);
         assert_eq!(left_out, LeftOut { binary: 1, ..LeftOut::default() });
         fs::remove_dir_all(folder).expect("removed");
     }

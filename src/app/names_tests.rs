@@ -78,8 +78,7 @@ fn every_list_takes_a_folder_and_files_with_any_name() {
     }
 
     // Quick open, by letters of the name.
-    // Like the search below it only has files whose ending is known to be that of a text.
-    for (typed, name) in [("café", NAMES[0]), ("straße", NAMES[1]), ("日本", NAMES[2])] {
+    for (typed, name) in [("café", NAMES[0]), ("straße", NAMES[1]), ("日本", NAMES[2]), ("größe", NAMES[3])] {
         app(&mut window).dispatch(AppAction::OpenQuickOpen);
         window.frame();
         window.types(typed);
@@ -95,8 +94,8 @@ fn every_list_takes_a_folder_and_files_with_any_name() {
     app(&mut window)
         .with_sidebar_ui(|ui| ui.get_mut::<SearchPanel>(search).expect("the search").state_mut().set_query("sunflower"));
     app(&mut window).workspace_refresh_active_search();
-    until(&mut window, "four hits", |app| {
-        app.with_sidebar_ui(|ui| ui.get::<SearchPanel>(search).map(|panel| panel.state().results().len())).flatten() == Some(4)
+    until(&mut window, "five hits", |app| {
+        app.with_sidebar_ui(|ui| ui.get::<SearchPanel>(search).map(|panel| panel.state().results().len())).flatten() == Some(5)
     });
 
     // Git, whose own way of writing such names has numbers in it.
