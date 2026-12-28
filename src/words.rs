@@ -83,7 +83,7 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 29] = [
+    const TITLES: [(&str, &str); 30] = [
         ("CHANGELOG.md", "HexRS 5.0"),
         ("build.rs", "\"ProductName\", \"HexRS\""),
         ("build.rs", "\"FileDescription\", \"HexRS\""),
@@ -100,6 +100,7 @@ mod tests {
         ("packaging/macos.sh", "\"HexRS $VERSION\""),
         ("packaging/macos_pack.sh", "HexRS-<version>-macos-arm64"),
         ("packaging/RELEASE.md", "`HexRS-<version>-macos-arm64.dmg`"),
+        ("packaging/RELEASE.md", "`HexRS-<version>-linux-x64.tar.gz`"),
         ("packaging/mark.py", "aria-label=\"HexRS\""),
         ("packaging/mark.py", "for letter in \"HexRS\""),
         ("src/app.rs", "TitleBar::new(\"HexRS\")"),

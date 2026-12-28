@@ -30,6 +30,9 @@ if [ "$what" = hex ]; then
   export HEX_TEST_PROGRAMS="$S/test_programs"
   mkdir -p "$HEX_TEST_PROGRAMS"
   for program in hidl horizon-player horizon-app hex-ide; do cp "$CARGO_TARGET_DIR/fast/$program" "$HEX_TEST_PROGRAMS/"; done
+  # Those in `tests` take the `hidl` beside the program they start.
+  mkdir -p "$CARGO_TARGET_DIR/debug"
+  cp "$CARGO_TARGET_DIR/fast/hidl" "$CARGO_TARGET_DIR/debug/"
   mkdir -p "$HEX_TEST_PROGRAMS/Assets/hex"
   cp -R "$S/hex/skills" "$HEX_TEST_PROGRAMS/"
   cp -R "$S/hex/assets/extensions" "$HEX_TEST_PROGRAMS/Assets/hex/"
