@@ -86,7 +86,7 @@ use horizon_tooling::{
 };
 
 use super::commands::shortcut_for_command_id;
-use super::hover_card::CardFix;
+use super::hover_card::{CardFix, CardPlaces};
 use super::rename::{DISMISS, RenamePrompt};
 use super::tools::data_tip::TipState;
 use super::tools::sessions::character_of;
@@ -189,6 +189,7 @@ pub(super) struct IntelligenceState {
     /// The problem the button on the hover that is up would fix.
     pub(super) hover_fix: Option<DiagnosticItem>,
     pub(super) card_fix: CardFix,
+    pub(super) card_places: CardPlaces,
     /// The marked characters that the hover's button replaces, before it would fix a problem.
     hover_unusual: Option<TextRange>,
     signature_due: Option<Due>,
@@ -1595,6 +1596,8 @@ impl super::HexApp {
             self.intelligence_take_symbol(done, tab, version);
         } else if st.card_fix.waits_for(id) {
             self.card_take_fixes(done);
+        } else if st.card_places.waits_for(id) {
+            self.card_take_places(done);
         } else if st.dwell.pending == Some(id) {
             self.intelligence_state.dwell.pending = None;
             if let Answer::Hover(Some(text)) = &done.answer
@@ -3019,7 +3022,7 @@ fn typed_char(line: &str, before: TextPosition, now: TextPosition) -> Option<cha
 }
 
 /// The length of a line in the units the server counts columns in.
-fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
+pub(super) fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
     match encoding {
         PositionEncodingKind::Utf8 => line.len() as u32,
         PositionEncodingKind::Utf16 => line.encode_utf16().count() as u32,
