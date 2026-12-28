@@ -602,9 +602,10 @@ mod tests {
             std::os::unix::fs::symlink(to, &from).unwrap();
             #[cfg(windows)]
             {
-                // One of these needs no rights that a user doesn't have, but it takes a `/` for an option.
-                let to = to.to_string_lossy().replace('/', "\\");
-                let made = horizon_tooling::process::hidden("cmd").args(["/c", "mklink", "/J"]).arg(&from).arg(to).output().unwrap();
+                // One of these needs no rights that a user doesn't have, but it takes a `/` for an option. The folder for
+                // what is temporary can have some, as a shell writes it.
+                let [from, to] = [from.as_path(), to].map(|path| path.to_string_lossy().replace('/', "\\"));
+                let made = horizon_tooling::process::hidden("cmd").args(["/c", "mklink", "/J"]).args([from, to]).output().unwrap();
                 assert!(made.status.success(), "{made:?}");
             }
         };

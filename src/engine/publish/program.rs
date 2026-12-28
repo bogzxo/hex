@@ -192,7 +192,7 @@ mod tests {
     use crate::app::session_tests::built;
     use crate::engine::publish::Stage;
 
-    const MAIN: &str = "namespace Greeter.Main;\n\nfunc greeting(): string => \"Good morning\";\n\nfunc main(): int {\n    \
+    const MAIN: &str = "namespace Greeter.Main;\n\nfunc greeting(): text => \"Good morning\";\n\nfunc main(): int {\n    \
                         print(greeting());\n    0\n}\n";
 
     fn folder(name: &str, tests: &str) -> PathBuf {
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn the_files_that_its_scripts_name_are_no_part_of_it() {
-        let root = folder("files", "func names(): string => fs.read_text(\"data/names.csv\");\n");
+        let root = folder("files", "func names(): text => fs.read_text(\"data/names.csv\");\n");
         for file in ["data/names.csv", "data/other.csv", "README.md"] {
             fs::write(root.join(file), "one,two\n").expect("a file");
         }
