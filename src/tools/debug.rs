@@ -1424,9 +1424,9 @@ impl DebugManager {
         self.launch(cfg)
     }
 
-    /// Whether there is a launch to repeat. That of [`Self::watch_it_fail`] is written anew by [`Self::restart`].
+    /// Whether there is a launch to repeat.
     pub const fn can_launch_again(&self) -> bool {
-        self.watched.is_none() && self.last_launch.is_some()
+        self.last_launch.is_some()
     }
 
     /// A program that says nothing, with a debugger that waits for it.

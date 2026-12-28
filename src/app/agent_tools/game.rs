@@ -173,7 +173,7 @@ impl Desk {
 impl Own {
     /// `instead` stands in place of the files with these names, whatever is in them now.
     fn start(desk: &Desk, root: &Path, scene: &Path, test: Option<&str>, inputs: Option<&Path>, instead: &HashMap<PathBuf, String>, cancel: &Cancel) -> Result<Self, String> {
-        let player = locate_player(Target::Standalone).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
+        let player = locate_player(Target::host()).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
         let mut unsaved = desk.unsaved_below(root)?;
         unsaved.extend(instead.iter().map(|(path, text)| (path.clone(), text.clone())));
         let folder = tempfile::tempdir().map_err(|why| why.to_string())?;

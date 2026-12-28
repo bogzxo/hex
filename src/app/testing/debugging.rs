@@ -32,7 +32,7 @@ impl Drop for Readying {
 
 /// The player as the debugger of the scripts in one of its scenes.
 fn player() -> Result<DebugAdapterSpec, String> {
-    let player = locate_player(Target::Standalone).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
+    let player = locate_player(Target::host()).map_err(|why| format!("The program that runs games isn't here. {why}"))?;
     Ok(DebugAdapterSpec {
         id: "horizon-player".to_owned(),
         display_name: "Horizon Player".to_owned(),

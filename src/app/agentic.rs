@@ -291,7 +291,7 @@ impl super::HexApp {
             is_off: self.options.no_ai,
             // Before the first look nobody knows, and the menu doesn't say that there is none.
             is_set_up: !state.looked || state.providers.iter().any(|provider| provider.status.is_ready()),
-            is_running: state.fleet.running() > 0,
+            is_running: state.fleet.chats.iter().any(|chat| chat.is_running()),
             has_chats: !state.fleet.chats.is_empty(),
             side: state.side,
         }
