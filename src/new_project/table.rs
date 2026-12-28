@@ -2,9 +2,8 @@
 //! whoever makes a project without the window, such as an agent, reads the same.
 //!
 //! A type counts only once it is `proven`: somebody has made it, built it, run its tests and started it with F5. Until then
-//! [`Table::shown`] leaves it out, and a language without any proven type has an empty folder in its place.
+//! [`Table::shown`] leaves it out, and a language without any proven type is found under [`OTHER`].
 
-use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -125,8 +124,8 @@ pub struct ProjectType {
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| serde_json::from_str(include_str!("table.json")).expect("table.json is whole"));
 
-/// The type that needs no language: a folder with nothing in it.
-const EMPTY: &str = "empty";
+/// The entry for every language without a type of its own. It makes an empty project.
+pub const OTHER: &str = "none";
 
 /// All there is, also what isn't proven.
 #[must_use]
@@ -138,23 +137,20 @@ impl Table {
     /// What may be offered.
     #[must_use]
     pub fn shown(&self) -> Self {
-        let languages = self.languages.iter().map(|language| {
-            let types: Vec<_> = language.types.iter().filter(|one| !one.proven.is_empty()).cloned().collect();
-            if !types.is_empty() || language.file.is_empty() {
-                return Language { types: if types.is_empty() { language.types.clone() } else { types }, ..language.clone() };
+        let (mut languages, mut others) = (Vec::new(), Vec::new());
+        for language in &self.languages {
+            let types: Vec<_> = language.types.iter().filter(|one| !one.proven.is_empty() || language.id == OTHER).cloned().collect();
+            if types.is_empty() {
+                others.extend([language.name.clone()].into_iter().chain(language.words.iter().cloned()));
+            } else {
+                languages.push(Language { types, ..language.clone() });
             }
-            // Whoever looks for a language finds it, and never a page with nothing on it.
-            let empty = self.empty().map(|empty| ProjectType {
-                says: format!("A folder with nothing in it. There is no ready-made project for {} yet.", language.name),
-                ..empty.clone()
-            });
-            Language { types: empty.into_iter().collect(), about: "An empty folder".to_owned(), ..language.clone() }
-        });
-        Self { languages: languages.collect() }
-    }
-
-    fn empty(&self) -> Option<&ProjectType> {
-        self.languages.iter().flat_map(|language| &language.types).find(|one| one.id == EMPTY)
+        }
+        // Whoever types the name of such a language finds the way to an empty project.
+        if let Some(other) = languages.iter_mut().find(|language| language.id == OTHER) {
+            other.words.extend(others);
+        }
+        Self { languages }
     }
 
     #[must_use]
@@ -164,21 +160,15 @@ impl Table {
 
     #[must_use]
     pub fn find(&self, language: &str, id: &str) -> Option<&ProjectType> {
-        let own = self.language(language)?.types.iter().find(|one| one.id == id);
-        own.or_else(|| self.empty().filter(|_| id == EMPTY))
+        self.language(language)?.types.iter().find(|one| one.id == id)
     }
 
-    /// The languages in the order they are listed: those used `last` first, then HIDL, then the others by name, and the folder
-    /// without a language at the end. The number says how many were used last.
+    /// The languages in the order they are listed: HIDL, the others by name, and at the end the entry for all that aren't there.
     #[must_use]
-    pub fn in_order(&self, last: &[String]) -> (Vec<&Language>, usize) {
-        let mut seen = HashSet::new();
-        let mut order: Vec<_> = last.iter().filter_map(|id| self.language(id)).filter(|one| seen.insert(one.id.as_str())).collect();
-        let used = order.len();
-        let mut others: Vec<_> = self.languages.iter().filter(|one| !seen.contains(one.id.as_str())).collect();
-        others.sort_by_key(|one| (one.file.is_empty(), one.id != "hidl", one.name.to_lowercase()));
-        order.extend(others);
-        (order, used)
+    pub fn in_order(&self) -> Vec<&Language> {
+        let mut order: Vec<_> = self.languages.iter().collect();
+        order.sort_by_key(|one| (one.id == OTHER, one.id != "hidl", one.name.to_lowercase()));
+        order
     }
 }
 

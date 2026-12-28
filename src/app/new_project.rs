@@ -17,7 +17,7 @@ use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::look::files::kind_of;
 use horizon_ui::new_project::{
     MissingTool, NewProject, OptionValue, PlaceSays, ProjectFact, ProjectForm, ProjectFormEvent, ProjectLanguage, ProjectOption,
-    ProjectProgress, ProjectType, Thumbnail,
+    ProjectProgress, ProjectType, SaysOf, Thumbnail,
 };
 use horizon_ui::theme::Tone;
 use include_dir::{Dir, include_dir};
@@ -30,17 +30,17 @@ use crate::editor::write_atomic;
 use crate::hidl_project::TypingMode;
 use crate::modules::ModuleId;
 use crate::new_project::{self as projects, Choice, Found, Goes, Group, Made, Order, Place, Table, Tool};
-use crate::tools::ProjectKind;
 
 const LEAST: Vec2 = Vec2::new(720.0, 420.0);
 const SIZE: Vec2 = Vec2::new(1140.0, 600.0);
 /// What a project is called until somebody writes a name.
 const NAME: &str = "my_project";
-const USED_LAST: usize = 3;
 /// What is made within this time isn't worth a word about how far it is.
 const SLOW: Duration = Duration::from_millis(300);
 /// In the folder of the settings.
 const REMEMBERED: &str = "new_project.json";
+/// What stands beside a folder that a project can go into.
+pub(super) const FREE: &str = "available";
 const GIT: &str = "git";
 const NAMESPACE: &str = "namespace";
 const TYPING: &str = "typing";
@@ -51,8 +51,6 @@ static THUMBNAILS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/new_project/t
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Remembered {
-    /// The languages of the last projects, the last one first.
-    languages: Vec<String>,
     /// The folder that the last one went into.
     parent: String,
 }
@@ -102,21 +100,8 @@ pub(in crate::app) struct NewProjectState {
 }
 
 /// The language of the folder that is open, by what its projects are.
-const fn language_of(kind: ProjectKind) -> &'static str {
-    match kind {
-        ProjectKind::Cargo => "rust",
-        ProjectKind::DotNet => "csharp",
-        ProjectKind::Python => "python",
-        ProjectKind::NodeTypeScript => "typescript",
-        ProjectKind::CMake => "cpp",
-        ProjectKind::Go => "go",
-        ProjectKind::Dub => "d",
-        ProjectKind::Hidl => "hidl",
-    }
-}
-
 fn facts_of(one: &projects::ProjectType) -> Vec<ProjectFact> {
-    let named = [("Starts", &one.starts), ("Debugs", &one.debugs), ("Tests", &one.tests)];
+    let named = [("Run", &one.starts), ("Debug", &one.debugs), ("Tests", &one.tests)];
     let said = named.into_iter().filter(|(_, says)| !says.is_empty());
     said.map(|(name, says)| {
         let (keys, says) = says.strip_prefix("F5 ").map_or(("", says.as_str()), |rest| ("F5", rest));
@@ -149,7 +134,7 @@ impl HexApp {
             Some(window) => window,
             None => {
                 let frame = FloatingWindow::new("New Project").with_resizable(LEAST).with_own_head().with_dismiss_outside(false);
-                let window = mount_window(&mut self.ui, frame, ProjectForm::new(Vec::new(), 0));
+                let window = mount_window(&mut self.ui, frame, ProjectForm::new(Vec::new(), 0).with_words(projects::word_of));
                 let place = self.subwindows_place(SIZE);
                 if let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame) {
                     frame.place(place);
@@ -189,9 +174,9 @@ impl HexApp {
         self.new_project_state.usual.clone_from(&parent);
         (self.new_project_state.has_own_name, self.new_project_state.seen) = (false, None);
         self.new_project_ask_for_news();
-        let (languages, used) = self.new_project_languages();
+        let languages = self.new_project_languages();
         if let Some(form) = self.new_project_form() {
-            form.set_languages(languages, used);
+            form.set_languages(languages, 0);
             form.begin(NAME, &parent);
         }
     }
@@ -213,16 +198,8 @@ impl HexApp {
         table
     }
 
-    fn new_project_languages(&self) -> (Vec<ProjectLanguage>, usize) {
-        let state = &self.new_project_state;
-        let table = self.new_project_table();
-        let of_folder = self.tools_state.project_summary.iter().flat_map(|summary| &summary.project_kinds).map(|kind| language_of(*kind).to_owned());
-        let mut last: Vec<String> = state.remembered.languages.iter().cloned().chain(of_folder.take(1)).collect();
-        let mut seen = HashSet::new();
-        last.retain(|id| seen.insert(id.clone()));
-        last.truncate(USED_LAST);
-        let (order, used) = table.in_order(&last);
-        (order.into_iter().map(|language| self.new_project_language(language)).collect(), used)
+    fn new_project_languages(&self) -> Vec<ProjectLanguage> {
+        self.new_project_table().in_order().into_iter().map(|language| self.new_project_language(language)).collect()
     }
 
     fn new_project_language(&self, language: &projects::Language) -> ProjectLanguage {
@@ -239,15 +216,15 @@ impl HexApp {
         };
         let missing = found.filter(|(_, found)| **found == Found::Missing).map(|(tool, _)| MissingTool {
             title: format!("{} isn't installed", tool.name),
-            says: format!("The project can be made all the same. It runs as soon as {} is there.", tool.name),
+            says: format!("You can still create the project. Running it requires {}.", tool.name),
             button: format!("Set Up {}...", tool.name),
         });
         let has_groups = language.types.iter().any(|one| one.group != Group::Plain);
         let group = |group: Group| match group {
             _ if !has_groups => "",
-            Group::Plain => "Plain",
-            Group::Stacks => "Popular stacks",
-            Group::Games => "Take a finished game apart",
+            Group::Plain => "Templates",
+            Group::Stacks => "Popular Stacks",
+            Group::Games => "Sample Games",
         };
         let types = language.types.iter().map(|one| {
             let options = one.options.iter().map(|option| match option {
@@ -339,7 +316,7 @@ impl HexApp {
                 }
                 ProjectFormEvent::CopyCommands(commands) => {
                     self.tools_state.pending_clipboard = Some(commands);
-                    self.set_status("The commands are on the clipboard.", false);
+                    self.set_status("Commands copied", false);
                 }
                 ProjectFormEvent::Create(wanted) => self.new_project_make(wanted),
                 ProjectFormEvent::Stop => {
@@ -369,9 +346,9 @@ impl HexApp {
             }
         }
         if has_news {
-            let (languages, used) = self.new_project_languages();
+            let languages = self.new_project_languages();
             if let Some(form) = self.new_project_form() {
-                form.set_languages(languages, used);
+                form.set_languages(languages, 0);
             }
             self.ui.request_redraw();
         }
@@ -382,7 +359,7 @@ impl HexApp {
         self.new_project_follow_type();
         let repository = self.new_project_state.seen.as_ref().and_then(|seen| seen.repository.clone());
         let Some(form) = self.new_project_form() else { return };
-        let name = form.name().to_owned();
+        let (name, word) = (form.name().to_owned(), form.word().to_owned());
         let chosen = form.chosen_language().zip(form.chosen_type()).map(|(language, one)| (language.id.clone(), one.id.clone()));
         let git = match form.own_value(GIT) {
             Some(OptionValue::Switch(on)) => *on,
@@ -390,7 +367,7 @@ impl HexApp {
         };
         let namespace = match form.own_value(NAMESPACE) {
             Some(OptionValue::Text(text)) => text.clone(),
-            _ => projects::namespace_of(&name),
+            _ => projects::namespace_of(&name, &word),
         };
         let typing = match form.own_value(TYPING) {
             Some(OptionValue::Choice(_, at)) => *at,
@@ -398,22 +375,22 @@ impl HexApp {
         };
         let git = match repository.as_deref().and_then(Path::file_name) {
             Some(around) => {
-                let says = format!("in the repository {}", around.to_string_lossy());
+                let says = format!("inside the repository {}", around.to_string_lossy());
                 (OptionValue::Says(says.clone()), says)
             }
             None => (OptionValue::Switch(git), if git { "Git on" } else { "Git off" }.to_owned()),
         };
         let modes = TypingMode::ALL.iter().map(|mode| mode.label().to_owned()).collect();
-        let types = format!("types {}", TypingMode::ALL[typing].label().to_lowercase());
+        let types = format!("{} typing", TypingMode::ALL[typing].label().to_lowercase());
         for (id, name, (value, short)) in [
             (GIT, "Git", git),
             (NAMESPACE, "Namespace", (OptionValue::Text(namespace.clone()), format!("namespace {namespace}"))),
-            (TYPING, "Types", (OptionValue::Choice(modes, typing), types)),
+            (TYPING, "Typing", (OptionValue::Choice(modes, typing), types)),
         ] {
             form.set_option(ProjectOption { id: id.to_owned(), name: name.to_owned(), value, short, is_own: false });
         }
         let one = chosen.and_then(|(language, one)| projects::table().find(&language, &one));
-        form.set_files(one.map(|one| projects::files_of(one, &name)).unwrap_or_default());
+        form.set_files(one.map(|one| projects::files_of(one, &name, &word)).unwrap_or_default());
         self.new_project_say_place();
         self.ui.request_redraw();
     }
@@ -489,13 +466,13 @@ impl HexApp {
         let seen = self.new_project_state.seen.as_ref().filter(|seen| seen.folder == folder);
         let seen = seen.map(|seen| (seen.place.refusal(), seen.instead.as_ref().map(|other| other.to_string_lossy().into_owned())));
         let Some(form) = self.new_project_form() else { return };
-        let chosen = form.chosen_language().zip(form.chosen_type());
-        let one = chosen.and_then(|(language, one)| projects::table().find(&language.id, &one.id));
-        let place = match (projects::wrong_with(one, form.name()), seen) {
-            (Some(says), _) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead: None },
-            (None, Some((Some(says), instead))) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead },
-            (None, Some((None, _))) => PlaceSays { says: "is free".to_owned(), tone: Tone::Success, ..PlaceSays::default() },
-            // Until it is known what is there, "is free" stays from the folder before, or it would blink with each letter.
+        let wrong_name = projects::wrong_name(form.name()).map(|says| (says, SaysOf::Name));
+        let wrong = wrong_name.or_else(|| projects::wrong_word(form.word()).map(|says| (says, SaysOf::Word)));
+        let place = match (wrong, seen) {
+            (Some((says, of)), _) => PlaceSays { says, tone: Tone::Danger, refuses: true, of, ..PlaceSays::default() },
+            (None, Some((Some(says), instead))) => PlaceSays { says, tone: Tone::Danger, refuses: true, instead, ..PlaceSays::default() },
+            (None, Some((None, _))) => PlaceSays { says: FREE.to_owned(), tone: Tone::Success, ..PlaceSays::default() },
+            // Until it is known what is there, the word of the folder before stays, or it would blink with each letter.
             (None, None) if form.place().refuses => PlaceSays::default(),
             (None, None) => return,
         };
@@ -504,7 +481,7 @@ impl HexApp {
 
     fn new_project_browse(&mut self) {
         let start = self.new_project_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let request = FileDialogRequest::folder("Folder for the New Project", start.to_string_lossy().into_owned());
+        let request = FileDialogRequest::folder("Select Location", start.to_string_lossy().into_owned());
         if let Some(folder) = PlatformDialogs::open_folder(&request)
             && let Some(form) = self.new_project_form()
         {
@@ -524,6 +501,7 @@ impl HexApp {
         let Some(form) = self.new_project_form() else { return };
         let order = Order {
             name: wanted.name.clone(),
+            word: wanted.word.clone(),
             folder: PathBuf::from(&wanted.folder),
             tool_version: version,
             git: matches!(form.option(GIT), Some(OptionValue::Switch(true))),
@@ -548,10 +526,10 @@ impl HexApp {
         let Some(making) = &self.new_project_state.making else { return };
         let result = match making.result.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Disconnected) => Err("Hex failed while it was made.".to_owned()),
+            Err(TryRecvError::Disconnected) => Err("Internal error while creating the project".to_owned()),
             Err(TryRecvError::Empty) => {
                 if making.since.elapsed() > SLOW {
-                    let title = format!("Making {}", making.wanted.name);
+                    let title = format!("Creating {}", making.wanted.name);
                     let says = making.wanted.folder.clone();
                     if let Some(form) = self.new_project_form() {
                         form.set_progress(Some(ProjectProgress { title, says, share: None }));
@@ -575,16 +553,13 @@ impl HexApp {
                 self.new_project_show(made);
             }
             Err(why) if why == projects::STOPPED => {}
-            Err(why) => form.fail(why, "Nothing of it was left behind. Name and folder are still filled in."),
+            Err(why) => form.fail(why, "The files created so far were removed."),
         }
         self.ui.request_redraw();
     }
 
     fn new_project_remember(&mut self, wanted: &NewProject) {
         let remembered = &mut self.new_project_state.remembered;
-        remembered.languages.retain(|id| *id != wanted.language);
-        remembered.languages.insert(0, wanted.language.clone());
-        remembered.languages.truncate(USED_LAST);
         let goes = projects::table().find(&wanted.language, &wanted.project_type).map_or(Goes::Anywhere, |one| one.goes);
         if let Some(parent) = Path::new(&wanted.folder).parent().filter(|_| goes == Goes::Anywhere) {
             remembered.parent = parent.to_string_lossy().into_owned();
@@ -615,7 +590,7 @@ impl HexApp {
         }
         match made.but {
             Some(but) => self.set_status(but, true),
-            None => self.set_status(format!("Made {}", made.folder.display()), false),
+            None => self.set_status(format!("Created {}", made.folder.display()), false),
         }
     }
 }
