@@ -590,6 +590,8 @@ fn an_unsaved_scene_survives_a_kill() {
     }
 
     // Another program wrote the file after the copy: it stays, and the text is in a tab beside it.
+    // The program counts from 1 again and would pass the number in the file, where nothing is unsaved and no copy is kept.
+    fs::write(&scene, a_scene(0)).expect("a scene");
     let mut running = Running::start("scene", &folder);
     running.has_typed(1);
     running.kill_after(Duration::from_millis(3500));
