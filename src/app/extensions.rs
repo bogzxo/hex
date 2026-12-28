@@ -909,17 +909,25 @@ impl super::HexApp {
         let view_id = self.extensions_state.active_view_widget;
 
         let manager_actions = manager_id
+            .filter(|id| self.ui.get::<ExtensionsManagerView>(*id).is_some_and(|manager| manager.has_actions()))
             .and_then(|id| self.ui.get_mut::<ExtensionsManagerView>(id))
             .map(|manager| manager.take_actions())
             .unwrap_or_default();
-        let view_actions = self
-            .with_center_ui(|center_ui| {
+        let has_actions = |center_ui: &Ui| {
+            let view = view_id.and_then(|id| center_ui.get::<ExtensionContributedView>(id));
+            view.is_some_and(ExtensionContributedView::has_actions)
+        };
+        let view_actions = if self.read_center_ui(has_actions) == Some(true) {
+            self.with_center_ui(|center_ui| {
                 view_id
                     .and_then(|id| center_ui.get_mut::<ExtensionContributedView>(id))
                     .map(ExtensionContributedView::take_actions)
                     .unwrap_or_default()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         for action in manager_actions {
             match action {
