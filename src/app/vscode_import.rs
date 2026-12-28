@@ -494,6 +494,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("editor.action.formatDocument", "lsp.format_document"),
     ("editor.action.formatSelection", "lsp.format_selection"),
     ("editor.action.showHover", "lsp.hover"),
+    ("workbench.action.showHover", "view.show_tip"),
     ("editor.action.triggerSuggest", "lsp.trigger_completion"),
     ("editor.action.marker.next", "dawn.next_problem"),
     ("editor.action.marker.nextInFiles", "dawn.next_problem"),

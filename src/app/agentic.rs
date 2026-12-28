@@ -12,7 +12,7 @@
 //! // when the body is laid out: while `self.agentic_is_active()` the body shows the widget
 //! //   `self.agentic_mount()` returns (an `AgenticView`) instead of the Dawn workbench; give it the
 //! //   whole body rect.
-//! // run_host_command(), next to `self.hex_link_handle_command(cmd)`:
+//! // run_host_command(), next to `self.ai_edit_handle_command(cmd)`:
 //! if self.agentic_handle_command(cmd) { return true; }
 //! // confirm_and_shutdown() / `AppAction::Quit`:
 //! self.agentic_shutdown();

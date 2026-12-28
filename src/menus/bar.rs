@@ -128,7 +128,7 @@ pub(super) fn aside() -> Vec<(&'static str, Vec<Row>)> {
     vec![
         ("File", file),
         ("View", vec![run("Toggle Compact Title Bar", "view.toggle_compact_title_bar")]),
-        ("Run", vec![run("Copy Call Stack", "debug.copy_call_stack"), run("HIDL Build Center...", "hidl.build_center")]),
+        ("Run", vec![run("Copy Call Stack", "debug.copy_call_stack")]),
         ("Git", vec![super::row::does("Refresh Source Control", AppAction::RefreshVcs)]),
     ]
 }

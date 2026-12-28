@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use include_dir::{Dir, include_dir};
 
 use super::table::{ProjectType, Tool};
+use crate::hidl_project::values::wrong_name;
 use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
 use crate::vcs::repository::GitRepository;
 
@@ -281,13 +282,15 @@ pub fn repository_around(folder: &Path) -> Option<PathBuf> {
     folder.ancestors().skip(1).find(|one| one.join(".git").exists()).map(Path::to_path_buf)
 }
 
-/// Why nothing can be called `name`.
+/// Why a project of the type `one` can't be called `name`.
 #[must_use]
-pub fn wrong_with(name: &str) -> Option<String> {
+pub fn wrong_with(one: Option<&ProjectType>, name: &str) -> Option<String> {
     if name.trim().is_empty() {
         return Some("The project needs a name.".to_owned());
     }
-    let wrong = name.chars().find(|c| c.is_control() || r#"/\:*?"<>|{}"#.contains(*c))?;
+    let Some(wrong) = name.chars().find(|c| c.is_control() || r#"/\:*?"<>|{}"#.contains(*c)) else {
+        return one.filter(|one| one.hidl.is_some()).and_then(|_| wrong_name(name.trim()));
+    };
     Some(if wrong.is_control() { "There is something in the name that can't be seen.".to_owned() } else { format!("A name can't have {wrong} in it.") })
 }
 
@@ -297,7 +300,7 @@ pub const STOPPED: &str = "It was stopped.";
 /// Makes the project. If it can't be made whole, or `is_stopped` says so before it is, nothing of it is left behind.
 pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &dyn Fn() -> bool) -> Result<Made, String> {
     let name = order.name.trim();
-    if let Some(wrong) = wrong_with(name) {
+    if let Some(wrong) = wrong_with(Some(one), name) {
         return Err(wrong);
     }
     if let Some(refusal) = Place::of(&order.folder).refusal() {
@@ -311,7 +314,7 @@ pub fn make(one: &ProjectType, tool: Option<&Tool>, order: &Order, is_stopped: &
         if let Some(hidl) = &one.hidl {
             let template = template_of(hidl).ok_or_else(|| format!("There is no template {hidl}."))?;
             let namespace = if order.namespace.trim().is_empty() { names.pascal() } else { order.namespace.trim().to_owned() };
-            scaffold_project(template, &order.folder, name, &namespace, order.typing, "Aero Dark")?;
+            scaffold_project(template, &order.folder, name, &namespace, order.typing)?;
             return Ok(());
         }
         for (path, text) in templates(one) {

@@ -1,40 +1,32 @@
 //! Numbers and colours dragged in the editor reach the running game while they change: the
-//! script is hot reloaded from the buffer, and a press on a colour swatch opens a picker that
-//! rewrites the literal as one undo step.
+//! script is hot reloaded from the buffer. A press on a colour swatch opens the card with the colours beside it, and all that is
+//! chosen there is one undo step.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use horizon::input::{InputEvent, InputState, MouseButton};
-use horizon::ui::editor::{CodeEditor, HidlSwatch};
-use horizon::ui::{FloatingWindow, WindowSize};
+use horizon::ui::editor::{CodeEditor, HidlSwatch, SwatchPick};
+use horizon_core::Color;
 use horizon_ui::dialogs::ColorPicker;
 use horizon_ui::{Action, WidgetId};
 
 use super::HexApp;
-use super::windows::{Mounted, mount_window};
-
-/// What `ColorPicker` sends when `Escape` abandons the pick.
-const PICKER_CANCEL: &str = "color_picker.cancel";
-const PICKER_HEIGHT: f32 = 460.0;
+use super::color_card::{ColorCard, Heard};
 
 /// The colour being picked and where it goes.
 #[derive(Debug, Default)]
 pub(super) struct LiveEditState {
-    window: Option<Mounted>,
-    swatch: Option<HidlSwatch>,
-    path: PathBuf,
+    open: Option<(ColorCard, SwatchPick, PathBuf)>,
 }
 
 impl HexApp {
     /// Once a frame. The editor is only asked while the pointer works on it.
     pub(super) fn live_edit_frame(&mut self, input: &InputState) {
-        if self.live_edit_state.swatch.is_some()
-            && !self
-                .live_edit_state
-                .window
-                .is_some_and(|window| self.window_is_open(window))
-        {
-            self.live_edit_end();
+        let is_done = self.live_edit_state.open.as_ref().is_some_and(|(card, _, path)| {
+            card.is_left(&self.ui) || self.editor.active_path() != Some(path.as_path())
+        });
+        if is_done {
+            self.live_edit_close();
         }
         let left = input.button(MouseButton::Left);
         // A lost focus ends the drag of a number too, and the button is not said to be let go then.
@@ -68,93 +60,67 @@ impl HexApp {
     }
 
     fn live_edit_pick_colour(&mut self, swatch: HidlSwatch) {
-        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
+        let (Some(slot), Some(path)) = (self.editor_slot, self.editor.active_path().map(ToOwned::to_owned)) else {
             return;
         };
-        self.live_edit_end();
-        let [r, g, b, a] = swatch.color;
-        let color = horizon_core::Color::rgba(r, g, b, a);
-        let mut picker = ColorPicker::new(color);
-        picker.original = Some(color);
-        // A fresh picker each time, so nothing of the last colour is left in it.
-        if let Some(old) = self.live_edit_state.window.take() {
-            self.ui.remove(old.frame);
-        }
-        let frame = FloatingWindow::new("Color")
-            .with_icon("symbol-color")
-            .with_size(WindowSize::Small)
-            .with_height(PICKER_HEIGHT);
-        let window = mount_window(&mut self.ui, frame, picker);
-        let slot = self.editor_slot;
-        if let Some(slot) = slot {
-            self.with_center_ui(|ui| {
-                if let Some(editor) = ui.get_mut::<CodeEditor>(slot) {
-                    editor.begin_live_edit();
-                }
-            });
-        }
-        self.live_edit_state = LiveEditState {
-            window: Some(window),
-            swatch: Some(swatch),
-            path,
-        };
-        self.window_show(window);
+        self.live_edit_close();
+        let color = |[r, g, b, a]: [f32; 4]| Color::rgba(r, g, b, a);
+        let found = self.read_center_ui(|ui| {
+            let editor = ui.get::<CodeEditor>(slot)?;
+            let pick = editor.begin_pick(swatch)?;
+            let swatches = editor.swatches();
+            let at = swatches.iter().position(|one| (one.line, one.column) == (swatch.line, swatch.column))?;
+            let there = ColorPicker::most_used(swatches.iter().map(|one| color(one.color)));
+            Some((pick, there, editor.swatch_bounds(at)?))
+        });
+        let Some((pick, there, place)) = found.flatten() else { return };
+        let was = color(swatch.color);
+        let picker = ColorPicker::new(was).with_original(Some(was)).with_alpha(pick.takes_opacity()).with_swatches("In this file", there);
+        let card = ColorCard::open(&mut self.ui, picker, place);
+        self.live_edit_state.open = Some((card, pick, path));
     }
 
-    /// Closes the undo step of the pick, if one is open.
-    fn live_edit_end(&mut self) {
-        if self.live_edit_state.swatch.take().is_none() {
-            return;
-        }
-        if let Some(slot) = self.editor_slot {
-            self.with_center_ui(|ui| {
-                if let Some(editor) = ui.get_mut::<CodeEditor>(slot) {
-                    editor.end_live_edit();
-                }
-            });
+    /// Puts the card away. What was chosen stays.
+    fn live_edit_close(&mut self) {
+        if let Some((card, ..)) = self.live_edit_state.open.take() {
+            card.close(&mut self.ui);
         }
     }
 
-    /// The picker's actions. Returns `true` when the action was its.
+    /// What somebody did in the card. Returns `true` when it was the card's.
     pub(super) fn live_edit_handle_ui_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        let Some(window) = self.live_edit_state.window else {
+        let Some((card, mut pick, path)) = self.live_edit_state.open.clone() else {
             return false;
         };
-        if widget != window.body {
+        let Some(heard) = card.heard(&self.ui, widget, action) else {
             return false;
+        };
+        let slot = self.editor_slot.filter(|_| self.editor.active_path() == Some(path.as_path()));
+        if let Some(slot) = slot.filter(|_| heard != Heard::Kept) {
+            self.with_center_ui(|ui| {
+                let Some(editor) = ui.get_mut::<CodeEditor>(slot) else { return };
+                match heard {
+                    Heard::Changed(color) => {
+                        editor.write_pick(&mut pick, color);
+                    }
+                    _ => editor.take_pick_back(&pick),
+                }
+            });
+            self.live_edit_reload(false);
         }
-        let color = match action {
-            Action::Changed => self
-                .ui
-                .get::<ColorPicker>(window.body)
-                .map(ColorPicker::color),
-            Action::Custom(name) if name == PICKER_CANCEL => {
-                self.window_hide(window);
-                self.ui
-                    .get::<ColorPicker>(window.body)
-                    .and_then(|picker| picker.original)
-            }
-            _ => return false,
-        };
-        let same_file = self.editor.active_path() == Some(self.live_edit_state.path.as_path());
-        if let (true, Some(color), Some(mut swatch), Some(slot)) = (
-            same_file,
-            color,
-            self.live_edit_state.swatch,
-            self.editor_slot,
-        ) {
-            let replaced = self
-                .with_center_ui(|ui| {
-                    ui.get_mut::<CodeEditor>(slot)
-                        .is_some_and(|editor| editor.replace_swatch_color_live(&mut swatch, color))
-                })
-                .unwrap_or(false);
-            if replaced {
-                self.live_edit_state.swatch = Some(swatch);
-                self.live_edit_reload(false);
-            }
+        if matches!(heard, Heard::Changed(_)) {
+            self.live_edit_state.open = Some((card, pick, path));
+        } else {
+            self.live_edit_close();
+            self.focus_editor_slot();
         }
         true
+    }
+
+    /// Where the card with the colours is, while it is open.
+    #[cfg(test)]
+    pub(super) fn live_edit_card(&self) -> Option<horizon_core::Rect> {
+        self.live_edit_state.open.as_ref().and_then(|(card, ..)| card.place(&self.ui))
     }
 
     /// Hands the active script, as it is in the buffer, to the running game.

@@ -50,7 +50,7 @@ pub(crate) struct File {
 }
 
 /// What the file is by its name. The folder says nothing, as the game takes a prefab or a layout from any.
-fn kind_of(path: &str) -> Kind {
+pub(super) fn kind_of(path: &str) -> Kind {
     let lower = path.to_ascii_lowercase();
     if lower == "project.hor" {
         Kind::Project
@@ -442,6 +442,22 @@ fn references<'a>(
                 found.extend(index.text(owner, text).into_iter().map(|file| (file, way.clone())));
             }
             Token::Number(_) | Token::Mark(_) => {}
+        }
+    }
+    found
+}
+
+/// The files that scripts name in their text, such as a table that a program reads. A folder that they put together themselves can't be
+/// seen here.
+pub(super) fn named_by_scripts<'a>(root: &Path, inventory: &'a Inventory) -> Vec<&'a File> {
+    let index = Index::new(&inventory.files);
+    let mut found: Vec<&File> = Vec::new();
+    for script in inventory.files.iter().filter(|file| file.kind == Kind::Script && file.size <= MOST_TEXT) {
+        let Ok(source) = fs::read_to_string(root.join(&script.path)) else { continue };
+        for (file, _) in references(&index, &script.path, &source, false, &mut HashMap::new()) {
+            if file.kind == Kind::Asset && !found.iter().any(|known| known.path == file.path) {
+                found.push(file);
+            }
         }
     }
     found

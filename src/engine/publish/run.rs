@@ -13,15 +13,20 @@ use horizon_ui::publish::{
 };
 use horizon_ui::theme::Tone;
 
+use super::program::TESTS;
 use super::{Event, Manifest, Options, Readiness, Report, STAGES, Stage, Target, Tier, Wake};
 use crate::testing::format_duration;
 use crate::words::counted;
 
 const SCRIPTS: &str = "scripts";
 const LIGHT: &str = "light";
+const TESTS_FIRST: &str = "tests";
 /// What the buttons of the window ask for.
 pub(crate) const SHOW: &str = "show";
 pub(crate) const PLAY: &str = "play";
+pub(crate) const RUN: &str = "run";
+pub(crate) const HOW: &str = "how";
+pub(crate) const INSTALL: &str = "install";
 const BROKEN: &str = "broken";
 const SLOW: &str = "slow";
 
@@ -34,6 +39,15 @@ struct Player {
 }
 
 impl Player {
+    /// Where the package can go, each with its player. A program is its own player, and HIDL makes it for the system it is on.
+    fn all(options: &Options) -> Vec<(Target, Option<Self>)> {
+        if options.program.is_some() {
+            let size = options.hidl.as_ref().and_then(|hidl| std::fs::metadata(hidl).ok()).map(|facts| facts.len());
+            return vec![(Target::host(), size.map(|bytes| Self { bytes, compiler: 0 }))];
+        }
+        Target::places().into_iter().map(|target| (target, Self::of(target))).collect()
+    }
+
     fn of(target: Target) -> Option<Self> {
         if target == Target::PackOnly {
             return Some(Self::default());
@@ -75,6 +89,8 @@ pub(crate) struct Publishing {
     /// As it is written in the window. It may lie in the project.
     folder: String,
     players: Vec<(Target, Option<Player>)>,
+    /// How the scripts run in what is made, in a few words, as far as the project says it.
+    how: String,
     contents: Option<Result<Manifest, String>>,
     readiness: Option<Readiness>,
     look: Option<Receiver<Event>>,
@@ -90,8 +106,8 @@ pub(crate) struct Publishing {
 }
 
 impl Publishing {
-    pub(crate) fn new(root: &Path, scene: Option<String>, wake: Wake) -> Self {
-        let mut one = Self::resting(Options { scene, ..Options::for_project(root) }, wake);
+    pub(crate) fn new(options: Options, wake: Wake) -> Self {
+        let mut one = Self::resting(options, wake);
         one.look_again();
         one
     }
@@ -101,6 +117,7 @@ impl Publishing {
             folder: options.output.display().to_string(),
             options,
             players: Vec::new(),
+            how: String::new(),
             contents: None,
             readiness: None,
             look: None,
@@ -116,21 +133,26 @@ impl Publishing {
     }
 
     /// The window comes up again, perhaps for another project. A run that still goes on keeps all it has.
-    pub(crate) fn begin(&mut self, root: &Path, scene: Option<String>) {
+    pub(crate) fn begin(&mut self, new: Options) {
         if self.is_running() {
             return;
         }
-        if self.options.root == root {
-            // Its name or its version may be another one by now.
-            let Options { name, version, .. } = Options::for_project(root);
-            (self.options.name, self.options.version) = (name, version);
+        let source = |options: &Options| options.program.as_ref().map(|program| program.source.clone());
+        let old = std::mem::replace(&mut self.options, new);
+        let new = &mut self.options;
+        if (&old.root, source(&old)) == (&new.root, source(new)) {
+            // Its name, its version or what it begins with may be another one by now.
+            (new.target, new.tier, new.light, new.output) = (old.target, old.tier, old.light, old.output);
+            if let (Some(new), Some(old)) = (&mut new.program, old.program) {
+                new.tests = old.tests;
+            }
         } else {
-            let Options { target, tier, light, .. } = self.options;
-            self.options = Options { target, tier, light, ..Options::for_project(root) };
-            self.folder = self.options.output.display().to_string();
+            if new.program.is_none() && old.program.is_none() {
+                (new.target, new.tier, new.light) = (old.target, old.tier, old.light);
+            }
+            self.folder = new.output.display().to_string();
             self.took = None;
         }
-        self.options.scene = scene;
         self.result = None;
         self.was_stopped = false;
         self.look_again();
@@ -138,16 +160,16 @@ impl Publishing {
 
     /// Goes through the files and the scripts of the project on a thread.
     fn look_again(&mut self) {
-        self.players = Target::places().into_iter().map(|target| (target, Player::of(target))).collect();
+        self.players = Player::all(&self.options);
         let (send, look) = channel();
-        let (root, scene, hidl, wake) = (self.options.root.clone(), self.options.scene.clone(), self.options.hidl.clone(), self.wake.clone());
+        let (options, wake) = (self.options.clone(), self.wake.clone());
         std::thread::spawn(move || {
             let say = |event| {
                 let _ = send.send(event);
                 wake.iter().for_each(|wake| wake());
             };
-            say(Event::Preview(super::preview(&root, scene.as_deref())));
-            if let Some(readiness) = hidl.and_then(|exe| super::analyse(&root, &exe)) {
+            say(Event::Preview(super::preview(&options)));
+            if let Some(readiness) = super::analyse(&options) {
                 say(Event::Readiness(Box::new(readiness)));
             }
         });
@@ -156,6 +178,10 @@ impl Publishing {
 
     pub(crate) const fn is_running(&self) -> bool {
         self.work.is_some()
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.options.root
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -175,6 +201,16 @@ impl Publishing {
         }
     }
 
+    /// How the scripts run in what is made. Empty if nothing says it.
+    pub(crate) fn set_how(&mut self, how: String) {
+        self.how = how;
+    }
+
+    /// Where the code is that runs while this is published: the tests of a program, and what builds its plugins.
+    pub(crate) fn runs_code_of(&self) -> Option<PathBuf> {
+        self.options.program.as_ref().map(|program| program.source.clone())
+    }
+
     pub(crate) fn set_folder(&mut self, folder: &str) {
         folder.clone_into(&mut self.folder);
     }
@@ -188,6 +224,11 @@ impl Publishing {
         match id {
             SCRIPTS => self.options.tier = if at == 0 { Tier::Bytecode } else { Tier::AotImage },
             LIGHT => self.options.light = at == 0,
+            TESTS_FIRST => {
+                if let Some(program) = &mut self.options.program {
+                    program.tests = at == 0;
+                }
+            }
             _ => {}
         }
     }
@@ -306,6 +347,14 @@ impl Publishing {
 
     fn about(&self) -> String {
         let version = &self.options.version;
+        if let Some(program) = &self.options.program {
+            let is_script = program.folder() != program.source;
+            return match &program.entry {
+                Some(entry) => format!("{version}, starts with {entry}"),
+                None if is_script => program.source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                None => version.clone(),
+            };
+        }
         match self.manifest().and_then(|contents| Path::new(&contents.entry_scene).file_name()) {
             Some(scene) => format!("{version}, starts with {}", scene.to_string_lossy()),
             None => version.clone(),
@@ -334,7 +383,13 @@ impl Publishing {
             PublishPlace {
                 id: target.id().to_owned(),
                 name: target.label().to_owned(),
-                says: target.detail(&self.options.file_name()),
+                says: match &self.options.program {
+                    Some(_) => {
+                        let name = self.options.product();
+                        format!("{}, one file that needs neither Hex nor HIDL", name.file_name().unwrap_or_default().to_string_lossy())
+                    }
+                    None => target.detail(&self.options.file_name()),
+                },
                 end,
                 refuses: player.is_none(),
                 button: format!("Publish {}", target.purpose()),
@@ -351,6 +406,10 @@ impl Publishing {
             chosen,
             says: says[chosen].to_owned(),
         };
+        if let Some(program) = &self.options.program {
+            let says = ["Nothing is published if one of them fails", "It is published whatever they would say"];
+            return vec![choice(TESTS_FIRST, "Tests", ["Run Them First", "Leave Them Out"], usize::from(!program.tests), says)];
+        }
         let Some(contents) = self.manifest() else { return Vec::new() };
         let mut choices = Vec::new();
         if contents.scripts > 0 && self.options.target.takes_machine_code() {
@@ -373,6 +432,11 @@ impl Publishing {
         };
         let part = |name: &str, bytes: u64, family: Family| PackagePart { name: name.to_owned(), bytes, says: short(bytes), family };
         let player = self.player_bytes(self.options.target).unwrap_or_default();
+        if self.options.program.is_some() {
+            // Its scripts are machine code in there and add next to nothing.
+            let parts = if player > 0 { vec![part("What runs it", player, Family::Weather)] } else { Vec::new() };
+            return Package::Is { says: format!("about {}, one file", short(player)), parts };
+        }
         let mut parts: Vec<_> = contents.weights.iter().map(|(family, bytes)| part(name_of(*family), *bytes, *family)).collect();
         parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
         if player > 0 {
@@ -389,7 +453,11 @@ impl Publishing {
         let check = |id: &str, tone: Tone, says: String, button: &str| PublishCheck { id: id.to_owned(), tone, says, button: button.to_owned() };
         let mut checks = Vec::new();
         let target = self.options.target;
-        if self.player(target).is_none() {
+        let is_program = self.options.program.is_some();
+        if is_program && self.player(target).is_none() {
+            let says = "The module HIDL isn't on this computer, and it makes the program.";
+            checks.push(check(INSTALL, Tone::Danger, says.to_owned(), "Install HIDL"));
+        } else if self.player(target).is_none() {
             let place = std::env::current_exe().ok().and_then(|exe| super::player_candidates(&exe, target).into_iter().next());
             let place = place.map_or_else(String::new, |place| format!(" Hex looks for it at {}.", place.display()));
             checks.push(check("player", Tone::Danger, format!("The player {} isn't on this computer.{place}", target.purpose()), ""));
@@ -410,9 +478,20 @@ impl Publishing {
             checks.push(check("missing", Tone::Danger, format!("{model} names {file}, which isn't there.{more}"), ""));
         }
         checks.extend(self.check_of_scripts(contents, &check));
-        if contents.stripped > 0 {
-            let some: Vec<_> = contents.stripped_paths.iter().take(3).map(String::as_str).collect();
-            let some = if contents.stripped > some.len() { format!("among them {}", some.join(", ")) } else { some.join(", ") };
+        if !self.how.is_empty() {
+            checks.push(check(HOW, Tone::Neutral, self.how.clone(), "Change..."));
+        }
+        if is_program {
+            if contents.stripped > 0 {
+                let some = some_of(&contents.stripped_paths, contents.stripped);
+                let (are, they) = if contents.stripped == 1 { ("isn't", "It has") } else { ("aren't", "They have") };
+                let says = format!("{} that its scripts name {are} in the program, {some}. {they} to go along with it.", counted(contents.stripped, "file"));
+                checks.push(check("stripped", Tone::Warning, says, ""));
+            }
+            let others: Vec<_> = [Target::Windows, Target::MacApp, Target::Linux].into_iter().filter(|other| *other != target).map(Target::label).collect();
+            checks.push(check("others", Tone::Neutral, format!("For {} it is published on a computer with that system.", others.join(" or ")), ""));
+        } else if contents.stripped > 0 {
+            let some = some_of(&contents.stripped_paths, contents.stripped);
             let says = format!("{} that nothing uses stay out, {some}. They are {} together.", counted(contents.stripped, "file"), short(contents.stripped_bytes));
             checks.push(check("stripped", Tone::Neutral, says, ""));
         }
@@ -445,17 +524,22 @@ impl Publishing {
     }
 
     fn steps(&self) -> Vec<PublishStep> {
-        let step = |(name, stage): (&&str, &Option<Stage>)| {
+        let nothing = |at: usize| match &self.options.program {
+            Some(program) if at == TESTS && !program.tests => "left out",
+            Some(_) if at == TESTS => "there are none",
+            _ => "nothing to do",
+        };
+        let step = |(at, (name, stage)): (usize, (&&str, &Option<Stage>))| {
             let (state, end) = match stage {
                 None => (StepState::Waits, String::new()),
                 Some(Stage::Running) => (StepState::Runs, String::new()),
                 Some(Stage::Passed(millis)) => (StepState::Done, format_duration(Duration::from_millis(*millis))),
-                Some(Stage::Skipped) => (StepState::Skipped, "nothing to do".to_owned()),
+                Some(Stage::Skipped) => (StepState::Skipped, nothing(at).to_owned()),
                 Some(Stage::Failed) => (StepState::Failed, String::new()),
             };
             PublishStep { name: (*name).to_owned(), state, end }
         };
-        STAGES.iter().zip(&self.stages).map(step).collect()
+        self.options.steps().iter().zip(&self.stages).enumerate().map(step).collect()
     }
 
     fn hint(&self) -> String {
@@ -474,7 +558,9 @@ impl Publishing {
             Some(Ok(report)) => {
                 let button = |id: &str, name: &str| PublishButton { id: id.to_owned(), name: name.to_owned() };
                 let mut buttons = vec![button(SHOW, if cfg!(windows) { "Show in Explorer" } else { "Show the Folder" })];
-                if self.options.target == Target::Web {
+                if self.options.program.is_some() {
+                    buttons.push(button(RUN, "Run It"));
+                } else if self.options.target == Target::Web {
                     buttons.push(button(PLAY, "Play in the Browser"));
                 }
                 let took = format_duration(Duration::from_millis(report.millis));
@@ -482,6 +568,12 @@ impl Publishing {
             }
         }
     }
+}
+
+/// The first of these files. `count` is how many there are.
+fn some_of(paths: &[String], count: usize) -> String {
+    let some: Vec<_> = paths.iter().take(3).map(String::as_str).collect();
+    if count > some.len() { format!("among them {}", some.join(", ")) } else { some.join(", ") }
 }
 
 const fn name_of(family: Family) -> &'static str {
@@ -498,6 +590,7 @@ const fn name_of(family: Family) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::publish::program::Program;
 
     fn contents() -> Manifest {
         Manifest {
@@ -619,6 +712,47 @@ mod tests {
         one.end(Err("The disk is full".to_owned()));
         one.fill(&mut form);
         assert!(matches!(form.run(), PublishRun::Failed { says, .. } if says == "The disk is full"));
+    }
+
+    /// The same window makes a program that isn't a game, with what matters there and nothing of players and scenes.
+    #[test]
+    fn a_program_has_its_own_steps_and_choices() {
+        let program = Program { source: PathBuf::from("harbour"), entry: Some("Harbour.Main.main".to_owned()), tests: true };
+        let mut one = Publishing::resting(Options { hidl: None, ..Options::for_program(program) }, None);
+        one.players = Player::all(&one.options);
+        let contents = Manifest { scripts: 3, stripped: 1, stripped_paths: vec!["data/names.csv".to_owned()], ..Manifest::default() };
+        one.contents = Some(Ok(contents));
+        let places = one.places();
+        assert_eq!((places.len(), places[0].refuses, places[0].end.as_str()), (1, true, "not on this computer"));
+        assert_eq!((one.checks()[0].id.as_str(), one.checks()[0].button.as_str()), (INSTALL, "Install HIDL"));
+
+        one.players = vec![(Target::host(), Some(Player { bytes: 31 << 20, compiler: 0 }))];
+        assert_eq!((one.places()[0].end.as_str(), one.about().as_str()), ("about 31 MB", "0.1.0, starts with Harbour.Main.main"));
+        assert!(one.places()[0].says.starts_with("harbour") && one.places()[0].says.contains("needs neither Hex nor HIDL"));
+        assert!(matches!(one.package(), Package::Is { says, .. } if says == "about 31 MB, one file"));
+        one.set_how("The scripts run as usual.".to_owned());
+        let checks = one.checks();
+        let ids: Vec<_> = checks.iter().map(|check| check.id.as_str()).collect();
+        assert_eq!(ids, [SCRIPTS, HOW, "stripped", "others"]);
+        assert_eq!(checks[2].says, "1 file that its scripts name isn't in the program, data/names.csv. It has to go along with it.");
+
+        assert_eq!(one.steps().iter().map(|step| step.name.as_str()).collect::<Vec<_>>(), super::super::program::STEPS);
+        one.stages[TESTS] = Some(Stage::Skipped);
+        assert_eq!(one.steps()[TESTS].end, "there are none");
+        assert_eq!(one.choices().iter().map(|choice| choice.id.as_str()).collect::<Vec<_>>(), [TESTS_FIRST]);
+        one.set_choice(TESTS_FIRST, 1);
+        assert_eq!((one.choices()[0].chosen, one.steps()[TESTS].end.as_str()), (1, "left out"));
+        assert_eq!(one.runs_code_of(), Some(PathBuf::from("harbour")));
+        assert_eq!(publishing().runs_code_of(), None);
+
+        one.end(Ok(report(3_000)));
+        assert!(matches!(one.run(), PublishRun::Done { buttons, .. } if buttons.iter().map(|button| button.id.as_str()).eq([SHOW, RUN])));
+        // What was chosen stays for the same program, and a game begins with its own.
+        let again = one.options.program.clone().expect("a program");
+        one.begin(Options { hidl: None, ..Options::for_program(Program { tests: true, ..again }) });
+        assert!(one.options.program.as_ref().is_some_and(|program| !program.tests) && one.result().is_none());
+        one.begin(Options { hidl: None, ..Options::for_project(Path::new("harbour")) });
+        assert_eq!((one.places().len(), one.steps().len()), (5, STAGES.len()));
     }
 
     #[test]

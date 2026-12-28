@@ -148,7 +148,7 @@ impl ViewModel for RebasePlanner {
         if let Some(why) = why_not {
             parts.words(WRONG, why, Tone::Warning);
         }
-        let run = Tool::new(RUN, "Rebase").with_variant(Variant::Primary).off(why_not.is_some());
+        let run = Tool::new(RUN, "Rebase").with_variant(Variant::Primary).off_because(why_not.unwrap_or_default());
         parts.actions(BUTTONS, vec![run, Tool::new(CANCEL, "Cancel").with_variant(Variant::Secondary)]);
     }
 

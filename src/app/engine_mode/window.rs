@@ -392,7 +392,7 @@ fn stays_with_the_engine(action: &AppAction) -> bool {
         | AppAction::Quit => true,
         AppAction::RunCommand(id) => {
             let id = canonical_command_id(id);
-            let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette", "script_runs."];
+            let starts = ["engine.", "debug.", "run.", "theme.", "appearance.", "view.interface", "view.command_palette"];
             starts.iter().any(|start| id.starts_with(start)) || matches!(id, "view.full_screen" | "dawn.next_problem")
         }
         _ => false,
@@ -638,7 +638,7 @@ impl HexApp {
     }
 
     /// The keyboard goes to the view of the workspace.
-    pub(super) fn engine_take_keyboard(&mut self) {
+    pub(in crate::app) fn engine_take_keyboard(&mut self) {
         let widget = self.engine_state.out.as_ref().map(|out| out.view).or(self.engine_state.widget);
         let ui = engine_ui!(self);
         ui.set_focus(widget);
@@ -671,6 +671,8 @@ impl HexApp {
         if self.engine_state.out.is_some() {
             return;
         }
+        self.engine_color_close();
+        self.engine_kind_put_back();
         let id = self.engine_mount();
         let had_shown = self.engine_state.active;
         if !had_shown {
@@ -706,6 +708,8 @@ impl HexApp {
 
     /// The window is gone, and the view of the workspace with all it has goes back into the first one.
     fn engine_comes_back(&mut self) {
+        self.engine_color_close();
+        self.engine_kind_put_back();
         let Some(mut out) = self.engine_state.out.take() else { return };
         let id = self.engine_mount();
         move_view(&mut out.ui, out.view, &mut self.ui, id);
@@ -749,9 +753,6 @@ impl HexApp {
 
     /// The dialogs of the workspace go with it, with all that was chosen and written in them.
     fn engine_carry_dialogs(&mut self, out: &mut Out, back: bool) {
-        if back {
-            self.script_runs_window_is_gone();
-        }
         let (from, to) = if back { (&mut out.ui, &mut self.ui) } else { (&mut self.ui, &mut out.ui) };
         let Some(old) = self.engine_state.publish.take() else { return };
         let is_open = from.get::<FloatingWindow>(old.frame).is_some_and(FloatingWindow::is_open);
@@ -888,6 +889,8 @@ impl HexApp {
         for (widget, action) in emitted {
             self.engine_window_action(c, widget, &action);
         }
+        self.engine_color_tick();
+        self.engine_kind_tick();
         if let Some(out) = &mut self.engine_state.out
             && !out.dialogs.is_empty()
         {
@@ -953,6 +956,8 @@ impl HexApp {
             self.engine_workspace_action(action);
         } else {
             let _ = self.engine_publish_action(widget, action)
+                || self.engine_color_action(widget, action)
+                || self.engine_kind_action(widget, action)
                 || self.ask_answered(widget, action)
                 || self.nav_handle_ui_action(widget, action);
         }

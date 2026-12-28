@@ -9,6 +9,8 @@ use horizon::prelude::*;
 use horizon::ui::commands::Choice;
 use horizon::ui::controls::TextBox;
 use horizon::ui::dialogs::{Dialog, DialogChoice, DialogMode};
+use horizon::ui::look::Icon;
+use horizon::ui::palette::CommandPalette;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextEdit;
 
@@ -19,6 +21,8 @@ use crate::editor::{Editor, TabId};
 use crate::extensions::{Answer, Ask, Asked, Waits};
 
 const CANCEL: &str = "Cancel";
+/// Stands after the name of an extension wherever one asks, so that nobody takes it for a question of Hex.
+const AN_EXTENSION: &str = "an extension";
 const BOX: Vec2 = vec2(420.0, 34.0);
 
 /// The menus and questions of extensions, one on the screen at a time.
@@ -100,6 +104,10 @@ impl HexApp {
                 self.dawn_pick(&asked.extension_name, rows.collect());
                 match self.dawn_picker_widget() {
                     Some(widget) => {
+                        if let Some(list) = self.ui.get_mut::<CommandPalette>(widget) {
+                            let says = format!("{}, {AN_EXTENSION}", asked.extension_name);
+                            list.set_foot([("Enter", "take"), ("Escape", "leave")], says);
+                        }
                         self.extensions_state.dialogs.shown = Some(Shown { asked, waits, widget, input: None });
                     }
                     // There was nothing to choose from.
@@ -111,6 +119,9 @@ impl HexApp {
                 let choices = vec![DialogChoice::new(button), DialogChoice::new(CANCEL)];
                 let mut dialog =
                     Dialog::new(title, message, choices).with_mode(DialogMode::Popup).with_body_size(BOX);
+                if let Some(icon) = Icon::named("extensions") {
+                    dialog = dialog.asked_by(icon, &asked.extension_name, AN_EXTENSION);
+                }
                 dialog.set_body_tab_stops(true);
                 let widget = self.ui.add(dialog);
                 let mut input = TextBox::new(value);

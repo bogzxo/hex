@@ -8,7 +8,7 @@ use horizon_core::Rect;
 use horizon_ui::EventCtx;
 
 use super::assets_dock::Category;
-use super::color_popover::Popover;
+use super::curve_popover::Popover;
 use super::document::{self, quoted};
 use super::inspector::{self, Kind, Property};
 use super::{Drag, EngineWorkspaceView, Hit};
@@ -42,10 +42,12 @@ impl EngineWorkspaceView {
         let raw = inspector::value(doc, id, &property);
         self.popup = None;
         self.edit = None;
-        self.popover = Some(match property.kind {
-            Kind::Curve => Popover::curve(id, property, &raw, anchor),
-            _ => Popover::color(id, property, &raw, anchor),
-        });
+        if property.kind == Kind::Curve {
+            self.popover = Some(Popover::curve(id, property, &raw, anchor));
+        } else {
+            self.popover = None;
+            self.begin_pick(id, property, &raw, anchor);
+        }
     }
 
     /// `F9`: shapes the first easing of the selection. Whether it has one.

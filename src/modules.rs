@@ -29,13 +29,12 @@ pub enum ModuleId {
     Dusk,
     Designer,
     Notebooks,
-    Link,
     Photos,
 }
 
 impl ModuleId {
     /// All optional modules in display order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Hidl,
         Self::Engine,
         Self::Agentic,
@@ -43,7 +42,6 @@ impl ModuleId {
         Self::Dusk,
         Self::Designer,
         Self::Notebooks,
-        Self::Link,
         Self::Photos,
     ];
 
@@ -64,7 +62,6 @@ impl ModuleId {
             Self::Dusk => "dusk",
             Self::Designer => "designer",
             Self::Notebooks => "notebooks",
-            Self::Link => "link",
             Self::Photos => "photos",
         }
     }
@@ -80,7 +77,6 @@ impl ModuleId {
             Self::Dusk => "module_dusk",
             Self::Designer => "module_designer",
             Self::Notebooks => "module_notebooks",
-            Self::Link => "module_link",
             Self::Photos => "module_photos",
         }
     }
@@ -96,7 +92,6 @@ impl ModuleId {
             Self::Dusk => "Terminal Workspace",
             Self::Designer => "Layout Designer",
             Self::Notebooks => "Notebooks",
-            Self::Link => "Hex Link",
             Self::Photos => "Image Viewer",
         }
     }
@@ -112,7 +107,6 @@ impl ModuleId {
             Self::Dusk => "Terminals over the whole window, and one that comes down from the top.",
             Self::Designer => "Layouts in HIDL drawn as they look, with the properties of every part.",
             Self::Notebooks => "Notebooks with cells to run, and tables.",
-            Self::Link => "Work on a project together, and answer agents from another device.",
             Self::Photos => "Images in tabs of their own, and comparisons of two.",
         }
     }
@@ -154,7 +148,6 @@ impl ModuleId {
             "dusk" | "terminal" => Some(Self::Dusk),
             "designer" => Some(Self::Designer),
             "notebooks" | "notebook" => Some(Self::Notebooks),
-            "link" | "hex_link" | "hex-link" => Some(Self::Link),
             "photos" | "photo" => Some(Self::Photos),
             _ => None,
         }

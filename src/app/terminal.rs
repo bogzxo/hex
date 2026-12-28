@@ -292,7 +292,7 @@ impl super::HexApp {
         }
         let news = super::session::rust_hex_data_dir().and_then(|data| old_plugins::news(&data));
         if let Some(news) = news {
-            let guide = AppAction::RunCommand(super::hidl_project::EXTENSIONS_GUIDE.to_owned());
+            let guide = AppAction::RunCommand(super::help::EXTENSIONS_GUIDE.to_owned());
             let open = super::shell::NoticeAction::new("Writing an Extension", guide);
             self.shell_notify(super::shell::NoticeSeverity::Warning, news, vec![open]);
         }

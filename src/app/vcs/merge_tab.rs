@@ -25,7 +25,7 @@ const OPTIONS: &str = "vcs.merge.options";
 /// What stands at the end of the row of tabs during a merge. A narrow row has only room for the most important ones.
 fn tools(standing: MergeStanding, shows_base: bool, is_narrow: bool) -> Vec<Tool> {
     let MergeStanding { at, needed, all, open } = standing;
-    let step = |id: &str, icon, tip: &str| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip).off(all == 0);
+    let step = |id: &str, icon, tip: &str| Tool::new(id, "").with_icon(Some(icon)).with_tip(tip).off_because(if all == 0 { "There are no conflicts" } else { "" });
     let mut tools = vec![
         step("vcs.merge.prev", Icon::ARROW_UP, "Previous conflict (Shift+Alt+F5)"),
         step("vcs.merge.next", Icon::ARROW_DOWN, "Next conflict (Alt+F5)"),
@@ -40,11 +40,9 @@ fn tools(standing: MergeStanding, shows_base: bool, is_narrow: bool) -> Vec<Tool
         let base = Tool::new("vcs.merge.base", "Show Base").with_variant(Variant::Secondary).chosen(shows_base);
         tools.push(base.with_tip("What both sides began with, in their place"));
     }
-    let tip = match open {
-        0 => "Save the result and stage it (Ctrl+S)".to_owned(),
-        _ => format!("{} left to decide", counted(open, "conflict")),
-    };
-    tools.push(Tool::new("vcs.merge.save", "Complete Merge").with_variant(Variant::Primary).with_tip(tip).off(open > 0));
+    let why_not = if open == 0 { String::new() } else { format!("{} left to decide", counted(open, "conflict")) };
+    let save = Tool::new("vcs.merge.save", "Complete Merge").with_variant(Variant::Primary);
+    tools.push(save.with_tip("Save the result and stage it (Ctrl+S)").off_because(why_not));
     tools.push(Tool::new(OPTIONS, "").with_icon(Some(Icon::MORE)).with_tip("More about this merge"));
     tools
 }

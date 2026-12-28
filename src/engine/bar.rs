@@ -122,7 +122,7 @@ impl EngineWorkspaceView {
         let Some(bar) = &self.own_window else { return true };
         let below = point.y >= bounds.y + bar.height;
         let of_the_window = point.x >= bounds.right() - bar.right;
-        let has_a_list = self.popup.is_some() || self.edit.is_some() || self.kind_dialog.is_some() || self.drag.is_some();
+        let has_a_list = self.popup.is_some() || self.edit.is_some() || self.drag.is_some();
         below || !of_the_window && (has_a_list || self.hit(point).is_some())
     }
 

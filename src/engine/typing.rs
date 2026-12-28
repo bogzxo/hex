@@ -60,11 +60,6 @@ impl Field {
         self.line.text()
     }
 
-    /// Whether what is typed next stands before everything else.
-    pub fn is_at_start(&self) -> bool {
-        self.line.selection().map_or(self.line.caret(), |(from, _)| from) == 0
-    }
-
     /// Answers whether there was something to put in.
     pub fn insert(&mut self, typed: &str) -> bool {
         self.line.insert(typed)

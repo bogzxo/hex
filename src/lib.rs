@@ -2,6 +2,7 @@
 //!
 //! Feature modules are owned independently and registered here as they land on disk.
 
+pub mod about;
 pub mod agentic;
 pub mod app;
 pub mod bridge;
@@ -12,9 +13,8 @@ pub mod editor;
 pub mod engine;
 pub mod extensions;
 pub mod finder_start;
-pub mod hex_link;
-pub mod hidl_build;
 pub mod hidl_project;
+pub mod hidl_reference;
 pub mod look;
 pub mod menus;
 pub mod modules;
@@ -24,7 +24,6 @@ pub mod notebooks;
 pub mod palette;
 pub mod preview;
 mod profile;
-pub mod script_runs;
 pub mod search;
 pub mod settings;
 pub mod start_screen;
@@ -87,11 +86,9 @@ mod tests {
             // Another window of Hex.
             ("app/window_commands.rs", 1),
             ("app/workspace.rs", 3),
-            // The same, and the program that was built, which the user asked to see.
-            ("app/hidl_build.rs", 3),
             // Hide the window themselves, after everything else is set.
             ("app/engine_mode.rs", 1),
-            ("engine/publish.rs", 2),
+            ("engine/publish.rs", 1),
             // Only on a Mac, where no program opens a window for that.
             ("finder_start.rs", 1),
             // Only where it isn't Windows, to end a program with everything it started.

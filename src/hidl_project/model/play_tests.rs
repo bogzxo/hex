@@ -76,7 +76,7 @@ impl Made {
     }
 
     pub fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
-        let made = scaffold_project(template, &self.0.join(name), name, "Starter", typing, "Aero Dark");
+        let made = scaffold_project(template, &self.0.join(name), name, "Starter", typing);
         made.expect("a project").0
     }
 }
@@ -117,7 +117,7 @@ fn every_template_is_checked_and_played() {
 #[test]
 fn the_last_coin_opens_the_gate_of_the_3d_game() {
     let made = Made::new("gate");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let read = |file: &str| fs::read_to_string(root.join(file)).expect(file);
     let mut scene = read("scenes/Main.scene.hor");
     for place in ["(0, 0.6, 2)", "(9, 0.6, 8)", "(-6, 2.6, -6)", "(4, 1.6, -3)", "(7, 2.6, -5)"] {
@@ -137,7 +137,7 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
 #[test]
 fn the_hero_of_the_2d_template_takes_coins() {
     let made = Made::new("coins");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let change = |file: &str, old: &str, new: &str| {
         let text = fs::read_to_string(root.join(file)).expect(file);
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -154,7 +154,7 @@ fn the_hero_of_the_2d_template_takes_coins() {
 #[test]
 fn the_player_of_the_3d_game_walks_with_its_legs() {
     let made = Made::new("legs");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let mut script = fs::read_to_string(root.join("scripts/PlayerController.hor")).expect("the script");
     for (old, new) in [
         ("-input.axis(move_y)", "this.ticks > 40 ? -1.0 : 0.0"),
@@ -181,7 +181,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
 #[test]
 fn a_thing_hangs_on_a_bone_of_the_player() {
     let made = Made::new("bone");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let change = |file: &str, old: &str, new: &str| {
         let text = fs::read_to_string(root.join(file)).expect(file);
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -221,11 +221,11 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
 /// What the guide says to type works in the project it says to make.
 #[test]
 fn the_scripts_of_the_guide_are_right() {
-    let guide = crate::app::hidl_project::GUIDE_3D.replace("\r\n", "\n");
+    let guide = crate::app::help::GUIDE_3D.replace("\r\n", "\n");
     let scripts: Vec<_> = guide.split("```hidl\n").skip(1).filter_map(|part| part.split("```").next()).collect();
     let [blend, sky, cellar, lift, door, menu, exit] = scripts[..] else { panic!("the guide has {} scripts", scripts.len()) };
     let made = Made::new("guide");
-    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     put(&root, "scripts/Door.hor", &format!("namespace Starter;\n{door}"));
     put(&root, "scripts/Menu.hor", &format!("namespace Starter;\nbehaviour Menu {{\n{menu}}}\n"));
     put(&root, "scripts/Exit.hor", &format!("namespace Starter;\n{exit}"));
@@ -252,7 +252,7 @@ fn the_scripts_of_the_guide_are_right() {
 #[test]
 fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
     let made = Made::new("lesson");
-    let root = made.project(ProjectTemplate::SampleSuperSolstice, "Lesson", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::SampleSuperSolstice, "Lesson", TypingMode::Checked);
     let checked = run("hidl", &["fmt", "--check", &root.join("scripts").display().to_string()]);
     assert!(checked.status.success(), "{}", said(&checked));
 }
@@ -261,7 +261,7 @@ fn the_scripts_of_the_first_lesson_are_written_as_hidl_fmt_writes_them() {
 fn every_sample_is_checked_and_played() {
     let made = Made::new("samples");
     for template in ProjectTemplate::SAMPLES {
-        works(&made.project(template, &format!("{template:?}"), TypingMode::Gradual));
+        works(&made.project(template, &format!("{template:?}"), TypingMode::Checked));
     }
 }
 
@@ -269,7 +269,7 @@ fn every_sample_is_checked_and_played() {
 #[test]
 fn what_was_published_or_built_is_not_part_of_the_game() {
     let made = Made::new("published");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let world = fs::read_to_string(root.join("scripts/WorldGen.hor")).expect("the script");
     let folders = [
         "dist/windows-x64/Starter",
@@ -306,7 +306,7 @@ fn what_was_published_or_built_is_not_part_of_the_game() {
 #[test]
 fn scripts_find_each_other_in_any_order_and_folder() {
     let made = Made::new("order");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     let uses = "func half(level: Level): Level => Level { depth: level.depth / LEVELS };\n\
                 func deepest(): int => half(Level { depth: 8 }).depth;\n";
     let has = "struct Level {\n    depth: int\n}\nvar LEVELS = 2;\n";
@@ -391,7 +391,7 @@ impl Drop for Game {
 #[test]
 fn the_hero_of_the_2d_template_walks_and_jumps() {
     let made = Made::new("hero");
-    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Checked);
     // The coins turn, and here only the hero may move.
     let coin = fs::read_to_string(root.join("scripts/Coin.hor")).expect("the script of the coins");
     let turns = "me.scale = vec2(cos(this.time * 4), 1);";

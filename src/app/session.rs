@@ -635,7 +635,7 @@ impl super::HexApp {
         self.session_state.controller.mark_dirty();
         // The workspace's `.hex/settings.hor` may override anything: apply it now, not at the poll.
         self.preferences_refresh();
-        self.script_runs_opened(folder);
+        self.project_page_opened(folder);
     }
 
     /// The first folder of the workspace is another one now, or there is none any more. Its settings count, and those of

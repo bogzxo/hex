@@ -31,7 +31,7 @@ use horizon_text::{TextDocument, TextEdit, TextPosition};
 use super::shell::NoticeSeverity;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::DiagnosticItem;
-use crate::settings::ExtensionSettingsGroup;
+use crate::settings::{ExtensionSettingsGroup, SettingsPanelTab};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
 use crate::extensions::{
@@ -910,7 +910,7 @@ impl super::HexApp {
 
         let manager_actions = manager_id
             .and_then(|id| self.ui.get_mut::<ExtensionsManagerView>(id))
-            .map(ExtensionsManagerView::take_actions)
+            .map(|manager| manager.take_actions())
             .unwrap_or_default();
         let view_actions = self
             .with_center_ui(|center_ui| {
@@ -923,11 +923,17 @@ impl super::HexApp {
 
         for action in manager_actions {
             match action {
-                ManagerAction::DismissNotice(idx) => {
-                    if idx < self.extensions_state.notices.len() {
-                        self.extensions_state.notices.remove(idx);
-                    }
+                ManagerAction::ForgetNotices { extension_id } => {
+                    self.extensions_state.notices.retain(|notice| notice.is_quiet_note() || !notice.is_of(&extension_id));
                     self.extensions_state.manager_dirty = true;
+                }
+                ManagerAction::OpenFiles(folder) => self.extensions_open_files_of(&folder),
+                ManagerAction::OpenFolder => {
+                    self.extensions_own_run_command(own::OPEN_FOLDER);
+                }
+                ManagerAction::New => self.new_project_open(Some(("hidl", "extension"))),
+                ManagerAction::ShowAgents => {
+                    self.shell_open_settings_at(SettingsPanelTab::Preferences, Some(crate::settings::AGENTS));
                 }
                 other => {
                     let needs_snapshot = matches!(

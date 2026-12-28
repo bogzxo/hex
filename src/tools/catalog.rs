@@ -403,6 +403,13 @@ impl ServerCatalog {
         }
     }
 
+    /// Adds a tool, in place of the one with the same id.
+    #[cfg(test)]
+    pub fn register_tool(&mut self, tool: ToolRequirement) {
+        self.tools.retain(|known| known.id != tool.id);
+        self.tools.push(tool);
+    }
+
     /// Adds or replaces a server entry (preserving order when replacing).
     pub fn register_server(&mut self, spec: LanguageServerSpec) {
         if let Some(existing) = self
@@ -476,6 +483,9 @@ impl ServerCatalog {
                 summary.compile_commands = Some(path.clone());
             } else if lower == "tsconfig.json" || lower == "jsconfig.json" {
                 summary.tsconfigs.push(path.clone());
+                push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
+            } else if lower == "package.json" {
+                // A project of plain JavaScript has nothing else.
                 push_unique(&mut summary.project_kinds, ProjectKind::NodeTypeScript);
             } else if lower == "pyproject.toml"
                 || lower == "setup.py"
@@ -1333,6 +1343,32 @@ pub fn default_tool_requirements() -> Vec<ToolRequirement> {
                 None,
             ),
             download_url: Some("https://dlang.org/download.html".into()),
+        },
+        ToolRequirement {
+            id: "clang".into(),
+            name: "Clang".into(),
+            command: "clang".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "The compiler of LLVM for C and C++, with clangd beside it.".into(),
+            install_command: platform_choice(
+                Some("winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements"),
+                Some("xcode-select --install"),
+                None,
+            ),
+            download_url: Some("https://releases.llvm.org/download.html".into()),
+        },
+        ToolRequirement {
+            id: "gcc".into(),
+            name: "GCC".into(),
+            command: "gcc".into(),
+            args: s(&["--version"]),
+            min_version: None,
+            needs: vec![],
+            about: "The compiler of GNU for C and C++.".into(),
+            install_command: None,
+            download_url: Some("https://gcc.gnu.org/install/binaries.html".into()),
         },
         ToolRequirement {
             id: "cmake".into(),

@@ -1,771 +1,176 @@
-//! Three-stage guided toolchain & language server setup planner (port of C# `HexServerSetup.cs`).
-//!
-//! Pure planning functions (`steps_for`, `runnable_in_order`, `detect_project_facts`) perform no
-//! spawning or network I/O. Background probing (`SetupProbe`) and sequential installation
-//! (`SetupRunner`) execute off-thread without a console window on Windows and stream output lines
-//! over an `mpsc::Receiver` so the UI thread never blocks.
+//! Looks for what the languages need, and runs the commands that install what is missing. Both work beside the window, and nothing
+//! is installed that nobody asked for.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::Duration;
 
-use crate::tools::catalog::{
-    LanguageServerSpec, ServerCatalog, ToolRequirement, find_version, is_newer_version,
-    locate_in_dirs, refreshed_process_path,
-};
+use crate::tools::catalog::{DebugAdapterSpec, ServerCatalog, find_version, locate_in_dirs, refreshed_process_path};
+use crate::tools::debuggers;
+use crate::tools::languages::DEBUGPY;
+use crate::tools::languages::folder::Folder;
 use crate::tools::lifecycle::ServerPolicy;
 use crate::tools::programs::{self, Real};
 
-/// Stage of a setup step in the dependency pipeline: `Environment -> Server -> Project`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum SetupStepKind {
-    Environment,
-    Server,
-    Project,
-}
+/// How many programs are asked for their versions at the same time.
+const AT_ONCE: usize = 6;
+/// How often somebody who waits for a program looks whether it is stopped.
+const LOOK: Duration = Duration::from_millis(50);
 
-impl SetupStepKind {
-    pub const fn stage_label(self) -> &'static str {
-        match self {
-            Self::Environment => "1. Environment",
-            Self::Server => "2. Language Server",
-            Self::Project => "3. Project Readiness",
-        }
-    }
-}
-
-/// Visual and execution state of a setup step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SetupState {
-    Checking,
-    Ready,
-    Needed,
-    Optional,
-    Outdated,
-    Running,
-    Queued,
-    Failed,
-    Blocked,
-    Manual,
-}
-
-impl SetupState {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Checking => "Checking",
-            Self::Ready => "Ready",
-            Self::Needed => "Needed",
-            Self::Optional => "Optional",
-            Self::Outdated => "Outdated",
-            Self::Running => "Running",
-            Self::Queued => "Queued",
-            Self::Failed => "Failed",
-            Self::Blocked => "Blocked",
-            Self::Manual => "Manual",
-        }
-    }
-
-    pub const fn is_problem(self) -> bool {
-        matches!(
-            self,
-            Self::Needed | Self::Outdated | Self::Failed | Self::Blocked | Self::Manual
-        )
-    }
-
-    pub const fn is_runnable(self) -> bool {
-        matches!(self, Self::Needed | Self::Outdated | Self::Failed)
-    }
-}
-
-/// Discovered binary & version metadata for a prerequisite tool or language server.
+/// A program that was looked for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SetupFound {
-    pub id: String,
+pub struct Program {
     pub path: Option<PathBuf>,
     pub version: Option<String>,
-    pub latest_version: Option<String>,
-    pub probe_done: bool,
 }
 
-/// One workspace project readiness finding produced by [`detect_project_facts`].
+/// What is there on this computer and in the folder, by the names of the catalog.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub tools: HashMap<String, Program>,
+    pub servers: HashMap<String, Program>,
+    pub debuggers: HashMap<String, Program>,
+    pub folder: Folder,
+}
+
+/// What wakes the window when a thread has something to say.
+pub type Wake = Option<Arc<dyn Fn() + Send + Sync>>;
+
+/// What a step of an installation does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectFact {
-    pub key: String,
-    pub title: String,
-    pub detail: String,
-    pub ok: bool,
-    pub command: Option<String>,
-    pub cwd: Option<PathBuf>,
+pub enum Does {
+    Run { command: String, folder: Option<PathBuf> },
+    /// Gets the debugger that stands in for this adapter.
+    Fetch(String),
 }
 
-/// One actionable step in the 3-stage setup pipeline for a language server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetupStep {
-    pub id: String,
-    pub kind: SetupStepKind,
-    pub title: String,
-    pub detail: String,
-    pub state: SetupState,
-    pub version: Option<String>,
-    pub path: Option<PathBuf>,
-    pub command: Option<String>,
-    pub url: Option<String>,
-    pub cwd: Option<PathBuf>,
-    pub blocked_by: Option<String>,
+pub struct Step {
+    pub name: String,
+    /// `Installing Pyright`, as long as it is at work.
+    pub at_work: String,
+    pub does: Does,
 }
 
-/// Events emitted by background version/path probes.
-#[derive(Debug, Clone)]
-pub struct SetupProbeResult {
-    pub tools: HashMap<String, SetupFound>,
-    pub servers: HashMap<String, SetupFound>,
-    pub project_facts: HashMap<String, Vec<ProjectFact>>,
-}
-
-/// Events streamed by the sequential background installer.
-#[derive(Debug, Clone)]
-pub enum SetupRunnerEvent {
-    Started {
-        step_id: String,
-        title: String,
-        command: String,
-    },
-    Output {
-        step_id: String,
-        line: String,
-        is_stderr: bool,
-    },
-    Finished {
-        step_id: String,
-        ok: bool,
-        exit_code: Option<i32>,
-    },
-    AllDone,
-}
-
-/// One queued install/restore command for [`SetupRunner`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SetupRunItem {
-    pub step_id: String,
-    pub title: String,
-    pub command: String,
-    pub cwd: Option<PathBuf>,
-}
-
-/// Builds the full 3-stage setup plan (`Environment -> Server -> Project`) for `spec`.
-pub fn steps_for(
-    spec: &LanguageServerSpec,
-    catalog: &ServerCatalog,
-    tools_found: &HashMap<String, SetupFound>,
-    servers_found: &HashMap<String, SetupFound>,
-    project_facts: &[ProjectFact],
-    running_step: Option<&str>,
-    queued_steps: &[String],
-    failed_steps: &HashMap<String, String>,
-) -> Vec<SetupStep> {
-    let mut steps = Vec::new();
-    let mut env_blocker: Option<String> = None;
-
-    // Stage 1: Required prerequisite tools (recursive `needs` flattened first).
-    let mut ordered_req: Vec<&ToolRequirement> = Vec::new();
-    for tool_id in &spec.tools {
-        collect_tool_deps(tool_id, catalog, &mut ordered_req);
+impl Step {
+    #[must_use]
+    pub fn install(name: impl Into<String>, does: Does) -> Self {
+        let name = name.into();
+        Self { at_work: format!("Installing {name}"), name, does }
     }
 
-    for req in ordered_req {
-        let found = tools_found.get(&req.id);
-        let version = found.and_then(|f| f.version.clone());
-        let path = found.and_then(|f| f.path.clone());
-        let is_installed = path.is_some();
-        let meets_min = match (&version, &req.min_version) {
-            (Some(v), Some(min)) => !is_newer_version(min, v),
-            (Some(_), None) => true,
-            (None, Some(_)) => !is_installed,
-            (None, None) => true,
-        };
-
-        let mut state = if running_step == Some(req.id.as_str()) {
-            SetupState::Running
-        } else if queued_steps.iter().any(|q| q == &req.id) {
-            SetupState::Queued
-        } else if failed_steps.contains_key(&req.id) {
-            SetupState::Failed
-        } else if found.is_none_or(|f| !f.probe_done) {
-            SetupState::Checking
-        } else if is_installed && meets_min {
-            SetupState::Ready
-        } else if is_installed {
-            SetupState::Outdated
-        } else if req.install_command.is_some() {
-            SetupState::Needed
-        } else {
-            SetupState::Manual
-        };
-
-        let blocked_by = if !matches!(
-            state,
-            SetupState::Ready | SetupState::Running | SetupState::Queued
-        ) {
-            req.needs.iter().find_map(|dep| {
-                let dep_ok = tools_found
-                    .get(dep)
-                    .is_some_and(|f| f.probe_done && f.path.is_some());
-                (!dep_ok).then(|| dep.clone())
-            })
-        } else {
-            None
-        };
-        if blocked_by.is_some() {
-            state = SetupState::Blocked;
-        }
-
-        let detail = if let Some(err) = failed_steps.get(&req.id) {
-            err.clone()
-        } else if let Some(ref blocker) = blocked_by {
-            format!("Waiting for {blocker} first.")
-        } else if state == SetupState::Outdated {
-            let min = req.min_version.as_deref().unwrap_or("newer");
-            format!(
-                "Found {} (needs {min}+). {}",
-                version.as_deref().unwrap_or("unknown"),
-                req.about
-            )
-        } else if state == SetupState::Ready {
-            match (&version, &path) {
-                (Some(v), Some(p)) => format!("v{v} at {}", p.display()),
-                (None, Some(p)) => p.display().to_string(),
-                _ => req.about.clone(),
-            }
-        } else {
-            req.about.clone()
-        };
-
-        if matches!(
-            state,
-            SetupState::Needed
-                | SetupState::Outdated
-                | SetupState::Failed
-                | SetupState::Blocked
-                | SetupState::Manual
-        ) && env_blocker.is_none()
-        {
-            env_blocker = Some(req.name.clone());
-        }
-
-        steps.push(SetupStep {
-            id: req.id.clone(),
-            kind: SetupStepKind::Environment,
-            title: req.name.clone(),
-            detail,
-            state,
-            version,
-            path,
-            command: req.install_command.clone(),
-            url: req.download_url.clone(),
-            cwd: None,
-            blocked_by,
-        });
-    }
-
-    // Optional prerequisite tools (never block Stage 2).
-    for tool_id in &spec.tools_optional {
-        let Some(req) = catalog.tools().iter().find(|t| t.id == *tool_id) else {
-            continue;
-        };
-        let found = tools_found.get(&req.id);
-        let path = found.and_then(|f| f.path.clone());
-        let version = found.and_then(|f| f.version.clone());
-        let state = if running_step == Some(req.id.as_str()) {
-            SetupState::Running
-        } else if queued_steps.iter().any(|q| q == &req.id) {
-            SetupState::Queued
-        } else if failed_steps.contains_key(&req.id) {
-            SetupState::Failed
-        } else if found.is_none_or(|f| !f.probe_done) {
-            SetupState::Checking
-        } else if path.is_some() {
-            SetupState::Ready
-        } else {
-            SetupState::Optional
-        };
-        let detail = if state == SetupState::Ready {
-            match (&version, &path) {
-                (Some(v), Some(p)) => format!("v{v} at {}", p.display()),
-                (None, Some(p)) => p.display().to_string(),
-                _ => req.about.clone(),
-            }
-        } else {
-            format!("Optional: {}", req.about)
-        };
-        steps.push(SetupStep {
-            id: req.id.clone(),
-            kind: SetupStepKind::Environment,
-            title: format!("{} (Optional)", req.name),
-            detail,
-            state,
-            version,
-            path,
-            command: req.install_command.clone(),
-            url: req.download_url.clone(),
-            cwd: None,
-            blocked_by: None,
-        });
-    }
-
-    // Stage 2: Language Server binary.
-    let srv_step_id = format!("server:{}", spec.name);
-    let srv_found = servers_found.get(&spec.name);
-    let srv_path = srv_found.and_then(|f| f.path.clone());
-    let srv_version = srv_found.and_then(|f| f.version.clone());
-    let srv_latest = srv_found.and_then(|f| f.latest_version.clone());
-    let srv_outdated = match (&srv_version, &srv_latest) {
-        (Some(cur), Some(latest)) => is_newer_version(latest, cur),
-        _ => false,
-    };
-    let srv_cmd = if srv_path.is_some() && srv_outdated {
-        spec.update.clone().or_else(|| spec.install.clone())
-    } else {
-        spec.install.clone()
-    };
-    let srv_blocked = srv_path.is_none() && env_blocker.is_some();
-    // One that was asked for its version and says none doesn't run, so it isn't ready.
-    let srv_broken_probe =
-        srv_path.is_some() && spec.version_args.is_some() && srv_version.is_none();
-    let srv_state = if running_step == Some(srv_step_id.as_str()) {
-        SetupState::Running
-    } else if queued_steps.iter().any(|q| q == &srv_step_id) {
-        SetupState::Queued
-    } else if failed_steps.contains_key(&srv_step_id) {
-        SetupState::Failed
-    } else if srv_found.is_none_or(|f| !f.probe_done) {
-        SetupState::Checking
-    } else if spec.name == crate::tools::hidl::HIDL_SERVER_NAME && srv_path.is_some() {
-        SetupState::Ready
-    } else if srv_path.is_some() && !srv_broken_probe && !srv_outdated {
-        SetupState::Ready
-    } else if srv_path.is_some() && !srv_broken_probe {
-        SetupState::Outdated
-    } else if srv_blocked {
-        SetupState::Blocked
-    } else if srv_cmd.is_some() {
-        SetupState::Needed
-    } else {
-        SetupState::Manual
-    };
-    let srv_detail = if let Some(err) = failed_steps.get(&srv_step_id) {
-        err.clone()
-    } else if srv_blocked {
-        format!(
-            "Install {} first.",
-            env_blocker.as_deref().unwrap_or("the required runtime")
-        )
-    } else if srv_broken_probe {
-        format!(
-            "Found at {} but version check failed (component may not be installed). {}",
-            srv_path
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
-            spec.about
-        )
-    } else if srv_state == SetupState::Ready {
-        match (&srv_version, &srv_path) {
-            (Some(v), Some(p)) => format!("v{v} at {}", p.display()),
-            (None, Some(p)) => p.display().to_string(),
-            _ => spec.about.clone(),
-        }
-    } else if srv_state == SetupState::Outdated {
-        format!(
-            "Found {}, latest {}. {}",
-            srv_version.as_deref().unwrap_or("installed"),
-            srv_latest.as_deref().unwrap_or("newer"),
-            spec.about
-        )
-    } else {
-        spec.about.clone()
-    };
-
-    steps.push(SetupStep {
-        id: srv_step_id,
-        kind: SetupStepKind::Server,
-        title: spec.command.clone(),
-        detail: srv_detail,
-        state: srv_state,
-        version: srv_version,
-        path: srv_path.clone(),
-        command: srv_cmd,
-        url: spec.releases_page(),
-        cwd: None,
-        blocked_by: srv_blocked.then(|| env_blocker.clone()).flatten(),
-    });
-
-    // Stage 3: Project Readiness facts.
-    let server_ready = matches!(srv_state, SetupState::Ready | SetupState::Outdated);
-    for fact in project_facts {
-        let step_id = format!("project:{}:{}", spec.name, fact.key);
-        let state = if running_step == Some(step_id.as_str()) {
-            SetupState::Running
-        } else if queued_steps.iter().any(|q| q == &step_id) {
-            SetupState::Queued
-        } else if failed_steps.contains_key(&step_id) {
-            SetupState::Failed
-        } else if fact.ok {
-            SetupState::Ready
-        } else if !server_ready && env_blocker.is_some() {
-            SetupState::Blocked
-        } else if fact.command.is_some() {
-            SetupState::Needed
-        } else {
-            SetupState::Optional
-        };
-        let detail = failed_steps
-            .get(&step_id)
-            .cloned()
-            .unwrap_or_else(|| fact.detail.clone());
-        steps.push(SetupStep {
-            id: step_id,
-            kind: SetupStepKind::Project,
-            title: fact.title.clone(),
-            detail,
-            state,
-            version: None,
-            path: None,
-            command: fact.command.clone(),
-            url: None,
-            cwd: fact.cwd.clone(),
-            blocked_by: (state == SetupState::Blocked)
-                .then(|| env_blocker.clone())
-                .flatten(),
-        });
-    }
-
-    steps
-}
-
-fn collect_tool_deps<'a>(
-    tool_id: &str,
-    catalog: &'a ServerCatalog,
-    out: &mut Vec<&'a ToolRequirement>,
-) {
-    if out.iter().any(|t| t.id == tool_id) {
-        return;
-    }
-    let Some(req) = catalog.tools().iter().find(|t| t.id == tool_id) else {
-        return;
-    };
-    for dep in &req.needs {
-        collect_tool_deps(dep, catalog, out);
-    }
-    if !out.iter().any(|t| t.id == tool_id) {
-        out.push(req);
-    }
-}
-
-/// Returns the ordered queue of runnable steps for `"Set Up Everything"`.
-/// Stops immediately before any `Manual` prerequisite or server so dependent steps never run blindly.
-pub fn runnable_in_order(steps: &[SetupStep]) -> Vec<SetupRunItem> {
-    let mut out = Vec::new();
-    for step in steps {
-        if step.state == SetupState::Manual
-            && matches!(
-                step.kind,
-                SetupStepKind::Environment | SetupStepKind::Server
-            )
-        {
-            break;
-        }
-        let actionable = step.state.is_runnable()
-            || (step.state == SetupState::Blocked
-                && matches!(
-                    step.kind,
-                    SetupStepKind::Environment | SetupStepKind::Server
-                )
-                && step.command.is_some());
-        if actionable && let Some(cmd) = step.command.clone() {
-            out.push(SetupRunItem {
-                step_id: step.id.clone(),
-                title: step.title.clone(),
-                command: cmd,
-                cwd: step.cwd.clone(),
-            });
+    /// The command, if it is one that somebody could run too.
+    #[must_use]
+    pub fn line(&self) -> Option<&str> {
+        match &self.does {
+            Does::Run { command, .. } => Some(command),
+            Does::Fetch(_) => None,
         }
     }
-    out
 }
 
-/// Computes Stage 3 workspace readiness facts for `spec` under `root` (filesystem checks only).
-pub fn detect_project_facts(spec: &LanguageServerSpec, root: Option<&Path>) -> Vec<ProjectFact> {
-    let Some(root) = root.filter(|p| p.is_dir()) else {
-        return Vec::new();
-    };
-    let mut facts = Vec::new();
-    for check in &spec.project_checks {
-        match check.as_str() {
-            "dotnet-project" => {
-                let has_proj = has_file_matching(root, 2, &|name| {
-                    let l = name.to_ascii_lowercase();
-                    l.ends_with(".csproj")
-                        || l.ends_with(".fsproj")
-                        || l.ends_with(".sln")
-                        || l.ends_with(".slnx")
-                });
-                facts.push(ProjectFact {
-                    key: "dotnet-project".into(),
-                    title: ".NET project or solution".into(),
-                    detail: if has_proj {
-                        "Found .csproj / .sln file in workspace.".into()
-                    } else {
-                        "No .csproj or .sln found; csharp-ls requires a .NET project.".into()
-                    },
-                    ok: has_proj,
-                    command: None,
-                    cwd: Some(root.to_path_buf()),
-                });
-            }
-            "dotnet-restore" => {
-                let proj_dir = find_first_dir_with(root, 2, &|name| {
-                    let l = name.to_ascii_lowercase();
-                    l.ends_with(".csproj") || l.ends_with(".fsproj")
-                });
-                let restored = proj_dir
-                    .as_ref()
-                    .is_some_and(|d| d.join("obj").join("project.assets.json").is_file());
-                let has_any = proj_dir.is_some();
-                facts.push(ProjectFact {
-                    key: "dotnet-restore".into(),
-                    title: "NuGet packages restored".into(),
-                    detail: if restored {
-                        "obj/project.assets.json is present.".into()
-                    } else if has_any {
-                        "Run dotnet restore so Roslyn resolves project references.".into()
-                    } else {
-                        "No .csproj detected to restore.".into()
-                    },
-                    ok: restored || !has_any,
-                    command: (has_any && !restored).then(|| "dotnet restore".to_owned()),
-                    cwd: proj_dir.or_else(|| Some(root.to_path_buf())),
-                });
-            }
-            "compile-commands" => {
-                let has_cmake = root.join("CMakeLists.txt").is_file();
-                let has_cc = root.join("compile_commands.json").is_file()
-                    || root.join("build").join("compile_commands.json").is_file();
-                if has_cmake || has_cc {
-                    facts.push(ProjectFact {
-                        key: "compile-commands".into(),
-                        title: "compile_commands.json".into(),
-                        detail: if has_cc {
-                            "Found compile_commands.json for clangd.".into()
-                        } else {
-                            "Generate compile_commands.json with CMake so clangd knows include paths.".into()
-                        },
-                        ok: has_cc,
-                        command: (!has_cc).then(|| {
-                            "cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned()
-                        }),
-                        cwd: Some(root.to_path_buf()),
-                    });
-                }
-            }
-            "tsconfig" => {
-                let has_ts =
-                    root.join("tsconfig.json").is_file() || root.join("jsconfig.json").is_file();
-                facts.push(ProjectFact {
-                    key: "tsconfig".into(),
-                    title: "tsconfig.json / jsconfig.json".into(),
-                    detail: if has_ts {
-                        "Project configuration found.".into()
-                    } else {
-                        "No tsconfig.json at root (optional for single-file JS/TS).".into()
-                    },
-                    ok: has_ts,
-                    command: None,
-                    cwd: Some(root.to_path_buf()),
-                });
-            }
-            "dub-project" => {
-                let has_dub = root.join("dub.json").is_file() || root.join("dub.sdl").is_file();
-                facts.push(ProjectFact {
-                    key: "dub-project".into(),
-                    title: "DUB project manifest".into(),
-                    detail: if has_dub {
-                        "Found dub.json / dub.sdl.".into()
-                    } else {
-                        "No dub.json or dub.sdl found (optional for standalone .d files).".into()
-                    },
-                    ok: has_dub,
-                    command: None,
-                    cwd: Some(root.to_path_buf()),
-                });
-            }
-            "go-module" => {
-                let has_go_mod = root.join("go.mod").is_file() || root.join("go.work").is_file();
-                facts.push(ProjectFact {
-                    key: "go-module".into(),
-                    title: "Go module (go.mod)".into(),
-                    detail: if has_go_mod {
-                        "Found go.mod / go.work.".into()
-                    } else {
-                        "No go.mod found at workspace root.".into()
-                    },
-                    ok: has_go_mod,
-                    command: None,
-                    cwd: Some(root.to_path_buf()),
-                });
-            }
-            "python-environment" => {
-                let has_venv = root.join(".venv").is_dir() || root.join("venv").is_dir();
-                let has_cfg = root.join("pyproject.toml").is_file()
-                    || root.join("requirements.txt").is_file();
-                facts.push(ProjectFact {
-                    key: "python-environment".into(),
-                    title: "Python environment".into(),
-                    detail: if has_venv {
-                        "Virtual environment (.venv) detected.".into()
-                    } else if has_cfg {
-                        "Found pyproject.toml / requirements.txt (using system Python).".into()
-                    } else {
-                        "Using system Python interpreter.".into()
-                    },
-                    ok: true,
-                    command: None,
-                    cwd: Some(root.to_path_buf()),
-                });
-            }
-            _ => {}
-        }
-    }
-
-    if spec.name == "rust" {
-        let has_cargo = root.join("Cargo.toml").is_file();
-        facts.push(ProjectFact {
-            key: "cargo-toml".into(),
-            title: "Cargo.toml manifest".into(),
-            detail: if has_cargo {
-                "Cargo workspace manifest detected.".into()
-            } else {
-                "No Cargo.toml at workspace root.".into()
-            },
-            ok: has_cargo,
-            command: None,
-            cwd: Some(root.to_path_buf()),
-        });
-    }
-    facts
+/// What to ask a program that was found for.
+enum Asked<'a> {
+    Tool(&'a str),
+    Server(&'a str),
+    Debugger(&'a str),
 }
 
-fn has_file_matching(root: &Path, max_depth: usize, predicate: &dyn Fn(&str) -> bool) -> bool {
-    find_first_dir_with(root, max_depth, predicate).is_some()
-}
-
-fn find_first_dir_with(
-    dir: &Path,
-    depth_left: usize,
-    predicate: &dyn Fn(&str) -> bool,
-) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut subdirs = Vec::new();
-    for entry in entries.flatten() {
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => continue,
-        };
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if ft.is_file() && predicate(&name_str) {
-            return Some(dir.to_path_buf());
-        }
-        if ft.is_dir() && depth_left > 0 {
-            let lower = name_str.to_ascii_lowercase();
-            if !matches!(
-                lower.as_str(),
-                ".git" | "target" | "node_modules" | "bin" | "obj" | ".venv" | "venv"
-            ) {
-                subdirs.push(entry.path());
-            }
-        }
-    }
-    for sub in subdirs {
-        if let Some(found) = find_first_dir_with(&sub, depth_left - 1, predicate) {
-            return Some(found);
-        }
-    }
-    None
-}
-
-/// Spawns a non-blocking background probe across all catalog tools, servers, and project checks. The project in `root`
-/// only decides which programs are started for their versions where `policy` trusts it.
-pub fn spawn_probe(catalog: &ServerCatalog, policy: &ServerPolicy, root: Option<PathBuf>) -> Receiver<SetupProbeResult> {
-    let policy = policy.clone();
-    let tools = catalog.tools().to_vec();
-    let servers = catalog.servers().to_vec();
-    let (tx, rx) = mpsc::channel();
+/// Looks for all tools, servers and debuggers and reads the folder in `root`. The project in it only decides which programs are
+/// started for their versions where `policy` trusts it. `adapter_paths` are the debuggers of the settings.
+pub fn look(catalog: &ServerCatalog, policy: &ServerPolicy, adapter_paths: BTreeMap<String, String>, root: Option<PathBuf>, wake: Wake) -> Receiver<Found> {
+    let (policy, catalog) = (policy.clone(), catalog.clone());
+    let (tell, found) = mpsc::channel();
     thread::spawn(move || {
         let path_env = refreshed_process_path();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
+        let trusted = root.as_deref().filter(|root| policy.trusts(root));
         // A server that rustup only stands in for isn't there.
-        let real = |server: &str, found: PathBuf| match programs::real(&found, root.as_deref().filter(|root| policy.is_server_enabled(server) && policy.trusts(root))) {
+        let real = |server: &str, found: PathBuf| match programs::real(&found, trusted.filter(|_| policy.is_server_enabled(server))) {
             Real::Here(path) => Some(path),
             Real::NotInstalled(_) | Real::NoAnswer => None,
         };
-
-        let mut tools_out = HashMap::new();
-        for req in &tools {
-            let path = locate_in_dirs(&req.command, &dirs).filter(|found| programs::is_for_this_run(found));
-            let version = path
-                .as_deref()
-                .and_then(|p| probe_version(p, &req.args, &path_env));
-            tools_out.insert(
-                req.id.clone(),
-                SetupFound {
-                    id: req.id.clone(),
-                    path,
-                    version,
-                    latest_version: None,
-                    probe_done: true,
-                },
-            );
-        }
-
-        let mut servers_out = HashMap::new();
-        let mut facts_out = HashMap::new();
-        for spec in &servers {
-            let path = if spec.name == crate::tools::hidl::HIDL_SERVER_NAME {
-                crate::tools::hidl::resolve_hidl_binary(Some(&spec.command))
-            } else {
-                let found = locate_in_dirs(&spec.command, &dirs).filter(|found| programs::is_for_this_run(found));
-                found.and_then(|found| real(&spec.name, found))
-            };
-            let version = match (&path, &spec.version_args) {
-                (Some(p), Some(args)) => probe_version(p, args, &path_env),
-                _ => None,
-            };
-            servers_out.insert(
-                spec.name.clone(),
-                SetupFound {
-                    id: spec.name.clone(),
-                    path,
-                    version,
-                    latest_version: None,
-                    probe_done: true,
-                },
-            );
-            let facts = detect_project_facts(spec, root.as_deref());
-            if !facts.is_empty() {
-                facts_out.insert(spec.name.clone(), facts);
+        let is_ours = |found: &PathBuf| programs::is_for_this_run(found);
+        let folder = || root.as_deref().map(|root| Folder::read(root, trusted.is_some(), &catalog)).unwrap_or_default();
+        let look_for = |asked: &Asked<'_>| -> Program {
+            match asked {
+                Asked::Tool(id) => {
+                    let Some(tool) = catalog.tools().iter().find(|tool| tool.id == *id) else { return Program::default() };
+                    let path = locate_in_dirs(&tool.command, &dirs).filter(is_ours);
+                    let version = path.as_deref().and_then(|path| probe_version(path, &tool.args, &path_env));
+                    Program { path, version }
+                }
+                Asked::Server(name) => {
+                    let Some(spec) = catalog.server(name) else { return Program::default() };
+                    let command = policy.command_override(name).unwrap_or_else(|| catalog.command_for(spec));
+                    let path = if *name == crate::tools::hidl::HIDL_SERVER_NAME {
+                        crate::tools::hidl::resolve_hidl_binary(Some(command))
+                    } else {
+                        locate_in_dirs(command, &dirs).filter(is_ours).and_then(|found| real(name, found))
+                    };
+                    let version = path.as_deref().zip(spec.version_args.as_deref()).and_then(|(path, args)| probe_version(path, args, &path_env));
+                    Program { path, version }
+                }
+                Asked::Debugger(id) => {
+                    let Some(spec) = catalog.adapter(id) else { return Program::default() };
+                    find_debugger(spec, adapter_paths.get(*id).map(String::as_str), &dirs, &path_env)
+                }
             }
-        }
-
-        let _ = tx.send(SetupProbeResult {
-            tools: tools_out,
-            servers: servers_out,
-            project_facts: facts_out,
+        };
+        let tools = catalog.tools().iter().map(|tool| Asked::Tool(&tool.id));
+        let servers = catalog.servers().iter().map(|spec| Asked::Server(&spec.name));
+        let debuggers = catalog.adapters().iter().map(|spec| Asked::Debugger(&spec.id));
+        let left: Mutex<VecDeque<Asked<'_>>> = Mutex::new(tools.chain(servers).chain(debuggers).collect());
+        let all = Mutex::new(Found::default());
+        thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| loop {
+                    let next = left.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+                    let Some(asked) = next else { return };
+                    let program = look_for(&asked);
+                    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+                    match asked {
+                        Asked::Tool(id) => all.tools.insert(id.to_owned(), program),
+                        Asked::Server(name) => all.servers.insert(name.to_owned(), program),
+                        Asked::Debugger(id) => all.debuggers.insert(id.to_owned(), program),
+                    };
+                });
+            }
+            let folder = folder();
+            all.lock().unwrap_or_else(PoisonError::into_inner).folder = folder;
         });
+        let mut all = all.into_inner().unwrap_or_else(PoisonError::into_inner);
+        // The environment of the folder has a debugger of its own.
+        if let Some(environment) = all.folder.usable_python() {
+            let path = environment.has(DEBUGPY).then(|| environment.python.clone());
+            all.debuggers.insert(DEBUGPY.to_owned(), Program { path, version: None });
+        }
+        let _ = tell.send(all);
+        if let Some(wake) = wake {
+            wake();
+        }
     });
-    rx
+    found
+}
+
+/// A debugger as F5 would find it.
+fn find_debugger(spec: &DebugAdapterSpec, configured: Option<&str>, dirs: &[PathBuf], path_env: &std::ffi::OsStr) -> Program {
+    if spec.id == DEBUGPY {
+        let Some(python) = locate_in_dirs(configured.unwrap_or(&spec.command), dirs).filter(|found| programs::is_for_this_run(found)) else { return Program::default() };
+        let args = ["-c", "import debugpy; print(debugpy.__version__)"].map(str::to_owned);
+        let version = probe_version(&python, &args, path_env);
+        return Program { path: version.is_some().then_some(python), version };
+    }
+    // One that runs in Node is a script, which is the first of what Node is told.
+    let program = |spec: DebugAdapterSpec| spec.args.first().map(PathBuf::from).filter(|script| script.is_file()).unwrap_or_else(|| spec.command.into());
+    let found = debuggers::located(spec, configured).map(program);
+    Program { path: found.filter(|found| programs::is_for_this_run(found)), version: None }
 }
 
 fn probe_version(exe: &Path, args: &[String], path_env: &std::ffi::OsStr) -> Option<String> {
@@ -793,93 +198,143 @@ pub(crate) fn shell_command_for_exe(exe: &Path, args: &[String]) -> Command {
     cmd
 }
 
-/// Spawns a background sequential installer for `items`, hiding console windows on Windows.
-pub fn spawn_runner(items: Vec<SetupRunItem>) -> Receiver<SetupRunnerEvent> {
-    let (tx, rx) = mpsc::channel();
+/// How an installation goes on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The step of this number has begun.
+    Began(usize),
+    Said(String),
+    /// So many bytes of a download are there.
+    Got(u64),
+    Ended(Result<(), Option<i32>>),
+}
+
+/// An installation that is at work. When this is dropped its program is ended with all that it has started.
+#[derive(Debug)]
+pub struct Runner {
+    pub events: Receiver<Event>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Where the threads of an installation say what is new.
+#[derive(Clone)]
+struct Tell {
+    tell: Sender<Event>,
+    wake: Wake,
+}
+
+impl Tell {
+    fn send(&self, event: Event) {
+        if self.tell.send(event).is_ok()
+            && let Some(wake) = &self.wake
+        {
+            wake();
+        }
+    }
+}
+
+/// Does one step after the other, without a window, until one fails.
+#[must_use]
+pub fn run(steps: Vec<Step>, wake: Wake) -> Runner {
+    let (tell, events) = mpsc::channel();
+    let tell = Tell { tell, wake };
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
     thread::spawn(move || {
-        for item in items {
-            let path_env = refreshed_process_path();
-            let _ = tx.send(SetupRunnerEvent::Started {
-                step_id: item.step_id.clone(),
-                title: item.title.clone(),
-                command: item.command.clone(),
-            });
-
-            let mut cmd = build_install_command(&item.command);
-            cmd.env("PATH", &path_env)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            if let Some(ref cwd) = item.cwd
-                && cwd.is_dir()
-            {
-                cmd.current_dir(cwd);
-            }
-
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = tx.send(SetupRunnerEvent::Output {
-                        step_id: item.step_id.clone(),
-                        line: format!("Failed to start command: {err}"),
-                        is_stderr: true,
-                    });
-                    let _ = tx.send(SetupRunnerEvent::Finished {
-                        step_id: item.step_id.clone(),
-                        ok: false,
-                        exit_code: None,
-                    });
-                    break;
-                }
+        let stopped = || stopped.load(Ordering::Relaxed);
+        for (at, step) in steps.iter().enumerate() {
+            tell.send(Event::Began(at));
+            let done = match &step.does {
+                Does::Run { command, folder } => run_command(command, folder.as_deref(), &tell, &stopped),
+                Does::Fetch(adapter) => fetch(adapter, &tell, &stopped),
             };
-
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-            let tx_out = tx.clone();
-            let id_out = item.step_id.clone();
-            let out_handle = thread::spawn(move || {
-                if let Some(pipe) = stdout {
-                    for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                        let _ = tx_out.send(SetupRunnerEvent::Output {
-                            step_id: id_out.clone(),
-                            line,
-                            is_stderr: false,
-                        });
-                    }
-                }
-            });
-            let tx_err = tx.clone();
-            let id_err = item.step_id.clone();
-            let err_handle = thread::spawn(move || {
-                if let Some(pipe) = stderr {
-                    for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                        let _ = tx_err.send(SetupRunnerEvent::Output {
-                            step_id: id_err.clone(),
-                            line,
-                            is_stderr: true,
-                        });
-                    }
-                }
-            });
-
-            let status = child.wait().ok();
-            let _ = out_handle.join();
-            let _ = err_handle.join();
-
-            let ok = status.is_some_and(|s| s.success());
-            let code = status.and_then(|s| s.code());
-            let _ = tx.send(SetupRunnerEvent::Finished {
-                step_id: item.step_id.clone(),
-                ok,
-                exit_code: code,
-            });
-            if !ok {
-                break;
+            if stopped() {
+                return;
+            }
+            if done.is_err() {
+                tell.send(Event::Ended(done));
+                return;
             }
         }
-        let _ = tx.send(SetupRunnerEvent::AllDone);
+        tell.send(Event::Ended(Ok(())));
     });
-    rx
+    Runner { events, stop }
+}
+
+fn run_command(command: &str, folder: Option<&Path>, tell: &Tell, stopped: &dyn Fn() -> bool) -> Result<(), Option<i32>> {
+    let mut cmd = build_install_command(command);
+    // Installers write the `PATH` anew, and the next step may need what the last one brought.
+    cmd.env("PATH", refreshed_process_path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(folder) = folder.filter(|folder| folder.is_dir()) {
+        cmd.current_dir(folder);
+    }
+    let mut started = match programs::start(cmd) {
+        Ok(started) => started,
+        Err(why) => {
+            tell.send(Event::Said(why.to_string()));
+            return Err(None);
+        }
+    };
+    let (out, err) = (started.child.stdout.take(), started.child.stderr.take());
+    let readers = [out.map(|pipe| pass_on(pipe, tell)), err.map(|pipe| pass_on(pipe, tell))];
+    let status = loop {
+        match started.child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if !stopped() => thread::sleep(LOOK),
+            _ => return Err(None),
+        }
+    };
+    for reader in readers.into_iter().flatten() {
+        let _ = reader.join();
+    }
+    if status.success() { Ok(()) } else { Err(status.code()) }
+}
+
+/// Says each line of `pipe`.
+fn pass_on(pipe: impl Read + Send + 'static, tell: &Tell) -> thread::JoinHandle<()> {
+    let tell = tell.clone();
+    thread::spawn(move || {
+        let mut pipe = BufReader::new(pipe);
+        let mut line = Vec::new();
+        while pipe.read_until(b'\n', &mut line).is_ok_and(|count| count > 0) {
+            if let Some(line) = last_of(&String::from_utf8_lossy(&line)) {
+                tell.send(Event::Said(line.to_owned()));
+            }
+            line.clear();
+        }
+    })
+}
+
+/// What is left to read of a line that its program has written over and over, as they do for a bar or a turning stroke.
+fn last_of(line: &str) -> Option<&str> {
+    let parts = line.trim_end_matches(['\r', '\n']).rsplit('\r').map(str::trim_end);
+    parts.into_iter().find(|part| part.chars().any(char::is_alphanumeric))
+}
+
+fn fetch(adapter: &str, tell: &Tell, stopped: &dyn Fn() -> bool) -> Result<(), Option<i32>> {
+    let Some(download) = debuggers::download_for(adapter) else { return Err(None) };
+    let done = debuggers::fetch(download, || ());
+    loop {
+        match done.recv_timeout(LOOK) {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(why)) => {
+                tell.send(Event::Said(why));
+                return Err(None);
+            }
+            Err(RecvTimeoutError::Timeout) if !stopped() => {
+                if let Some(bytes) = debuggers::so_far(&download) {
+                    tell.send(Event::Got(bytes));
+                }
+            }
+            Err(_) => return Err(None),
+        }
+    }
 }
 
 fn build_install_command(command: &str) -> Command {
@@ -920,86 +375,50 @@ fn build_install_command(command: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn pipeline_blocks_server_until_environment_ready() {
-        let catalog = ServerCatalog::new();
-        let spec = catalog.server("csharp").expect("csharp spec");
-        let mut tools = HashMap::new();
-        tools.insert(
-            "dotnet".to_owned(),
-            SetupFound {
-                id: "dotnet".to_owned(),
-                path: None,
-                version: None,
-                latest_version: None,
-                probe_done: true,
-            },
-        );
-        let mut servers = HashMap::new();
-        servers.insert(
-            "csharp".to_owned(),
-            SetupFound {
-                id: "csharp".to_owned(),
-                path: None,
-                version: None,
-                latest_version: None,
-                probe_done: true,
-            },
-        );
-        let steps = steps_for(
-            spec,
-            &catalog,
-            &tools,
-            &servers,
-            &[],
-            None,
-            &[],
-            &HashMap::new(),
-        );
-        assert_eq!(steps[0].kind, SetupStepKind::Environment);
-        assert_eq!(steps[0].state, SetupState::Needed);
-        assert_eq!(steps[1].kind, SetupStepKind::Server);
-        assert_eq!(steps[1].state, SetupState::Blocked);
+    fn a_line_that_was_written_over_says_its_last_words() {
+        assert_eq!(last_of("  1.0 MB / 30 MB\r  12.0 MB / 30 MB\r\n"), Some("  12.0 MB / 30 MB"));
+        assert_eq!(last_of("   - \r   \\ \r\n"), None, "a turning stroke says nothing");
+        assert_eq!(last_of("Found Node.js\r\n"), Some("Found Node.js"));
+    }
 
-        let queue = runnable_in_order(&steps);
-        assert_eq!(queue.len(), 2);
-        assert_eq!(queue[0].step_id, "dotnet");
-        assert_eq!(queue[1].step_id, "server:csharp");
+    /// Waits for the end of an installation and has all that came before it.
+    fn all_of(runner: &Runner) -> Vec<Event> {
+        let mut events = Vec::new();
+        loop {
+            events.push(runner.events.recv_timeout(Duration::from_secs(30)).expect("it ends"));
+            if matches!(events.last(), Some(Event::Ended(_))) {
+                return events;
+            }
+        }
+    }
+
+    fn step(command: &str) -> Step {
+        Step::install("a", Does::Run { command: command.to_owned(), folder: None })
     }
 
     #[test]
-    fn runnable_in_order_stops_at_manual_prerequisite() {
-        let steps = vec![
-            SetupStep {
-                id: "manual-tool".into(),
-                kind: SetupStepKind::Environment,
-                title: "Manual SDK".into(),
-                detail: String::new(),
-                state: SetupState::Manual,
-                version: None,
-                path: None,
-                command: None,
-                url: None,
-                cwd: None,
-                blocked_by: None,
-            },
-            SetupStep {
-                id: "server:foo".into(),
-                kind: SetupStepKind::Server,
-                title: "foo-ls".into(),
-                detail: String::new(),
-                state: SetupState::Blocked,
-                version: None,
-                path: None,
-                command: Some("install foo".into()),
-                url: None,
-                cwd: None,
-                blocked_by: Some("Manual SDK".into()),
-            },
-        ];
-        assert!(runnable_in_order(&steps).is_empty());
+    fn the_first_step_that_fails_is_the_last_one() {
+        let done = all_of(&run(vec![step("echo first"), step("echo second")], None));
+        assert_eq!(done, [Event::Began(0), Event::Said("first".to_owned()), Event::Began(1), Event::Said("second".to_owned()), Event::Ended(Ok(()))]);
+        let failed = all_of(&run(vec![step("exit 7"), step("echo never")], None));
+        assert_eq!(failed, [Event::Began(0), Event::Ended(Err(Some(7)))]);
+    }
+
+    #[test]
+    fn an_installation_that_nobody_waits_for_ends() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let there = folder.path().join("there");
+        // It writes the file after three seconds, if it still runs then.
+        let wait = if cfg!(windows) { "ping -n 4 127.0.0.1 >nul" } else { "sleep 3" };
+        let step = Step::install("a", Does::Run { command: format!("echo begun&& {wait} && echo a> there"), folder: Some(folder.path().to_path_buf()) });
+        let runner = run(vec![step], None);
+        assert_eq!(runner.events.recv_timeout(Duration::from_secs(30)), Ok(Event::Began(0)));
+        assert_eq!(runner.events.recv_timeout(Duration::from_secs(30)), Ok(Event::Said("begun".to_owned())));
+        drop(runner);
+        thread::sleep(Duration::from_millis(4500));
+        assert!(!there.exists(), "it went on");
     }
 
     /// The `rust-toolchain.toml` of a project may name any folder of the computer, also one that came with the project.
@@ -1017,7 +436,7 @@ mod tests {
         tools.catalog.remove_server(crate::tools::hidl::HIDL_SERVER_NAME);
         tools.set_workspace_roots(Some(there.project.clone()), Vec::new());
         let probed = |tools: &Tools| {
-            let answer = spawn_probe(&tools.catalog, &tools.policy, Some(there.project.clone()));
+            let answer = look(&tools.catalog, &tools.policy, BTreeMap::new(), Some(there.project.clone()), None);
             let found = answer.recv_timeout(Duration::from_secs(60)).expect("an answer").servers.remove("rust").expect("Rust");
             (found.path.expect("a server"), found.version.expect("a version"))
         };
@@ -1040,39 +459,5 @@ mod tests {
         let (path, version) = probed(&tools);
         assert!(path.starts_with(&there.project) && version == "9.9.9", "{} {version}", path.display());
         assert!(there.projects_ran());
-    }
-
-    #[test]
-    fn detect_project_facts_reports_dotnet_and_cmake_state() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("hex_setup_facts_{nanos}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("App.csproj"), "<Project />").unwrap();
-        std::fs::write(
-            dir.join("CMakeLists.txt"),
-            "cmake_minimum_required(VERSION 3.20)",
-        )
-        .unwrap();
-
-        let catalog = ServerCatalog::new();
-        let cs_facts = detect_project_facts(catalog.server("csharp").unwrap(), Some(&dir));
-        assert!(cs_facts.iter().any(|f| f.key == "dotnet-project" && f.ok));
-        assert!(
-            cs_facts
-                .iter()
-                .any(|f| f.key == "dotnet-restore" && !f.ok && f.command.is_some())
-        );
-
-        let cpp_facts = detect_project_facts(catalog.server("cpp").unwrap(), Some(&dir));
-        assert!(
-            cpp_facts
-                .iter()
-                .any(|f| f.key == "compile-commands" && !f.ok && f.command.is_some())
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -202,13 +202,9 @@ func test_the_hero_takes_a_coin(): bool {
 /// path, a bare version and a bare `entry` function. Comments avoid colons because the Hex
 /// manifest form reads the file line by line.
 fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
-    let typing = match typing {
-        TypingMode::Loose => "loose",
-        TypingMode::Gradual => "checked",
-        TypingMode::Strict => "strict",
-    };
+    let typing = typing.as_str();
     let mut out = format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
+        "project {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
     );
     for line in GAME_FIELDS.lines() {
         out.push_str("    ");
@@ -313,8 +309,7 @@ mod tests {
             &parent,
             "Starter",
             "Starter",
-            TypingMode::Gradual,
-            "Aero Dark",
+            TypingMode::Checked,
         )
         .unwrap();
         assert_eq!(entry, root.join(ENTRY_SCENE));
@@ -341,8 +336,7 @@ mod tests {
         let project = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(project.contains("entry_scene: \"scenes/Main.scene.hor\""));
         assert!(project.contains("layers: [ground, actors, pickups]"));
-        let manifest = super::super::parse_project_hor(&project);
-        assert_eq!(manifest.name, "Starter");
+        assert_eq!(super::super::project_field(&project, "name"), Some("\"Starter\""));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));

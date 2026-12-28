@@ -207,7 +207,7 @@ impl HexApp {
             launch: chosen.and_then(|chosen| launches.iter().position(|launch| launch.id == chosen.id)),
             launches: launches.into_iter().map(|launch| (launch.id, launch.name)).collect(),
             breakpoints: debug.breakpoint_count(),
-            can_publish: self.primary_root().is_some_and(|root| crate::engine::publish::entry_scene(&root).is_some()),
+            can_publish: self.engine_publish_what().is_some(),
             can_time_travel: has_hidl,
         }
     }

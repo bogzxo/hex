@@ -8,8 +8,9 @@ pub(crate) mod bar;
 mod beside;
 mod biomes3d;
 mod clips;
-mod color_popover;
+mod color_value;
 mod conditions;
+mod curve_popover;
 mod document;
 mod environment3d;
 mod file_editor;
@@ -28,7 +29,7 @@ mod library3d;
 pub(crate) use library3d::Shelf;
 pub(crate) mod listing;
 mod marker_checks;
-mod marker_kinds;
+pub(crate) mod marker_kinds;
 mod marker_list;
 mod markers3d;
 mod lands;
@@ -90,7 +91,8 @@ use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
 use horizon_ui::look::parts;
 use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
-use color_popover::{Part, Popover};
+use color_value::Picking;
+use curve_popover::Popover;
 use document::{COMPONENTS, Document, Transform, Write, quoted, unquote, vector};
 use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
@@ -190,7 +192,8 @@ enum Hit {
     ClearConsole,
     ConsoleLocation(usize),
     ProfilerHint,
-    Popover(Part),
+    /// A point of a curve, 0 or 1.
+    Popover(usize),
     PopoverBody,
     PopoverClose,
     PopoverPreset(usize),
@@ -219,7 +222,6 @@ enum Hit {
     PlaceKind(String),
     NewKind,
     Listed(marker_list::Press),
-    KindDialog(marker_kinds::Press),
     Environment(environment3d::Press),
 }
 
@@ -647,7 +649,7 @@ enum Drag {
         before: String,
     },
     Popover {
-        part: Part,
+        part: usize,
         before: String,
     },
     /// The timeline, by the area that was hit.
@@ -748,6 +750,8 @@ pub(crate) struct EngineWorkspaceView {
     /// Where each prefab reference of the tree leads, until the files are listed again.
     located: RefCell<HashMap<String, Option<Rc<Path>>>>,
     popover: Option<Popover>,
+    /// The color that somebody chooses for a field in the card beside it.
+    picking: Option<Picking>,
     /// What a dragged asset would look like, for as long as it is dragged over.
     ghost: Option<Ghost>,
     /// Where an `Alt` click waits for the running game's answer.
@@ -764,7 +768,8 @@ pub(crate) struct EngineWorkspaceView {
     marks: markers3d::Held,
     list: marker_list::MarkerList,
     checks: marker_checks::Checks,
-    kind_dialog: Option<marker_kinds::KindDialog>,
+    /// The card with a kind of marker, which the program has open beside the list.
+    kind: marker_kinds::KindSlot,
     environment: environment3d::EnvironmentTab,
     /// An entity the view moves to once it has the scene.
     goes_to: Option<usize>,
@@ -849,6 +854,7 @@ impl EngineWorkspaceView {
             pictures: RefCell::new(None),
             located: RefCell::new(HashMap::new()),
             popover: None,
+            picking: None,
             ghost: None,
             pending_pick: None,
             play: PlayState::default(),
@@ -859,7 +865,7 @@ impl EngineWorkspaceView {
             marks: Default::default(),
             list: Default::default(),
             checks: Default::default(),
-            kind_dialog: None,
+            kind: Default::default(),
             environment: Default::default(),
             goes_to: None,
             play_from: None,
@@ -888,7 +894,8 @@ impl EngineWorkspaceView {
         self.viewport.reset_assets();
         self.play_document = None;
         (self.names, self.list, self.checks) = Default::default();
-        (self.kind_dialog, self.goes_to) = (None, None);
+        self.end_kind();
+        self.goes_to = None;
         *self.marks.get_mut() = Default::default();
         self.marks.get_mut().keeps = self.root.as_deref().map(markers3d::Keeps::read).unwrap_or_default();
         self.refresh_files();
@@ -1738,7 +1745,7 @@ impl EngineWorkspaceView {
 
     /// Where the pointer is, for what lights up below it. Nothing does below an open list, or while something is pulled.
     fn pointer(&self) -> Option<Vec2> {
-        self.hover.filter(|_| self.popup.is_none() && self.kind_dialog.is_none() && self.drag.is_none())
+        self.hover.filter(|_| self.popup.is_none() && self.drag.is_none())
     }
 
     fn hit(&self, point: Vec2) -> Option<Hit> {
@@ -2295,7 +2302,6 @@ impl EngineWorkspaceView {
             Hit::PlaceKind(kind) => self.place_kind(&kind),
             Hit::NewKind => self.new_kind(),
             Hit::Listed(press) => self.press_listed(press, double),
-            Hit::KindDialog(press) => self.press_kind(press),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
             Hit::SceneMenu => {
                 self.popup = match self.popup {
@@ -3262,12 +3268,12 @@ impl Widget for EngineWorkspaceView {
         true
     }
     fn accepts_text(&self) -> bool {
-        self.edit.is_some() || self.kind_dialog.is_some() || self.panes.accepts_text(&[&self.tree])
+        self.edit.is_some() || self.panes.accepts_text(&[&self.tree])
     }
     fn wants_tab(&self) -> bool {
         // One of several numbers, where it goes to the next.
         let is_typed = self.edit.as_ref().is_some_and(|editor| editor.axis.is_some());
-        is_typed || self.kind_dialog.is_some() || self.panes.keyboard().is_some()
+        is_typed || self.panes.keyboard().is_some()
     }
     fn accepts_scroll(&self) -> bool {
         true
@@ -3362,7 +3368,6 @@ impl Widget for EngineWorkspaceView {
             let thumb = self.thumbs.of(path);
             thumbs::paint(ctx.canvas, ctx.theme, ghost, &thumb, path, false, 0.7);
         }
-        self.paint_kind_dialog(ctx, area, &mut hits);
         *self.hits.borrow_mut() = hits;
         if self.thumbs.pending() {
             ctx.redraw_after(0.05);
@@ -3609,8 +3614,9 @@ impl Widget for EngineWorkspaceView {
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
-        if self.kind_dialog.is_some() {
-            return self.kind_event(ctx, event);
+        // A press beside the card with the colors keeps the one that was chosen, before anything else is changed.
+        if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Down) {
+            self.end_pick(true);
         }
         if self.point_at_text(ctx, event) {
             return;

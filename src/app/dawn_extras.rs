@@ -31,6 +31,7 @@ mod live;
 mod live_scratch;
 mod macros;
 mod note;
+pub(super) use self::note::NOTE_Z;
 pub(in crate::app) mod onboarding;
 mod picker;
 mod scratch;
@@ -250,6 +251,7 @@ impl HexApp {
             "dawn.carets_line_ends" => self.dawn_edit(|ed| ed.carets_at_line_ends()),
             // View
             "dawn.quick_note" => self.dawn_note_toggle(),
+            "view.show_tip" => self.dawn_show_tip(),
             "dawn.zen" => self.dawn_zen_toggle(),
             "dawn.focus" => self.dawn_stage_toggle(),
             "dawn.word_wrap" => self.dawn_switch("Word wrap", |settings| &mut settings.wrap_code),
@@ -287,6 +289,15 @@ impl HexApp {
             if self.extensions.list().iter().any(|rec| rec.is_active()) {
                 self.notify_extension_change(&path);
             }
+        }
+    }
+
+    /// The tooltip of what has the keyboard, for somebody who has no pointer on it. In code that is what the pointer would show there.
+    fn dawn_show_tip(&mut self) {
+        if self.shell_command_context().editor_focused {
+            self.queue.push(AppAction::RunCommand("lsp.hover".to_owned()));
+        } else if !self.ui.show_tip_of_focus() {
+            self.set_status("There is nothing to say about what has the keyboard", false);
         }
     }
 

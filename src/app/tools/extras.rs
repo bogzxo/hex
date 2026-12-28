@@ -459,6 +459,10 @@ impl super::super::HexApp {
                 return true;
             }
         }
+        if let Some(of) = cmd_id.strip_prefix(super::task_files::WRITE) {
+            self.tools_write_tasks_for(of);
+            return true;
+        }
         if cmd_id.starts_with(RUN_COMMAND_PREFIX) {
             self.tools_run_task_by_command(cmd_id);
             return true;
