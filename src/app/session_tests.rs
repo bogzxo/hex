@@ -77,7 +77,8 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     fs::create_dir_all(&home).expect("a home");
     let status = horizon_tooling::process::hidden(&exe)
         .args(["--exact", &format!("app::session_tests::{test}")])
-        .args(["--nocapture", "--test-threads=1"])
+        // Whoever starts a test that is ignored wants it to run. Its process would leave it out and end well.
+        .args(["--nocapture", "--test-threads=1", "--include-ignored"])
         .env(SANDBOX, &folder)
         .env("HEX_RUST_DATA_DIR", folder.join("data"))
         .env("HEX_NO_SINGLE_INSTANCE", "1")
