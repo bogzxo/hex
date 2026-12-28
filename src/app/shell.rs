@@ -1,6 +1,6 @@
 //! Shell integration for [`HexApp`]: the main menu bar, global shortcuts and key chords, and the
 //! command palette, all wired to the real [`CommandRouter`], [`Keybindings`](crate::settings::Keybindings),
-//! [`MainMenu`] and [`PaletteController`].
+//! [`MainMenu`] and [`CommandCatalog`].
 //!
 //! Every method here is a `pub(super)` method on `impl HexApp`, so the host in `app.rs` only has to
 //! hold one [`ShellState`] (`self.shell_state`) and call the methods at the points listed in the
@@ -34,7 +34,8 @@ use horizon_ui::commands::{KeyChord, KeyStroke, parse_chord};
 pub(super) use horizon_ui::notices::Words;
 use horizon_ui::{Action, WidgetId};
 
-use crate::app::engine_mode::window::{front_ui, picker_ui};
+use crate::app::dawn_extras::CURRENT;
+use crate::app::engine_mode::window::front_ui;
 use super::HexApp;
 use super::commands::{
     self, CHORD_WAIT_SECONDS, CommandContext, CommandOutcome, CommandRouter, canonical_command_id,
@@ -44,14 +45,9 @@ use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
 use crate::extensions::{ExtensionCommandInfo, Extensions};
 use crate::menus::MainMenu;
-use crate::palette::{
-    CommandSource, PaletteCommand, PaletteContext, PaletteController, PaletteOutcome,
-};
+use crate::palette::{CommandCatalog, CommandSource, PaletteCommand, PaletteContext};
 use crate::settings::{SettingsPanelTab, THEME};
 use crate::terminal::{Terminal, TerminalTabId};
-
-/// Drop from the top of the window to the top of the command palette card (`PaletteDrop = 88px`).
-const PALETTE_GAP: f32 = 56.0;
 
 /// What the text of the clipboard is wanted for. It comes a little after it was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,7 +65,7 @@ pub(super) enum ClipboardFor {
 pub(super) struct ShellState {
     router: CommandRouter,
     pub(super) menus: MainMenu,
-    pub(super) palette: PaletteController,
+    pub(super) palette: CommandCatalog,
     /// Whether Alt and a letter open a menu, as the bar was last told.
     takes_letters: Option<bool>,
     palette_dirty: bool,
@@ -137,11 +133,10 @@ impl HexApp {
     /// **Replaces** the `// Menu bar command actions` block in `drain_ui_actions` with
     /// `if self.shell_route_menu_action(widget, &action) { continue; }`.
     pub(super) fn shell_route_menu_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        // The status bar, the mode pills, the notice cards and the pickers are the shell's too.
+        // The status bar, the mode pills and the notice cards are the shell's too.
         if self.shell_route_status_action(widget, action)
             || self.shell_route_mode_action(widget, action)
             || self.shell_route_toast_action(widget, action)
-            || self.shell_route_picker_action(widget, action)
         {
             return true;
         }
@@ -173,12 +168,12 @@ impl HexApp {
         let ctx = self.shell_command_context();
         self.shell_share_letters(ctx.terminal_focused);
 
-        // The overlay is modal and blocks commands, so its own toggle keys are handled here.
-        if self.shell_command_palette_open()
+        // The list is modal and blocks commands, so the keys that open and close it are handled here.
+        if self.nav_picker_open()
             && let Some(stroke) = key_strokes(input).find(|stroke| is_palette_toggle(*stroke))
         {
             front_ui!(self).take_key(stroke.key);
-            self.shell_close_command_palette();
+            self.nav_toggle_commands();
             return;
         }
 
@@ -394,9 +389,7 @@ impl HexApp {
         let modal_open = around.any(|id| ui.is_modal(id));
         CommandContext {
             modal_open,
-            palette_open: self.nav_picker_open()
-                || self.shell_command_palette_open()
-                || in_the_code && self.shell_picker_open(),
+            palette_open: self.nav_picker_open() || in_the_code && self.dawn_picker_open(),
             popup_open: in_the_code && (self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open()),
             terminal_focused: focus.terminal,
             editor_focused: focus.editor,
@@ -547,11 +540,9 @@ impl HexApp {
         self.shell_sync_toasts(pointer);
         self.shell_sync_menus();
         self.shell_sync_chord_hint();
-        if self.shell_state.palette_dirty && self.shell_state.palette.is_open() {
+        if self.shell_state.palette_dirty && self.nav_picker_open() {
             self.shell_state.palette_dirty = false;
-            self.shell_refresh_palette_sources();
-            let ctx = self.shell_palette_context();
-            self.shell_state.palette.refresh_open(picker_ui!(self), &ctx);
+            self.nav_commands_changed();
         }
     }
 
@@ -564,30 +555,28 @@ impl HexApp {
         self.shell_state.palette_dirty = true;
     }
 
-    /// Opens a Command Palette picker listing all shipped color themes (`preferences.color_theme`).
+    /// Opens a list of all color themes that come with Hex (`preferences.color_theme`).
     fn shell_open_theme_picker(&mut self) {
         let active_key = self.theme.key().to_owned();
         let rows: Vec<PaletteCommand> = crate::theme::platform_themes()
             .into_iter()
             .map(|(key, title)| {
-                let label = if key.eq_ignore_ascii_case(&active_key) {
-                    format!("{title}  (current)")
-                } else {
-                    title.to_owned()
-                };
                 let mut cmd = PaletteCommand::new(
                     format!("theme.set:{key}"),
-                    label,
+                    title,
                     AppAction::RunCommand(format!("theme.set:{key}")),
                 );
                 cmd.icon = "color-mode".to_owned();
+                if key.eq_ignore_ascii_case(&active_key) {
+                    cmd.detail = CURRENT.to_owned();
+                }
                 cmd
             })
             .collect();
-        self.shell_open_picker_rows("Color Theme", "Select a color theme...", rows);
+        self.dawn_pick_command("Select a color theme", rows);
     }
 
-    /// Opens a Command Palette picker listing built-in and saved Look/Material presets
+    /// Opens a list of the appearances that come with Hex and those that were saved
     /// (`preferences.look`).
     fn shell_open_look_picker(&mut self) {
         let (active_preset, presets) = {
@@ -601,21 +590,19 @@ impl HexApp {
             .into_iter()
             .map(|preset| {
                 let name = preset.name;
-                let label = if name.eq_ignore_ascii_case(&active_preset) {
-                    format!("{name}  (current)")
-                } else {
-                    name.clone()
-                };
                 let mut cmd = PaletteCommand::new(
                     format!("appearance.preset:{name}"),
-                    label,
+                    name.as_str(),
                     AppAction::RunCommand(format!("appearance.preset:{name}")),
                 );
                 cmd.icon = "sparkle".to_owned();
+                if name.eq_ignore_ascii_case(&active_preset) {
+                    cmd.detail = CURRENT.to_owned();
+                }
                 cmd
             })
             .collect();
-        self.shell_open_picker_rows("Appearance Preset", "Select a visual preset...", rows);
+        self.dawn_pick_command("Select an appearance", rows);
     }
 
     /// Call after a key binding or the extension set changed (`preferences_on_keybindings_changed`
@@ -639,98 +626,19 @@ impl HexApp {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Command palette
+    // The commands of the list for everything
     // ---------------------------------------------------------------------------------------
 
-    /// Whether the command palette overlay is open.
-    pub(super) fn shell_command_palette_open(&self) -> bool {
-        self.shell_state.palette.is_open() && self.list_is_here()
-    }
-
-    /// The window that has the palette is gone, and the palette with it.
-    pub(super) fn shell_forget_palette(&mut self) {
-        self.shell_state.palette.forget();
-    }
-
-    /// The palette doesn't wait for its card to fade.
-    pub(super) fn shell_palette_is_gone(&mut self) {
-        self.shell_state.palette.close_at_once(picker_ui!(self));
-    }
-
-    /// Open the palette, or close it when it is already open.
-    ///
-    /// **Replaces** the `AppAction::ToggleCommandPalette` arm of `dispatch` with
-    /// `self.shell_toggle_command_palette()`, and the `PaletteMode::Commands` branch of
-    /// `open_palette` is no longer reached.
-    pub(super) fn shell_toggle_command_palette(&mut self) {
-        if self.shell_command_palette_open() {
-            self.shell_close_command_palette();
-        } else {
-            self.shell_open_command_palette("");
-        }
-    }
-
-    /// Open the command palette pre-filled with `initial_query` (for example `"> "` style prefixes
-    /// or a typed expression for the Spotlight calculator).
-    pub(super) fn shell_open_command_palette(&mut self, initial_query: &str) {
-        self.nav_close_picker();
-        self.shell_close_picker();
-        self.list_opens_here();
-        self.shell_state.menus.close(&mut self.ui);
+    /// All commands there are now, and the ids of those that can't run.
+    pub(super) fn shell_all_commands(&mut self) -> (Vec<PaletteCommand>, std::collections::HashSet<String>) {
         self.shell_refresh_palette_sources();
-        let ctx = self.shell_palette_context();
-        let top = self.shell_frame_insets().top + PALETTE_GAP;
-        let palette = &mut self.shell_state.palette;
-        palette.set_top_offset(top);
-        let widget = palette.open_with_query(picker_ui!(self), &ctx, initial_query);
-        // In front of the bars and the breadcrumbs, like the other pickers.
-        picker_ui!(self).set_z(widget, super::navigation::PICKER_Z);
         self.shell_state.palette_dirty = false;
+        let commands = self.shell_state.palette.all_commands();
+        let not_now = CommandCatalog::not_now(&commands, &self.shell_palette_context());
+        (commands, not_now)
     }
 
-    /// Close the palette overlay (restores the previously focused widget). **Call** at the start of
-    /// `open_palette` so Quick Open / Go to Symbol / Go to Line never stack on top of it.
-    pub(super) fn shell_close_command_palette(&mut self) {
-        self.shell_state.palette.close(picker_ui!(self));
-    }
-
-    /// Route an action emitted by the palette overlay. Returns `true` when `widget` is the palette
-    /// (its action is consumed; a chosen command is queued as the real [`AppAction`]).
-    ///
-    /// **Add** to `drain_ui_actions` before the existing `// Command palette overlay` block:
-    /// `if self.shell_route_palette_action(widget, &action) { continue; }`.
-    pub(super) fn shell_route_palette_action(&mut self, widget: WidgetId, action: &Action) -> bool {
-        if !self.engine_state.windows.at_work && self.shell_route_picker_action(widget, action) {
-            return true;
-        }
-        if !self.list_is_here() || self.shell_state.palette.widget_id() != Some(widget) {
-            return false;
-        }
-        match self
-            .shell_state
-            .palette
-            .handle_ui_action(picker_ui!(self), widget, action)
-        {
-            Some(PaletteOutcome::Executed { action, .. }) => self.queue.push(action),
-            Some(PaletteOutcome::Copied { text }) => {
-                self.set_status(format!("Copied {text}"), false);
-            }
-            Some(PaletteOutcome::Dismissed) | None => {}
-        }
-        true
-    }
-
-    /// Recently used palette commands as JSON, for the host to persist.
-    pub(super) fn shell_palette_recents_json(&self) -> String {
-        self.shell_state.palette.export_recents_json()
-    }
-
-    /// Restore recently used palette commands saved by [`Self::shell_palette_recents_json`].
-    pub(super) fn shell_restore_palette_recents(&mut self, raw: &str) {
-        self.shell_state.palette.import_recents_json(raw);
-    }
-
-    /// Rebuild the palette's command sources from the live app: the catalog and Tools commands
+    /// Reads all commands from what is there now: the catalog and Tools commands
     /// with the current key bindings, enabled extension commands and the terminal's commands.
     pub(super) fn shell_refresh_palette_sources(&mut self) {
         self.shell_seed_keybindings();
@@ -766,8 +674,7 @@ impl HexApp {
             .unwrap_or_default();
 
         let palette = &mut self.shell_state.palette;
-        palette.set_apply_standard_when(true);
-        palette.set_static_commands_with_shortcuts(&descriptors, &shortcuts);
+        palette.set_commands(&descriptors, &shortcuts);
         palette.set_extension_commands(&extension_commands);
         palette.set_source_commands(CommandSource::Terminal, terminal_commands);
     }

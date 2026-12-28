@@ -89,7 +89,7 @@ struct CrumbProbe {
 }
 
 /// The icon of a kind of declaration, and the color its name has in the code.
-const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
+pub(super) const fn sign_of(kind: SymbolKind) -> (&'static str, SyntaxKind) {
     match kind {
         SymbolKind::Class => ("symbol-class", SyntaxKind::Class),
         SymbolKind::Interface | SymbolKind::Trait => ("symbol-interface", SyntaxKind::Interface),

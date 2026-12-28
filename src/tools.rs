@@ -121,8 +121,7 @@ pub use problems::{
     code_after, code_of, dedupe as dedupe_problems, extra_problems, read_build_problems, said_live,
 };
 pub use task_picker::{
-    PickerGroup, RUN_COMMAND_PREFIX, TaskEntry, TaskPicker, TaskPickerPanel, is_watch,
-    task_for_run_command,
+    PickerGroup, RUN_COMMAND_PREFIX, TaskEntry, is_watch, task_for_run_command,
 };
 pub use tasks::{
     HexTask, TASKS_FILE, TaskGroup, TaskManager, TaskPlan, TaskRunState, TaskTerminal,

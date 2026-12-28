@@ -115,8 +115,8 @@ fn the_engine_reads(root: &Path) {
     assert!(count >= 4, "only {count}");
 }
 
-fn in_projects_of(template: ProjectTemplate) {
-    for typing in TypingMode::ALL {
+fn in_projects_of(template: ProjectTemplate, part: Part) {
+    for (_, typing) in TypingMode::ALL.into_iter().enumerate().filter(|(n, _)| part.has(*n)) {
         in_a_project_of(template, typing);
     }
 }
@@ -174,16 +174,9 @@ fn a_tilemap_starts_with_the_first_map_of_the_project() {
     assert!(written(&view), "the Inspector");
 }
 
-#[test]
-fn all_that_a_2d_game_can_be_given_is_in_order() {
-    in_projects_of(ProjectTemplate::Scene2d);
-}
-
-#[test]
-fn all_that_a_3d_game_can_be_given_is_in_order() {
-    in_projects_of(ProjectTemplate::Scene3d);
-}
-
+// Each part is a project of its own, which alone takes some seconds.
+in_parts!(all_that_a_2d_game_can_be_given_is_in_order, |part| in_projects_of(ProjectTemplate::Scene2d, part), one two three);
+in_parts!(all_that_a_3d_game_can_be_given_is_in_order, |part| in_projects_of(ProjectTemplate::Scene3d, part), one two three);
 in_parts!(all_that_a_project_without_a_game_can_be_given_is_in_order, projects_without_a_game, one two three);
 
 fn projects_without_a_game(part: Part) {

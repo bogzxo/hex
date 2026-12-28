@@ -67,7 +67,7 @@ impl StartScreen {
                         is_over: self.state(spot) != State::Rest,
                         is_part: false,
                     };
-                    let art = |canvas: &mut Canvas, area: Rect| self.draw_art(canvas, theme, area, &card.art, false);
+                    let art = |canvas: &mut Canvas, area: Rect| self.draw_art(canvas, theme, area, &card.art);
                     face.paint_captioned(canvas, font, theme, *area, theme.window(), art);
                 }
             }
@@ -106,10 +106,17 @@ impl StartScreen {
         // Enter only does it while the screen has the keyboard.
         let button = Face::text(card.button).with_keys(if is_at { "Enter" } else { "" });
         let poster = Poster { name: &card.name, says: &card.says_large, button, is_chosen: is_at, state: self.state(Spot::Card(0)) };
-        poster.paint(canvas, font, theme, area, theme.window(), |canvas, area| self.draw_art(canvas, theme, area, &card.art, true));
+        let free = poster.above_words(font, area);
+        poster.paint(canvas, font, theme, area, theme.window(), |canvas, area| match &card.art {
+            Art::Code(excerpt) => {
+                canvas.fill_rect(area, theme.background);
+                self.draw_code(canvas, theme, free, excerpt);
+            }
+            art => self.draw_art(canvas, theme, area, art),
+        });
     }
 
-    fn draw_art(&self, canvas: &mut Canvas, theme: &Theme, area: Rect, art: &Art, is_large: bool) {
+    fn draw_art(&self, canvas: &mut Canvas, theme: &Theme, area: Rect, art: &Art) {
         match art {
             Art::Image(image) => cover(canvas, area, image),
             Art::Sign(icon, family) => {
@@ -118,25 +125,21 @@ impl StartScreen {
             }
             Art::Code(excerpt) => {
                 canvas.fill_rect(area, theme.background);
-                if is_large {
-                    self.draw_code(canvas, theme, area, excerpt);
-                } else {
-                    let inside = area.inset(Insets::symmetric(space::STEP, space::EDGE));
-                    let lines = excerpt.lines.iter().map(|(line, spans)| (line.as_str(), spans.as_slice()));
-                    paint_shape(canvas, theme, inside, lines, SHAPE);
-                }
+                let inside = area.inset(Insets::symmetric(space::STEP, space::EDGE));
+                let lines = excerpt.lines.iter().map(|(line, spans)| (line.as_str(), spans.as_slice()));
+                paint_shape(canvas, theme, inside, lines, SHAPE);
             }
         }
     }
 
-    /// The code as in the editor, with the numbers of its lines and the one somebody was at.
+    /// The whole lines that `area` has room for, as in the editor, with their numbers and the one somebody was at.
     fn draw_code(&self, canvas: &mut Canvas, theme: &Theme, area: Rect, excerpt: &Excerpt) {
         let digits = (excerpt.first + excerpt.lines.len()).to_string();
         let numbers = self.code.measure(&digits, text::SMALL).x.ceil();
         let inside = area.inset(Insets::symmetric(space::APART, space::STEP));
         for (nth, (code, spans)) in excerpt.lines.iter().enumerate() {
             let row = Rect::new(inside.x, inside.y + nth as f32 * ROW, inside.width, ROW);
-            if row.y >= area.bottom() {
+            if row.bottom() > area.bottom() {
                 return;
             }
             let is_here = excerpt.line == Some(excerpt.first + nth);

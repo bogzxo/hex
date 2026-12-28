@@ -143,6 +143,11 @@ impl Window {
         }
         screen.pipeline.apply_presentation(&frame.presentation);
         screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
+        // Hex takes images of its scenes for the start screen.
+        if self.engine.wants_capture() {
+            let [width, height] = screen.target.size();
+            self.engine.deliver_capture(&screen.read(gpu, [0, 0, width, height]));
+        }
     }
 }
 

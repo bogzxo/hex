@@ -1327,7 +1327,7 @@ impl super::super::HexApp {
 
     /// The same at the language of a file, or with what there is about all of them.
     pub(in crate::app) fn tools_open_setup_of(&mut self, file: Option<&Path>) {
-        self.shell_close_command_palette();
+        self.nav_close_picker();
         let initial_tab = file
             .and_then(lang_for_extension)
             .map(|(key, _)| SetupTab::Language(key.to_owned()))

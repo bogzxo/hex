@@ -6,7 +6,8 @@ use super::table::usual_values;
 use super::workspace::is_workspace_key;
 use crate::theme::{AERO_SWATCHES, CODE_PX};
 use horizon_hidl::Value;
-use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting};
+use horizon_ui::look::Density;
+use horizon_ui::settings::{SettingKind, SettingsSections, SettingsSource, SettingsStorage, UiSetting, in_words};
 use std::{cell::RefCell, rc::Rc};
 
 // ---- Parts and sections -------------------------------------------------------------------------
@@ -488,6 +489,35 @@ pub fn settings_catalog(settings: &HexSettings) -> Vec<UiSetting> {
         }
     }
     list
+}
+
+/// A setting of the editor in a few words, for the list that finds everything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingInShort {
+    pub key: String,
+    pub name: String,
+    /// The part of the settings it stands in.
+    pub section: String,
+    /// Other words it is known by.
+    pub words: String,
+    /// How it is set now, empty if that is a secret or takes more than a few words.
+    pub value: String,
+}
+
+/// All settings of the editor in short, as they hold now.
+#[must_use]
+pub fn settings_in_short(settings: &HexSettings) -> Vec<SettingInShort> {
+    let in_short = |setting: UiSetting| {
+        let value = settings.value_of(&setting.key).map(|value| in_words(&setting, &value));
+        SettingInShort {
+            section: setting.group.replace(" \u{b7} ", ", "),
+            value: value.unwrap_or_default(),
+            key: setting.key,
+            name: setting.title,
+            words: setting.keywords,
+        }
+    };
+    settings_catalog().into_iter().map(in_short).collect()
 }
 
 /// The settings of the editor as the page of Horizon asks for them, those of a person or those of the open project.

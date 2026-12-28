@@ -1,7 +1,6 @@
 # The widgets that are still written in Hex and not in Horizon UI. No new ones come, and the file goes when it's empty. See tests.rs.
 AboutWindow, what is known about this copy of the program
 AgenticView, the workspace for agents
-CommandPaletteView, a search with a list of what it found
 DesignerView, the designer for layouts
 DevicesWindow, the devices a game is sent to
 DockWorkbenchHost, the editors in the middle of the docking of Horizon UI
@@ -19,11 +18,9 @@ Mark, the mark of Hex
 MorphPicture, a picture that travels from the assets to the scene
 PairView, two versions of an image
 PictureView, an image with zoom
-PromptWidget, a question with a field or a list
 ScriptRunsWindow, the scripts of the Command Palette and what they did
 SettingsPanel, the settings of Hex
 SetupF5Window, how a program is started
 SidePreview, a scene beside its text
 StartScreen, what Hex shows while no file is open
-TaskPickerPanel, the tasks of a project
 Terminal, the tabs and panes around the terminal of Horizon UI

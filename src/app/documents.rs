@@ -679,14 +679,13 @@ impl super::HexApp {
         self.editor.note_place(caret);
     }
 
-    /// Whether the keyboard and pointer belong to something other than the documents: a picker or
-    /// the command palette, whether it was open when the frame began (`self.palette`, which a key
+    /// Whether the keyboard and pointer belong to something other than the documents: a list to
+    /// choose from, whether it was open when the frame began (`self.palette`, which a key
     /// that closed it this frame has already been spent on) or was opened since by the queue,
     /// or a view that owns the center.
     pub(super) fn documents_input_is_taken(&self) -> bool {
         self.palette.is_some()
             || self.nav_picker_open()
-            || self.shell_command_palette_open()
             || self.extensions_overlay_active()
     }
 
