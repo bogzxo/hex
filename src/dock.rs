@@ -14,6 +14,7 @@ use horizon_docking::{DockLayoutState, DockPane, DockSide};
 use horizon_ui::dock_widget::{DockChromeStyle, DockHost, DockPaneView};
 use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Ui, WidgetId};
+use serde::{Deserialize, Serialize};
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 
@@ -28,6 +29,15 @@ use layout::{
 
 /// The panels of the workbench, in the order the host has them.
 const PANELS: [&str; 3] = [SIDEBAR_ID, PROPERTIES_ID, BOTTOM_ID];
+
+/// The places of the panels in a session.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    places: DockLayoutState,
+    /// The width and the height that the sizes in it are shares of. The window that reads them hasn't got its own size yet.
+    room: Option<[f32; 2]>,
+}
 
 /// Which panels are shown and how much room they have. Makes no widget before [`Self::attach_workbench_host`].
 #[derive(Clone, Debug)]
@@ -223,16 +233,16 @@ impl Dock {
 
     /// The places of the panels, as they are written into a session.
     pub fn save_layout_json(&self) -> Result<String, String> {
-        build_layout_state(&self.snapshot, self.ref_width, self.ref_height)
-            .to_json_pretty()
-            .map_err(|e| e.to_string())
+        let places = build_layout_state(&self.snapshot, self.ref_width, self.ref_height);
+        serde_json::to_string_pretty(&Saved { places, room: Some([self.ref_width, self.ref_height]) }).map_err(|e| e.to_string())
     }
 
     /// Takes the places that [`Self::save_layout_json`] wrote.
     pub fn load_layout_json(&mut self, json: &str) -> Result<(), String> {
-        let state = DockLayoutState::from_json(json).map_err(|e| e.to_string())?;
+        let saved: Saved = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let [width, height] = saved.room.unwrap_or([self.ref_width, self.ref_height]);
         self.layout_revision = self.layout_revision.wrapping_add(1);
-        self.snapshot = read_layout_state(&state, self.ref_width, self.ref_height);
+        self.snapshot = read_layout_state(&saved.places, width, height);
         self.bottom_maximized = false;
         Ok(())
     }
@@ -467,5 +477,27 @@ impl Dock {
     /// Takes what the app should do about the changes since the last call.
     pub fn drain_app_actions(&mut self) -> Vec<AppAction> {
         self.pending_actions.drain(..).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window begins small, and is only then made as large as it was.
+    #[test]
+    fn the_panels_are_as_large_after_each_start() {
+        let mut saved = DockSnapshot { sidebar_visible: true, bottom_visible: true, ..DockSnapshot::default() };
+        (saved.left_width, saved.bottom_height) = (400.0, 300.0);
+        let mut dock = Dock { snapshot: saved, ..Dock::new() };
+        for _ in 0..3 {
+            let _ = dock.set_reference_size(1872.0, 1080.0);
+            let json = dock.save_layout_json().expect("a layout");
+            dock = Dock::new();
+            dock.load_layout_json(&json).expect("the same layout");
+            let _ = dock.set_reference_size(1232.0, 720.0);
+            let sizes = [dock.snapshot.left_width, dock.snapshot.bottom_height].map(f32::round);
+            assert_eq!(sizes, [400.0, 300.0]);
+        }
     }
 }
