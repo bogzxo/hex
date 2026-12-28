@@ -37,19 +37,33 @@ fn a_card_goes_to_the_place_and_to_the_engine_only_if_that_is_there() {
     let front = AppAction::OpenFileAt { path: path.join("scenes/Main.scene.hor"), line: 0, column: 0 };
     let engine = AppAction::RunCommand("engine.open_in_engine".to_owned());
     let folder = AppAction::OpenFolder(path.to_path_buf());
-    assert_eq!(card_of(path, Some(&seen), true).does, [folder.clone(), front.clone(), engine]);
-    assert_eq!(card_of(path, Some(&seen), false).does, [folder.clone(), front]);
+    assert_eq!(card_of(path, &seen, true).does, [folder.clone(), front.clone(), engine]);
+    assert_eq!(card_of(path, &seen, false).does, [folder.clone(), front]);
 
     let code = ProjectNote { front: Some("a.rs".into()), line: 12, in_engine: false, ..note() };
     let seen = Seen { note: Some(code), ..seen };
     let place = AppAction::OpenFileAt { path: path.join("a.rs"), line: 11, column: 0 };
-    assert_eq!(card_of(path, Some(&seen), true).does, [folder.clone(), place]);
+    assert_eq!(card_of(path, &seen, true).does, [folder.clone(), place]);
 
-    // Nothing is known of it yet, or it isn't there.
-    let card = card_of(path, None, true);
+    // Nothing more is known of it yet, or it isn't there.
+    let card = card_of(path, &Seen { is_folder: true, ..Seen::default() }, true);
     assert_eq!((card.does, card.button), (vec![folder], "Go On"));
-    let gone = card_of(path, Some(&Seen { is_gone: true, ..Seen::default() }), true);
+    let gone = card_of(path, &Seen { is_gone: true, ..Seen::default() }, true);
     assert_eq!(gone.says, "isn't there any more");
+}
+
+#[test]
+fn a_file_opens_as_a_file_before_the_disk_has_answered() {
+    let (mut window, folder) = with_a_file("start-early");
+    let hex = app(&mut window);
+    let file = folder.join("project").join("main.rs");
+    hex.start.seen.clear();
+    hex.start_look(std::slice::from_ref(&file));
+    let card = card_of(&file, &hex.start.seen[&file], true);
+    assert_eq!((card.does, card.button), (vec![AppAction::OpenFile(file.clone())], "Open"));
+    assert_eq!(card.says, folder_of(&file), "when it was changed isn't known yet");
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
