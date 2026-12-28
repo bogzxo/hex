@@ -980,7 +980,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 &mut window,
                 "me.sprite.asset = \"assets/sprites/hero_idle",
             );
-            let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
+            let tick = line_of(&mut window, "var grounded = me.body.on_floor();");
             let stopped_at = |window: &mut Window, line: u32| {
                 wait(window, &format!("the stop at line {line}"), |app| {
                     let said = said_by_the_game(app);
@@ -1174,7 +1174,7 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             copy(&sample, &project);
             let script = project.join("scripts/HeroController.hor");
             let text = fs::read_to_string(&script).expect("the script");
-            let tick = "this.grounded = me.body.on_floor()";
+            let tick = "var grounded = me.body.on_floor();";
             let line = text.lines().position(|line| line.contains(tick)).expect("a line");
             let fails = format!("let none = [1]; print(none[none.length]); {tick}");
             fs::write(&script, text.replacen(tick, &fails, 1)).expect("a file");
@@ -1379,7 +1379,7 @@ fn a_hex_with_a_game_to_be_ended() {
     if stops {
         let script = project.join("scripts/HeroController.hor");
         let text = fs::read_to_string(&script).expect("the script");
-        let tick = "this.grounded = me.body.on_floor()";
+        let tick = "var grounded = me.body.on_floor();";
         let line = text.lines().position(|line| line.contains(tick));
         let debug = &mut app(&mut window).tools.debug;
         debug.toggle_breakpoint(&script, line.expect("a line") as u32);
