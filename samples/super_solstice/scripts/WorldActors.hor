@@ -1,6 +1,6 @@
 namespace SuperSolstice;
 
-/// Walks to and fro and turns around at walls. The hero squashes it by landing on it.
+/// Walks to and fro and turns around at walls. A landing hero or a fireball squashes it.
 behaviour EnemyPatrol(
     speed: f32 in 40 to 440 = 124,
     direction: f32 = -1,
@@ -19,6 +19,14 @@ behaviour EnemyPatrol(
         }
         if me.body.on_wall() { this.way = -this.way; }
         me.body.velocity.x = this.way * this.speed;
+    }
+
+    func on_hit(hit) {
+        let source = hit.source;
+        if source != null && hazard in source.tags {
+            destroy(source);
+            this.squash();
+        }
     }
 
     once async func squash() {
@@ -74,6 +82,7 @@ behaviour QuestionBlock(
 behaviour FireballBounce(
     speed: f32 in 280 to 960 = 620,
     bounce_velocity: f32 in 120 to 340 = 220,
+    direction: f32 = 1,
 ) for prefabs.fireball {
     expects { body: CharacterBody2D }
 
@@ -84,7 +93,7 @@ behaviour FireballBounce(
 
     on fixed_tick(dt) {
         if me.body.on_wall() { destroy(me); }
-        me.body.velocity.x = this.speed;
+        me.body.velocity.x = this.direction * this.speed;
         if me.body.on_floor() { me.body.velocity.y = this.bounce_velocity; }
     }
 }

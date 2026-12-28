@@ -68,7 +68,9 @@ behaviour HeroController(
 
     func throw_fireball() {
         this.is_reloading = true;
-        spawn(prefabs.fireball, at: nodes.Muzzle.world_position);
+        let muzzle = nodes.Muzzle.position;
+        let way: f32 = me.sprite.flip_x ? -1 : 1;
+        spawn(prefabs.fireball, at: me.position + vec2(way * muzzle.x, muzzle.y), direction: way);
         await 14fr;
         this.is_reloading = false;
     }

@@ -15,9 +15,8 @@ entity Stomper {
     Collider2D hull {
         size: (20, 20),
     },
-    Hurtbox2D head_stomp {
-        size: (20, 8),
-        offset: (0, 8),
+    Hurtbox2D hurt {
+        size: (20, 20),
     },
     Hitbox2D side_bite {
         size: (18, 12),
