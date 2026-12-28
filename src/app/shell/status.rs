@@ -434,10 +434,7 @@ impl HexApp {
             Pressed::TabMoves => self.queue.push(AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned())),
             Pressed::Bell => self.shell_open_notification_history(),
             Pressed::Language => {
-                if self
-                    .tools_status_language_item()
-                    .is_some_and(|item| item.set_up.is_some())
-                {
+                if self.tools_can_set_up() {
                     self.tools_open_server_setup();
                 } else {
                     self.shell_open_language_picker();

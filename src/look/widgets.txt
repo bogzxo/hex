@@ -11,9 +11,7 @@ DockWorkbenchHost, the editors in the middle of the docking of Horizon UI
 EngineWorkspaceView, the workspace for scenes
 ExplorerPanel, the files of a project with Git, drag and new files
 ExtensionContributedView, what an extension draws
-ExtensionsManagerView, the extensions and what they may do
 FrameDecoration, the frame of the program's own window
-GuidedSetupWindow, the first steps for a tool that is missing
 HidlBuildCenterWindow, builds of a HIDL project
 HidlProjectConfigWindow, the settings of a HIDL project
 HidlRefWindow, the reference of HIDL

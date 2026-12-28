@@ -3347,8 +3347,7 @@ impl HexApp {
             if self.intelligence_handle_ui_action(widget, &action) || self.stop_handle_ui_action(widget, &action) {
                 continue;
             }
-            if self.tools_handle_setup_ui_action(widget, &action)
-                || self.tools_handle_setup_f5_ui_action(widget, &action)
+            if self.tools_handle_setup_f5_ui_action(widget, &action)
                 || self.ai_edit_handle_ui_action(widget, &action)
             {
                 continue;

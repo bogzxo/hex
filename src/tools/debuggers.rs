@@ -116,6 +116,12 @@ fn located_in(
 /// How long a download may stand still.
 const STANDS_STILL_SECONDS: u32 = 30;
 
+/// How many bytes of a download are there already.
+pub fn so_far(download: &DebuggerDownload) -> Option<u64> {
+    let file = folder()?.join(download.file);
+    Some(fs::metadata(file).ok()?.len())
+}
+
 /// Fetches and unpacks it on a thread of its own, then calls `done`. What comes is the program, or why it isn't there.
 pub fn fetch(
     download: DebuggerDownload,

@@ -30,6 +30,7 @@ pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
 pub mod hidl_values;
+pub mod languages;
 pub mod launch;
 pub mod lifecycle;
 pub mod lsp;
@@ -39,6 +40,7 @@ pub mod problems;
 pub mod checked;
 pub mod problems_panel;
 pub mod programs;
+pub mod python;
 pub mod ribbon;
 pub mod setup_flow;
 pub(crate) mod shell_help;
@@ -2051,7 +2053,7 @@ fn debug_extra_commands() -> Vec<CommandDescriptor> {
             "Language",
             "",
         ),
-        cmd("lsp.set_up", "Set Up Language Server...", "Language", ""),
+        cmd("lsp.set_up", "Languages and Tools...", "Language", ""),
         cmd("lsp.inline_values", "Show Inline Values", "Language", ""),
         cmd("tasks.run_test_task", "Run Test Task", "Tasks", ""),
         cmd("tasks.run_watch_task", "Run Watch Task", "Tasks", ""),
