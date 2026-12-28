@@ -92,8 +92,6 @@ pub const PRESET_KEYS: &[&str] = &[
     "effect_spotlight",
     "effect_ripples",
     "effect_trail",
-    "hdr",
-    "hdr_headroom_cap",
     "frame_rate",
     "haptics",
     "scroll_speed",

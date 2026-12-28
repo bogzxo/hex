@@ -13,6 +13,10 @@ use std::{collections::BTreeMap, sync::OnceLock};
 const ONCE_KEYS: &[&str] = &[
     "extension_settings",
     OLD_MOTION_SPEED,
+    // Nothing ever drew brighter for them.
+    "hdr",
+    "hdr_simulate",
+    "hdr_headroom_cap",
     // Linking computers isn't part of Hex now.
     "module_link",
     "link",
@@ -362,8 +366,6 @@ fn build_rows() -> Vec<SettingRow> {
         choice_row!("motion", motion, ["system", "full", "reduced"]),
         flag_row!("decorative_effects", decorative_effects),
         flag_row!("effect_typing_sparks", effect_typing_sparks),
-        choice_row!("hdr", hdr, ["auto", "off"]),
-        flag_row!("hdr_simulate", hdr_simulate),
         flag_row!("reduce_on_battery", reduce_on_battery),
         text_row!("preset", preset),
         SettingRow {
@@ -537,12 +539,6 @@ fn build_rows() -> Vec<SettingRow> {
             "render_composition",
             render_composition,
             ["native_ui", "whole_frame"]
-        ),
-        number_row!(
-            "hdr_headroom_cap",
-            hdr_headroom_cap,
-            LEAST_HDR_HEADROOM_CAP,
-            MOST_HDR_HEADROOM_CAP
         ),
         choice_row!("haptics", haptics, HAPTICS_CHOICES),
         choice_row!("frame_rate", frame_rate, FRAME_RATES),

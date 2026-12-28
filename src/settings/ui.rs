@@ -37,7 +37,7 @@ pub const BUILT_IN_PARTS: &[&str] = &["Looks", "Editor", "Terminal", "Hex", "AI"
 /// Further words that find a setting, for people who look for it under the name of the section it was in or by what it does.
 fn further_words(key: &str) -> &'static str {
     match key {
-        "theme" | "theme_mode" | "material" | "aero_color" | "aero_intensity" | "hdr" | "row_density" => "appearance",
+        "theme" | "theme_mode" | "material" | "aero_color" | "aero_intensity" | "row_density" => "appearance",
         "caret_glide" | "motion_time" | "motion" | "scroll_speed" | "middle_scroll_speed" => "appearance motion scrolling",
         "interface_size" => "appearance panels zoom percent dpi bigger smaller",
         "interface_font" => "appearance family typeface",
@@ -146,13 +146,6 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
         .group(THEME)
         .slider()
         .unit("%"),
-        choice(
-            "hdr",
-            "HDR",
-            "Brighter highlights on a display that has HDR.",
-            [("auto", "Automatic"), ("off", "Off")],
-        )
-        .group(THEME),
         choice(
             "row_density",
             "Row Density",

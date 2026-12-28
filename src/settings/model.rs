@@ -59,8 +59,6 @@ pub const LEAST_INTERFACE_SIZE: f32 = 0.75;
 pub const MOST_INTERFACE_SIZE: f32 = 2.0;
 pub const LEAST_STRETCH: f32 = 0.25;
 pub const MOST_STRETCH: f32 = 4.0;
-pub const LEAST_HDR_HEADROOM_CAP: f32 = 1.0;
-pub const MOST_HDR_HEADROOM_CAP: f32 = 4.0;
 pub const DEFAULT_CARET_GLIDE: f32 = 0.08;
 pub const DEFAULT_WRAP_FLOW: f32 = 12.0;
 pub const GLASS_CLEAR_BLUR: f32 = 16.0;
@@ -672,8 +670,6 @@ pub struct HexSettings {
     pub motion: String,
     pub decorative_effects: bool,
     pub effect_typing_sparks: bool,
-    pub hdr: String,
-    pub hdr_simulate: bool,
     pub reduce_on_battery: bool,
     pub preset: String,
     pub presets: Vec<SavedPreset>,
@@ -735,7 +731,6 @@ pub struct HexSettings {
     pub render_sharpness: f32,
     pub render_composition: String,
     pub text_smoothing: String,
-    pub hdr_headroom_cap: f32,
     pub haptics: String,
     pub frame_rate: String,
     pub notify_task_finished: bool,
@@ -983,8 +978,6 @@ impl Default for HexSettings {
             motion: "system".to_string(),
             decorative_effects: false,
             effect_typing_sparks: false,
-            hdr: "auto".to_string(),
-            hdr_simulate: false,
             reduce_on_battery: true,
             preset: USUAL_LOOK.to_string(),
             presets: Vec::new(),
@@ -1039,7 +1032,6 @@ impl Default for HexSettings {
             render_sharpness: 0.0,
             render_composition: "native_ui".to_string(),
             text_smoothing: "auto".to_string(),
-            hdr_headroom_cap: 2.5,
             haptics: "snaps".to_string(),
             frame_rate: "display".to_string(),
             notify_task_finished: true,
@@ -1730,7 +1722,6 @@ pub mod appearance_migration {
             "effect_glass" => "material",
             "effect_motion" => "caret_glide",
             "effects" => "decorative_effects and effect_typing_sparks",
-            "hdr_mode" => "hdr and hdr_simulate",
             "hdr_battery_sdr" => "reduce_on_battery",
             "look" => "preset",
             "looks" => "presets",
@@ -1900,16 +1891,6 @@ pub mod appearance_migration {
             values
                 .entry("effect_typing_sparks".to_string())
                 .or_insert(Value::Bool(effects == "all" && sparks));
-        }
-        if let Some(Value::String(hdr)) = values.get("hdr_mode").cloned()
-            && matches!(hdr.as_str(), "auto" | "off" | "on")
-        {
-            values.entry("hdr".to_string()).or_insert_with(|| {
-                Value::String(if hdr == "off" { "off" } else { "auto" }.to_string())
-            });
-            values
-                .entry("hdr_simulate".to_string())
-                .or_insert(Value::Bool(hdr == "on"));
         }
         if let Some(Value::Bool(battery)) = values.get("hdr_battery_sdr") {
             let battery = *battery;

@@ -680,6 +680,22 @@ mod tests {
     use horizon_ui::settings::DiskStorage;
 
     #[test]
+    fn what_was_a_setting_once_is_read_over_and_leaves_the_file() {
+        let folder = std::env::temp_dir().join(format!("hex-gone-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        std::fs::write(&file, "let editor = { hdr: \"off\", hdr_simulate: true, hdr_headroom_cap: 3, tab_size: 3, of_tomorrow: 1 };\n").expect("written");
+        let loaded = load_from(&DiskStorage, &file);
+        assert_eq!(loaded.settings.tab_size, 3);
+        assert!(loaded.load_error.is_none() && loaded.mistake.is_none(), "{:?}", loaded.load_error);
+        save_to(&DiskStorage, &file, &loaded.settings).expect("saved");
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(!text.contains("hdr") && text.contains("of_tomorrow"), "{text}");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_save_keeps_what_was_written_into_the_file_since() {
         let folder = std::env::temp_dir().join(format!("hex-kept-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
