@@ -36,6 +36,14 @@ impl FileViews {
         }
     }
 
+    /// The segments for them, in a narrow row with icons. `say` puts the keys into a tooltip.
+    fn items(self, is_narrow: bool, say: impl Fn(&str) -> String) -> Vec<SegmentedItem> {
+        let item = |(name, icon, tip): View| {
+            let item = SegmentedItem::label(name).with_tooltip(say(tip));
+            if is_narrow { item.with_icon(icon) } else { item }
+        };
+        self.views().into_iter().map(item).collect()
+    }
 }
 
 /// Gives `control` these views, of which `chosen` is shown. In a narrow row they are only icons.
@@ -50,11 +58,7 @@ pub(super) fn show_views(control: &mut SegmentedControl, items: Vec<SegmentedIte
 
 impl HexApp {
     pub(super) fn file_view_items(&self, kind: FileViews, is_narrow: bool) -> Vec<SegmentedItem> {
-        let item = |(name, icon, tip): View| {
-            let item = SegmentedItem::label(name).with_tooltip(self.with_keys(tip, "preview.toggle"));
-            if is_narrow { item.with_icon(icon) } else { item }
-        };
-        kind.views().into_iter().map(item).collect()
+        kind.items(is_narrow, |tip| self.with_keys(tip, "preview.toggle"))
     }
 
     /// The views of the file in the active tab and which one is shown. Nothing for a file that is only text.
@@ -102,9 +106,9 @@ mod tests {
             assert!(Icon::named(icon).is_some() && tip.len() > name.len(), "{name}");
         }
         let mut control = SegmentedControl::new(Vec::new());
-        FileViews::Markdown.show_in(&mut control, 2, true);
+        show_views(&mut control, FileViews::Markdown.items(true, str::to_owned), 2, true);
         assert!(control.is_compact() && control.selected() == 2 && !control.items()[0].icon.is_empty());
-        FileViews::Table.show_in(&mut control, 0, false);
+        show_views(&mut control, FileViews::Table.items(false, str::to_owned), 0, false);
         assert_eq!((control.items().len(), control.selected(), control.items()[1].icon.as_str()), (2, 0, ""));
     }
 
