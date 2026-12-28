@@ -120,7 +120,7 @@ The **Environment** tab next to the Inspector contains the settings of the whole
 - **Look** has presets for color grading. To use your own, select a `.cube` file as the **LUT** under **Color Grading**.
 - The bottom line shows the script code for the last change, for example `environment.fog.density = 0.02;`. Click it to copy. The context menu of a field can also copy the code for a scene, and has **Reset to Default**.
 
-**Save Preset** saves the environment of the scene to a file, for example `environments/after_the_rain.environment.hor`. A script can blend to it:
+**Save** next to the presets saves the environment of the scene to a file, for example `environments/after_the_rain.environment.hor`. A script can blend to it:
 
 ```hidl
 environment.blend_to(environments.after_the_rain, 20s);
@@ -182,7 +182,7 @@ Add a `RigidBody3D` to a block or model to make it fall, roll and react to pushe
 
 - `width` of the path is its width in meters. `widths` sets it for each point. Dragging a bank changes `widths`.
 - `speed` is the speed at the center in m/s, where the river is as wide as `width`. It is slower at the banks. Floating objects are carried along.
-- `rise` is the rise in meters after five minutes of maximum rain.
+- `rise` is the rise of the water level in meters after minutes of maximum rain.
 
 A `Path3D` without a river can be used for movement, for example for a patrol or a platform. `closed` connects its last point to the first. In scripts, `position_at(distance)` returns a position on the path, and `distance_at(position)` the distance of its nearest point from the start.
 
@@ -204,14 +204,14 @@ The card of a model shows its number of textures. Click it to list them. The **T
 
 1. Select `PlantField3D` in the menu for new entities and place it on the ground. Grass grows inside its box, defined by **size** in the Inspector, on static objects with a collider, except on steep slopes. On a terrain, it only grows on the base layer and not on painted paths, as set by **grows_on**. Select `any` to include blocks and other objects.
 2. Press **T**. For a plant field, this tool is a brush. Its options are at the top left of the viewport.
-3. Paint with the left mouse button. **Density** is the amount of grass, **Height** its height. **Ctrl** removes grass or restores it. **[** and **]** change the brush size. Clicking outside the field extends it to that point.
+3. Paint with the left mouse button. **Blades** paints grass, with **Density** as its amount. **Height** paints the height of the blades. **Ctrl** removes grass or restores it. **[** and **]** change the brush size. Clicking outside the field extends it to that point.
 
 Each stroke is one undo step. **painted** in the Inspector shows the painted area. Click it to clear the painting.
 
 ## Sculpt Terrain
 
-1. Select a size under **Terrain** in the menu for new entities. A yard is 128 m wide, a valley 256 m, a region 512 m. The terrain starts flat, with grass and collisions.
-2. The brush is active after that. Later, press **T** to select it. The panel at the top left of the viewport has the tools **Raise**, **Lower**, **Smooth**, **Flatten** and **Roughen**.
+1. Select a size under **Terrain** in the menu for new entities. **Small Terrain** is 128 m wide, **Medium Terrain** 256 m, **Large Terrain** 512 m. The terrain starts flat, with grass and collisions.
+2. The brush is active after that. Later, press **T** to select it. Under **Sculpt**, the panel at the top left of the viewport has the tools **Raise**, **Lower**, **Smooth**, **Flatten** and **Roughen**.
 3. Hold the left mouse button to sculpt. The terrain keeps changing while you hold it, even if the pointer doesn't move. **Ctrl** inverts the tool and **Shift** smooths. **[** and **]** change the brush size, also during a stroke.
 4. **Strength** is the speed, **Edge** the falloff of the brush: soft, round or hard. **Flatten** uses the height where the stroke starts, for example for roads or building sites.
 
@@ -224,9 +224,9 @@ Each stroke is one undo step, and the terrain is saved with the scene. The heigh
 `Terrain3D` blends up to four layers on one mesh, for example gravel, cobbles and grass.
 
 1. Select the floor and add a `Terrain3D` with **+ Add Component**. It includes two layers: earth as the base, and grass with **paint** set to `red`. Red, green and blue are the colors of the layers in the mask, not on the ground.
-2. Set the textures of each `TerrainLayer3D`: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With height maps, grass fills the joints between cobbles first. **metres** is the size of one texture repeat.
+2. Set the textures of each `TerrainLayer3D`: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With height maps, grass fills the joints between cobbles first. **tile_size** is the size of one texture repeat in meters.
 3. For a third material, add another `TerrainLayer3D` and set its **paint** to `green`.
-4. Press **T** and paint. Select the layer in the panel at the top left of the viewport. **Ctrl** restores the base, and **[** and **]** change the brush size.
+4. Press **T** and select the layer in the panel at the top left of the viewport, for a sculpted terrain under **Paint**. Then paint. **Ctrl** restores the base, and **[** and **]** change the brush size.
 
 The painted mask is an image in the `paint` folder of the project and is saved with the scene. You can also edit it in another program. If the floor also has a `PlantField3D`, the panel shows both.
 
@@ -352,7 +352,7 @@ Click next to a line number to set a breakpoint. When the game reaches that line
 
 If several entities use the same script, **Debug** shows the current one next to the call stack, and the Engine workspace selects it. To only pause for one entity, click the breakpoint in **Debug** and enter a condition, for example `me.name == "Guard"`.
 
-To find out what changes a value, pause the game, expand the value in **Debug**, for example `position` in `me`, and click **stop at changes** at the end of its row. The game then pauses whenever a script changes this value of this entity.
+To find out what changes a value, pause the game, expand the value in **Debug**, for example `position` in `me`, right-click the field and select **Break When Value Changes**. The button at the end of its row does the same. The game then pauses whenever a script changes this value of this entity.
 
 The game also pauses at script errors. Without a breakpoint, scripts run at full speed, so Debug only shows the line and the call stack, not the variables. With a breakpoint in the function, variables are available the next time. To turn this off, clear **Uncaught Errors** below the breakpoints. **Caught Errors** also pauses at errors that the script handles. Ctrl+F5 starts the game without the debugger, as fast as a published game.
 
@@ -362,7 +362,7 @@ The game also pauses at script errors. Without a breakpoint, scripts run at full
 
 The player character is under the MIT License, which must be included with the game. Its text is in `models/figure.license.txt` and is copied to the `licenses` folder of the published game. To include the license of your own model, put it next to the model with the same name and the extension `.license.txt`.
 
-If a scene has light probes, Hex bakes their lighting first, so that players don't see dark rooms brighten over time. This can take several minutes. The log shows the remaining time. For a quick test, turn off **Bake Lighting**.
+If a scene has light probes, Hex bakes their lighting first, so that players don't see dark rooms brighten over time. This can take several minutes. The log shows the remaining time. For a quick test, set **Lighting** to **Compute at Runtime**.
 
 Script errors don't end a published game. The failing call is skipped, and each error is logged once with its file and line. On Windows, the log is in `%LOCALAPPDATA%\Horizon\logs` in a file with the name of the game. The log of the previous start is kept as well. Ask for this file when someone reports a problem.
 

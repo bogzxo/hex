@@ -8,6 +8,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// HIDL lies beside this repository, as Hex is built from it.
+#[path = "../../hidl/rust/crates/hidl-cli/tests/documents/pages.rs"]
+mod documents;
+
 /// The fences of a page, each with what stands behind its quotes.
 fn fences(page: &str) -> Vec<(String, String)> {
     let (mut fences, mut open): (Vec<_>, Option<(String, String)>) = (Vec::new(), None);
@@ -101,6 +105,23 @@ fn every_example_is_right() {
     }
     let _ = fs::remove_dir_all(root);
     assert!(checked > 10, "only {checked} pages with examples");
+}
+
+/// All documents of the repository, not only the skills.
+#[test]
+fn the_documents_have_no_dead_link_and_no_form_that_is_gone() {
+    let all = documents::all(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let (count, wrong) = documents::links(&all);
+    assert!(count > 50 && wrong.is_empty(), "{count} {wrong:#?}");
+    let found = documents::old_forms(&all);
+    assert!(found.is_empty(), "{found:#?}");
+    for page in all.iter().filter(|page| !documents::is_change_log(&page.name)) {
+        // The examples of the guide are put into a game by `the_scripts_of_the_guide_are_right`.
+        let is_read = page.name.starts_with("skills/") || page.name == "docs/guide/first-3d-game.md";
+        for block in documents::blocks(&page.text).iter().filter(|block| block.kind != "hor fragment") {
+            assert!(is_read && block.kind != "hor", "{}:{}: no test reads this example, `{}`", page.name, block.line, block.kind);
+        }
+    }
 }
 
 #[test]
