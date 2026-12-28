@@ -17,7 +17,6 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::overlay::note_beside;
 use horizon_ui::{Action, EventCtx, Paint};
 
-use horizon::scene_view::ViewCamera;
 use super::super::file_editor::FileEditor;
 use super::super::library3d::Library3D;
 use super::super::ROW;
