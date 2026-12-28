@@ -638,8 +638,10 @@ mod tests {
         let [shell, size, terminals] = hex.status_slots.terminal;
         let (folder, line) = (hex.status_slots.workspace, hex.status_slots.cursor);
         let says = texts(hex);
-        let columns = hex.terminal_read(|term| term.status().size).flatten().expect("a terminal").0;
-        assert_eq!((says[shell].as_str(), says[folder].as_str(), says[line].as_str()), ("", "C:/yard", ""));
+        // Which shell a new terminal is for depends on the ones that the computer has.
+        let status = hex.terminal_read(|term| term.status()).expect("the terminals");
+        let columns = status.size.expect("a terminal").0;
+        assert_eq!((&says[shell], says[folder].as_str(), says[line].as_str()), (&status.shell, "C:/yard", ""));
         assert!(says[size].starts_with(&columns.to_string()), "{}", says[size]);
         assert_eq!(says[terminals], "1 terminal");
         hex.dusk_leave();

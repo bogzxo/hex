@@ -392,8 +392,8 @@ fn a_profile_is_looked_at_before_it_changes_anything_and_can_be_taken_back() {
     let profile = Profile::read(&text).expect("a profile");
     let changes = to.panel().changes_by(&profile);
     let says: Vec<_> = changes.says.iter().map(|(name, says)| format!("{name}: {says}")).collect();
-    let system = if cfg!(windows) { "Windows" } else { "macOS" };
-    assert!(says.contains(&format!("Looks \u{b7} Theme Mode: {system} \u{2192} Light")) || !cfg!(any(windows, target_os = "macos")), "{says:?}");
+    // These settings are the ones without a file, which are dark. Only a new profile follows the system.
+    assert!(says.contains(&"Looks \u{b7} Theme Mode: Dark \u{2192} Light".to_owned()), "{says:?}");
     assert!(says.contains(&"Editor \u{b7} Tab Size: 8 columns \u{2192} 2 columns".to_owned()), "{says:?}");
     assert!(says.contains(&"Terminal \u{b7} Bell: Flash \u{2192} Nothing".to_owned()), "{says:?}");
     assert!(says.iter().any(|says| says.contains("Ctrl+S \u{2192} Ctrl+Alt+S")), "{says:?}");

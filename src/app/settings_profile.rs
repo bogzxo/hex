@@ -104,12 +104,13 @@ mod tests {
         let file = folder.join("mine.hor");
         let hex = app(&mut window);
         hex.settings.borrow_mut().tab_size = 2;
+        // The keys are written in the order that menus have, whichever one they come in.
         assert!(hex.keybindings.borrow_mut().rebind("file.save", "Ctrl+Alt+Shift+S", true));
         hex.subwindows_open_settings(crate::settings::SettingsPanelTab::Preferences);
         hex.preferences_refresh_panel();
         hex.profile_export_to(&file);
         let text = std::fs::read_to_string(&file).expect("the file");
-        assert!(text.contains("tab_size: 2") && text.contains("Ctrl+Alt+Shift+S"), "{text}");
+        assert!(text.contains("tab_size: 2") && text.contains("Ctrl+Shift+Alt+S"), "{text}");
 
         hex.settings.borrow_mut().tab_size = 7;
         hex.keybindings.borrow_mut().reset_all();
@@ -128,7 +129,7 @@ mod tests {
         window.frame();
         let hex = app(&mut window);
         assert_eq!(hex.settings.borrow().tab_size, 2);
-        assert_eq!(hex.keybindings.borrow().shortcut_of("file.save"), Some("Ctrl+Alt+Shift+S"));
+        assert_eq!(hex.keybindings.borrow().shortcut_of("file.save"), Some("Ctrl+Shift+Alt+S"));
 
         // The same again asks nothing, and something else is told and changes nothing.
         hex.preferences_state.profile = Some(file.clone());

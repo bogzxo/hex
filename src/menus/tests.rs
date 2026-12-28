@@ -122,11 +122,17 @@ fn merging(conflicts: usize) -> MenuState {
 }
 
 /// States that show every row between them.
-fn all_states() -> [MenuState; 5] {
+fn all_states() -> [MenuState; 6] {
     let mut others = busy();
     others.shells.clear();
     others.tests.is_running = true;
-    [MenuState::default(), busy(), merging(2), others, in_the_terminal()]
+    [MenuState::default(), busy(), merging(2), others, in_the_terminal(), in_the_engine()]
+}
+
+/// The workspace of the engine with a scene, where Run begins with the scene and the game.
+fn in_the_engine() -> MenuState {
+    let scene = Some(SceneState { is_open: true, can_undo: true, can_redo: true });
+    MenuState { workspace: Workspace::Engine, scene, run: RunState { can_publish: true, ..RunState::default() }, ..busy() }
 }
 
 /// The workspace of the terminal with the same project open.

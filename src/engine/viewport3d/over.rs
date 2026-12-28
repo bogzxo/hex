@@ -245,6 +245,7 @@ impl EngineWorkspaceView {
 
 #[cfg(test)]
 mod tests {
+    use horizon_input::InputEvent;
     use horizon_ui::accessibility::Role;
 
     use super::*;
@@ -267,6 +268,8 @@ mod tests {
 
     fn click(shown: &mut Shown, chip: Chip) {
         let area = shown.area(|hit| *hit == Hit::View3D(chip));
+        // A pointer is somewhere before it presses, and some parts are only there while it is over them.
+        shown.send(InputEvent::moved(area.center()));
         shown.click(area.center());
     }
 

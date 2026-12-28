@@ -133,15 +133,9 @@ fn the_finished_games_stop_at_a_breakpoint() {
     alone("new_projects::the_finished_games_stop_at_a_breakpoint", &["hidl", "horizon-player"], |folder| {
         let mut window = start(folder, &[]);
         for (one, script, text) in FINISHED {
-            let project = made(&mut window, folder, one);
+            // Each in a folder of its own. The language server works in the one that is open, which can't be moved meanwhile.
+            let project = made(&mut window, &folder.join(one), one);
             stops_with_f5(&mut window, &project.join(script), text);
-            // The programs that ran in it have ended, but Windows keeps the folder of one for a moment longer.
-            let until = Instant::now() + Duration::from_secs(20);
-            while let Err(why) = fs::rename(&project, project.with_file_name(one)) {
-                assert!(Instant::now() < until, "no room for the next one: {why}");
-                window.frame();
-                std::thread::sleep(Duration::from_millis(50));
-            }
         }
         end(window);
     });

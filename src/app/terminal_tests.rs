@@ -70,8 +70,8 @@ fn until(window: &mut Window, what: &str, mut is_so: impl FnMut(&mut HexApp) -> 
 
 /// Runs a line and gives what it wrote and the code it ended with, both as the shell said them.
 ///
-/// Git Bash can lose the first key after its terminal got another size, which is among the known faults, and here the minimap
-/// changes the size. A line that has lost its first letter there is typed once more, up to three times. Nothing else may differ,
+/// Git Bash can lose the first key after its terminal got another size, which is among the known faults, and here the panel
+/// has only just opened. A line that has lost its first letter there is typed once more, up to three times. Nothing else may differ,
 /// and the other shells lose nothing.
 fn run(window: &mut Window, line: &str) -> (String, Option<i32>) {
     for _ in 0..3 {
