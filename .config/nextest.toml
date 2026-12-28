@@ -23,6 +23,11 @@ threads-required = 3
 filter = "test(/^app::session_tests::new_projects::/)"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
+# Each leaves a dozen views alone for a second or more.
+[[profile.default.overrides]]
+filter = "test(/^app::rest_tests::/)"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
 # These start a shell or a language server of the PC and wait for what it says. How soon that comes depends on what else
 # the PC does, so they come last and at most two at a time.
 [test-groups]
