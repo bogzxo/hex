@@ -462,6 +462,10 @@ impl Designer {
                 (None, None) => {}
             }
         }
+        // Until the server has read the text again, a place in the code is that of the text before.
+        if !self.wire.tree_is_current(self.session.code_revision()) {
+            return None;
+        }
         self.refresh();
         let place = self.written_at(&part.name)?;
         let shown = self.shown.borrow();
