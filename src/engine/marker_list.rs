@@ -893,6 +893,13 @@ mod tests {
         project.settle();
         assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
         assert!(project.view().said().last().is_some_and(|line| line.contains("is in use")));
+        let tags = project.shown.in_dock("Tags").center();
+        project.shown.send(InputEvent::moved(tags));
+        project.shown.send(InputEvent::Scroll(horizon_input::Scroll {
+            delta: glam::Vec2::new(0.0, -120.0),
+            unit: horizon_input::ScrollUnit::Pixels,
+            phase: horizon_input::ScrollPhase::None,
+        }));
         project.click("wet");
         project.key(Key::Delete);
         project.settle();

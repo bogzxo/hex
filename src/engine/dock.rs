@@ -31,6 +31,7 @@ impl EngineWorkspaceView {
             self.grant_in_dock(wish, bounds);
         }
         self.update_markers();
+        self.children.dock.tick(ctx, 0.0);
         ctx.redraw();
     }
 
