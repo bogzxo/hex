@@ -703,8 +703,6 @@ pub struct HexSettings {
     // ---- Startup & window ----
     pub reopen_last: bool,
     pub whats_changed_on_update: bool,
-    pub persistent_process: bool,
-    pub persistent_at_login: bool,
     pub macos_native_menu: bool,
 
     // ---- Backdrop ----
@@ -1006,8 +1004,6 @@ impl Default for HexSettings {
 
             reopen_last: true,
             whats_changed_on_update: true,
-            persistent_process: false,
-            persistent_at_login: false,
             macos_native_menu: true,
 
             backdrop_on: false,

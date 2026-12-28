@@ -29,6 +29,9 @@ const ONCE_KEYS: &[&str] = &[
     "link_talk_open_on_message",
     "link_invite_rights",
     "link_system_file_folders",
+    // Hex ends when its last window closes.
+    "persistent_process",
+    "persistent_at_login",
 ];
 /// Motions had a speed before they had a time.
 const OLD_MOTION_SPEED: &str = "ui_animation";
@@ -427,8 +430,6 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("canvas_handles", canvas_handles),
         flag_row!("reopen_last", reopen_last),
         flag_row!("whats_changed_on_update", whats_changed_on_update),
-        flag_row!("persistent_process", persistent_process),
-        flag_row!("persistent_at_login", persistent_at_login),
         flag_row!("macos_native_menu", macos_native_menu),
         flag_row!("backdrop", backdrop_on),
         flag_row!("backdrop_wrap", backdrop_wrap),
