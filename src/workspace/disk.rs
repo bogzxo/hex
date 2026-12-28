@@ -65,12 +65,21 @@ struct Counts {
     roots: Vec<PathBuf>,
     folders: HashSet<String>,
     files: HashSet<String>,
+    /// The folders that are watched each by itself. Linux stops watching one that is moved or deleted, and says nothing of it.
+    alone: HashSet<String>,
 }
 
 impl Counts {
     fn of(shown: &Shown) -> Self {
         let keys = |paths: &[PathBuf]| paths.iter().map(|path| path_key(path)).collect();
-        Self { roots: shown.roots.clone(), folders: keys(&shown.folders), files: keys(&shown.files) }
+        let alone = if cfg!(target_os = "linux") { shown.watches().keys().map(|path| path_key(path)).collect() } else { HashSet::new() };
+        Self { roots: shown.roots.clone(), folders: keys(&shown.folders), files: keys(&shown.files), alone }
+    }
+
+    /// Whether a folder that is watched by itself came or went.
+    fn is_lost(&self, event: &Event) -> bool {
+        let is_move = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)));
+        is_move && !self.alone.is_empty() && event.paths.iter().any(|path| self.alone.contains(&path_key(path)))
     }
 
     fn has(&self, path: &Path) -> bool {
@@ -89,7 +98,7 @@ impl Counts {
 enum Told {
     Shown(Shown),
     Changed,
-    /// The system watches something no more, as after its folder was deleted.
+    /// The system watches something no more, as after its folder was moved or deleted.
     Broken,
     /// The window is in front again.
     InFront,
@@ -256,10 +265,17 @@ impl Watching {
                 let _ = tells.send(Told::Broken);
                 return;
             };
-            if matches!(event.kind, EventKind::Access(_)) || is_told.load(Ordering::Acquire) {
+            if matches!(event.kind, EventKind::Access(_)) {
                 return;
             }
             let counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
+            if counts.is_lost(&event) {
+                let _ = tells.send(Told::Broken);
+                return;
+            }
+            if is_told.load(Ordering::Acquire) {
+                return;
+            }
             // A folder is written to whenever something in it comes or goes, which is told by its own name if it counts.
             let is_written = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
             let has_changed = |path: &PathBuf| counts.has(path) && !(is_written && path.is_dir());
