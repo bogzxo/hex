@@ -32,14 +32,14 @@ const GUIDES: &[(&str, &str, &str)] = &[
     (NEWS, "New in Hex.md", include_str!("../../CHANGELOG.md")),
 ];
 
-/// The texts behind Licenses of Others, beside each other as in the program, so that the links from one to the other lead there.
+/// The texts behind Third-Party Licenses, beside each other as in the program, so that the links from one to the other lead there.
 const LICENSES: &[(&str, &str)] = &[
-    ("Licenses of Others.md", include_str!("../../THIRD_PARTY.md")),
+    ("Third-Party Licenses.md", include_str!("../../THIRD_PARTY.md")),
     ("Licenses of Horizon.md", include_str!("../../../horizon/THIRD_PARTY.md")),
     ("LICENSE", include_str!("../../LICENSE")),
 ];
 
-const ABOUT_H: f32 = 340.0;
+const ABOUT_H: f32 = 380.0;
 const REFERENCE_H: f32 = 620.0;
 
 /// A page gets so many frames to be placed before its heading is looked for no longer.
@@ -103,7 +103,7 @@ impl HexApp {
             match wants {
                 about::Wants::Copy(report) => {
                     self.tools_state.pending_clipboard = Some(report);
-                    self.set_status("Copied the version, the system and the graphics card.", false);
+                    self.set_status("System info copied", false);
                 }
                 about::Wants::Licenses => self.help_open_texts("", LICENSES, 0),
                 about::Wants::New => self.queue.push(AppAction::RunCommand(NEWS.to_owned())),
@@ -341,6 +341,10 @@ mod tests {
         assert!(!facts.system.is_empty());
         let shown = format!("{:?}", hex.ui.get::<AboutView>(body).and_then(|view| view.details("page")).map(|page| page.page()));
         assert!(shown.contains(&facts.version) && shown.contains(&facts.system), "{shown}");
+        // All of it is in sight, down to the button in its last row.
+        let room = hex.ui.bounds(body).expect("its room");
+        let page = hex.ui.get::<AboutView>(body).and_then(|view| view.details("page")).expect("the page");
+        assert!(page.height(room.width) <= room.height - horizon_ui::look::height::FOOT, "{room:?}");
         drop(window);
         let _ = fs::remove_dir_all(folder);
     }
