@@ -857,7 +857,11 @@ impl HexApp {
             let folder = relative.as_deref().map(folder_of).unwrap_or_default();
             let fits = query.is_empty() || is_ascii_fuzzy_match(&name, query) || is_ascii_fuzzy_match(folder, query);
             let unsaved = if tab.is_dirty() { "not saved" } else { "" };
-            fits.then(|| tab_row(&name, folder, &[tab.note(), unsaved], tab.id(), query))
+            let errors = match tab.diagnostic_counts().0 {
+                0 => String::new(),
+                many => counted(many, "error"),
+            };
+            fits.then(|| tab_row(&name, folder, &[tab.note(), unsaved, &errors], tab.id(), query))
         };
         tabs.filter_map(|(_, tab)| row(tab)).collect()
     }

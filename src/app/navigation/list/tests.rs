@@ -238,3 +238,26 @@ fn names_of_large_files_are_read_when_somebody_wants_them() {
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }
+
+#[test]
+fn an_open_file_with_errors_says_how_many() {
+    let (mut window, folder) = with_a_file("list-errors");
+    let hex = app(&mut window);
+    let path = hex.editor.active_path().expect("a file").to_path_buf();
+    let item = |line, severity| crate::bridge::DiagnosticItem {
+        path: path.clone(),
+        line,
+        column: 0,
+        length: 1,
+        message: "wrong".to_owned(),
+        severity,
+        source: String::new(),
+    };
+    use crate::bridge::Severity::{Error, Warning};
+    let items = [item(0, Error), item(1, Warning), item(2, Error)];
+    hex.with_editor(|ed| ed.set_diagnostics(&items));
+    let roots = hex.nav_roots();
+    assert_eq!(hex.nav_tab_rows("", &roots)[0].shown.says, "2 errors");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
