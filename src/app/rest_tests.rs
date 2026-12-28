@@ -208,7 +208,7 @@ fn sleeps_until(window: &mut Window, what: &str, is_there: impl Fn(&mut HexApp) 
 }
 
 fn git(project: &Path, arguments: &[&str]) {
-    let mut command = std::process::Command::new("git");
+    let mut command = horizon_tooling::process::hidden("git");
     command.arg("-C").arg(project).args(["-c", "user.name=a", "-c", "user.email=a@a", "-c", "commit.gpgsign=false"]).args(arguments);
     command.env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", project.join("no-such-config"));
     let said = command.output().expect("git runs");
