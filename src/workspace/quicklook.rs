@@ -208,6 +208,10 @@ impl LineSource for Code {
         false
     }
 
+    fn is_text(&self) -> bool {
+        true
+    }
+
     fn parent(&self, _at: usize) -> Option<usize> {
         None
     }
@@ -273,7 +277,7 @@ impl ViewModel for QuickLook {
         if !self.says.is_empty() {
             parts.words(SAYS, self.says.as_str(), if self.is_wrong { Tone::Danger } else { Tone::Neutral });
         }
-        parts.words(KEYS, "Up and Down go to the next file \u{b7} Enter opens this one \u{b7} Escape closes", Tone::Neutral);
+        parts.words(KEYS, "Up and Down look at the next file", Tone::Neutral);
     }
 
     fn heard(&mut self, part: &'static str, said: Said, ctx: &mut EventCtx) {
