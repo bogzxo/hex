@@ -1714,7 +1714,7 @@ mod tests {
     fn a_published_game_goes_on_after_a_script_fails() {
         let root = solid_project();
         let feet = "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var ticks: int = 0;\n\n  on fixed_tick(dt) {\n    \
-                    this.ticks += 1;\n    if (this.ticks == 60) print(\"still here \");\n    let steps = [1, 2, 3];\n    \
+                    this.ticks += 1;\n    if (this.ticks == 60) { print(\"still here \"); quit(); }\n    let steps = [1, 2, 3];\n    \
                     this.reach = steps[this.ticks] * 1.0;\n  }\n}\n";
         fs::write(root.join("scripts/Feet.hor"), feet).unwrap();
         let player = built("horizon-player");
@@ -1732,7 +1732,8 @@ mod tests {
             let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
             let mut command = Command::new(&player);
             command.arg("--pack").arg(&report.output);
-            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "3");
+            // The script ends the game once it got that far, however long the start takes. The time is only for one that hangs.
+            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "25");
             let run = run(command).unwrap();
             let said = format!("{tier:?}\n{}{}", run.out, run.err);
             assert_eq!(run.code, Some(0), "{said}");
