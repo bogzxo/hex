@@ -22,6 +22,7 @@ use horizon::secondary::{SecondaryWindowBounds, SecondaryWindowEvent, SecondaryW
 use horizon_core::{Origin, Rect};
 use horizon_input::InputState;
 use horizon_layout::{Fill, Style};
+use horizon_ui::app_icon::AppIconView;
 use horizon_ui::floating_window::FloatingWindow;
 use horizon_ui::panels::{StatusBar, TitleBar, window_action};
 use horizon_ui::publish::PublishForm;
@@ -37,7 +38,7 @@ use crate::bridge::{AppAction, BottomTab};
 use crate::engine::bar::{Told, WindowBar};
 use crate::engine::EngineWorkspaceView;
 use crate::settings::{EngineWindowPlace, WindowBounds, keys_shown};
-use crate::look::Mark;
+use crate::look::mark;
 use crate::theme::Theme;
 
 /// The Ui that has the Engine workspace.
@@ -1030,10 +1031,10 @@ impl Out {
         );
         let view = ui.add(EngineWorkspaceView::new());
         ui.set_z(view, 1);
-        let mark = ui.add(Mark::default());
-        ui.set_z(mark, 2);
+        let icon = ui.add(AppIconView::new(mark::ICON.clone(), "Hex"));
+        ui.set_z(icon, 2);
         ui.set_style(
-            mark,
+            icon,
             Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),

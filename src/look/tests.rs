@@ -231,7 +231,7 @@ fn no_new_widget_is_written_here() {
     let sources = sources();
     let written: BTreeSet<&str> = (sources.values().flat_map(|source| lines_of(source)))
         .filter(|line| line.starts_with("impl"))
-        .filter_map(|line| line.split_once(" Widget for "))
+        .filter_map(|line| line.split_once(" Widget for ").or_else(|| line.split_once("::Widget for ")))
         .map(|(_, name)| name.split([' ', '<']).next().unwrap())
         .collect();
     let new: Vec<_> = written.difference(&left).collect();

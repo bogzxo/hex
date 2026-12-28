@@ -52,7 +52,7 @@ impl Widget for AboutWindow {
         let (t, middle) = (ctx.theme, ctx.bounds.center().x);
         let side = icon::MARK;
         let mut at = ctx.bounds.y + space::APART;
-        mark::paint(ctx.canvas, Rect::new(middle - side * 0.5, at, side, side), 1.0);
+        mark::ICON.paint(ctx.canvas, Rect::new(middle - side * 0.5, at, side, side), 1.0);
         at += side + space::EDGE;
         let system = match std::env::consts::OS {
             "windows" => "Windows",
