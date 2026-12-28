@@ -1,6 +1,5 @@
-//! The parts of Hex that can be switched off, and those among them that are programs of their own and can be installed.
-use super::SettingsPanelEvent;
-use crate::modules::{ModuleId, ModuleInstallState, ModuleRegistry};
+//! The parts of Hex that can be switched off.
+use crate::modules::{ModuleId, ModuleRegistry};
 use crate::settings::model::HexSettings;
 use crate::settings::ui::MODULES;
 use horizon_hidl::Value;
@@ -18,43 +17,19 @@ impl ModuleSettingsSource {
     }
 }
 
-/// The modules that are programs of their own.
-fn programs() -> impl Iterator<Item = ModuleId> {
-    ModuleId::ALL.into_iter().filter(|id| id.binary_name().is_some())
-}
-
-/// Whether a press on the button of a module installs it or removes it, and what the button says.
-fn button(state: &ModuleInstallState) -> Option<(bool, &'static str)> {
-    match state {
-        ModuleInstallState::NotInstalled | ModuleInstallState::Error(_) => Some((true, "Install")),
-        ModuleInstallState::Installed { dev_fallback: true, .. } => Some((true, "Install the Release")),
-        ModuleInstallState::Installed { .. } => Some((false, "Uninstall")),
-        ModuleInstallState::BuiltIn | ModuleInstallState::Downloading => None,
-    }
-}
-
 fn row(id: ModuleId, modules: &ModuleRegistry) -> UiSetting {
-    let state = modules.install_state(id);
-    let help = match state {
-        ModuleInstallState::Error(why) => format!("{} It couldn't be installed: {why}", id.description()),
-        _ => id.description().to_owned(),
+    let help = match id.binary_name().filter(|_| modules.is_missing(id)) {
+        Some(program) => format!("{} Its program {program} isn't beside Hex. Install Hex again.", id.description()),
+        None => id.description().to_owned(),
     };
-    let button = button(state).filter(|_| id.binary_name().is_some()).map(|(_, says)| says);
-    let mut row = UiSetting::new(id.setting_key(), id.title(), SettingKind::Flag, help).group(MODULES).buttons(button).stays_here();
+    let mut row = UiSetting::new(id.setting_key(), id.title(), SettingKind::Flag, help).group(MODULES).stays_here();
     row.keywords = format!("module {}", id.id());
     row
 }
 
-/// What stands beside the names of the modules that are programs of their own.
-pub fn badges(modules: &ModuleRegistry) -> Vec<(&'static str, &'static str)> {
-    programs().map(|id| (id.setting_key(), modules.install_state(id).badge())).collect()
-}
-
-/// What the button in the row `key` asks for.
-pub fn pressed(modules: &ModuleRegistry, key: &str) -> Option<SettingsPanelEvent> {
-    let id = programs().find(|id| id.setting_key() == key)?;
-    let (install, _) = button(modules.install_state(id))?;
-    Some(SettingsPanelEvent::Module { id, install })
+/// The settings of the modules whose program isn't there.
+pub fn missing(modules: &ModuleRegistry) -> Vec<&'static str> {
+    ModuleId::ALL.into_iter().filter(|id| modules.is_missing(*id)).map(ModuleId::setting_key).collect()
 }
 
 fn of_key(key: &str) -> Option<ModuleId> {

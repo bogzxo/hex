@@ -245,7 +245,6 @@ pub struct HexApp {
     settings: Rc<RefCell<Settings>>,
     keybindings: Rc<RefCell<Keybindings>>,
     modules: crate::modules::ModuleRegistry,
-    module_install_rxs: Vec<std::sync::mpsc::Receiver<crate::modules::InstallEvent>>,
     module_last_enabled: [bool; crate::modules::ModuleId::ALL.len()],
     /// The recent folders and files of the welcome page and the File menu.
     recent_files: RecentFiles,
@@ -468,7 +467,6 @@ impl HexApp {
             settings: Rc::new(RefCell::new(Settings::default())),
             keybindings: Rc::new(RefCell::new(Keybindings::default())),
             modules,
-            module_install_rxs: Vec::new(),
             module_last_enabled,
             recent_files: RecentFiles::new(),
             editor: Editor::default(),
@@ -1156,29 +1154,7 @@ impl HexApp {
         self.modules.is_enabled(id)
     }
 
-    pub(super) fn module_install_binary(&mut self, id: crate::modules::ModuleId) {
-        if matches!(
-            self.modules.install_state(id),
-            crate::modules::ModuleInstallState::Downloading
-        ) {
-            return;
-        }
-        self.modules
-            .set_install_state(id, crate::modules::ModuleInstallState::Downloading);
-        let rx = crate::modules::spawn_github_install(id);
-        self.module_install_rxs.push(rx);
-        self.set_status(
-            format!(
-                "Downloading {} module from {}...",
-                id.title(),
-                id.github_repo()
-            ),
-            false,
-        );
-        self.show_modules();
-    }
-
-    /// Tells the Settings window what is installed now, if it was opened.
+    /// Tells the Settings window whose program is missing, if it was opened.
     fn show_modules(&mut self) {
         let modules = self.modules.clone();
         if let Some(panel) = self.settings_window() {
@@ -1186,48 +1162,17 @@ impl HexApp {
         }
     }
 
-    pub(super) fn module_uninstall(&mut self, id: crate::modules::ModuleId) {
-        match crate::modules::uninstall_module(id) {
-            Ok(true) => {
-                self.modules
-                    .set_install_state(id, crate::modules::ModuleInstallState::NotInstalled);
-                self.set_status(format!("Removed downloaded {} module.", id.title()), false);
-            }
-            Ok(false) => {
-                self.set_status(
-                    format!("{} module has no downloaded copy to remove.", id.title()),
-                    false,
-                );
-            }
-            Err(err) => {
-                self.set_status(format!("Failed to uninstall {}: {err}", id.title()), true);
-            }
-        }
-        self.show_modules();
-    }
-
     fn sync_modules_from_settings(&mut self) {
-        use crate::modules::{ModuleId, ModuleInstallState};
+        use crate::modules::ModuleId;
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         let mut changed = false;
-        let mut to_install = Vec::new();
         for id in ModuleId::ALL {
             let idx = id.index();
             let now = self.modules.is_enabled(id);
             if now != self.module_last_enabled[idx] {
                 self.module_last_enabled[idx] = now;
                 changed = true;
-                if self.modules.is_discovered()
-                    && now
-                    && id.binary_name().is_some()
-                    && matches!(
-                        self.modules.install_state(id),
-                        ModuleInstallState::NotInstalled
-                    )
-                {
-                    to_install.push(id);
-                }
             }
         }
         if changed {
@@ -1236,53 +1181,6 @@ impl HexApp {
             let has_agents = self.terminal_has_agents();
             self.terminal_with(|term| term.set_offers_agent(has_agents));
         }
-        for id in to_install {
-            self.module_install_binary(id);
-        }
-    }
-
-    fn poll_module_installs(&mut self) {
-        if self.module_install_rxs.is_empty() {
-            return;
-        }
-        let mut events = Vec::new();
-        self.module_install_rxs.retain(|rx| match rx.try_recv() {
-            Ok(ev) => {
-                events.push(ev);
-                false
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
-        });
-        if events.is_empty() {
-            return;
-        }
-        for ev in events {
-            match ev {
-                crate::modules::InstallEvent::Completed { id, version, path } => {
-                    self.modules.set_install_state(
-                        id,
-                        crate::modules::ModuleInstallState::Installed {
-                            version: version.clone(),
-                            path,
-                            dev_fallback: false,
-                        },
-                    );
-                    self.set_status(
-                        format!("Installed {} module ({version}).", id.title()),
-                        false,
-                    );
-                }
-                crate::modules::InstallEvent::Failed { id, message } => {
-                    self.modules.set_install_state(
-                        id,
-                        crate::modules::ModuleInstallState::Error(message.clone()),
-                    );
-                    self.set_status(format!("{} install failed: {message}", id.title()), true);
-                }
-            }
-        }
-        self.show_modules();
     }
 
     /// Lazily mounts a single sidebar view on first open rather than building all 4 on Frame 0.
@@ -2777,27 +2675,12 @@ impl HexApp {
                 .into_iter()
                 .map(|id| {
                     let on = if self.module_enabled(id) { "on" } else { "off" };
-                    format!(
-                        "{}:{on}({})",
-                        id.id(),
-                        self.modules.install_state(id).badge()
-                    )
+                    let missing = if self.modules.is_missing(id) { "(not installed)" } else { "" };
+                    format!("{}:{on}{missing}", id.id())
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             self.set_status(format!("Modules: {summary}"), false);
-            return true;
-        }
-        if let Some(id_str) = cmd.strip_prefix("modules.install.")
-            && let Some(id) = crate::modules::ModuleId::parse(id_str)
-        {
-            self.module_install_binary(id);
-            return true;
-        }
-        if let Some(id_str) = cmd.strip_prefix("modules.uninstall.")
-            && let Some(id) = crate::modules::ModuleId::parse(id_str)
-        {
-            self.module_uninstall(id);
             return true;
         }
         if self.subwindows_run_command(cmd) {
@@ -3783,7 +3666,6 @@ impl HexApp {
         timed("the settings", "follow", || self.preferences_tick(dt));
         if after_first_frame {
             self.sync_modules_from_settings();
-            self.poll_module_installs();
         }
         timed("what works in the background", "ask", || self.poll_background_modules(c, dt));
         if self.bottom_mounted && self.terminal_panel.is_some() {
@@ -4174,26 +4056,6 @@ fn host_commands() -> Vec<CommandDescriptor> {
             "Terminal",
         ),
         make("modules.list", "Modules: Show Status", "Hex"),
-        make(
-            "modules.install.hidl",
-            "Modules: Install HIDL Toolchain",
-            "Hex",
-        ),
-        make(
-            "modules.uninstall.hidl",
-            "Modules: Uninstall HIDL Toolchain",
-            "Hex",
-        ),
-        make(
-            "modules.install.horizon",
-            "Modules: Install Horizon Engine",
-            "Hex",
-        ),
-        make(
-            "modules.uninstall.horizon",
-            "Modules: Uninstall Horizon Engine",
-            "Hex",
-        ),
     ]
     .into_iter()
     .chain(

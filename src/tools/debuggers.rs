@@ -140,7 +140,7 @@ pub fn download_for(adapter: &str) -> Option<DebuggerDownload> {
 }
 
 fn folder() -> Option<PathBuf> {
-    Some(crate::modules::modules_root_dir()?.join("debuggers"))
+    Some(crate::profile::user_root()?.join("modules").join("debuggers"))
 }
 
 /// The debugger for `spec`: the one of the settings, one that Hex fetched, or one in the `PATH`.

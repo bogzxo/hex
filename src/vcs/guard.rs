@@ -787,6 +787,15 @@ mod tests {
         fs::write(root.join(".git/config.worktree"), "[filter \"of-now\"]\n\tclean = f\n").unwrap();
         assert!(has("filter.of-now.clean") && !has("filter.of-tree.clean"));
 
+        // The whole text counts. A change that keeps the length and the time of the file is one as well.
+        let config = root.join(".git/config");
+        let (mut text, time) = (fs::read(&config).unwrap(), fs::metadata(&config).unwrap().modified().unwrap());
+        let at = text.windows(5).position(|part| part == b"later").unwrap();
+        text[at..at + 5].copy_from_slice(b"after");
+        fs::write(&config, text).unwrap();
+        fs::File::options().write(true).open(&config).unwrap().set_modified(time).unwrap();
+        assert!(has("filter.after.clean") && !has("filter.later.clean"));
+
         // What another file says can change without a trace in the config, so git is asked each time.
         fs::write(root.join(".git/more"), "[filter \"more\"]\n\tclean = h\n").unwrap();
         scratch.config("include.path", "more");

@@ -190,7 +190,7 @@ pub fn sibling_of(exe: &Path, command: &str) -> Option<PathBuf> {
 
 /// Resolves the standalone `hidl` binary.
 /// 1. `configured` (user path, or a name looked up on `PATH`) when it is not the default name.
-/// 2. Managed HIDL module binary (`resolve_module_binary(ModuleId::Hidl, "hidl")`).
+/// 2. The one that comes with Hex (`resolve_module_binary(ModuleId::Hidl, "hidl")`).
 /// 3. A sibling `hidl.exe` beside the running executable.
 /// 4. `hidl` on `PATH` / standard toolchain directories.
 ///
@@ -230,14 +230,12 @@ pub fn missing_hidl(configured: Option<&str>) -> (String, String) {
     missing_hidl_from(
         configured,
         exe.as_deref().and_then(Path::parent),
-        crate::modules::modules_root_dir().as_deref(),
     )
 }
 
 fn missing_hidl_from(
     configured: Option<&str>,
     exe_dir: Option<&Path>,
-    modules: Option<&Path>,
 ) -> (String, String) {
     const SETTING: &str = "under Editor, Language servers";
     if let Some(path) = configured {
@@ -249,10 +247,9 @@ fn missing_hidl_from(
         );
     }
     let file = format!("{HIDL_COMMAND}{}", std::env::consts::EXE_SUFFIX);
-    let mut places: Vec<String> = modules
+    let mut places: Vec<String> = exe_dir
         .into_iter()
-        .map(|root| root.join(HIDL_COMMAND))
-        .chain(exe_dir.map(Path::to_path_buf))
+        .map(Path::to_path_buf)
         .chain(crate::modules::own_builds().map(Path::to_path_buf))
         .map(|dir| dir.display().to_string())
         .collect();
@@ -326,18 +323,14 @@ mod missing_tests {
     #[test]
     fn a_missing_hidl_names_the_folders_of_this_system_and_what_to_do() {
         let beside = std::env::temp_dir().join("hex-app");
-        let modules = std::env::temp_dir().join("hex-modules");
-        let (looked, hint) = missing_hidl_from(None, Some(&beside), Some(&modules));
-        for place in [&beside, &modules.join("hidl")] {
-            assert!(looked.contains(&place.display().to_string()), "{looked}");
-        }
-        assert!(looked.contains("PATH"), "{looked}");
+        let (looked, hint) = missing_hidl_from(None, Some(&beside));
+        assert!(looked.contains(&beside.display().to_string()) && looked.contains("PATH"), "{looked}");
         assert!(hint.contains(&beside.display().to_string()), "{hint}");
         assert!(hint.contains("Language servers"), "{hint}");
         // Windows' file names and drives stay on Windows.
         assert_eq!(looked.contains("hidl.exe"), cfg!(windows), "{looked}");
 
-        let (looked, hint) = missing_hidl_from(Some("/opt/hidl"), Some(&beside), None);
+        let (looked, hint) = missing_hidl_from(Some("/opt/hidl"), Some(&beside));
         assert_eq!(looked, "/opt/hidl");
         assert!(hint.contains("clear it"), "{hint}");
     }
