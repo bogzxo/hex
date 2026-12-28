@@ -188,9 +188,8 @@ impl super::HexApp {
         self.extensions_state.manager_dirty = true;
     }
 
-    /// Where the extensions that ship with Hex are looked for: checks
-    /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
-    /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
+    /// Where the extensions that ship with Hex are: `Assets/hex/extensions` beside the program, on macOS in `Contents/Resources`.
+    /// A debug build also takes those of its sources.
     pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
         Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
     }
@@ -218,24 +217,12 @@ impl super::HexApp {
         } else {
             folder.to_path_buf()
         };
-        vec![
-            program.join("Assets").join("hex").join("extensions"),
-            folder
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            folder
-                .join("..")
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            // A build of a developer. Not the folder it is started in, whose files nobody has trusted.
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets")
-                .join("extensions"),
-        ]
+        let mut places = vec![program.join("Assets").join("hex").join("extensions")];
+        if cfg!(debug_assertions) {
+            // Not the folder it is started in, whose files nobody has trusted.
+            places.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("extensions"));
+        }
+        places
     }
 
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
