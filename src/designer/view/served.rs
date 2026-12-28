@@ -10,8 +10,12 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use serde_json::json;
 
-use super::editors::PickerPart;
+use horizon_core::Color;
+use horizon_ui::board::BoardEvent;
+use horizon_ui::details::DetailsEvent;
+
 use super::*;
+use crate::designer::inspector::Editor;
 use crate::designer::catalog::PALETTE;
 use crate::designer::preview::LivePreview;
 use crate::designer::wire::WireError;
@@ -19,7 +23,7 @@ use crate::designer::wire::WireError;
 const URI: &str = "file:///tmp/designer/hud.layout.hor";
 
 struct Served {
-    view: DesignerView,
+    view: Designer,
     server: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
@@ -47,7 +51,7 @@ impl Served {
             server.stdin.take().unwrap(),
             BufReader::new(server.stdout.take().unwrap()),
         );
-        let mut view = DesignerView::open(text, None, Trust::Trusted);
+        let mut view = Designer::open(text, None, Trust::Trusted);
         view.set_service_available(true);
         let mut served = Self {
             view,
@@ -106,10 +110,14 @@ impl Served {
     fn settle(&mut self) {
         for _ in 0..200 {
             // As if nothing had been done for a second
-            let before = Instant::now() - std::time::Duration::from_secs(1);
+            let before = Instant::now() - Duration::from_secs(1);
             self.view.revision_seen = (self.view.session.code_revision(), before);
             let requests = self.view.take_service_requests();
             if requests.is_empty() {
+                // What follows comes at once, however long the server took.
+                if let Some(step) = &mut self.view.step {
+                    step.at = Instant::now();
+                }
                 return;
             }
             for request in requests {
@@ -155,15 +163,29 @@ impl Served {
         self.view.session.text()
     }
 
+    /// Types into the field of a value as somebody does, letter by letter, and goes on with something else.
     fn type_into(&mut self, owner: &str, key: &str, typed: &str) {
-        self.view.begin_edit(Target::Property {
-            owner: owner.to_owned(),
-            key: key.to_owned(),
-        });
-        self.view.edit.as_mut().unwrap().buffer = typed.to_owned();
-        self.view.commit_edit();
-        let status = self.view.status.as_ref().filter(|status| status.is_error);
-        assert!(status.is_none(), "{status:?}");
+        self.select(owner);
+        let letters = typed.char_indices().map(|(at, letter)| at + letter.len_utf8());
+        for end in letters {
+            self.view.page_says(DetailsEvent::Typed(key.to_owned(), typed[..end].to_owned()));
+        }
+        self.view.page_says(DetailsEvent::Left(key.to_owned()));
+        assert!(self.view.notice().is_none_or(|notice| !notice.is_error), "{:?}", self.view.notice());
+        self.settle();
+    }
+
+    /// Chooses a word for a value.
+    fn choose(&mut self, owner: &str, key: &str, word: &str) {
+        self.select(owner);
+        let part = self.view.session.primary().unwrap();
+        let now = self.view.now(part, key);
+        let Editor::Choice(words) = self.view.editor_of(part, key, &now) else {
+            panic!("{key} is no choice");
+        };
+        let (names, _) = self.view.names_of(part, key, &words, &now);
+        let at = names.iter().position(|name| name == word).unwrap_or_else(|| panic!("{word} is none of {names:?}"));
+        self.view.page_says(DetailsEvent::Chose(key.to_owned(), at));
         self.settle();
     }
 }
@@ -171,19 +193,17 @@ impl Served {
 #[test]
 fn values_are_written_the_way_a_layout_is_written() {
     let mut hud = Served::new("layout\nstack hud {\n    label coins { text: \"COINS\" },\n}\n");
-    let word = |owner: &str, key: &str, word: &str| MenuAction::Word {
-        owner: owner.to_owned(),
-        key: key.to_owned(),
-        word: word.to_owned(),
-    };
-    hud.view.run_menu(word("hud", "anchor", "top_left"));
-    hud.view.run_menu(word("hud", "direction", "horizontal"));
-    hud.settle();
+    hud.choose("hud", "anchor", "top_left");
+    hud.choose("hud", "direction", "horizontal");
     hud.type_into("hud", "padding", "8, 4, 8, 4");
     hud.type_into("coins", "size", "120, 24");
-    hud.type_into("coins", "color", "0xffd24a");
+    let gold = Color::from_hex("#ffd24a").unwrap();
+    hud.view.page_says(DetailsEvent::Colored("color".to_owned(), gold));
+    hud.view.page_says(DetailsEvent::Picked("color".to_owned()));
+    hud.settle();
     hud.type_into("coins", "text", "GOLD");
-    hud.type_into("coins", "bold", "true");
+    hud.view.page_says(DetailsEvent::Switched("bold".to_owned(), true));
+    hud.settle();
     assert_eq!(
         hud.text(),
         "layout\nstack hud {\n    anchor: top_left,\n    direction: horizontal,\n    padding: (8, 4, 8, 4),\n    \
@@ -198,7 +218,7 @@ fn steps_that_come_faster_than_the_server_are_all_made_and_are_one_step_back() {
     let mut page = Served::new(start);
     page.select("a");
     for _ in 0..5 {
-        page.view.nudge(1.0, 0.0);
+        page.view.board_did(BoardEvent::Moved { ids: vec!["a".to_owned()], by: Vec2::new(1.0, 0.0) });
     }
     page.settle();
     assert_eq!(page.text(), start.replace("(10, 20)", "(15, 20)"));
@@ -207,38 +227,54 @@ fn steps_that_come_faster_than_the_server_are_all_made_and_are_one_step_back() {
 }
 
 #[test]
-fn a_slider_and_a_colour_change_the_layout_while_they_are_dragged_and_are_one_step_back_each() {
-    let start = "layout\nstack hud {\n    label a { text: \"A\", text_scale: 1, color: 0xff0000 },\n}\n";
+fn a_slider_and_a_color_change_the_layout_while_they_are_dragged_and_are_one_step_back_each() {
+    let start = "layout\nstack hud {\n    label a { text: \"A\", text_scale: 0.1, color: 0xff0000 },\n}\n";
     let mut page = Served::new(start);
     page.select("a");
-    let track = Rect::new(0.0, 0.0, 100.0, 10.0);
-    let spec = inspector::SliderSpec { min: 0.0, max: 10.0, step: Some(1.0), integral: false };
-    page.view.begin_slider("a", "text_scale", spec, track, 30.0);
-    for (x, number) in [(30.0, 3), (50.0, 5), (72.0, 7)] {
-        page.view.move_slider(x);
+    for number in [0.3, 0.5, 0.2] {
+        page.view.page_says(DetailsEvent::Number("text_scale".to_owned(), number));
         page.settle();
-        assert_eq!(page.text(), start.replace("text_scale: 1", &format!("text_scale: {number}")), "at {x}");
+        assert_eq!(page.text(), start.replace("0.1", &number.to_string()));
     }
-    page.view.end_slider();
-    page.settle();
     let scaled = page.text().to_owned();
-
-    page.view.open_picker("a", "color", Rect::new(0.0, 0.0, 20.0, 20.0));
-    let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
-    let square = inspector::picker_geometry(Rect::new(0.0, 0.0, 20.0, 20.0), bounds, page.view.picker.as_ref().unwrap().swatches.len()).square;
-    page.view.picker_drag_to(PickerPart::Square, Vec2::new(square.x, square.y), bounds);
-    page.settle();
-    assert_eq!(page.text(), scaled.replace("0xff0000", "0xffffff"), "no saturation and all of the value is white");
-    page.view.picker_drag_to(PickerPart::Square, Vec2::new(square.x, square.bottom()), bounds);
-    page.settle();
-    page.view.picker_release();
-    page.settle();
-    assert_eq!(page.text(), scaled.replace("0xff0000", "0x000000"));
+    for (color, written) in [(Color::rgb8(0x12, 0xab, 0x34), "0x12ab34"), (Color::rgb8(0x65, 0x43, 0x21), "0x654321")] {
+        page.view.page_says(DetailsEvent::Colored("color".to_owned(), color));
+        page.settle();
+        assert_eq!(page.text(), scaled.replace("0xff0000", written));
+    }
+    page.view.page_says(DetailsEvent::Picked("color".to_owned()));
 
     page.view.undo();
     assert_eq!(page.text(), scaled);
     page.view.undo();
     assert_eq!(page.text(), start);
+}
+
+/// A text with a value in it is code, which counts when it is complete. Below it stands what it comes to.
+#[test]
+fn a_text_with_a_value_is_written_as_code_and_says_what_it_comes_to() {
+    let start = "layout\n@preview { scene.Hero.coins: 7 }\nstack hud {\n    label coins { text: $\"COINS {scene.Hero.coins}\" },\n}\n";
+    let mut page = Served::new(start);
+    page.select("coins");
+    let says = format!("{:?}", page.view.page());
+    assert!(says.contains("Result") && says.contains("COINS 7"), "{says}");
+    page.type_into("coins", "text", "$\"GOLD {scene.Hero.coins}\"");
+    assert_eq!(page.text(), start.replace("COINS", "GOLD"));
+    page.view.undo();
+    assert_eq!(page.text(), start, "it is one step");
+}
+
+#[test]
+fn an_empty_field_takes_the_value_out_of_the_file() {
+    let start = "layout\nstack hud {\n    label coins { text: \"COINS\", size: 120x24 },\n}\n";
+    let mut page = Served::new(start);
+    page.select("coins");
+    page.view.page_says(DetailsEvent::Typed("size".to_owned(), String::new()));
+    page.settle();
+    assert_eq!(page.text(), start, "it isn't meant before the field is left");
+    page.view.page_says(DetailsEvent::Entered("size".to_owned()));
+    page.settle();
+    assert_eq!(page.text(), start.replace(", size: 120x24", ""));
 }
 
 #[test]
@@ -262,7 +298,7 @@ fn components_are_added_copied_grouped_and_taken_away() {
     );
     // What is copied has everything in it, also into another place.
     let code = page.view.copy_selection().unwrap();
-    page.view.session.select(None);
+    page.view.session.clear_selection();
     page.view.paste(Some(&code));
     page.settle();
     assert_eq!(page.view.session.shape().parts.len(), 7);
@@ -307,7 +343,7 @@ fn everything_that_can_be_added_is_a_layout() {
             page.view.session.shape().parts.len(),
             2,
             "{kind}: {:?}\n{}",
-            page.view.status,
+            page.view.notice(),
             page.text()
         );
         if let Err(why) = LivePreview::build(

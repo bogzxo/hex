@@ -1,27 +1,24 @@
-//! The view's side of the HIDL server (WP-3.9) and of the editor: what it asks, how it reads the answers, how a change
-//! the person made goes to the server, and the small hooks the app calls (the caret, a save, the folders pictures are
-//! in).
+//! The designer's side of the HIDL server and of the editor: what it asks, how it reads the answers, how a change goes to the
+//! server, and what the app tells it of the caret, a save and the folders that images are in.
 //!
-//! The view holds no connection. The app asks it for the requests it wants made ([`DesignerView::take_service_requests`]),
-//! makes them against the document's language server, and hands each answer back with
-//! [`DesignerView::accept_service_reply`]. With no server a layout is only looked at.
+//! The designer has no connection. The app takes the requests with [`Designer::take_service_requests`], makes them, and gives
+//! each answer to [`Designer::accept_service_reply`]. Without a server a layout is only looked at.
 
 use super::*;
 use crate::designer::service;
-use crate::designer::wire::{
-    self, AssetInfo, Capabilities, EditReply, LayoutTree, PreviewTree, Swatches, WireError,
-};
+use crate::designer::thumb::{self, ThumbState};
+use crate::designer::wire::{self, AssetInfo, Capabilities, EditReply, LayoutTree, PreviewTree, Swatches, WireError};
 
 /// How long the layout has to rest before the server is asked about it again.
 const REST_SECONDS: f32 = 0.35;
 /// How long an edit waits for the server before it is given up.
 const EDIT_TIMEOUT_SECONDS: f32 = 8.0;
 
-impl DesignerView {
+impl Designer {
     /// Whether the document has a HIDL server to ask. The app says so each time it knows.
     pub fn set_service_available(&mut self, available: bool) {
         if !available && self.wire.drop_pending().is_some() {
-            self.give_up("The HIDL server went away, the last change was not made.");
+            self.give_up("The HIDL language server stopped. The last change wasn't applied.");
         }
         self.wire.set_available(available);
     }
@@ -49,22 +46,6 @@ impl DesignerView {
         self.follow_caret
     }
 
-    /// A line for the status bar about the server: what it is doing for the designer.
-    pub fn service_summary(&self) -> String {
-        if !self.wire.is_available() {
-            return String::new();
-        }
-        let mode = if self.session.is_read() {
-            "layout read"
-        } else {
-            "reading the layout"
-        };
-        match self.wire.pending() {
-            Some(_) => format!("HIDL: {mode}, making a change"),
-            None => format!("HIDL: {mode}"),
-        }
-    }
-
     /* Saving */
 
     /// Notes that the layout was saved as it is.
@@ -87,11 +68,7 @@ impl DesignerView {
     /// The editor's caret went to a line and a byte of it (0-based): selects the component the code there is in, by
     /// the server's tree, or by asking the server when that is of older code.
     pub fn caret_moved(&mut self, line: usize, byte_column: usize) {
-        if !self.follow_caret
-            || self.edit.is_some()
-            || self.picker.is_some()
-            || matches!(self.drag, Some(Drag::Frame(_)))
-        {
+        if !self.follow_caret || self.is_busy() {
             return;
         }
         let text = self.session.text();
@@ -124,10 +101,7 @@ impl DesignerView {
         if self.session.shape().find(name).is_none() {
             return;
         }
-        if self.session.selection() != [name.to_owned()] {
-            self.session.select(Some(name));
-            self.inspector_scroll = 0.0;
-        }
+        self.choose(vec![name.to_owned()]);
         self.announced = self.session.selection().to_vec();
     }
 
@@ -181,6 +155,34 @@ impl DesignerView {
 
     /* Asking */
 
+    /// Whether somebody is in the middle of a change that goes on, such as typing.
+    fn is_busy(&self) -> bool {
+        self.typing.is_some() || self.step.as_ref().is_some_and(|step| step.is_open)
+    }
+
+    fn is_overdue(&self) -> bool {
+        self.pending_since.is_some_and(|since| since.elapsed().as_secs_f32() > EDIT_TIMEOUT_SECONDS)
+    }
+
+    /// Whether the server is asked about the text as it is now: when it rests, and at once when the text is of its own making or a
+    /// change waits for the answer.
+    fn may_ask(&self) -> bool {
+        self.wire.is_available()
+            && (!self.waiting.is_empty() || self.revision_seen.1.elapsed().as_secs_f32() >= REST_SECONDS)
+    }
+
+    /// Whether [`Self::take_service_requests`] has something to do. The app asks before it does that, so that nothing is described
+    /// again in a frame in which nothing happens. `available` is whether there is a server now.
+    pub fn has_requests(&self, available: bool) -> bool {
+        let revision = self.session.code_revision();
+        available != self.wire.is_available()
+            || self.revision_seen.0 != revision
+            || self.is_overdue()
+            || self.wire.has_requests()
+            || !self.thumb_wanted.borrow().is_empty()
+            || self.may_ask() && self.wire.wants_context(revision)
+    }
+
     /// What the view wants asked of the server now. Call it each tick; it holds back while the layout is being
     /// changed, and comes back with the questions about the new text when it rests.
     pub fn take_service_requests(&mut self) -> Vec<ServiceRequest> {
@@ -188,18 +190,10 @@ impl DesignerView {
         if self.revision_seen.0 != revision {
             self.revision_seen = (revision, Instant::now());
         }
-        if let Some(since) = self.pending_since {
-            if since.elapsed().as_secs_f32() > EDIT_TIMEOUT_SECONDS
-                && self.wire.drop_pending().is_some()
-            {
-                self.give_up("The HIDL server didn't answer, the change was not made.");
-            }
+        if self.is_overdue() && self.wire.drop_pending().is_some() {
+            self.give_up("The HIDL language server didn't respond. The change wasn't applied.");
         }
-        let resting = self.drag.is_none()
-            && self.edit.is_none()
-            && self.slider.is_none()
-            && self.revision_seen.1.elapsed().as_secs_f32() >= REST_SECONDS;
-        if self.wire.is_available() && (resting || !self.waiting.is_empty()) {
+        if self.may_ask() {
             self.wire.ask_context(revision);
         }
 
@@ -294,14 +288,6 @@ impl DesignerView {
         }
     }
 
-    /// Takes the layout tree the host has already read (from the server's typed answer, with `stale` as for
-    /// [`Self::accept_service_reply`]).
-    pub fn accept_service_tree(&mut self, tree: LayoutTree, stale: bool) {
-        if !stale {
-            self.take_tree(tree);
-        }
-    }
-
     fn take_tree(&mut self, tree: LayoutTree) {
         if tree.is_layout {
             let (shape, _) = service::shape_from_tree(&tree);
@@ -358,9 +344,7 @@ impl DesignerView {
         };
         self.pending_since = None;
         if stale || pending.revision != self.session.code_revision() {
-            self.give_up(
-                "The layout changed while the server was making that change. It was not made.",
-            );
+            self.give_up("The code changed at the same time. The change wasn't applied.");
             return;
         }
         let done = match reply {
@@ -372,7 +356,7 @@ impl DesignerView {
         };
         let text = done.map(|done| (wire::apply_edits(self.session.text(), &done.edits), done));
         let Some((Ok(text), done)) = text else {
-            self.give_up("The HIDL server's answer can't be read, the change was not made.");
+            self.give_up("Invalid response from the HIDL language server. The change wasn't applied.");
             return;
         };
         if !done.changed || done.edits.is_empty() {
@@ -384,12 +368,14 @@ impl DesignerView {
         if matches!(pending.change, Change::Paste { .. }) {
             self.made = done.nodes.into_iter().next().flatten();
         }
-        let gesture = match &pending.change {
-            Change::Set { gesture, .. } => *gesture,
-            _ => None,
-        };
-        self.session
-            .adopt_edit(&text, &pending.change.label(), select, gesture);
+        self.session.adopt_edit(&text, &pending.change.label(), select, pending.change.gesture());
+        // What was written is shown before the server has read it back, and it is asked for that at once.
+        self.session.expect(&pending.change);
+        let rest = Duration::from_secs_f32(REST_SECONDS);
+        let now = Instant::now();
+        self.revision_seen = (self.session.code_revision(), now.checked_sub(rest).unwrap_or(now));
+        // An error of an earlier change is over with this one.
+        self.notice = None;
         self.finish(before);
     }
 
@@ -420,29 +406,16 @@ impl DesignerView {
     /// asked; the reason why not is on the status line.
     pub(super) fn change(&mut self, change: Change) -> bool {
         if !self.wire.is_available() {
-            self.say(
-                "A layout is changed by the HIDL server, and there is none for this file.",
-                true,
-            );
+            self.give_up("Editing requires the HIDL language server, which isn't running for this file");
             return false;
         }
         if !self.wire.edits() {
-            self.say("This HIDL server doesn't change layouts.", true);
+            self.give_up("This project's HIDL version doesn't support layout editing");
             return false;
         }
         // Steps of the same value that weren't sent are one step
-        if let (
-            Change::Set { owner, key, .. },
-            Some(Change::Set {
-                owner: last,
-                key: same,
-                ..
-            }),
-        ) = (&change, self.waiting.back())
-        {
-            if owner == last && key == same {
-                self.waiting.pop_back();
-            }
+        if self.waiting.back().is_some_and(|last| change.replaces(last)) {
+            self.waiting.pop_back();
         }
         self.waiting.push_back(change);
         self.send_next()
@@ -455,9 +428,7 @@ impl DesignerView {
             return true;
         }
         if self.session.is_broken() {
-            self.give_up(
-                "The code has errors. Fix them in the code first, then the designer can change it.",
-            );
+            self.give_up("Syntax error. Editing is disabled until it is fixed.");
             return false;
         }
         let Some((change, tree)) = self.waiting.pop_front().zip(self.wire.tree()) else {
@@ -486,6 +457,7 @@ impl DesignerView {
     fn give_up(&mut self, why: &str) {
         self.pending_since = None;
         self.waiting.clear();
+        self.shown.get_mut().place_again();
         self.say(why, true);
     }
 
@@ -496,35 +468,21 @@ impl DesignerView {
             .iter()
             .rev()
             .chain(pending)
-            .find_map(|change| match change {
-                Change::Set {
-                    owner, key, value, ..
-                } if owner == name && key == property => Some(value),
-                _ => None,
-            })
-    }
-
-    /// A line for the status bar, and the banner, in the view and for the app.
-    pub(super) fn say(&mut self, text: &str, is_error: bool) {
-        let notice = Notice {
-            text: text.to_owned(),
-            is_error,
-        };
-        self.status = Some(notice.clone());
-        self.actions.push(DesignerAction::Status(notice));
+            .find_map(|change| change.value_of(name, property))
     }
 
     /* What is known of a property */
 
-    /// What the server typed a property as, while its tree is about the text the designer has.
-    pub(super) fn current_typed(&self, name: &str, key: &str) -> Option<&WireValue> {
-        if !self.wire.tree_is_current(self.session.code_revision()) {
-            return None;
-        }
-        self.wire
-            .node(name)?
-            .property(key)
-            .map(|property| &property.value)
+    /// What the server says a property is, as long as it is written like that. The tree may be of the text before.
+    pub(super) fn typed(&self, name: &str, key: &str) -> Option<&WireValue> {
+        let property = self.wire.node(name)?.property(key)?;
+        let is_current = self.is_read() || self.session.shape().find(name)?.value(key) == Some(property.source.as_str());
+        is_current.then_some(&property.value)
+    }
+
+    /// Whether the tree of the server is about the text as it is now.
+    pub(super) fn is_read(&self) -> bool {
+        self.wire.tree_is_current(self.session.code_revision())
     }
 }
 

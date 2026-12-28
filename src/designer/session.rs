@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use horizon_text::{TextDocument, TextEdit};
 use horizon_ui::layout_script::is_layout_document;
 
+use super::service::Change;
 use super::shape::{LayoutPart, LayoutShape};
 use super::values::{self, Literal};
 
@@ -162,7 +163,7 @@ impl DesignerSession {
         self.code_revision
     }
 
-    pub fn trust(&self) -> Trust {
+    pub const fn trust(&self) -> Trust {
         self.trust
     }
 
@@ -225,7 +226,7 @@ impl DesignerSession {
         let problems_were = self.problems.len();
         self.problems = if has_errors {
             vec![Problem {
-                message: "The HIDL server reports errors in this layout.".to_owned(),
+                message: "The HIDL language server reports errors in this layout".to_owned(),
                 line: 1,
                 column: 1,
                 length: 1,
@@ -273,6 +274,26 @@ impl DesignerSession {
         }
         self.revision += 1;
         self.say(label.to_owned(), false);
+    }
+
+    /// Puts the values that a change wrote into the shape, which is right before the server has read the text again.
+    pub fn expect(&mut self, change: &Change) {
+        if let Change::Clear { owner, key } = change {
+            if let Some(part) = self.shape.parts.iter_mut().find(|part| part.name == *owner) {
+                part.properties.retain(|(name, _)| name != key);
+            }
+            return;
+        }
+        for (owner, key, value) in change.values() {
+            let Some(part) = self.shape.parts.iter_mut().find(|part| part.name == owner) else {
+                continue;
+            };
+            let written = value.source();
+            match part.properties.iter_mut().find(|(name, _)| name == key) {
+                Some((_, value)) => *value = written,
+                None => part.properties.push((key.to_owned(), written)),
+            }
+        }
     }
 
     /* What is wrong */
@@ -323,6 +344,15 @@ impl DesignerSession {
             .unwrap_or_default();
         if next != self.selection {
             self.selection = next;
+            self.revision += 1;
+        }
+    }
+
+    /// Selects all of these that are there, the last one first of all.
+    pub fn select_these(&mut self, names: Vec<String>) {
+        let names: Vec<_> = names.into_iter().filter(|name| self.shape.find(name).is_some()).collect();
+        if names != self.selection {
+            self.selection = names;
             self.revision += 1;
         }
     }
@@ -545,7 +575,7 @@ impl DesignerSession {
         self.saved = normalise_lines(text);
         self.revision += 1;
         if outcome == SyncOutcome::Adopted {
-            self.say("Reloaded from disk.", false);
+            self.say("Reloaded from disk", false);
         }
         outcome
     }

@@ -28,23 +28,43 @@ pub enum Spread {
 }
 
 impl Align {
+    /// Its name in a menu.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Top => "Top",
+            Self::Bottom => "Bottom",
+            Self::CenterAcross => "Horizontal Centers",
+            Self::CenterDown => "Vertical Centers",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Left => "align left",
             Self::Right => "align right",
             Self::Top => "align top",
             Self::Bottom => "align bottom",
-            Self::CenterAcross => "align centers across",
-            Self::CenterDown => "align centers down",
+            Self::CenterAcross => "align horizontal centers",
+            Self::CenterDown => "align vertical centers",
         }
     }
 }
 
 impl Spread {
+    /// Its name in a menu.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Across => "Distribute Horizontally",
+            Self::Down => "Distribute Vertically",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::Across => "distribute across",
-            Self::Down => "distribute down",
+            Self::Across => "distribute horizontally",
+            Self::Down => "distribute vertically",
         }
     }
 }

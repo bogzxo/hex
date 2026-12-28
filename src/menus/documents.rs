@@ -1,27 +1,41 @@
 //! The menus of the layout designer and of a notebook, which are on the bar while one is on screen.
 
-use super::row::{Row, line, run};
+use super::row::{Row, line, opens, run};
 
+/// The keys of the canvas are only its own while it has the keyboard, so the table of keys doesn't have them.
 pub(super) fn layout() -> Vec<Row> {
     vec![
-        run("Group", "designer.group"),
-        run("Ungroup", "designer.ungroup"),
-        line(),
-        run("Re-anchor on Drop", "designer.toggle_auto_anchor"),
-        run("Anchor to Nearest Edge", "designer.anchor_nearest"),
-        line(),
-        run("Select All", "designer.select_all").named("Select Everything in the Layout"),
+        run("Select All", "designer.select_all").named("Select All in Layout"),
         run("Deselect All", "designer.deselect_all"),
-        run("Show All Layers", "designer.show_all_layers"),
+        line(),
+        run("Group in Stack", "designer.group").keys("Ctrl+G"),
+        run("Group in Panel", "designer.group_panel").keys("Ctrl+Shift+G"),
+        opens(
+            "Align",
+            vec![
+                run("Left", "designer.align_left"),
+                run("Horizontal Centers", "designer.align_center_across"),
+                run("Right", "designer.align_right"),
+                run("Top", "designer.align_top"),
+                run("Vertical Centers", "designer.align_center_down"),
+                run("Bottom", "designer.align_bottom"),
+                line(),
+                run("Distribute Horizontally", "designer.distribute_across"),
+                run("Distribute Vertically", "designer.distribute_down"),
+            ],
+        ),
+        line(),
+        run("Toggle Lock", "designer.toggle_lock").keys("Ctrl+L"),
         run("Unlock All", "designer.unlock_all"),
-        run("Show All Hidden", "designer.show_all_hidden"),
+        run("Toggle Visibility", "designer.toggle_hide"),
+        run("Show All", "designer.show_all_hidden"),
         line(),
-        run("Edit Text", "designer.edit_text"),
-        run("Show Code", "designer.show_code"),
-        run("Go to Text", "designer.go_to_text"),
+        run("Check All Screen Sizes", "designer.screen_check"),
+        run("Check Text Contrast", "designer.check_contrast"),
+        run("Check Bindings", "designer.check_bindings"),
+        run("Rename Language Key...", "designer.rename_locale_key"),
         line(),
-        run("Open Comparison Report...", "designer.open_matrix_report"),
-        run("Jump to Next Issue", "designer.next_screen_issue"),
+        run("Show in Code", "designer.show_source"),
     ]
 }
 
