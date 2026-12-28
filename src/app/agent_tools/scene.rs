@@ -60,7 +60,8 @@ impl Desk {
         let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
             let open = self.host.in_window(|hex| hex.engine_open_document())?;
             let open = open.map(|path| horizon_agent::place::real(&path).unwrap_or(path)).filter(|path| folders.contain(path));
-            return open.or_else(|| scenes(&self.game(None)).into_iter().next()).ok_or_else(|| "There is no scene in this project. edit_file makes one, a file that ends in .scene.hor and begins with scene 3d.".to_owned());
+            let root = self.game(None);
+            return open.or_else(|| scenes(&root).into_iter().next()).ok_or_else(|| self.no_scene(&root));
         };
         if let Ok(path) = folders.resolve(name)
             && path.is_file()
@@ -78,6 +79,17 @@ impl Desk {
                 Err(format!("There is no scene or prefab {name}. {}", if names.is_empty() { "The project has none.".to_owned() } else { format!("There are {}.", names.join(", ")) }))
             }
             several => Err(format!("{name} is there {} times: {}.", several.len(), several.iter().map(|path| folders.show(path)).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// Why there is no scene. A program for a terminal, a server and a library never have one, and are looked into another way.
+    fn no_scene(&self, root: &Path) -> String {
+        match self.script_with_main(root) {
+            Some(script) => format!(
+                "This project has no scene. It is a program that begins in {}: debug with start runs it, says what it writes and shows its values, and run_tests plays its tests.",
+                self.folders().show(&script)
+            ),
+            None => "There is no scene in this project. edit_file makes one, a file that ends in .scene.hor and begins with scene 2d or scene 3d. The tests of a library go with run_tests.".to_owned(),
         }
     }
 

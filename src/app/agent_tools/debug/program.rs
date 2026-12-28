@@ -69,7 +69,7 @@ impl Desk {
         options.kind = HIDL_KIND.to_owned();
         let source = format!("{text}\n\ntest \"{TEST}\" {{\n    let ready = true;\n    assert ready;\n}}\n");
         options.more = vec![("source".to_owned(), json!(source)), ("test".to_owned(), json!(TEST)), ("stopOnEntry".to_owned(), json!(true))];
-        let session = DebugSession::start(&adapter.command, &adapter.args, true).map_err(|why| format!("{} didn't start: {why}", adapter.display_name))?;
+        let session = DebugSession::start(&adapter.command, &adapter.args, crate::tools::hidl::debugger_folder(&options), true).map_err(|why| format!("{} didn't start: {why}", adapter.display_name))?;
         let mut debugged = Debugged::new(session, Whose::Program, "The line".to_owned());
         debugged.session.launch(options, Vec::new());
         let mut hand = Hand { desk: self, debugged: &mut debugged, game: None, cancel };
@@ -79,16 +79,16 @@ impl Desk {
         Ok(format!("{said}\nNothing runs, so it ran by itself as a line of {} would, without a scene.", self.folders().show(&script)))
     }
 
+    /// The script that a program of this folder begins in.
+    pub(in crate::app::agent_tools) fn script_with_main(&self, root: &Path) -> Option<PathBuf> {
+        scripts(root).find(|path| self.text(path).is_ok_and(|text| declares(&text, "main")))
+    }
+
     /// The script whose names a line uses, with its text: the one that has most of the functions that are called in it, or the first
     /// that begins the program.
     fn script_for(&self, root: &Path, code: &str) -> Result<(PathBuf, String), String> {
-        let is_script = |path: &PathBuf| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            name.strip_suffix(".hor").is_some_and(|name| !name.contains('.') && name != "project")
-        };
         let called = calls_in(code);
-        let scripts = horizon_agent::files::below(root).into_iter().filter(is_script);
-        let rated = scripts.filter_map(|path| {
+        let rated = scripts(root).filter_map(|path| {
             let text = self.text(&path).ok()?;
             let has = called.iter().filter(|name| declares(&text, name)).count();
             Some((has, declares(&text, "main"), path, text))
@@ -106,6 +106,14 @@ fn calls_in(code: &str) -> Vec<&str> {
     names.sort_unstable();
     names.dedup();
     names
+}
+
+/// The scripts below a folder, without its scenes, prefabs and other data.
+fn scripts(root: &Path) -> impl Iterator<Item = PathBuf> {
+    horizon_agent::files::below(root).into_iter().filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        name.strip_suffix(".hor").is_some_and(|name| !name.contains('.') && name != "project")
+    })
 }
 
 /// Whether a script has a function, struct or behaviour of this name.

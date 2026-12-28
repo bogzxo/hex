@@ -1250,6 +1250,7 @@ impl DebugManager {
         let session = DebugSession::start(
             &config.adapter.command,
             &config.adapter.args,
+            crate::tools::hidl::debugger_folder(&config.options),
             config.terminate_on_stop,
         )
         .map_err(|e| format!("failed to start {}: {e}", config.adapter.command))?;
@@ -1294,7 +1295,7 @@ impl DebugManager {
         mut options: AttachOptions,
     ) -> Result<(), String> {
         self.stop();
-        let session = DebugSession::start(&adapter.command, &adapter.args, false)
+        let session = DebugSession::start(&adapter.command, &adapter.args, None, false)
             .map_err(|e| format!("failed to start {}: {e}", adapter.command))?;
         let session = Arc::new(session);
         if let Some(ref cb) = self.woken {

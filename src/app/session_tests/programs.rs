@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::agents::{Agent, says};
+use super::agents::{Agent, put, says};
 use super::*;
 use crate::agentic::model::PermissionMode;
 
@@ -71,6 +71,31 @@ fn a_program_without_a_game_is_looked_into_like_one() {
         says(&agent.call(window, "time_travel", json!({ "do": "who_changed", "expression": "two" })), &["scripts/Main.hor:17"]);
         agent.call(window, "debug", json!({ "do": "stop" }));
         assert!(agent.asks(window, "log", json!({}), |_| {}).failed, "nothing is debugged any more");
+    });
+}
+
+/// The debugger of HIDL runs a program itself, so it has to stand where the program looks for its files.
+#[test]
+fn a_debugged_program_finds_its_files_and_an_error_says_what_is_left() {
+    alone("programs::a_debugged_program_finds_its_files_and_an_error_says_what_is_left", &["hidl"], |folder| {
+        let (mut window, project) = open_shop(folder);
+        let window = &mut window;
+        let reads = "namespace Shop.Main;\n\nfunc main(): int {\n    let source = fs.read_text(\"prices.txt\");\n    println(source);\n    let gone = fs.read_text(\"gone.txt\");\n    return gone.length;\n}\n";
+        put(&project, "scripts/Main.hor", reads);
+        put(&project, "prices.txt", "rope 3");
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        says(&agent.call(window, "debug", json!({ "do": "start" })), &["scripts/Main.hor:6", "gone.txt", "rope 3"]);
+        let over = agent.asks(window, "debug", json!({ "do": "over" }), |_| {});
+        assert!(over.failed && !over.said().contains("abandon"));
+        says(&over.said(), &["can't go on from there", "crash with try_again"]);
+        says(&agent.call(window, "debug", json!({ "do": "back" })), &["scripts/Main.hor:"]);
+
+        // What only a game has is refused with what there is in its place.
+        for (tool, arguments) in [("screenshot", json!({})), ("send_input", json!({ "events": [{ "key": "right" }] })), ("play", json!({ "do": "start" }))] {
+            let refused = agent.asks(window, tool, arguments, |_| {});
+            assert!(refused.failed, "{tool}");
+            says(&refused.said(), &["no scene", "begins in scripts/Main.hor", "debug with start"]);
+        }
     });
 }
 

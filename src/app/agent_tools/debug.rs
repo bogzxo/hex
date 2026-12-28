@@ -305,6 +305,20 @@ impl Hand<'_> {
         Ok(told["held"] == true)
     }
 
+    /// Whether a game of the chat's own stands where only a call lets it go on, and not in a script.
+    fn waits_for_ticks(&self) -> bool {
+        let stand = &self.debugged.stand;
+        self.debugged.is_in_own_game() && !stand.is_stopped && stand.ended.is_none()
+    }
+
+    /// Takes in a stop that an earlier call has brought about. The game says that it stands in a script before its debugger does.
+    fn hears_of_a_stop(&mut self) -> Result<(), String> {
+        if self.waits_for_ticks() && self.is_held()? && !self.debugged.stand.is_stopped {
+            self.until_stopped(self.debugged.stand.stops, FOR_AN_ANSWER)?;
+        }
+        Ok(())
+    }
+
     /// Goes on with what the session was told, until something stops it. In a game of the chat's own that needs ticks, which only
     /// go by when they are asked for.
     fn go_on(&mut self, before: u64, ticks: u32) -> Result<(), String> {
@@ -331,6 +345,20 @@ impl Hand<'_> {
         }
         self.debugged.take_news();
         Ok(())
+    }
+
+    /// Whoever wants to go on from an error that nothing catches hears what can be done in its place.
+    fn is_not_at_an_error(&mut self) -> Result<(), String> {
+        let Debugged { stand, said, whose, .. } = &mut *self.debugged;
+        // The session says that its debugger refused in the reason of the stop that it gives back.
+        if stand.fault.is_none() || !stand.reason.contains(" failed: ") {
+            return Ok(());
+        }
+        said.pop_back_if(|line| line.starts_with("Could not "));
+        Err(match whose {
+            Whose::Program => "An error ended it at this line, so it can't go on from there. back shows the steps before it. Repair the code, and crash with try_again starts it again.".to_owned(),
+            _ => format!("A script failed at this line, so the game can't go on from there. {}", super::past::AFTER_A_REPAIR),
+        })
     }
 
     fn frame(&self) -> Result<&DebugFrame, String> {
@@ -648,6 +676,7 @@ impl Desk {
         let game = if debugged.is_in_own_game() { played.as_mut() } else { None };
         let mut hand = Hand { desk: self, debugged, game, cancel };
         hand.wait_a_little()?;
+        hand.hears_of_a_stop()?;
         if let Some(frame) = asked.frame {
             hand.debugged.frame = frame;
             hand.frame()?;
@@ -657,6 +686,9 @@ impl Desk {
             (Some(said), Do::Threads | Do::Break) => said,
             (Some(said), Do::Read) if !asked.expressions.is_empty() => said,
             (Some(said), _) => format!("{said}\n{}", hand.told()),
+            (None, Do::Attach) if hand.waits_for_ticks() => {
+                format!("{} has a debugger now. It stands between two ticks, and play with run, send_input or continue lets it go on to a breakpoint.", hand.debugged.what)
+            }
             (None, _) => hand.told(),
         })
     }
@@ -674,6 +706,7 @@ impl Desk {
                     hand.debugged.stand.is_stopped = false;
                 }
                 hand.go_on(before, asked.ticks.unwrap_or(TICKS))?;
+                hand.is_not_at_an_error()?;
             }
             Do::Pause => {
                 if hand.debugged.is_in_own_game() {
@@ -694,6 +727,7 @@ impl Desk {
                 hand.debugged.stand.is_stopped = false;
                 // A step out of the last function of a tick goes on in the next one.
                 hand.go_on(before, 1)?;
+                hand.is_not_at_an_error()?;
             }
             Do::Back => {
                 must_stand()?;
@@ -759,6 +793,16 @@ impl Desk {
                 let times = asked.ticks.unwrap_or(TIMES).clamp(1, 2000);
                 return match hand.debugged.whose {
                     Whose::Game => {
+                        // One that stands in a script goes on to the end of the tick first.
+                        if is_stopped {
+                            session.continue_execution();
+                            hand.debugged.stand.is_stopped = false;
+                            hand.go_on(before, 0)?;
+                            hand.is_not_at_an_error()?;
+                            if hand.debugged.stand.is_stopped {
+                                return Err(format!("A breakpoint stops it again before the tick is over. clear takes it away, then watch follows the values.\n{}", hand.told()));
+                            }
+                        }
                         let run = Run { ticks: times, read: asked.expressions.clone(), every: Some(times.div_ceil(60).max(1)), ..Run::default() };
                         let game = hand.game.as_mut().ok_or("Your game has ended.")?;
                         let told = game.drive(Drive::Run(run), hand.cancel)?;
@@ -1036,7 +1080,7 @@ impl Desk {
         }
         // debugpy is a part of the Python that has it, and that is the one the tests run with.
         let command = options.interpreter.as_ref().unwrap_or(&spec.command);
-        let session = DebugSession::start(command, &spec.args, true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
+        let session = DebugSession::start(command, &spec.args, crate::tools::hidl::debugger_folder(&options), true).map_err(|why| format!("{} didn't start: {why}", spec.display_name))?;
         let mut debugged = Debugged::new(session, Whose::Program, what);
         debugged.start = waits.is_none().then(|| program::Start { adapter: spec.clone(), options: options.clone() });
         let stops = placed(&slot.stops);

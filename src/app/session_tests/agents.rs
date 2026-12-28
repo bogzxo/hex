@@ -35,7 +35,7 @@ behaviour Walker() {
 const NEXT_DOOR: &str = "let door = this.doors[this.passed];";
 const REPAIRED: &str = "let door = this.doors[this.passed % this.doors.length];";
 
-fn put(root: &Path, path: &str, text: &str) {
+pub(super) fn put(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
     fs::write(path, text).expect("a file");
@@ -163,6 +163,27 @@ fn an_agent_finds_the_reason_of_a_crash_and_repairs_it() {
         says(&agent.call(window, "send_input", walks(20)), &["door 20"]);
         says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
         assert!(fs::read_to_string(project.join("scripts/Walker.hor")).expect("the script").contains(REPAIRED));
+    });
+}
+
+/// The game says that it stands at a breakpoint before its debugger does, and the next question has its answer all the same.
+#[test]
+fn an_agent_stops_its_game_at_a_line_and_reads_at_once() {
+    alone("agents::an_agent_stops_its_game_at_a_line_and_reads_at_once", &["hidl", "horizon-player"], |folder| {
+        let (mut window, project) = open(folder);
+        let window = &mut window;
+        let agent = Agent::new(window, &project, PermissionMode::Bypass);
+        agent.call(window, "play", json!({ "do": "start" }));
+        agent.call(window, "debug", json!({ "do": "break", "path": "scripts/Walker.hor", "line": 13 }));
+        says(&agent.call(window, "debug", json!({ "do": "attach" })), &["has a debugger now", "send_input"]);
+        for passed in ["0", "1"] {
+            agent.call(window, "send_input", json!({ "events": [{ "for": 15, "action": "move_x", "value": 1.0 }], "ticks": 15 }));
+            says(&agent.call(window, "debug", json!({ "do": "read", "expressions": ["this.passed"] })), &["this.passed", &format!("= {passed}")]);
+            says(&agent.call(window, "debug", json!({ "do": "read" })), &["stands still at scripts/Walker.hor:13"]);
+            agent.call(window, "debug", json!({ "do": "continue", "ticks": 0 }));
+        }
+        agent.call(window, "debug", json!({ "do": "stop" }));
+        says(&agent.call(window, "play", json!({ "do": "stop" })), &["over"]);
     });
 }
 

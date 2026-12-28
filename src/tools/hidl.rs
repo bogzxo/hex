@@ -120,6 +120,14 @@ pub fn hidl_adapter(command: impl Into<String>) -> DebugAdapterSpec {
     }
 }
 
+/// The folder that a debugger has to run in to debug `options`. That of HIDL runs the program itself, whose files are looked for from
+/// there. All others start it in the folder that they are told, and stay out of it, since Python would take a `json.py` that lies there
+/// for its own.
+pub fn debugger_folder(options: &horizon_tooling::LaunchOptions) -> Option<&Path> {
+    let folder = Path::new(&options.working_directory);
+    (options.kind == HIDL_DAP_KIND && folder.is_dir()).then_some(folder)
+}
+
 /// The catalog entry for the HIDL server. `command` is the configured executable or
 /// [`HIDL_COMMAND`]; `args` empty means the default `lsp --stdio`.
 pub fn hidl_spec(command: impl Into<String>, args: Vec<String>) -> LanguageServerSpec {
