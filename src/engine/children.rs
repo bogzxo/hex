@@ -158,6 +158,9 @@ impl EngineWorkspaceView {
             return false;
         }
         self.children.tree.place(layout.tree);
+        self.children.tree.place(layout.tree);
+        // An editor may have come in front since the last frame.
+        self.children.tree.show(!self.editors.is_in_front());
         self.children.dock.place(layout.dock);
         let is_in_tree = self.children.tree.covers(event.mouse);
         if begins && is_open && (is_in_tree || self.children.dock.covers(event.mouse)) {

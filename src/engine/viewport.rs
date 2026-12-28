@@ -1512,12 +1512,11 @@ mod tests {
             view.paint(&mut ctx, area, Some(document), None, (None, None), None, chosen, &[], true, &overlay, &mut vec![]);
             (canvas.len(), view.kept.borrow().last())
         };
-        // The first look at a scene moves it into the middle.
-        paint(&view, &document, None);
+        // The first look at a scene shows it in the middle already, and it is kept once it is drawn the same way again.
+        let (first, how) = paint(&view, &document, None);
+        assert_eq!(how, None);
         view.tick(area, 0.1);
-        let (first, _) = paint(&view, &document, None);
-        let (second, how) = paint(&view, &document, None);
-        assert_eq!((second, how), (first, Some(Reuse::Painted)));
+        assert_eq!(paint(&view, &document, None), (first, Some(Reuse::Painted)));
         for _ in 0..3 {
             assert_eq!(paint(&view, &document, None), (first, Some(Reuse::Reused)), "it looks the same and isn't drawn again");
         }
