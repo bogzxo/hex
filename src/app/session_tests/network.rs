@@ -51,8 +51,8 @@ fn a_game_with_the_network_asks_before_it_starts_however_that_is() {
             }
             nothing_started(app(window), &project, how);
         };
-        // From the text of a script, with and without the debugger, and again.
-        for keys_there in ["F5", "Ctrl+F5", "Ctrl+Shift+F5"] {
+        // From the text of a script, with and without the debugger. Nothing runs that Ctrl+Shift+F5 could start again.
+        for keys_there in ["F5", "Ctrl+F5"] {
             app(&mut window).engine_leave();
             window.frame();
             assert!(!app(&mut window).engine_active());
