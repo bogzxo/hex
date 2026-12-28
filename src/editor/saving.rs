@@ -283,6 +283,41 @@ mod tests {
         assert_eq!(on_disk(&file), "two\n");
     }
 
+    /// What an `.editorconfig` says goes before the settings, and what it doesn't say is as they want it.
+    #[test]
+    fn an_editorconfig_decides_what_a_save_tidies() {
+        let folder = Folder::new("tidied");
+        let (mut editor, file) = opened(&folder);
+        editor.set_save_transforms(super::super::SaveTransforms { trim_whitespace: true, final_newline: false });
+        editor.set_uses_editorconfig(true);
+        let says = folder.0.join(".editorconfig");
+        let of_file = [
+            ("", "a\nb"),
+            ("[*.md]\ntrim_trailing_whitespace = false\n", "a\nb"),
+            ("[*.txt]\ntrim_trailing_whitespace = false\n", "a \nb"),
+            ("[*]\ninsert_final_newline = true\n", "a\nb\n"),
+            ("[*]\ntrim_trailing_whitespace = false\ninsert_final_newline = true\n", "a \nb\n"),
+            ("[*]\ntrim_trailing_whitespace = unset\n", "a\nb"),
+        ];
+        for (text, saved) in of_file {
+            fs::write(&says, format!("root = true\n{text}")).expect("written");
+            write(&mut editor, "a \nb");
+            editor.save_active().expect("saved");
+            assert_eq!(on_disk(&file), saved, "{text}");
+        }
+        // A save under another name asks for that name.
+        fs::write(&says, "root = true\n[*.md]\ntrim_trailing_whitespace = false\n").expect("written");
+        write(&mut editor, "a \nb");
+        let other = folder.0.join("b.md");
+        editor.save_active_as(&other).expect("saved");
+        assert_eq!(on_disk(&other), "a \nb");
+        // And none of them has a say when the settings leave them out.
+        editor.set_uses_editorconfig(false);
+        write(&mut editor, "c \nd");
+        editor.save_active().expect("saved");
+        assert_eq!(on_disk(&other), "c\nd");
+    }
+
     #[test]
     fn a_file_with_a_text_is_only_emptied_by_somebody() {
         let folder = Folder::new("emptied");

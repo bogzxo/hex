@@ -764,6 +764,7 @@ impl super::HexApp {
             };
             self.editor.set_save_transforms(transforms);
         }
+        self.editor.set_uses_editorconfig(next.indent.3);
 
         // Caret: style and glide on every tab's editor, held-key speed for all of them.
         if previous
