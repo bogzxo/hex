@@ -360,7 +360,7 @@ mod tests {
     /// An empty file for each that a build makes.
     fn build(folder: &Path) -> PathBuf {
         let build = folder.join("build");
-        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor"];
+        let files = ["hex-ide.exe", "hexrs-setup-window.exe", "hexrs-start.exe", "hexrs-start-window.exe", "hidl.exe", "horizon-app.exe", "horizon-player.exe", "dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf", "shaders.dxil", "Assets/hex/extensions/todo/extension.json", "licences/HexRS.txt", "grounds/grass.jpg", "targets/web/horizon-page.js", "samples/super_solstice/project.hor"];
         files.iter().for_each(|name| write(&build, name));
         build
     }
@@ -394,6 +394,9 @@ mod tests {
         fs::remove_dir_all(build.join("samples/super_solstice/.hex")).unwrap();
         fs::remove_file(build.join("dxcompiler.dll")).unwrap();
         assert!(list(&order("5.0.2", "c")).unwrap_err().to_string().contains("dxcompiler.dll is in none"));
+        write(&build, "dxcompiler.dll");
+        fs::remove_file(build.join("horizon-app.exe")).unwrap();
+        assert!(list(&order("5.0.2", "c")).unwrap_err().to_string().contains("horizon-app.exe is in none"));
     }
 
     #[test]
