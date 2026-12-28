@@ -65,7 +65,13 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     take_along(&own, &exe);
     for program in programs {
         let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
-        take_along(&built(program), &folder.join("bin").join(name));
+        let program = built(program);
+        take_along(&program, &folder.join("bin").join(name));
+        // Without the compiler for its shaders beside it, the player of a 3D game takes a slower one.
+        let compiler = program.with_file_name("dxcompiler.dll");
+        if compiler.is_file() && !folder.join("bin/dxcompiler.dll").exists() {
+            take_along(&compiler, &folder.join("bin/dxcompiler.dll"));
+        }
     }
     let home = folder.join("home");
     fs::create_dir_all(&home).expect("a home");

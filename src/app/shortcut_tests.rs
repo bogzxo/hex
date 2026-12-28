@@ -812,6 +812,8 @@ fn a_column_counts_letters_in_the_status_bar_and_in_go_to_line() {
 fn a_command_is_found_by_its_earlier_name() {
     let (mut window, folder) = with_a_file("earlier-names");
     let app = app(&mut window);
+    // The commands of the excerpts are only in the list while there are some.
+    app.multibuffer_open_search("main", &[(folder.join("project/main.rs"), 0)]);
     app.shell_open_command_palette("");
     let palette = &app.shell_state.palette;
     let commands = palette.all_commands();

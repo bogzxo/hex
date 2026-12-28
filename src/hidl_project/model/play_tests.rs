@@ -239,8 +239,12 @@ fn the_scripts_of_the_guide_are_right() {
     let gate = "    Gate gate {},";
     assert_eq!(text.matches(gate).count(), 1);
     fs::write(&scene, text.replace(gate, "    Lift lift { height: 1 },")).expect("written");
-    // The gate has no script then, which is what the guide's reader does with a block of their own.
+    // The gate has no script then, which is what the guide's reader does with a block of their own, and nothing that a test could ask.
     fs::remove_file(root.join("scripts/Gate.hor")).expect("away");
+    let tests = root.join("scripts/Tests.hor");
+    let text = fs::read_to_string(&tests).expect("the tests");
+    let of_the_gate = text.find("@scene(scenes.Main)\nfunc test_the_last_coin_opens_the_gate").expect("the test of the gate");
+    fs::write(&tests, &text[..of_the_gate]).expect("written");
     works(&root);
 }
 

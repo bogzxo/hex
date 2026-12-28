@@ -177,7 +177,9 @@ impl HexApp {
         let remembered = self.new_project_file().and_then(|file| std::fs::read(file).ok());
         let remembered: Remembered = remembered.and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
         let parent = if remembered.parent.is_empty() {
-            let beside = self.primary_root().and_then(|root| root.parent().map(Path::to_path_buf));
+            // Not among the extensions if one of them is open. Hex would take the next project for one.
+            let own = self.extensions_own_root();
+            let beside = self.primary_root().and_then(|root| root.parent().map(Path::to_path_buf)).filter(|folder| Some(folder) != own.as_ref());
             beside.or_else(super::dawn_extras::onboarding::starter_folder).map(|folder| folder.to_string_lossy().into_owned())
         } else {
             Some(remembered.parent.clone())
