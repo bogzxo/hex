@@ -530,8 +530,17 @@ mod tests {
             self.ran()
         }
 
+        /// Adds an entry, without git unless there may be one of this name already, whose place it has to take.
         fn config(&self, key: &str, value: &str) {
-            self.git(&["config", key, value]);
+            let (section, name) = key.rsplit_once('.').unwrap();
+            let before = fs::read_to_string(self.root.join(".git/config")).unwrap_or_default().to_lowercase();
+            if before.is_empty() || before.contains(&format!("\t{} =", name.to_lowercase())) {
+                self.git(&["config", key, value]);
+                return;
+            }
+            let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+            let heading = section.split_once('.').map_or_else(|| section.to_owned(), |(section, sub)| format!("{section} {}", quoted(sub)));
+            self.write(format!("[{heading}]\n\t{name} = {}\n", quoted(value)));
         }
 
         /// Puts lines into the config as they are.
