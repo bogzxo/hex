@@ -360,11 +360,23 @@ impl SourceControl {
     /// Attaches workspace root folders and schedules non-blocking repository discovery.
     pub fn attach_workspace(&mut self, roots: Vec<PathBuf>) {
         self.workspace_roots = roots;
+        self.forget_what_is_elsewhere();
         self.rows_changed();
         self.touched();
         if self.enabled {
             self.request_discovery();
         }
+    }
+
+    /// A repository of a folder that was closed is gone at once, and not only when the disk has been looked at again.
+    fn forget_what_is_elsewhere(&mut self) {
+        let here: Vec<PathBuf> = self.workspace_roots.iter().chain(&self.open_file).map(|path| PathBuf::from(path_key(path))).collect();
+        let belongs = |root: &Path| {
+            let root = PathBuf::from(path_key(root));
+            here.iter().any(|path| path.starts_with(&root) || root.starts_with(path))
+        };
+        let kept = self.repos.iter().map(|repo| repo.root.clone()).filter(|root| belongs(root)).collect();
+        self.sync_repositories(kept);
     }
 
     /// The first folder of the workspace, where a new repository would be.
@@ -391,6 +403,7 @@ impl SourceControl {
         let key = path_key(root);
         let before = self.workspace_roots.len();
         self.workspace_roots.retain(|r| path_key(r) != key);
+        self.forget_what_is_elsewhere();
         self.rows_changed();
         if self.workspace_roots.len() != before {
             self.touched();
@@ -3032,6 +3045,23 @@ mod tests {
         looked(&mut vcs);
         assert!(vcs.last_notice().is_none());
         trust::switch_off(false);
+        drop(vcs);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_repository_of_a_closed_folder_is_gone_at_once() {
+        let folder = std::env::temp_dir().join(format!("hex-closed-folder-{}", std::process::id()));
+        let inside = folder.join("part");
+        std::fs::create_dir_all(&inside).unwrap();
+        git(&folder, &["init", "-q", "-b", "main"]);
+        let mut vcs = SourceControl::new();
+        vcs.attach_workspace(vec![inside.clone()]);
+        wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+        vcs.attach_workspace(vec![folder.clone()]);
+        assert!(vcs.repositories()[0].status.is_some(), "it is the same repository, so nothing blinks");
+        vcs.attach_workspace(Vec::new());
+        assert!(vcs.repositories().is_empty() && vcs.active_repository().is_none());
         drop(vcs);
         let _ = std::fs::remove_dir_all(&folder);
     }

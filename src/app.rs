@@ -1670,10 +1670,14 @@ impl HexApp {
             });
             left.map(|tab| tab.id()).collect()
         });
-        for id in left {
-            if let Some(at) = self.editor.tabs().iter().position(|tab| tab.id() == id) {
+        for id in &left {
+            if let Some(at) = self.editor.tabs().iter().position(|tab| tab.id() == *id) {
                 self.close_tab(at);
             }
+        }
+        // An open file keeps its repository, so the one of the folder goes only now.
+        if !left.is_empty() {
+            self.vcs_attach(now);
         }
     }
 

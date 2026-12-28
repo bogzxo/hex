@@ -116,6 +116,7 @@ What is new in Hex, and what somebody who works with it has to know when they ta
 - **Hex no longer stands still while a language server or a shell starts.** On a busy computer Windows can take seconds for that. A shell or a task that can't be started says why in its terminal.
 - **Shift+F5 no longer holds the window up.** A program that didn't answer its debugger kept Hex from doing anything for up to three seconds. It ends beside the window now, and what you start meanwhile begins as soon as it is gone.
 - **Files open faster when their language server isn't installed.** Hex looked through every folder of the search path at each of them. It remembers that now, and looks again when you come back to its window.
+- **A closed folder is gone everywhere.** The status bar went on naming its branch, and its scenes stayed among the open files of the Engine workspace. What isn't saved stays open.
 - The commits in Source Control are without those that Git keeps for each stash. The stashes have a part of their own.
 - When the window stood still for more than a second, the log says what it was doing.
 - The activity bar says at Git how many files are changed.

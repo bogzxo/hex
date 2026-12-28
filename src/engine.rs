@@ -887,6 +887,11 @@ impl EngineWorkspaceView {
             }
             self.open_documents.insert(document.path.clone(), document);
         }
+        // The files of a project wait behind another one. Without any, only what isn't saved stays.
+        if self.root.is_none() {
+            self.open_documents.retain(|_, document| document.dirty());
+            self.editors.close_saved();
+        }
         self.selected = None;
         self.tree = SceneTree::default();
         self.inspector = Inspector::default();
