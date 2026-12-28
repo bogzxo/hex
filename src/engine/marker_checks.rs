@@ -258,6 +258,7 @@ impl EngineWorkspaceView {
         let held = self.view3d.borrow();
         let Some(view) = held.as_ref() else { return false };
         let marks = self.marks.get_mut();
+        marks.follow(&view.sight(), document, &self.names);
         let checks = &mut self.checks;
         if !marks.is_of(of) {
             // What was found is about the scene before.
