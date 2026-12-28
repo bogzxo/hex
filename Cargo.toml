@@ -25,7 +25,7 @@ horizon-syntax = { path = "../horizon/rust/crates/horizon-syntax" }
 horizon-terminal = { path = "../horizon/rust/crates/horizon-terminal", features = ["hidl"] }
 horizon-text = { path = "../horizon/rust/crates/horizon-text" }
 horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
-horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl"] }
+horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl", "tool-controls"] }
 
 # What a project's file means is decided in one place.
 hidl-runtime = { path = "../hidl/rust/crates/hidl-runtime", features = ["bindings"] }
