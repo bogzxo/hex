@@ -12,7 +12,7 @@ use horizon_ui::{EventCtx, Paint, Widget};
 
 use super::states::StateDo;
 use super::tags::Has;
-use super::viewport3d::Arrange;
+use super::viewport3d::{self, Arrange};
 use super::{EngineWorkspaceView, Hit, Popup, Region, environment3d, markers3d, scene_tree, thumbs};
 
 /// The buttons at the end of the line of a snapshot, from the right.
@@ -88,6 +88,7 @@ impl EngineWorkspaceView {
                 Hit::Arrange(Arrange::Low(axis) | Arrange::Middle(axis) | Arrange::High(axis) | Arrange::Spread(axis)) => {
                     row.with_end(AXES[*axis])
                 }
+                Hit::View3D(chip) => row.with_end(self.end_3d(*chip)),
                 Hit::AssetCategory(category) => row.with_end(self.dock.count_of(*category).to_string()),
                 Hit::State(at, _) => {
                     let why = self.play.states.get(*at).and_then(|state| state.why.as_ref());
@@ -181,7 +182,8 @@ impl EngineWorkspaceView {
             hits.push(match part {
                 PickPart::Row(at) => {
                     let (said, hit) = &options[at];
-                    Region::new(area, hit.clone(), list.rows[at].why.clone().unwrap_or_else(|| said.clone()))
+                    let says = || viewport3d::says_of(hit).map_or_else(|| said.clone(), str::to_owned);
+                    Region::new(area, hit.clone(), list.rows[at].why.clone().unwrap_or_else(says))
                 }
                 PickPart::Button(at, nth) => {
                     let Hit::State(state, _) = options[at].1 else { continue };

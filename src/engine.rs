@@ -107,6 +107,8 @@ use viewport::{Ghost, Overlay, Viewport};
 const ICON_MIN: f32 = 16.0;
 
 const DETAIL_HINT: &str = "How fine the 3D view is: pixel error, triangle budget and distance of full detail";
+/// The height of the line with the time below a 2D scene, and what is free above it.
+const TIME_LINE: f32 = 42.0;
 const PIPELINE_HINT: &str = "How the scene is rendered: lighting, path tracing, bloom. The preview follows";
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
@@ -363,14 +365,10 @@ enum Button {
     /// A lesser action that is still a button to look at: Publish.
     Secondary,
     Plain,
-    /// Like it, and nothing around it until the pointer is there.
-    Quiet,
     /// A toggle that is on, filled neutrally.
     On,
     /// It can't be used now.
     Off,
-    /// The same of one that has nothing around it.
-    Faint,
 }
 
 fn tool_button(ctx: &mut Paint<'_>, rect: Rect, text: &str, look: Button, hovered: bool) {
@@ -414,14 +412,12 @@ fn icon_button(
             t.text,
         ),
         Button::Plain => (hovered.then_some(t.hover), Some(t.line()), t.text),
-        Button::Quiet => (hovered.then_some(t.hover), None, t.text),
         Button::On => (
             Some(t.text.with_alpha(0.12)),
             Some(t.line()),
             t.text,
         ),
         Button::Off => (None, Some(t.line()), t.text.with_alpha(0.45)),
-        Button::Faint => (None, None, t.text.with_alpha(0.45)),
     };
     if let Some(fill) = fill {
         ctx.canvas.rounded_rect(rect, 5.0, fill);
@@ -544,8 +540,11 @@ enum Popup {
     Prefabs,
     /// What is drawn over a 2D scene.
     Overlays,
-    /// What the 3D view can show in place of the finished picture.
+    /// What the 3D view can show in place of the finished picture, how fine it is, the light in it, and where it looks from.
     Views,
+    Qualities,
+    Lights,
+    Cameras,
     /// What can be done with all that is chosen in the 3D view.
     Arrange,
     /// The tags of the project, for the field that they are in.
@@ -598,6 +597,9 @@ impl Popup {
             Self::Pipeline => Some(Hit::PipelineMenu),
             Self::Overlays => Some(Hit::Toolbar("overlays")),
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
+            Self::Qualities => Some(Hit::View3D(viewport3d::Chip::Qualities)),
+            Self::Lights => Some(Hit::View3D(viewport3d::Chip::Lights)),
+            Self::Cameras => Some(Hit::View3D(viewport3d::Chip::Cameras)),
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Self::Create => Some(Hit::AddEntity),
             Self::Components => Some(Hit::AddComponent),
@@ -762,6 +764,10 @@ pub(crate) struct EngineWorkspaceView {
     play: PlayState,
     /// Where the view and the tree were last painted.
     view_area: Cell<Rect>,
+    /// How much of its lower edge is taken by what stands there, so that a word over the scene goes above it.
+    foot: Cell<f32>,
+    /// What is over the viewport, for a screen reader.
+    toolbars: RefCell<Vec<AccessNode>>,
     tree_area: Cell<Rect>,
     /// Whether `Shift` was held for the click being handled.
     shift: bool,
@@ -857,6 +863,8 @@ impl EngineWorkspaceView {
             pending_pick: None,
             play: PlayState::default(),
             view_area: Cell::new(Rect::ZERO),
+            foot: Cell::new(TIME_LINE),
+            toolbars: RefCell::default(),
             tree_area: Cell::new(Rect::ZERO),
             shift: false,
             primary: false,
@@ -1806,8 +1814,7 @@ impl EngineWorkspaceView {
     fn paint_refused(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
         let Some((text, refused)) = self.refused.as_ref().filter(|_| self.running) else { return };
         let wide = ctx.font.measure(text, 13.0).x + 33.0;
-        // Above the line with the time and the counts of the renderer.
-        let rect = Rect::new(view.x + 8.0, view.bottom() - 66.0, wide, 24.0);
+        let rect = Rect::new(view.x + plates::AWAY, view.bottom() - self.foot.get() - 24.0, wide, 24.0);
         let over = self.hover.is_some_and(|point| rect.contains(point));
         icon_button(ctx, rect, Some(("warning", "!")), text, Button::Stop, over);
         let file = refused.path.file_name().unwrap_or_default().to_string_lossy();
@@ -1877,6 +1884,9 @@ impl EngineWorkspaceView {
             Popup::States => self.state_menu(),
             Popup::Overlays => self.overlays().map(|(name, action, _)| (name.to_owned(), Hit::Toolbar(action))).into(),
             Popup::Views => self.view_menu(),
+            Popup::Qualities => self.quality_menu(),
+            Popup::Lights => self.light_menu(),
+            Popup::Cameras => self.camera_menu(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Tags(_, names) => self.tag_menu(names),
             Popup::Kinds => self.kind_menu(),
@@ -3343,6 +3353,7 @@ impl EngineWorkspaceView {
                     canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
                 });
             }
+            self.foot.set(TIME_LINE);
             self.paint_plates_2d(ctx, layout.view, hits);
             self.paint_timeline(ctx, layout.view, hits);
         }
@@ -3370,7 +3381,7 @@ impl EngineWorkspaceView {
 
 impl Widget for EngineWorkspaceView {
     fn access_node(&self, bounds: Rect) -> Option<AccessNode> {
-        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(self.menu_node()))
+        Some(AccessNode::new(Role::Group, "Engine", bounds).with_children(self.toolbars.borrow().iter().cloned().chain(self.menu_node())))
     }
 
     fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
@@ -3397,6 +3408,7 @@ impl Widget for EngineWorkspaceView {
         // The list of the last frame is filled again, so that a steady frame grows nothing.
         let mut hits = self.hits.take();
         hits.clear();
+        self.toolbars.borrow_mut().clear();
         let selected = self.selected();
         let doc = self.document.as_ref();
         let drag = self

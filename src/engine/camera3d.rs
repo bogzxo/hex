@@ -63,6 +63,20 @@ impl Default for Eye {
     }
 }
 
+/// How whoever looks from an end of an axis is turned: about Y, and up or down. From above and below it isn't quite straight, so that
+/// the view still has an upper side.
+pub(super) const fn turn_from(axis: usize, is_ahead: bool) -> Vec2 {
+    const STEEP: f32 = 1.55;
+    match (axis, is_ahead) {
+        (0, true) => Vec2::new(std::f32::consts::FRAC_PI_2, 0.0),
+        (0, false) => Vec2::new(-std::f32::consts::FRAC_PI_2, 0.0),
+        (1, true) => Vec2::new(0.0, -STEEP),
+        (1, false) => Vec2::new(0.0, STEEP),
+        (_, true) => Vec2::ZERO,
+        (_, false) => Vec2::new(std::f32::consts::FRAC_PI_2 * 2.0, 0.0),
+    }
+}
+
 impl Eye {
     pub fn towards(from: Vec3, to: Vec3) -> Self {
         let d = to - from;
