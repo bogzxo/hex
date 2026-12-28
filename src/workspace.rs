@@ -8,6 +8,7 @@
 //! Defaults are cheap and side-effect-free. All filesystem mutations are
 //! explicitly user-triggered and reversible (trash + undo stack).
 
+pub(crate) mod disk;
 mod facts;
 mod filter;
 mod format;
@@ -879,6 +880,19 @@ impl Workspace {
             out.push(cargo.manifest_path.clone());
         }
         out
+    }
+
+    /// What the system is asked to watch for a window at rest, with the files that are open in it.
+    pub(crate) fn on_disk(&self, open: &[PathBuf]) -> disk::Shown {
+        let files = self.watched_manifests().into_iter().chain(self.file_path.clone()).chain(open.iter().cloned());
+        let mut folders = self.watched_dirs();
+        folders.truncate(MAX_WATCHED_DIRS);
+        disk::Shown { roots: self.folders.clone(), folders, files: files.collect() }
+    }
+
+    /// Whether [`take_events`](Self::take_events) has something to give.
+    pub fn has_events(&self) -> bool {
+        !self.pending_events.is_empty()
     }
 
     fn sync_watcher(&mut self) {

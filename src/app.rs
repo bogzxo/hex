@@ -3547,6 +3547,9 @@ impl HexApp {
         // 3. SourceControl background Git worker: notices, real editor diffs, merge sessions,
         //    commit/stash previews, blame
         timed("Git", "show what it answered", || self.vcs_poll(dt));
+        if self.workspace_push_git_status() {
+            c.commands.request_redraw_after(std::time::Duration::ZERO);
+        }
 
         // Typed text goes to whoever follows the buffer, ahead of anything that asks about it.
         timed("what was typed", "pass on", || self.documents_follow_typing());
@@ -3587,6 +3590,7 @@ impl HexApp {
             self.external_poll = 1.5;
         }
         self.window_focused = focused;
+        self.workspace_take_disk_news(focused);
         if focus_changed {
             self.preferences_on_focus_changed(focused);
         }
@@ -3863,6 +3867,7 @@ impl HexApp {
             c.request_redraw();
         }
         self.quiet_bottom_tabs();
+        self.workspace_tell_disk();
         if let Some(after) = self.engine_poll_delay() {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
