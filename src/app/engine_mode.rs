@@ -872,11 +872,8 @@ impl super::HexApp {
             return false;
         };
         let has_keyboard = self.window_focused || self.engine_state.windows.has_keyboard;
-        let turned = view.window_in_front(has_keyboard);
+        view.window_in_front(has_keyboard);
         let (news, busy) = view.saves_tick();
-        if turned {
-            engine_ui!(self).request_redraw();
-        }
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
@@ -931,7 +928,6 @@ impl super::HexApp {
         } else if view.take_other(path) {
             self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
         }
-        engine_ui!(self).request_redraw();
     }
 
     /// Asks for a name and goes on with a scene or prefab in that file.
@@ -1026,7 +1022,6 @@ impl super::HexApp {
             view.rewound_to(tick);
         }
         self.engine_sync_view();
-        engine_ui!(self).request_redraw();
     }
 
     /// Keeps the game's editor camera the same as the ejected view's.
@@ -1055,12 +1050,7 @@ impl super::HexApp {
 
     /// Opens the Inspector's curve editor. `false` when it shows no curve.
     fn engine_edit_curve(&mut self) -> bool {
-        let opened = workspace_mut!(self)
-            .is_some_and(EngineWorkspaceView::edit_curve);
-        if opened {
-            engine_ui!(self).request_redraw();
-        }
-        opened
+        workspace_mut!(self).is_some_and(EngineWorkspaceView::edit_curve)
     }
 
     fn engine_side_toggle(&mut self) {
@@ -1129,7 +1119,6 @@ impl super::HexApp {
             && let Some(id) = self.engine_state.side_card
         {
             self.ui.set_visible(id, false);
-            self.ui.request_redraw();
         }
     }
 
@@ -1192,15 +1181,10 @@ impl super::HexApp {
             }
             self.engine_state.side_seen = Some((tab, version));
             self.engine_state.side_line = line;
-            self.ui.request_redraw();
         } else if self.engine_state.side_line != line {
             self.engine_state.side_line = line;
-            if self
-                .ui
-                .get_mut::<SidePreview>(id)
-                .is_some_and(|view| view.caret(line))
-            {
-                self.ui.request_redraw();
+            if let Some(view) = self.ui.get_mut::<SidePreview>(id) {
+                view.caret(line);
             }
         }
         if let Some(view) = self.ui.get_mut::<SidePreview>(id)
@@ -1321,7 +1305,6 @@ impl super::HexApp {
                 self.ui.set_z(id, z);
                 self.ui.set_visible(id, true);
             }
-            self.ui.request_redraw();
         }
     }
 
@@ -1399,7 +1382,6 @@ impl super::HexApp {
                     } else {
                         view.history(id == "engine.redo_document");
                     }
-                    engine_ui!(self).request_redraw();
                 }
             }
             "engine.save_document_as" => {
@@ -1413,7 +1395,6 @@ impl super::HexApp {
                 if let Some(view) = workspace_mut!(self)
                 {
                     view.add_character();
-                    engine_ui!(self).request_redraw();
                 }
             }
             // Somebody may have keys of their own for the names from before both were one window.
@@ -1446,12 +1427,12 @@ impl super::HexApp {
         true
     }
 
-    /// Open one of the three bundled sample games in Hex by cloning it into a writable user
+    /// Open one of the three sample games in Hex by cloning it into a writable user
     /// workspace (`%LOCALAPPDATA%\HexRS\sample_workspaces\<slug>`) so saving scenes,
-    /// `.hex/settings.hor`, and publishing never dirty Hex's bundled `samples/` directory.
+    /// `.hex/settings.hor`, and publishing never dirty the module they come from.
     pub(super) fn engine_open_sample(&mut self, slug: &str) {
         let Some(sample) = crate::hidl_project::samples::find_sample(slug) else {
-            self.set_status(format!("Unknown bundled sample '{slug}'."), true);
+            self.set_status(format!("Unknown sample game '{slug}'."), true);
             return;
         };
         // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
@@ -1459,6 +1440,10 @@ impl super::HexApp {
         let dir = base.join("sample_workspaces").join(slug);
         let kept = match crate::hidl_project::samples::put_copy(slug, &dir) {
             Ok(kept) => kept,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.set_status(err.to_string(), true);
+                return;
+            }
             Err(err) => {
                 self.set_status(format!("Could not prepare writable sample '{}': {err}", sample.title), true);
                 return;
@@ -1481,7 +1466,6 @@ impl super::HexApp {
             said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
         }
         self.set_status(said, false);
-        engine_ui!(self).request_redraw();
     }
 
     /// The Engine pill: the workspace is the game's.
@@ -1507,7 +1491,6 @@ impl super::HexApp {
             self.ui.set_focus(Some(id));
             self.shell_set_workspace_mode(WorkspaceMode::Engine);
             self.layout_dirty = true;
-            self.ui.request_redraw();
         }
         self.engine_apply_dawn_focus();
         if from_dawn {
@@ -1535,9 +1518,7 @@ impl super::HexApp {
     /// Gives such a one another text, as one step of undo there.
     pub(super) fn engine_change_unsaved(&mut self, path: &Path, from: &str, to: &str) -> Result<(), String> {
         let view = workspace_mut!(self).ok_or("it was closed.")?;
-        view.change_unsaved(path, from, to.to_owned())?;
-        engine_ui!(self).request_redraw();
-        Ok(())
+        view.change_unsaved(path, from, to.to_owned())
     }
 
     /// A copy of a scene that the workspace has open, with its steps of undo and what was sculpted in it.
@@ -1555,9 +1536,7 @@ impl super::HexApp {
         if is_new {
             self.ui.set_visible(id, false);
         }
-        let taken = workspace_mut!(self).ok_or("it was closed.")?.take_lent(lent);
-        engine_ui!(self).request_redraw();
-        taken
+        workspace_mut!(self).ok_or("it was closed.")?.take_lent(lent)
     }
 
     /// The scene or prefab in front of the person: the one of the Engine workspace, or of the tab.
@@ -1628,7 +1607,6 @@ impl super::HexApp {
         {
             view.focus_document(path, line);
             self.engine_state.carried = view.document_path().map(Path::to_path_buf);
-            engine_ui!(self).request_redraw();
         }
     }
 
@@ -1766,7 +1744,6 @@ impl super::HexApp {
                 }
             }
         }
-        engine_ui!(self).request_redraw();
     }
 
     /// Hot reloads one script of the running game from `text`. With `replay`, the path the

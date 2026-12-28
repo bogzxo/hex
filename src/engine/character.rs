@@ -263,7 +263,7 @@ mod tests {
         assert!(second.script.ends_with("PlayerController2.hor"));
         assert_eq!(fs::read_to_string(&first.script).unwrap(), "mine now");
         let text = fs::read_to_string(&second.script).unwrap();
-        assert!(text.contains("enum CameraMode2 {") && text.contains("== CameraMode2.first_person"), "two in a namespace are refused");
+        assert!(text.contains("enum CameraMode2 {") && text.contains("camera_mode: CameraMode2 = third_person"), "two in a namespace are refused");
         assert_eq!(fs::read_to_string(root.join(FIGURE_PLACE)).unwrap(), "my own");
         assert!(BESIDE.iter().all(|(place, _)| !root.join(place).exists()), "another figure gets neither the license nor the clips of this one");
         assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);
@@ -329,7 +329,7 @@ mod tests {
             assert!(project.contains(after), "{project}");
             let script = fs::read_to_string(&made.script).unwrap();
             let first = if layers.contains("ground") { "ground" } else { "world" };
-            assert!(script.contains(&format!("this.crouch_height, {first});")), "the ceiling is made of blocks too");
+            assert!(script.contains(&format!("this.crouch_height, {first})")), "the ceiling is made of blocks too");
             let prefab = super::super::document::Document::load(&made.prefab).unwrap();
             let mut scene = super::super::world3d::DocumentWorld3D::new(&root);
             scene.read(&prefab);

@@ -174,6 +174,39 @@ fn everything_that_went_back_to_its_default_can_come_back() {
 }
 
 #[test]
+fn ai_that_was_turned_off_stays_off_when_all_settings_are_reset() {
+    let mut shown = Shown::new("ai-stays-off");
+    shown.enter("no_ai", Value::Bool(true));
+    shown.enter("tab_size", Value::Number(3.0));
+    shown.panel().take_events();
+    // As the menu of the page asks for it.
+    shown.panel().page_mut().ask_reset_all();
+    shown.frame();
+    let settings = |shown: &mut Shown| {
+        let settings = shown.panel().settings.borrow();
+        (settings.no_ai, settings.tab_size)
+    };
+    assert_eq!(settings(&mut shown), (true, HexSettings::default().tab_size));
+    assert_eq!(shown.value("no_ai"), Value::Bool(true));
+    let said = SettingsPanelEvent::CanTakeBack { message: "1 setting is back to its default. AI features stay off.".to_owned() };
+    assert!(shown.panel().take_events().contains(&said));
+    assert!(shown.file("settings.hor").contains("no_ai: true"));
+    shown.panel().take_back();
+    assert_eq!(settings(&mut shown), (true, 3));
+
+    // With nothing else to reset it says so too.
+    shown.enter("tab_size", Value::Number(f64::from(HexSettings::default().tab_size)));
+    shown.panel().take_events();
+    shown.panel().page_mut().ask_reset_all();
+    shown.frame();
+    assert_eq!(shown.foot(), "AI features stay off.");
+    // Its own row turns AI on again.
+    assert!(shown.panel().page_mut().reset("no_ai"));
+    shown.frame();
+    assert!(!settings(&mut shown).0);
+}
+
+#[test]
 fn a_look_of_ones_own_can_become_a_preset() {
     let mut shown = Shown::new("preset");
     let row = |shown: &mut Shown| shown.panel().page().setting(looks::PRESET).expect("the presets").clone();
@@ -467,7 +500,7 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert!(sections(&mut shown).iter().any(|section| section == project::MAY));
     let limits = |shown: &mut Shown| shown.panel().page().settings().iter().any(|row| row.key == "project.limits");
     assert!(!limits(&mut shown), "a game has no choice but the one switch");
-    // Full Speed but for the snapshots.
+    // Performance but for the snapshots.
     assert_eq!(shown.value("run.how"), word("Your Own"));
     assert_eq!(shown.panel().page().disabled_reason("run.history_memory").as_deref(), Some("nothing is kept"));
 
@@ -488,11 +521,32 @@ fn the_page_of_a_project_has_the_rows_that_do_something_for_it() {
     assert!(!shown.panel().page().parts().iter().any(|part| part == "Scripts"));
 }
 
+/// The program asks for no frame of its own when it gives the page something else.
+#[test]
+fn what_the_program_puts_on_the_page_is_drawn_and_nothing_else() {
+    let mut shown = shown_project("draws", GAME);
+    let is_drawn = |shown: &mut Shown| {
+        shown.frame();
+        let is_drawn = shown.ui.needs_redraw();
+        shown.ui.draw(&mut horizon_graphics::Canvas::new(), 1.0);
+        is_drawn
+    };
+    // What came with the page is drawn before the first look.
+    (0..5).for_each(|_| _ = is_drawn(&mut shown));
+    assert!(!is_drawn(&mut shown), "nothing changed");
+    shown.panel().measure_game(false, None);
+    assert!(!is_drawn(&mut shown), "the same as before");
+    shown.panel().measure_game(true, None);
+    assert!(is_drawn(&mut shown), "a game runs now");
+    shown.panel().open_project(Place::Project);
+    assert!(is_drawn(&mut shown), "another place of the page");
+}
+
 #[test]
 fn a_change_of_the_project_is_told_and_what_makes_no_sense_is_not() {
     let mut shown = shown_project("project-changes", GAME);
     shown.panel().take_events();
-    shown.enter("run.how", word("Everything"));
+    shown.enter("run.how", word("Full History"));
     assert_eq!(changes(&mut shown), ["Run history 120s", "Run history_memory 1024"]);
     assert_eq!(shown.value("run.history"), Value::Number(120.0));
     shown.enter("project.authors", word("Ada \"the\" first"));

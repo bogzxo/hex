@@ -17,7 +17,7 @@ use super::appearance::{self, OsAccessibility, PRESET_KEYS};
 use super::choices::host_choices;
 use super::extensions::ExtensionSettingsSource;
 use super::keybindings::Keybindings;
-use super::model::{CredentialStore, HexSettings, PREDICTION_API_KEY, SettingsScope, WORKSPACE_FOLDER};
+use super::model::{CredentialStore, HexSettings, NO_AI, PREDICTION_API_KEY, SettingsScope, WORKSPACE_FOLDER};
 use super::persistence::save_to_with_store;
 use super::terminal::TerminalSettingsSource;
 use super::ui::{BUILT_IN_PARTS, HexSettingsSource};
@@ -109,6 +109,8 @@ pub struct SettingsPanel {
     project_file: Rc<RefCell<project::ProjectFile>>,
     /// It may have other rows now, which the page gets as soon as nobody types in it.
     is_project_new: bool,
+    /// The program has put something else on the page, and the next tick has it drawn.
+    is_page_new: bool,
     /// Whether the foot is about `project.hor` and not about the settings beside it.
     is_foot_of_project: bool,
     page: SettingsPage,
@@ -144,6 +146,7 @@ impl SettingsPanel {
             scope: SettingsScope::User,
             project_file: Rc::default(),
             is_project_new: false,
+            is_page_new: false,
             is_foot_of_project: false,
             page: SettingsPage::new(),
             shortcuts,
@@ -193,6 +196,7 @@ impl SettingsPanel {
         let section = self.project_file.borrow().section_of(place);
         self.page.go_to(section);
         self.say_whether_saved(None);
+        self.is_page_new = true;
     }
 
     /// What `project.hor` says now, nothing if the folder has none. `scenes` are those a game can begin with.
@@ -200,6 +204,7 @@ impl SettingsPanel {
         if self.project_file.borrow_mut().show(text, scenes) && self.scope == SettingsScope::Workspace {
             self.page.refresh();
             self.is_project_new = true;
+            self.is_page_new = true;
             self.say_whether_saved(None);
             self.say_what_is_beside_rows();
         }
@@ -207,17 +212,19 @@ impl SettingsPanel {
 
     /// `project.hor` couldn't be changed, and why.
     pub fn say_project_stays(&mut self, why: &str) {
-        self.page.say_in_foot(&format!("project.hor stays as it is: {why}"), Tone::Danger);
+        self.project_file.borrow_mut().refuse(format!("project.hor stays as it is: {why}"));
+        self.say_whether_saved(None);
+        self.is_page_new = true;
     }
 
-    /// What the running game says of its history. Returns whether that is news for the page.
-    pub fn measure_game(&mut self, is_running: bool, measured: Option<Measured>) -> bool {
+    /// What the running game says of its history.
+    pub fn measure_game(&mut self, is_running: bool, measured: Option<Measured>) {
         let is_news = self.project_file.borrow_mut().measure(is_running, measured) && self.scope == SettingsScope::Workspace;
         if is_news {
             self.say_what_is_beside_rows();
             self.page.refresh();
+            self.is_page_new = true;
         }
-        is_news
     }
 
     pub fn page(&self) -> &SettingsPage {
@@ -549,7 +556,7 @@ impl SettingsPanel {
                 SettingsEvent::Foot(SHORTCUTS) => self.lead_to_shortcuts(),
                 SettingsEvent::Foot(_) | SettingsEvent::Link(_) => {}
                 SettingsEvent::ResetAllAsked => {
-                    self.reset_all();
+                    note = self.reset_all().or(note);
                     is_changed = true;
                     self.is_look_changed = true;
                 }
@@ -575,11 +582,14 @@ impl SettingsPanel {
         self.is_over_settings = true;
     }
 
-    /// Everything on the page goes back to its default. No question comes first, as it can be taken back.
-    fn reset_all(&mut self) {
+    /// Everything on the page goes back to its default. No question comes first, as it can be taken back. Says what there is to
+    /// know if nothing had to go back.
+    fn reset_all(&mut self) -> Option<String> {
         // Nobody gets a key of an online service back from here, so it stays.
         let mut keys = self.page.modified_keys(None);
-        keys.retain(|key| key != PREDICTION_API_KEY && key != looks::PRESET);
+        // Whoever turned AI off doesn't get it back together with the colors and the fonts.
+        let stays_off = keys.iter().any(|key| key == NO_AI);
+        keys.retain(|key| key != PREDICTION_API_KEY && key != looks::PRESET && key != NO_AI);
         let values: Vec<_> = keys.iter().filter_map(|key| Some((key.clone(), self.page.value_of(key)?.clone()))).collect();
         let count = keys.iter().filter(|key| self.page.reset(key)).count();
         // What each of them says is known.
@@ -591,8 +601,10 @@ impl SettingsPanel {
                 1 => "1 setting is back to its default".to_owned(),
                 _ => format!("{count} settings are back to their defaults"),
             };
+            let message = if stays_off { format!("{message}. AI features stay off.") } else { message };
             self.events.push(SettingsPanelEvent::CanTakeBack { message });
         }
+        (count == 0 && stays_off).then(|| "AI features stay off.".to_owned())
     }
 
     fn save_settings(&mut self) -> Result<(), String> {
@@ -707,6 +719,9 @@ impl Widget for SettingsPanel {
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         self.look_for_choices(ctx, dt);
+        if std::mem::take(&mut self.is_page_new) {
+            ctx.redraw();
+        }
         if self.is_look_changed && !self.page.is_busy() {
             self.is_look_changed = false;
             self.look_at_presets();

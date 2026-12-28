@@ -120,7 +120,7 @@ mod tests {
             // What speaks to a server of a model.
             (&["post_json_url(", "post_json(", "http_get("], &["agentic/driver.rs", "agentic/edit.rs", "agentic/local.rs"]),
             // The tools of Hex for agents.
-            (&["Door::open(", "Link::open(", "link::Server"], &["app/agent_tools.rs"]),
+            (&[" Door::open(", " Link::open(", "link::Server"], &["app/agent_tools.rs"]),
         ];
         for (words, files) in known {
             assert_eq!(with(&sources, words), files, "{words:?}");

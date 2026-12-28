@@ -270,7 +270,7 @@ impl QuickLook {
 
     fn read_image(&mut self) {
         let Some(path) = self.path.clone() else { return };
-        let (tell, image) = mpsc::channel();
+        let (tell, image) = crate::answers::channel();
         let of = path.clone();
         // Nobody listens any more when it was closed meanwhile.
         let read = move || drop(tell.send(LoadedPicture::open(&of, Some(MOST_PIXELS))));

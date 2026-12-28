@@ -4,6 +4,7 @@
 
 pub mod about;
 pub mod agentic;
+pub(crate) mod answers;
 pub mod app;
 pub mod bridge;
 pub mod designer;

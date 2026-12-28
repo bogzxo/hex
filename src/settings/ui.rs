@@ -128,7 +128,7 @@ fn looks_rows(settings: &HexSettings) -> Vec<UiSetting> {
     let (code, code_names) = code_font_choices(&settings.code_font, &known);
     let mode_help = format!("Light or dark. {SYSTEM} follows the system, also when it changes in the evening.");
     let motion_help = format!("Whether things slide and fade. {SYSTEM} does as the system does.");
-    let aero = |of: UiSetting| of.depends_on_value("theme", "aero");
+    let aero = |of: UiSetting| of.only_with("theme", "aero");
     vec![
         theme.group(THEME).choices(themes.iter().map(|&(key, _)| key)).choice_labels(themes.iter().map(|&(_, label)| label)),
         choice("theme_mode", "Theme Mode", &mode_help, [("system", SYSTEM), ("light", "Light"), ("dark", "Dark")]).group(THEME),
@@ -670,17 +670,21 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut code = String::new();
         code_that_reads_settings(&source, &mut code);
-        // As a field of the settings. Others have fields of the same names, and a text can be the name of anything.
-        let is_there = |name: &str| {
-            code.match_indices(&format!(".{name}")).any(|(at, dotted)| {
-                let after = code[at + dotted.len()..].chars().next();
-                let of_settings = ["s", "settings", "borrow()", "borrow_mut()"].iter().any(|of| {
-                    let before = code[..at].trim_end().strip_suffix(*of);
-                    before.is_some_and(|before| !before.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-                });
-                of_settings && !after.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
-            })
-        };
+        // As a field of the settings. Others have fields of the same names, and a text can be the name of anything. The code is
+        // gone through once, as it is long.
+        let is_letter = |c: char| c.is_alphanumeric() || c == '_';
+        let mut named = std::collections::HashSet::new();
+        for (at, _) in code.match_indices('.') {
+            let (before, after) = (code[..at].trim_end(), &code[at + 1..]);
+            let of_settings = ["s", "settings", "borrow()", "borrow_mut()"]
+                .iter()
+                .any(|of| before.strip_suffix(*of).is_some_and(|before| !before.ends_with(is_letter)));
+            let name = &after[..after.find(|c: char| !is_letter(c)).unwrap_or(after.len())];
+            if of_settings && !after[name.len()..].starts_with('(') {
+                named.insert(name);
+            }
+        }
+        let is_there = |name: &str| named.contains(name);
         let table = fs::read_to_string(source.join("settings/table.rs")).expect("the table of the settings");
         let is_read = |key: &str| {
             // A row names the key and the field, which are the same but for a few.

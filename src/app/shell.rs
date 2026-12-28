@@ -64,7 +64,7 @@ pub(super) enum ClipboardFor {
 /// Per-instance shell state held by `HexApp` as `shell_state`. [`Default`] is cheap and does no I/O.
 #[derive(Default)]
 pub(super) struct ShellState {
-    router: CommandRouter,
+    pub(super) router: CommandRouter,
     pub(super) menus: MainMenu,
     pub(super) palette: CommandCatalog,
     /// Whether Alt and a letter open a menu, as the bar was last told.

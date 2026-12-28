@@ -510,11 +510,25 @@ fn a_game_is_published_for_the_browser_and_played_there() {
             app(&mut window).engine_enter();
             window.frame();
             app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
-            wait(&mut window, "the choice of the browser", |app| app.publish_button("browser").is_some());
-            let web = app(&mut window).publish_button("browser").expect("the browser");
+            // The window moves while it opens, and a click would go beside the row.
+            let mut before = None;
+            wait(&mut window, "the choice of the browser", |app| {
+                let now = app.publish_button("browser");
+                now.is_some() && std::mem::replace(&mut before, now) == now
+            });
+            let web = before.expect("the browser");
             window.click(web.x, web.y);
+            wait(&mut window, "the browser to be chosen", |app| app.publish_how_far().starts_with("browser"));
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            wait(&mut window, "the button that plays", |app| app.publish_button("play").is_some());
+            let mut far = String::new();
+            wait(&mut window, "the button that plays", |app| {
+                let now = app.publish_how_far();
+                if now != far {
+                    eprintln!("published: {now}");
+                    far = now;
+                }
+                app.publish_button("play").is_some()
+            });
             assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
             let play = app(&mut window).publish_button("play").expect("the button");
             window.click(play.x, play.y);
@@ -984,7 +998,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 &mut window,
                 "me.sprite.asset = \"assets/sprites/hero_idle",
             );
-            let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
+            let tick = line_of(&mut window, "var grounded = me.body.on_floor();");
             let stopped_at = |window: &mut Window, line: u32| {
                 wait(window, &format!("the stop at line {line}"), |app| {
                     let said = said_by_the_game(app);
@@ -1178,7 +1192,7 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             copy(&sample, &project);
             let script = project.join("scripts/HeroController.hor");
             let text = fs::read_to_string(&script).expect("the script");
-            let tick = "this.grounded = me.body.on_floor()";
+            let tick = "var grounded = me.body.on_floor();";
             let line = text.lines().position(|line| line.contains(tick)).expect("a line");
             let fails = format!("let none = [1]; print(none[none.length]); {tick}");
             fs::write(&script, text.replacen(tick, &fails, 1)).expect("a file");
@@ -1383,7 +1397,7 @@ fn a_hex_with_a_game_to_be_ended() {
     if stops {
         let script = project.join("scripts/HeroController.hor");
         let text = fs::read_to_string(&script).expect("the script");
-        let tick = "this.grounded = me.body.on_floor()";
+        let tick = "var grounded = me.body.on_floor();";
         let line = text.lines().position(|line| line.contains(tick));
         let debug = &mut app(&mut window).tools.debug;
         debug.toggle_breakpoint(&script, line.expect("a line") as u32);

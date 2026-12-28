@@ -41,7 +41,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::thread;
 
 use glam::Vec2;
@@ -712,7 +712,7 @@ impl super::HexApp {
             cancel.store(true, Ordering::SeqCst);
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         self.ai_edit_state.run += 1;
         let run = self.ai_edit_state.run;
         {
@@ -1226,7 +1226,7 @@ impl super::HexApp {
             temperature,
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = crate::answers::channel();
         let p = &mut self.ai_edit_state.predict;
         p.run += 1;
         let run = p.run;

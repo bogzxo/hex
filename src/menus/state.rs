@@ -166,6 +166,8 @@ pub struct TerminalState {
     pub panes: usize,
     /// Its last command ended with an error.
     pub has_failed: bool,
+    /// A command of its tab runs again at every save.
+    pub runs_on_save: bool,
     /// The terminals hang from the top of the window and leave the rest of it free.
     pub is_dropped_down: bool,
 }

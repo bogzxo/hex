@@ -25,7 +25,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon::ui::{FloatingWindow, Ui, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
 use super::shell::NoticeSeverity;
@@ -188,9 +188,8 @@ impl super::HexApp {
         self.extensions_state.manager_dirty = true;
     }
 
-    /// Where the extensions that ship with Hex are looked for: checks
-    /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
-    /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
+    /// Where the extensions that ship with Hex are: `Assets/hex/extensions` beside the program, on macOS in `Contents/Resources`.
+    /// A debug build also takes those of its sources.
     pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
         Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
     }
@@ -218,24 +217,12 @@ impl super::HexApp {
         } else {
             folder.to_path_buf()
         };
-        vec![
-            program.join("Assets").join("hex").join("extensions"),
-            folder
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            folder
-                .join("..")
-                .join("..")
-                .join("hex")
-                .join("assets")
-                .join("extensions"),
-            // A build of a developer. Not the folder it is started in, whose files nobody has trusted.
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("assets")
-                .join("extensions"),
-        ]
+        let mut places = vec![program.join("Assets").join("hex").join("extensions")];
+        if cfg!(debug_assertions) {
+            // Not the folder it is started in, whose files nobody has trusted.
+            places.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("extensions"));
+        }
+        places
     }
 
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
@@ -909,17 +896,25 @@ impl super::HexApp {
         let view_id = self.extensions_state.active_view_widget;
 
         let manager_actions = manager_id
+            .filter(|id| self.ui.get::<ExtensionsManagerView>(*id).is_some_and(|manager| manager.has_actions()))
             .and_then(|id| self.ui.get_mut::<ExtensionsManagerView>(id))
             .map(|manager| manager.take_actions())
             .unwrap_or_default();
-        let view_actions = self
-            .with_center_ui(|center_ui| {
+        let has_actions = |center_ui: &Ui| {
+            let view = view_id.and_then(|id| center_ui.get::<ExtensionContributedView>(id));
+            view.is_some_and(ExtensionContributedView::has_actions)
+        };
+        let view_actions = if self.read_center_ui(has_actions) == Some(true) {
+            self.with_center_ui(|center_ui| {
                 view_id
                     .and_then(|id| center_ui.get_mut::<ExtensionContributedView>(id))
                     .map(ExtensionContributedView::take_actions)
                     .unwrap_or_default()
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         for action in manager_actions {
             match action {

@@ -104,7 +104,7 @@ fn world_gen_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Dimensions and seed for a procedurally generated terrain chunk.
+/// Size and seed of a terrain chunk.
 struct ChunkSpec {{
     chunk_x: int = 0,
     width: int = 16,
@@ -112,21 +112,17 @@ struct ChunkSpec {{
     seed: int = 1337,
 }}
 
-// Packed tile heights computed off the simulation thread.
+/// The height of the terrain in each column of a chunk.
 struct ChunkData {{
     chunk_x: int = 0,
     heights: Buffer<int>,
 }}
 
-// Makes a piece of the world while the game goes on. A script asks for one with
-// `let chunk = await generate_chunk(ChunkSpec {{ seed: 7 }});`
+/// Generates a terrain chunk on another thread, as in `let chunk = await generate_chunk(ChunkSpec {{ seed: 7 }});`.
 thread func generate_chunk(spec: ChunkSpec): ChunkData {{
-    let heights: Buffer<int> = Buffer<int>(spec.width);
+    let heights = Buffer<int>(spec.width);
     let start = spec.chunk_x * spec.width + spec.seed;
-    let height = spec.height;
-    for x in 0..heights.length {{
-        heights[x] = (start + x) % height;
-    }}
+    for x in 0..spec.width {{ heights[x] = (start + x) % spec.height; }}
     ChunkData {{ chunk_x: spec.chunk_x, heights: heights }}
 }}
 "
@@ -138,26 +134,25 @@ fn player_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Hit points carried by anything that can be hurt.
+/// Hit points of anything that can be hurt.
 component Health {{
     max: int in 1 to 99 = 3,
-    current: int = 3,
+    current: int in 0 to 99 = 3,
 }}
 
-// The hero walks with A and D or the arrows and jumps with Space. Escape ends the game. The scene can give every hero
-// its own numbers.
+/// Moves the hero with A and D or the arrow keys, and jumps with Space. Escape quits the game.
 behaviour PlayerController(
-    speed: f32 in 10 to 600 = 180, // in pixels a second
-    jump: f32 in 10 to 900 = 420, // how fast it leaves the ground
+    speed: f32 in 10 to 600 = 180, // pixels per second
+    jump_speed: f32 in 10 to 900 = 420, // upward velocity of a jump, pixels per second
 ) for prefabs.player {{
     expects {{ body: CharacterBody2D, sprite: Sprite2D }}
 
     on fixed_tick(dt) {{
-        let walk = input.axis(actions.move_x) * this.speed;
-        let jumps = me.body.on_floor() && input.pressed(actions.jump);
-        me.body.velocity = (walk, jumps ? this.jump : me.body.velocity.y);
-        if (walk != 0) me.sprite.flip_x = walk < 0;
-        if (input.pressed(actions.quit)) quit();
+        let walk = input.axis(move_x) * this.speed;
+        let jumps = me.body.on_floor() && input.pressed(jump);
+        me.body.velocity = vec2(walk, jumps ? this.jump_speed : me.body.velocity.y);
+        if walk != 0 {{ me.sprite.flip_x = walk < 0; }}
+        if input.pressed(quit) {{ quit(); }}
     }}
 }}
 "
@@ -169,14 +164,14 @@ fn coin_script(ns: &str) -> String {
         "\
 namespace {ns};
 
-// Turns around, and is gone as soon as the hero is there.
+/// Spins, and disappears when the hero reaches it.
 behaviour Coin(reach: f32 in 8 to 64 = 22) for prefabs.coin {{
     var time: f32 = 0;
 
     on fixed_tick(dt) {{
         this.time += dt;
         me.scale = vec2(cos(this.time * 4), 1);
-        if (length(scene.Hero.world_position - me.world_position) < this.reach) destroy(me);
+        if distance(scene.Hero.position, me.position) < this.reach {{ destroy(me); }}
     }}
 }}
 "
@@ -186,7 +181,7 @@ behaviour Coin(reach: f32 in 8 to 64 = 22) for prefabs.coin {{
 const TESTS: &str = "\
 namespace {{namespace}};
 
-// Run All Tests in the Run menu starts the scene without a window and plays it.
+// Run > Run All Tests plays this in the scene, without a window.
 @scene(scenes.Main)
 test \"the hero takes a coin\" {
     let before = world.query(pickup).length;
@@ -338,7 +333,7 @@ mod tests {
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));
-        assert!(script.contains("input.pressed(actions.jump)"));
+        assert!(script.contains("input.pressed(jump)"));
         let world_gen = fs::read_to_string(root.join(WORLD_GEN_SCRIPT)).unwrap();
         assert!(world_gen.contains("thread func generate_chunk("));
         assert!(world_gen.contains("Buffer<int>"));

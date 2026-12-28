@@ -88,6 +88,8 @@ mod panel_tests;
 #[cfg(test)]
 mod pointer_tests;
 #[cfg(test)]
+mod rest_tests;
+#[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
@@ -108,8 +110,10 @@ mod trust_tests;
 mod typed_ahead;
 #[cfg(test)]
 mod typing_tests;
+mod updates;
 mod vcs;
 mod vscode_import;
+mod waits;
 mod whole_file;
 mod window_commands;
 mod windows;
@@ -380,6 +384,8 @@ pub struct HexApp {
     appearance_poll: f32,
     /// Seconds since the open files were last compared with the disk.
     external_poll: f32,
+    /// When somebody last did something, or a thread answered.
+    stirred_at: Instant,
     shown_status: [String; 7],
     /// Scalar cache for `sync_status_bar` to avoid per-frame `format!`/clone churn on steady frames.
     status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, &'static str, u32, bool)>,
@@ -387,6 +393,7 @@ pub struct HexApp {
     selected_chars: Option<SelectedChars>,
     /// What is still ending while Hex closes; waited for when the app is dropped.
     farewell: farewell::Farewell,
+    updates: updates::Updates,
 
     /// Window chrome the C# Hex 3 top bar, rail, panel strip, toast and work indicator keep.
     chrome: chrome::ChromeState,
@@ -589,10 +596,12 @@ impl HexApp {
             system_dark: None,
             appearance_poll: 0.0,
             external_poll: 1.5,
+            stirred_at: Instant::now(),
             shown_status: std::array::from_fn(|_| String::new()),
             status_cache: None,
             selected_chars: None,
             farewell: farewell::Farewell::default(),
+            updates: updates::Updates::default(),
 
             chrome: chrome::ChromeState::default(),
             guidance: guidance::GuidanceState::default(),
@@ -2169,6 +2178,7 @@ impl HexApp {
         self.agentic_shutdown();
         self.ai_edit_shutdown();
         self.files_shutdown();
+        self.updates_before_exit();
         true
     }
 
@@ -3572,21 +3582,19 @@ impl HexApp {
 
     fn poll_background_modules(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // An idle window draws no frames, so finished git work has to wake it to be shown.
-        if !self.vcs.borrow().has_wake_callback()
-            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
-        {
+        if !self.vcs.borrow().has_wake_callback() {
+            if let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned() {
+                crate::answers::set_window(move || wake.wake());
+            }
             self.vcs
                 .borrow()
-                .set_wake_callback(std::sync::Arc::new(move || wake.wake()));
+                .set_wake_callback(std::sync::Arc::new(crate::answers::wake));
         }
 
         // A language server answers and a breakpoint is reached while nobody touches the window.
-        if self.tools.debug.waker().is_none()
-            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
-        {
-            let other = wake.clone();
-            self.tools.lsp.set_woken(move || other.wake());
-            self.tools.debug.set_woken(move || wake.wake());
+        if self.tools.debug.waker().is_none() {
+            self.tools.lsp.set_woken(crate::answers::wake);
+            self.tools.debug.set_woken(crate::answers::wake);
         }
 
         // 0. Dock host events & actions
@@ -3624,6 +3632,9 @@ impl HexApp {
         // 3. SourceControl background Git worker: notices, real editor diffs, merge sessions,
         //    commit/stash previews, blame
         timed("Git", "show what it answered", || self.vcs_poll(dt));
+        if self.workspace_push_git_status() {
+            c.commands.request_redraw_after(std::time::Duration::ZERO);
+        }
 
         // Typed text goes to whoever follows the buffer, ahead of anything that asks about it.
         timed("what was typed", "pass on", || self.documents_follow_typing());
@@ -3656,6 +3667,10 @@ impl HexApp {
         // Regaining window focus rescans expanded folders and project files at once.
         let focused = c.input.focused;
         let focus_changed = focused != self.window_focused;
+        // Asked before anybody looks for answers, so that one which comes meanwhile wakes the window again.
+        if crate::answers::take_news() || focus_changed || !c.input.events().is_empty() {
+            self.stirred_at = frame_started;
+        }
         if focused && !self.window_focused {
             timed("the project after a while in the background", "look at", || self.workspace_on_window_focus());
             // Somebody may have installed a language server meanwhile.
@@ -3664,6 +3679,7 @@ impl HexApp {
             self.external_poll = 1.5;
         }
         self.window_focused = focused;
+        self.workspace_take_disk_news(focused);
         if focus_changed {
             self.preferences_on_focus_changed(focused);
         }
@@ -3724,6 +3740,10 @@ impl HexApp {
         }
         self.forget_press(c.input);
         self.shell_drag_engine_out(c.input);
+        if self.startup_frames >= 2 && self.module_enabled(crate::modules::ModuleId::Hidl) {
+            let _slow = SlowRender::scope("the page of the project", "follow");
+            self.project_page_tick();
+        }
         {
             let _slow = SlowRender::scope("the interface of Hex", "take what was pressed");
             c.update_ui(&mut self.ui, dt);
@@ -3760,7 +3780,6 @@ impl HexApp {
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
             let _slow = SlowRender::scope("the HIDL project", "follow");
             self.engine_publish_tick();
-            self.project_page_tick();
         }
         timed("a new project", "follow", || self.new_project_tick());
         timed("a question", "follow", || self.ask_tick());
@@ -3900,8 +3919,12 @@ impl HexApp {
         if let Some(wait) = self.session_tick() {
             c.commands.request_redraw_after(wait);
         }
-        if let Some(wait) = self.session_state.controller.start_tick(self.now_ms()) {
+        let start = self.session_state.controller.start_tick(self.now_ms());
+        if let Some(wait) = start {
             c.commands.request_redraw_after(std::time::Duration::from_millis(wait));
+        }
+        if let Some(wait) = self.updates_tick(start.is_none()) {
+            c.commands.request_redraw_after(wait);
         }
         if let Some(wait) = self.saves_tick() {
             c.commands.request_redraw_after(wait);
@@ -3936,10 +3959,17 @@ impl HexApp {
         // painting clears the flag, so without asking here an animation stops half way until the
         // mouse moves. The ticks above only touch the Ui when something changed, so an idle window
         // still sleeps.
-        if self.panes_move() || self.ui.needs_redraw() {
+        if self.panes_move() || self.help_waits() || self.ui.needs_redraw() {
             c.request_redraw();
         }
         self.quiet_bottom_tabs();
+        self.workspace_tell_disk();
+        if let Some(wait) = crate::answers::comes_back_in(self.stirred_at.elapsed()) {
+            c.commands.request_redraw_after(wait);
+        }
+        if let Some(wait) = self.waits() {
+            c.commands.request_redraw_after(wait);
+        }
         if let Some(after) = self.engine_poll_delay() {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
@@ -3975,6 +4005,7 @@ impl Drop for HexApp {
         // Only a crash or a kill leaves the note that this start didn't get done.
         if !std::thread::panicking() {
             self.session_state.controller.start_is_done();
+            self.updates.hex_ends();
         }
         self.engine_stop(false);
     }
@@ -4131,6 +4162,8 @@ fn host_commands() -> Vec<CommandDescriptor> {
         make("help.hidl", "Help: HIDL Reference", "Help"),
         make(help::LOOK_UP, "Help: Look Up the Name at the Caret", "Help"),
         make("help.release_notes", "Help: New in Hex", "Help"),
+        make("help.check_updates", "Help: Check for Updates", "Help"),
+        make("help.modules", "Help: Modules and Updates...", "Help"),
         make("help.about", "Help: About Hex", "Help"),
         make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
         make("hex.lightness", "Help: Performance Overview", "Help"),

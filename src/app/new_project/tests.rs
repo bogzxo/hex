@@ -102,11 +102,15 @@ fn a_project_is_made_and_opened_with_the_keyboard_alone() {
     desk.press(Key::Enter);
     desk.window.types("Tide Table");
     let work = desk.folder.0.join("work");
+    // Past the word that is made from the name.
+    assert_eq!(desk.form().word(), "TideTable");
+    desk.press(Key::Tab);
     desk.press(Key::Tab);
     desk.window.types(&work.join("tides").to_string_lossy());
-    desk.wait("the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "is free"));
+    desk.wait("the look at the folder", |app| app.new_project_form().is_some_and(|form| form.place().says == "available"));
     // Back to the name, down to the package.
     desk.window.0.push_input(InputEvent::Modifiers(Modifiers { shift: true, ..Modifiers::default() }));
+    desk.press(Key::Tab);
     desk.press(Key::Tab);
     desk.window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
     desk.press(Key::Down);
@@ -183,7 +187,7 @@ fn a_folder_with_something_in_it_is_refused_and_another_name_offered() {
     desk.app().new_project_open(Some(("rust", "program")));
     desk.form().set_parent(&work.to_string_lossy());
     // Nobody wrote the first name, so it is another one at once.
-    desk.wait("the free name", |app| app.new_project_form().is_some_and(|form| form.name() == "my_project_2" && form.place().says == "is free"));
+    desk.wait("the free name", |app| app.new_project_form().is_some_and(|form| form.name() == "my_project_2" && form.place().says == "available"));
     desk.window.types("sail");
     desk.wait("the refusal", |app| app.new_project_form().is_some_and(|form| form.place().refuses));
     assert_eq!(desk.form().name(), "sail", "a name that somebody wrote stays");
@@ -193,7 +197,7 @@ fn a_folder_with_something_in_it_is_refused_and_another_name_offered() {
     assert_eq!(fs::read_dir(work.join("sail")).expect("the folder").count(), 1);
     desk.window.types(":x");
     desk.window.frame();
-    assert_eq!(desk.form().place().says, "A name can't have : in it.");
+    assert_eq!(desk.form().place().says, "A name can't have : in it");
     // A folder that is counted from another one could be anywhere.
     desk.form().set_parent("games/new");
     desk.form().set_name("sail");
@@ -214,11 +218,12 @@ fn a_quick_enter_overwrites_nothing_either() {
         language: "python".to_owned(),
         project_type: "program".to_owned(),
         name: "sail".to_owned(),
+        word: "sail".to_owned(),
         folder: work.join("sail").to_string_lossy().into_owned(),
     };
     desk.app().new_project_make(wanted);
     let why = desk.is_made().expect("it says no");
-    assert!(why.contains("never writes over"), "{why}");
+    assert!(why.contains("never overwritten"), "{why}");
     assert!(desk.is_open());
     assert_eq!(fs::read_to_string(work.join("sail/main.py")).expect("the file"), "mine");
 }
@@ -231,12 +236,37 @@ fn a_repository_around_it_is_said_and_no_other_begins_in_it() {
     desk.app().new_project_open(Some(("c", "program")));
     desk.form().set_parent(&work.to_string_lossy());
     desk.wait("the repository", |app| {
-        let says = OptionValue::Says("in the repository work".to_owned());
+        let says = OptionValue::Says("inside the repository work".to_owned());
         app.new_project_form().is_some_and(|form| form.option(GIT) == Some(&says))
     });
     desk.press(Key::Enter);
     assert_eq!(desk.is_made(), None);
     assert!(work.join("my_project/CMakeLists.txt").is_file() && !work.join("my_project/.git").exists());
+}
+
+#[test]
+fn a_project_gets_the_skills_for_agents_only_with_the_switch() {
+    let has_skills = !crate::skills::shipped().is_empty();
+    for is_on in [false, true] {
+        let mut desk = Desk::new(if is_on { "with-skills" } else { "without-skills" });
+        let work = desk.folder.0.join("work");
+        desk.app().new_project_open(Some(("hidl", "library")));
+        desk.form().set_parent(&work.to_string_lossy());
+        desk.window.frame();
+        let one = desk.form().chosen_type().expect("a type").clone();
+        assert_eq!(one.options.iter().any(|id| id == SKILLS), has_skills);
+        assert_eq!(desk.form().option(SKILLS), Some(&OptionValue::Switch(false)), "off until somebody wants it");
+        if is_on {
+            let value = OptionValue::Switch(true);
+            let (id, name) = (SKILLS.to_owned(), "Agent Skills".to_owned());
+            desk.form().set_option(ProjectOption { id, name, value, short: String::new(), is_own: true });
+        }
+        desk.window.types("words");
+        desk.press(Key::Enter);
+        assert_eq!(desk.is_made(), None);
+        assert_eq!(work.join("words/.agents/skills").is_dir(), is_on && has_skills);
+        assert_eq!(work.join("words/.claude/skills").is_dir(), is_on && has_skills);
+    }
 }
 
 #[test]
@@ -251,17 +281,14 @@ fn only_types_that_were_tried_are_there() {
 
 /// For a language of which nothing was tried yet.
 #[test]
-fn an_empty_folder_of_a_language_is_made() {
+fn an_empty_project_is_made_for_another_language() {
     let mut desk = Desk::new("of-a-language");
     desk.app().new_project_state.shows_all = false;
     let work = desk.folder.0.join("work");
-    let table = desk.app().new_project_table();
-    let Some(language) = table.languages.iter().find(|one| !one.file.is_empty() && one.types.iter().all(|one| one.id == "empty")) else { return };
-    let id = language.id.clone();
-    desk.app().new_project_open(Some((&id, "empty")));
+    desk.app().new_project_open(Some((projects::OTHER, "empty")));
     desk.form().set_parent(&work.to_string_lossy());
     desk.window.frame();
-    assert_eq!(desk.form().chosen_type().map(|one| one.name.clone()).as_deref(), Some("Empty Folder"));
+    assert_eq!(desk.form().chosen_type().map(|one| one.name.clone()).as_deref(), Some("Empty Project"));
     desk.window.types("drafts");
     desk.press(Key::Enter);
     assert_eq!(desk.is_made(), None);
@@ -301,7 +328,7 @@ fn a_new_extension_starts_with_f5_in_this_hex() {
     desk.window.types("Word Count");
     desk.press(Key::Enter);
     assert_eq!(desk.is_made(), None);
-    let script = own.join("Word Count").join("main.hor");
+    let script = own.join("WordCount").join("main.hor");
     assert_eq!(desk.app().editor.active_path(), Some(script.as_path()));
     assert_eq!(chooses(&mut desk, "library"), usual, "the next project doesn't go beside it");
     desk.press(Key::Escape);
@@ -312,9 +339,9 @@ fn a_new_extension_starts_with_f5_in_this_hex() {
     };
     assert!(offers(&mut desk).is_empty(), "nothing of it runs before somebody starts it");
     desk.app().tools_start_debugging();
-    assert_eq!(offers(&mut desk), ["Count the Words"], "{:?}", desk.app().shell_said());
+    assert_eq!(offers(&mut desk), ["Count Words"], "{:?}", desk.app().shell_said());
     let text = fs::read_to_string(&script).expect("the script");
-    fs::write(&script, text.replace("Count the Words", "Count Every Word")).expect("the script is changed");
+    fs::write(&script, text.replace("Count Words", "Count Every Word")).expect("the script is changed");
     desk.app().tools_start_debugging();
     assert_eq!(offers(&mut desk), ["Count Every Word"], "{:?}", desk.app().shell_said());
 

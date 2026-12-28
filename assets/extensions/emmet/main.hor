@@ -14,9 +14,9 @@
 // The caret goes into the first empty attribute or element. What is written has the indent of the line the abbreviation is in.
 namespace Emmet;
 
-@command("Expand abbreviation", shortcut: "Ctrl+Alt+E")
+@command("Expand Abbreviation", shortcut: "Ctrl+Alt+E")
 func expand_here() {
-    if !expand(from_tab: false) { hex.say("no abbreviation before the cursor"); }
+    if !expand(from_tab: false) { hex.say("No abbreviation before the cursor"); }
 }
 
 func main() {
@@ -46,7 +46,7 @@ func expand(from_tab: bool): bool {
     let maker = Maker();
     let elements = maker.elements(nodes, "", null);
     if maker.made > MOST {
-        hex.say($"that abbreviation makes more than {MOST} elements, it was left as it is");
+        hex.say($"Abbreviation not expanded: it has more than {MOST} elements");
         return true;
     }
     let ending = ending_now();

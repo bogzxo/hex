@@ -11,7 +11,7 @@ impl EngineWorkspaceView {
             Hit::TakeTag(tag) => self.press_tag(&tag, tags::Has::All),
             Hit::ManageTags => {
                 (self.popup, self.edit) = (None, None);
-                (self.dock.tab, self.dock.offset) = (Tab::Markers, 0.0);
+                self.dock_mut().tab = Tab::Markers;
             }
             Hit::FindValues => self.begin_edit(Edit::Values, self.inspector.filter.clone()),
             Hit::EndFindValues => {
@@ -231,7 +231,8 @@ impl EngineWorkspaceView {
             name.ends_with(".tmx") || name.ends_with(".tiles.hor")
         };
         let inside = |path: &PathBuf| Some(path.strip_prefix(self.root.as_ref()?).ok()?.to_string_lossy().replace('\\', "/"));
-        let Some(map) = self.dock.files.iter().filter(is_map).find_map(inside) else {
+        let map = self.files().iter().filter(is_map).find_map(inside);
+        let Some(map) = map else {
             self.push_console("This project has no map yet. Add a .tmx or a .tiles.hor file and choose it in the Inspector.".to_owned(), false);
             return vec![];
         };
@@ -358,8 +359,9 @@ impl EngineWorkspaceView {
             }
             Kind::Reference => {
                 let wanted = self.files_for(id, &property, &value).map(|(wanted, _)| wanted);
-                let is_wanted = |path: &&PathBuf| Category::path(path) == wanted && !self.dock.is_animation(path);
-                let files = self.dock.files.iter().filter(|path| wanted.is_none() || is_wanted(path));
+                let dock = self.dock();
+                let is_wanted = |path: &&PathBuf| Category::path(path) == wanted && !dock.is_animation(path);
+                let files = dock.files.iter().filter(|path| wanted.is_none() || is_wanted(path));
                 // Only a surface map can be left empty again from the menu.
                 let none = inspector::is_map(&property.key).then(String::new);
                 let files = none.into_iter().chain(files.map(|path| self.reference(path)));

@@ -120,6 +120,8 @@ pub(super) fn terminal(state: &MenuState) -> Vec<Row> {
         open(ask_agent(state.has_agents(), terminal.has_failed || !terminal.is_open)),
         open(run("Previous Command", "terminal.previous_command").named("Go to Previous Command")),
         open(run("Next Command", "terminal.next_command").named("Go to Next Command")),
+        open(run("First Error", "terminal.first_error").named("Go to First Error of Last Command")),
+        open(run("Run Last Command at Every Save", "terminal.rerun_on_save").checked(terminal.runs_on_save)),
         line(),
         open(opens("Text Size", text_size())),
         run("Drop-Down Terminal", "dusk.toggle_quake").checked(terminal.is_dropped_down).only_if(has_the_window),

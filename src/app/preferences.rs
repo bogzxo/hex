@@ -456,7 +456,7 @@ impl super::HexApp {
         }
         self.preferences_sync_center_face();
         self.preferences_text_pass();
-        self.auto_save_tick(dt);
+        self.auto_save_tick();
     }
 
     /// Puts the caret look (`cursor_style`, `caret_glide`) on an editor the app just created or

@@ -1,7 +1,7 @@
 //! What a turn has changed: noted while it runs, worked out on a thread when it is over, and taken back.
 
 use std::sync::mpsc::{TryRecvError, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::agentic::undo::{Before, Held, Open, Reading, read_held};
@@ -90,6 +90,15 @@ impl HexApp {
         open.collect()
     }
 
+    /// How long until something of a running turn is to be kept.
+    pub(in crate::app) fn agentic_keeps_in(&self) -> Option<Duration> {
+        let honest = &self.agentic_state.honest;
+        let waits = honest.keeping.iter().filter(|(id, keeping)| keeping.works.is_none() && honest.journals.contains_key(id));
+        let due = |keeping: &Keeping| if keeping.has_news { keeping.next_ms } else { keeping.next_ms.max(keeping.last_ms + KEEP_ANYWAY_MS) };
+        undo_store()?;
+        waits.map(|(_, keeping)| Duration::from_millis(due(keeping).saturating_sub(clock_ms()))).min()
+    }
+
     /// Once a frame while agents work: keeps what they have changed so far.
     pub(super) fn agentic_keep_turns(&mut self) {
         let now = clock_ms();
@@ -114,7 +123,7 @@ impl HexApp {
         for id in due {
             let Some(journal) = self.agentic_state.honest.journals.get(&id).cloned() else { continue };
             let open = self.agentic_open_files(&journal);
-            let (send, works) = channel();
+            let (send, works) = crate::answers::channel();
             let store = store.clone();
             let _ = std::thread::Builder::new().name("agent-keep".to_owned()).spawn(move || {
                 let began = Instant::now();

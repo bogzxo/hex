@@ -95,7 +95,6 @@ impl HexApp {
         self.project_page_look();
         if let Some(panel) = self.settings_window() {
             panel.open_project(place);
-            self.ui.request_redraw();
         }
     }
 
@@ -120,14 +119,13 @@ impl HexApp {
             let (text, scenes) = (text.clone(), path.parent().map(scenes_of).unwrap_or_default());
             if let Some(panel) = self.settings_window() {
                 panel.show_project(text, scenes);
-                self.ui.request_redraw();
             }
         }
         self.project_page.shown = now;
         self.engine_publish_values_changed();
     }
 
-    /// Once a frame.
+    /// Once a frame, before the interface goes on, so that the settings draw what is new in the same frame.
     pub(super) fn project_page_tick(&mut self) {
         let is_open = self.subwindows_settings_is_open();
         if !is_open && self.project_page.said.is_none() {
@@ -136,8 +134,8 @@ impl HexApp {
         if is_open {
             let game = self.engine_child_id().is_some();
             let measured = self.engine_measured().filter(|_| game);
-            if self.settings_window().is_some_and(|panel| panel.measure_game(game, measured)) {
-                self.ui.request_redraw();
+            if let Some(panel) = self.settings_window() {
+                panel.measure_game(game, measured);
             }
         }
         if self.project_page.look_due.is_none_or(|due| Instant::now() >= due) {
@@ -225,7 +223,7 @@ impl HexApp {
     pub(super) fn project_page_of_builds(&self, root: &Path) -> String {
         let path = self.project_page_file().filter(|path| path.parent() == Some(root));
         let Some(text) = path.and_then(|path| fs::read_to_string(path).ok()) else { return String::new() };
-        in_short(&file::read(&text, &[]).0, Place::Build, file::makes(&text))
+        in_short(&file::read(&text, &[]).0, Place::Build)
     }
 
     /// Whether `project.hor` keeps the project from being run and built, which is said then.
@@ -325,8 +323,8 @@ mod tests {
         assert!(text().contains("run: { history: 70s }"), "{}", text());
         assert_eq!(foot(&mut window), "project.hor, saved, for everybody who works on game");
         // A choice sets several at once.
-        enter(&mut window, "build.for", Value::String("Testers".to_owned()));
-        assert!(text().contains("debug: true") && text().contains("snapshots: true"), "{}", text());
+        enter(&mut window, "run.how", Value::String("Performance".to_owned()));
+        assert!(text().contains("history: 0s") && text().contains("snapshots: false"), "{}", text());
         // What makes no sense stays out of the file, with the reason.
         let before = text();
         enter(&mut window, "project.version", Value::String("new".to_owned()));

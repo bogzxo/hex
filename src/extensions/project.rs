@@ -309,9 +309,10 @@ mod tests {
     fn a_new_extension_is_right_under_any_name() {
         let folder = tempfile::tempdir().unwrap();
         let one = crate::new_project::table().find("hidl", "extension").expect("the type");
-        for (at, name) in ["Word Count", "2048", "class", "\u{dc}ber-App", "hex", "Settings", "core", "a.b_C"].into_iter().enumerate() {
+        for (at, name) in ["Word Count", "2048", "class", "\u{dc}ber-App", "hex", "Settings", "core", "a.b_C", "Ada's Counter", "\u{65e5}\u{672c}"].into_iter().enumerate() {
             let order = crate::new_project::Order {
                 name: name.to_owned(),
+                word: String::new(),
                 folder: folder.path().join(at.to_string()),
                 tool_version: None,
                 git: false,
@@ -323,7 +324,7 @@ mod tests {
             let manifest = read_manifest(&made.folder, ExtensionSource::User, &text).expect(name).expect("it is an extension");
             assert!(manifest.wrong.is_none(), "{name}, {:?}", manifest.wrong);
             let built = build(&OwnFiles::read(&made.folder).unwrap()).unwrap_or_else(|why| panic!("{name}, {why:?}"));
-            assert_eq!(built.commands.iter().map(|one| one.title.as_str()).collect::<Vec<_>>(), ["Count the Words"], "{name}");
+            assert_eq!(built.commands.iter().map(|one| one.title.as_str()).collect::<Vec<_>>(), ["Count Words"], "{name}");
         }
     }
 

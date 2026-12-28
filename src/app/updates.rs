@@ -1,0 +1,488 @@
+//! Updates of an installed Hex. The installer is a program of its own beside the versions. It alone loads, checks and changes
+//! something. Hex asks it how things stand, shows that, and starts it for everything else.
+//!
+//! A Hex that wasn't installed, such as one from a build, finds no installer beside it. Then nothing here does anything.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+use horizon::ui::dialogs::DialogChoice;
+use horizon_ui::WidgetId;
+use horizon_ui::panels::StatusBar;
+use serde::Deserialize;
+
+use super::HexApp;
+use super::ask::Question;
+use crate::answers;
+use crate::bridge::AppAction;
+use crate::settings::START_DONE_AFTER;
+
+/// The installer asks the network once a day at most, however often it is asked itself.
+const ASK_AGAIN: u64 = 6 * 3_600_000;
+/// Says to the program that starts Hex that this one is still ending.
+const RESTART: &str = "HEXRS_RESTART";
+
+/// What the installer answers, in one line of JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+struct Status {
+    /// The version that starts now.
+    version: String,
+    /// An installed version that is used from the next start on.
+    ready: Option<String>,
+    newer: Option<Newer>,
+    returned: Option<Returned>,
+    /// The version before this one, at the first start of this one.
+    updated_from: Option<String>,
+    /// Why it isn't known whether there is an update.
+    error: Option<String>,
+}
+
+/// A version that isn't loaded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+struct Newer {
+    version: String,
+    /// Bytes to load.
+    load: u64,
+}
+
+/// An update that didn't start, so the version before it is back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+struct Returned {
+    from: String,
+    to: String,
+}
+
+/// Why the installer is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// Hex has run for a while.
+    Ran,
+    Again,
+    /// Somebody wants to know.
+    Now,
+}
+
+/// The two programs of an installation that Hex starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Programs {
+    installer: PathBuf,
+    hex: PathBuf,
+}
+
+impl Programs {
+    /// Of the installation that `own` belongs to, which lies in `versions/<version>` there.
+    fn around(own: &Path) -> Option<Self> {
+        let versions = own.parent()?.parent()?;
+        let root = versions.parent().filter(|_| versions.file_name().is_some_and(|name| name == "versions"))?;
+        let program = |name: &str| root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let found = Self { installer: program("HexRS-Setup"), hex: program("HexRS") };
+        (found.installer.is_file() && found.hex.is_file()).then_some(found)
+    }
+
+    /// Without a console window.
+    fn command(program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        command
+    }
+
+    fn ask(&self, look: Look) -> Command {
+        let mut command = Self::command(&self.installer);
+        command.args(["--quiet", "--status"]).args(match look {
+            Look::Ran => &["--ran", "--daily"][..],
+            Look::Again => &["--daily"],
+            Look::Now => &["--now"],
+        });
+        command
+    }
+}
+
+fn answer(mut command: Command) -> Result<Status, String> {
+    let output = command.stdout(Stdio::piped()).stderr(Stdio::piped()).output().map_err(|error| error.to_string())?;
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+    if !output.status.success() {
+        let why = text(&output.stderr);
+        return Err(if why.is_empty() { format!("the installer ended with {}", output.status) } else { why });
+    }
+    // Loading an update writes lines about itself before the answer.
+    let said = text(&output.stdout);
+    let line = said.lines().rfind(|line| line.starts_with('{')).ok_or("the installer gave no answer")?;
+    serde_json::from_str(line).map_err(|error| error.to_string())
+}
+
+/// What Hex knows about its updates. [`Default`] does no I/O.
+#[derive(Default)]
+pub(super) struct Updates {
+    /// Looked for in the first frame.
+    programs: Option<Option<Programs>>,
+    status: Status,
+    /// The question to the installer that is still open.
+    asked: Option<(Look, Receiver<Result<Status, String>>)>,
+    has_told_that_it_runs: bool,
+    next: Option<u64>,
+    /// Hex starts again once it has closed.
+    restarts: bool,
+    item: Option<usize>,
+    shown: String,
+}
+
+impl Updates {
+    /// Whether this Hex was installed and its installer is still there.
+    pub(super) fn has_installer(&mut self) -> bool {
+        self.programs().is_some()
+    }
+
+    fn programs(&mut self) -> Option<&Programs> {
+        self.programs.get_or_insert_with(|| Programs::around(&std::env::current_exe().ok()?)).as_ref()
+    }
+
+    /// What the item in the status bar says, and its tooltip.
+    fn item(&self) -> (String, &'static str) {
+        if matches!(self.asked, Some((Look::Now, _))) {
+            ("Checking for Updates...".to_owned(), "A new version is downloaded in the background")
+        } else if let Some(version) = &self.status.ready {
+            (format!("Update {version} Ready"), "Restart Hex to update")
+        } else if let Some(newer) = &self.status.newer {
+            (format!("Update {} Available", newer.version), "Click to update")
+        } else {
+            (String::new(), "")
+        }
+    }
+
+    /// Before Hex ends in the usual way, also if it ran only for a moment.
+    pub(super) fn hex_ends(&mut self) {
+        if !std::mem::replace(&mut self.has_told_that_it_runs, true)
+            && let Some(Some(programs)) = &self.programs
+        {
+            let _ = Programs::command(&programs.installer).args(["--quiet", "--status", "--ran"]).spawn();
+        }
+    }
+}
+
+impl HexApp {
+    /// Once in every frame. `has_started` is whether the start of Hex is done. Says when to look again.
+    pub(super) fn updates_tick(&mut self, has_started: bool) -> Option<Duration> {
+        self.updates.programs()?;
+        // Somebody chose Cancel when Hex asked about unsaved files.
+        if self.updates.restarts && !self.should_quit && !self.asks_something() && !self.whole_file_waits() {
+            self.updates.restarts = false;
+        }
+        self.updates_take_answer();
+        let now = self.now_ms();
+        let due = match self.updates.next {
+            Some(next) => next,
+            None if has_started => START_DONE_AFTER,
+            // The start asks for its frames itself.
+            None => return None,
+        };
+        if now < due {
+            return Some(Duration::from_millis(due - now));
+        }
+        self.updates.next = Some(now + ASK_AGAIN);
+        let look = if std::mem::replace(&mut self.updates.has_told_that_it_runs, true) { Look::Again } else { Look::Ran };
+        self.updates_ask(look);
+        Some(Duration::from_millis(ASK_AGAIN))
+    }
+
+    fn updates_ask(&mut self, look: Look) {
+        if let Some((asked, _)) = &mut self.updates.asked {
+            // The answer to the question that is open serves this one as well, if it looks for updates.
+            if look == Look::Now {
+                *asked = look;
+            }
+            return;
+        }
+        let Some(command) = self.updates.programs().map(|programs| programs.ask(look)) else { return };
+        let (teller, receiver) = answers::channel();
+        let thread = std::thread::Builder::new().name("hex-updates".to_owned()).spawn(move || {
+            let _ = teller.send(answer(command));
+        });
+        if thread.is_ok() {
+            self.updates.asked = Some((look, receiver));
+        }
+    }
+
+    fn updates_take_answer(&mut self) {
+        let Some((look, receiver)) = &self.updates.asked else { return };
+        let look = *look;
+        let answer = match receiver.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the installer gave no answer".to_owned()),
+        };
+        self.updates.asked = None;
+        match answer {
+            Ok(status) => {
+                if let Some(Returned { from, to }) = &status.returned {
+                    self.set_status(format!("Hex {from} didn't start, version {to} was restored"), true);
+                } else if let Some(from) = &status.updated_from {
+                    self.set_status(format!("Updated Hex from {from} to {}", status.version), false);
+                }
+                let error = status.error.clone();
+                // Without an answer from the network, what was found before still holds.
+                let before = self.updates.status.newer.take().filter(|_| error.is_some() && status.ready.is_none());
+                self.updates.status = Status { newer: status.newer.clone().or(before), ..status };
+                if look == Look::Now {
+                    self.updates_say(error);
+                }
+            }
+            // Nobody asked for this one, and it is tried again.
+            Err(error) if look != Look::Now => self.log_output(format!("Can't check for updates: {error}")),
+            Err(error) => self.set_status(format!("Can't check for updates: {error}"), true),
+        }
+    }
+
+    /// The answer for somebody who wanted to know.
+    fn updates_say(&mut self, error: Option<String>) {
+        let status = &self.updates.status;
+        if status.ready.is_some() || status.newer.is_some() {
+            self.updates_ask_to_restart();
+        } else if let Some(error) = error {
+            self.set_status(format!("Can't check for updates: {error}"), true);
+        } else {
+            let text = format!("Hex {} is up to date", status.version);
+            self.set_status(text, false);
+        }
+    }
+
+    /// What a click on the item in the status bar does.
+    pub(super) fn updates_ask_to_restart(&mut self) {
+        if let Some(version) = self.updates.status.ready.clone() {
+            let answers = ["Restart Now", "At Next Start", "What's New"].map(DialogChoice::new).to_vec();
+            let message = "The update is installed and used from the next start. Restarting reopens the same windows and files.";
+            let question = Question::of("updates.ready", format!("Restart to update to Hex {version}?"), message, answers).that_can_be_left();
+            self.ask(question, |app, answer| match answer {
+                Some(0) => app.updates_restart(),
+                Some(2) => app.updates_open_installer("update"),
+                _ => {}
+            });
+        } else if let Some(newer) = self.updates.status.newer.clone() {
+            let message = format!("Download size: {} MB. You can keep working during the download.", newer.load.div_ceil(1_000_000));
+            let question = Question::new("updates.newer", format!("Hex {} is available", newer.version), message, ["Update...", "Not Now"]);
+            self.ask_if(question, |app| app.updates_open_installer("update"));
+        }
+    }
+
+    /// Unsaved files are asked about first. If somebody cancels that, Hex stays open.
+    fn updates_restart(&mut self) {
+        self.updates.restarts = true;
+        self.dispatch(AppAction::Quit);
+    }
+
+    /// The last thing before Hex closes.
+    pub(super) fn updates_before_exit(&mut self) {
+        if !std::mem::take(&mut self.updates.restarts) {
+            return;
+        }
+        if let Some(programs) = self.updates.programs() {
+            let _ = Programs::command(&programs.hex).env(RESTART, "1").spawn();
+        }
+    }
+
+    fn updates_open_installer(&mut self, page: &str) {
+        let Some(programs) = self.updates.programs() else {
+            self.set_status("Modules and updates require a Hex that was installed with the installer", true);
+            return;
+        };
+        if let Err(error) = Programs::command(&programs.installer).args(["--page", page]).spawn() {
+            let name = programs.installer.display().to_string();
+            self.set_status(format!("Can't open {name}: {error}"), true);
+        }
+    }
+
+    pub(super) fn updates_run_command(&mut self, id: &str) -> bool {
+        match id {
+            "help.check_updates" => {
+                if self.updates.has_installer() {
+                    self.updates_ask(Look::Now);
+                } else {
+                    self.updates_open_installer("update");
+                }
+            }
+            "help.modules" => self.updates_open_installer("modules"),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The item in the status bar. It is only there while there is something to say.
+    pub(super) fn updates_sync_item(&mut self, bar: WidgetId) {
+        let (text, tip) = self.updates.item();
+        if text == self.updates.shown {
+            return;
+        }
+        let Some(bar) = self.ui.get_mut::<StatusBar>(bar) else { return };
+        let index = *self.updates.item.get_or_insert_with(|| bar.add_item("", true, true, ""));
+        bar.set_text(index, &text);
+        if let Some(item) = bar.item_mut(index) {
+            item.tooltip = tip.to_owned();
+        }
+        self.updates.shown = text;
+    }
+
+    pub(super) fn updates_is_item(&self, index: usize) -> bool {
+        self.updates.item == Some(index)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::fs;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::app::typing_tests::Window;
+    use crate::start_screen::StartScreen;
+
+    /// A window of a Hex whose installer writes down what it is asked and answers with a file.
+    fn installed(name: &str, status: &str) -> (Window, PathBuf) {
+        let (mut window, folder) = with_a_file(name);
+        let programs = Programs { installer: folder.join("setup.cmd"), hex: folder.join("start.cmd") };
+        fs::write(&programs.installer, "@echo off\r\necho %*>>\"%~dp0asked.txt\"\r\ntype \"%~dp0answer.txt\"\r\n").expect("written");
+        fs::write(&programs.hex, "@echo off\r\necho %HEXRS_RESTART%>\"%~dp0started.new\"\r\nren \"%~dp0started.new\" started.txt\r\n").expect("written");
+        fs::write(folder.join("answer.txt"), format!("browser is in place\r\n{status}\r\n")).expect("written");
+        app(&mut window).updates.programs = Some(Some(programs));
+        (window, folder)
+    }
+
+    fn until(window: &mut Window, what: &str, is_so: impl Fn(&mut HexApp) -> bool) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !is_so(app(window)) {
+            assert!(Instant::now() < end, "{what} never happens");
+            std::thread::sleep(Duration::from_millis(5));
+            window.frame();
+        }
+        window.frame();
+    }
+
+    fn check_now(window: &mut Window) -> String {
+        app(window).dispatch(AppAction::RunCommand("help.check_updates".to_owned()));
+        assert_eq!(app(window).updates.item().0, "Checking for Updates...");
+        until(window, "an answer", |hex| hex.updates.asked.is_none());
+        app(window).status.message.clone()
+    }
+
+    fn in_status_bar(hex: &HexApp) -> String {
+        let bar = hex.status_bar.and_then(|id| hex.ui.get::<StatusBar>(id)).expect("a status bar");
+        hex.updates.item.map(|index| bar.items()[index].text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_start_screen_opens_the_installer_only_if_it_is_there() {
+        let (mut window, folder) = installed("updates-start", "{}");
+        app(&mut window).dispatch(AppAction::RunCommand("documents.close_all".to_owned()));
+        window.frame();
+        let has_row = |hex: &mut HexApp| {
+            hex.start_feed();
+            let root = hex.welcome.root().expect("the start screen");
+            let page = hex.ui.get::<StartScreen>(root).expect("the start screen").page();
+            page.more.iter().any(|line| line.name == "Modules and Updates...")
+        };
+        assert!(has_row(app(&mut window)));
+        app(&mut window).updates.programs = Some(None);
+        assert!(!has_row(app(&mut window)));
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn only_a_hex_beside_its_installer_is_installed() {
+        let folder = std::env::temp_dir().join(format!("hex-updates-{}", std::process::id()));
+        let own = folder.join("versions/5.0.0/hex-ide.exe");
+        fs::create_dir_all(own.parent().expect("a folder")).expect("a folder");
+        assert_eq!(Programs::around(&own), None);
+        for name in ["HexRS-Setup.exe", "HexRS.exe"] {
+            fs::write(folder.join(name), "").expect("written");
+        }
+        assert_eq!(Programs::around(&own).map(|programs| programs.hex), Some(folder.join("HexRS.exe")));
+        assert_eq!(Programs::around(&folder.join("target/debug/hex-ide.exe")), None);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn an_update_is_shown_and_hex_restarts_into_it_once_the_files_are_settled() {
+        let (mut window, folder) = installed("updates-ready", r#"{"version":"5.0.0","ready":"5.0.1","newer":null,"returned":null,"updated_from":null,"error":null}"#);
+        window.frame();
+        assert!(!folder.join("asked.txt").exists(), "a start that isn't done is no proof that this version runs");
+        for clock in [100_000, 101_000, 101_010] {
+            app(&mut window).test_clock = Some(clock);
+            window.frame();
+        }
+        until(&mut window, "the update", |hex| hex.updates.status.ready.is_some());
+        assert_eq!(in_status_bar(app(&mut window)), "Update 5.0.1 Ready");
+        assert_eq!(fs::read_to_string(folder.join("asked.txt")).expect("asked").trim(), "--quiet --status --ran --daily");
+
+        window.types("x");
+        app(&mut window).updates_ask_to_restart();
+        let asked = app(&mut window).asked().expect("a question");
+        assert!(asked.starts_with("Restart to update to Hex 5.0.1?"), "{asked}");
+        app(&mut window).answer("Restart Now");
+        app(&mut window).answer("Cancel");
+        window.frame();
+        let hex = app(&mut window);
+        assert!(!hex.should_quit && !hex.updates.restarts, "a later end of Hex is no restart");
+
+        hex.updates_ask_to_restart();
+        hex.answer("Restart Now");
+        window.frame();
+        assert!(app(&mut window).updates.restarts, "the question about the file is still open");
+        app(&mut window).answer("Don't Save");
+        assert!(app(&mut window).should_quit);
+        let end = Instant::now() + Duration::from_secs(30);
+        while !folder.join("started.txt").exists() {
+            assert!(Instant::now() < end, "Hex doesn't start again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(fs::read_to_string(folder.join("started.txt")).expect("started").trim(), "1");
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_check_by_hand_always_says_something() {
+        let (mut window, folder) = installed("updates-now", r#"{"version":"5.0.0"}"#);
+        assert_eq!(check_now(&mut window), "Hex 5.0.0 is up to date");
+        assert_eq!(in_status_bar(app(&mut window)), "");
+        let answer = |text: &str| fs::write(folder.join("answer.txt"), text).expect("written");
+        answer(r#"{"version":"5.0.0","error":"no connection"}"#);
+        assert_eq!(check_now(&mut window), "Can't check for updates: no connection");
+        answer("");
+        assert_eq!(check_now(&mut window), "Can't check for updates: the installer gave no answer");
+        answer(r#"{"version":"5.0.0","newer":{"version":"5.0.1","load":42000001}}"#);
+        check_now(&mut window);
+        let asked = app(&mut window).asked().expect("a question");
+        assert!(asked.starts_with("Hex 5.0.1 is available\nDownload size: 43 MB."), "{asked}");
+        app(&mut window).answer("Not Now");
+        window.frame();
+        assert_eq!(in_status_bar(app(&mut window)), "Update 5.0.1 Available");
+        // Hex went back by itself. That is said without a question.
+        answer(r#"{"version":"5.0.0","returned":{"from":"5.0.1","to":"5.0.0"}}"#);
+        app(&mut window).updates_ask(Look::Again);
+        until(&mut window, "an answer", |hex| hex.updates.asked.is_none());
+        assert_eq!(app(&mut window).status.message, "Hex 5.0.1 didn't start, version 5.0.0 was restored");
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_hex_from_a_build_has_no_updates() {
+        let (mut window, folder) = with_a_file("updates-none");
+        for command in ["help.check_updates", "help.modules"] {
+            app(&mut window).status.message.clear();
+            app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
+            assert!(app(&mut window).status.message.contains("installed with the installer"), "{command}");
+        }
+        assert!(app(&mut window).updates.asked.is_none());
+        drop(window);
+        let _ = fs::remove_dir_all(folder);
+    }
+}

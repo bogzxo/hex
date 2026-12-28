@@ -40,7 +40,7 @@ public:
             }
         }
         let node = value();
-        if at < parts.length { fail("there's more after the end of it"); }
+        if at < parts.length { fail("Unexpected content after the JSON value"); }
         wrong == null ? node : null
     }
 
@@ -55,9 +55,9 @@ private:
 
     func value(): Node? {
         let part = next;
-        if part == "" { return fail("it ends where a value should be"); }
+        if part == "" { return fail("Expected a value, found the end of the file"); }
         if part == "{" || part == "[" {
-            if deep == DEEPEST { return fail($"it is more than {DEEPEST} deep"); }
+            if deep == DEEPEST { return fail($"Nested more than {DEEPEST} levels deep"); }
             deep += 1;
             at += 1;
             let inside = part == "{" ? block() : row();
@@ -66,13 +66,13 @@ private:
         }
         let first = part[0];
         if first == "\"" {
-            if part.length == 1 || part[^1] != "\"" { return fail("a text that isn't closed in its line"); }
+            if part.length == 1 || part[^1] != "\"" { return fail("Unterminated string"); }
         } else if first in "-0123456789" {
-            if !regex.is_match(NUMBER, part) { return fail($"{part} isn't a number"); }
+            if !regex.is_match(NUMBER, part) { return fail($"Invalid number: {part}"); }
         } else if part == "/*" {
-            return fail("a comment that's never closed");
+            return fail("Unterminated comment");
         } else if !(part in ["true", "false", "null"]) {
-            return fail($"a value can't start with {first}");
+            return fail($"Expected a value, found '{first}'");
         }
         at += 1;
         Node.plain(part)
@@ -82,9 +82,9 @@ private:
         let entries: list<Entry> = [];
         while next != "}" {
             let key = next;
-            if key == "" || key[0] != "\"" { return fail("a key has to be a text in double quotes"); }
+            if key == "" || key[0] != "\"" { return fail("Expected a key in double quotes"); }
             if value() == null { return null; }
-            if next != ":" { return fail("a : should come after the key"); }
+            if next != ":" { return fail("Expected ':' after the key"); }
             at += 1;
             let found = value();
             if found == null { return null; }
@@ -111,13 +111,13 @@ private:
     func goes_on(end: text): bool {
         if next == end { return true; }
         if next != "," {
-            fail($"a , or a {end} should come next");
+            fail($"Expected ',' or '{end}'");
             return false;
         }
         at += 1;
         if next == end {
             has_trailing = true;
-            if !takes_trailing { fail($"a comma before the {end} with nothing after it"); }
+            if !takes_trailing { fail($"Trailing comma before '{end}'"); }
         }
         wrong == null
     }

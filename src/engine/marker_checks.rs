@@ -2,6 +2,7 @@
 //! place, a trigger that nobody listens to, and a value that `@needs` asks for and no marker has.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use glam::{Vec2, Vec3};
@@ -205,7 +206,7 @@ pub(super) struct Checks {
     made_of: Option<((u64, u64), Instant)>,
     work: Option<(Work, Vec<EntityId>)>,
     is_done: bool,
-    faults: HashMap<EntityId, Vec<Fault>>,
+    faults: Rc<HashMap<EntityId, Vec<Fault>>>,
     /// Another number for each result.
     pub revision: u64,
 }
@@ -215,6 +216,11 @@ impl Checks {
         self.faults.get(&id).map_or(&[], |faults| &**faults)
     }
 
+    pub fn all(&self) -> Rc<HashMap<EntityId, Vec<Fault>>> {
+        Rc::clone(&self.faults)
+    }
+
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         self.faults.len()
     }
@@ -233,7 +239,7 @@ fn twice<'a>(marks: impl Iterator<Item = (&'a Mark, Vec3)>) -> Vec<(EntityId, St
         let (x, z) = cell(at);
         let around = (x - 1..=x + 1).flat_map(|x| (z - 1..=z + 1).map(move |z| (x, z)));
         let near = around.filter_map(|square| squares.get(&(kind, square))).flatten();
-        let other = near.into_iter().find(|(_, other)| other.distance(at) < TOGETHER).map(|(mark, _)| mark.name.clone());
+        let other = near.into_iter().find(|(_, other)| other.distance(at) < TOGETHER).map(|(mark, _)| mark.name.to_string());
         out.extend(other.map(|other| (mark.id, other)));
         squares.entry((kind, (x, z))).or_default().push((mark, at));
     }
@@ -306,7 +312,7 @@ impl EngineWorkspaceView {
             }
         }
         faults.retain(|_, faults| !faults.is_empty());
-        (checks.faults, checks.work, checks.is_done) = (faults, None, true);
+        (checks.faults, checks.work, checks.is_done) = (Rc::new(faults), None, true);
         checks.revision += 1;
         false
     }
@@ -439,9 +445,10 @@ mod tests {
         let mut mark = |number: usize, kind: &str| Mark {
             id: world.spawn(format!("P{number}")),
             index: number,
-            name: format!("P{number}"),
+            name: format!("P{number}").into(),
             kind: Some(kind.into()),
             icon: None,
+            sign: None,
             color: horizon_core::Color::WHITE,
             shape: Shape::Point,
         };

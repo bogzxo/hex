@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
@@ -94,6 +95,11 @@ impl HexApp {
         self.guidance_tick_card(dt);
     }
 
+    /// When it wants the next frame if nothing happens until then.
+    pub(super) fn guidance_waits(&self) -> Option<Duration> {
+        self.guidance.readiness.looks_in().map(Duration::from_secs_f32)
+    }
+
     /// The first frame is on screen, and each frame says how long it took to build.
     pub(super) fn guidance_frame(&mut self, build_ms: f32) {
         if !self.guidance.window_measured && self.startup_frames >= 1 {
@@ -138,10 +144,6 @@ impl HexApp {
             self.editor.active_path()
         };
         let changed = self.guidance.readiness.tick(path, dt);
-        if self.guidance.readiness.is_busy() {
-            // The tools are looked for off this thread: keep looking at what came back.
-            self.ui.request_redraw();
-        }
         if changed {
             self.guidance_refresh_bar();
         }

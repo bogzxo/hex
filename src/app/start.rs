@@ -10,6 +10,7 @@ use horizon::prelude::*;
 use horizon_ui::WidgetId;
 use horizon_ui::commands::Choice;
 use horizon_ui::look::{Family, Icon};
+use horizon_ui::start_page::{StartArt, StartBrand};
 
 use super::HexApp;
 use super::dawn_extras::lessons::{LESSON_FIELD, LESSON_SAMPLE, LESSON_SCRIPT, find_field};
@@ -17,9 +18,9 @@ use super::dawn_extras::{DawnPick, data_folder};
 use crate::bridge::AppAction;
 use crate::hidl_project::samples::text_of;
 use crate::modules::ModuleId;
-use crate::start_screen::looking::{Excerpt, Looking, Seen};
+use crate::start_screen::looking::{Looking, Seen, excerpt_of};
 use crate::start_screen::notes::{Notes, ProjectNote};
-use crate::start_screen::{Art, Card, Line, Page, StartScreen, Steps, Wish};
+use crate::start_screen::{Card, Line, Page, StartScreen, Steps, Wish};
 use crate::words::{ago, counted, local_time, when};
 
 /// The large card and the small ones below it.
@@ -45,6 +46,7 @@ struct Told {
     steps: Option<Steps>,
     keys: Vec<String>,
     code: String,
+    has_installer: bool,
 }
 
 /// The scene that stands still at the moment.
@@ -152,37 +154,37 @@ fn card_of(path: &Path, seen: &Seen, has_engine: bool) -> Card {
         does.push(open(path.to_path_buf()));
     }
     let art = match (known.image, known.excerpt) {
-        (Some(image), _) => Art::Image(image),
-        (None, Some(excerpt)) => Art::Code(excerpt),
-        (None, None) if known.is_folder => Art::Sign(Icon::FOLDER, Family::Other),
-        (None, None) => Art::Sign(Icon::FILE, Family::Other),
+        (Some(image), _) => StartArt::Image(image),
+        (None, Some(excerpt)) => StartArt::Code(excerpt),
+        (None, None) if known.is_folder => StartArt::Sign(Icon::FOLDER, Family::Other),
+        (None, None) => StartArt::Sign(Icon::FILE, Family::Other),
     };
     Card {
         name: name_of(path),
         says,
         says_large,
-        button: if known.is_folder { "Go On" } else { "Open" },
+        button: if known.is_folder { "Go On" } else { "Open" }.to_owned(),
         art,
         tip: path.display().to_string(),
-        does,
-        recent: Some(path.to_path_buf()),
+        does: Wish::Do(does),
+        forget: Some(("Remove from Recent".to_owned(), Wish::Forget(path.to_path_buf()))),
     }
 }
 
 /// What there is to begin with for somebody who has opened nothing yet.
 fn first_cards(has_engine: bool) -> Vec<Card> {
-    let run = |command: &str| vec![AppAction::RunCommand(command.to_owned())];
-    let card = |name: &str, [says, says_large]: [&str; 2], button, art, does| Card {
+    let run = |command: &str| Wish::from(AppAction::RunCommand(command.to_owned()));
+    let card = |name: &str, [says, says_large]: [&str; 2], button: &str, art, does| Card {
         name: name.to_owned(),
         says: says.to_owned(),
         says_large: says_large.to_owned(),
-        button,
+        button: button.to_owned(),
         art,
         tip: String::new(),
         does,
-        recent: None,
+        forget: None,
     };
-    let code = |file: &str, text: &str, line| Art::Code(Arc::new(Excerpt::of(Path::new(file), text, line)));
+    let code = |file: &str, text: &str, line| StartArt::Code(Arc::new(excerpt_of(Path::new(file), text, line)));
     let mut cards = Vec::new();
     // The number that the lesson is about, as it stands in the game that it opens.
     if has_engine && let Some(lesson) = text_of(LESSON_SAMPLE, LESSON_SCRIPT) {
@@ -190,16 +192,16 @@ fn first_cards(has_engine: bool) -> Vec<Card> {
             "Make it jump higher",
             ["one number in a small game", "Change one number in a small game and watch what becomes of it, in about a minute"],
             "Start",
-            code(LESSON_SCRIPT, lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
+            code(LESSON_SCRIPT, &lesson, find_field(lesson.lines(), LESSON_FIELD).map(|field| field.line)),
             run("welcome.step.lesson"),
         ));
     }
     let write = ["Python, C, C# or HIDL", "A file with a few lines that run, in Python, C, C# or HIDL"];
     cards.push(card("Write code", write, "Begin", code("hello.py", FIRST_PROGRAM, None), run("welcome.write")));
     let new = ["a game, an app or a library", "A game, an app, a program for the terminal or a library"];
-    cards.push(card("New project", new, "Begin", Art::Sign(Icon::ADD, Family::Other), run("project.new")));
+    cards.push(card("New project", new, "Begin", StartArt::Sign(Icon::ADD, Family::Other), run("project.new")));
     let folder = ["with its languages, Git and tasks", "Hex finds its languages, Git and its tasks"];
-    cards.push(card("Open a folder", folder, "Open", Art::Sign(Icon::FOLDER, Family::Other), vec![AppAction::OpenFolderDialog]));
+    cards.push(card("Open a folder", folder, "Open", StartArt::Sign(Icon::FOLDER, Family::Other), AppAction::OpenFolderDialog.into()));
     cards
 }
 
@@ -252,7 +254,15 @@ impl HexApp {
         let done = steps.iter().filter(|(_, _, is_done, ..)| *is_done).count();
         let (id, _, _, next, tip) = *steps.iter().find(|(_, _, is_done, ..)| !is_done)?;
         let command = if id == "run" { "welcome.run_first".to_owned() } else { format!("welcome.step.{id}") };
-        Some(Steps { done, of: steps.len(), next: next.to_owned(), tip: tip.to_owned(), does: AppAction::RunCommand(command) })
+        Some(Steps {
+            title: "First steps".to_owned(),
+            done,
+            of: steps.len(),
+            next: next.to_owned(),
+            tip: tip.to_owned(),
+            does: AppAction::RunCommand(command).into(),
+            hide: Some(("Hide First Steps".to_owned(), Wish::HideSteps)),
+        })
     }
 
     /// Tells the screen what there is to show, if something of it is new. It costs nothing while the screen isn't there.
@@ -275,6 +285,7 @@ impl HexApp {
             steps: self.start_steps(),
             keys: ["file.new", "file.open_folder", "file.open", "view.settings", "file.open_recent"].map(keys).into(),
             code: self.settings.borrow().code_font.clone(),
+            has_installer: self.updates.has_installer(),
             shown,
         };
         if self.start.told.as_ref() == Some(&told) {
@@ -314,7 +325,7 @@ impl HexApp {
         let [new_file, open_folder, open_file, settings, recent] = told.keys.as_slice() else {
             return Page::default();
         };
-        let run = |command: &str| AppAction::RunCommand(command.to_owned());
+        let run = |command: &str| Wish::from(AppAction::RunCommand(command.to_owned()));
         let has_engine = self.module_enabled(ModuleId::Engine);
         let cards = if told.shown.is_empty() {
             first_cards(has_engine)
@@ -324,22 +335,33 @@ impl HexApp {
         };
         let all = Line::new(Icon::FOLDER, format!("{} in all", counted(told.projects, "project")), run("file.open_recent"));
         let news = format!("New in {}", crate::SHORT_VERSION);
+        let modules = told.has_installer.then(|| Line::new(Icon::REFRESH, "Modules and Updates...", run("help.modules")));
         Page {
-            version: crate::SHORT_VERSION.to_owned(),
+            brand: StartBrand {
+                icon: Some(crate::look::mark::ICON.clone()),
+                name: "Hex".to_owned(),
+                name_end: "RS".to_owned(),
+                version: crate::SHORT_VERSION.to_owned(),
+            },
             things: vec![
-                Line::new(Icon::FILE, "New File", AppAction::NewFile).with_keys(new_file.clone()),
+                Line::new(Icon::FILE, "New File", AppAction::NewFile.into()).with_keys(new_file.clone()),
                 Line::new(Icon::ADD, "New Project...", run("project.new")),
-                Line::new(Icon::FOLDER, "Open Folder...", AppAction::OpenFolderDialog).with_keys(open_folder.clone()),
-                Line::new(Icon::FILES, "Open File...", AppAction::OpenFileDialog).with_keys(open_file.clone()),
+                Line::new(Icon::FOLDER, "Open Folder...", AppAction::OpenFolderDialog.into()).with_keys(open_folder.clone()),
+                Line::new(Icon::FILES, "Open File...", AppAction::OpenFileDialog.into()).with_keys(open_file.clone()),
                 Line::new(Icon::BRANCH, "Clone Repository...", run("vcs.clone")),
             ],
             steps: told.steps.clone(),
-            more: vec![
-                Line::new(Icon::INFO, news, run("help.release_notes")),
-                Line::new(Icon::GEAR, "Settings", AppAction::OpenSettings).with_keys(settings.clone()),
-            ],
+            more: [
+                Some(Line::new(Icon::INFO, news, run("help.release_notes"))),
+                modules,
+                Some(Line::new(Icon::GEAR, "Settings", AppAction::OpenSettings.into()).with_keys(settings.clone())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             cards,
             all: (told.projects > 0).then(|| all.with_keys(recent.clone())),
+            hint: "Drop a file or folder here to open it".to_owned(),
         }
     }
 
@@ -348,7 +370,7 @@ impl HexApp {
         if self.welcome.root() != Some(widget) {
             return false;
         }
-        let wishes = self.ui.get_mut::<StartScreen>(widget).map(StartScreen::take_wishes).unwrap_or_default();
+        let wishes = self.ui.get_mut::<StartScreen>(widget).map(StartScreen::take).unwrap_or_default();
         for wish in wishes {
             match wish {
                 Wish::Do(does) => self.queue.extend(does),
@@ -430,6 +452,15 @@ impl HexApp {
             }
             self.start.noted = Some((Instant::now(), note));
         }
+    }
+
+    /// How long until the screen says other times, or until what somebody did since is noted of the open project.
+    pub(super) fn start_waits(&self) -> Option<Duration> {
+        if self.start.is_there {
+            return Some(Duration::from_secs(60 - now().rem_euclid(60).unsigned_abs()));
+        }
+        let (at, _) = self.start.noted.as_ref().filter(|_| self.primary_root().is_some())?;
+        (self.stirred_at > *at).then(|| NOTED_EVERY.saturating_sub(at.elapsed()))
     }
 
     /// How the open project is at the moment.

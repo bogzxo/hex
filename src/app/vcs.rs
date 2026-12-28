@@ -257,6 +257,11 @@ enum MergeFlowStage {
 }
 
 impl super::HexApp {
+    /// When the checks of the pull request are asked for again, for the status bar.
+    pub(super) fn vcs_checks_ask_in(&self) -> Option<std::time::Duration> {
+        self.vcs_state.ci_checks.asks_in()
+    }
+
     /// Replaces the inline `vcs.pump()` block in `HexApp::poll_background_modules`.
     ///
     /// Drains background VCS events without running Git on the UI thread, mirrors notices to the
@@ -1639,6 +1644,13 @@ impl super::HexApp {
             self.vcs_clear_merge_session();
         }
         self.set_status(message, false);
+    }
+
+    /// How long until something that was asked of Git counts as not answered.
+    pub(super) fn vcs_gives_up_in(&self) -> Option<Duration> {
+        let merge = self.vcs_state.merge_flow.as_ref().map(|flow| MERGE_FLOW_TIMEOUT.saturating_sub(flow.started.elapsed()));
+        let list = self.vcs_state.list.as_ref().map(branches::Waiting::gives_up_in);
+        merge.into_iter().chain(list).min()
     }
 
     fn vcs_check_merge_flow_timeout(&mut self) {

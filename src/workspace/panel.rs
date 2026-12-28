@@ -363,6 +363,12 @@ impl Explorer {
         std::mem::take(&mut self.folder_requests)
     }
 
+    /// Whether one of these three has something to give. It is asked with a shared borrow: a mutable one builds the view
+    /// again and asks for a frame, so a window that borrows it so with every frame never comes to rest.
+    pub fn has_news(&self) -> bool {
+        !(self.actions.is_empty() && self.folder_requests.is_empty() && self.pending_events.is_empty()) || self.workspace.has_events()
+    }
+
     /// Last inline status notice `(message, is_error)`, if any.
     pub fn status_notice(&self) -> Option<&(String, bool)> {
         self.status_notice.as_ref()

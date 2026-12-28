@@ -125,8 +125,8 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
         scene = scene.replace(place, "(0, 1, 7)");
     }
     put(&root, "scenes/Main.scene.hor", &scene);
-    let sinks = "this.sunk += this.speed * dt;";
-    let gate = read("scripts/Gate.hor").replace(sinks, &format!("{sinks} if (this.sunk > 0.5) print(\"it opens\");"));
+    let sinks = "once world.query(pickup).length == 0 {";
+    let gate = read("scripts/Gate.hor").replace(sinks, &format!("when me.position.y < 0.8 {{ print(\"it opens\"); }}\n        {sinks}"));
     put(&root, "scripts/Gate.hor", &gate);
     let folder = root.display().to_string();
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]);
@@ -144,7 +144,7 @@ fn the_hero_of_the_2d_template_takes_coins() {
         put(&root, file, &text.replace(old, new));
     };
     change("scenes/Main.scene.hor", "position: (-16, -60)", "position: (-90, -60)");
-    change("scripts/Coin.hor", ") destroy(me);", ") { print(\"one is taken\"); destroy(me); }");
+    change("scripts/Coin.hor", "destroy(me);", "print(\"one is taken\"); destroy(me);");
     let folder = root.display().to_string();
     let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]));
     assert_eq!(said.matches("one is taken").count(), 1, "{said}");
@@ -157,7 +157,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
     let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Checked);
     let mut script = fs::read_to_string(root.join("scripts/PlayerController.hor")).expect("the script");
     for (old, new) in [
-        ("-input.axis(move_y)", "this.ticks > 40 ? -1.0 : 0.0"),
+        ("-input.axis(move_y)", "this.ticks > 40 ? -1 : 0"),
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        print($\"plays {nodes.Figure.animator.clip} \");\n        this.look();\n"),
@@ -195,10 +195,10 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let look = "        this.look();\n";
     let height = "print($\"height {nodes.Hat.world_position.y - me.position.y} \");";
     let moves = format!(
-        "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.position.y > 1.0) this.ticks += 1;\n        \
-         if (this.ticks == 30) {height}\n        \
-         if (this.ticks == 31) nodes.Hat.grip.bone = \"LeftFoot\";\n        \
-         if (this.ticks == 40) {height}\n{look}"
+        "        if this.ticks > 0 || nodes.Hat.world_position.y - me.position.y > 1 {{ this.ticks += 1; }}\n        \
+         if this.ticks == 30 {{ {height} }}\n        \
+         if this.ticks == 31 {{ nodes.Hat.grip.bone = \"LeftFoot\"; }}\n        \
+         if this.ticks == 40 {{ {height} }}\n{look}"
     );
     change(script, look, &moves);
     let folder = root.display().to_string();

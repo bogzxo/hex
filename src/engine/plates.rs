@@ -204,8 +204,6 @@ impl EngineWorkspaceView {
                 let chosen = self.document.as_ref().and_then(pipeline::label);
                 Some(pipeline::PRESETS.iter().any(|(name, own)| own == word && chosen == Some(*name)))
             }
-            Hit::AssetCategory(category) => Some(self.dock.category == *category),
-            Hit::AssetDeep => Some(self.dock.is_deep),
             Hit::View3D(chip) => self.is_ticked_3d(*chip),
             _ => None,
         }

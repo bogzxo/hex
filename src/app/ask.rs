@@ -244,6 +244,11 @@ impl HexApp {
         state.shown.as_ref().is_some_and(|shown| shown.key == key) || state.waiting.iter().any(|waiting| waiting.question.key == key)
     }
 
+    /// Whether any question is on the screen or will be in a moment.
+    pub(super) fn asks_something(&self) -> bool {
+        self.ask_state.shown.is_some() || !self.ask_state.waiting.is_empty()
+    }
+
     fn ask_ui(&mut self, beside: bool) -> &mut horizon::ui::Ui {
         match &mut self.engine_state.out {
             Some(out) if beside => &mut out.ui,

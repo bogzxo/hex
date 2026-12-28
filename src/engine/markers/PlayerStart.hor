@@ -1,5 +1,5 @@
-/// Lets whoever starts here begin at the place, looking the way that it looks.
-behaviour {{Kind}}Rule() {
+/// Spawns the prefab at this place when the scene starts, and turns it the way the marker looks.
+behaviour {{Kind}}Rule {
     expects { {{kind}}: {{Kind}} }
 
     on ready {

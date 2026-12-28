@@ -72,8 +72,9 @@ behaviour Lift(height: f32 in 0.5 to 20 = 3, time: duration = 2s) for prefabs.li
 `func on_contact(contact)` is called on the behaviours of both entities when they touch and when they let go. Test `contact.began` first.
 `contact.entity` is the other one, and `null` if it left the game while they touched. `contact.sensor`, `point`, `normal` and `surface` say more.
 
-`layer` is what a collider is on, `mask` what it touches: `mask: [world, actors]`. The `layer` of the entity doesn't set that of the
-collider. Without a `layer`, a collider is on layer 1, and rays with a named layer don't find it.
+`layer` is what a collider is on, `mask` what it touches: `mask: [world, actors]`. A collider without a
+`layer`, and each block, is on the first of the `layers` of `project.hor`. The `layer` of the entity doesn't change that, so give a block that
+belongs on another layer `collision: false` and a `Collider3D` beside it.
 
 ## Questions to the world
 
@@ -160,9 +161,58 @@ behaviour Barrel(power: f32 in 500 to 20000 = 6000) for prefabs.barrel {
 }
 ```
 
+A body that is thrown and explodes when it hits something hard. All that a body needs stands beside it:
+
+```hor file=prefabs/bomb.prefab.hor
+prefab 3d
+entity Bomb {
+    layer: actors,
+    PrototypeBlock3D block {
+        shape: sphere,
+        size: (0.4, 0.4, 0.4),
+        collision: false,
+    },
+    RigidBody3D body {},
+    Collider3D hull {
+        shape: sphere,
+        radius: 0.2,
+        layer: actors,
+        surface: metal,
+    },
+    Bomb bomb {},
+}
+```
+
+```hor file=scripts/Bomb.hor
+namespace Coins;
+
+/// Flies off with `velocity` and explodes when a contact changes its velocity by more than `strength` meters a second.
+behaviour Bomb(velocity: vec3 = (0, 0, 0), strength: f32 in 0 to 50 = 4) for prefabs.bomb {
+    /// The velocity before the physics of the last tick, to see how hard a contact was.
+    var before: vec3 = vec3(0, 0, 0);
+
+    on ready {
+        await 1fr;
+        me.body.velocity = this.velocity;
+    }
+    on fixed_tick(dt) { this.before = me.body.velocity; }
+
+    func on_contact(contact) {
+        if !contact.began || distance(me.body.velocity, this.before) < this.strength { return; }
+        physics3d.explode(me.world_position, radius: 4, impulse: 2000);
+        destroy(me);
+    }
+}
+```
+
+- A `Breakable3D` beside such a body lets it break by itself when it hits something hard, by its `surface`. It needs no `on_contact`.
+- A velocity or an impulse that `on ready` gives to a spawned body is lost: `await 1fr` first.
+- Throw it with `spawn(prefabs.bomb, at: from, velocity: way * 15)`. `scene.Camera.camera.screen_to_ray(input.pointer())` gives `from` and `direction`.
+- Bodies in a stack may touch exactly. A stack falls asleep and stands still.
 - `Breakable3D` breaks the block or model beside it where it is hit, by its `surface`: lumps, boards or shards. More `chunks` cost more.
 - `on_break(impact)` comes each time that chunks come loose. `me.breaks.shatter()` breaks all of it. `me.breaks.broken` goes from 0 to 1:
-  test for `> 0.5`, since the largest part of a body stays.
+  test for `> 0.4`, since the largest part of a body stays, and with few `chunks` that part is large.
 - The chunks stay until `destroy(me)`. As a guide for `impulse`: glass gives way at a few hundred, brick at about 1000, stone above that.
+  The `impulse` of `physics3d.explode` is newton seconds for each square meter: 1000 topples a tower of blocks, 3000 throws it about.
 
 All fields: [api-3d-physics.md](api-3d-physics.md).

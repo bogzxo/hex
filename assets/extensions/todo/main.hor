@@ -6,7 +6,7 @@ namespace TodoList;
 func go_to_one() {
     let all = found(hex.lines() ?? [], settings.tags);
     if all.length == 0 {
-        hex.say("nothing to do in this file");
+        hex.say("No tags in this file");
         return;
     }
     let picked = await hex.menu(all.map(one => one.message), about: all.map(one => $"line {one.line}"));

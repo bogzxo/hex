@@ -253,8 +253,14 @@ impl Publishing {
 
     pub(crate) fn stop(&mut self) {
         if self.is_running() && !self.cancel.swap(true, Ordering::Relaxed) {
-            self.lines.push("It stops as soon as this step is done".to_owned());
+            self.lines.push("Stops after the current step".to_owned());
         }
+    }
+
+    /// For a test that waits, and wants to say how far it got: where the game goes, each step and the result.
+    #[cfg(test)]
+    pub(crate) fn how_far(&self) -> String {
+        format!("{}, steps {:?}, result {:?}", self.options.target.id(), self.stages, self.result.as_ref().map(|result| result.as_ref().map(|_| "done")))
     }
 
     /// What was made, a folder or a file.
@@ -264,7 +270,7 @@ impl Publishing {
 
     /// Where the page can be opened that was made for the browser.
     pub(crate) fn serve(&self) -> Result<String, String> {
-        super::serve::serve(self.product().ok_or("Nothing was published yet")?)
+        super::serve::serve(self.product().ok_or("Nothing published yet")?)
     }
 
     /// The place in a script that the button of a check leads to.
@@ -309,7 +315,7 @@ impl Publishing {
                 Ok(Event::Done(result)) => self.end(result),
                 Ok(Event::Preview(_)) => {}
                 Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => self.end(Err("Hex failed while it was made".to_owned())),
+                Err(TryRecvError::Disconnected) => self.end(Err("Internal error while publishing".to_owned())),
             }
             has_news = true;
         }
@@ -350,13 +356,13 @@ impl Publishing {
         if let Some(program) = &self.options.program {
             let is_script = program.folder() != program.source;
             return match &program.entry {
-                Some(entry) => format!("{version}, starts with {entry}"),
+                Some(entry) => format!("{version}, entry point {entry}"),
                 None if is_script => program.source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                 None => version.clone(),
             };
         }
         match self.manifest().and_then(|contents| Path::new(&contents.entry_scene).file_name()) {
-            Some(scene) => format!("{version}, starts with {}", scene.to_string_lossy()),
+            Some(scene) => format!("{version}, entry scene {}", scene.to_string_lossy()),
             None => version.clone(),
         }
     }
@@ -376,8 +382,9 @@ impl Publishing {
         let place = |target: Target| {
             let player = self.player_bytes(target);
             let end = match (player, contents) {
-                (None, _) => "not on this computer".to_owned(),
-                (Some(player), Some(contents)) => format!("about {}", short(player + contents)),
+                (None, _) if self.options.program.is_some() => NO_MODULE.to_owned(),
+                (None, _) => missing_in_short(target).to_owned(),
+                (Some(player), Some(contents)) => format!("\u{2248} {}", short(player + contents)),
                 (Some(_), None) => String::new(),
             };
             PublishPlace {
@@ -386,7 +393,7 @@ impl Publishing {
                 says: match &self.options.program {
                     Some(_) => {
                         let name = self.options.product();
-                        format!("{}, one file that needs neither Hex nor HIDL", name.file_name().unwrap_or_default().to_string_lossy())
+                        format!("{}, single executable, no dependencies", name.file_name().unwrap_or_default().to_string_lossy())
                     }
                     None => target.detail(&self.options.file_name()),
                 },
@@ -407,19 +414,19 @@ impl Publishing {
             says: says[chosen].to_owned(),
         };
         if let Some(program) = &self.options.program {
-            let says = ["Nothing is published if one of them fails", "It is published whatever they would say"];
-            return vec![choice(TESTS_FIRST, "Tests", ["Run Them First", "Leave Them Out"], usize::from(!program.tests), says)];
+            let says = ["Runs all tests first. A failed test cancels the build.", "Builds without running tests"];
+            return vec![choice(TESTS_FIRST, "Tests", ["Run", "Skip"], usize::from(!program.tests), says)];
         }
         let Some(contents) = self.manifest() else { return Vec::new() };
         let mut choices = Vec::new();
         if contents.scripts > 0 && self.options.target.takes_machine_code() {
             let chosen = usize::from(self.options.tier == Tier::AotImage);
-            let says = ["They run on every computer", "Faster where they calculate a lot, for computers like this one"];
-            choices.push(choice(SCRIPTS, "Scripts", ["As They Are", "Also as Machine Code"], chosen, says));
+            let says = ["Platform-independent", "Faster, one build per platform"];
+            choices.push(choice(SCRIPTS, "Scripts", ["Bytecode", "Bytecode + Native"], chosen, says));
         }
         if contents.lit > 0 {
-            let says = ["Takes minutes, and everybody sees the light at once", "Everybody sees the light build up"];
-            choices.push(choice(LIGHT, "Light", ["Bake It First", "As It Is"], usize::from(!self.options.light), says));
+            let says = ["Adds a few minutes to the build. Final lighting from the first frame.", "Faster build. Lighting converges during the first launch."];
+            choices.push(choice(LIGHT, "Lighting", ["Bake", "Compute at Runtime"], usize::from(!self.options.light), says));
         }
         choices
     }
@@ -434,17 +441,17 @@ impl Publishing {
         let player = self.player_bytes(self.options.target).unwrap_or_default();
         if self.options.program.is_some() {
             // Its scripts are machine code in there and add next to nothing.
-            let parts = if player > 0 { vec![part("What runs it", player, Family::Weather)] } else { Vec::new() };
-            return Package::Is { says: format!("about {}, one file", short(player)), parts };
+            let parts = if player > 0 { vec![part("Runtime", player, Family::Weather)] } else { Vec::new() };
+            return Package::Is { says: format!("\u{2248} {}, 1 file", short(player)), parts };
         }
         let mut parts: Vec<_> = contents.weights.iter().map(|(family, bytes)| part(name_of(*family), *bytes, *family)).collect();
         parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
         if player > 0 {
             parts.insert(0, part("Player", player, Family::Weather));
         }
-        let mut says = format!("about {}, {}", short(player + contents.bytes()), counted(contents.files(), "file"));
+        let mut says = format!("\u{2248} {}, {}", short(player + contents.bytes()), counted(contents.files(), "file"));
         if contents.stripped > 0 {
-            says.push_str(&format!(", {} left out", contents.stripped));
+            says.push_str(&format!(", {} excluded", contents.stripped));
         }
         Package::Is { says, parts }
     }
@@ -455,12 +462,10 @@ impl Publishing {
         let target = self.options.target;
         let is_program = self.options.program.is_some();
         if is_program && self.player(target).is_none() {
-            let says = "The module HIDL isn't on this computer, and it makes the program.";
+            let says = "Building the program requires the module HIDL, which isn't installed.";
             checks.push(check(INSTALL, Tone::Danger, says.to_owned(), "Install HIDL"));
         } else if self.player(target).is_none() {
-            let place = std::env::current_exe().ok().and_then(|exe| super::player_candidates(&exe, target).into_iter().next());
-            let place = place.map_or_else(String::new, |place| format!(" Hex looks for it at {}.", place.display()));
-            checks.push(check("player", Tone::Danger, format!("The player {} isn't on this computer.{place}", target.purpose()), ""));
+            checks.push(check("player", Tone::Danger, missing(target), ""));
         }
         let contents = match &self.contents {
             None => return checks,
@@ -473,9 +478,9 @@ impl Publishing {
         if let Some((model, file)) = contents.missing.first() {
             let more = match contents.missing.len() - 1 {
                 0 => String::new(),
-                more => format!(" {} more are missing.", counted(more, "file")),
+                more => format!(" {} more missing.", counted(more, "file")),
             };
-            checks.push(check("missing", Tone::Danger, format!("{model} names {file}, which isn't there.{more}"), ""));
+            checks.push(check("missing", Tone::Danger, format!("{model} references {file}, which doesn't exist.{more}"), ""));
         }
         checks.extend(self.check_of_scripts(contents, &check));
         if !self.how.is_empty() {
@@ -484,15 +489,13 @@ impl Publishing {
         if is_program {
             if contents.stripped > 0 {
                 let some = some_of(&contents.stripped_paths, contents.stripped);
-                let (are, they) = if contents.stripped == 1 { ("isn't", "It has") } else { ("aren't", "They have") };
-                let says = format!("{} that its scripts name {are} in the program, {some}. {they} to go along with it.", counted(contents.stripped, "file"));
+                let says = format!("{} referenced by scripts not in the executable: {some}. Ship them next to it.", counted(contents.stripped, "file"));
                 checks.push(check("stripped", Tone::Warning, says, ""));
             }
             let others: Vec<_> = [Target::Windows, Target::MacApp, Target::Linux].into_iter().filter(|other| *other != target).map(Target::label).collect();
-            checks.push(check("others", Tone::Neutral, format!("For {} it is published on a computer with that system.", others.join(" or ")), ""));
+            checks.push(check("others", Tone::Neutral, format!("Builds for {} require Hex on that platform", others.join(" and ")), ""));
         } else if contents.stripped > 0 {
-            let some = some_of(&contents.stripped_paths, contents.stripped);
-            let says = format!("{} that nothing uses stay out, {some}. They are {} together.", counted(contents.stripped, "file"), short(contents.stripped_bytes));
+            let says = format!("{} excluded ({})", counted(contents.stripped, "unused file"), short(contents.stripped_bytes));
             checks.push(check("stripped", Tone::Neutral, says, ""));
         }
         checks
@@ -503,21 +506,21 @@ impl Publishing {
             return Vec::new();
         }
         let Some(readiness) = &self.readiness else {
-            let says = if self.look.is_some() { "The scripts are being checked." } else { "The scripts can't be checked without the module HIDL." };
+            let says = if self.look.is_some() { "Checking scripts..." } else { "Scripts not checked: the module HIDL isn't installed" };
             return vec![check(SCRIPTS, Tone::Neutral, says.to_owned(), "")];
         };
-        let button = |line: Option<&str>| if line.and_then(place_in).is_some() { "Go There" } else { "" };
+        let button = |line: Option<&str>| if line.and_then(place_in).is_some() { "Go to Line" } else { "" };
         if let Some(failure) = &readiness.failure {
-            let says = format!("The scripts have errors, and nothing is made until they are repaired. The first one is {failure}");
+            let says = format!("Script errors block the build. First error: {failure}");
             return vec![check(BROKEN, Tone::Danger, says, button(Some(failure)))];
         }
         let says = match readiness.warnings {
-            0 => "The scripts have no errors.".to_owned(),
-            count => format!("The scripts have no errors and {}.", counted(count, "warning")),
+            0 => "No script errors".to_owned(),
+            count => format!("No script errors, {}", counted(count, "warning")),
         };
         let mut checks = vec![check(SCRIPTS, Tone::Success, says, "")];
         if let Some(slowest) = Self::slowest(readiness) {
-            let says = format!("{} in scripts could be faster, first of all {slowest}", counted(readiness.performance, "place"));
+            let says = format!("{} in scripts. First: {slowest}", counted(readiness.performance, "performance warning"));
             checks.push(check(SLOW, Tone::Warning, says, button(Some(slowest))));
         }
         checks
@@ -525,8 +528,8 @@ impl Publishing {
 
     fn steps(&self) -> Vec<PublishStep> {
         let nothing = |at: usize| match &self.options.program {
-            Some(program) if at == TESTS && !program.tests => "left out",
-            Some(_) if at == TESTS => "there are none",
+            Some(program) if at == TESTS && !program.tests => "skipped",
+            Some(_) if at == TESTS => "no tests",
             _ => "nothing to do",
         };
         let step = |(at, (name, stage)): (usize, (&&str, &Option<Stage>))| {
@@ -544,8 +547,8 @@ impl Publishing {
 
     fn hint(&self) -> String {
         match self.took {
-            _ if self.was_stopped => "You stopped it, and nothing was published".to_owned(),
-            Some(took) if self.result.is_none() => format!("Took {} the last time", format_duration(took)),
+            _ if self.was_stopped => "Canceled, nothing published".to_owned(),
+            Some(took) if self.result.is_none() => format!("Last run: {}", format_duration(took)),
             _ => String::new(),
         }
     }
@@ -554,17 +557,17 @@ impl Publishing {
         match &self.result {
             _ if self.is_running() => PublishRun::Runs,
             None => PublishRun::Ready,
-            Some(Err(why)) => PublishRun::Failed { title: "Nothing was published".to_owned(), says: why.clone() },
+            Some(Err(why)) => PublishRun::Failed { title: "Publish failed".to_owned(), says: why.clone() },
             Some(Ok(report)) => {
                 let button = |id: &str, name: &str| PublishButton { id: id.to_owned(), name: name.to_owned() };
-                let mut buttons = vec![button(SHOW, if cfg!(windows) { "Show in Explorer" } else { "Show the Folder" })];
+                let mut buttons = vec![button(SHOW, if cfg!(windows) { "Show in Explorer" } else if cfg!(target_os = "macos") { "Show in Finder" } else { "Open Folder" })];
                 if self.options.program.is_some() {
-                    buttons.push(button(RUN, "Run It"));
+                    buttons.push(button(RUN, "Run"));
                 } else if self.options.target == Target::Web {
-                    buttons.push(button(PLAY, "Play in the Browser"));
+                    buttons.push(button(PLAY, "Play in Browser"));
                 }
                 let took = format_duration(Duration::from_millis(report.millis));
-                PublishRun::Done { title: format!("Published, {} in {took}", short(report.bytes)), says: report.output.display().to_string(), buttons }
+                PublishRun::Done { title: format!("Published ({}, {took})", short(report.bytes)), says: report.output.display().to_string(), buttons }
             }
         }
     }
@@ -573,7 +576,7 @@ impl Publishing {
 /// The first of these files. `count` is how many there are.
 fn some_of(paths: &[String], count: usize) -> String {
     let some: Vec<_> = paths.iter().take(3).map(String::as_str).collect();
-    if count > some.len() { format!("among them {}", some.join(", ")) } else { some.join(", ") }
+    if count > some.len() { format!("{} and {} more", some.join(", "), count - some.len()) } else { some.join(", ") }
 }
 
 const fn name_of(family: Family) -> &'static str {
@@ -585,6 +588,33 @@ const fn name_of(family: Family) -> &'static str {
         Family::Sound => "Sounds",
         Family::Weather | Family::Other => "Other files",
     }
+}
+
+const NO_MODULE: &str = "Module not installed";
+
+/// Why it can't be made here, at the end of its row.
+const fn missing_in_short(target: Target) -> &'static str {
+    match target {
+        Target::Web => NO_MODULE,
+        Target::MacApp if !cfg!(target_os = "macos") => "Requires macOS",
+        Target::Linux if !cfg!(target_os = "linux") => "Requires Linux",
+        Target::Windows if !cfg!(windows) => "Requires Windows",
+        _ => "Player missing",
+    }
+}
+
+/// The same with what can be done about it.
+fn missing(target: Target) -> String {
+    if target == Target::Web {
+        return "Requires the module Publish for the Browser. Install it in Help > Modules and Updates.".to_owned();
+    }
+    if target == Target::host() {
+        let place = std::env::current_exe().ok().and_then(|exe| super::player_candidates(&exe, target).into_iter().next());
+        let place = place.map_or_else(String::new, |place| format!(" at {}", place.display()));
+        return format!("Player not found{place}. Reinstall Hex to restore it.");
+    }
+    let place = target.label();
+    format!("Publishing {} requires Hex on {place}. Hex includes only the player for its own platform.", target.purpose())
 }
 
 #[cfg(test)]
@@ -623,31 +653,45 @@ mod tests {
     }
 
     #[test]
+    fn a_place_without_a_player_says_what_can_be_done_about_it() {
+        for target in [Target::Windows, Target::Linux, Target::MacApp, Target::Web] {
+            let (short, long) = (missing_in_short(target), missing(target));
+            assert!(short.len() <= 20, "{short}");
+            let way = match target {
+                _ if target == Target::host() => "Reinstall Hex",
+                Target::Web => "Modules and Updates",
+                _ => "requires Hex on",
+            };
+            assert!(long.contains(way), "{long}");
+        }
+    }
+
+    #[test]
     fn this_computer_is_the_first_place_and_one_without_a_player_says_so() {
         let one = publishing();
         let places = one.places();
         assert_eq!((places[0].id.as_str(), places.len()), (Target::host().id(), 5));
-        assert_eq!(places[0].end, "about 89 MB");
+        assert_eq!(places[0].end, "\u{2248} 89 MB");
         let web = places.iter().find(|place| place.id == "browser").expect("the browser");
-        assert_eq!((web.refuses, web.end.as_str(), web.button.as_str()), (true, "not on this computer", "Publish for the Browser"));
+        assert_eq!((web.refuses, web.end.as_str(), web.button.as_str()), (true, "Module not installed", "Publish for Browser"));
         let mut one = one;
         one.set_place("browser");
         let checks = one.checks();
-        assert!(checks[0].tone == Tone::Danger && checks[0].says.contains("horizon-page.js"), "{checks:?}");
+        assert!(checks[0].tone == Tone::Danger && checks[0].says.contains("Modules and Updates"), "{checks:?}");
     }
 
     #[test]
     fn the_package_says_what_makes_it_big() {
         let mut one = publishing();
         let Package::Is { says, parts } = one.package() else { panic!("it was read") };
-        assert_eq!(says, "about 89 MB, 10 files, 5 left out");
+        assert_eq!(says, "\u{2248} 89 MB, 10 files, 5 excluded");
         let names: Vec<_> = parts.iter().map(|part| (part.name.as_str(), part.says.as_str())).collect();
         assert_eq!(names, [("Player", "60 MB"), ("Textures and materials", "20 MB"), ("Sounds", "8.0 MB"), ("Scripts and scenes", "1.0 MB")]);
         // Only a 3D game takes the compiler of shaders along.
         if let Some(Ok(contents)) = &mut one.contents {
             contents.is_3d = true;
         }
-        assert_eq!(one.places()[0].end, "about 109 MB");
+        assert_eq!(one.places()[0].end, "\u{2248} 109 MB");
     }
 
     #[test]
@@ -671,7 +715,7 @@ mod tests {
         let mut one = publishing();
         one.readiness = Some(Readiness { performance: 2, sites: vec!["scripts/go.hor:3:9: it is slow".to_owned()], ..Readiness::default() });
         let slow = one.checks().into_iter().find(|check| check.id == SLOW).expect("a word about it");
-        assert_eq!((slow.says.as_str(), slow.button.as_str()), ("2 places in scripts could be faster, first of all scripts/go.hor:3:9: it is slow", "Go There"));
+        assert_eq!((slow.says.as_str(), slow.button.as_str()), ("2 performance warnings in scripts. First: scripts/go.hor:3:9: it is slow", "Go to Line"));
         assert_eq!(one.place_of(SLOW), Some((Path::new("harbour").join("scripts/go.hor"), 2, 8)));
         assert_eq!(one.place_of(BROKEN), None);
         one.readiness = Some(Readiness { errors: 1, failure: Some("hidl check failed".to_owned()), ..Readiness::default() });
@@ -701,14 +745,14 @@ mod tests {
         send.send(Event::Done(Err("Cancelled".to_owned()))).expect("it listens");
         assert!(one.poll());
         one.fill(&mut form);
-        assert_eq!((form.run(), one.hint().as_str()), (&PublishRun::Ready, "You stopped it, and nothing was published"));
+        assert_eq!((form.run(), one.hint().as_str()), (&PublishRun::Ready, "Canceled, nothing published"));
 
         one.cancel = Arc::default();
         one.end(Ok(report(18_000)));
         one.fill(&mut form);
-        assert!(matches!(form.run(), PublishRun::Done { title, buttons, .. } if title == "Published, 90 MB in 18.0 s" && buttons.len() == 1));
+        assert!(matches!(form.run(), PublishRun::Done { title, buttons, .. } if title == "Published (90 MB, 18.0 s)" && buttons.len() == 1));
         one.set_place("content");
-        assert_eq!(one.hint(), "Took 18.0 s the last time");
+        assert_eq!(one.hint(), "Last run: 18.0 s");
         one.end(Err("The disk is full".to_owned()));
         one.fill(&mut form);
         assert!(matches!(form.run(), PublishRun::Failed { says, .. } if says == "The disk is full"));
@@ -723,25 +767,25 @@ mod tests {
         let contents = Manifest { scripts: 3, stripped: 1, stripped_paths: vec!["data/names.csv".to_owned()], ..Manifest::default() };
         one.contents = Some(Ok(contents));
         let places = one.places();
-        assert_eq!((places.len(), places[0].refuses, places[0].end.as_str()), (1, true, "not on this computer"));
+        assert_eq!((places.len(), places[0].refuses, places[0].end.as_str()), (1, true, "Module not installed"));
         assert_eq!((one.checks()[0].id.as_str(), one.checks()[0].button.as_str()), (INSTALL, "Install HIDL"));
 
         one.players = vec![(Target::host(), Some(Player { bytes: 31 << 20, compiler: 0 }))];
-        assert_eq!((one.places()[0].end.as_str(), one.about().as_str()), ("about 31 MB", "0.1.0, starts with Harbour.Main.main"));
-        assert!(one.places()[0].says.starts_with("harbour") && one.places()[0].says.contains("needs neither Hex nor HIDL"));
-        assert!(matches!(one.package(), Package::Is { says, .. } if says == "about 31 MB, one file"));
-        one.set_how("The scripts run as usual.".to_owned());
+        assert_eq!((one.places()[0].end.as_str(), one.about().as_str()), ("\u{2248} 31 MB", "0.1.0, entry point Harbour.Main.main"));
+        assert!(one.places()[0].says.starts_with("harbour") && one.places()[0].says.contains("no dependencies"));
+        assert!(matches!(one.package(), Package::Is { says, .. } if says == "\u{2248} 31 MB, 1 file"));
+        one.set_how("Script configuration: Default".to_owned());
         let checks = one.checks();
         let ids: Vec<_> = checks.iter().map(|check| check.id.as_str()).collect();
         assert_eq!(ids, [SCRIPTS, HOW, "stripped", "others"]);
-        assert_eq!(checks[2].says, "1 file that its scripts name isn't in the program, data/names.csv. It has to go along with it.");
+        assert_eq!(checks[2].says, "1 file referenced by scripts not in the executable: data/names.csv. Ship them next to it.");
 
         assert_eq!(one.steps().iter().map(|step| step.name.as_str()).collect::<Vec<_>>(), super::super::program::STEPS);
         one.stages[TESTS] = Some(Stage::Skipped);
-        assert_eq!(one.steps()[TESTS].end, "there are none");
+        assert_eq!(one.steps()[TESTS].end, "no tests");
         assert_eq!(one.choices().iter().map(|choice| choice.id.as_str()).collect::<Vec<_>>(), [TESTS_FIRST]);
         one.set_choice(TESTS_FIRST, 1);
-        assert_eq!((one.choices()[0].chosen, one.steps()[TESTS].end.as_str()), (1, "left out"));
+        assert_eq!((one.choices()[0].chosen, one.steps()[TESTS].end.as_str()), (1, "skipped"));
         assert_eq!(one.runs_code_of(), Some(PathBuf::from("harbour")));
         assert_eq!(publishing().runs_code_of(), None);
 

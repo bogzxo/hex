@@ -24,7 +24,7 @@ impl Drop for Folder {
 }
 
 fn order(name: &str, folder: PathBuf) -> Order {
-    Order { name: name.to_owned(), folder, tool_version: None, git: false, namespace: String::new(), typing: TypingMode::Checked }
+    Order { name: name.to_owned(), word: String::new(), folder, tool_version: None, git: false, namespace: String::new(), typing: TypingMode::Checked }
 }
 
 /// The files below `folder`, from there and with a slash, and their text.
@@ -80,7 +80,7 @@ fn the_table_is_whole() {
         if one.files.is_some() && one.hidl.is_some() {
             wrong.push(format!("{id} is made in two ways"));
         }
-        if one.files.is_some() && files_of(one, "x").is_empty() {
+        if one.files.is_some() && files_of(one, "x", "").is_empty() {
             wrong.push(format!("{id} has no files"));
         }
     }
@@ -92,16 +92,10 @@ fn every_type_is_made_whole_under_any_name() {
     let folder = Folder::new("names");
     let mut wrong = Vec::new();
     for (language, one) in every() {
-        for (at, name) in ["my first thing", "2048", "class", "Über-App", "greeting", "a.b_C"].into_iter().enumerate() {
+        for (at, name) in ["my first thing", "2048", "class", "Über-App", "greeting", "a.b_C", "Ada's Yard", "Tom & Jerry", "日本の庭"].into_iter().enumerate() {
             let what = format!("{}/{} {name}", language.id, one.id);
             let root = folder.0.join(format!("{}_{}_{at}", language.id, one.id));
-            let made = make(one, language.tool.as_ref(), &order(name, root.clone()), &|| false);
-            // HIDL can't read a project with such a name.
-            if one.hidl.is_some() && !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b" -_".contains(&byte)) {
-                assert!(made.is_err_and(|why| why.contains("letters from a to z")) && !root.exists(), "{what}");
-                continue;
-            }
-            let made = made.unwrap_or_else(|why| panic!("{what}, {why}"));
+            let made = make(one, language.tool.as_ref(), &order(name, root.clone()), &|| false).unwrap_or_else(|why| panic!("{what}, {why}"));
             assert_eq!((made.folder.as_path(), &made.but), (root.as_path(), &None), "{what}");
             if let Some(opens) = &made.opens
                 && !opens.is_file()
@@ -111,7 +105,7 @@ fn every_type_is_made_whole_under_any_name() {
             let files = inside(&root);
             if one.files.is_some() {
                 let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
-                assert_eq!(paths, files_of(one, name), "{what}");
+                assert_eq!(paths, files_of(one, name, ""), "{what}");
                 for (path, bytes) in &files {
                     let text = String::from_utf8_lossy(bytes);
                     if path.contains("{{") || text.contains("{{") || !path.is_ascii() {
@@ -122,7 +116,7 @@ fn every_type_is_made_whole_under_any_name() {
             // A second one doesn't go there, and nothing of the first changes.
             if !files.is_empty() {
                 let refused = make(one, language.tool.as_ref(), &order(name, root.clone()), &|| false).expect_err("it says no");
-                assert!(refused.contains("never writes over"), "{what}, {refused}");
+                assert!(refused.contains("never overwritten"), "{what}, {refused}");
                 assert!(inside(&root) == files, "{what}");
             }
         }
@@ -158,7 +152,7 @@ fn a_place_says_what_is_there() {
     fs::write(full.join("one"), "").expect("a file");
     assert_eq!(Place::of(&full), Place::Taken(1, false));
     fs::write(full.join("two"), "").expect("a file");
-    assert_eq!(Place::of(&full).refusal().as_deref(), Some("There are 2 files in it. Hex never writes over them."));
+    assert_eq!(Place::of(&full).refusal().as_deref(), Some("Folder contains 2 files. Existing files are never overwritten."));
     assert_eq!(Place::of(&full.join("one")), Place::AFile);
     assert_eq!(Place::of(&folder.0.join("not/there")), Place::Free);
     for unclear in ["games/new", "", "D:\\Code\\..\\Windows"] {
@@ -170,22 +164,21 @@ fn a_place_says_what_is_there() {
 }
 
 #[test]
-fn what_was_used_last_comes_first_and_the_empty_folder_last() {
-    let (order, used) = table().in_order(&["rust".to_owned(), "nothing".to_owned(), "python".to_owned(), "rust".to_owned()]);
-    let ids: Vec<_> = order.iter().map(|language| language.id.as_str()).collect();
-    assert_eq!(used, 2);
-    assert_eq!(ids[..4], ["rust", "python", "hidl", "c"]);
-    assert_eq!(ids.last(), Some(&"none"));
-    assert_eq!(ids.len(), table().languages.len());
+fn hidl_comes_first_and_the_entry_for_all_others_last() {
+    let table = table();
+    let ids: Vec<_> = table.in_order().iter().map(|language| language.id.as_str()).collect();
+    assert_eq!(ids[..3], ["hidl", "c", "csharp"]);
+    assert_eq!(ids.last(), Some(&OTHER));
+    assert_eq!(ids.len(), table.languages.len());
 }
 
 #[test]
 fn only_what_was_tried_is_offered() {
     let shown = table().shown();
-    assert_eq!(shown.languages.len(), table().languages.len(), "every language can be found");
+    assert!(shown.language(OTHER).is_some());
     for language in &shown.languages {
         assert!(!language.types.is_empty(), "{} has an empty page", language.name);
-        assert!(language.types.iter().all(|one| !one.proven.is_empty() || one.id == "empty"), "{}", language.name);
+        assert!(language.types.iter().all(|one| !one.proven.is_empty() || language.id == OTHER), "{}", language.name);
     }
     let mut some = table().clone();
     for language in &mut some.languages {
@@ -194,11 +187,11 @@ fn only_what_was_tried_is_offered() {
         }
     }
     let shown = some.shown();
-    let html = shown.language("html").expect("HTML");
-    assert_eq!(html.types.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["empty"]);
-    assert!(html.types[0].says.contains("no ready-made project for HTML"), "{}", html.types[0].says);
-    assert!(table().find("html", "empty").is_some(), "and it can be made");
     assert_eq!(shown.language("rust").expect("Rust").types.len(), 1);
+    assert!(shown.language("html").is_none(), "nothing of it was tried");
+    let other = shown.language(OTHER).expect("the entry for it");
+    assert!(other.words.contains(&"HTML and CSS".to_owned()), "its name leads there: {:?}", other.words);
+    assert_eq!(other.types.len(), 1);
 }
 
 #[test]
@@ -211,4 +204,13 @@ fn a_repository_begins_in_it_unless_there_is_one_around() {
     assert!(folder.0.join("one/.git").exists());
     make(program, None, &with_git("one/inner"), &|| false).expect("a project");
     assert!(!folder.0.join("one/inner/.git").exists(), "it belongs to the one around it");
+}
+
+/// clang alone doesn't build a project of CMake, and the page has to name the program that somebody needs.
+#[test]
+fn a_missing_program_that_builds_is_named() {
+    let mut tool = table().language("rust").and_then(|rust| rust.tool.clone()).expect("the tool of Rust");
+    assert!(matches!(look_for(&tool), Found::Here(_)), "the tests run with it");
+    tool.builds_with = Some("Builder of Nothing".to_owned());
+    assert_eq!(look_for(&tool), Found::Without("Builder of Nothing".to_owned()));
 }

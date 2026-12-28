@@ -6,13 +6,12 @@ use std::collections::HashSet;
 use glam::Vec3;
 use horizon::components3d::{Terrain3D, TerrainHeights3D};
 use horizon::scene::EntityId;
+use horizon_ui::overlay::{Span, plane_meets};
 
 use super::super::EngineWorkspaceView;
 use super::super::document::Document;
-use super::super::gizmos3d;
 use super::super::path3d;
 use super::super::sculpt3d::Lies;
-use super::super::snap3d::Span;
 use super::{ABOVE_GROUND, Viewport3D};
 
 /// What is further away than this in the middle of the viewport is no place for something new, in metres.
@@ -179,7 +178,7 @@ impl Viewport3D {
                 let height = self.height_beside(spot, even, without).filter(|height| (height - place.y).abs() < STEP);
                 Spot { at: tidy(height.map_or(place, |height| even.with_y(height))), on }
             }
-            None => match gizmos3d::meets((eye, ahead), Vec3::ZERO, Vec3::Y).filter(|place| place.distance(eye) < FAR) {
+            None => match plane_meets((eye, ahead), Vec3::ZERO, Vec3::Y).filter(|place| place.distance(eye) < FAR) {
                 Some(place) => Spot { at: on_the_grid(place).with_y(0.0), on: On::Grid },
                 None => self.put_down(eye + ahead * AHEAD, AHEAD, without),
             },

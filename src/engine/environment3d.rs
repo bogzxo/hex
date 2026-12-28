@@ -1321,7 +1321,7 @@ mod tests {
         let mut shown = open();
         (shown.view_mut().root, shown.view_mut().project) = (Some(root.clone()), Some(root.clone()));
         let read = |shown: &mut Shown| {
-            let files = shown.view().dock.files.clone();
+            let files = shown.view().files();
             shown.view_mut().names.read_now(&root, &files);
             shown.frame();
         };
@@ -1370,7 +1370,7 @@ mod tests {
         let mut shown = open();
         (shown.view_mut().root, shown.view_mut().project) = (Some(root.clone()), Some(root.clone()));
         let read = |shown: &mut Shown| {
-            let files = shown.view().dock.files.clone();
+            let files = shown.view().files();
             shown.view_mut().names.read_now(&root, &files);
             shown.frame();
         };

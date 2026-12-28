@@ -6,7 +6,7 @@
 use horizon_core::Rect;
 use horizon_input::Key;
 use horizon_ui::accessibility::{AccessNode, Role};
-use horizon_ui::look::{Icon, height, icon, space};
+use horizon_ui::look::{Icon, height, icon, parts, space};
 use horizon_ui::menus::{PickList, PickPart, PickRow, PickSign};
 use horizon_ui::{EventCtx, Paint, Widget};
 
@@ -64,7 +64,8 @@ impl EngineWorkspaceView {
             let Some(kind) = self.names.index.kinds.iter().find(|kind| kind.kind.name == *name) else { return };
             let marker = &kind.kind.marker;
             let disc = Rect::new(area.x, area.center().y - icon::USUAL * 0.5, icon::USUAL, icon::USUAL);
-            markers3d::paint_disc(ctx.canvas, ctx.font, disc, Some(marker.icon), markers3d::color_of(marker.color), false);
+            let icon = Icon::named(markers3d::icon_of(marker.icon)).unwrap_or(Icon::MARKER);
+            parts::disc(ctx.canvas, disc, icon, markers3d::color_of(marker.color));
         } else if let Some(file) = self.option_file(hit) {
             let side = icon::USUAL + space::TIGHT;
             let picture = Rect::new(area.center().x - side * 0.5, area.center().y - side * 0.5, side, side);
@@ -89,7 +90,6 @@ impl EngineWorkspaceView {
                     row.with_end(AXES[*axis])
                 }
                 Hit::View3D(chip) => row.with_end(self.end_3d(*chip)),
-                Hit::AssetCategory(category) => row.with_end(self.dock.count_of(*category).to_string()),
                 Hit::State(at, _) => {
                     let why = self.play.states.get(*at).and_then(|state| state.why.as_ref());
                     let buttons = STATE_BUTTONS.iter().map(|(_, icon, what)| (*icon, *what)).collect();

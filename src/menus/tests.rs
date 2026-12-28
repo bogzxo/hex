@@ -35,7 +35,8 @@ const OF_RELEASE_17: &[&str] = &[
     "edit.undo_caret", "editor.called", "editor.callers", "editor.split", "editor.split_down", "editor.subtypes",
     "editor.supertypes", "engine.open_in_engine", "engine.publish_game", "extensions.manager", "file.clear_recent",
     "file.close_folder", "file.close_tab", "file.copy_path", "file.copy_relative_path", "file.new_window", "file.open_recent",
-    "file.reveal", "help.about", "help.extensions", "help.first_3d_game", "help.guide", "help.hidl", "help.release_notes",
+    "file.reveal", "help.about", "help.check_updates", "help.extensions", "help.first_3d_game", "help.guide", "help.hidl",
+    "help.modules", "help.release_notes",
     "debug.fix_and_resume", "project.new", "hidl.project_settings", "hidl.replay_record",
     "hidl.replay_verify", "debug.reverse_continue", "debug.step_back", "hidl.toggle_heatmap", "hidl.toggle_live_values",
     "lsp.code_actions", "lsp.fix_all", "lsp.go_to_declaration", "lsp.go_to_implementation", "lsp.go_to_type_definition",
@@ -99,7 +100,7 @@ fn busy() -> MenuState {
             ..RunState::default()
         },
         tests: TestState { is_running: false, failed: 1, has_run: true },
-        terminal: TerminalState { is_open: true, has_selection: true, panes: 2, has_failed: true, is_dropped_down: false },
+        terminal: TerminalState { is_open: true, has_selection: true, panes: 2, has_failed: true, runs_on_save: false, is_dropped_down: false },
         shells: vec![("pwsh".to_owned(), "PowerShell".to_owned())],
         git: Some(GitState {
             branch: Some("main".to_owned()),

@@ -11,6 +11,8 @@ use hidl_compiler::packages::{Purpose, Settings};
 use horizon_hidl::{Value, write_value};
 use hidl_syntax::data;
 
+use crate::new_project::wrong_name;
+
 /// The part of `project.hor` a value stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -82,7 +84,7 @@ pub enum Kind {
     Number,
     /// A text in quotes.
     Text,
-    /// What a project is called, a text in quotes too. HIDL doesn't take every one.
+    /// What a project is called, a text in quotes too.
     Name,
     /// Three numbers without quotes, as in `0.1.0`.
     Version,
@@ -116,13 +118,6 @@ fn is_version(text: &str) -> bool {
     let mut parts = text.split('.');
     let mut number = || parts.next().is_some_and(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) && part.parse::<u32>().is_ok());
     number() && number() && number() && parts.next().is_none()
-}
-
-/// Why HIDL doesn't take `name` for a project, if it doesn't.
-pub fn wrong_name(name: &str) -> Option<String> {
-    let is_letter = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
-    let is_right = name.starts_with(is_letter) && name.chars().all(|letter| is_letter(letter) || matches!(letter, '-' | ' '));
-    (!is_right).then(|| "The name of a HIDL project has letters from a to z, numbers, blanks, - and _, and begins with a letter or a number.".to_owned())
 }
 
 fn is_name(text: &str) -> bool {
@@ -335,7 +330,13 @@ fn usual_value(place: Place, name: &str) -> Option<Value> {
     let settings = Settings::usual(match place {
         Place::Run => Purpose::Run,
         Place::Build => Purpose::Build,
-        Place::Project => return (name == "typing").then(|| Value::String("checked".to_owned())),
+        Place::Project => {
+            return match name {
+                "typing" => Some(Value::String("checked".to_owned())),
+                "loading_screen" => Some(Value::Bool(true)),
+                _ => None,
+            };
+        }
     });
     let number = |number: u64| Value::Number(number as f64);
     Some(match name {
@@ -373,6 +374,9 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
             "Where a player's progress is kept. Without one the name and the maker decide, so give it one before either of them changes.",
         )
         .only_if(is_game),
+        Row::new(Place::Project, "loading_screen", "Loading Screen", Kind::Switch, "Shown until the first 3D scene is loaded.").only_if(is_game),
+        on("loading_image", "Loading Screen Image", "A PNG, JPEG or Aseprite file in place of the Horizon logo, such as assets/loading.png.").only_if(is_game),
+        on("loading_color", "Loading Screen Color", "The background of the loading screen, such as #101014.").only_if(is_game),
         Row::new(
             Place::Project,
             "keep",
@@ -392,40 +396,27 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
     );
     let half = |place: Place| {
         let is_run = place == Place::Run;
-        let history = if is_run {
-            "How far back the timeline and Step Back reach. With 0 nothing is kept, and a mistake may not show its variables."
+        let mut rows = if is_run {
+            let history = "How far back the timeline and Step Back reach. With 0 nothing is kept, and a mistake may not show its variables.";
+            let snapshots = "The running game can be saved under a name and loaded again. Each one takes memory, a large scene a few MB.";
+            let memory = Kind::Megabytes { least: 1, most: 65_536 };
+            vec![
+                Row::new(place, "history", "Going Back in Time", Kind::Seconds { least: 0, most: 600 }, history).only_if(is_game),
+                Row::new(place, "history_memory", "Memory for It", memory, "When it is full, the oldest seconds go.").only_if(is_game),
+                Row::new(place, "snapshots", "Snapshots", Kind::Switch, snapshots).only_if(is_game),
+                test_limit.clone(),
+            ]
         } else {
-            "0 is right for players. For testers it shows what came before a mistake."
-        };
-        let mut rows = vec![];
-        if !is_run {
-            let (label, what) = match makes {
-                Makes::Game => (
-                    "Stop at a Mistake",
-                    "A mistake in a script stops the game and is shown. Without it the call is left out and the game goes on as well as it can.",
-                ),
-                _ => ("For Testers", "The program can tell by profile.debug that it is being tested."),
+            let debug = if is_game {
+                "Sets profile.debug to true in the published game and keeps debug drawing. Script errors don't pause the game."
+            } else {
+                "Sets profile.debug to true in the published program"
             };
-            rows.push(Row::new(place, "debug", label, Kind::Switch, what));
-        }
-        rows.extend([
-            Row::new(place, "history", "Going Back in Time", Kind::Seconds { least: 0, most: 600 }, history).only_if(is_game),
-            Row::new(place, "history_memory", "Memory for It", Kind::Megabytes { least: 1, most: 65_536 }, "When it is full, the oldest seconds go.")
-                .only_if(is_game),
-            Row::new(
-                place,
-                "snapshots",
-                "Snapshots",
-                Kind::Switch,
-                "The running game can be saved under a name and loaded again. Each one takes memory, a large scene a few MB.",
-            )
-            .only_if(is_game),
-        ]);
-        if is_run {
-            rows.push(test_limit.clone());
-        } else {
-            rows.push(Row::new(place, "deny_warnings", "Warnings Stop the Build", Kind::Switch, "So that none of them is overlooked."));
-        }
+            vec![
+                Row::new(place, "debug", "Debug Flag", Kind::Switch, debug),
+                Row::new(place, "deny_warnings", "Warnings Stop the Build", Kind::Switch, "So that none of them is overlooked."),
+            ]
+        };
         rows.extend(options.iter().map(|option| {
             let what = if option.what.is_empty() { "An option of this project." } else { &option.what };
             let row = Row::new(place, &format!("options.{}", option.name), &option.name, option.kind.clone(), what);
@@ -449,9 +440,8 @@ pub fn usual(makes: Makes, options: &[ProjectOption], scenes: &[String]) -> Vec<
     rows
 }
 
-/// A ready-made choice of values for one half of a game. What it doesn't name is left alone.
+/// A ready-made choice of values for a game that runs from here. What it doesn't name is left alone.
 pub struct Preset {
-    pub place: Place,
     pub label: &'static str,
     pub what: &'static str,
     values: &'static [(&'static str, &'static str)],
@@ -459,65 +449,41 @@ pub struct Preset {
 
 pub const PRESETS: &[Preset] = &[
     Preset {
-        place: Place::Run,
-        label: "Everything",
-        what: "Remembers the last two minutes, in up to 1 GB.",
+        label: "Full History",
+        what: "Records the last 2 min for Time Travel, up to 1 GB",
         values: &[("code", "machine"), ("history", "120s"), ("history_memory", "1024"), ("snapshots", "true")],
     },
     Preset {
-        place: Place::Run,
         label: "Balanced",
-        what: "Remembers the last half minute, in up to 256 MB.",
+        what: "Records the last 30 s for Time Travel, up to 256 MB",
         values: &[("code", "machine"), ("history", "30s"), ("history_memory", "256"), ("snapshots", "true")],
     },
     Preset {
-        place: Place::Run,
-        label: "Full Speed",
-        what: "Remembers nothing, so there is no step back in time.",
+        label: "Performance",
+        what: "No recording. Time Travel is off.",
         values: &[("code", "machine"), ("history", "0s"), ("snapshots", "false")],
     },
-    Preset {
-        place: Place::Build,
-        label: "Players",
-        what: "Goes on after a mistake in a script, as well as it can.",
-        values: &[("code", "machine"), ("debug", "false"), ("history", "0s"), ("snapshots", "false")],
-    },
-    Preset {
-        place: Place::Build,
-        label: "Testers",
-        what: "Stops at a mistake and shows it, and Hex can go back to what came before.",
-        values: &[("code", "machine"), ("debug", "true"), ("history", "30s"), ("history_memory", "256"), ("snapshots", "true")],
-    },
 ];
-
-pub fn presets(place: Place) -> impl Iterator<Item = &'static Preset> {
-    PRESETS.iter().filter(move |preset| preset.place == place)
-}
 
 impl Preset {
     /// Its values with the rows they belong to.
     pub fn values<'a>(&'a self, rows: &'a [Row]) -> impl Iterator<Item = (&'a Row, Value)> {
         self.values.iter().filter_map(|(name, text)| {
-            let row = rows.iter().find(|row| row.place == self.place && *row.name == **name)?;
+            let row = rows.iter().find(|row| row.place == Place::Run && *row.name == **name)?;
             Some((row, row.kind.read(text)?))
         })
     }
 }
 
-/// The choice that the values of a half are, if they are one.
-pub fn preset_of(rows: &[Row], place: Place) -> Option<&'static Preset> {
-    presets(place).find(|preset| preset.values(rows).all(|(row, value)| row.value == value))
+/// The choice that the values are, if they are one.
+pub fn preset_of(rows: &[Row]) -> Option<&'static Preset> {
+    PRESETS.iter().find(|preset| preset.values(rows).all(|(row, value)| row.value == value))
 }
 
-/// How the scripts of a half are run, in one sentence for other places.
-pub fn in_short(rows: &[Row], place: Place, makes: Makes) -> String {
-    if makes == Makes::Game
-        && let Some(preset) = preset_of(rows, place)
-    {
-        return format!("The scripts run for {}. {}", preset.label, preset.what);
-    }
-    let own: Vec<_> = rows.iter().filter(|row| row.place == place && !row.is_usual()).map(|row| format!("\u{201c}{}\u{201d}", row.label)).collect();
-    if own.is_empty() { "The scripts run as usual.".to_owned() } else { format!("The scripts run with values of your own for {}.", own.join(", ")) }
+/// What differs from the defaults in a half, in one line for other places.
+pub fn in_short(rows: &[Row], place: Place) -> String {
+    let own: Vec<_> = rows.iter().filter(|row| row.place == place && !row.is_usual()).map(|row| row.label.to_string()).collect();
+    if own.is_empty() { "Script configuration: Default".to_owned() } else { format!("Script configuration: Custom ({})", own.join(", ")) }
 }
 
 /// What a running game says of its history.
@@ -653,7 +619,7 @@ mod tests {
             assert!(Kind::Version.wrong(&word(wrong)).is_some(), "{wrong}");
         }
         // HIDL itself is asked, so that a name that Hex takes is one that it reads.
-        for name in ["Back Yard", "2048", "_a-b", "", " Yard", "-a", "Ada's Yard", "Back \"Yard\"", "\u{dc}ber", "a.b", "a/b"] {
+        for name in ["Back Yard", "2048", "_a-b", "", "-a", "Ada's Yard", "Back \"Yard\"", "Caf\u{e9} Solstice", "\u{65e5}\u{672c}\u{306e}\u{5ead}", "a.b", "a/b"] {
             let source = format!("project {{\n    name: {},\n}}\n", Kind::Name.written(&word(name)));
             let read = hidl_compiler::packages::parse_manifest(hidl_compiler::Module { path: "project.hor", source: &source });
             assert_eq!(Kind::Name.wrong(&word(name)).is_none(), read.is_ok(), "{name:?}");
@@ -669,10 +635,12 @@ mod tests {
     fn only_a_game_is_asked_about_what_only_a_game_has() {
         let shown = |makes| rows(makes).iter().filter(|row| row.is_shown()).map(Row::key).collect::<Vec<_>>();
         let (game, program, code) = (shown(Makes::Game), shown(Makes::Program), shown(Makes::Code));
-        for key in ["run.history", "run.snapshots", "build.history", "project.entry_scene", "project.save_folder", "project.keep"] {
+        for key in ["run.history", "run.snapshots", "project.entry_scene", "project.save_folder", "project.loading_screen", "project.loading_image", "project.keep"] {
             assert!(game.iter().any(|one| one == key), "{key}");
             assert!(!program.iter().chain(&code).any(|one| one == key), "{key}");
         }
+        // A published game records nothing, so nothing is asked about it.
+        assert!(!["build.history", "build.history_memory", "build.snapshots"].iter().any(|key| game.iter().any(|one| one == key)), "{game:?}");
         let has_uses = |shown: &[String]| shown.iter().any(|one| one == "project.uses");
         assert!(has_uses(&program) && has_uses(&game) && !has_uses(&code));
         assert!(code.iter().all(|key| !key.starts_with("build.")), "{code:?}");
@@ -682,16 +650,15 @@ mod tests {
     }
 
     #[test]
-    fn the_usual_values_are_a_choice_and_each_choice_stays_in_its_half() {
-        let rows = rows(Makes::Game);
-        let label = |place| preset_of(&rows, place).map(|preset| preset.label);
-        assert_eq!((label(Place::Run), label(Place::Build)), (Some("Balanced"), Some("Players")));
+    fn the_usual_values_are_a_choice_and_what_differs_is_named() {
+        let mut rows = rows(Makes::Game);
+        assert_eq!(preset_of(&rows).map(|preset| preset.label), Some("Balanced"));
         for preset in PRESETS {
             assert_eq!(preset.values(&rows).count(), preset.values.len(), "{}", preset.label);
-            assert!(preset.values(&rows).all(|(row, _)| row.place == preset.place), "{}", preset.label);
         }
-        assert_eq!(in_short(&rows, Place::Build, Makes::Game), "The scripts run for Players. Goes on after a mistake in a script, as well as it can.");
-        assert_eq!(in_short(&rows, Place::Build, Makes::Program), "The scripts run as usual.");
+        assert_eq!(in_short(&rows, Place::Build), "Script configuration: Default");
+        rows.iter_mut().find(|row| row.key() == "build.debug").expect("the flag").value = Value::Bool(true);
+        assert_eq!(in_short(&rows, Place::Build), "Script configuration: Custom (Debug Flag)");
     }
 
     #[test]

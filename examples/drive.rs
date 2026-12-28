@@ -31,7 +31,14 @@
 //!                          Each frame then is 1/60 s of Hex, however long it takes. Without a folder it ends
 //! film out/frames live     the same by the clock, up to 30 frames a second, for a game that runs beside Hex. When each
 //!                          frame came is in live.txt, as ffmpeg reads it with `-f concat`
-//! time                     from here on render every frame and take its time until the GPU is done; again: print them
+//! time                     from here on render every frame and take its time until the GPU is done; again: print them, and with a
+//!                          file behind it write one line for each frame. With `HORIZON_UI_COSTS=1` it also says which controls took
+//!                          the time. Memory is only counted with `--features allocation-counts`, whose times count for nothing
+//! idle 10000               so many milliseconds in which it draws only when it asks for a frame, as a window does that nobody touches. It
+//!                          says how many frames that were, how many of them looked like the one before, and with `HORIZON_UI_COSTS=1`
+//!                          which lines of the code asked. A thread that would wake a real window wakes nobody here
+//! all_types                New Project also offers the types that nobody has tried yet
+//! new_project c/library    opens New Project with one of its types chosen, by the names in its table, whether it was tried or not
 //! say done                 print a word and how long the script has run
 //! in engine                from here on the steps go to the window with the Engine workspace, `in code` to the first one.
 //!                          `shot` takes the one that is meant, `film` both, the other's frames as engine-00000.png
@@ -70,11 +77,12 @@ use std::time::{Duration, Instant};
 
 use hex_ide::by_hand::Rule;
 use hex_ide::{AppAction, CodeWindow, HexApp, LaunchOptions};
-use horizon::graphics::{GraphicsDevice, RenderTarget};
-use horizon::pipeline2d::{FrameInput2D, Pipeline2D};
+use horizon::graphics::{Font, GraphicsDevice, RenderTarget, TextWork, wgpu};
+use horizon::pipeline2d::{FrameInput2D, Pipeline2D, Pipeline2DStats};
 use horizon::prelude::*;
 use horizon::scene3d::SceneRenderer3D;
-use horizon::{Capture, Typed};
+use horizon::ui::costs;
+use horizon::{Capture, Typed, measure_thread_allocations};
 use horizon_input::{Modifiers, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -128,6 +136,23 @@ struct Screen {
     pipeline: Pipeline2D,
 }
 
+/// What one frame has taken, in milliseconds.
+#[derive(Clone, Default)]
+struct Taken {
+    /// From its beginning until the GPU was done, which is what a person waits for.
+    whole: f64,
+    /// All that Hex and its interface did, up to the finished list of what to draw.
+    hex: f64,
+    /// That list on its way to the GPU: looked through, uploaded and recorded.
+    recorded: f64,
+    /// From then until the GPU was done.
+    gpu: f64,
+    /// Drawn in how many pieces, and how much of it was sent.
+    stats: Pipeline2DStats,
+    text: TextWork,
+    allocations: Option<u64>,
+}
+
 struct Hex {
     /// The one with the code, and beside it the one with the Engine workspace while that is out.
     windows: Vec<Window>,
@@ -139,8 +164,10 @@ struct Hex {
     /// Made with the first 3D scene that is on show, like the window does it.
     scenes: Option<Box<SceneRenderer3D>>,
     longest: Duration,
-    /// What each frame has taken, in milliseconds, while they are timed.
-    times: Option<Vec<f64>>,
+    /// What each frame has taken, while they are timed.
+    times: Option<Vec<Taken>>,
+    /// How long it takes to hear that the GPU is done with nothing, in milliseconds. It is in the time of the GPU of every frame.
+    nothing: f64,
     film: Option<Film>,
     /// When the last tick was.
     ticked: Option<Instant>,
@@ -156,6 +183,9 @@ impl Window {
         });
         let mut engine = GameEngine::new(EngineConfig::new("Hex", size[0], size[1]).application());
         engine.resize(pixels, scale);
+        if let Some(gpu) = gpu {
+            engine.resources.insert(horizon::graphics::Card::of(&gpu.adapter));
+        }
         engine.set_scene(scene);
         engine.push_input(InputEvent::Focus(true));
         Self { engine, screen, scale, at: Vec2::ZERO, held: Modifiers::default() }
@@ -170,8 +200,8 @@ impl Window {
         self.engine.resize(pixels, scale);
     }
 
-    fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Option<Box<SceneRenderer3D>>) {
-        let Some(screen) = &mut self.screen else { return };
+    fn render(&mut self, gpu: &GraphicsDevice, scenes: &mut Option<Box<SceneRenderer3D>>) -> Pipeline2DStats {
+        let Some(screen) = &mut self.screen else { return Pipeline2DStats::default() };
         let frame = self.engine.frame();
         let mut input = FrameInput2D::new(&frame.canvas)
             .with_clear(Some(frame.clear_color))
@@ -187,12 +217,20 @@ impl Window {
             input = input.with_layers(scenes.layers());
         }
         screen.pipeline.apply_presentation(&frame.presentation);
-        screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
+        let stats = screen.pipeline.render_target(&screen.target, frame.scale_factor, input).expect("a frame");
         // Hex takes images of its scenes for the start screen.
         if self.engine.wants_capture() {
             let [width, height] = screen.target.size();
             self.engine.deliver_capture(&screen.read(gpu, [0, 0, width, height]));
         }
+        stats
+    }
+}
+
+/// The lines of the code that asked for a frame while so many were drawn.
+fn print_askers(frames: usize) {
+    for asker in costs::take_askers().iter().take(12) {
+        println!("  asked {} times in {frames} frames, soonest in {:.3} s: {}", asker.times, asker.soonest, asker.place);
     }
 }
 
@@ -223,6 +261,7 @@ impl Hex {
             scenes: None,
             longest: Duration::ZERO,
             times: None,
+            nothing: 0.0,
             film: None,
             ticked: None,
             chats: Chats::default(),
@@ -304,9 +343,14 @@ impl Hex {
         let is_live = self.film.as_ref().is_some_and(|film| film.live.is_some());
         let last = self.ticked.replace(began).filter(|_| is_live);
         let passed = last.map_or(FRAME, |last| (began - last).clamp(FRAME, LONGEST));
-        for window in &mut self.windows {
-            window.engine.tick(passed.as_secs_f32());
-        }
+        let text = Font::text_work();
+        let windows = &mut self.windows;
+        let counted = measure_thread_allocations(|| {
+            for window in windows {
+                window.engine.tick(passed.as_secs_f32());
+            }
+        });
+        let ticked = began.elapsed();
         self.longest = self.longest.max(began.elapsed());
         if let Some(told) = self.chats.told {
             self.chats.frames.push((told.elapsed().as_secs_f32(), began.elapsed().as_secs_f32() * 1000.0));
@@ -322,12 +366,26 @@ impl Hex {
             self.now = 0;
         }
         if let Some(mut times) = self.times.take() {
-            self.render();
-            // The pixel is there once the GPU is done with the frame.
-            if let (Some(gpu), Some(screen)) = (&self.gpu, &self.windows[self.now].screen) {
-                _ = pollster::block_on(screen.target.read_rgba_region(gpu, 0, 0, 1, 1)).expect("a pixel");
-            }
-            times.push(began.elapsed().as_secs_f64() * 1000.0);
+            // What agents and a new window had is not the frame's.
+            let before = began.elapsed();
+            let stats = self.render();
+            let recorded = began.elapsed() - before;
+            self.wait_for_gpu();
+            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+            let now = Font::text_work();
+            times.push(Taken {
+                whole: ms(ticked + (began.elapsed() - before)),
+                hex: ms(ticked),
+                recorded: ms(recorded),
+                gpu: ms(began.elapsed() - before - recorded),
+                stats,
+                text: TextWork {
+                    asked: now.asked - text.asked,
+                    shaped: now.shaped - text.shaped,
+                    rastered: now.rastered - text.rastered,
+                },
+                allocations: counted.map(|counts| counts.count),
+            });
             self.times = Some(times);
         }
         std::thread::sleep(FRAME.saturating_sub(began.elapsed()));
@@ -386,11 +444,139 @@ impl Hex {
         self.render();
     }
 
-    fn render(&mut self) {
-        let Some(gpu) = &self.gpu else { return };
-        for window in &mut self.windows {
-            window.render(gpu, &mut self.scenes);
+    /// Draws all windows, and says what the one in use took.
+    fn render(&mut self) -> Pipeline2DStats {
+        let mut stats = Pipeline2DStats::default();
+        let Some(gpu) = &self.gpu else { return stats };
+        for (index, window) in self.windows.iter_mut().enumerate() {
+            let own = window.render(gpu, &mut self.scenes);
+            if index == self.now {
+                stats = own;
+            }
         }
+        stats
+    }
+
+    /// Lets it alone for a while and sleeps between the frames it asks for.
+    fn idle(&mut self, time: Duration) {
+        // What a window draws a second that nobody touches.
+        const BETWEEN: Duration = Duration::from_millis(33);
+        costs::take_askers();
+        let began = Instant::now();
+        let (mut frames, mut same, mut took) = (0, 0, Duration::ZERO);
+        let mut last: Option<(Canvas, u64)> = None;
+        let mut before = began;
+        let mut next = Some(began);
+        while let Some(at) = next.filter(|at| *at < began + time) {
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            let now = Instant::now();
+            let since = now - std::mem::replace(&mut before, now);
+            // As a window counts it, so that nothing jumps after a sleep.
+            let passed = if since > Duration::from_millis(100) { FRAME } else { since };
+            for window in &mut self.windows {
+                window.engine.tick(passed.as_secs_f32());
+            }
+            self.render();
+            took += now.elapsed();
+            let canvas = &self.window().engine.frame().ui_canvas;
+            let shown = (canvas.clone(), canvas.images_revision());
+            same += usize::from(last.as_ref().is_some_and(|(canvas, images)| shown.1 == *images && shown.0.draws_the_same(canvas)));
+            last = Some(shown);
+            frames += 1;
+            let asked = self.windows.iter_mut().filter_map(|window| window.engine.take_next_frame()).min();
+            next = asked.map(|after| now + after.max(BETWEEN));
+        }
+        std::thread::sleep((began + time).saturating_duration_since(Instant::now()));
+        // The first one is only there to hear when the next is due.
+        println!(
+            "at rest for {:.1} s: {} frames asked for, {same} of them like the one before, {:.1} ms in all",
+            time.as_secs_f64(),
+            frames - 1,
+            took.as_secs_f64() * 1000.0
+        );
+        print_askers(frames);
+    }
+
+    fn wait_for_gpu(&self) {
+        if let Some(gpu) = &self.gpu {
+            _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+    }
+
+    /// Begins to take times. The first frame isn't one of those before.
+    fn time(&mut self) {
+        if let Some(gpu) = &self.gpu {
+            self.wait_for_gpu();
+            let mut empty: Vec<f64> = (0..21)
+                .map(|_| {
+                    let mut encoder = gpu.encoder("Nothing");
+                    // Without a pass the driver has nothing to say it is done with.
+                    drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default()));
+                    gpu.submit(encoder);
+                    let began = Instant::now();
+                    self.wait_for_gpu();
+                    began.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            empty.sort_by(f64::total_cmp);
+            self.nothing = empty[empty.len() / 2];
+        }
+        costs::take();
+        costs::take_askers();
+        self.times = Some(vec![]);
+    }
+
+    fn print_times(&self, times: &[Taken]) {
+        let line = |what: &str, of: fn(&Taken) -> f64| {
+            let mut all: Vec<f64> = times.iter().map(of).collect();
+            all.sort_by(f64::total_cmp);
+            let at = |share: f64| all.get((all.len() as f64 * share) as usize).or(all.last()).copied().unwrap_or(0.0);
+            let [middle, most, nearly, longest] = [0.5, 0.95, 0.99, 1.0].map(at);
+            println!("{what}: median {middle:.2} ms, 95 % within {most:.2} ms, 99 % within {nearly:.2} ms, longest {longest:.2} ms");
+        };
+        line(&format!("{} frames", times.len()), |t| t.whole);
+        line("  Hex and its interface", |t| t.hex);
+        line("  uploaded and recorded", |t| t.recorded);
+        line("  GPU", |t| t.gpu);
+        let frames = times.len().max(1) as u64;
+        let mean = |of: fn(&Taken) -> u64| times.iter().map(of).sum::<u64>() / frames;
+        println!(
+            "  a frame has {} quads in {} draws and {} KB for the GPU, asks for {} texts, shapes {}, rasters {} letters. Hearing of the GPU takes {:.2} ms",
+            mean(|t| u64::from(t.stats.ui_draws.instances)),
+            mean(|t| u64::from(t.stats.ui_draws.draw_calls)),
+            mean(|t| t.stats.ui_draws.upload_bytes) / 1024,
+            mean(|t| t.text.asked),
+            mean(|t| t.text.shaped),
+            mean(|t| t.text.rastered),
+            self.nothing,
+        );
+        if times.iter().any(|t| t.allocations.is_some()) {
+            println!("  a frame allocates {} times", mean(|t| t.allocations.unwrap_or(0)));
+        }
+        for cost in costs::take().iter().take(16) {
+            println!(
+                "  {:8.3} ms  {:8} {} ({} calls, {} quads)",
+                cost.time.as_secs_f64() * 1000.0 / frames as f64,
+                cost.work.name(),
+                cost.kind,
+                cost.calls / frames,
+                cost.quads / frames,
+            );
+        }
+        print_askers(frames as usize);
+    }
+
+    fn write_times(&self, times: &[Taken], path: &Path) {
+        let mut out = String::from("whole,hex,recorded,gpu,quads,draws,bytes,texts,shaped,rastered,allocations\n");
+        for t in times {
+            let ui = &t.stats.ui_draws;
+            let allocations = t.allocations.map_or(String::new(), |n| n.to_string());
+            out += &format!(
+                "{:.3},{:.3},{:.3},{:.3},{},{},{},{},{},{},{allocations}\n",
+                t.whole, t.hex, t.recorded, t.gpu, ui.instances, ui.draw_calls, ui.upload_bytes, t.text.asked, t.text.shaped, t.text.rastered,
+            );
+        }
+        std::fs::write(path, out).expect("the times are written");
     }
 
     fn shot(&mut self, path: &Path, part: Option<[f32; 4]>) {
@@ -615,8 +801,11 @@ impl Hex {
         let left = MouseButton::Left;
         match step {
             "open" => {
+                // The colon of `C:/` doesn't end the path.
+                let whole = rest.get(1..3).is_some_and(|start| matches!(start, ":/" | ":\\"));
+                let (drive, rest) = rest.split_at(if whole { 2 } else { 0 });
                 let mut parts = rest.split(':');
-                let path = folder.join(parts.next().unwrap_or(""));
+                let path = folder.join(format!("{drive}{}", parts.next().unwrap_or("")));
                 let mut place = || {
                     parts
                         .next()
@@ -713,13 +902,14 @@ impl Hex {
                     Film { folder: folder.into(), every, seen: 0, pointer, live }
                 });
             }
+            "idle" => self.idle(Duration::from_millis(number(0) as u64)),
             "time" => match self.times.take() {
-                None => self.times = Some(vec![]),
-                Some(mut times) => {
-                    times.sort_by(f64::total_cmp);
-                    let at = |share: f64| times.get((times.len() as f64 * share) as usize).or(times.last()).copied().unwrap_or(0.0);
-                    let (middle, most, longest) = (at(0.5), at(0.95), at(1.0));
-                    println!("{} frames: median {middle:.1} ms, 95 % within {most:.1} ms, longest {longest:.1} ms", times.len());
+                None => self.time(),
+                Some(times) => {
+                    self.print_times(&times);
+                    if let Some(path) = words.first() {
+                        self.write_times(&times, Path::new(path));
+                    }
                 }
             },
             "shot" => {
@@ -727,6 +917,11 @@ impl Hex {
                 self.shot(Path::new(words[0]), part);
             }
             "trust" => self.code().app().chat_trusts_folder(),
+            "all_types" => self.code().app().new_project_shows_all(),
+            "new_project" => {
+                let (language, one) = rest.trim().split_once('/').expect("a language and a type, such as c/library");
+                self.code().app().new_project_tries(language, one);
+            }
             "agent" => self.agent(&words),
             "allow" => self.chats.rule = (!words.is_empty()).then(|| Rule::read(rest, folder).unwrap_or_else(|why| panic!("{why}"))),
             "without_tools" => self.code().app().chats_go_without_tools(),

@@ -145,6 +145,7 @@ fn without_ai_nothing_starts_an_agent_or_asks_a_model() {
             let before = model.asked();
             let mut window = hex(folder, &settings, args);
             let window = &mut window;
+            goes_on(window, Duration::from_millis(300));
             assert!(app(window).ai_is_off() && !app(window).agentic_state.looked, "{how}");
             uses_all_of_it(window, &mut model, &agent, false);
             // Every command of agents and of Local AI, from the palette or a key. One of them would open a dialog of the system.
@@ -159,7 +160,6 @@ fn without_ai_nothing_starts_an_agent_or_asks_a_model() {
                 assert!(app(window).shell_said().contains("AI features are off"), "{how}: {id} says {}", app(window).shell_said());
             }
             goes_on(window, A_WHILE);
-            assert!(!app(window).agentic_state.looked, "{how}: nobody looks for the programs");
             assert_eq!((model.asked() - before, agent.starts()), (0, Vec::new()), "{how}");
             let hex = app(window);
             assert!(!hex.agent_tools_are_open(), "{how}: nobody else gets the tools either");

@@ -1,6 +1,8 @@
 //! Saving without being asked: after a pause, and when somebody goes away from a file. A save that would write over what
 //! another program changed is never forced. It is said once and left to the person.
 
+use std::time::{Duration, Instant};
+
 use super::HexApp;
 use crate::editor::{Editor, EditorError, EditorTab, SaveOutcome, TabId};
 
@@ -11,7 +13,8 @@ const DELAYS: (f32, f32) = (0.25, 60.0);
 pub(super) struct AutoSave {
     tab: Option<TabId>,
     version: u64,
-    still: f32,
+    /// Since when nobody wrote in it.
+    still: Option<Instant>,
     /// A version is tried once: a save that asked something is not asked again every second. One for each tab at most.
     tried: Vec<(TabId, u64)>,
     /// The tab that was in front, and whether the keyboard was in its text.
@@ -25,7 +28,7 @@ fn has_a_file(tab: &EditorTab) -> bool {
 
 impl HexApp {
     /// Every frame. Quiet when all goes well.
-    pub(super) fn auto_save_tick(&mut self, dt: f32) {
+    pub(super) fn auto_save_tick(&mut self) {
         let (pause, leaving, delay) = {
             let s = self.settings.borrow();
             (s.auto_save, s.auto_save_on_focus_change, s.auto_save_delay.clamp(DELAYS.0, DELAYS.1))
@@ -36,7 +39,7 @@ impl HexApp {
         }
         self.auto_save_what_was_left(leaving);
         if pause {
-            self.auto_save_after_a_pause(dt, delay);
+            self.auto_save_after_a_pause(delay);
         }
     }
 
@@ -84,8 +87,17 @@ impl HexApp {
         self.mount_active_editor();
     }
 
+    /// How long until the tab in front is saved, if nobody writes in it.
+    pub(super) fn auto_saves_in(&self) -> Option<Duration> {
+        let settings = self.settings.borrow();
+        let state = &self.auto_save;
+        let is_due = settings.auto_save && !state.tried.contains(&(state.tab?, state.version));
+        let delay = Duration::from_secs_f32(settings.auto_save_delay.clamp(DELAYS.0, DELAYS.1));
+        is_due.then(|| delay.saturating_sub(state.still.map_or(Duration::ZERO, |since| since.elapsed())))
+    }
+
     /// Saves the tab in front once nobody wrote in it for `delay` seconds.
-    fn auto_save_after_a_pause(&mut self, dt: f32, delay: f32) {
+    fn auto_save_after_a_pause(&mut self, delay: f32) {
         let tried = std::mem::take(&mut self.auto_save.tried);
         let current = self
             .read_active_editor(|tab, widget| {
@@ -107,11 +119,10 @@ impl HexApp {
         if state.tab != Some(id) || state.version != version {
             state.tab = Some(id);
             state.version = version;
-            state.still = 0.0;
+            state.still = Some(Instant::now());
             return;
         }
-        state.still += dt;
-        if state.still >= delay && !state.tried.contains(&(id, version)) {
+        if state.still.is_some_and(|since| since.elapsed().as_secs_f32() >= delay) && !state.tried.contains(&(id, version)) {
             self.auto_save_tabs(Some(id));
         }
     }

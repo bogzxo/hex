@@ -206,6 +206,7 @@ impl EngineWorkspaceView {
     pub(crate) fn tell(&mut self, told: Told) -> bool {
         let is_news = self.told != told;
         self.told = told;
+        self.is_behind |= is_news;
         is_news
     }
 

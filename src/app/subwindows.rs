@@ -176,7 +176,7 @@ impl HexApp {
             "keybindings.open_file" => self.subwindows_open_keys_file(),
             "settings.export" => self.profile_export(),
             "settings.import" => self.profile_import(),
-            _ => return false,
+            _ => return self.updates_run_command(id),
         }
         true
     }

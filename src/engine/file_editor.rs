@@ -420,7 +420,7 @@ mod tests {
 
         let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, true, false, true, Font::default());
         Widget::tick(&mut view, &mut ctx, 0.1);
-        assert!(view.dock.console.iter().any(|line| line.text.contains("a bone is missing")));
+        assert!(view.said().iter().any(|line| line.contains("a bone is missing")));
         view.close_file("fox.glb".into());
         assert!(!view.editors.is_open(Path::new("fox.glb")) && view.is_3d());
     }

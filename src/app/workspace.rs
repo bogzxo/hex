@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::panels::TitleBar;
@@ -18,11 +19,13 @@ use horizon_layout::Style;
 use horizon_tooling::FileChange;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
-use crate::editor::ExternalChangeKind;
+use crate::editor::{Editor, ExternalChangeKind};
 use crate::search::{OpenText, SearchPanel, normalize_path_key};
+use horizon_ui::Ui;
 use horizon_ui::terminal_tabs::TerminalTabs;
+use crate::workspace::disk::{DiskWatch, Shown};
 use crate::workspace::{
-    ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
+    ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView, TreeRow,
     WORKSPACE_EXTENSION, WorkspaceEvent,
 };
 use crate::words::counted;
@@ -46,8 +49,6 @@ pub(super) struct WorkspaceState {
     pub(super) conflicted_files: Vec<PathBuf>,
     /// Coalesced flag requesting an async re-scan in `SearchPanel` when an active query exists.
     pub(super) search_refresh_pending: bool,
-    /// When git's status was last handed to the explorer for its tints.
-    pub(super) git_pushed: Option<std::time::Instant>,
     /// Last `(repo_root, status_serial)` pushed to the explorer, so unchanged `GitStatus` maps are
     /// never cloned again on idle ticks.
     pub(super) last_git_serial: Option<(PathBuf, u64)>,
@@ -56,6 +57,10 @@ pub(super) struct WorkspaceState {
     /// What had the keyboard when it opened.
     before_quicklook: Option<horizon::ui::WidgetId>,
     pub(super) quicklook_open: bool,
+    /// Wakes the window when another program changes what it shows, and what it was told to watch.
+    disk: Option<DiskWatch>,
+    watched_rows: Option<Arc<Vec<TreeRow>>>,
+    watched_files: Vec<PathBuf>,
 }
 
 /// Puts a card in the middle of the window, smaller than `size` where that has no room but never below `least`.
@@ -318,51 +323,71 @@ impl super::HexApp {
         self.workspace_handle_events(events);
     }
 
-    /// Drain `ExplorerPanel` actions, open requests, and incremental `WorkspaceEvent`s,
-    /// keeping the unsaved-buffer guard in sync and refreshing dependent panes.
-    /// Can replace block `// 1. ExplorerPanel actions` in `HexApp::poll_background_modules`.
-    /// Hands git's status of the active repository to the explorer a little over once a second,
-    /// for the tints and dots of its rows.
-    fn workspace_push_git_status(&mut self) {
-        let due = self
-            .workspace_state
-            .git_pushed
-            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(1200));
-        if !due {
-            return;
-        }
-        self.workspace_state.git_pushed = Some(std::time::Instant::now());
-        let next = {
+    /// Hands git's status of the active repository to the explorer when there is another one, for the tints and dots of its rows.
+    /// True if it did, and then the explorer has to be painted once more.
+    pub(super) fn workspace_push_git_status(&mut self) -> bool {
+        let (key, status) = {
             let vcs = self.vcs.borrow();
             let active = vcs.active_repository();
             let repo = active
                 .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
                 .or_else(|| vcs.repositories().first());
-            match repo {
-                Some(r) => {
-                    let key = (r.root.clone(), r.status_serial);
-                    if self.workspace_state.last_git_serial.as_ref() == Some(&key) {
-                        return;
-                    }
-                    Some((Some(key), r.status.clone()))
-                }
-                None => {
-                    if self.workspace_state.last_git_serial.is_none() {
-                        return;
-                    }
-                    Some((None, None))
-                }
+            let last = self.workspace_state.last_git_serial.as_ref();
+            // Asked in every frame, so nothing is copied before it is known to be another one.
+            if repo.map(|r| (&r.root, r.status_serial)) == last.map(|(root, serial)| (root, *serial)) {
+                return false;
             }
+            (repo.map(|r| (r.root.clone(), r.status_serial)), repo.and_then(|r| r.status.clone()))
         };
-        if let Some((key, status)) = next {
-            self.workspace_state.last_git_serial = key;
-            let exp_id = self.explorer_panel;
-            self.with_sidebar_ui(|pane_ui| {
-                if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
-                    panel.set_git_status(status);
-                }
-            });
+        self.workspace_state.last_git_serial = key;
+        let exp_id = self.explorer_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
+                panel.set_git_status(status);
+            }
+        });
+        true
+    }
+
+    /// Looks at the files at once when the system says that another program changed one that is shown.
+    pub(super) fn workspace_take_disk_news(&mut self, is_in_front: bool) {
+        let Some(disk) = &self.workspace_state.disk else { return };
+        disk.set_in_front(is_in_front);
+        if disk.take_changed() {
+            self.workspace_on_window_focus();
+            self.external_poll = 1.5;
+            self.with_editor(Editor::poll_external_next);
         }
+    }
+
+    /// Tells the thread that watches the disk which folders and files are open, when that is not what it knows.
+    pub(super) fn workspace_tell_disk(&mut self) {
+        let exp_id = self.explorer_panel;
+        let rows = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().shared_rows().clone());
+        let rows = self.read_sidebar_ui(rows).flatten();
+        let state = &self.workspace_state;
+        let is_known = match (&rows, &state.watched_rows) {
+            (Some(rows), Some(watched)) => Arc::ptr_eq(rows, watched),
+            (None, None) => true,
+            _ => false,
+        };
+        let files = || self.editor.tabs().iter().filter_map(|tab| tab.path());
+        if is_known && files().eq(state.watched_files.iter().map(PathBuf::as_path)) {
+            return;
+        }
+        let files: Vec<PathBuf> = files().map(Path::to_path_buf).collect();
+        if self.workspace_state.disk.is_none() {
+            // Tried again in the next frame, as the window gives its waker a little later.
+            let Some(wake) = self.tools.debug.waker() else { return };
+            self.workspace_state.disk = DiskWatch::start(move || wake());
+        }
+        let on_disk = |pane_ui: &Ui| Some(exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id))?.workspace().on_disk(&files));
+        let shown = self.read_sidebar_ui(on_disk).flatten().unwrap_or_else(|| Shown { files: files.clone(), ..Shown::default() });
+        if let Some(disk) = &self.workspace_state.disk {
+            disk.show(shown);
+        }
+        self.workspace_state.watched_rows = rows;
+        self.workspace_state.watched_files = files;
     }
 
     /// Tells the Explorer which files have errors, when there is another list of problems.
@@ -383,23 +408,28 @@ impl super::HexApp {
         });
     }
 
+    /// Drain `ExplorerPanel` actions, open requests, and incremental `WorkspaceEvent`s,
+    /// keeping the unsaved-buffer guard in sync and refreshing dependent panes.
+    /// Can replace block `// 1. ExplorerPanel actions` in `HexApp::poll_background_modules`.
     pub(super) fn workspace_poll_tick(&mut self) {
         self.workspace_sync_unsaved_guard();
-        self.workspace_push_git_status();
 
         let exp_id = self.explorer_panel;
-        let drained = self.with_sidebar_ui(|pane_ui| {
-            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-            Some((
-                panel.take_actions(),
-                panel.take_events(),
-                panel.take_folder_requests(),
-            ))
-        });
-
-        let Some(Some((actions, events, folder_requests))) = drained else {
+        let news = |pane_ui: &Ui| exp_id.and_then(|id| pane_ui.get::<ExplorerPanel>(id)).map(|panel| panel.has_news());
+        let Some(has_news) = self.read_sidebar_ui(news).flatten() else {
             return;
         };
+        let drained = has_news.then(|| {
+            self.with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                Some((
+                    panel.take_actions(),
+                    panel.take_events(),
+                    panel.take_folder_requests(),
+                ))
+            })
+        });
+        let (actions, events, folder_requests) = drained.flatten().flatten().unwrap_or_default();
 
         for request in folder_requests {
             self.workspace_handle_folder_request(request);
@@ -759,7 +789,6 @@ impl super::HexApp {
         self.workspace_state.conflicted_files.clear();
         self.workspace_state.search_refresh_pending = false;
         self.workspace_state.last_git_serial = None;
-        self.workspace_state.git_pushed = None;
 
         let (roots, solution_path) = self.workspace_roots_and_solution();
 
