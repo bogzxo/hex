@@ -95,7 +95,7 @@ fn keep(file: &Path, path: &str) {
         return;
     }
     if let Some(folder) = file.parent() {
-        let _ = std::fs::create_dir_all(folder);
+        let _ = crate::profile::make_folder(folder);
     }
     let _ = std::fs::write(file, path);
 }

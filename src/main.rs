@@ -66,6 +66,7 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
 
+    hex_ide::keep_profile_private();
     // The tools of the Hex that has the folder open, for the program that started this one.
     if options.mcp {
         if let Err(err) = hex_ide::app::agent_tools::run_mcp_stdio() {

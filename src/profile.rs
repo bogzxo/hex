@@ -5,6 +5,7 @@
 
 mod first_start;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
@@ -73,6 +74,109 @@ pub fn begin() -> Option<String> {
             Some(said)
         }
     }
+}
+
+/// Makes the folder of this user's files, for nobody else. One that is there already becomes private too, unless somebody has
+/// named a folder in which they keep other things. Called before anything is written into it.
+pub fn keep_private() {
+    if cfg!(windows) {
+        return;
+    }
+    // A folder that can't be made is said where something is saved in it.
+    if let Some(folder) = crate::app::session::data_root_dir() {
+        let _ = if user_root().as_ref() == Some(&folder) { private_folder(&folder) } else { keep_named_private(&folder) };
+    }
+    if let Some(earlier) = root_named(EARLIER_FOLDER).filter(|earlier| !in_test_run() && earlier.is_dir()) {
+        let _ = private_folder(&earlier);
+    }
+}
+
+/// For a folder that somebody has named. If others may use it, only what the agents keep in it becomes private.
+fn keep_named_private(folder: &Path) -> io::Result<()> {
+    if !folder.exists() || is_a_profile(folder)? {
+        return private_folder(folder);
+    }
+    let agents = folder.join("agents");
+    ["chats", "doors", "images"].iter().try_for_each(|name| private_folder(&agents.join(name)))
+}
+
+/// Whether nothing but Hex has written into `folder`, also when nobody has yet. A name that is missing here leaves the folder as
+/// it is.
+fn is_a_profile(folder: &Path) -> io::Result<bool> {
+    const BEGINS: [&str; 6] = ["hex_", "dawn_", "trusted_", "settings.hor", "instance.json", "first_start"];
+    const FILES: [&str; 11] = [
+        "keys.hor",
+        "engine_keys.hor",
+        "sessions.hor",
+        "shell_path",
+        "explain.txt",
+        "copied_from_hex.txt",
+        "shortcut_tips.txt",
+        "palette-recents.json",
+        "bookmarks.json",
+        "clips.json",
+        "macros.json",
+    ];
+    const FOLDERS: [&str; 20] = [
+        "agents",
+        "agent-undo",
+        "backups",
+        "designer-views",
+        "dusk",
+        "extension_files",
+        "extensions",
+        "first_programs",
+        "history",
+        "local_history",
+        "localisation",
+        "modules",
+        "notes",
+        "onboarding",
+        "projects",
+        "sample_workspaces",
+        "scratchpads",
+        "terminal",
+        "thumbnails",
+        "toolchains",
+    ];
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    let is_ours = |name: &String| BEGINS.iter().any(|begin| name.starts_with(begin)) || FILES.iter().chain(&FOLDERS).any(|own| name == own);
+    // Others call a folder "projects" too, so one of the files that every Hex writes has to be there.
+    let is_used = names.iter().any(|name| name.starts_with("hex_session.") || name == crate::settings::SETTINGS_FILE);
+    Ok(names.is_empty() || (is_used && names.iter().all(is_ours)))
+}
+
+/// Makes `folder` if it isn't there yet. On macOS and Linux only its owner can open it. On Windows a user's folder is
+/// private from the start.
+pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
+    make_folder(folder)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Makes `folder` for nobody else if it isn't there yet. One that is there stays as it is.
+pub(crate) fn make_folder(folder: &Path) -> io::Result<()> {
+    let mut maker = std::fs::DirBuilder::new();
+    maker.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+    maker.create(folder)
+}
+
+/// Writes a file that only its owner can read, also when one with other rights is there already.
+pub(crate) fn write_private(file: &Path, text: &str) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut opened = options.open(file)?;
+    #[cfg(unix)]
+    opened.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    io::Write::write_all(&mut opened, text.as_bytes())
 }
 
 fn root_named(name: &str) -> Option<PathBuf> {
@@ -154,6 +258,58 @@ mod tests {
     #[should_panic(expected = "real Hex profile")]
     fn a_test_pointed_at_the_folder_of_an_earlier_hex_stops() {
         guard(root_named(EARLIER_FOLDER).expect("a user folder on this machine").join("settings.hor"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_and_the_file_of_a_running_hex_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let rights = |path: &Path| std::fs::metadata(path).expect("it is there").permissions().mode() & 0o777;
+        let place = tempfile::tempdir().expect("a folder");
+        let (folder, file) = (place.path().join("share/hexrs"), place.path().join("share/hexrs/instance.json"));
+        private_folder(&folder).expect("a new folder");
+        write_private(&file, "{}").expect("a new file");
+        assert_eq!((rights(&folder), rights(&file)), (0o700, 0o600));
+        // As an earlier Hex has left them.
+        std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).expect("rights");
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).expect("rights");
+        private_folder(&folder).expect("the folder");
+        write_private(&file, "{\"port\":1}").expect("the file");
+        assert_eq!((rights(&folder), rights(&file)), (0o700, 0o600));
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), "{\"port\":1}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_somebody_shares_keeps_its_rights() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let rights = |path: &Path| std::fs::metadata(path).expect("it is there").permissions().mode() & 0o777;
+        let place = tempfile::tempdir().expect("a folder");
+        // What is in a folder that is open for others, and what becomes of it.
+        let cases: [(&[&str], u32); 6] = [
+            (&[], 0o700),
+            (&["settings.hor", "hex_session.lock", "backups", "agents"], 0o700),
+            (&["hex_session.hor", "report.odt"], 0o755),
+            (&["report.odt"], 0o755),
+            (&["projects", "notes"], 0o755),
+            (&["settings.hor", "settings.hor.lock"], 0o700),
+        ];
+        for (at, (names, wanted)) in cases.iter().enumerate() {
+            let folder = place.path().join(at.to_string());
+            std::fs::create_dir(&folder).expect("a folder");
+            std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).expect("rights");
+            names.iter().for_each(|name| std::fs::create_dir(folder.join(name)).expect("an entry"));
+            keep_named_private(&folder).expect("rights");
+            assert_eq!(rights(&folder), *wanted, "{names:?}");
+            if *wanted == 0o755 {
+                assert_eq!(rights(&folder.join("agents/chats")), 0o700, "{names:?}");
+            }
+        }
+        let new = place.path().join("new/profile");
+        keep_named_private(&new).expect("a new folder");
+        assert_eq!(rights(&new), 0o700);
     }
 
     #[test]
