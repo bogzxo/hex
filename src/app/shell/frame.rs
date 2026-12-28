@@ -1,22 +1,14 @@
-//! The decorated Aero window frame of [`HexApp`] (C# `HexFrame.DressFrameDecoration` and
-//! `DressCommandStrip`): the glass or solid caption look on the title bar, the frame backing under
-//! everything, the menu in its own command strip and the border showing round the workbench.
-//!
-//! The frame is only dressed for the Aero theme (C# `Appearance.BackdropLook`); every other theme
-//! keeps the plain title bar and the menu bar under it, as before.
+//! The frame of Horizon UI with the theme Windows Aero. The title bar is written over it, the menus are in a strip of their own
+//! and the workbench leaves its edges free. Every other theme has the plain title bar with the menus on it.
 
 use glam::vec2;
 use horizon_core::{Color, Insets};
 use horizon_layout::{Fill, Style};
-use horizon_ui::panels::TitleBar;
+use horizon_ui::panels::{FrameLook, TitleBar, WindowFrame};
 use horizon_ui::WidgetId;
 
 use super::super::{HexApp, TITLE_BAR_H};
 use crate::settings::AERO_THEME;
-use crate::theme::{
-    COMMAND_STRIP_H, COMMAND_STRIP_PAD, FRAME_RAIL, FRAME_REVEAL, FrameDecoration, FrameLook,
-    caption_look,
-};
 
 /// What the frame is dressed in, to dress it again only when that changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,10 +81,10 @@ impl HexApp {
         let rail = self
             .title_bar
             .and_then(|id| self.ui.get::<TitleBar>(id))
-            .map_or(FRAME_RAIL, |bar| FRAME_RAIL * bar.unit());
+            .map_or(WindowFrame::RAIL, |bar| WindowFrame::RAIL * bar.unit());
         let look = FrameLook {
             rail,
-            ..FrameLook::aero(
+            ..FrameLook::glass(
                 swatch.color(),
                 self.theme.aero_intensity(),
                 self.theme.is_glassy(),
@@ -111,7 +103,7 @@ impl HexApp {
             .and_then(|id| self.ui.get_mut::<TitleBar>(id))
         {
             if decorated {
-                bar.caption_look = Some(caption_look(look.glass));
+                bar.caption_look = Some(look.caption());
                 bar.caption_inactive = look.inactive;
                 bar.color = Some(Color::TRANSPARENT);
             } else {
@@ -128,7 +120,7 @@ impl HexApp {
         // The backing under everything while decorated, gone with the frame.
         match (decorated, self.shell_state.frame.decoration) {
             (true, None) => {
-                let id = self.ui.add(FrameDecoration::new(look));
+                let id = self.ui.add(WindowFrame::new(look));
                 self.ui.set_z(id, -100);
                 self.ui.set_style(
                     id,
@@ -140,7 +132,7 @@ impl HexApp {
                 self.shell_state.frame.decoration = Some(id);
             }
             (true, Some(id)) => {
-                if let Some(frame) = self.ui.get_mut::<FrameDecoration>(id) {
+                if let Some(frame) = self.ui.get_mut::<WindowFrame>(id) {
                     frame.set_look(look);
                 }
             }
@@ -162,14 +154,14 @@ impl HexApp {
     /// its command strip under the caption rail and the bars kept in from the border.
     fn shell_place_bars(&mut self, decorated: bool, look: FrameLook) {
         let reveal = if decorated && !look.maximized {
-            FRAME_REVEAL
+            WindowFrame::EDGE
         } else {
             0.0
         };
         // The plain frame has the menus on the title bar (`shell_place_menu_in_title_bar`), so the
         // strip under it is no room at all.
         let (title_h, menu_h, menu_margin) = if decorated {
-            (look.rail, COMMAND_STRIP_H, COMMAND_STRIP_PAD)
+            (look.rail, WindowFrame::STRIP, WindowFrame::STRIP_PAD)
         } else {
             (TITLE_BAR_H, 0.0, 0.0)
         };

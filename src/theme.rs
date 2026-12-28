@@ -15,7 +15,6 @@
 //! [`Theme::ensure_skin_loaded`] to load the full [`SkinPack`] through Horizon's HIDL runtime.
 
 mod catalog;
-mod frame;
 mod icons;
 mod palette;
 mod typography;
@@ -26,10 +25,6 @@ pub use catalog::{
     ThemeMode, USUAL_LOOK, USUAL_SKIN, USUAL_THEME, family_of,
     find_aero_swatch, is_flush, is_light_variant, is_windows_only_theme,
     platform_themes, resolve_exact, resolve_variant, skin_and_family, theme_title, variant_of,
-};
-pub use frame::{
-    COMMAND_STRIP_H, COMMAND_STRIP_PAD, FRAME_RAIL, FRAME_REVEAL, FrameDecoration, FrameLook,
-    caption_look, glass_caption, solid_caption,
 };
 pub use icons::{
     ACTIVITY_ENTRIES, ActivityEntry, file_icon_for_path, icon_char, names as icon_names,
