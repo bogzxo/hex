@@ -74,11 +74,14 @@ mod tests {
 
     /// HexRS is the title: of the window, in the start menu, of About and of a release. In every sentence, button, menu and
     /// setting Hex calls itself Hex.
-    const TITLES: [(&str, &str); 18] = [
+    const TITLES: [(&str, &str); 21] = [
         ("CHANGELOG.md", "HexRS 5.0"),
         ("CHANGELOG.md", "new title, HexRS,"),
         ("build.rs", "\"ProductName\", \"HexRS\""),
         ("build.rs", "\"FileDescription\", \"HexRS\""),
+        ("packaging/RELEASE.md", "## HexRS <version>"),
+        ("packaging/check_programs.ps1", "-ne 'HexRS'"),
+        ("packaging/modules.json", "\"HexRS\": \"hex-ide.exe\""),
         ("packaging/macos/Info.plist", "<string>HexRS</string>"),
         ("packaging/macos/Info.plist", "HexRS.app"),
         ("packaging/mark.py", "aria-label=\"HexRS\""),
@@ -95,9 +98,19 @@ mod tests {
         ("src/main.rs", "EngineConfig::new(\"HexRS\""),
     ];
 
-    /// The folder with the settings has this name too, in a path or where it is put together.
-    const FOLDER: [&str; 7] =
-        ["/HexRS", "\\HexRS", "'HexRS\\", ".join(\"HexRS\")", "`HexRS` / `hexrs`", "`HexRS` folder", "{ \"HexRS\" } else { \"hexrs\" }"];
+    /// The folder with the settings has this name too, in a path or where it is put together. So have the program that
+    /// starts an installed Hex and the installer.
+    const FOLDER: [&str; 9] = [
+        "HexRS.exe",
+        "HexRS-Setup",
+        "/HexRS",
+        "\\HexRS",
+        "'HexRS\\",
+        ".join(\"HexRS\")",
+        "`HexRS` / `hexrs`",
+        "`HexRS` folder",
+        "{ \"HexRS\" } else { \"hexrs\" }",
+    ];
 
     fn walk(root: &Path, at: &str, found: &mut Vec<(String, String)>) {
         let path = root.join(at);
