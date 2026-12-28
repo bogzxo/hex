@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use hexrs_setup::fault::size;
-use hexrs_setup::install::{Done, Offer};
+use hexrs_setup::install::Done;
 use hexrs_setup::list::List;
 use hexrs_setup::order::{self, Order, Outcome, What};
 use hexrs_setup::overview::{self, ModuleRow, Overview};
@@ -29,7 +29,7 @@ use crate::art::Side;
 use crate::page::{FOOT, SIZE, Shown, Slot, at};
 use crate::pages::UNDER_TABS;
 use crate::row::{Kind, Mark, Row};
-use crate::worker::{Help, Job, Say, Trouble, Worker};
+use crate::worker::{Checked, Help, Job, Say, Trouble, Worker};
 
 /// The colors of the modules, in the order of the list.
 pub const HUES: [Color; 7] = [
@@ -128,7 +128,7 @@ pub struct Setup {
     pub rows: Vec<ModuleRow>,
     pub list_trouble: Option<Trouble>,
     /// The page of an update: nothing before the address has answered, and then maybe a newer version.
-    pub offer: Option<Result<Option<(Box<List>, Offer)>, Trouble>>,
+    pub offer: Option<Checked>,
     pub kit: Kit,
     /// The modules for [`Kit::Own`], and for an installation.
     pub chosen: Vec<String>,
@@ -584,7 +584,7 @@ impl Setup {
                     self.is_new = true;
                 }
             }
-            Say::Gone(_) => {}
+            Say::Gone => {}
             Say::Settings(settings) => {
                 self.settings = settings;
                 self.is_new |= self.view == View::Uninstall;
@@ -754,10 +754,6 @@ impl Run {
     /// How far it is, if that is known.
     pub fn share(&self) -> Option<f32> {
         (self.all > 0).then(|| (self.done as f64 / self.all as f64) as f32)
-    }
-
-    pub fn is_offline(&self) -> bool {
-        self.all == 0
     }
 
     /// Hex can be started, because everything it needs is there.
