@@ -341,7 +341,7 @@ fn blocks_of(text: &str) -> Vec<Block> {
                 blocks.push(Block::Row(PageRow::value(plain(first), rest.join(", "))));
             }
             continue;
-        } else if line.trim().is_empty() || line.starts_with("<!--") {
+        } else if line.trim().is_empty() {
             end(&mut words, &mut blocks);
         } else {
             let line = match line.strip_prefix("- ") {

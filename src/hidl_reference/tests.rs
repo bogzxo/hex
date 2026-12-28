@@ -8,9 +8,9 @@ fn every_name_of_the_engine_and_the_library_can_be_looked_up() {
     let mut missing = Vec::new();
     let mut look = |name: String, is_3d: bool, doc: &str| {
         let world = if is_3d { "3D" } else { "2D" };
-        let there = all.entries.iter().find(|entry| entry.name == name && (entry.worlds.is_empty() || entry.worlds.contains(&world)));
-        let says_it = there.is_some_and(|entry| doc.is_empty() || entry.says.contains(doc.lines().next().unwrap_or_default().trim()));
-        if !says_it {
+        // Two things can have one name, such as the tags of a project and those of an entity.
+        let mut there = all.entries.iter().filter(|entry| entry.name == name && (entry.worlds.is_empty() || entry.worlds.contains(&world)));
+        if !there.any(|entry| doc.is_empty() || entry.says.contains(doc.lines().next().unwrap_or_default().trim())) {
             missing.push(format!("{world} {name}"));
         }
     };
@@ -130,8 +130,8 @@ fn the_name_at_the_cursor_is_found_in_scripts_and_in_scenes() {
     assert_eq!(found(script, "vec2").as_deref(), Some("vec2"));
     assert_eq!(found(script, "qqqq"), None);
     assert_eq!(found(script, "Door"), None);
-    let scene = "scene 2d Yard {\n    Door: {\n        position: (0, 0),\n        Sprite2D: {\n            texture: \"door.png\",\n        },\n    },\n}\n";
-    assert_eq!(found(scene, "texture").as_deref(), Some("Sprite2D.texture"));
+    let scene = "scene 2d\n\nentity Door {\n    position: (0, 0),\n    Sprite2D look {\n        asset: \"door.png\",\n    },\n}\n";
+    assert_eq!(found(scene, "asset").as_deref(), Some("Sprite2D.asset"));
     assert_eq!(found(scene, "Sprite2D").as_deref(), Some("Sprite2D"));
     assert_eq!(found(scene, "position").as_deref(), Some("position"), "what an entity has besides its components");
     let all = Reference::get();

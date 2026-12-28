@@ -342,6 +342,9 @@ impl<'a> Reads<'a> {
         } else if let Some(language) = line.strip_prefix("```") {
             self.keep(line);
             self.fence = Some((language.starts_with("hor"), Vec::new()));
+        } else if line.starts_with("<!--") {
+            // For whoever writes the guide.
+            self.end_of_text();
         } else if line.starts_with('#') {
             let level = line.bytes().take_while(|byte| *byte == b'#').count();
             self.heading(level, line[level..].trim());
