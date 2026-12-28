@@ -709,7 +709,8 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     paint_panel(ctx, panel, hits);
     let hit = |press| Hit::View3D(Chip::Clip(press));
     let (left, width) = (panel.x + 12.0, panel.width - 24.0);
-    let title = fit(ctx.font, &format!("Clip for {}", trial.entity), 13.0, width);
+    let title = format!("Clip for {}", trial.entity);
+    let title = fit(ctx.font, &title, 13.0, width);
     label(ctx.canvas, ctx.font, &title, left, panel.y + 10.0, ctx.theme.text);
 
     let (which, clips) = trial.clips();
