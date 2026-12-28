@@ -173,6 +173,36 @@ fn everything_that_went_back_to_its_default_can_come_back() {
 }
 
 #[test]
+fn ai_that_was_turned_off_stays_off_when_all_settings_are_reset() {
+    let mut shown = Shown::new("ai-stays-off");
+    shown.enter("no_ai", Value::Bool(true));
+    shown.enter("tab_size", Value::Number(3.0));
+    shown.panel().take_events();
+    // As the menu of the page asks for it.
+    shown.panel().page_mut().ask_reset_all();
+    shown.frame();
+    let settings = |shown: &mut Shown| (shown.panel().settings.borrow().no_ai, shown.panel().settings.borrow().tab_size);
+    assert_eq!(settings(&mut shown), (true, HexSettings::default().tab_size));
+    assert_eq!(shown.value("no_ai"), Value::Bool(true));
+    let said = SettingsPanelEvent::CanTakeBack { message: "1 setting is back to its default. AI features stay off.".to_owned() };
+    assert!(shown.panel().take_events().contains(&said));
+    assert!(shown.file("settings.hor").contains("no_ai: true"));
+    shown.panel().take_back();
+    assert_eq!(settings(&mut shown), (true, 3));
+
+    // With nothing else to reset it says so too.
+    shown.enter("tab_size", Value::Number(f64::from(HexSettings::default().tab_size)));
+    shown.panel().take_events();
+    shown.panel().page_mut().ask_reset_all();
+    shown.frame();
+    assert_eq!(shown.foot(), "AI features stay off.");
+    // Its own row turns AI on again.
+    assert!(shown.panel().page_mut().reset("no_ai"));
+    shown.frame();
+    assert!(!settings(&mut shown).0);
+}
+
+#[test]
 fn a_look_of_ones_own_can_become_a_preset() {
     let mut shown = Shown::new("preset");
     let row = |shown: &mut Shown| shown.panel().page().setting(looks::PRESET).expect("the presets").clone();
