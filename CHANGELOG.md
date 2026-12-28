@@ -12,7 +12,7 @@ Changes in Hex, by version.
 - **Not imported:** keyboard shortcuts, chats, sign-ins, API keys, extensions and their settings, and trusted folders. These files stay in the old folder and aren't deleted. An import of keyboard shortcuts is planned for 5.1.
 - **Not available in 5.0:** Hex Link and Persistent Process.
 - **Portable copies** can't update themselves. Download 5.0 separately.
-- **Packages:** 5.0 is available for Windows on x64.
+- **Packages:** 5.0 is available for Windows on x64 and Linux on x64.
 
 ### Projects
 
@@ -41,5 +41,6 @@ Changes in Hex, by version.
 - Screen readers aren't supported yet.
 - The installer isn't signed. Windows may show a warning.
 - Linux was only tested on Ubuntu, Fedora and Arch in WSL, not on a computer with a native graphics driver.
+- In WSL, publishing a game with baked light can crash. Set `WGPU_BACKEND=vulkan` before you start Hex.
 - The API key for edit predictions is only kept until Hex is closed, because Hex has no secure storage for it yet. Enter it again after each start.
 - In Git Bash, the first key after resizing the terminal can be lost.
