@@ -263,6 +263,11 @@ impl HexApp {
         let window = self.engine_state.publish?;
         engine_ui!(ref self).get::<PublishForm>(window.body)?.place_of(id)
     }
+
+    #[cfg(test)]
+    pub(in crate::app) fn publish_how_far(&self) -> String {
+        self.engine_state.publishing.as_ref().map_or_else(|| "not open".to_owned(), Publishing::how_far)
+    }
 }
 
 #[cfg(test)]

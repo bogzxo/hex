@@ -80,6 +80,15 @@ impl Both {
         self.window().app()
     }
 
+    /// Frames until something is so, or for ten seconds. What is saved is written beside the frames, so a disk may take its time.
+    fn until(&mut self, is_so: impl Fn(&Self) -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !is_so(self) && std::time::Instant::now() < end {
+            self.frames(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// So many frames of both windows, which open and close as Hex asks for it.
     pub(super) fn frames(&mut self, count: usize) {
         for _ in 0..count {
@@ -192,13 +201,13 @@ fn a_key_belongs_to_the_window_it_is_pressed_in() {
     // The same with saving, in both directions.
     both.move_to(3);
     press(both.engine(), SAVE);
-    both.frames(5);
+    both.until(|both| both.scene_on_disk().contains("(3, 0, 0)"));
     assert!(both.scene_on_disk().contains("(3, 0, 0)"), "{}", both.scene_on_disk());
     let script = both.folder.join("project/Turn.hor");
     assert_eq!(fs::read_to_string(&script).expect("the script"), TEXT, "the script isn't saved from there");
     both.move_to(4);
     press(&mut both.code, SAVE);
-    both.frames(5);
+    both.until(|both| fs::read_to_string(both.folder.join("project/Turn.hor")).is_ok_and(|text| text == changed));
     assert_eq!(fs::read_to_string(&script).expect("the script"), changed);
     assert!(both.scene_on_disk().contains("(3, 0, 0)"), "the scene isn't saved from there");
 
