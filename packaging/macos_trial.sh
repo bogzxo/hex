@@ -90,10 +90,15 @@ ok "from a browser: hidl starts without the mark" is_version
 
 # Hex itself. Each start draws its window into a file and ends by itself.
 path="$app/Resources/bin:/usr/bin:/bin"
+# With `every` set there is a screenshot after every so many seconds until then, name_000.png and so on.
 show() {
-  local name=$1 after=$2
+  local name=$1 after=$2 when=$2 last=$shots/$1.png
   shift 2
-  person env HORIZON_SCREENSHOT="$shots/$name.png@$after" HORIZON_QUIT_AFTER="$((after + 5))" HORIZON_WINDOW_SIZE=1600x1000 \
+  if [ -n "${every:-}" ]; then
+    when="$every+$((after / every))x$every"
+    last=$(printf '%s/%s_%03d.png' "$shots" "$name" $((after / every - 1)))
+  fi
+  person env HORIZON_SCREENSHOT="$shots/$name.png@$when" HORIZON_QUIT_AFTER="$((after + 5))" HORIZON_WINDOW_SIZE=1600x1000 \
     hex --window "$@" > "$shots/$name.txt" 2>&1 &
   local hex_id=$! left=$((after + 90))
   while kill -0 "$hex_id" 2> /dev/null; do
@@ -102,7 +107,7 @@ show() {
     sleep 1
   done
   wait "$hex_id" || { echo "Hex ended with $?"; tail -20 "$shots/$name.txt"; return 1; }
-  [ -s "$shots/$name.png" ] || { echo "no screenshot"; tail -20 "$shots/$name.txt"; return 1; }
+  [ -s "$last" ] || { echo "no screenshot"; tail -20 "$shots/$name.txt"; return 1; }
 }
 mkdir -p "$W/projects"
 cp -R "$hex/samples/super_solstice" "$W/projects/platformer"
@@ -111,7 +116,12 @@ ok "Hex shows its start screen" show start 8
 ok "Hex opens a file" show file 8 --folder "$W/projects/Shelf" --open "$W/projects/Shelf/scripts/Main.hor"
 ok "Hex opens a 2D game" show game 15 --face engine --folder "$W/projects/platformer"
 cp -R "$hex/../horizon/rust/tests/markers3d_fixture" "$W/projects/scene"
-ok "Hex opens a 3D scene" show scene 25 --face engine --folder "$W/projects/scene" --open "$W/projects/scene/scenes/Main.scene.hor"
+# The test it comes from has no sound for the birds, which Hex would show as an error.
+mkdir -p "$W/projects/scene/assets/audio"
+python3 -c 'import sys, wave
+with wave.open(sys.argv[1], "wb") as to: to.setparams((1, 2, 44100, 0, "NONE", "")); to.writeframes(bytes(88200))' "$W/projects/scene/assets/audio/birds.wav"
+# A Mac without a graphics card of its own compiles the shaders for minutes at the first start. The screenshots tell how long.
+every=5 ok "Hex opens a 3D scene" show scene 300 --face engine --folder "$W/projects/scene" --open "$W/projects/scene/scenes/Main.scene.hor"
 starts_from_finder() { open -n -W -g --env HOME="$home" --env HORIZON_QUIT_AFTER=6 --env HORIZON_AUDIO=off "$there/HexRS.app"; }
 ok "Hex starts as the Finder starts it" starts_from_finder
 
