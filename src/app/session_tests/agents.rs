@@ -54,14 +54,14 @@ fn runner(root: &Path) {
 }
 
 /// A chat, and the way to the tools for the program behind it.
-struct Agent {
-    chat: u64,
+pub(super) struct Agent {
+    pub(super) chat: u64,
     access: ToolsAccess,
     folder: PathBuf,
 }
 
 impl Agent {
-    fn new(window: &mut Window, folder: &Path, mode: PermissionMode) -> Self {
+    pub(super) fn new(window: &mut Window, folder: &Path, mode: PermissionMode) -> Self {
         let app = app(window);
         let chat = app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 0);
         app.agentic_state.fleet.chat_mut(chat).expect("a chat").mode = mode;
@@ -72,7 +72,7 @@ impl Agent {
     }
 
     /// Calls a tool and lets the window go on until there is an answer.
-    fn asks(&self, window: &mut Window, tool: &str, arguments: Value, mut meanwhile: impl FnMut(&mut HexApp)) -> Answer {
+    pub(super) fn asks(&self, window: &mut Window, tool: &str, arguments: Value, mut meanwhile: impl FnMut(&mut HexApp)) -> Answer {
         let Value::Object(asked) = arguments.clone() else { panic!("arguments are an object") };
         let (address, ticket, folder, name) = (self.access.address.clone(), self.access.ticket.clone(), self.folder.clone(), tool.to_owned());
         let call = std::thread::spawn(move || link::call(&address, Some(&ticket), &folder, &name, asked, &Cancel::default()));
@@ -90,7 +90,7 @@ impl Agent {
 
     /// Calls a tool that has to work.
     #[track_caller]
-    fn call(&self, window: &mut Window, tool: &str, arguments: Value) -> String {
+    pub(super) fn call(&self, window: &mut Window, tool: &str, arguments: Value) -> String {
         let answer = self.asks(window, tool, arguments, |_| {});
         assert!(!answer.failed, "{tool}: {}", answer.said());
         answer.said()
@@ -105,13 +105,13 @@ fn allows(app: &mut HexApp) {
 }
 
 #[track_caller]
-fn says(answer: &str, parts: &[&str]) {
+pub(super) fn says(answer: &str, parts: &[&str]) {
     for part in parts {
         assert!(answer.contains(part), "no {part:?} in:\n{answer}");
     }
 }
 
-fn open(folder: &Path) -> (Window, PathBuf) {
+pub(super) fn open(folder: &Path) -> (Window, PathBuf) {
     let project = folder.join("game");
     if !project.exists() {
         runner(&project);

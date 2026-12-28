@@ -22,11 +22,12 @@ impl HexApp {
     /// Compares the scenes of the selected chat with what they were before it, if it has changed anything since the last time.
     /// One that somebody else has changed too can't be compared, and shows its lines.
     pub(super) fn agentic_compare_scenes(&mut self) {
-        let changes = self.agentic_state.fleet.selected_chat().map(|chat| chat.changes.as_slice()).unwrap_or_default();
-        if self.agentic_state.scenes.from == changes {
+        let fleet = &self.agentic_state.fleet;
+        let changes = fleet.selected.map(|id| fleet.families().changes(id)).unwrap_or_default();
+        if self.agentic_state.scenes.from.iter().eq(changes.iter().copied()) {
             return;
         }
-        let changes = changes.to_vec();
+        let changes: Vec<FileChange> = changes.into_iter().cloned().collect();
         let mut paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).filter(|path| is_entity_document(Path::new(path))).collect();
         paths.sort_unstable();
         paths.dedup();

@@ -193,3 +193,77 @@ fn a_try_of_many_is_said_and_the_last_one_is_the_end_of_the_turn() {
     assert_eq!(events(&mut codex, &error(true)), [DriverEvent::Retry("Reconnecting... 2/5. It tries again.".into())]);
     assert!(events(&mut codex, &error(false)).is_empty(), "the turn says it itself");
 }
+
+/// A line of the conversation of one of its agents.
+fn theirs(thread: &str, method: &str, params: &Value) -> String {
+    news(method, params).replace("\"t-1\"", &format!("\"{thread}\""))
+}
+
+fn starts(thread: &str, path: &str) -> String {
+    news("item/started", &json!({ "item": { "type": "subAgentActivity", "id": "c-1", "kind": "started", "agentThreadId": thread, "agentPath": path } }))
+}
+
+fn began(id: &str, of: Option<&str>, name: &str) -> DriverEvent {
+    DriverEvent::HelperBegan { id: id.into(), of: of.map(str::to_owned), name: name.into(), task: String::new() }
+}
+
+fn over(thread: &str, turn: &str, status: &str) -> String {
+    theirs(thread, "turn/completed", &json!({ "turn": { "id": turn, "status": status, "error": null } }))
+}
+
+#[test]
+fn an_agent_of_its_own_is_followed_from_its_name_to_its_answer() {
+    let of = |event| DriverEvent::Of("h-1".into(), Box::new(event));
+    let (mut codex, _) = codex(None, ask("count", PermissionMode::Auto));
+    assert_eq!(events(&mut codex, &starts("h-1", "/root/line_count")), [began("h-1", None, "Line count")]);
+    assert_eq!(events(&mut codex, &starts("h-1", "/root/line_count").replace("item/started", "item/completed")), [], "it says each thing twice");
+    assert_eq!(events(&mut codex, &theirs("h-1", "turn/started", &json!({ "turn": { "id": "u-2" } }))), []);
+    let runs = json!({ "item": { "type": "commandExecution", "id": "e-1", "command": "pwsh -c 'wc a.txt'", "commandActions": [{ "type": "unknown", "command": "wc a.txt" }] } });
+    assert_eq!(events(&mut codex, &theirs("h-1", "item/started", &runs)), [of(DriverEvent::Tool("Run wc a.txt".into()))]);
+    let asks = r#"{"method":"item/commandExecution/requestApproval","id":7,"params":{"threadId":"h-1","itemId":"e-1","command":"wc a.txt"}}"#;
+    let question = Question { number: 1, says: "wants to run `wc a.txt`".into(), about: About::Command("wc a.txt".into()) };
+    assert_eq!(events(&mut codex, asks), [of(DriverEvent::Asks(question))]);
+    let says = |text: &str| json!({ "item": { "type": "agentMessage", "id": "m-1", "text": text } });
+    assert_eq!(events(&mut codex, &theirs("h-1", "item/completed", &says("3"))), [of(DriverEvent::Text("3".into()))]);
+    // One of its agents begins one, and the path says so.
+    let below = theirs("h-1", "item/started", &json!({ "item": { "type": "subAgentActivity", "id": "c-2", "kind": "started", "agentThreadId": "h-2", "agentPath": "/root/line_count/words" } }));
+    assert_eq!(events(&mut codex, &below), [began("h-2", Some("h-1"), "Words")]);
+    let done = |id: &str, answer: Option<&str>| DriverEvent::HelperEnded { id: id.into(), state: ChatState::Done, answer: answer.map(str::to_owned) };
+    assert_eq!(events(&mut codex, &over("h-1", "u-2", "completed")), [done("h-1", Some("3"))]);
+    // The turn is over, and one still works.
+    assert_eq!(events(&mut codex, OVER), []);
+    assert_eq!(events(&mut codex, &over("h-2", "u-3", "completed")), [done("h-2", None), DriverEvent::Finished { code: Some(0) }]);
+}
+
+#[test]
+fn whoever_stops_the_chat_stops_its_agents_too() {
+    let (mut codex, _) = codex(None, ask("count", PermissionMode::Auto));
+    for (thread, path, turn) in [("h-1", "/root/first", "u-2"), ("h-2", "/root/second", "u-3")] {
+        events(&mut codex, &starts(thread, path));
+        events(&mut codex, &theirs(thread, "turn/started", &json!({ "turn": { "id": turn } })));
+    }
+    let mut out = Out::default();
+    assert!(codex.stop_helper("h-1", &mut out) && !codex.stop_helper("h-3", &mut out));
+    assert_eq!((text(&out.lines[0], "/method"), &out.lines[0]["params"]), (Some("turn/interrupt"), &json!({ "threadId": "h-1", "turnId": "u-2" })));
+    let stopped = |id: &str| DriverEvent::HelperEnded { id: id.into(), state: ChatState::Stopped, answer: None };
+    assert_eq!(events(&mut codex, &over("h-1", "u-2", "interrupted")), [stopped("h-1")]);
+    let mut out = Out::default();
+    codex.stop(&mut out);
+    let whom: Vec<_> = out.lines.iter().map(|line| text(line, "/params/threadId")).collect();
+    assert_eq!(whom, [Some("t-1"), Some("h-2")]);
+    assert_eq!(events(&mut codex, &OVER.replace("completed\",\"error", "interrupted\",\"error")), []);
+    assert_eq!(events(&mut codex, &over("h-2", "u-3", "interrupted")), [stopped("h-2"), DriverEvent::Finished { code: None }]);
+}
+
+#[test]
+fn the_reason_of_a_no_goes_into_the_turn_behind_it() {
+    let (mut codex, _) = codex(None, ask("run it", PermissionMode::Auto));
+    let asks = r#"{"method":"item/commandExecution/requestApproval","id":7,"params":{"threadId":"t-1","itemId":"e-1","command":"ls"}}"#;
+    events(&mut codex, asks);
+    let mut out = Out::default();
+    codex.answer(1, &Reply::Because("Use another folder.".into()), &mut out);
+    assert_eq!(out.lines[0], json!({ "id": 7, "result": { "decision": "decline" } }));
+    assert_eq!(text(&out.lines[1], "/method"), Some("turn/steer"));
+    let said = text(&out.lines[1], "/params/input/0/text").unwrap_or_default();
+    assert!(said.contains("not from the person. The command was not run. Use another folder."), "{said}");
+}

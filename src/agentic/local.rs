@@ -35,7 +35,7 @@ const LEFT_OUT: &str = "(This answer was taken out to save room. Call the tool a
 const STOPPED: &str = "stopped";
 
 /// The tools, the most useful first. A model with little room gets those that fit.
-const BY_USE: [&str; 29] = [
+const BY_USE: [&str; 30] = [
     "read_file",
     "search",
     "edit_file",
@@ -62,8 +62,9 @@ const BY_USE: [&str; 29] = [
     "assets",
     "history",
     "debug",
+    "agents",
     "show",
-    "measure_frame",
+    "measure",
     "film",
 ];
 
@@ -433,7 +434,7 @@ fn run_tool(access: &ToolsAccess, request: &TurnRequest, call: &Call, tell: &Tel
         Ok(arguments) => arguments,
         Err(why) => return Answer::error(format!("The arguments aren't a JSON object, {why}. Nothing was done.")),
     };
-    tell.tell(DriverEvent::HexTool);
+    tell.tell(DriverEvent::hex_tool(&call.name, &arguments));
     link::call(&access.address, Some(&access.ticket), &request.folder, &call.name, arguments, stop).unwrap_or_else(|why| Answer::error(format!("Hex doesn't answer, {why}.")))
 }
 

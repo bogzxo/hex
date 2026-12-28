@@ -49,6 +49,8 @@
 //!                          that is there. `allow nothing` always says no, and `allow` alone leaves them open
 //! without_tools            programs that are started from here on get no tools of Hex
 //! tell Do it               say something to the agent in front, also while it works. `tell @task.txt` says what is in a file
+//! call play {"do": "start"}   call a tool of Hex as the program of the chat in front would, and print the answer. No model is asked.
+//!                          `call debug @ask.json` takes what it is given from a file, and images go to the folder of the script
 //! until done 900           wait until no agent is at work. After so many seconds they are stopped. Also `until asks 60`, `until words 60` and
 //!                          `until steps 5 60`, which only go on after that time
 //! stop                     stop the agent in front
@@ -454,10 +456,14 @@ impl Hex {
         let Some(rule) = self.chats.rule.clone() else { return };
         let questions = self.code().app().chat_questions();
         let Some((asks, answer)) = questions.iter().find_map(|asks| Some((asks, rule.answer(asks)?))) else { return };
-        self.code().app().chat_answers(asks.number, answer);
+        let why = rule.why_not(asks);
+        match &why {
+            Some(why) => self.code().app().chat_sends_back(asks.number, why),
+            None => self.code().app().chat_answers(asks.number, answer),
+        }
         let told = self.chats.told.map(|told| told.elapsed().as_millis() as u64);
         self.chats.asked.push(serde_json::json!({
-            "at_ms": told, "chat": asks.chat, "about": format!("{:?}", asks.kind), "asks": asks.says, "code": asks.code, "answer": asks.answers.get(answer),
+            "at_ms": told, "chat": asks.chat, "about": format!("{:?}", asks.kind), "asks": asks.says, "code": asks.code, "answer": asks.answers.get(answer), "why": why,
         }));
     }
 
@@ -479,6 +485,33 @@ impl Hex {
         let begun = self.code().app().chat_begins(words.first().expect("a program"), given("model="), given("effort="), mode);
         self.chats.front = Some(begun.unwrap_or_else(|why| panic!("{why}")));
         self.frame();
+    }
+
+    fn call(&mut self, rest: &str) {
+        let (tool, given) = rest.split_once(' ').unwrap_or((rest, "{}"));
+        let given = given.trim().strip_prefix('@').map_or_else(|| given.to_owned(), |file| std::fs::read_to_string(file.trim()).expect("a file with the arguments"));
+        let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str(&given) else { panic!("the arguments of {tool} are no JSON object: {given}") };
+        // The gate learns the mode of the chat once a frame.
+        self.frame();
+        let began = Instant::now();
+        let call = self.code().app().chat_calls(tool, arguments).expect("a chat and a way to the tools");
+        while !call.is_finished() {
+            self.answer_agents();
+            self.frame();
+        }
+        println!("> {tool} {given}");
+        match call.join().expect("no panic") {
+            Ok(answer) => {
+                println!("{}{}", if answer.failed { "FAILED " } else { "" }, answer.said());
+                for (at, (mime, bytes)) in answer.images().enumerate() {
+                    let name = format!("{tool}-{}-{at}.{}", began.elapsed().as_millis(), mime.rsplit('/').next().unwrap_or("png"));
+                    std::fs::write(&name, bytes).expect("a file for the image");
+                    println!("  image {name}");
+                }
+            }
+            Err(why) => println!("FAILED {why}"),
+        }
+        println!("  after {:.1} s", began.elapsed().as_secs_f32());
     }
 
     fn until(&mut self, words: &[&str]) {
@@ -676,6 +709,7 @@ impl Hex {
                 self.frame();
             }
             "until" => self.until(&words),
+            "call" => self.call(rest),
             "stop" => self.code().app().chat_stops(),
             "undo" => println!("  {}", self.code().app().chat_undoes()),
             "reject_all" => println!("  {}", self.code().app().chat_rejects_all()),

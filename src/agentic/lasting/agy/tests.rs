@@ -81,7 +81,7 @@ fn its_words_tools_and_changes_arrive_and_two_prompts_are_one_turn() {
     assert!(matches!(&there[..], [DriverEvent::Tool(_), DriverEvent::Change { path, old, new, .. }] if path.ends_with("a.txt") && old == "hello" && new == "bye"));
     assert_eq!(events(&mut agy, &says("Done.")), [DriverEvent::Text("Done.".into())]);
     let tool = call("call_mcp_tool", "execute", "MCP Tool problems", &json!({ "ServerName": SERVER, "ToolName": "problems", "Arguments": {} }));
-    assert_eq!(events(&mut agy, &update(&tool)), [DriverEvent::HexTool]);
+    assert_eq!(events(&mut agy, &update(&tool)), [DriverEvent::HexTool { tool: "problems".into(), says: "Looks for problems in the project".into() }]);
     let mut out = Out::default();
     agy.say(ask("and that", PermissionMode::Auto), &mut out);
     // It ends the first prompt at once and answers both in the second.
@@ -151,4 +151,50 @@ fn it_counts_what_is_new_since_the_last_count_of_the_turn() {
     let used = |tokens, again, context| [DriverEvent::Used(Used { tokens, again, context, fits: 1_048_576 })];
     assert_eq!(hears(&mut agy, &usage(15_000, 300, 0, 15_300)).events, used(15_300, 0, 15_300));
     assert_eq!(hears(&mut agy, &usage(17_000, 400, 13_000, 15_600)).events, used(2_100, 13_000, 15_600));
+}
+
+#[test]
+fn an_agent_of_its_own_is_known_by_the_words_of_its_task() {
+    let of = |call: &str, event| DriverEvent::Of(call.into(), Box::new(event));
+    let (mut agy, _) = agy(None, ask("count", PermissionMode::Auto));
+    hears(&mut agy, SESSION);
+    let starts = |id: &str, file: &str| {
+        let input = json!({ "Prompt": format!("Count the lines of `{file}` with one command."), "Role": "Line Counter", "TypeName": "self" });
+        update(&json!({ "sessionUpdate": "tool_call", "toolCallId": id, "name": "invoke_subagent", "status": "in_progress", "kind": "other", "title": "Run invoke_subagent", "rawInput": input }))
+    };
+    let began = |id: &str, file: &str| DriverEvent::HelperBegan { id: id.into(), of: None, name: "Line Counter".into(), task: format!("Count the lines of `{file}` with one command.") };
+    assert_eq!(events(&mut agy, &starts("c-1", "notes.txt")), [began("c-1", "notes.txt")]);
+    assert_eq!(events(&mut agy, &starts("c-1", "notes.txt").replace("tool_call\"", "tool_call_update\"")), [], "that it is called is all that this says");
+    assert_eq!(events(&mut agy, &starts("c-2", "lamps.txt")), [began("c-2", "lamps.txt")]);
+    // The second one is the first to do something.
+    let mut runs = call("run_command", "execute", "wc lamps.txt", &json!({ "CommandLine": "wc lamps.txt" }));
+    runs["toolCallId"] = json!("77fc:call_1");
+    assert_eq!(events(&mut agy, &update(&runs)), [of("c-2", DriverEvent::Tool("Run wc lamps.txt".into()))]);
+    let question = Question { number: 1, says: "wants to run `wc lamps.txt`".into(), about: About::Command("wc lamps.txt".into()) };
+    assert_eq!(events(&mut agy, &permission(&runs)), [of("c-2", DriverEvent::Asks(question))]);
+    // Only one is left for the other name, whatever it says.
+    let mut other = call("run_command", "execute", "ls", &json!({ "CommandLine": "ls" }));
+    other["toolCallId"] = json!("1ee4:call_1");
+    assert_eq!(events(&mut agy, &update(&other)), [of("c-1", DriverEvent::Tool("Run ls".into()))]);
+    // A no to one of them ends only the work of that one, so the chat has nothing to say about it.
+    agy.answer(1, &Reply::No, &mut Out::default());
+    let ended = |id: &str| DriverEvent::HelperEnded { id: id.into(), state: ChatState::Done, answer: None };
+    assert_eq!(events(&mut agy, r#"{"jsonrpc":"2.0","result":{"stopReason":"end_turn"},"id":3}"#), [ended("c-1"), ended("c-2"), DriverEvent::Finished { code: Some(0) }]);
+}
+
+#[test]
+fn a_no_with_a_reason_is_followed_by_the_reason() {
+    let over = |id: u64| json!({ "jsonrpc": "2.0", "result": { "stopReason": "end_turn" }, "id": id }).to_string();
+    let (mut agy, _) = agy(None, ask("run it", PermissionMode::Auto));
+    hears(&mut agy, SESSION);
+    events(&mut agy, &permission(&call("run_command", "execute", "mkdir /tmp/a", &json!({ "CommandLine": "mkdir /tmp/a" }))));
+    let mut out = Out::default();
+    agy.answer(1, &Reply::Because("Use another folder.".into()), &mut out);
+    assert_eq!(out.lines[0]["result"]["outcome"]["optionId"], "deny");
+    let said = text(&out.lines[1], "/params/prompt/0/text").unwrap_or_default();
+    assert!(said.contains("The command was not run. Use another folder."), "{said}");
+    // It ends its work with the no, and goes on with the second words.
+    assert_eq!(events(&mut agy, &over(3)), []);
+    assert_eq!(events(&mut agy, &update(&json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Then there." } }))), [DriverEvent::Text("Then there.".into())]);
+    assert_eq!(events(&mut agy, &over(4)), [DriverEvent::Finished { code: Some(0) }]);
 }

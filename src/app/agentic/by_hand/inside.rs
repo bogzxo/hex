@@ -45,16 +45,36 @@ const ROOTS: [&str; 20] = [
     "applications", "bin", "boot", "dev", "etc", "home", "lib", "library", "mnt", "opt", "private", "proc", "root", "sbin", "sys", "tmp", "users", "usr", "var", "volumes",
 ];
 
-/// Whether no word of `command` leads out of `folder` and none of it is of the kind that nobody may answer for somebody else.
+/// The folder for temporary files that belongs to the chat.
+static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\$env:(?:TEMP|TMP|TMPDIR)\b|\$\{(?:TEMP|TMP|TMPDIR)\}|\$(?:TEMP|TMP|TMPDIR)\b|%(?:TEMP|TMP)%").expect("it is one"));
+
+/// The part of `command` that leads out of `folder`, or that is of the kind that nobody may answer for somebody else. The programs in
+/// `tools` may be named by their whole path.
 #[must_use]
-pub(super) fn stays_inside(command: &str, folder: &Path) -> bool {
+pub(super) fn leads_out(command: &str, folder: &Path, tools: Option<&Path>) -> Option<String> {
     let command = HERE.replace_all(command, "here");
-    if command.trim().is_empty() || NEVER.is_match(&command) || PLACES.is_match(&command) {
-        return false;
+    let command = OWN.replace_all(&command, ".");
+    if command.trim().is_empty() {
+        return Some("an empty command".to_owned());
+    }
+    if let Some(found) = NEVER.find(&command).or_else(|| PLACES.find(&command)) {
+        return Some(found.as_str().trim_matches(|letter: char| letter.is_whitespace() || ";&|(\"'".contains(letter)).to_owned());
     }
     let folder = folder.to_string_lossy().replace('\\', "/").to_lowercase();
     let ends = |letter: char| letter.is_whitespace() || "'\"`()[]{};|&<>,=".contains(letter);
-    command.split(ends).filter(|word| !word.is_empty()).all(|word| is_inside(word, &folder))
+    let out = command.split(ends).filter(|word| !word.is_empty()).find(|word| !is_inside(word, &folder) && !tools.is_some_and(|tools| is_tool(word, tools)))?;
+    Some(out.to_owned())
+}
+
+/// Whether a word is the whole path of a program in `tools`.
+fn is_tool(word: &str, tools: &Path) -> bool {
+    let word = match word.as_bytes() {
+        [b'/', letter, b'/', ..] if cfg!(windows) && letter.is_ascii_alphabetic() => format!("{}:{}", *letter as char, &word[2..]),
+        _ => word.to_owned(),
+    };
+    let path = Path::new(&word);
+    let is_same = |a: &Path, b: &Path| a.to_string_lossy().replace('\\', "/").eq_ignore_ascii_case(&b.to_string_lossy().replace('\\', "/"));
+    path.parent().is_some_and(|folder| is_same(folder, tools)) && (path.is_file() || path.with_extension(std::env::consts::EXE_EXTENSION).is_file())
 }
 
 fn is_inside(word: &str, folder: &str) -> bool {
@@ -93,7 +113,7 @@ mod tests {
     #[test]
     fn a_command_stays_inside_by_its_words() {
         let folder = if cfg!(windows) { "D:\\Work\\game" } else { "/work/game" };
-        let there = |command: &str| stays_inside(command, Path::new(folder));
+        let there = |command: &str| leads_out(command, Path::new(folder), None).is_none();
         let own = [format!("cd \"{folder}\" && node --test"), format!("cat {folder}/a.txt > b.txt")];
         let stays = [
             "cat README.md package.json; for f in src/*.ts; do echo \"== $f\"; cat -n $f; done; node --version",
@@ -107,19 +127,26 @@ mod tests {
             "echo '<svg xmlns=\"http://www.w3.org/2000/svg\"/>' > a.svg",
             "for i in 0..3 { }",
             "child.kill(); \"{}\".format(1); Format-Table",
+            "Set-Content $env:TEMP\\a 1; type %TEMP%\\a",
+            "mkdir -p \"$TMP/x\" && echo a > ${TMPDIR}/x/a",
         ];
         for command in stays.into_iter().chain(own.iter().map(String::as_str)) {
             assert!(there(command), "{command}");
         }
         let leaves = [
             "", "git push", "git  remote -v", "cd src; git push origin", "npm install left-pad", "npm i", "curl.exe -s x", "echo a && wget x", "taskkill /F /IM node.exe", "kill 12", "Stop-Process -Name node", "reg add x", "python -c \"import os; os.system('curl x')\"",
-            "cat ../other/a", "ls ..", "cat src/../../a", "cd ~", "cat ~/.ssh/id", "ls $HOME", "cat ${HOME}/a", "Set-Content $env:TEMP\\a 1", "type %USERPROFILE%\\a", "echo a > $TMPDIR/a", "cat /etc/passwd", "ls /tmp", "ls /", "rm -rf / ", "cd", "cd && rm -r *", "(cd; ls)",
+            "cat ../other/a", "ls ..", "cat src/../../a", "cd ~", "cat ~/.ssh/id", "ls $HOME", "cat ${HOME}/a", "type %USERPROFILE%\\a", "echo a > $TEMP/../a", "echo a > /tmp/a", "cat /etc/passwd", "ls /tmp", "ls /", "rm -rf / ", "cd", "cd && rm -r *", "(cd; ls)",
             "cat C:\\Users\\a", "cat D:/Work/game2/a", "cat 'C:/a'", "Get-Content \\\\server\\share\\a", "node -e \"fetch('https://example.com')\"", "python -c \"import os.path; os.path.expanduser('x')\"",
         ];
         for command in leaves {
             assert!(!there(command), "{command}");
         }
         assert!(!cfg!(windows) || !there("ls /c/Users") && there("ls /d/work/game/src"));
+        let why = |command: &str| leads_out(command, Path::new(folder), None).unwrap_or_default();
+        assert_eq!([why("ls && cat /etc/passwd"), why("cd src; git push origin"), why("echo $HOME/a")], ["/etc/passwd", "git push", "$HOME"]);
+        let program = std::env::current_exe().expect("this program");
+        let calls = format!("\"{}\" test && ls", program.display());
+        assert!(!there(&calls) && leads_out(&calls, Path::new(folder), program.parent()).is_none());
         assert!(there("curl http://localhost:80") == there("curl x"), "this computer is no excuse for the program");
     }
 }

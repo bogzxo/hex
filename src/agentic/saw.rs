@@ -30,10 +30,10 @@ pub struct Frames {
     pub at_ms: u64,
 }
 
-/// What `measure_frame` told in this chat.
+/// What `measure` told in this chat.
 #[must_use]
 pub fn frames(chat: &Chat) -> Option<Frames> {
-    let measured = |message: &'_ Message| message.step.as_ref().is_some_and(|step| step.tool == "measure_frame" && frame_of(&step.answer).is_some());
+    let measured = |message: &'_ Message| message.step.as_ref().is_some_and(|step| step.tool == "measure" && frame_of(&step.answer).is_some());
     let last_at = chat.messages.iter().rposition(measured)?;
     let last = chat.messages[last_at].step.as_ref()?;
     // The first line says which scene it was, and how large.
@@ -52,7 +52,7 @@ pub fn frames(chat: &Chat) -> Option<Frames> {
         rows.push(("Everything else".to_owned(), rest));
     }
     rows.push(("Whole frame".to_owned(), [before.map(|(whole, _)| whole), Some(whole)]));
-    let says = sentence(&last.says.replace("Measured the ", "").replace('`', ""));
+    let says = sentence(&last.says.replace("Measured the time", "Frame").replace('`', ""));
     Some(Frames { says, rows, at_ms: chat.messages[last_at].at_ms })
 }
 
@@ -106,8 +106,8 @@ pub fn runs(chat: &Chat) -> Option<&'static str> {
     match step.tool.as_str() {
         "run_tests" => Some("The tests are running"),
         "build" => Some("It is being built"),
-        "measure_frame" if frames(chat).is_some() => Some("The frame is being measured again"),
-        "measure_frame" => Some("The frame is being measured"),
+        "measure" if frames(chat).is_some() => Some("The frame is being measured again"),
+        "measure" => Some("The frame is being measured"),
         _ => None,
     }
 }
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_frame_is_compared_with_the_first_one_from_the_same_place() {
         let answer = |whole: &str, passes: &str| format!("street.scene.hor, 1920 by 1080 pixels:\nGPU {whole} ms, 99 of 100 below 9.00 ms, slowest 9.50 ms\nCPU 1.00 ms, 99 of 100 below 1.00 ms, slowest 1.00 ms, to draw it without the scripts\nms by pass: {passes}\n90 draw calls");
-        let measure = |camera: &str, answer: String, at| step("measure_frame", json!({ "camera": camera }), &answer, false, at);
+        let measure = |camera: &str, answer: String, at| step("measure", json!({ "camera": camera }), &answer, false, at);
         let mut fleet = Fleet::default();
         let id = fleet.new_chat(ProviderKind::ClaudeCode, 0);
         let chat = fleet.chat_mut(id).expect("the chat");

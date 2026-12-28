@@ -128,7 +128,7 @@ fn the_model_on_this_computer_calls_the_tools_and_answers_with_what_they_say() {
     let events = run_to_end(&trial.request, &Talk::new());
 
     assert_eq!(said(&events), "It is plum.");
-    assert!(events.contains(&DriverEvent::HexTool), "{events:?}");
+    assert!(events.iter().any(|event| matches!(event, DriverEvent::HexTool { tool, .. } if tool == "read_file")), "{events:?}");
     assert!(events.contains(&DriverEvent::Used(Used { tokens: 120, again: 800, context: 920, fits: 32768 })), "{events:?}");
     assert_eq!(events.last(), Some(&DriverEvent::Finished { code: Some(0) }));
     assert_eq!(trial.called.try_iter().collect::<Vec<_>>(), [r#"secret-word read_file {"path":"word.txt"}"#]);

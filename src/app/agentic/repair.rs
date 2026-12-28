@@ -199,7 +199,7 @@ impl HexApp {
 
     /// The agent that would repair it: the one for new chats, or the first that is there. The model on this computer has no tools.
     fn agentic_repairer(&mut self) -> Option<ProviderKind> {
-        self.agentic_look_for_providers();
+        self.agentic_know_providers();
         let state = &self.agentic_state;
         let is_there = |kind: &ProviderKind| state.providers.iter().any(|info| info.kind == *kind && info.status.is_ready());
         // The model on this computer repairs only for whoever chose it. Most are too small for that.
@@ -380,7 +380,7 @@ impl HexApp {
     }
 
     fn agentic_changes_of(&self, chat: u64) -> usize {
-        self.agentic_state.fleet.chat(chat).map_or(0, |chat| chat.changes.len())
+        self.agentic_state.fleet.families().changes(chat).len()
     }
 
     /// How often this chat may still play the same inputs. `None` for one that repairs nothing.
@@ -535,7 +535,7 @@ mod tests {
 
     fn change(app: &mut HexApp, chat: u64) {
         let chat = app.agentic_state.fleet.chat_mut(chat).expect("a chat");
-        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), line: None, turn: None });
+        chat.changes.push(FileChange { path: "a.hor".to_owned(), tool: "Edit".to_owned(), old: "a".to_owned(), new: "b".to_owned(), ..FileChange::default() });
     }
 
     #[test]

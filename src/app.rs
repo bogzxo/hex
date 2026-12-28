@@ -1576,8 +1576,9 @@ impl HexApp {
 
         // Status bar
         let mut bar = StatusBar::new();
-        // How a debugged program is comes first, then how much is wrong, what Hex works on, the project, its branch and what was
-        // said.
+        // Agents that need somebody come first, then how a debugged program is, how much is wrong, what Hex works on, the
+        // project, its branch and what was said.
+        self.shell_add_agents_items(&mut bar);
         let execution_slot = bar.add("", false);
         let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
         self.chrome_add_work_item(&mut bar);

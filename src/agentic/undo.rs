@@ -9,14 +9,14 @@
 //! it says so and leaves the file alone. Every text here has `\n` line endings; the caller puts
 //! back the file's own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use super::before::{Crlf, Project, key, lf};
+use super::before::{Crlf, Differs, Project, key, lf};
 pub use super::before::{Before, Held, Reading, Stamp, read_held};
 use crate::editor::write_note;
 use crate::vcs::line_diff::{self, GitHunk};
@@ -50,6 +50,8 @@ pub struct FileSummary {
     pub deleted: bool,
     /// What was there before is known, so it can be put back.
     pub undoable: bool,
+    /// The chats that may have written it as well.
+    pub others: Vec<u64>,
     pub hunks: Vec<HunkSummary>,
 }
 
@@ -59,6 +61,8 @@ pub struct TurnSummary {
     /// The first line of what was asked.
     pub label: String,
     pub files: Vec<FileSummary>,
+    /// How many more files only its agents have changed, those with programs of their own. The store doesn't know them.
+    pub of_agents: usize,
 }
 
 /// The kept state of one file of one turn.
@@ -74,6 +78,9 @@ pub struct Stored {
     pub folders: usize,
     /// How the lines of the file ended before the turn, where that is known.
     pub crlf: Crlf,
+    /// The chats that worked at the same time, if no tool has told of the whole change. Then a command did it, and it could be
+    /// one of theirs.
+    pub others: Vec<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +95,17 @@ struct Touched {
     /// The whole text of its last full write.
     written: Option<String>,
     unsaved: bool,
+}
+
+/// What somebody else did to a file during a turn.
+#[derive(Debug, Clone)]
+enum Foreign {
+    /// They left this in it, and nobody knows what it was before.
+    Left(Option<Held>),
+    /// They made the one of the other.
+    Changed { by_person: bool, before: Before, after: Option<Held> },
+    /// The program of another agent says this about its tools.
+    Told(Touched),
 }
 
 /// What Hex has of a file that is open in it.
@@ -106,8 +124,10 @@ pub struct ActiveTurn {
     pub number: u32,
     label: String,
     files: Vec<Touched>,
-    /// What somebody else left in a file while the turn ran.
-    others: HashMap<String, (PathBuf, Option<Held>)>,
+    /// What others did to a file while the turn ran, in that order.
+    others: HashMap<String, Vec<Foreign>>,
+    /// The chats that have worked during the turn.
+    beside: BTreeSet<u64>,
     /// The project before it.
     pub before: Reading,
     began: SystemTime,
@@ -154,6 +174,16 @@ pub fn revert_edits(content: &str, edits: &[(String, String)]) -> Option<String>
     Some(text)
 }
 
+impl Foreign {
+    /// What was in the file after it, where that is certain.
+    const fn left(&self) -> Option<&Option<Held>> {
+        match self {
+            Self::Left(after) | Self::Changed { after, .. } => Some(after),
+            Self::Told(_) => None,
+        }
+    }
+}
+
 impl ActiveTurn {
     /// Starts to follow a turn run in `folder`, for the request `asked`.
     #[must_use]
@@ -164,6 +194,7 @@ impl ActiveTurn {
             label: first.unwrap_or("").chars().take(48).collect(),
             files: Vec::new(),
             others: HashMap::new(),
+            beside: BTreeSet::new(),
             before: Reading::of(folder),
             began: SystemTime::now(),
         }
@@ -210,15 +241,81 @@ impl ActiveTurn {
         }
     }
 
-    /// Somebody left this in a file. `None` when it is gone.
-    pub fn saved_by_others(&mut self, path: &Path, held: Option<Held>) {
+    /// The person saved this in a file, which had `before` until then if that is known. `None` when it is gone.
+    pub fn saved(&mut self, path: &Path, before: Option<&str>, held: Option<Held>) {
         let of = key(path);
         // A tool saves its own change the same way.
         let wrote = self.files.iter().find(|file| key(&file.path) == of).and_then(|file| file.exact.last());
         if wrote.is_some_and(|(_, after)| after.as_deref() == held.as_ref().and_then(Held::text)) {
             return;
         }
-        self.others.insert(of, (path.to_path_buf(), held));
+        let did = match before {
+            Some(before) => Foreign::Changed { by_person: true, before: Before::Held(before.into()), after: held },
+            None => Foreign::Left(held),
+        };
+        self.hears(of, did);
+    }
+
+    /// Another agent made `after` of `before`.
+    pub fn changed_by_another(&mut self, path: &Path, before: Before, after: Option<Held>) {
+        self.hears(key(path), Foreign::Changed { by_person: false, before, after });
+    }
+
+    fn hears(&mut self, of: String, did: Foreign) {
+        let before = self.others.entry(of).or_default();
+        // What a tool has changed is saved like a text of the person, and then it is told twice.
+        if did.left().is_none_or(|now| before.last().and_then(Foreign::left) != Some(now)) {
+            before.push(did);
+        }
+    }
+
+    /// Another agent is still at work, and its program has said this about the files so far. What a tool of Hex did for it is
+    /// known already.
+    pub fn hears_of(&mut self, other: &Self) {
+        for file in other.files.iter().filter(|file| file.exact.is_empty()) {
+            self.hears(key(&file.path), Foreign::Told(file.clone()));
+        }
+    }
+
+    /// What a file would have held at the end if only the others had changed it, from what it held `at_first` and holds `now`.
+    /// The error is as near as that can be known, because they wrote in the same lines.
+    fn without_own(&self, of: &str, at_first: Before, now: Option<&Held>) -> Result<Before, Before> {
+        let has_told = self.files.iter().any(|file| key(&file.path) == of);
+        let (mut text, mut is_sure) = (at_first, true);
+        for did in self.others.get(of).into_iter().flatten() {
+            let (by_person, before, after) = match did {
+                Foreign::Left(left) => {
+                    // Something of this turn may be in there.
+                    is_sure &= !has_told;
+                    text = as_before(left.clone());
+                    continue;
+                }
+                Foreign::Changed { by_person, before, after } => (*by_person, before.clone(), after.clone()),
+                Foreign::Told(file) => match file.left_whole(now) {
+                    Some(whole) => {
+                        text = as_before(whole);
+                        continue;
+                    }
+                    None => (false, file.without(now), now.cloned()),
+                },
+            };
+            match put_onto(&text, &before, after.as_ref()) {
+                Some(both) => text = both,
+                None => {
+                    is_sure = false;
+                    // What the person wrote is never called something of an agent.
+                    if by_person {
+                        text = as_before(after);
+                    }
+                }
+            }
+        }
+        if is_sure { Ok(text) } else { Err(text) }
+    }
+
+    /// Another chat, or an agent, works in the project at the same time.
+    pub fn is_beside(&mut self, chat: u64) {
+        self.beside.insert(chat);
     }
 
     /// Works out what each file held before the turn and holds now. `open` is what Hex has of the files it has open, by
@@ -230,6 +327,13 @@ impl ActiveTurn {
         let crlf = |of: &str| crlf.get(of).copied().flatten();
         // Only the ends of its lines are others, which a list of changes can't show.
         let turned: HashSet<String> = differs.iter().filter(|it| it.ends_differ).map(|it| key(&it.path)).collect();
+        let mut found: Vec<(Differs, bool)> = Vec::with_capacity(differs.len());
+        for mut it in differs {
+            let left = self.without_own(&key(&it.path), it.before, it.now.as_ref());
+            let is_sure = left.is_ok();
+            it.before = left.unwrap_or_else(|near| near);
+            found.push((it, is_sure));
+        }
         let mut stored: Vec<Stored> = Vec::new();
         let mut done: HashSet<String> = HashSet::new();
         for file in &self.files {
@@ -238,13 +342,15 @@ impl ActiveTurn {
                 && let Some(now) = open.get(&of).and_then(|open| open.unsaved.as_deref())
             {
                 let now = Some(Held::from(now));
-                stored.push(Stored { path: file.path.clone(), before: file.without(now.as_ref()), after: now, unsaved: true, folders: 0, crlf: crlf(&of) });
+                stored.push(Stored { path: file.path.clone(), before: file.without(now.as_ref()), after: now, unsaved: true, folders: 0, crlf: crlf(&of), others: Vec::new() });
                 done.insert(of);
                 continue;
             }
-            // With nobody else in it the file itself says more than the tools do, and a command may have changed it too.
-            let is_known = !self.others.contains_key(&of) && project.is_some_and(|project| project.had(&file.path).is_some());
-            if is_known {
+            // The file itself says more than the tools do, because a command may have changed it too. Only where others wrote in
+            // the same lines the tools know better.
+            let is_known = project.is_some_and(|project| project.had(&file.path).is_some());
+            let is_unsure = found.iter().any(|(it, is_sure)| !is_sure && key(&it.path) == of);
+            if is_known && !(is_unsure && file.is_told()) {
                 continue;
             }
             done.insert(of.clone());
@@ -262,18 +368,16 @@ impl ActiveTurn {
                 (Some(written), Some(_)) if file.exact.is_empty() => Some(Held::Text(written.clone())),
                 (_, now) => now,
             };
-            stored.push(Stored { path: file.path.clone(), before, after, unsaved: false, folders: 0, crlf });
+            stored.push(Stored { path: file.path.clone(), before, after, unsaved: false, folders: 0, crlf, others: Vec::new() });
         }
-        for found in differs {
-            let of = key(&found.path);
+        for (Differs { path, before, now, crlf, .. }, _) in found {
+            let of = key(&path);
             if done.contains(&of) {
                 continue;
             }
-            let before = match self.others.get(&of) {
-                Some((_, left)) => left.clone().map_or(Before::Absent, Before::Held),
-                None => found.before,
-            };
-            stored.push(Stored { path: found.path, before, after: found.now, unsaved: false, folders: 0, crlf: found.crlf });
+            let is_told = self.files.iter().any(|file| key(&file.path) == of && file.explains(&before, now.as_ref()));
+            let others = if is_told { Vec::new() } else { self.beside.iter().copied().collect() };
+            stored.push(Stored { path, before, after: now, unsaved: false, folders: 0, crlf, others });
         }
         stored.retain(|it| match (&it.before, &it.after) {
             (Before::Absent, None) => false,
@@ -316,6 +420,36 @@ impl ActiveTurn {
 }
 
 impl Touched {
+    /// Whether what was said about it is enough to take it back out of a text that somebody else has changed too.
+    fn is_told(&self) -> bool {
+        !matches!(self.without(read_held(&self.path).ok().flatten().as_ref()), Before::Unknown)
+    }
+
+    /// Its last whole text with what was changed in that afterwards.
+    fn wrote(&self) -> Option<String> {
+        self.edits.iter().try_fold(self.written.clone()?, |text, (old, new)| text.contains(old.as_str()).then(|| text.replacen(old.as_str(), new, 1)))
+    }
+
+    /// What the agent left there if it wrote or deleted it as a whole.
+    fn left_whole(&self, now: Option<&Held>) -> Option<Option<Held>> {
+        if self.written.is_some() {
+            return self.wrote().map(|text| Some(Held::Text(text)));
+        }
+        (self.exact.is_empty() && self.edits.is_empty() && now.is_none()).then_some(None)
+    }
+
+    /// Whether what was said about it is all that lies between the two texts.
+    fn explains(&self, before: &Before, after: Option<&Held>) -> bool {
+        if self.written.is_some() {
+            return self.exact.is_empty() && self.wrote().as_deref() == after.and_then(Held::text);
+        }
+        match (&self.exact[..], after) {
+            // It was deleted, and is gone.
+            ([], None) => self.edits.is_empty(),
+            _ => self.without(after) == *before,
+        }
+    }
+
     /// What `now` would be without what the agent did here.
     fn without(&self, now: Option<&Held>) -> Before {
         if !self.exact.is_empty() {
@@ -343,6 +477,24 @@ impl Touched {
             _ => Before::Unknown,
         }
     }
+}
+
+fn as_before(held: Option<Held>) -> Before {
+    held.map_or(Before::Absent, Before::Held)
+}
+
+/// `text` with the change that made `after` of `before`. `None` where that isn't certain.
+fn put_onto(text: &Before, before: &Before, after: Option<&Held>) -> Option<Before> {
+    let after = as_before(after.cloned());
+    if *text == after {
+        return Some(after);
+    }
+    let held = |it: &Before| match it {
+        Before::Held(held) => Some(Some(held.clone())),
+        Before::Absent => Some(None),
+        Before::Unknown => None,
+    };
+    undo_text(&after, held(before)?.as_ref(), held(text)?.as_ref(), None).ok().map(as_before)
 }
 
 /// Splits keeping the endings, so that putting the parts together gives the text again.
@@ -444,6 +596,7 @@ fn entry_of(stored: &Stored, held: &Names) -> Value {
         "unsaved": stored.unsaved,
         "folders": stored.folders,
         "crlf": stored.crlf,
+        "others": stored.others,
         "hunks": hunks,
         "done": false,
     })
@@ -453,6 +606,10 @@ fn entry_of(stored: &Stored, held: &Names) -> Value {
 struct Names {
     before: Value,
     after: Value,
+}
+
+fn others_of(entry: &Value) -> Vec<u64> {
+    entry["others"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect()
 }
 
 fn summary_of(at: usize, entry: &Value) -> Option<FileSummary> {
@@ -468,6 +625,7 @@ fn summary_of(at: usize, entry: &Value) -> Option<FileSummary> {
         created: entry["before"] == ABSENT,
         deleted: entry["after"] == ABSENT,
         undoable: entry["before"] != UNKNOWN,
+        others: others_of(entry),
         hunks: hunks.collect(),
         path,
     })
@@ -504,6 +662,12 @@ impl UndoStore {
             .collect();
         turns.sort_unstable();
         turns
+    }
+
+    /// The numbers of the kept turns of a chat, the oldest first.
+    #[must_use]
+    pub fn numbers(&self, chat: u64) -> Vec<u32> {
+        self.turns(chat)
     }
 
     /// The number of the next turn of a chat.
@@ -615,6 +779,7 @@ impl UndoStore {
             unsaved: entry["unsaved"] == true,
             folders: entry["folders"].as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or_default(),
             crlf: entry["crlf"].as_bool(),
+            others: others_of(entry),
         })
     }
 
@@ -648,7 +813,7 @@ impl UndoStore {
         let index = self.index(chat, number)?;
         let files: Vec<FileSummary> = index["files"].as_array()?.iter().enumerate().filter_map(|(at, entry)| summary_of(at, entry)).collect();
         let label = index["label"].as_str()?.to_owned();
-        (!files.is_empty()).then_some(TurnSummary { number, label, files })
+        (!files.is_empty()).then_some(TurnSummary { number, label, files, of_agents: 0 })
     }
 
     /// What can still be taken back of a chat, newest turn first.
@@ -764,7 +929,7 @@ mod tests {
         let path = |name: &str| folder.path().join(name);
         let saves = |turn: &mut ActiveTurn, name: &str, text: &str| {
             fs::write(path(name), text).expect("written");
-            turn.saved_by_others(&path(name), Some(text.into()));
+            turn.saved(&path(name), None, Some(text.into()));
         };
         // The agent, the person and the agent again in one file, and each of them alone in another.
         turn.changes(&path("a.txt"), Some("one\ntwo\nthree\nfour\nfive\n"), Some("ONE\ntwo\nthree\nfour\nfive\n"), false);
@@ -778,6 +943,51 @@ mod tests {
         assert_eq!(all.len(), 2, "{all:?}");
         assert_eq!(all[0].1, text("one\ntwo\nmine\nfour\nfive\n"));
         assert_eq!((all[1].0.as_str(), &all[1].1), ("c.txt", &text("mine\n")));
+    }
+
+    #[test]
+    fn what_a_command_changed_before_somebody_else_wrote_is_not_lost() {
+        let (folder, mut turn) = turn_in(&[("a.txt", "one\ntwo\nthree\n"), ("b.txt", "one\ntwo\nthree\n"), ("c.txt", "one\ntwo\n")]);
+        let path = |name: &str| folder.path().join(name);
+        turn.is_beside(7);
+        // A command of the turn, and after that the person in the first file and another agent in the second.
+        for name in ["a.txt", "b.txt"] {
+            fs::write(path(name), "ONE\ntwo\nthree\n").expect("written");
+            fs::write(path(name), "ONE\ntwo\nTHREE\n").expect("written");
+        }
+        turn.saved(&path("a.txt"), Some("ONE\ntwo\nthree\n"), Some("ONE\ntwo\nTHREE\n".into()));
+        turn.changed_by_another(&path("b.txt"), text("ONE\ntwo\nthree\n"), Some("ONE\ntwo\nTHREE\n".into()));
+        // The same is told once more when the turn of the other one is over.
+        turn.changed_by_another(&path("b.txt"), text("one\ntwo\nthree\n"), Some("one\ntwo\nTHREE\n".into()));
+        // Both in one line. Then the change of the other agent is only in doubt, and what the person wrote is theirs.
+        fs::write(path("c.txt"), "ours, theirs\ntwo\n").expect("written");
+        let mut in_doubt = turn.clone();
+        in_doubt.changed_by_another(&path("c.txt"), text("ours\ntwo\n"), Some("ours, theirs\ntwo\n".into()));
+        turn.saved(&path("c.txt"), Some("ours\ntwo\n"), Some("ours, theirs\ntwo\n".into()));
+        let befores = |turn: &ActiveTurn| settled(turn, folder.path()).into_iter().map(|(name, before, _)| (name, before)).collect::<Vec<_>>();
+        let both = ["a.txt", "b.txt"].map(|name| (name.to_owned(), text("one\ntwo\nTHREE\n")));
+        assert_eq!(befores(&turn), both);
+        assert_eq!(befores(&in_doubt), [&both[..], &[("c.txt".to_owned(), text("one\ntwo\n"))]].concat());
+        assert!(in_doubt.settle(&HashMap::new()).iter().all(|it| it.others == [7]));
+    }
+
+    #[test]
+    fn what_the_program_of_another_agent_told_is_not_of_this_turn() {
+        let (folder, mut turn) = turn_in(&[("a.txt", "one\ntwo\nthree\n"), ("gone.txt", "x\n")]);
+        let path = |name: &str| folder.path().join(name);
+        let mut other = ActiveTurn::begin(folder.path(), "the other");
+        turn.is_beside(7);
+        turn.touched(&path("a.txt"), "Edit", "one", "ONE");
+        other.touched(&path("a.txt"), "Edit", "three", "THREE");
+        fs::write(path("a.txt"), "ONE\ntwo\nTHREE\n").expect("written");
+        other.touched(&path("new.txt"), "Write", "", "n\n");
+        fs::write(path("new.txt"), "n\n").expect("written");
+        other.touched(&path("gone.txt"), "Delete", "x\n", "");
+        fs::remove_file(path("gone.txt")).expect("gone");
+        turn.hears_of(&other);
+        let all = turn.settle(&HashMap::new());
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!((&all[0].before, all[0].others.len()), (&text("one\ntwo\nTHREE\n"), 0));
     }
 
     #[test]
@@ -795,7 +1005,7 @@ mod tests {
     fn a_turn_is_kept_while_it_runs_and_read_again() {
         let folder = tempfile::tempdir().expect("a folder");
         let store = UndoStore::new(folder.path());
-        let file = |name: &str, before: Before, after: Option<Held>| Stored { path: folder.path().join(name), before, after, unsaved: false, folders: 0, crlf: Some(true) };
+        let file = |name: &str, before: Before, after: Option<Held>| Stored { path: folder.path().join(name), before, after, unsaved: false, folders: 0, crlf: Some(true), others: Vec::new() };
         let first = [file("a.txt", text("a\nb\nc\n"), Some("A\nb\nc\n".into()))];
         store.keep(7, store.next(7), "tidy up", &first).expect("kept");
         let large = Held::Large(Stamp { len: 5, at: 6 });

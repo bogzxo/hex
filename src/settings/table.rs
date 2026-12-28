@@ -484,6 +484,7 @@ fn build_rows() -> Vec<SettingRow> {
             0.0,
             3600.0
         ),
+        whole_row!("agents_at_once", agents_at_once, 1.0, 16.0),
         SettingRow {
             key: AGENT_DATA_FOLDER,
             least: None,

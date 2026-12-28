@@ -10,37 +10,40 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use glam::Vec2;
-use horizon_core::{Color, Rect};
+use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::chat::{ChatList, ChatTitle, ChatWork};
+use horizon_ui::look::parts::wrap;
 use horizon_ui::look::{State, height, line, parts, space};
+use horizon_ui::menus::InnerMenu;
 use horizon_ui::{ContextMenuEntry, Cursor, EventCtx, Paint, Theme, Widget};
 
 use super::changed::{self, Changed};
 use super::mentions::{self, Mention};
 use super::model::{EntityChange, FileChange, PermissionMode, PlanItem, ProviderKind, Role, Side};
-use super::rows::{Dot, Part};
 use super::steps::{LookFrom, Step};
-use menu::Menu;
+use menu::{Menu, Pick};
+use panes::Pane;
 
 mod ask;
 mod composer;
 mod context;
-mod fleet;
 mod menu;
 mod names;
+mod panes;
 mod preview;
 mod side;
 mod steps;
-mod title;
 mod transcript;
 mod turns;
 mod welcome;
 
 pub use ask::ViewAsk;
 pub use names::{MOST_NAMES, Named};
+pub use panes::{ViewChat, ViewWork};
 pub use preview::ViewPreview;
-pub use side::{ViewFrames, ViewHelper, ViewSaw};
+pub use side::{ViewFrames, ViewSaw};
 pub use turns::QuestionRow;
 
 /// How wide the list of chats is: at least, at first and at most.
@@ -155,7 +158,19 @@ pub enum AgenticEvent {
     OpenQuestion(u64),
     /// The page of a provider, which only the local one has.
     ProviderDetail(ProviderKind),
-    CloseChat(u64),
+    /// These leave the list, with everybody who works for them.
+    CloseChats(Vec<u64>),
+    StopChats(Vec<u64>),
+    /// Stops everybody who works for this chat, and not the chat.
+    StopAgents(u64),
+    /// Another agent gets the task of this one.
+    TryAgain(u64),
+    /// The chat with what it has changed beside it.
+    ShowChanges(u64),
+    /// Takes back all that a chat and its agents have changed.
+    UndoChat(u64),
+    CopyAnswers(Vec<u64>),
+    CopyTask(u64),
     RenameChat(u64, String),
     DuplicateChat(u64),
     CopyTranscript(u64),
@@ -165,23 +180,6 @@ pub enum AgenticEvent {
         message: usize,
     },
     PasteComposer,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewChat {
-    pub id: u64,
-    pub title: String,
-    pub full_title: Option<String>,
-    pub part: Part,
-    pub dot: Dot,
-    /// What it does or did, below its title.
-    pub note: String,
-    /// Since when, or when it was over.
-    pub when: String,
-    pub selected: bool,
-    pub running: bool,
-    pub has_messages: bool,
-    pub unread: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +197,10 @@ pub struct ViewMessage {
     pub error: bool,
     /// The call of a tool of Hex that it is about.
     pub step: Option<Step>,
+    /// The agent that was started here. The row opens it.
+    pub agent: Option<u64>,
+    /// Quiet words above it, such as who gave an agent its task.
+    pub above: String,
 }
 
 /// Everything the widget draws.
@@ -208,6 +210,10 @@ pub struct ViewSnapshot {
     pub providers: Vec<ViewProvider>,
     pub provider: ProviderKind,
     pub selected_chat: Option<u64>,
+    /// The chats that the selected one works for, from the one that nobody has started to the nearest.
+    pub above: Vec<(u64, String)>,
+    /// The selected chat is an agent, and whether it runs in the program of its chat.
+    pub agent: Option<bool>,
     /// The title of the selected chat, and what is said about it behind that.
     pub title: String,
     pub about: String,
@@ -222,10 +228,12 @@ pub struct ViewSnapshot {
     pub changes: Vec<FileChange>,
     /// The entities that differ in the scenes and prefabs among them, by their paths.
     pub scenes: Vec<(String, Vec<EntityChange>)>,
+    /// The files that may be of somebody else in part, each with what is said about that.
+    pub unsure: Vec<(String, String)>,
     pub plan: Vec<PlanItem>,
     pub saw: Vec<ViewSaw>,
     pub frames: Option<ViewFrames>,
-    pub helpers: Vec<ViewHelper>,
+    pub work: ViewWork,
     /// Whether an agent repairs a game by itself. `None` in a folder that isn't a game.
     pub repairs: Option<bool>,
     pub model_label: String,
@@ -238,6 +246,8 @@ pub struct ViewSnapshot {
     /// Its program has commands of its own, which a message can begin with.
     pub has_commands: bool,
     pub running: bool,
+    /// It or somebody who works for it is at work.
+    pub can_stop: bool,
     pub fleet_visible: bool,
     pub filter_active: bool,
     pub diagnostics: Option<(String, Vec<String>)>,
@@ -250,6 +260,8 @@ impl Default for ViewSnapshot {
             providers: Vec::new(),
             provider: ProviderKind::Local,
             selected_chat: None,
+            above: Vec::new(),
+            agent: None,
             title: String::new(),
             about: String::new(),
             trouble: None,
@@ -260,10 +272,11 @@ impl Default for ViewSnapshot {
             preview: None,
             changes: Vec::new(),
             scenes: Vec::new(),
+            unsure: Vec::new(),
             plan: Vec::new(),
             saw: Vec::new(),
             frames: None,
-            helpers: Vec::new(),
+            work: ViewWork::default(),
             repairs: None,
             model_label: "Default model".to_owned(),
             model_value: String::new(),
@@ -274,6 +287,7 @@ impl Default for ViewSnapshot {
             mode_value: PermissionMode::Auto,
             has_commands: false,
             running: false,
+            can_stop: false,
             fleet_visible: true,
             filter_active: false,
             diagnostics: None,
@@ -395,7 +409,15 @@ impl Field {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
     Composer,
-    Filter,
+    /// The list of chats, the line above the chat, and the cards of its agents.
+    List,
+    Title,
+    Work,
+}
+
+impl Focus {
+    /// In the order in which the Tab key goes through them.
+    const ALL: [Self; 4] = [Self::List, Self::Title, Self::Composer, Self::Work];
 }
 
 #[derive(Clone, Copy)]
@@ -408,7 +430,6 @@ enum Drag {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuTarget {
-    Chat(u64),
     Message {
         chat: u64,
         index: usize,
@@ -427,29 +448,14 @@ struct Interaction {
     press: f32,
 }
 
-struct RenameChat {
-    id: u64,
-    field: Field,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
-    NewChat,
-    /// The field to search in opens.
-    Search,
-    Filter,
-    ClearFilter,
-    Part(Part),
-    Chat(u64),
-    CloseChat(u64),
-    FleetToggle,
+    /// An agent, by the row where it was started.
+    Agent(u64),
     FleetGrip,
-    Stop,
     Menu(Menu),
-    MenuLine(usize),
-    /// The menu between its lines.
+    /// The list of names between its lines.
     MenuGround,
-    SideToggle,
     SideGrip,
     Side(Side),
     AcceptAll,
@@ -481,9 +487,6 @@ enum Hit {
     OpenPreview,
     /// What a message of the person names, by the places of both.
     Named(usize, usize),
-    RenameInput,
-    RenameSave,
-    RenameCancel,
     DismissDiagnostics,
 }
 
@@ -491,7 +494,6 @@ enum Hit {
 struct Frame {
     fleet: Rect,
     title: Rect,
-    title_buttons: Vec<(Rect, Hit)>,
     /// Between the line with the title and the composer.
     content: Rect,
     composer: composer::ComposerFrame,
@@ -511,7 +513,14 @@ pub struct AgenticView {
     /// The person has written in it since somebody asked.
     written: bool,
     names: names::Names,
-    filter: Field,
+    list: ChatList,
+    title: ChatTitle,
+    title_key: Option<panes::TitleKey>,
+    work: ChatWork,
+    panes: Cell<panes::Panes>,
+    /// The menu that is open, and the button of the composer it belongs to.
+    menu: Option<InnerMenu<Pick>>,
+    menu_of: Option<Menu>,
     focus: Option<Focus>,
     hover: Option<Hit>,
     pressed: Option<Hit>,
@@ -527,12 +536,8 @@ pub struct AgenticView {
     /// How high the person made the composer.
     composer_height: Option<f32>,
     drag: Option<Drag>,
-    rename: Option<RenameChat>,
     menu_target: Cell<Option<MenuTarget>>,
     message_regions: RefCell<Vec<(Rect, MenuTarget)>>,
-    open_menu: Option<Menu>,
-    /// The parts of the list of chats that are folded.
-    closed_parts: HashSet<Part>,
     /// The changed files that the person folded or opened.
     turned_files: HashSet<String>,
     /// Scenes that show their lines and not their entities.
@@ -550,12 +555,10 @@ pub struct AgenticView {
     scroll: Cell<f32>,
     max_scroll: Cell<f32>,
     body_scroll_bounds: Cell<Rect>,
-    fleet_scroll: Cell<f32>,
     side_scroll: Cell<f32>,
     side_most: Cell<f32>,
     side_bounds: Cell<Rect>,
     scroll_ease: horizon_ui::motion::ScrollEase,
-    fleet_ease: horizon_ui::motion::ScrollEase,
     side_ease: horizon_ui::motion::ScrollEase,
     /// The regions of the last paint; events read them, as they carry no font to lay out with.
     hits: RefCell<Vec<(Rect, Hit)>>,
@@ -618,13 +621,21 @@ fn wheel(ease: &mut horizon_ui::motion::ScrollEase, scroll: &Cell<f32>, most: f3
 
 impl AgenticView {
     pub fn new() -> Self {
+        let mut list = ChatList::new();
+        list.set_groups(panes::groups());
         Self {
             snap: ViewSnapshot::default(),
             files: Vec::new(),
             mono: Font::mono(),
             composer: Field::default(),
             written: false,
-            filter: Field::default(),
+            list,
+            title: ChatTitle::new(),
+            title_key: None,
+            work: ChatWork::new(),
+            panes: Cell::default(),
+            menu: None,
+            menu_of: None,
             focus: None,
             hover: None,
             pressed: None,
@@ -638,12 +649,8 @@ impl AgenticView {
             composer_height: None,
             names: names::Names::default(),
             drag: None,
-            rename: None,
             menu_target: Cell::new(None),
             message_regions: RefCell::new(Vec::new()),
-            open_menu: None,
-            // The old ones are many, and seldom what somebody looks for.
-            closed_parts: HashSet::from([Part::Before]),
             turned_files: HashSet::new(),
             as_lines: HashSet::new(),
             answer: None,
@@ -655,12 +662,10 @@ impl AgenticView {
             scroll: Cell::new(0.0),
             max_scroll: Cell::new(0.0),
             body_scroll_bounds: Cell::new(Rect::ZERO),
-            fleet_scroll: Cell::new(0.0),
             side_scroll: Cell::new(0.0),
             side_most: Cell::new(0.0),
             side_bounds: Cell::new(Rect::ZERO),
             scroll_ease: horizon_ui::motion::ScrollEase::new(),
-            fleet_ease: horizon_ui::motion::ScrollEase::new(),
             side_ease: horizon_ui::motion::ScrollEase::new(),
             hits: RefCell::new(Vec::new()),
             stick: true,
@@ -690,8 +695,15 @@ impl AgenticView {
             self.scroll_ease.stop();
             self.turned_files.clear();
             self.as_lines.clear();
-            self.open_menu = None;
+            // What it offers belongs to a chat, or to a button of the composer.
+            if self.menu_of.take().is_some() {
+                self.menu = None;
+            }
         }
+        if !snap.fleet_visible && self.focus == Some(Focus::List) {
+            self.focus = Some(Focus::Composer);
+        }
+        self.fill_panes(&snap);
         if is_another || snap.side != self.snap.side {
             self.side_scroll.set(0.0);
             self.side_ease.stop();
@@ -746,7 +758,7 @@ impl AgenticView {
         let beside = self.side_beside(bounds);
         let right = bounds.right() - beside.unwrap_or(0.0);
         let stage = Rect::new(fleet.right(), bounds.y, (right - fleet.right()).max(0.0), bounds.height);
-        let title = Rect::new(stage.x, stage.y, stage.width, title::TITLE);
+        let title = Rect::new(stage.x, stage.y, stage.width, ChatTitle::HIGH);
         let side = match beside {
             Some(wide) => Rect::new(right, bounds.y, wide, bounds.height),
             None if self.side_open => Rect::new(stage.x, title.bottom(), stage.width, (stage.height - title.height).max(0.0)),
@@ -758,9 +770,6 @@ impl AgenticView {
         let content = Rect::new(stage.x, column.y, stage.width, (composer.top() - space::INNER - column.y).max(0.0));
 
         let mut hits: Vec<(Rect, Hit)> = Vec::new();
-        self.fleet_hits(bounds, fleet, &mut hits);
-        let title_buttons = self.title_buttons(font, title, beside.is_some());
-        hits.extend(title_buttons.iter().copied());
         // A column that covers the chat covers the composer too.
         if side.is_empty() || beside.is_some() {
             self.composer_hits(&composer, &mut hits);
@@ -773,7 +782,7 @@ impl AgenticView {
         if beside.is_some() {
             hits.push((grip(side.x), Hit::SideGrip));
         }
-        Frame { fleet, title, title_buttons, content, composer, side, hits }
+        Frame { fleet, title, content, composer, side, hits }
     }
 
     fn state(&self, hit: Hit) -> State {
@@ -817,38 +826,14 @@ impl AgenticView {
         self.hits.borrow_mut().push((place, hit));
     }
 
-    /// Ends the search and closes its field.
-    fn end_search(&mut self) {
-        self.filter = Field::default();
-        self.events.push(AgenticEvent::Filter(String::new()));
-        self.focus = Some(Focus::Composer);
-    }
-
     fn press(&mut self, hit: Hit, ctx: &mut EventCtx) {
         let path = |at: usize| self.files.get(at).map(|file| file.path.clone());
         match hit {
-            Hit::NewChat => {
-                self.events.push(AgenticEvent::NewChat);
-                self.focus_composer();
+            Hit::Agent(id) => self.events.push(AgenticEvent::SelectChat(id)),
+            Hit::Menu(menu) => {
+                let place = self.hits.borrow().iter().find(|(_, other)| *other == hit).map(|(place, _)| *place);
+                self.turn_menu(menu, place.unwrap_or_default());
             }
-            Hit::Search if self.searches() => self.end_search(),
-            Hit::Search | Hit::Filter => self.focus = Some(Focus::Filter),
-            Hit::ClearFilter => self.end_search(),
-            Hit::Part(part) => {
-                if !self.closed_parts.remove(&part) {
-                    self.closed_parts.insert(part);
-                }
-            }
-            Hit::Chat(id) => self.events.push(AgenticEvent::SelectChat(id)),
-            Hit::CloseChat(id) => self.events.push(AgenticEvent::CloseChat(id)),
-            Hit::FleetToggle => {
-                self.events.push(AgenticEvent::ToggleFleet);
-                ctx.request_smooth();
-            }
-            Hit::Stop => self.events.push(AgenticEvent::Stop),
-            Hit::Menu(menu) => self.open_menu = (self.open_menu != Some(menu)).then_some(menu),
-            Hit::MenuLine(at) => self.take_from_menu(at),
-            Hit::SideToggle => self.side_open = !self.side_open,
             Hit::Side(side) => self.events.push(AgenticEvent::Side(side)),
             Hit::AcceptAll => self.events.push(AgenticEvent::AcceptAll),
             Hit::RejectAll => self.events.push(AgenticEvent::RejectAll),
@@ -911,10 +896,8 @@ impl AgenticView {
                 let named = self.snap.messages.get(index).map(|message| mentions::read(&message.text).1).unwrap_or_default();
                 self.events.extend(named.into_iter().nth(number).map(AgenticEvent::OpenNamed));
             }
-            Hit::RenameSave => self.finish_rename(true),
-            Hit::RenameCancel => self.finish_rename(false),
             Hit::DismissDiagnostics => self.events.push(AgenticEvent::DismissDiagnostics),
-            Hit::MenuGround | Hit::FleetGrip | Hit::SideGrip | Hit::ComposerGrip | Hit::RenameInput => {}
+            Hit::MenuGround | Hit::FleetGrip | Hit::SideGrip | Hit::ComposerGrip => {}
         }
         ctx.redraw();
     }
@@ -924,44 +907,6 @@ impl AgenticView {
 fn behind(font: &Font, text: &str, px: f32) -> f32 {
     let spaces = text.len() - text.trim_end_matches(' ').len();
     if spaces == 0 { 0.0 } else { spaces as f32 * (font.measure("n n", px).x - font.measure("nn", px).x) }
-}
-
-fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{line} {word}")
-        };
-        if line.is_empty() || font.measure(&candidate, px).x <= width {
-            line = candidate;
-        } else {
-            lines.push(std::mem::replace(&mut line, word.to_owned()));
-        }
-        // a single word wider than the line is cut where it stops fitting
-        while font.measure(&line, px).x > width {
-            let mut cut = 0;
-            for (i, c) in line.char_indices() {
-                let end = i + c.len_utf8();
-                if font.measure(&line[..end], px).x > width {
-                    break;
-                }
-                cut = end;
-            }
-            if cut == 0 {
-                cut = line.chars().next().map_or(line.len(), char::len_utf8);
-            }
-            if cut >= line.len() {
-                break;
-            }
-            let rest = line.split_off(cut);
-            lines.push(std::mem::replace(&mut line, rest));
-        }
-    }
-    lines.push(line);
-    lines
 }
 
 impl Widget for AgenticView {
@@ -983,8 +928,10 @@ impl Widget for AgenticView {
         if ease(&mut self.scroll_ease, &self.scroll, most, ctx, dt) {
             self.stick = self.scroll.get() >= most - 2.0;
         }
-        let most = self.fleet_max_scroll(self.fleet_list(ctx.bounds));
-        ease(&mut self.fleet_ease, &self.fleet_scroll, most, ctx, dt);
+        self.tick_panes(ctx, dt);
+        if let Some(menu) = &mut self.menu {
+            menu.tick(ctx, dt);
+        }
         ease(&mut self.side_ease, &self.side_scroll, self.side_most.get(), ctx, dt);
     }
 
@@ -993,22 +940,28 @@ impl Widget for AgenticView {
     }
 
     fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
-        if self.rename.is_some() || self.snap.diagnostics.is_some() || self.open_menu.is_some() || !bounds.contains(point) {
+        if self.snap.diagnostics.is_some() || self.menu.is_some() || !bounds.contains(point) {
             return (false, false);
         }
-        let list = self.fleet_list(bounds);
-        let can = (list.contains(point) && self.fleet_max_scroll(list) > 0.0)
-            || (self.side_bounds.get().contains(point) && self.side_most.get() > 0.0)
+        let panes = self.panes.get();
+        match self.pane_at(point) {
+            Some(Pane::List) => return self.list.can_autoscroll_at(panes.list, point),
+            Some(Pane::Work) => return self.work.can_autoscroll_at(panes.work, point),
+            _ => {}
+        }
+        let can = (self.side_bounds.get().contains(point) && self.side_most.get() > 0.0)
             || (self.body_scroll_bounds.get().contains(point) && self.max_scroll.get() > 0.0);
         (false, can)
     }
 
-    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
-        let list = self.fleet_list(bounds);
-        let (ease, scroll, most) = if list.contains(anchor) {
-            let most = self.fleet_max_scroll(list);
-            (&mut self.fleet_ease, &self.fleet_scroll, most)
-        } else if self.side_bounds.get().contains(anchor) {
+    fn autoscroll_at(&mut self, _bounds: Rect, anchor: Vec2, delta_px: Vec2) -> bool {
+        let panes = self.panes.get();
+        match self.pane_at(anchor) {
+            Some(Pane::List) => return self.list.autoscroll_at(panes.list, anchor, delta_px),
+            Some(Pane::Work) => return self.work.autoscroll_at(panes.work, anchor, delta_px),
+            _ => {}
+        }
+        let (ease, scroll, most) = if self.side_bounds.get().contains(anchor) {
             (&mut self.side_ease, &self.side_scroll, self.side_most.get())
         } else if self.body_scroll_bounds.get().contains(anchor) {
             (&mut self.scroll_ease, &self.scroll, self.max_scroll.get())
@@ -1032,7 +985,7 @@ impl Widget for AgenticView {
     }
 
     fn accepts_text(&self) -> bool {
-        self.focus.is_some() || self.rename.is_some() || self.turns.replying()
+        self.focus.is_some() || self.turns.replying()
     }
 
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
@@ -1048,10 +1001,13 @@ impl Widget for AgenticView {
         if let Some(clickable) = self.turns_cursor(point) {
             return clickable.then_some(Cursor::Pointer);
         }
+        if self.pane_at(point).is_some() {
+            return self.pane_cursor(point);
+        }
         match self.hit_at(point)? {
             Hit::FleetGrip | Hit::SideGrip => Some(Cursor::ResizeHorizontal),
             Hit::ComposerGrip => Some(Cursor::ResizeVertical),
-            Hit::Composer | Hit::Filter | Hit::RenameInput => Some(Cursor::Text),
+            Hit::Composer => Some(Cursor::Text),
             Hit::MenuGround => None,
             _ => Some(Cursor::Pointer),
         }
@@ -1074,8 +1030,8 @@ impl Widget for AgenticView {
 
     fn paint(&self, ctx: &mut Paint<'_>) {
         let (bounds, t) = (ctx.bounds, *ctx.theme);
-        self.fleet_scroll.set(self.fleet_scroll.get().min(self.fleet_max_scroll(self.fleet_list(bounds))));
         let frame = self.frame(ctx.font, bounds);
+        self.panes.set(self.panes_of(&frame));
         self.body_scroll_bounds.set(frame.content);
         self.side_bounds.set(if frame.side.is_empty() { Rect::ZERO } else { Self::side_body(frame.side) });
         self.hits.borrow_mut().clone_from(&frame.hits);
@@ -1087,9 +1043,11 @@ impl Widget for AgenticView {
             self.paint_content(ctx, frame.content);
             self.paint_composer(ctx, &frame);
         }
-        self.paint_title(ctx, &frame);
-        self.paint_fleet(ctx, &frame);
+        self.paint_pane(ctx, Pane::Title);
+        ctx.canvas.fill_rect(frame.fleet, t.panel());
+        self.paint_pane(ctx, Pane::List);
         self.paint_side(ctx, frame.side);
+        self.paint_pane(ctx, Pane::Work);
         // What is over the lines between the panes would hide them, so they come after the panes.
         for (x, hit, is_there) in [(frame.fleet.right(), Hit::FleetGrip, frame.fleet.width > 0.0), (frame.side.x, Hit::SideGrip, !frame.side.is_empty() && !covers)] {
             if is_there {
@@ -1102,25 +1060,42 @@ impl Widget for AgenticView {
         let grips = frame.hits.iter().filter(|(_, hit)| matches!(hit, Hit::FleetGrip | Hit::SideGrip)).copied();
         self.hits.borrow_mut().extend(grips);
 
-        let is_free = self.rename.is_none() && self.snap.diagnostics.is_none() && self.open_menu.is_none() && !covers;
+        let is_free = self.snap.diagnostics.is_none() && self.menu.is_none() && !covers;
         // Under a dialog or a menu of the view's own the list of turns stays out of the way.
         self.paint_turns(ctx, if is_free { frame.content } else { Rect::ZERO });
-        if let Some(menu) = self.open_menu {
-            let buttons = frame.title_buttons.iter().chain(&frame.composer.buttons);
-            if let Some((button, _)) = buttons.into_iter().find(|(_, hit)| *hit == Hit::Menu(menu)) {
-                self.paint_menu(ctx, *button);
-            }
-        }
         if is_free {
             self.paint_names(ctx, frame.composer.area);
         }
         self.paint_diagnostics(ctx);
-        self.paint_rename(ctx);
+    }
+
+    fn overlay_bounds(&self, _bounds: Rect, viewport: Rect) -> Option<Rect> {
+        self.menu.as_ref()?.bounds(viewport)
+    }
+
+    fn paint_overlay(&self, ctx: &mut Paint<'_>) {
+        if let Some(menu) = &self.menu {
+            menu.paint(ctx);
+        }
+    }
+
+    fn theme_changed(&mut self, theme: &Theme) {
+        self.list.theme_changed(theme);
+        self.title.theme_changed(theme);
+        self.work.theme_changed(theme);
+    }
+
+    fn scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
+        self.list.scale_changed(ui_scale, display_scale);
+        self.work.scale_changed(ui_scale, display_scale);
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let bounds = ctx.bounds;
-        if (self.rename.is_some() && self.rename_event(ctx, event)) || self.handle_drag(ctx, event) || self.turns_event(ctx, event) {
+        if self.menu_event(ctx, event) || self.handle_drag(ctx, event) || self.turns_event(ctx, event) {
+            return;
+        }
+        if self.snap.diagnostics.is_none() && self.panes_event(ctx, event) {
             return;
         }
         match &event.event {
@@ -1144,11 +1119,8 @@ impl Widget for AgenticView {
                 ctx.redraw();
             }
             InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                let (list, side, body) = (self.fleet_list(bounds), self.side_bounds.get(), self.body_scroll_bounds.get());
-                if list.contains(event.mouse) {
-                    let most = self.fleet_max_scroll(list);
-                    wheel(&mut self.fleet_ease, &self.fleet_scroll, most, list, scroll, height::CHIP, ctx);
-                } else if side.contains(event.mouse) {
+                let (side, body) = (self.side_bounds.get(), self.body_scroll_bounds.get());
+                if side.contains(event.mouse) {
                     wheel(&mut self.side_ease, &self.side_scroll, self.side_most.get(), side, scroll, height::CHIP, ctx);
                 } else if body.contains(event.mouse) {
                     let most = self.max_scroll.get();
@@ -1167,20 +1139,6 @@ impl Widget for AgenticView {
                 ctx.redraw();
                 ctx.request_smooth();
             }
-            // As with a tab, the middle button closes a chat. Where the list scrolls it scrolls.
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Down && pointer.button == MouseButton::Middle => {
-                let list = self.fleet_list(bounds);
-                if self.snap.diagnostics.is_none()
-                    && self.open_menu.is_none()
-                    && list.contains(pointer.position)
-                    && self.fleet_max_scroll(list) <= 0.0
-                    && let Some(Hit::Chat(id) | Hit::CloseChat(id)) = self.hit_at(pointer.position)
-                {
-                    self.events.push(AgenticEvent::CloseChat(id));
-                    ctx.consume();
-                    ctx.redraw();
-                }
-            }
             InputEvent::Key { key, down: true, .. } => {
                 if self.key(ctx, *key, event) {
                     self.follow_word();
@@ -1189,12 +1147,8 @@ impl Widget for AgenticView {
                 }
             }
             InputEvent::Text(text) | InputEvent::Paste(text) if self.focus.is_some() => {
-                if self.focus == Some(Focus::Filter) {
-                    self.filter.insert(text, false);
-                    self.events.push(AgenticEvent::Filter(self.filter.text.clone()));
-                } else {
-                    self.paste_composer(text);
-                }
+                // What is typed beside a list is meant for the agent.
+                self.paste_composer(text);
                 ctx.consume();
                 ctx.redraw();
             }
@@ -1210,9 +1164,6 @@ impl AgenticView {
         if self.snap.diagnostics.is_some() && hit != Some(Hit::DismissDiagnostics) {
             self.events.push(AgenticEvent::DismissDiagnostics);
             return;
-        }
-        if self.open_menu.is_some() && !matches!(hit, Some(Hit::Menu(_) | Hit::MenuLine(_) | Hit::MenuGround)) {
-            self.open_menu = None;
         }
         match hit {
             Some(Hit::FleetGrip | Hit::SideGrip) => {
@@ -1244,10 +1195,6 @@ impl AgenticView {
                 self.drag = Some(Drag::ComposerSelection);
                 ctx.capture();
             }
-            Some(Hit::Filter) => {
-                self.focus = Some(Focus::Filter);
-                self.filter.set_caret(self.filter.text.len(), false);
-            }
             Some(hit) => {
                 self.pressed = Some(hit);
                 ctx.capture();
@@ -1263,6 +1210,9 @@ impl AgenticView {
             return self.escape();
         }
         let is_composer = self.focus == Some(Focus::Composer);
+        if key == Key::Tab && !primary && !(is_composer && (self.has_names() || !self.snap.asks.is_empty() && self.composer.text.is_empty())) {
+            return self.go_on(shift);
+        }
         if is_composer && self.has_names() && !shift && !primary {
             match key {
                 Key::Up | Key::Down => self.step_name(key == Key::Up),
@@ -1308,10 +1258,11 @@ impl AgenticView {
 
     /// A key that writes or moves the caret in the field that has the keyboard.
     fn write(&mut self, key: Key, shift: bool) -> bool {
-        let Some(focus) = self.focus else { return false };
-        let field = if focus == Focus::Filter { &mut self.filter } else { &mut self.composer };
+        if self.focus != Some(Focus::Composer) {
+            return false;
+        }
+        let field = &mut self.composer;
         match key {
-            Key::Enter | Key::KeypadEnter if focus == Focus::Filter => self.focus = Some(Focus::Composer),
             Key::Enter | Key::KeypadEnter if shift => field.insert("\n", true),
             Key::Enter | Key::KeypadEnter => self.send(false),
             Key::Backspace => field.back(),
@@ -1323,11 +1274,30 @@ impl AgenticView {
             _ => return false,
         }
         if matches!(key, Key::Enter | Key::KeypadEnter | Key::Backspace | Key::Delete) {
-            if focus == Focus::Filter {
-                self.events.push(AgenticEvent::Filter(self.filter.text.clone()));
-            } else {
-                self.composer_height = None;
-            }
+            self.composer_height = None;
+        }
+        true
+    }
+
+    /// Goes to the next part of the view, or to the one before. `false` at its ends, where the next widget follows.
+    fn go_on(&mut self, back: bool) -> bool {
+        let panes = self.panes.get();
+        let is_there = |focus: &Focus| match focus {
+            Focus::List => panes.list.width > 0.0,
+            Focus::Title | Focus::Composer => true,
+            Focus::Work => panes.work.width > 0.0 && self.work.focusable(),
+        };
+        let mut all: Vec<Focus> = Focus::ALL.into_iter().filter(is_there).collect();
+        if back {
+            all.reverse();
+        }
+        let at = self.focus.and_then(|focus| all.iter().position(|other| *other == focus));
+        let Some(next) = all.get(at.map_or(0, |at| at + 1)).copied() else { return false };
+        self.focus = Some(next);
+        match next {
+            Focus::List => self.list.go_to_list(),
+            Focus::Title => self.title.focus_entered(back),
+            Focus::Composer | Focus::Work => {}
         }
         true
     }
@@ -1336,13 +1306,12 @@ impl AgenticView {
     fn escape(&mut self) -> bool {
         if self.snap.diagnostics.is_some() {
             self.events.push(AgenticEvent::DismissDiagnostics);
-        } else if self.open_menu.is_some() {
-            self.open_menu = None;
         } else if self.has_names() {
             self.close_names();
-        } else if self.searches() {
-            self.end_search();
-        } else if self.snap.running {
+        } else if self.list.is_searching() {
+            self.list.end_search();
+            self.events.push(AgenticEvent::Filter(String::new()));
+        } else if self.snap.can_stop {
             self.events.push(AgenticEvent::Stop);
         } else if self.focus.is_some() {
             self.focus = None;
@@ -1412,6 +1381,17 @@ impl AgenticView {
         }
         ctx.request_smooth();
         true
+    }
+
+    /// The thumb of a part that is higher than its room.
+    fn paint_thumb(&self, ctx: &mut Paint<'_>, room: Rect, scroll: f32, most: f32) {
+        if most <= 0.0 || room.is_empty() {
+            return;
+        }
+        let high = (room.height * room.height / (room.height + most)).max(height::CHIP);
+        let y = room.y + scroll / most * (room.height - high);
+        let thumb = Rect::new(room.right() - space::NEAR, y, space::TIGHT, high);
+        parts::scroll(ctx.canvas, ctx.theme, thumb, State::Rest);
     }
 
     /// The middle: what was said, or how to begin.

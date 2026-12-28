@@ -264,6 +264,8 @@ pub struct EditorTab {
     /// The file was opened for a look, see [`Self::is_preview`].
     preview: bool,
     saved_text: Arc<str>,
+    /// The one before the saves that nobody has asked for yet, see [`Editor::take_saved_before`].
+    saved_before: Option<Arc<str>>,
     /// The same copy as `saved_text` when the file has the line ends the editor works with.
     disk_text: Option<Arc<str>>,
     encoding: TextEncoding,
@@ -419,7 +421,8 @@ impl EditorTab {
 
     fn set_texts(&mut self, saved: &str, disk: &str) {
         let (saved, disk) = shared_texts(saved, disk);
-        self.saved_text = saved;
+        let before = std::mem::replace(&mut self.saved_text, saved);
+        self.saved_before.get_or_insert(before);
         self.disk_text = Some(disk);
     }
 
@@ -776,6 +779,13 @@ impl Editor {
         self.tabs.iter().position(|tab| tab.diff.is_none() && tab.is_of(path))
     }
 
+    /// What was in a file before it was saved from its tab, once for all the saves since the last time. `None` when that isn't
+    /// known, as for a file that was new.
+    pub(crate) fn take_saved_before(&mut self, path: &Path) -> Option<Arc<str>> {
+        let at = self.index_of_path(path)?;
+        self.tabs[at].saved_before.take()
+    }
+
     /// The tab that comes forward when `path` is opened. A comparison in which somebody wrote is one too, because the file
     /// would otherwise be open twice with two different texts.
     fn index_to_open(&self, path: &Path) -> Option<usize> {
@@ -868,6 +878,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -963,6 +974,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text: "".into(),
+            saved_before: None,
             disk_text: None,
             encoding: TextEncoding::Utf8,
             saved_encoding: TextEncoding::Utf8,
@@ -1526,6 +1538,7 @@ impl Editor {
                 pinned: false,
                 preview: false,
                 saved_text: after.into(),
+                saved_before: None,
                 disk_text: None,
                 encoding: TextEncoding::Utf8,
                 saved_encoding: TextEncoding::Utf8,
@@ -2185,6 +2198,7 @@ impl Editor {
         }
         let tab = &mut self.tabs[index];
         tab.saved_text = Arc::clone(&loaded.text);
+        tab.saved_before = None;
         tab.disk_text = Some(Arc::clone(&loaded.disk_text));
         tab.encoding = loaded.encoding;
         tab.saved_encoding = loaded.encoding;
@@ -2771,6 +2785,7 @@ impl Editor {
             } = std::mem::take(&mut tab.external_change)
         {
             tab.saved_text = Arc::clone(&text);
+            tab.saved_before = None;
             tab.disk_text = Some(disk_text);
             tab.encoding = encoding;
             tab.saved_encoding = encoding;
@@ -2974,6 +2989,7 @@ impl Editor {
             pinned: false,
             preview: false,
             saved_text,
+            saved_before: None,
             disk_text: Some(loaded.disk_text),
             encoding: loaded.encoding,
             saved_encoding: loaded.encoding,
@@ -3336,6 +3352,9 @@ impl Editor {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| target.to_string_lossy().into_owned());
         tab.set_texts(&current_text, &on_disk);
+        if !same_path {
+            tab.saved_before = None;
+        }
         tab.saved_encoding = tab.encoding;
         tab.saved_line_ending = tab.line_ending;
         tab.disk_stamp = stamp;

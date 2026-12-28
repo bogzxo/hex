@@ -12,13 +12,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::lasting::{Lasting, Question, Reply, Shared};
 use super::local::{self, Talk, Teller};
-use super::model::{PermissionMode, PlanItem, PlanState, ProviderKind};
+use super::model::{ChatState, PermissionMode, PlanItem, PlanState, ProviderKind};
 use super::models::{Command, Model};
 use super::providers::{self, LocalCheck, LocalSetup};
+use super::steps::Step;
 use super::undo::Reading;
 
 /// So long a message waits at most until the project before it has been read.
@@ -35,8 +36,11 @@ pub enum DriverEvent {
     MoreText(String),
     /// What the agent is using: `Edit src/main.rs`, `Run cargo test`.
     Tool(String),
-    /// It calls a tool of Hex, which tells about that itself.
-    HexTool,
+    /// It calls a tool of Hex, which tells about that itself. `says` is what the row of such a call says as it begins.
+    HexTool {
+        tool: String,
+        says: String,
+    },
     /// The agent changed a file.
     Change {
         path: String,
@@ -67,10 +71,36 @@ pub enum DriverEvent {
     Asks(Question),
     /// The question of this number needs no answer any more.
     Withdrawn(u64),
+    /// The program has started an agent of its own for a part of the work, which it calls `id` from now on. `of` is the agent that
+    /// did it, if it wasn't the one that the person talks with. Empty words are those that the program doesn't say.
+    HelperBegan {
+        id: String,
+        of: Option<String>,
+        name: String,
+        task: String,
+    },
+    /// What happens in the agent of this name.
+    Of(String, Box<DriverEvent>),
+    /// That agent is over, and this is its answer, where the program says it. A turn doesn't end before those that it has started.
+    HelperEnded {
+        id: String,
+        state: ChatState,
+        answer: Option<String>,
+    },
     /// The turn is over. Always the last event.
     Finished {
         code: Option<i32>,
     },
+}
+
+/// How the programs call the tools of Hex.
+const OF_HEX: &str = "mcp__hex__";
+
+impl DriverEvent {
+    #[must_use]
+    pub fn hex_tool(tool: &str, arguments: &Map<String, Value>) -> Self {
+        Self::HexTool { tool: tool.to_owned(), says: Step::begins(0, tool, arguments).says }
+    }
 }
 
 /// What a request to a model took, in tokens.
@@ -133,6 +163,8 @@ pub struct TurnRequest {
     /// The project before this turn. Nobody hears the prompt until it has been read, or a command could change a file before
     /// Hex knows what was in it.
     pub before: Option<Reading>,
+    /// The folder for the temporary files of the chat.
+    pub temp: Option<PathBuf>,
 }
 
 /// Who answers in a turn.
@@ -152,6 +184,9 @@ pub struct Turn {
 impl Turn {
     /// What came since the last call. After [`DriverEvent::Finished`] the turn is [`Turn::is_done`].
     pub fn poll(&mut self) -> Vec<DriverEvent> {
+        if let With::Program(program) = &self.with {
+            program.look();
+        }
         let mut out = Vec::new();
         while !self.done {
             match self.events.try_recv() {
@@ -194,6 +229,11 @@ impl Turn {
         if let With::Program(program) = &self.with {
             program.answer(question, reply);
         }
+    }
+
+    /// Stops one of the agents that the program has started itself, or says something to it. `false` when it can't do that.
+    pub fn to_helper(&self, id: &str, says: Option<&str>) -> bool {
+        matches!(&self.with, With::Program(program) if program.to_helper(id, says))
     }
 
     /// What the agent may do changed while it works.
@@ -334,10 +374,10 @@ pub(super) fn tool_use(name: &str, input: &Value) -> Vec<DriverEvent> {
             out.push(DriverEvent::Tool("TodoWrite".to_owned()));
             out.push(DriverEvent::Plan(items));
         }
-        hex if hex.starts_with("mcp__hex__") => out.push(DriverEvent::HexTool),
+        hex if hex.starts_with(OF_HEX) => out.push(DriverEvent::hex_tool(&hex[OF_HEX.len()..], input.as_object().unwrap_or(&Map::new()))),
         // Claude Code looks up how its own tools are called, which says nothing about the work.
         "ToolSearch" => {}
-        "Bash" => out.push(DriverEvent::Tool(format!(
+        "Bash" | "PowerShell" => out.push(DriverEvent::Tool(format!(
             "Run {}",
             str_of(input, "command")
                 .unwrap_or("")
@@ -731,6 +771,7 @@ mod tests {
             local: LocalSetup::default(),
             effort: String::new(),
             before: None,
+            temp: None,
         }
     }
 

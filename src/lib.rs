@@ -64,7 +64,7 @@ mod tests {
                 let text = text.replace('\r', "");
                 let used = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
                 let count = used.matches(start).count()
-                    - used.matches(&["Palette", start].concat()).count();
+                    - ["Palette", "Planned"].map(|other| used.matches(&[other, start].concat()).count()).iter().sum::<usize>();
                 if count > 0 {
                     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
                     let name = path.strip_prefix(source).expect("a source").display();
@@ -95,8 +95,9 @@ mod tests {
             ("finder_start.rs", 1),
             // Only where it isn't Windows, to end a program with everything it started.
             ("tools/programs.rs", 1),
-            // A test that asks git itself, which no user ever starts.
+            // Tests that ask git themselves, which no user ever starts.
             ("app/vcs/branch_tests.rs", 2),
+            ("vcs/panel/tests.rs", 2),
         ];
         let mut found = BTreeMap::new();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -192,3 +192,103 @@ fn a_service_that_does_not_answer_is_said_with_the_number_of_the_try() {
     assert!(matches!(&events(&mut claude, warns)[..], [DriverEvent::Notice(says)] if says.contains("It begins again at ")));
     assert!(events(&mut claude, warns).is_empty() && events(&mut claude, &warns.replace("_warning", "")).is_empty(), "it is said once");
 }
+
+/// What it says when it starts an agent of its own.
+fn starts(id: &str, call: &str, above: Option<&str>) -> [String; 2] {
+    let block = json!({ "type": "tool_use", "id": call, "name": "Agent", "input": { "description": "Count the lines", "prompt": "Run it" } });
+    let calls = json!({ "type": "assistant", "message": { "content": [block], "usage": { "cache_read_input_tokens": 29_812 } }, "parent_tool_use_id": above });
+    let is_there = json!({ "type": "system", "subtype": "task_started", "task_id": id, "tool_use_id": call, "description": "Count the lines", "task_type": "local_agent", "prompt": "Run it", "session_id": "s-1" });
+    [calls.to_string(), is_there.to_string()]
+}
+
+fn ends(id: &str, status: &str, summary: &str) -> String {
+    json!({ "type": "system", "subtype": "task_notification", "task_id": id, "status": status, "summary": summary, "usage": { "total_tokens": 50_143 }, "session_id": "s-1" }).to_string()
+}
+
+fn began(id: &str, of: Option<&str>) -> DriverEvent {
+    DriverEvent::HelperBegan { id: id.into(), of: of.map(str::to_owned), name: "Count the lines".into(), task: "Run it".into() }
+}
+
+fn ended(id: &str, state: ChatState, answer: Option<&str>) -> DriverEvent {
+    DriverEvent::HelperEnded { id: id.into(), state, answer: answer.map(str::to_owned) }
+}
+
+#[test]
+fn an_agent_of_its_own_is_followed_from_its_task_to_its_answer() {
+    let of = |event| DriverEvent::Of("h-1".into(), Box::new(event));
+    let mut claude = claude(PermissionMode::Auto);
+    claude.say(ask("count", PermissionMode::Auto), &mut Out::default());
+    events(&mut claude, INIT);
+    events(&mut claude, &replay("count"));
+    let [calls, is_there] = starts("h-1", "c-1", None);
+    assert_eq!(events(&mut claude, &calls), [], "it says itself when the agent is there");
+    assert_eq!(events(&mut claude, &is_there), [began("h-1", None)]);
+    let runs = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"I count."},{"type":"tool_use","id":"c-2","name":"PowerShell","input":{"command":"wc a.txt"}}],"usage":{"cache_read_input_tokens":21960}},"parent_tool_use_id":"c-1","agent_id":"h-1"}"#;
+    assert_eq!(events(&mut claude, runs), [of(DriverEvent::Text("I count.".into())), of(DriverEvent::Tool("Run wc a.txt".into()))]);
+    let asks = r#"{"type":"control_request","request_id":"q-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"wc a.txt"},"tool_use_id":"c-2","agent_id":"h-1"}}"#;
+    let question = Question { number: 1, says: "wants to run `wc a.txt`".into(), about: About::Command("wc a.txt".into()) };
+    assert_eq!(events(&mut claude, asks), [of(DriverEvent::Asks(question))]);
+    // Its commands are told like agents.
+    let command = r#"{"type":"system","subtype":"task_started","task_id":"b-1","owned_by_subagent":true,"tool_use_id":"c-2","description":"Count","parent_task_id":"h-1","task_type":"local_bash","session_id":"s-1"}"#;
+    assert_eq!(events(&mut claude, command), []);
+    assert_eq!(events(&mut claude, &ends("b-1", "completed", "Count")), []);
+    let used = |tokens| of(DriverEvent::Used(Used { tokens, again: 0, context: 50_143, fits: 0 }));
+    assert_eq!(events(&mut claude, &ends("h-1", "completed", "3")), [used(50_143 - 21_960), ended("h-1", ChatState::Done, Some("3"))]);
+    assert_eq!(events(&mut claude, &ends("h-1", "completed", "3")), [], "an agent ends once");
+    assert_eq!(events(&mut claude, RESULT), [DriverEvent::Cost(0.25), DriverEvent::Finished { code: Some(0) }]);
+}
+
+#[test]
+fn an_agent_can_have_agents_and_each_can_be_stopped() {
+    let mut claude = claude(PermissionMode::Auto);
+    claude.say(ask("count", PermissionMode::Auto), &mut Out::default());
+    events(&mut claude, &replay("count"));
+    let mut all = Vec::new();
+    for line in starts("h-1", "c-1", None).iter().chain(&starts("h-2", "c-2", Some("c-1"))) {
+        all.extend(events(&mut claude, line));
+    }
+    assert_eq!(all, [began("h-1", None), began("h-2", Some("h-1"))]);
+    let mut out = Out::default();
+    assert!(claude.stop_helper("h-2", &mut out) && !claude.stop_helper("h-3", &mut out));
+    let [line] = &out.lines[..] else { panic!("{:?}", out.lines) };
+    assert_eq!(line["request"], json!({ "subtype": "stop_task", "task_id": "h-2" }));
+    // What it says of one that was stopped is only its name.
+    assert_eq!(events(&mut claude, &ends("h-2", "stopped", "Count the lines")).last(), Some(&ended("h-2", ChatState::Stopped, None)));
+    assert!(!claude.stop_helper("h-2", &mut out));
+}
+
+#[test]
+fn a_turn_waits_for_the_agents_behind_it() {
+    let mut claude = claude(PermissionMode::Auto);
+    claude.say(ask("count", PermissionMode::Auto), &mut Out::default());
+    events(&mut claude, &replay("count"));
+    for line in starts("h-1", "c-1", None) {
+        events(&mut claude, &line);
+    }
+    assert_eq!(events(&mut claude, RESULT), [DriverEvent::Cost(0.25)], "the agent still works");
+    let mut out = Out::default();
+    claude.hear(&serde_json::from_str(&ends("h-1", "completed", "3")).expect("JSON"), &mut out);
+    assert_eq!(out.events.last(), Some(&ended("h-1", ChatState::Done, Some("3"))));
+    assert_eq!(out.rests, Some(TO_GO_ON), "it goes on by itself with the answer");
+    assert_eq!(events(&mut claude, &piece("They are 3."))[..], [DriverEvent::Text("They are 3.".into())]);
+    assert_eq!(events(&mut claude, RESULT), [DriverEvent::Finished { code: Some(0) }]);
+    // A stop ends the wait as well.
+    claude.say(ask("again", PermissionMode::Auto), &mut Out::default());
+    events(&mut claude, &replay("again"));
+    for line in starts("h-2", "c-2", None) {
+        events(&mut claude, &line);
+    }
+    events(&mut claude, RESULT);
+    claude.stop(&mut Out::default());
+    let there = events(&mut claude, &ends("h-2", "stopped", "Count the lines"));
+    assert_eq!(there[there.len() - 2..], [ended("h-2", ChatState::Stopped, None), DriverEvent::Finished { code: None }]);
+}
+
+#[test]
+fn a_no_with_a_reason_says_only_the_reason() {
+    let mut claude = claude(PermissionMode::Auto);
+    events(&mut claude, WRITES);
+    let mut out = Out::default();
+    claude.answer(1, &Reply::Because("Use another folder.".into()), &mut out);
+    assert_eq!(out.lines[0]["response"]["response"], json!({ "behavior": "deny", "message": "Use another folder." }));
+}

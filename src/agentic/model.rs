@@ -2,11 +2,13 @@
 //! no UI and no processes, so it is tested on its own.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::RegexBuilder;
 
+use super::family::{Families, Helper};
 use super::steps::Step;
 use super::{changed, rows};
 
@@ -197,7 +199,7 @@ impl PermissionMode {
         match self {
             Self::Auto => "before it changes or runs something",
             Self::AcceptEdits => "changes files by itself",
-            Self::Judged => "its maker's own looks at its commands",
+            Self::Judged => "a model decides for you, and it can be wrong",
             Self::Plan => "reads and makes a plan",
             Self::Bypass => "changes and runs everything",
         }
@@ -257,6 +259,12 @@ pub struct Message {
     /// The call of a tool of Hex that this row is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
+    /// The chat of the agent that was started here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<u64>,
+    /// The chat that has said it, where it wasn't the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u64>,
 }
 
 impl Message {
@@ -267,12 +275,19 @@ impl Message {
             error: false,
             at_ms,
             step: None,
+            agent: None,
+            from: None,
         }
     }
 
     /// A row for a call of a tool of Hex.
     pub fn of_step(step: Step, at_ms: u64) -> Self {
         Self { step: Some(step.clone()), ..Self::new(Role::Tool, step.line(), at_ms) }
+    }
+
+    /// The row where an agent was started, by its name.
+    pub fn of_agent(agent: u64, name: &str, at_ms: u64) -> Self {
+        Self { agent: Some(agent), ..Self::new(Role::Tool, format!("Agent {name}"), at_ms) }
     }
 }
 
@@ -288,7 +303,7 @@ pub enum ChatState {
 }
 
 /// A file an agent changed, with what it changed it from and to (one entry per edit).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChange {
     pub path: String,
     pub tool: String,
@@ -300,6 +315,15 @@ pub struct FileChange {
     /// The turn of the chat that made it, once it is over and kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
+    /// The agent that made it, if that one runs in the program of the chat, which keeps the changes of all in there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<u64>,
+    /// Who was at work at the same time and may have written it as well, because a command did it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<u64>,
+    /// The number of the call that made it, as long as it isn't certain who called.
+    #[serde(skip)]
+    pub call: u64,
 }
 
 /// How an entity differs from before.
@@ -345,7 +369,11 @@ pub struct Chat {
     pub provider: ProviderKind,
     pub model: String,
     pub mode: PermissionMode,
+    /// The chat that this one is a copy of.
     pub parent: Option<u64>,
+    /// For whom it works, if an agent has started it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<Helper>,
     pub messages: Vec<Message>,
     pub state: ChatState,
     pub unread: u32,
@@ -382,11 +410,9 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// Takes a change out of the list, because the person wants to keep it.
-    pub fn accept(&mut self, path: &str) {
-        let (taken, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut self.changes).into_iter().partition(|change| change.path == path);
-        self.changes = stay;
-        for (known, new) in self.accepted.iter_mut().zip(changed::count(&taken)) {
+    /// Counts changes that the person wants to keep.
+    fn accepts(&mut self, taken: &[&FileChange]) {
+        for (known, new) in self.accepted.iter_mut().zip(changed::count(taken.iter().copied())) {
             *known += new;
         }
     }
@@ -425,6 +451,7 @@ impl Fleet {
             model: String::new(),
             mode: PermissionMode::Auto,
             parent: None,
+            helper: None,
             messages: Vec::new(),
             state: ChatState::Idle,
             unread: 0,
@@ -459,32 +486,54 @@ impl Fleet {
     }
 
     /// The chats in which what is searched for was said or stands in the title, in the order of the list: those that need the
-    /// person, those at work, and then the others with the last one first.
+    /// person, those at work, and then the others with the last one first. The agents of a chat stand below it and count for
+    /// where it is, and one of them that is found brings those above it along.
     pub fn visible(&self) -> Vec<&Chat> {
         let wanted = RegexBuilder::new(&regex::escape(self.filter.trim())).case_insensitive(true).build();
         let is_wanted = |chat: &Chat| {
             let has = |text: &str| wanted.as_ref().is_ok_and(|wanted| wanted.is_match(text));
             has(&chat.title) || has(chat.provider.title()) || chat.messages.iter().any(|message| has(&message.text))
         };
-        let mut shown: Vec<&Chat> = self.chats.iter().filter(|chat| self.filter.trim().is_empty() || is_wanted(chat)).collect();
+        let families = self.families();
         let rank = |chat: &Chat| match chat.state {
             ChatState::Waiting => 0,
             ChatState::Working => 1,
             _ => 2,
         };
-        shown.sort_by_key(|chat| (rank(chat), std::cmp::Reverse(rows::last_ms(chat))));
-        shown
+        let mut shown = Vec::new();
+        for chat in self.chats.iter().filter(|chat| !chat.is_helper()) {
+            let mut all = families.agents(chat.id);
+            all.insert(0, chat);
+            let place = (all.iter().map(|chat| rank(chat)).min(), std::cmp::Reverse(all.iter().map(|chat| rows::last_ms(chat)).max()));
+            if !self.filter.trim().is_empty() {
+                let mut above: HashSet<u64> = HashSet::new();
+                // Those above stand before it, so they are asked last.
+                for at in (0..all.len()).rev() {
+                    if above.contains(&all[at].id) || is_wanted(all[at]) {
+                        above.extend([Some(all[at].id), all[at].helper.as_ref().map(|helper| helper.of)].into_iter().flatten());
+                    }
+                }
+                all.retain(|chat| above.contains(&chat.id));
+            }
+            if !all.is_empty() {
+                shown.push((place, all));
+            }
+        }
+        shown.sort_by_key(|(place, _)| *place);
+        shown.into_iter().flat_map(|(_, all)| all).collect()
     }
 
-    /// The chat `step` places along the list as it is shown, wrapping.
+    /// The chat `step` places along the list as it is shown, wrapping. Agents are left out, from one of them it goes on at its chat.
     pub fn step(&self, step: isize) -> Option<u64> {
-        let shown = self.visible();
+        let mut shown = self.visible();
+        shown.retain(|chat| !chat.is_helper());
+        let selected = self.selected.map(|id| self.top(id));
         if shown.is_empty() {
             return None;
         }
         let at = shown
             .iter()
-            .position(|c| Some(c.id) == self.selected)
+            .position(|c| Some(c.id) == selected)
             .map_or(if step >= 0 { -1 } else { 0 }, |i| i as isize);
         let len = shown.len() as isize;
         Some(shown[(at + step).rem_euclid(len) as usize].id)
@@ -503,16 +552,55 @@ impl Fleet {
             .map(|c| c.id)
     }
 
+    /// Takes the changes of `id` and its agents to a file out of the list, because the person wants to keep them.
+    pub fn accept(&mut self, id: u64, path: &str) {
+        for (owner, taken) in self.take_changes(id, path) {
+            let whose: HashSet<u64> = taken.iter().filter_map(|change| change.by).chain([owner]).collect();
+            for whose in whose {
+                let its: Vec<&FileChange> = taken.iter().filter(|change| whose == owner || change.by == Some(whose)).collect();
+                if let Some(chat) = self.chat_mut(whose) {
+                    chat.accepts(&its);
+                }
+            }
+        }
+    }
+
+    /// Takes the changes of `id` and its agents to a file out of the list, each with the chat that has kept it.
+    pub fn take_changes(&mut self, id: u64, path: &str) -> Vec<(u64, Vec<FileChange>)> {
+        let families = self.families();
+        let Some(whole) = families.whole(id) else { return Vec::new() };
+        let who: HashSet<u64> = whole.ids().collect();
+        let owners: HashSet<u64> = whole.changes.iter().map(|(owner, _)| *owner).collect();
+        let mut taken = Vec::new();
+        for owner in owners {
+            let Some(chat) = self.chat_mut(owner) else { continue };
+            let is_it = |change: &FileChange| change.path == path && (who.contains(&owner) || change.by.is_some_and(|by| who.contains(&by)));
+            let (its, stay) = std::mem::take(&mut chat.changes).into_iter().partition(is_it);
+            chat.changes = stay;
+            taken.push((owner, its));
+        }
+        taken.retain(|(_, its)| !its.is_empty());
+        taken
+    }
+
+    /// Takes a chat out with everybody who works for it.
     pub fn remove(&mut self, id: u64) {
-        self.chats.retain(|c| c.id != id);
-        if self.selected == Some(id) {
-            self.selected = self.chats.last().map(|c| c.id);
+        let above = self.chat(id).and_then(|chat| chat.helper.as_ref()).map(|helper| helper.of);
+        let agents = self.agents_of(id);
+        self.chats.retain(|chat| chat.id != id && !agents.contains(&chat.id));
+        if self.selected.is_some_and(|shown| self.chat(shown).is_none()) {
+            let last = || self.chats.iter().rev().find(|chat| !chat.is_helper()).map(|chat| chat.id);
+            self.selected = above.or_else(last);
         }
     }
 
     /// Replaces the fleet's chats with ones loaded from disk, ensuring ids stay unique and any
     /// interrupted chat resumes as `Stopped`.
     pub fn restore(&mut self, mut chats: Vec<Chat>, selected: Option<u64>) {
+        // An agent whose chat is gone would never be in the list.
+        let families = Families::of(&chats);
+        let known: HashSet<u64> = chats.iter().filter(|chat| !chat.is_helper()).flat_map(|chat| std::iter::once(chat.id).chain(families.agents(chat.id).into_iter().map(|agent| agent.id))).collect();
+        chats.retain(|chat| known.contains(&chat.id));
         let mut max_id = 0u64;
         for chat in &mut chats {
             if chat.id > max_id {
@@ -532,7 +620,7 @@ impl Fleet {
         self.next_id = max_id;
         self.selected = selected
             .filter(|id| chats.iter().any(|c| c.id == *id))
-            .or_else(|| chats.last().map(|c| c.id));
+            .or_else(|| chats.iter().rev().find(|chat| !chat.is_helper()).map(|chat| chat.id));
         self.chats = chats;
     }
 }
@@ -570,6 +658,19 @@ mod tests {
         assert_eq!(fleet.next_needing_me(), Some(a));
     }
 
+    /// That another model decides for the person is only ever chosen by the person.
+    #[test]
+    fn a_new_chat_asks_the_person() {
+        let mut fleet = Fleet::default();
+        for provider in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Antigravity, ProviderKind::Local] {
+            let id = fleet.new_chat(provider, 1);
+            assert_eq!(fleet.chat(id).map(|chat| chat.mode), Some(PermissionMode::Auto));
+            fleet.chat_mut(id).expect("it").mode = PermissionMode::Judged;
+        }
+        assert_eq!(PermissionMode::default(), PermissionMode::Auto);
+        assert!(PermissionMode::Judged.says().contains("it can be wrong"));
+    }
+
     /// What a chat gained since it was saved is missing in the file, and it still opens.
     #[test]
     fn a_chat_that_an_earlier_hex_saved_still_opens() {
@@ -591,14 +692,23 @@ mod tests {
     fn what_is_accepted_leaves_the_list_and_is_counted() {
         let mut fleet = Fleet::default();
         let id = fleet.new_chat(ProviderKind::Codex, 1);
+        let inside = fleet.new_helper(id, Some("a1".into()), "Inside", "Do it.", 2).unwrap();
+        let own = fleet.new_helper(id, None, "With a program of its own", "Do it.", 3).unwrap();
+        let change = |path: &str, old: &str, new: &str| FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), ..FileChange::default() };
         let chat = fleet.chat_mut(id).unwrap();
-        for (path, old, new) in [("a.hor", "one", "two\nthree"), ("b.hor", "", "new"), ("a.hor", "x", "y")] {
-            chat.changes.push(FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line: None, turn: None });
-        }
-        chat.accept("a.hor");
-        assert_eq!((chat.changes.len(), chat.accepted), (1, [1, 3, 2]));
-        chat.accept("b.hor");
-        assert_eq!((chat.changes.len(), chat.accepted), (0, [2, 4, 2]));
+        chat.changes = vec![change("a.hor", "one", "two\nthree"), change("b.hor", "", "new"), FileChange { by: Some(inside), ..change("a.hor", "x", "y") }];
+        fleet.chat_mut(own).unwrap().changes.push(change("c.hor", "", "more"));
+        let left = |fleet: &Fleet| [id, inside, own].map(|id| (fleet.families().whole(id).unwrap().paths().len(), fleet.chat(id).unwrap().accepted));
+        assert_eq!(left(&fleet), [(3, [0; 3]), (1, [0; 3]), (1, [0; 3])]);
+
+        // What the person keeps of an agent is kept in its chat as well, and only that.
+        fleet.accept(inside, "a.hor");
+        assert_eq!(left(&fleet), [(3, [1, 1, 1]), (0, [1, 1, 1]), (1, [0; 3])]);
+        fleet.accept(id, "a.hor");
+        fleet.accept(id, "c.hor");
+        assert_eq!(left(&fleet), [(1, [2, 3, 2]), (0, [1, 1, 1]), (0, [1, 1, 0])]);
+        fleet.accept(id, "b.hor");
+        assert_eq!(left(&fleet)[0], (0, [3, 4, 2]));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Where calls arrive. All of this runs on threads of the calls, never on the window's.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +15,9 @@ use serde_json::{Map, Value};
 use super::desk::Desk;
 use super::docs::docs;
 use super::play::Games;
+use super::touched::Touched;
 use super::{Said, Show};
-use crate::agentic::lasting::MOST_OF_PROJECT;
+use crate::agentic::lasting::{MOST_OF_PROJECT, about_tmp};
 use crate::agentic::steps::{self, Step};
 use crate::app::HexApp;
 use crate::engine::asked::Measuring;
@@ -28,7 +30,7 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 const FOR_THE_WINDOW: Duration = Duration::from_secs(20);
 
 /// The tools that run here. A program is only offered these.
-const TOOLS: [&str; 29] = [
+const TOOLS: [&str; 30] = [
     "problems",
     "symbol",
     "find_symbols",
@@ -57,7 +59,8 @@ const TOOLS: [&str; 29] = [
     "evaluate",
     "log",
     "crash",
-    "measure_frame",
+    "measure",
+    "agents",
 ];
 
 const OUTSIDE: &str = "A program that Hex didn't start only reads here. Start a chat in Hex to change something.";
@@ -71,8 +74,35 @@ struct Open {
     /// Which chat a ticket belongs to.
     tickets: HashMap<String, u64>,
     gates: HashMap<u64, Gate>,
+    /// The chats that an agent works for, whose person has allowed something for all that belongs to them.
+    above: HashMap<u64, Vec<u64>>,
     /// The tools for code of each chat, which remember what they offered it.
     codes: HashMap<Option<u64>, Arc<Code>>,
+}
+
+impl Open {
+    /// Whether the person has allowed this in one of the chats that `agent` works for.
+    fn was_allowed_above(&self, agent: u64, tool: &Tool, does: Does) -> bool {
+        self.above.get(&agent).into_iter().flatten().filter_map(|chat| self.gates.get(chat)).any(|gate| gate.was_allowed(tool, does))
+    }
+}
+
+/// Who wants something of the window: the chat whose program calls, and the number of the call. Which agent in that program it was
+/// may turn out only later.
+#[derive(Debug, Clone, Copy, Default)]
+pub(in crate::app) struct Caller {
+    pub(in crate::app) chat: Option<u64>,
+    pub(in crate::app) call: u64,
+}
+
+thread_local! {
+    /// The number of the call that this thread works for. Each has a thread of its own.
+    static CALL: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The call that is being worked on here.
+pub(super) fn caller(chat: Option<u64>) -> Caller {
+    Caller { chat, call: CALL.get() }
 }
 
 /// The tools of one window.
@@ -86,6 +116,8 @@ pub(super) struct Host {
     /// The games that agents play.
     pub(super) games: Games,
     calls: AtomicUsize,
+    /// Which chat has seen and changed which file.
+    touched: Mutex<Touched>,
     /// What the calls of the chats do, for their rows there.
     steps: Mutex<Vec<(u64, Step)>>,
     me: std::sync::Weak<Host>,
@@ -102,6 +134,7 @@ impl Host {
             measuring: Measuring::default(),
             games: Games::default(),
             calls: AtomicUsize::new(0),
+            touched: Mutex::default(),
             steps: Mutex::default(),
             me: me.clone(),
         });
@@ -110,6 +143,10 @@ impl Host {
 
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn touched(&self) -> MutexGuard<'_, Touched> {
+        self.touched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// How the window is woken for a job.
@@ -127,9 +164,10 @@ impl Host {
         }
     }
 
-    /// What is open in the window, and what each chat may do now.
-    pub(super) fn is_open(&self, roots: Vec<PathBuf>, trusted: bool, modes: &HashMap<u64, Mode>) {
+    /// What is open in the window, what each chat may do now, and for which chats the agents work.
+    pub(super) fn is_open(&self, roots: Vec<PathBuf>, trusted: bool, modes: &HashMap<u64, Mode>, above: HashMap<u64, Vec<u64>>) {
         let mut open = self.open();
+        open.above = above;
         if open.roots != roots {
             open.folders = Folders::new(roots.iter().cloned());
             open.game = roots.iter().any(|root| root.join("project.hor").is_file());
@@ -148,6 +186,7 @@ impl Host {
             }
             open.gates.retain(|chat, _| there.contains(chat));
             open.codes.retain(|chat, _| chat.is_none_or(|chat| there.contains(&chat)));
+            self.touched().keep(|chat| there.contains(&chat));
         }
     }
 
@@ -206,10 +245,11 @@ impl Host {
     }
 
     /// Asks the person whether a call may go on, and waits for as long as they take.
-    fn ask(&self, chat: Option<u64>, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
+    fn ask(&self, chat: Option<u64>, call: u64, (tool, does): (&'static Tool, Does), arguments: &Map<String, Value>, once: bool, cancel: &Cancel) -> Result<(), String> {
         let (reply, said) = mpsc::channel();
         let wants = tool.wants(arguments);
-        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, &wants, once, reply))?;
+        let kind = once.then(|| if does == Does::Change { super::ALL_CHANGES } else { tool.runs() });
+        let number = self.in_window(move |hex| hex.agent_tools_ask(chat, call, &wants, kind, reply))?;
         loop {
             match said.recv_timeout(Duration::from_millis(200)) {
                 Ok(Said::Yes | Said::Always) => return Ok(()),
@@ -263,8 +303,9 @@ impl Host {
             "crash" => desk.crash(arguments, cancel),
             "evaluate" => desk.evaluate(arguments, cancel).into(),
             "log" => desk.log(arguments, cancel).into(),
-            "measure_frame" => desk.measure_frame(arguments, cancel).into(),
+            "measure" => desk.measure(arguments, cancel).into(),
             "show" => self.show(chat, arguments).into(),
+            "agents" => desk.agents(arguments, cancel).into(),
             _ => match self.code_of(chat).and_then(|code| code.call(tool, arguments, cancel)) {
                 Some(answer) => answer,
                 None => Answer::error(format!("There is no tool {tool}.")),
@@ -292,7 +333,7 @@ impl Answers for Host {
         Hello {
             open: is_open,
             game,
-            about: if is_open { horizon_agent::files::overview(&main, MOST_OF_PROJECT) } else { String::new() },
+            about: if is_open { format!("{}\n\n{}", about_tmp(), horizon_agent::files::overview(&main, MOST_OF_PROJECT)).trim_start().to_owned() } else { String::new() },
             version: crate::VERSION.to_owned(),
             tools: TOOLS.iter().map(|&name| name.to_owned()).collect(),
         }
@@ -314,7 +355,10 @@ impl Answers for Host {
                 },
             };
             let verdict = match chat.and_then(|chat| open.gates.get(&chat)) {
-                Some(gate) => gate.judge(known, does),
+                Some(gate) => match gate.judge(known, does) {
+                    Verdict::Ask { once: true } if chat.is_some_and(|chat| open.was_allowed_above(chat, known, does)) => Verdict::Go,
+                    verdict => verdict,
+                },
                 None if does == Does::Look => Verdict::Go,
                 None => Verdict::No(OUTSIDE),
             };
@@ -324,11 +368,13 @@ impl Answers for Host {
         if let Some((chat, step, _)) = &step {
             self.tell(*chat, step.clone());
         }
+        let number = step.as_ref().map_or(0, |(_, step, _)| step.number);
+        CALL.set(number);
         let mut begun = Instant::now();
         let allowed = match verdict {
             Verdict::Go => Ok(()),
             Verdict::No(why) => Err(why.to_owned()),
-            Verdict::Ask { once } => self.ask(chat, (known, does), &arguments, once, cancel),
+            Verdict::Ask { once } => self.ask(chat, number, (known, does), &arguments, once, cancel),
         };
         let answer = match allowed {
             Ok(()) => {
@@ -356,7 +402,7 @@ mod tests {
 
     fn host_with(root: &Path) -> (Arc<Host>, Receiver<Job>) {
         let (host, jobs) = Host::new();
-        host.is_open(vec![root.to_path_buf()], true, &HashMap::from([(7, Mode::Plan)]));
+        host.is_open(vec![root.to_path_buf()], true, &HashMap::from([(7, Mode::Plan)]), HashMap::new());
         (host, jobs)
     }
 
@@ -382,6 +428,24 @@ mod tests {
         let rows: Vec<(u64, bool, String)> = host.take_steps().into_iter().map(|(chat, step)| (chat, step.runs, step.line())).collect();
         assert_eq!(rows[0], (7, true, "Writes a.txt".to_owned()));
         assert!(rows.len() == 2 && !rows[1].1 && rows[1].2.starts_with("Wrote a.txt, ") && rows[1].2.contains("only plans"), "{rows:?}");
+    }
+
+    #[test]
+    fn what_was_allowed_in_a_chat_holds_for_its_agents_and_not_the_other_way() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (host, _jobs) = Host::new();
+        let modes = HashMap::from([(1, Mode::Ask), (2, Mode::Ask), (3, Mode::Ask)]);
+        host.is_open(vec![folder.path().to_path_buf()], true, &modes, HashMap::from([(2, vec![1])]));
+        for chat in [1, 2, 3] {
+            host.new_ticket(chat, Gate::new(Mode::Ask, true));
+        }
+        let play = catalog::find("play").expect("it is there");
+        let may = |chat: u64| host.open().was_allowed_above(chat, play, Does::Run);
+        assert!(![1, 2, 3].into_iter().any(may));
+        host.open().gates.get_mut(&2).expect("it has one").allow(play, Does::Run);
+        assert!(!may(1), "a yes for an agent is for that one");
+        host.open().gates.get_mut(&1).expect("it has one").allow(play, Does::Run);
+        assert_eq!([1, 2, 3].map(may), [false, true, false]);
     }
 
     #[test]

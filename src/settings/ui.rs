@@ -1267,6 +1267,14 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .range(0.0, 3600.0)
         .unit("s"),
         UiSetting::new(
+            "agents_at_once",
+            "Agents at Once",
+            SettingKind::Whole,
+            "How many agents may work for one chat at the same time. Each of them takes tokens of its own.",
+        )
+        .group(AGENTS)
+        .range(1.0, 16.0),
+        UiSetting::new(
             "notify_agent_finished",
             "Notify Agent Finished",
             SettingKind::Flag,

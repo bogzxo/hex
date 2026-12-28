@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use super::*;
 use crate::agentic::looks;
 use crate::app::HexApp;
-use crate::app::agent_tools::IN_THIS_CHAT;
 
 /// What a question of an agent is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +59,11 @@ pub struct Rule {
     keeps: bool,
 }
 
+/// The folder of this program, where the player and `hidl` stand beside it.
+fn tools() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
 impl Rule {
     /// Reads `tools files looks plan choice keeps commands=cargo,npm`, for the project in `folder`. `commands=inside` is for copies of
     /// projects: a yes to every command that doesn't lead out of the copy.
@@ -96,15 +100,30 @@ impl Rule {
             Kind::Other => false,
         };
         match (yes, asks.has_no) {
-            (true, _) => Some(asks.answers.iter().position(|answer| self.keeps && answer == IN_THIS_CHAT).unwrap_or(0)),
+            // The yes that holds for longer stands between the one for this time and the no.
+            (true, _) => Some(usize::from(self.keeps && asks.kind != Kind::Choice && asks.answers.len() > 2)),
             (false, true) => Some(asks.answers.len() - 1),
             (false, false) => None,
         }
     }
 
+    /// What an agent hears whose command isn't answered with a yes, so that it takes another one and doesn't guess at the reason.
+    #[must_use]
+    pub fn why_not(&self, asks: &Asks) -> Option<String> {
+        if asks.kind != Kind::Command || self.allows(&asks.code) {
+            return None;
+        }
+        let part = inside::leads_out(&asks.code, &self.folder, tools().as_deref()).filter(|_| self.inside);
+        Some(match part {
+            Some(tmp) if tmp.starts_with("/tmp") => format!("Commands may not write or read {tmp} here. Take $TEMP instead."),
+            Some(part) => format!("Commands stay in the folder of the project here, and this part doesn't: {part}"),
+            None => "Only some commands may run here, and this isn't one of them.".to_owned(),
+        })
+    }
+
     /// Whether every part of `command` is allowed and none of it reaches out of the project.
     fn allows(&self, command: &str) -> bool {
-        self.inside && inside::stays_inside(command, &self.folder) || looks::is_made_of(command, &self.folder, |name, part| self.looks && looks::reads(name, part) || self.commands.iter().any(|known| known == name))
+        self.inside && inside::leads_out(command, &self.folder, tools().as_deref()).is_none() || looks::is_made_of(command, &self.folder, |name, part| self.looks && looks::reads(name, part) || self.commands.iter().any(|known| known == name))
     }
 }
 
@@ -186,6 +205,15 @@ impl HexApp {
         self.agentic_stop_selected();
     }
 
+    /// Calls a tool of Hex as the program of the chat in front would, for its answer without a model. The rules of the chat hold, and
+    /// the window has to go on until the call is done.
+    pub fn chat_calls(&mut self, tool: &str, arguments: serde_json::Map<String, Value>) -> Option<std::thread::JoinHandle<Result<horizon_agent::Answer, String>>> {
+        let (id, mode) = self.agentic_state.fleet.selected_chat().map(|chat| (chat.id, chat.mode))?;
+        let access = self.agent_tools_access(id, mode)?;
+        let (folder, tool) = (self.primary_root()?, tool.to_owned());
+        Some(std::thread::spawn(move || horizon_agent::link::call(&access.address, Some(&access.ticket), &folder, &tool, arguments, &horizon_agent::Cancel::default()).map_err(|why| why.to_string())))
+    }
+
     /// Ends the program of the chat in front in the middle of its work, to see what Hex does then. `false` when none runs.
     pub fn chat_program_breaks(&mut self) -> bool {
         let program = self.agentic_state.fleet.selected.and_then(|chat| self.agentic_state.programs.get(&chat));
@@ -207,13 +235,15 @@ impl HexApp {
         let (disk, written) = std::sync::mpsc::channel();
         let chat = self.agentic_state.fleet.selected.expect("a chat");
         let turn = undo_store().and_then(|store| Some(store.summaries(chat).first()?.number)).expect("a turn");
-        self.agentic_state.honest.undoing = Some(super::Undoing { chat, turn, file: None, hunk: None, written });
+        self.agentic_state.honest.undoing = Some(super::takes_back::Undoing { chat, turn, file: None, hunk: None, written });
         disk
     }
 
     /// Takes back all that is in the list of changes of the chat in front, as Reject All does. Gives what Hex says to it.
     pub fn chat_rejects_all(&mut self) -> String {
-        self.agentic_reject_all();
+        if let Some(chat) = self.agentic_state.fleet.selected {
+            self.agentic_reject(chat, self.agentic_changed_paths());
+        }
         self.status.message.clone()
     }
 
@@ -226,6 +256,11 @@ impl HexApp {
     /// Presses the button `answer` below a question.
     pub fn chat_answers(&mut self, question: u64, answer: usize) {
         self.dispatch(AppAction::AnswerAgent { question, answer: Some(answer) });
+    }
+
+    /// Sends the command back that an agent asks about, with the reason. The agent works on.
+    pub fn chat_sends_back(&mut self, question: u64, why: &str) {
+        self.agent_tools_send_back(question, why);
     }
 
     /// What a chat has done, for whoever compares: times in ms since its first message, tokens, cost, each step, and the chat as Hex
@@ -276,8 +311,9 @@ impl HexApp {
             "steps_failed": chat.messages.iter().filter(|message| message.step.as_ref().is_some_and(Step::did_not_work)).count(),
             "tools": tools,
             "said": said,
-            "changed": chat.changes.iter().map(|change| change.path.as_str()).collect::<std::collections::BTreeSet<_>>(),
+            "changed": self.agentic_state.fleet.families().changes(id).into_iter().map(|change| change.path.as_str()).collect::<std::collections::BTreeSet<_>>(),
             "rows": rows.collect::<Vec<_>>(),
+            "agents": self.agentic_state.fleet.chats.iter().filter(|agent| agent.helper.as_ref().is_some_and(|helper| helper.of == id)).map(|agent| self.chat_report(agent.id)).collect::<Vec<_>>(),
             "chat": chat,
         })
     }
@@ -317,6 +353,9 @@ mod tests {
         }
         let keeps = Rule::read("tools keeps commands=inside", folder).expect("a rule");
         assert_eq!([(Kind::Tool, ""), (Kind::Command, "cat > a <<EOF\nb\nEOF"), (Kind::Command, "cat ../a")].map(|(kind, code)| keeps.answer(&asks(kind, code))), [Some(1), Some(1), Some(2)]);
+        let why = |command: &str| keeps.why_not(&asks(Kind::Command, command)).unwrap_or_default();
+        assert!(why("cat ../a").ends_with("doesn't: ../a") && why("ls > /tmp/a").contains("$TEMP") && why("ls").is_empty(), "{}", why("cat ../a"));
+        assert!(rule.why_not(&asks(Kind::Command, "hidl test")).is_some_and(|why| why.starts_with("Only some")) && rule.why_not(&asks(Kind::Plan, "")).is_none());
         assert!(Rule::read("everything", folder).is_err());
         assert_eq!(Rule::read("nothing", folder).expect("a rule").answer(&asks(Kind::Command, "ls")), Some(2));
     }

@@ -820,6 +820,8 @@ pub struct HexSettings {
     pub no_ai: bool,
     pub agents_resume_after_limit: bool,
     pub agents_auto_settle_seconds: i32,
+    /// How many agents work for one chat at once.
+    pub agents_at_once: i32,
     pub agent_data_folder: String,
     pub mcp_hint_quiet: bool,
     pub link: bool,
@@ -1120,6 +1122,7 @@ impl Default for HexSettings {
             no_ai: false,
             agents_resume_after_limit: true,
             agents_auto_settle_seconds: 30,
+            agents_at_once: 4,
             agent_data_folder: String::new(),
             mcp_hint_quiet: false,
             link: false,

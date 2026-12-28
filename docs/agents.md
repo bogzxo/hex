@@ -44,19 +44,40 @@ Hex itself sends your chats nowhere else.
 | **Asks a second model** | yes | yes | yes |
 | **Asks nothing** | yes | yes | yes |
 
-This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then stands at the end of the chat, for example before it runs a command, and on a card as long as that chat isn't in front. The agent waits for your answer. **No** is always the last one, and the Enter key gives it. **Allow in This Chat** holds for that same command, for the tools of Hex that run something, or for all files of the project except those in hidden folders such as `.git`, until you close or clear the chat, or close Hex. Hex writes none of it into the settings of the program.
+This table is about the tools of Hex. The agent's program has tools of its own, and Hex tells it the mode of the chat for those. What the program wants to ask you then stands at the end of the chat, for example before it runs a command, and on a card as long as that chat isn't in front. The agent waits for your answer. **No** is always the last one, and the Enter key gives it. Each button names what it allows. **Allow All Changes in This Chat** holds for all files of the project except those in hidden folders such as `.git`, and **Allow the Tests in This Chat**, **Allow the Game in This Chat** and their like for the tools of Hex that run these. They hold for the chat and its agents until you close or clear the chat, or close Hex. If one of the agents asks, the button says **for This Agent** and holds only for that one. Hex writes none of it into the settings of the program.
 
-**Asks a second model** is there for Claude Code and Codex, whose makers offer it. Before the program runs a command of its own, it asks a second model of its maker whether the command does harm. That model gets what the maker passes on to it, and Hex doesn't take part. What the second model leaves open still comes to you, and so does an expression that the agent wants to evaluate in the debugger. It can be wrong, so choose this only in a project that you can get back. In the other modes only you are asked, because Hex tells Codex so.
+**Asks a second model** is there for Claude Code and Codex, whose makers offer it. Before the program runs a command of its own, it asks a second model of its maker whether the command does harm. That model decides in your place, and it can be wrong, so choose this only in a project that you can get back. No chat begins with it, you choose it each time. The model gets what the maker passes on to it, and Hex doesn't take part. What it leaves open still comes to you, and so does an expression that the agent wants to evaluate in the debugger. In the other modes only you are asked, because Hex tells Codex so.
 
 Hex says yes for you to a command that only reads files of the project, such as `ls`, `rg left scripts | head`, `Get-Content project.hor` or a loop that does nothing else, if you trust the folder. It asks as soon as a command names a place outside of the project, a variable or a program that Hex doesn't know as one that only reads.
 
-**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder and for one plain command. Hex asks each time when a command consists of several, writes into a file, hands a script to Python, Node or a shell, uses a program such as `rm`, `mv` or `curl`, or pushes or resets with Git. A chat that **only plans** still runs nothing but commands that only read.
+**Always Run hidl test Here** holds for every command that begins with these two words, in every chat of this project folder, until you take it back with **Agents: Ask Again Before Commands in This Project**. It is only offered in a trusted folder. In a line of several commands each one counts by itself: for `cargo fmt && cargo test` the button names both, and allows both. As soon as one of them can only be allowed once, that goes for the whole line, and there are only **Run It Once** and **No**. So it is with everything that sends or publishes something, deletes, or can't be taken back, such as `git push`, `cargo publish`, `npm run deploy`, `rm` or `curl`, and also with a command that writes into a file, reads outside of the project, or hands a script to Python, Node or a shell. A chat that **only plans** still runs nothing but commands that only read.
 
 In the mode **Asks nothing** Hex says yes to everything for you, and Codex works without its sandbox. Choose that only where nothing can be lost.
 
 Changing files includes making new ones and deleting them.
 
 An agent plays a game of its own, without a window. What it presses goes only into that game, never to the mouse or the keyboard of the computer. As long as it has none, it may look into the one that you play, and pause it.
+
+## Agents that work for a chat
+
+An agent can give parts of its work to other agents. They stand below its chat in the list, each with a chat of its own that you can open, and the tab **Agents** shows what each does, how long it took and what it changed. There are two kinds.
+
+- **Agents of the program itself.** Claude Code, Codex and Antigravity can start some of their own. They run inside the program of the chat, and Hex shows what the program tells of them. Claude Code tells all of it. Codex doesn't say what the task was. Antigravity tells only the task and the steps, neither an answer nor how much was used.
+- **Agents that Hex starts**, for each of the programs and for the local model, with the tool `agents`. Each has a program of its own, which may be another one than that of the chat, and knows nothing but its task. What Hex passes on to it is what it passes on to a chat, and it goes to the maker of that program.
+
+**None of them may do more than the chat it works for.** The mode of the chat holds for all of them, and changing it changes theirs. What you allow in the chat holds for its agents as well, and what you allow an agent holds for that one alone. If an agent asks you something, the question says who asks, and its chat moves to **Needs you**. In a folder that you don't trust Hex starts none.
+
+At most four work for a chat at once, which the setting **Agents at Once** changes, and an agent of an agent can't start others. When you stop a chat, its agents stop too. A command that an agent of Codex has already begun runs to its end. What they use counts for the chat and is shown for both.
+
+What you write to an agent that runs inside the program of its chat goes to the chat, with the name of the agent in front, because none of the programs takes a message for one of its own agents. If the turn of a chat is over before its agents are done, it hears what they say once all of them are done, unless you have stopped it.
+
+If an agent wants to change a file that another one has changed since it looked, it first hears what stands there now. That covers what is changed with the tools of Hex. The programs' own tools look after that in their own way.
+
+A chat that you delete can be brought back with its agents until you delete the next one or close Hex.
+
+## Temporary files
+
+Each chat has a folder of its own for temporary files, in Hex's data folder. The program finds it in `TEMP`, `TMP` and `TMPDIR`, and Hex deletes it with the chat, or when you close Hex. On Windows `/tmp` in Git Bash is the folder for the temporary files of all programs, so Hex sends a command that would write there back to the agent and names the folder of the chat instead. You aren't asked about that. Reading there follows the same rule as every place outside of the project.
 
 ## Taking changes back
 
@@ -68,7 +89,7 @@ There are limits to it.
 - A file over 4 MB that a command changed or deleted can't be restored. It stays as it is, and Hex says so when you undo the turn.
 - Your message waits ten seconds at most until the project has been read. If that takes longer, a change that a command makes at the very beginning may not be covered.
 - What another program saves during a turn, such as a second editor, counts as the agent's. What you type or save in Hex doesn't.
-- If two chats run commands at the same moment, Hex can't tell which of them changed a file.
+- If two chats run commands at the same moment, or a chat and an agent that Hex started for it, Hex can't tell for certain which of them changed a file. Such a file is marked in the list. Before Hex takes anything back there, it names the whole path and asks you, and only the lines of this chat go, as far as Hex can tell.
 - What a command did beyond files, such as a commit, a package that it published or a program that it started, stays as it is.
 
 ## When a game stops

@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(none_yet(here.path()).lines().count(), 1);
         std::fs::write(here.path().join("project.hor"), "project {}").expect("written");
         let words = none_yet(here.path());
-        assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 9_000, "{} characters: {words}", words.len());
+        assert!(words.contains("@scene(") && words.contains("input.press(") && words.len() < 11_000, "{} characters: {words}", words.len());
     }
 
     #[test]

@@ -155,6 +155,74 @@ fn is_named_plainly(word: &str) -> bool {
     parts.next().is_none() && goes_on && (before.is_empty() || before.ends_with('/') && before != "/")
 }
 
+/// Whether `command` writes into `/tmp`, or may do so. What only reads there isn't meant, nor a text in which the word stands.
+#[must_use]
+pub fn writes_to_tmp(command: &str) -> bool {
+    /// They read all that they are given and write nothing, or what they write stands behind a `>`.
+    const ALSO_READ: [&str; 13] = ["awk", "bash", "cmp", "diff", "file", "jq", "less", "more", "node", "python", "python3", "source", "stat"];
+    /// They write to the last place that they are given.
+    const INTO_THE_LAST: [&str; 2] = ["cp", "copy"];
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?:"[^"]*"|'[^']*'|[^\s|;&<>"'])+|>+|[|;&\n]+"#).expect("it is one"));
+    let is_place = |word: &str| {
+        let word = word.replace(['"', '\''], "");
+        let word = word.rsplit('=').next().unwrap_or_default();
+        word == "/tmp" || word.starts_with("/tmp/")
+    };
+    // One with a space in it is more likely a sentence.
+    let is_there = |word: &str| is_place(word) && !word.contains(char::is_whitespace);
+    let command = without_documents(unwrapped(command).0);
+    let mut stands_there = false;
+    let mut parts: Vec<Vec<&str>> = vec![Vec::new()];
+    for word in WORDS.find_iter(&command).map(|word| word.as_str()) {
+        if word.starts_with(['|', ';', '&', '\n']) {
+            parts.push(Vec::new());
+        } else if let Some(part) = parts.last_mut() {
+            part.push(word);
+        }
+    }
+    parts.iter().any(|part| {
+        if part.windows(2).any(|two| two[0].starts_with('>') && (is_place(two[1]) || stands_there && !two[1].starts_with(['/', '$', '1', '2']))) {
+            return true;
+        }
+        // Names that are set in front of a program.
+        let mut words = part.iter().skip_while(|word| word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && !name.starts_with('-')));
+        let sets = part.iter().take_while(|word| word.contains('=')).any(|word| is_there(word));
+        let name = words.next().map(|word| word.rsplit(['/', '\\']).next().unwrap_or(word).to_ascii_lowercase()).unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        let given: Vec<&str> = words.copied().collect();
+        if ["cd", "pushd", "set-location"].contains(&name) {
+            stands_there = given.iter().any(|word| is_there(word));
+            return false;
+        }
+        let only_reads = name.is_empty() || READS.contains(&name) || ALSO_READ.contains(&name);
+        sets || !only_reads && if INTO_THE_LAST.contains(&name) { given.last().is_some_and(|word| is_there(word) || stands_there && !word.starts_with(['/', '$'])) } else { stands_there || given.iter().any(|word| is_there(word)) }
+    })
+}
+
+/// The command without the lines that a shell hands to a program as they are, from `<<EOF` to `EOF`.
+fn without_documents(command: &str) -> String {
+    static BEGINS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"<<-?\s*["']?(\w+)["']?"#).expect("it is one"));
+    let mut out = String::with_capacity(command.len());
+    let mut until: Option<String> = None;
+    for line in command.lines() {
+        match &until {
+            Some(end) if line.trim() == end => until = None,
+            Some(_) => {}
+            None => {
+                until = BEGINS.captures(line).map(|found| found[1].to_owned());
+                out.push_str(&BEGINS.replace_all(line, ""));
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Whether a program only reads. Where it does so is another question.
+pub fn is_reader(name: &str) -> bool {
+    READS.contains(&name)
+}
+
 /// Whether a part of a command only reads.
 pub fn reads(name: &str, part: &str) -> bool {
     // `sort` can write into a file and start another program, each with an option of its own.
@@ -220,7 +288,7 @@ pub fn is_path_inside(word: &str, folder: &str) -> bool {
 
 /// The command itself, where a program names the shell that is to run it, as in `pwsh.exe -Command 'ls'` or `bash -lc "ls"`, and whether
 /// that shell is PowerShell.
-fn unwrapped(command: &str) -> (&str, bool) {
+pub fn unwrapped(command: &str) -> (&str, bool) {
     let command = command.trim();
     for flag in [" -Command ", " -lc ", " -c "] {
         let Some((shell, inner)) = command.split_once(flag) else { continue };
@@ -240,6 +308,24 @@ fn unwrapped(command: &str) -> (&str, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_that_writes_to_tmp_is_told_from_one_that_reads_there() {
+        let writes = [
+            "echo a > /tmp/a", "ls >> \"/tmp/a b\"", "ls 2>/tmp/log", "mkdir -p /tmp/x", "cp a.txt /tmp", "cp a.txt '/tmp/b'", "mv a /tmp/a", "ls | tee /tmp/a", "cargo build --target-dir=/tmp/t", "TMPDIR=/tmp/x cargo test", "curl -o /tmp/a x",
+            "cd /tmp && touch a", "cd /tmp; echo a > b", "bash -lc 'git clone x /tmp/x'", "cat > /tmp/a.py <<'EOF'\nprint(1)\nEOF", "python a.py &> /tmp/log", "rm -rf /tmp/x", "cd /tmp && cp /etc/hosts .",
+        ];
+        for command in writes {
+            assert!(writes_to_tmp(command), "{command}");
+        }
+        let others = [
+            "", "cat /tmp/a", "ls -la /tmp", "grep x /tmp/a > b", "cp /tmp/a .", "python /tmp/a.py", "diff /tmp/a b", "cd /tmp && ls", "cd /tmp && cat a; cd src; touch b", "echo a > $TEMP/a", "mkdir \"$TEMP/x\"", "rm tmp/a", "rm ./tmp/a", "touch /tmpfiles/a",
+            "git commit -m \"/tmp is not for us\"", "cat > a.md <<EOF\nmkdir /tmp/x\nEOF\nls", "cd /tmp && ls 2>/dev/null",
+        ];
+        for command in others {
+            assert!(!writes_to_tmp(command), "{command}");
+        }
+    }
 
     #[test]
     fn only_what_plainly_reads_in_the_project_needs_no_question() {

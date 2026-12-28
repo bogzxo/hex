@@ -69,17 +69,18 @@ pub fn of(changes: &[FileChange]) -> Vec<Changed> {
 
 /// How many files, and how many lines were put in and taken out.
 #[must_use]
-pub fn count(changes: &[FileChange]) -> [usize; 3] {
-    let mut paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
-    paths.sort_unstable();
-    paths.dedup();
+pub fn count<'a>(changes: impl IntoIterator<Item = &'a FileChange>) -> [usize; 3] {
+    let mut paths: Vec<&str> = Vec::new();
     let mut lines = [0, 0];
     for change in changes {
+        paths.push(&change.path);
         for hunk in diff_lines(&lines_of(&change.old), &lines_of(&change.new)) {
             lines[0] += hunk.new_count;
             lines[1] += hunk.old_count;
         }
     }
+    paths.sort_unstable();
+    paths.dedup();
     [paths.len(), lines[0], lines[1]]
 }
 
@@ -97,7 +98,7 @@ mod tests {
     use super::*;
 
     fn change(path: &str, old: &str, new: &str, line: Option<u32>) -> FileChange {
-        FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line, turn: None }
+        FileChange { path: path.into(), tool: "Edit".into(), old: old.into(), new: new.into(), line, ..FileChange::default() }
     }
 
     #[test]

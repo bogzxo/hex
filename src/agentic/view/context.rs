@@ -1,8 +1,6 @@
-//! What a click with the right button offers, the tooltips, and a new name for a chat.
+//! What a click with the right button offers in what was said and in the composer, and the tooltips.
 
-use super::{
-    AgenticEvent, AgenticView, ContextMenuEntry, Event, EventCtx, Field, Focus, Hit, InputEvent, Key, Menu, MenuTarget, MouseButton, Phase, Rect, RenameChat, Role, Vec2,
-};
+use super::{AgenticEvent, AgenticView, ContextMenuEntry, EventCtx, Focus, Hit, Menu, MenuTarget, Rect, Role, Vec2};
 use crate::agentic::markdown::{InlineSpan, MdBlock, parse_markdown};
 
 impl AgenticView {
@@ -10,26 +8,16 @@ impl AgenticView {
         if !bounds.contains(point) || self.drag.is_some() {
             return None;
         }
-        let hit = self.hit_at(point)?;
-        let chat = |id: u64| self.snap.chats.iter().find(|chat| chat.id == id);
-        let says = match hit {
-            Hit::NewChat => "New Chat",
-            Hit::Search => "Search in All Chats",
-            Hit::Chat(id) => {
-                let chat = chat(id)?;
-                let title = chat.full_title.as_deref().unwrap_or(&chat.title);
-                return Some(if title.is_empty() { chat.note.clone() } else { format!("{title}\n{}", chat.note) });
-            }
-            Hit::CloseChat(_) => "Delete Chat",
-            Hit::FleetToggle => "Show the Chats",
+        if self.pane_at(point).is_some() {
+            return self.pane_tooltip(point);
+        }
+        let says = match self.hit_at(point)? {
             Hit::FleetGrip | Hit::SideGrip => "Drag to make it wider, double-click for the usual width",
             Hit::ComposerGrip => "Drag to make it higher",
-            Hit::Stop => "Stop the agent (Esc)",
-            Hit::Menu(Menu::Chat) => "More",
+            Hit::Agent(_) => "Open the Agent",
             Hit::Menu(Menu::Model) => "Which agent answers, and with which model",
             Hit::Menu(Menu::Effort) => "How long it thinks before it answers",
             Hit::Menu(Menu::Mode) => return Some(self.mode_says()),
-            Hit::SideToggle => "Changes, plan and other agents",
             Hit::OpenChange(at) => return self.files.get(at).map(|file| file.path.clone()),
             Hit::AcceptChange(_) => "Accept",
             Hit::RejectChange(_) => "Take Back",
@@ -51,15 +39,10 @@ impl AgenticView {
 
     pub(super) fn menu_entries(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
         self.menu_target.set(None);
-        if !bounds.contains(point)
-            || self.rename.is_some()
-            || self.snap.diagnostics.is_some()
-            || self.open_menu.is_some()
-        {
+        if !bounds.contains(point) || self.snap.diagnostics.is_some() || self.menu.is_some() || self.pane_at(point).is_some() {
             return Vec::new();
         }
         let target = match self.hit_at(point) {
-            Some(Hit::Chat(chat) | Hit::CloseChat(chat)) => Some(MenuTarget::Chat(chat)),
             Some(Hit::Composer) => Some(MenuTarget::Composer),
             Some(Hit::ComposerGrip | Hit::FleetGrip | Hit::SideGrip) => None,
             _ => self
@@ -74,24 +57,6 @@ impl AgenticView {
         };
         let item = ContextMenuEntry::new;
         let entries = match target {
-            MenuTarget::Chat(id) => {
-                let Some(chat) = self.snap.chats.iter().find(|chat| chat.id == id) else {
-                    return Vec::new();
-                };
-                vec![
-                    item("chat-new", "New Chat").with_icon("add"),
-                    item("chat-rename", "Rename Chat").with_icon("edit"),
-                    item("chat-duplicate", "Duplicate Chat").with_icon("copy"),
-                    item("chat-transcript", "Copy Transcript as Markdown")
-                        .with_enabled(chat.has_messages),
-                    item("chat-clear", "Clear Chat Messages")
-                        .with_enabled(chat.has_messages && !chat.running)
-                        .with_separator_before(true),
-                    item("chat-delete", "Delete Chat")
-                        .with_icon("trash")
-                        .with_danger(true),
-                ]
-            }
             MenuTarget::Code { .. } => vec![
                 item("code-copy", "Copy Code Block").with_icon("copy"),
                 item("code-insert", "Insert Code into Composer"),
@@ -149,28 +114,6 @@ impl AgenticView {
             return false;
         }
         match target {
-            MenuTarget::Chat(chat) => {
-                let Some(row) = self.snap.chats.iter().find(|row| row.id == chat) else {
-                    return false;
-                };
-                let action = match id {
-                    "chat-new" => AgenticEvent::NewChat,
-                    "chat-rename" => {
-                        self.begin_rename(chat, row.title.clone());
-                        ctx.focus();
-                        ctx.redraw();
-                        return true;
-                    }
-                    "chat-duplicate" => AgenticEvent::DuplicateChat(chat),
-                    "chat-transcript" if row.has_messages => AgenticEvent::CopyTranscript(chat),
-                    "chat-clear" if row.has_messages && !row.running => {
-                        AgenticEvent::ClearChat(chat)
-                    }
-                    "chat-delete" => AgenticEvent::CloseChat(chat),
-                    _ => return false,
-                };
-                self.events.push(action);
-            }
             MenuTarget::Message { chat, index } | MenuTarget::Code { chat, index, .. } => {
                 if self.snap.selected_chat != Some(chat) {
                     return false;
@@ -263,73 +206,6 @@ impl AgenticView {
         }
         self.focus = Some(Focus::Composer);
         ctx.focus();
-        ctx.redraw();
-        true
-    }
-
-    /// Asks for another name for a chat.
-    pub(super) fn begin_rename(&mut self, id: u64, title: String) {
-        let mut field = Field { text: title, ..Field::default() };
-        field.select_all();
-        self.rename = Some(RenameChat { id, field });
-    }
-
-    pub(super) fn finish_rename(&mut self, save: bool) {
-        if save {
-            let Some(rename) = &self.rename else { return };
-            let title = rename.field.text.trim();
-            if title.is_empty() {
-                return;
-            }
-            self.events
-                .push(AgenticEvent::RenameChat(rename.id, title.to_owned()));
-        }
-        self.rename = None;
-    }
-
-    pub(super) fn rename_event(&mut self, ctx: &mut EventCtx, event: &Event) -> bool {
-        let Some(rename) = self.rename.as_mut() else {
-            return false;
-        };
-        match &event.event {
-            InputEvent::Key {
-                key, down: true, ..
-            } => match key {
-                Key::Enter | Key::KeypadEnter => self.finish_rename(true),
-                Key::Escape => self.finish_rename(false),
-                Key::A if event.modifiers.primary() => rename.field.select_all(),
-                Key::Backspace => rename.field.back(),
-                Key::Delete => rename.field.delete(),
-                Key::Left => rename.field.left(event.modifiers.shift),
-                Key::Right => rename.field.right(event.modifiers.shift),
-                Key::Home => rename.field.home(event.modifiers.shift),
-                Key::End => rename.field.end(event.modifiers.shift),
-                _ => return false,
-            },
-            InputEvent::Text(text) | InputEvent::Paste(text) => rename.field.insert(text, false),
-            InputEvent::Pointer(pointer)
-                if pointer.phase == Phase::Down && pointer.button == MouseButton::Left =>
-            {
-                match self.hit_at(pointer.position) {
-                    Some(Hit::RenameSave) => self.finish_rename(true),
-                    Some(Hit::RenameCancel) => self.finish_rename(false),
-                    Some(Hit::RenameInput) => {
-                        ctx.focus();
-                        if let Some(rename) = self.rename.as_mut() {
-                            rename.field.set_caret(rename.field.text.len(), false);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            InputEvent::Pointer(pointer) if pointer.phase == Phase::Move => {
-                self.update_pointer(ctx, pointer.position);
-                return true;
-            }
-            InputEvent::Scroll(_) | InputEvent::Pointer(_) => {}
-            _ => return false,
-        }
-        ctx.consume();
         ctx.redraw();
         true
     }

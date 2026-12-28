@@ -7,9 +7,9 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, quoted, says_signed_out, text};
+use super::{About, Ask, Out, Pieces, Question, Reply, Tongue, about_files, about_project, quoted, says_signed_out, sent_back, text};
 use crate::agentic::driver::{DriverEvent, ToolsAccess, TurnRequest, Used};
-use crate::agentic::model::{PermissionMode, PlanItem, PlanState};
+use crate::agentic::model::{ChatState, PermissionMode, PlanItem, PlanState};
 use crate::agentic::models;
 use crate::app::agent_tools::{ADDRESS, TICKET};
 
@@ -29,6 +29,16 @@ struct Asked {
     id: Value,
     yes: Value,
     no: Value,
+    /// One of its agents asks.
+    of_helper: bool,
+}
+
+/// One of its own agents. It names the call that starts one, and later the agent itself, without saying that they belong together.
+struct Helper {
+    call: String,
+    task: String,
+    /// The name in front of its calls, once that is certain.
+    name: Option<String>,
 }
 
 pub struct Agy {
@@ -54,6 +64,8 @@ pub struct Agy {
     failed: bool,
     /// The person said no, and it has said nothing since.
     refused: bool,
+    /// Those that were started in this turn.
+    helpers: Vec<Helper>,
 }
 
 /// Its own word for a mode. It has one for each except the one that asks nothing, where Hex answers for the person.
@@ -85,7 +97,37 @@ impl Agy {
             stops: false,
             failed: false,
             refused: false,
+            helpers: Vec::new(),
         }
+    }
+
+    /// The agent that makes a call, by the call that has started it. When there are several that could be it, the words of the call
+    /// decide which only one of their tasks has in it. Otherwise it stays open, and the next call may tell.
+    fn helper_of(&mut self, call: &Value) -> Option<String> {
+        let name = text(call, "/toolCallId")?.split_once(':')?.0;
+        if let Some(known) = self.helpers.iter().find(|helper| helper.name.as_deref() == Some(name)) {
+            return Some(known.call.clone());
+        }
+        let mut open: Vec<usize> = (0..self.helpers.len()).filter(|at| self.helpers[*at].name.is_none()).collect();
+        if open.len() > 1 {
+            let said = call.get("rawInput").map(Value::to_string).unwrap_or_default();
+            let words = said.split(|letter: char| !letter.is_alphanumeric() && !"._-".contains(letter)).filter(|word| word.chars().count() > 3);
+            let telling: Vec<usize> = words.filter_map(|word| {
+                let mut has = open.iter().filter(|at| self.helpers[**at].task.contains(word));
+                has.next().filter(|_| has.next().is_none()).copied()
+            }).collect();
+            open = telling;
+            open.dedup();
+        }
+        let [one] = open[..] else { return None };
+        self.helpers[one].name = Some(name.to_owned());
+        Some(self.helpers[one].call.clone())
+    }
+
+    /// It never says that one of them is done, but it isn't done before them.
+    fn helpers_end(&mut self, out: &mut Out) {
+        let state = if self.stops { ChatState::Stopped } else { ChatState::Done };
+        out.events.extend(self.helpers.drain(..).map(|helper| DriverEvent::HelperEnded { id: helper.call, state, answer: None }));
     }
 
     fn send(&mut self, what: Sent, method: &str, params: &Value, out: &mut Out) {
@@ -188,6 +230,7 @@ impl Agy {
                     if std::mem::take(&mut self.refused) && !self.stops {
                         out.events.push(DriverEvent::Notice("Antigravity stops when you say no. Write what it should do instead.".to_owned()));
                     }
+                    self.helpers_end(out);
                     let code = if self.stops { None } else { Some(i32::from(self.failed)) };
                     (self.stops, self.failed, self.counted) = (false, false, [0; 2]);
                     self.pieces.end();
@@ -202,33 +245,59 @@ impl Agy {
         }
     }
 
+    /// A call of a tool begins, or fails.
+    fn hears_call(&self, update: &Value, out: &mut Out) {
+        if text(update, "/sessionUpdate") == Some("tool_call_update") {
+            // The person said no to it, and knows that.
+            if text(update, "/status") == Some("failed") && !self.refused {
+                let why = text(update, "/content/0/content/text").or_else(|| text(update, "/rawOutput")).unwrap_or("it failed");
+                out.events.push(DriverEvent::Notice(format!("{}: {}", tool_words(update), why.lines().next().unwrap_or(why))));
+            }
+            return;
+        }
+        if text(update, "/rawInput/ServerName") == Some(SERVER) {
+            let arguments = update.pointer("/rawInput/Arguments").and_then(Value::as_object).cloned().unwrap_or_default();
+            out.events.push(DriverEvent::hex_tool(text(update, "/rawInput/ToolName").unwrap_or_default(), &arguments));
+        } else {
+            out.events.push(DriverEvent::Tool(tool_words(update)));
+        }
+        if text(update, "/kind").is_some_and(|kind| ["edit", "delete", "move"].contains(&kind)) {
+            for place in update.get("locations").and_then(Value::as_array).into_iter().flatten() {
+                let given = |key: &str| text(update, &format!("/rawInput/{key}")).unwrap_or_default().to_owned();
+                out.events.push(DriverEvent::Change {
+                    path: text(place, "/path").unwrap_or_default().to_owned(),
+                    tool: text(update, "/name").or_else(|| text(update, "/kind")).unwrap_or("edit").to_owned(),
+                    old: given("Target"),
+                    new: given("Replacement"),
+                });
+            }
+        }
+    }
+
     fn hears_update(&mut self, update: &Value, out: &mut Out) {
         match text(update, "/sessionUpdate") {
             Some("agent_message_chunk") => {
                 self.refused = false;
                 self.pieces.more("", text(update, "/content/text").unwrap_or_default(), out);
             }
-            Some("tool_call") => {
+            Some("tool_call") if text(update, "/name") == Some("invoke_subagent") => {
+                self.refused = false;
                 self.pieces.end();
-                let is_hex = text(update, "/rawInput/ServerName") == Some(SERVER);
-                out.events.push(if is_hex { DriverEvent::HexTool } else { DriverEvent::Tool(tool_words(update)) });
-                if text(update, "/kind").is_some_and(|kind| ["edit", "delete", "move"].contains(&kind)) {
-                    for place in update.get("locations").and_then(Value::as_array).into_iter().flatten() {
-                        let given = |key: &str| text(update, &format!("/rawInput/{key}")).unwrap_or_default().to_owned();
-                        out.events.push(DriverEvent::Change {
-                            path: text(place, "/path").unwrap_or_default().to_owned(),
-                            tool: text(update, "/name").or_else(|| text(update, "/kind")).unwrap_or("edit").to_owned(),
-                            old: given("Target"),
-                            new: given("Replacement"),
-                        });
-                    }
-                }
+                let words = |key: &str| text(update, &format!("/rawInput/{key}")).unwrap_or_default().to_owned();
+                let (id, task) = (text(update, "/toolCallId").unwrap_or_default().to_owned(), words("Prompt"));
+                let of = self.helper_of(update);
+                self.helpers.push(Helper { call: id.clone(), task: task.clone(), name: None });
+                out.events.push(DriverEvent::HelperBegan { id, of, name: words("Role"), task });
             }
-            // The person said no to it, and knows that.
-            Some("tool_call_update") if text(update, "/status") == Some("failed") && self.refused => {}
-            Some("tool_call_update") if text(update, "/status") == Some("failed") => {
-                let why = text(update, "/content/0/content/text").or_else(|| text(update, "/rawOutput")).unwrap_or("it failed");
-                out.events.push(DriverEvent::Notice(format!("{}: {}", tool_words(update), why.lines().next().unwrap_or(why))));
+            Some("tool_call" | "tool_call_update") if let Some(helper) = self.helper_of(update) => {
+                let mut theirs = Out::default();
+                self.hears_call(update, &mut theirs);
+                out.of(&helper, theirs.events);
+            }
+            Some(kind @ ("tool_call" | "tool_call_update")) => {
+                self.refused &= kind == "tool_call_update";
+                self.pieces.end();
+                self.hears_call(update, out);
             }
             Some("plan") => {
                 let steps = update.get("entries").and_then(Value::as_array).into_iter().flatten();
@@ -265,7 +334,7 @@ impl Agy {
             let mut fitting = options.filter(|option| text(option, "/kind") == Some(kind));
             fitting.next().and_then(|option| option.get("optionId")).map_or_else(|| json!({ "outcome": "cancelled" }), |option| json!({ "outcome": "selected", "optionId": option }))
         };
-        let asked = Asked { id, yes: option("allow_once"), no: option("reject_once") };
+        let mut asked = Asked { id, yes: option("allow_once"), no: option("reject_once"), of_helper: false };
         let call = params.get("toolCall").unwrap_or(&Value::Null);
         // Hex asks the person about its own tools itself, by what the chat may do.
         if text(call, "/name") == Some("call_mcp_tool") && text(call, "/rawInput/ServerName") == Some(SERVER) {
@@ -284,10 +353,18 @@ impl Agy {
             }
             _ => (format!("wants to use {}", text(call, "/title").unwrap_or("a tool")), About::Once),
         };
-        self.pieces.end();
         self.questions += 1;
+        let helper = self.helper_of(call);
+        asked.of_helper = helper.is_some();
         self.asked.insert(self.questions, asked);
-        out.events.push(DriverEvent::Asks(Question { number: self.questions, says, about }));
+        let asks = DriverEvent::Asks(Question { number: self.questions, says, about });
+        match helper {
+            Some(helper) => out.of(&helper, vec![asks]),
+            None => {
+                self.pieces.end();
+                out.events.push(asks);
+            }
+        }
     }
 }
 
@@ -351,8 +428,16 @@ impl Tongue for Agy {
 
     fn answer(&mut self, question: u64, reply: &Reply, out: &mut Out) {
         if let Some(asked) = self.asked.remove(&question) {
-            self.refused = *reply != Reply::Yes;
-            out.lines.push(answer_line(&asked, !self.refused));
+            let is_yes = *reply == Reply::Yes;
+            // Only the one whose call it was ends with a no.
+            self.refused = !is_yes && !asked.of_helper;
+            out.lines.push(answer_line(&asked, is_yes));
+            // It ends its work with a no and has no room for a reason, so it goes on with that.
+            if let Reply::Because(why) = reply {
+                self.prompts += 1;
+                let params = json!({ "sessionId": self.session, "prompt": [{ "type": "text", "text": sent_back(why, asked.of_helper) }] });
+                self.send(Sent::Prompt, "session/prompt", &params, out);
+            }
         }
     }
 

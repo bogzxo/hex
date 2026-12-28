@@ -31,6 +31,8 @@ const PROBLEMS_TIP: &str = "Errors and warnings, click for the Problems panel";
 const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
 const COLUMNS_TIP: &str = "Dragging selects the same columns of every line, click to switch it off";
 const TAB_TIP: &str = "Tab goes to the next control instead of indenting, click to switch it off";
+const CHAT_NEEDS_TIP: &str = "An agent asks something, click for its chat";
+const CHATS_WORK_TIP: &str = "Chats in which an agent works, click for all of them";
 const EXECUTION_TIP: &str = "The program that is debugged, click for Run and Debug";
 const BELL_TIP: &str = "Notifications, click for all of them";
 
@@ -76,6 +78,9 @@ pub(super) struct StatusState {
     /// The problem counts the items were last written for.
     problems_shown: Option<(usize, usize, Color)>,
     execution_shown: Option<(Execution, Color)>,
+    /// How many chats need the person and how many work, in front of everything else.
+    agents: [usize; 2],
+    agents_shown: Option<([usize; 2], Color)>,
     scene_shown: [String; 2],
     has_told: bool,
     /// The bell stands at the end once there was something to tell.
@@ -113,6 +118,8 @@ enum Indent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pressed {
     Execution,
+    ChatNeeds,
+    ChatsWork,
     Branch,
     Message,
     Caret,
@@ -205,11 +212,38 @@ impl HexApp {
                 item.color = Some(ink);
             }
         }
+        self.shell_sync_agents_items(bar_id);
         self.shell_sync_execution_item(bar_id);
         self.shell_sync_extra_status_items(bar_id);
         self.shell_sync_surface_item(bar_id);
         self.shell_sync_note_item(bar_id);
         self.shell_sync_scene_items(bar_id);
+    }
+
+    /// Puts the items for the chats of agents into a new status bar.
+    pub(in crate::app) fn shell_add_agents_items(&mut self, bar: &mut StatusBar) {
+        self.shell_state.status.agents = [CHAT_NEEDS_TIP, CHATS_WORK_TIP].map(|tip| bar.add_item("", false, true, tip));
+        self.shell_state.status.agents_shown = None;
+    }
+
+    fn shell_sync_agents_items(&mut self, bar_id: WidgetId) {
+        let now = self.agentic_count();
+        // Another theme has other colors.
+        let ink = self.ui.theme.ink_of(Tone::Warning);
+        if self.shell_state.status.agents_shown.replace((now, ink)) == Some((now, ink)) {
+            return;
+        }
+        let [needs, works] = now;
+        let says = [if needs == 1 { "1 chat needs you".to_owned() } else { format!("{needs} chats need you") }, format!("{works} at work")];
+        let items = self.shell_state.status.agents;
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            for ((index, count), text) in items.into_iter().zip(now).zip(says) {
+                bar.set_text(index, if count == 0 { "" } else { &text });
+            }
+            if let Some(item) = bar.item_mut(items[0]) {
+                item.color = Some(ink);
+            }
+        }
     }
 
     /// `None` while nothing is debugged.
@@ -411,6 +445,8 @@ impl HexApp {
             (slots.encoding, Pressed::Encoding),
             (slots.diagnostics, Pressed::Problems),
             (slots.execution, Pressed::Execution),
+            (status.agents[0], Pressed::ChatNeeds),
+            (status.agents[1], Pressed::ChatsWork),
         ]
         .into_iter()
         .find_map(|(slot, pressed)| (slot == *index).then_some(pressed));
@@ -423,6 +459,8 @@ impl HexApp {
     fn shell_status_pressed(&mut self, pressed: Pressed) {
         match pressed {
             Pressed::Execution => self.queue.push(AppAction::RevealSidebarView(SidebarView::Tools)),
+            Pressed::ChatNeeds => self.queue.push(AppAction::RunCommand("agentic.next_needing_me".to_owned())),
+            Pressed::ChatsWork => self.queue.push(AppAction::RunCommand("agentic.chats".to_owned())),
             Pressed::Branch => self.queue.push(AppAction::RunCommand("vcs.switch_branch".to_owned())),
             Pressed::Message => {
                 // An error that waited for the press is let go of.

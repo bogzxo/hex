@@ -1606,7 +1606,7 @@ mod tests {
     }
 
     #[test]
-    fn a_test_in_a_scene_says_how_far_the_game_came_and_has_no_debugger() {
+    fn a_test_in_a_scene_says_how_far_the_game_came() {
         let mut one = project(&[(DOORS, &[("shut", Failed)])]);
         let test = &mut one.suites[0].tests[0];
         (test.scene, test.ticks) = (Some("scenes.Level".to_owned()), Some(384));
@@ -1615,7 +1615,7 @@ mod tests {
         let list = shown.places().list;
         let (_, told) = shown.panel().told(list).expect("the reason");
         assert_eq!(told.place, "Doors.hor, line 19, after 384 ticks in scenes.Level");
-        assert_eq!(told.does, [Does::Again]);
+        assert_eq!(told.does, [Does::Debug, Does::Again]);
     }
 
     #[test]

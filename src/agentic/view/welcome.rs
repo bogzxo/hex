@@ -1,5 +1,4 @@
-//! What stands in a chat in which nobody has said anything yet, and the dialogs over the view: another name for a chat, and what
-//! is told about the programs.
+//! What stands in a chat in which nobody has said anything yet, and the card over the view with what is told about the programs.
 
 use horizon_ui::look::{Icon, corner, height, icon, line, parts, space, text};
 use horizon_ui::theme::Elevation;
@@ -93,19 +92,6 @@ impl AgenticView {
             }
         });
         self.paint_foot(ctx, card, &[("Close", Hit::DismissDiagnostics, parts::Variant::Secondary, false)]);
-    }
-
-    pub(super) fn paint_rename(&self, ctx: &mut Paint<'_>) {
-        let Some(rename) = &self.rename else { return };
-        let t = *ctx.theme;
-        let (card, room) = self.paint_dialog(ctx, "Rename Chat", height::BUTTON + space::EDGE);
-        let field = Rect { height: height::BUTTON, ..room };
-        parts::field(ctx.canvas, &t, field, true, horizon_ui::look::State::Pressed);
-        let inner = Rect::new(field.x + space::INNER, field.y, (field.width - space::INNER * 2.0).max(0.0), field.height);
-        self.paint_line_of(ctx, &rename.field, inner, ctx.focused);
-        self.push_hit(field, Hit::RenameInput);
-        let is_empty = rename.field.text.trim().is_empty();
-        self.paint_foot(ctx, card, &[("Rename", Hit::RenameSave, parts::Variant::Primary, is_empty), ("Cancel", Hit::RenameCancel, parts::Variant::Secondary, false)]);
     }
 }
 

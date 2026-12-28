@@ -26,7 +26,7 @@ const MARGIN: f32 = space::EDGE;
 const GAP: f32 = space::INNER;
 /// How far beside its place a card comes in.
 const ARRIVE_SLIDE: f32 = space::APART;
-/// How many cards are up at once; the oldest give way.
+/// How many cards are up at once; the oldest give way. A question never does, that would answer it, and only one of them is seen.
 const MAX_CARDS: usize = 4;
 /// How many notices the history keeps.
 const HISTORY_MAX: usize = 100;
@@ -203,12 +203,11 @@ impl HexApp {
         self.shell_say(Notice { words, asks: true, closed: Some(not_now), careful: Some(1), ..question });
     }
 
-    /// Asks something that has more than one yes. No answer stands out, the last of `actions` allows nothing and is the one that
-    /// Enter gives, and `closed` is what happens when the card goes without an answer.
-    pub(in crate::app) fn shell_ask_carefully(&mut self, text: String, actions: Vec<NoticeAction>, closed: AppAction) {
-        let careful = actions.len().checked_sub(1);
+    /// Asks something where a yes needs thought. No answer stands out, `careful` is the one of `actions` that changes nothing and
+    /// that Enter gives, and `closed` is what happens when the card goes without an answer.
+    pub(in crate::app) fn shell_ask_carefully(&mut self, text: String, actions: Vec<NoticeAction>, careful: usize, closed: AppAction) {
         let question = Notice::new(NoticeSeverity::Warning, text, actions);
-        self.shell_say(Notice { asks: true, closed: Some(closed), careful, ..question });
+        self.shell_say(Notice { asks: true, closed: Some(closed), careful: Some(careful), ..question });
     }
 
     fn shell_say(&mut self, notice: Notice) {
@@ -267,10 +266,19 @@ impl HexApp {
         cards.map(|card| card.notice.text.clone()).collect()
     }
 
-    /// Where the newest card is.
+    /// The question that is seen.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_asks(&self) -> Option<String> {
+        let mut asks = self.shell_state.toasts.cards.iter().filter(|card| card.notice.asks && !card.leaving && self.ui.is_visible(card.panel));
+        let seen = asks.next().map(|card| card.notice.text.clone());
+        assert!(asks.next().is_none(), "two questions are seen at once");
+        seen
+    }
+
+    /// Where the newest card is that is seen.
     #[cfg(test)]
     pub(in crate::app) fn shell_card_bounds(&self) -> horizon_core::Rect {
-        let card = self.shell_state.toasts.cards.last().expect("a card");
+        let card = &self.shell_state.toasts.cards[self.shell_front_card().expect("a card")];
         self.ui.bounds(card.panel).expect("a place")
     }
 
@@ -401,9 +409,10 @@ impl HexApp {
         let cards = &mut self.shell_state.toasts.cards;
         cards.push(Card { notice, panel, arrive: 0.0, leaving: false, leave: 0.0, since: now, held: false });
         let mut dropped = Vec::new();
-        while cards.len() > MAX_CARDS {
+        while cards.iter().filter(|card| !card.notice.asks).count() > MAX_CARDS {
             // One that waits for somebody gives way last.
-            let oldest = cards.iter().position(|card| card.notice.stays_for().is_some()).unwrap_or(0);
+            let goes = cards.iter().position(|card| card.notice.stays_for().is_some());
+            let Some(oldest) = goes.or_else(|| cards.iter().position(|card| !card.notice.asks)) else { break };
             dropped.push(cards.remove(oldest));
         }
         self.shell_close_cards(dropped);
@@ -429,8 +438,21 @@ impl HexApp {
         }
     }
 
-    /// Stacks the cards up from the bottom right corner, above the status bar. Of several questions the newest is there, and the
-    /// one before it comes back when that is answered.
+    /// The question that is seen, which is the oldest. A newer one waits behind it, so that no question changes under the pointer of
+    /// whoever is about to answer it.
+    fn shell_question(&self) -> Option<usize> {
+        self.shell_state.toasts.cards.iter().position(|card| card.notice.asks && !card.leaving)
+    }
+
+    /// The newest card that is seen.
+    #[cfg(test)]
+    fn shell_front_card(&self) -> Option<usize> {
+        let question = self.shell_question();
+        self.shell_state.toasts.cards.iter().enumerate().rposition(|(at, card)| !card.leaving && (!card.notice.asks || Some(at) == question))
+    }
+
+    /// Stacks the cards up from the bottom right corner, above the status bar. Of several questions the oldest is there, and the
+    /// next one comes when that is answered.
     fn shell_place_toasts(&mut self) {
         let viewport = self.ui.viewport();
         let font = self.ui.font.clone();
@@ -440,17 +462,18 @@ impl HexApp {
         let hint = keys.map(|keys| format!("{keys} to answer")).unwrap_or_default();
         let less_motion = self.ui.appearance().reduce_motion;
 
+        let question = self.shell_question();
         // The newest at the bottom, the older ones above it.
         let cards = std::mem::take(&mut self.shell_state.toasts.cards);
+        // One that goes was the oldest until now.
+        let goes = cards.iter().position(|card| card.notice.asks).filter(|at| cards[*at].leaving);
         let waiting = cards.iter().filter(|card| card.notice.asks && !card.leaving).count();
-        let mut has_question = false;
-        for card in cards.iter().rev() {
-            let is_shown = !(card.notice.asks && has_question);
+        for (at, card) in cards.iter().enumerate().rev() {
+            let is_shown = !card.notice.asks || Some(at) == question || Some(at) == goes;
             self.ui.set_visible(card.panel, is_shown);
             if !is_shown {
                 continue;
             }
-            has_question |= card.notice.asks && !card.leaving;
             let ease = if less_motion { 1.0 } else { 1.0 - (1.0 - card.arrive.clamp(0.0, 1.0)).powi(3) };
             let has_keyboard = self.ui.focused() == Some(card.panel);
             let Some(shown) = self.ui.get_mut::<NoticeCard>(card.panel) else {
@@ -507,8 +530,10 @@ impl HexApp {
     /// Presses the first button of the newest card that has one, for whoever has the hands on the keyboard. A question of trust gets
     /// the keyboard instead, at the answer that changes nothing.
     pub(super) fn shell_accept_notice(&mut self) {
-        let newest = self.shell_state.toasts.cards.iter().rev().find(|card| !card.leaving && !card.notice.actions.is_empty());
-        match newest.map(|card| (card.panel, card.notice.careful.is_some())) {
+        let question = self.shell_question();
+        let cards = self.shell_state.toasts.cards.iter().enumerate().rev();
+        let mut open = cards.filter(|(at, card)| !card.leaving && !card.notice.actions.is_empty() && (!card.notice.asks || Some(*at) == question));
+        match open.next().map(|(_, card)| (card.panel, card.notice.careful.is_some())) {
             Some((card, true)) => {
                 self.ui.set_focus(Some(card));
                 self.shell_place_toasts();
@@ -527,10 +552,10 @@ impl HexApp {
         self.ui.request_redraw();
     }
 
-    /// Presses the button `label` of the newest card, or its × without one.
+    /// Presses the button `label` of the newest card that is seen, or its × without one.
     #[cfg(test)]
     pub(in crate::app) fn shell_press_card(&mut self, label: Option<&str>) {
-        let card = self.shell_state.toasts.cards.last().expect("a card");
+        let card = &self.shell_state.toasts.cards[self.shell_front_card().expect("a card")];
         let button = |label: &str| card.notice.actions.iter().position(|action| action.label == label).expect("that button");
         let pressed = label.map_or(Pressed::Closed, |label| Pressed::Choice(button(label)));
         assert!(self.shell_route_toast_action(card.panel, &pressed.action()));
