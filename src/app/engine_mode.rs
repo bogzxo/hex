@@ -1320,16 +1320,11 @@ impl super::HexApp {
         let fresh = (self.engine_state.side_pictures != Some((tab, revision)) && !self.documents_text_stays())
             .then(|| icons.to_vec());
         drop(icons);
-        if let Some(pictures) = fresh {
-            let shown = self
-                .with_mounted_editor(|code| code.set_line_pictures(&pictures))
-                .is_some();
-            if shown {
-                self.engine_state.side_pictures = Some((tab, revision));
-                self.ui.request_redraw();
-            }
+        let shown = fresh.is_some_and(|pictures| self.with_mounted_editor(|code| code.set_line_pictures(&pictures)).is_some());
+        if shown {
+            self.engine_state.side_pictures = Some((tab, revision));
         }
-        if pending {
+        if shown || pending {
             self.ui.request_redraw();
         }
     }
